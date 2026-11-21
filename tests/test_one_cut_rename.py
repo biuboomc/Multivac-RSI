@@ -1,4 +1,4 @@
-"""The rename is one cut: nothing forwards ``rsiplat``, and it survives in four places.
+"""The rename is one cut: nothing forwards ``rsiplat``, and it survives in five places.
 
 The package was renamed to ``multivac_rsi`` with no compatibility layer. That
 is a property somebody can undo without noticing -- by adding a helpful alias,
@@ -93,6 +93,15 @@ ALLOWED = {
     "docs/MIGRATION_MULTIVAC_RSI.md",
 }
 MARKED = "scripts/site_leak_check.py"              # three marked lines: the table's standalone copy
+#: Lines that describe something real that had the old name, quoted as it was. Each fragment marks
+#: one line and must still be found once while its file is tracked, so an edit to the line cannot
+#: drop the exception silently.
+QUOTED = {
+    # A copy installed into this control machine's site-packages on 2026-09-18 and described in the
+    # past tense ("As this was written ... held"). Its directory was called rsiplat, and only
+    # `import rsiplat` reached it; the rest of that paragraph is general advice and takes the new name.
+    "CONTRIBUTING.md": ("site-packages/rsiplat/", "hits that September copy"),
+}
 #: An image that already exists in a registry keeps its name until it is rebuilt.
 EXISTING_IMAGE = re.compile(r"\{site:[A-Za-z0-9_]+\}[/:][A-Za-z0-9_.\-/]*rsiplat-")
 
@@ -101,8 +110,9 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
     listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True)
     if listing.returncode:
         pytest.skip("not a git checkout: the tracked files cannot be listed")
-    strays, images = [], 0
-    for path in filter(None, listing.stdout.split("\0")):
+    strays, images, quoted = [], 0, {}
+    tracked = set(filter(None, listing.stdout.split("\0")))
+    for path in sorted(tracked):
         if path.startswith(HISTORY) or "/development_records/" in path:
             continue
         if "rsiplat" in path.lower():
@@ -118,13 +128,20 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
                 continue
             if path == MARKED and line.rstrip().endswith("# legacy-name"):
                 continue
+            fragment = next((f for f in QUOTED.get(path, ()) if f in line), None)
+            if fragment is not None:
+                quoted[(path, fragment)] = quoted.get((path, fragment), 0) + 1
+                continue
             rest = EXISTING_IMAGE.sub("", line)
             if "rsiplat" in rest.lower():
                 strays.append("%s:%d" % (path, number))
             else:
                 images += len(EXISTING_IMAGE.findall(line))
     assert not strays, (
-        "the old package name is spelled outside the four places it is allowed (history, the legacy "
-        "table, the migration page, names of images that already exist): %s" % strays[:20])
+        "the old package name is spelled outside the five places it is allowed (history, the legacy "
+        "table, the migration page, names of images that already exist, the quoted lines in QUOTED): %s"
+        % strays[:20])
+    expected = {(path, f): 1 for path, fragments in QUOTED.items() if path in tracked for f in fragments}
+    assert quoted == expected, "a quoted line moved or changed; update QUOTED: %s" % quoted
     # Counted, so this cannot pass by reading nothing; it goes down as those images are rebuilt.
     assert images == 29
