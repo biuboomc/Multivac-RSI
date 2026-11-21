@@ -640,10 +640,13 @@ is a configuration fragment, not a task change
 python3 scripts/launch_example.py rsibench_aime26_configured my-run --patch agent_codex --check-only
 ```
 
-`opencode` and `pi` are adapted, registered and probe-startable, with zero runs
-and zero example configurations behind them — [release notes](RELEASE_NOTES.md),
-disclosure 3. `claude-code` additionally has to be named in
-`RSI_ACCEPTED_PROPRIETARY_HARNESSES`: installed is not the same as allowed.
+`opencode` and `pi` are the least exercised of the five: one example
+configuration each, and 10 and 7 runs against `dsh`'s 60, `codex`'s 55 and
+`claude-code`'s 40, with one run apiece among R20's accepted four. That census,
+and the earlier "zero runs, zero example configurations" it corrects, are in
+[release notes](RELEASE_NOTES.md), disclosure 3. `claude-code` additionally has
+to be named in `RSI_ACCEPTED_PROPRIETARY_HARNESSES`: installed is not the same
+as allowed.
 
 ### Model
 
@@ -841,7 +844,7 @@ python3 -m rsiplat.activity <run directory>                  # one summary objec
 python3 -m rsiplat.activity --survey <runs_root>              # every run under a root
 python3 -m rsiplat.activity --rows --kind tool <run directory>   # one JSON object per row
 python3 -m rsiplat.activity --rows --show-output <run directory>  # and what the tools returned
-python3 -m rsiplat.activity --inferred <run directory>        # the inferred blocks, one per line
+python3 -m rsiplat.activity --inferred <run directory>   # the inferred calls, one JSON object per line
 ```
 
 No site profile, no key, no running controller: it reads the records a finished
@@ -869,17 +872,20 @@ costs. So the default is a summary, not a safe screen. What the redaction pass
 does and does not catch in this text, with the four families it leaves verbatim,
 is in [activity](ACTIVITY.md) under 送上屏的输出和文字里，什么仍然可见.
 
-**Inferred blocks.** The summary's `inferred` says which of three blocks each tool call was doing —
+**Inferred blocks.** The `inferred` section says which of three blocks each tool call was doing —
 observe, change or experiment — as judged by a rule table (action-block v3), or `unknown` when the rules
-cannot tell; `--inferred` prints them one per line, each pointing at its row by `seq` of that same read, and
-`--no-inferred` leaves them out. They are inferred, not recorded: no row changes, and a view must draw them
-apart from recorded steps. The rules were checked on a sample before being turned on. Where they cannot
-tell they say unknown rather than guess, and the summary says how many calls of this run were left unknown.
-Inference is on only for the five engines checked (claude-code, codex, dsh, opencode, pi), not all checked
-equally, and only while the rule files and the input they read are the ones checked; otherwise the summary
-says why it is off. How they were checked — on a sample in which 150 calls could not be labelled — with the
-numbers and what they cannot tell, is in [activity](ACTIVITY.md#推断上线前核对了什么) under
-推断上线前核对了什么.
+cannot tell. The summary carries its counts rather than its answers: how many calls were inferred, how
+many were left unknown, and which engines with calls are off. `--inferred` prints the calls themselves,
+one per line, each pointing at its row by `seq` of that same read. It prints them alone: combined with
+`--rows`, `--survey` or `--no-inferred` it refuses with `python -m rsiplat.activity: error: --inferred
+prints the inferred calls alone; not with --rows, --survey or --no-inferred`, exit 2. `--no-inferred`
+leaves inference out. They are inferred, not recorded: no row changes, and a view must draw them apart
+from recorded steps. The rules were checked on a sample before being turned on. Where they cannot tell
+they say unknown rather than guess. Inference is on only for the five engines checked (claude-code,
+codex, dsh, opencode, pi), not all checked equally, and only while the rule files and the input they
+read are the ones checked; otherwise the summary says why it is off. How they were checked — on a sample
+of 750 calls in which 150 could not be labelled — with the numbers and what they cannot tell, is in
+[activity](ACTIVITY.md#推断上线前核对了什么) under 推断上线前核对了什么.
 
 Two measured behaviours worth knowing before you trust an empty result. A path
 that does not exist refuses — `python -m rsiplat.activity: error: not a

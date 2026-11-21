@@ -6,10 +6,11 @@ A dead link or a module name that moved is not a cosmetic defect there -- it is
 the reader's next command failing, with no way to tell whether the page is wrong
 or their machine is.
 
-So this pins four kinds of reference: relative links resolve (and an anchor
+So this pins five kinds of reference: relative links resolve (and an anchor
 names a heading that is really in the target), every ``python3 -m rsiplat.X``
 and every ``from rsiplat.X import`` names a module in ``src/``, every
-repository script a page tells the reader to run is there, and every refusal the
+repository script a page tells the reader to run is there, every flag a command
+line passes is declared by the module ``-m`` runs, and every refusal the
 pages quote is still raised by the tree they attribute it to. Each test also says
 how many references it looked at, because a link check that found nothing passes
 for the wrong reason -- and the scripts are checked for the one property that
@@ -70,6 +71,7 @@ REFUSALS = (
     ("checks pass; the controller refuses to start", "skills"),
     ("contain a symlink, and an instance may not", "skills"),
     ("source data must not contain links:", "plugins"),
+    ("prints the inferred calls alone", "src"),
 )
 #: Rows of the refusals table that quote something no tree of ours raises, with
 #: why. The enumeration test below allows exactly these and nothing more, so a
@@ -104,6 +106,11 @@ SCRIPT = re.compile(r"(?:^|[\s`(])((?:skills|scripts)/[\w./-]+\.(?:py|sh))")
 MODULE = re.compile(r"(?:python3? -m |from )(rsiplat(?:\.[a-z_][a-z_0-9]*)+)")
 #: Placeholders a page writes inside a path on purpose.
 PLACEHOLDER = re.compile(r"<[^>]+>|\{[^}]+\}|\.\.\.|…|REPLACE_WITH")
+#: ``python3 -m rsiplat.X ...`` as a page spells it: the module, and the rest of
+#: that command line, which is where its flags are.
+COMMAND = re.compile(r"python3? -m (rsiplat(?:\.[a-z_][a-z_0-9]*)+)([^\n`]*)")
+#: A long flag as a command line passes it.
+FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
 
 
 def anchors(path: Path) -> set:
@@ -316,9 +323,11 @@ def test_every_message_shaped_quote_on_every_page_is_pinned_or_excused():
                             " stem to REFUSALS or a reason to NOT_OURS: %r" % unpinned)
     # Exact, not a floor with room: at a floor of 20 a reviewer deleted five
     # quotes and this still passed. Raise it deliberately when a page gains one.
-    # 43 on 5 of the 6 pages at the commit this was written on -- 28 before the
-    # line-unwrapping above, which is how many a wrapped-quote blind spot cost.
-    assert len(found) >= 43, ("quotes that used to reach this guard no longer do (%d of 43). If a"
+    # Occurrences, not distinct quotes: 43 on 4 pages when this was written, 28
+    # before the line-unwrapping above (which is what a wrapped-quote blind spot
+    # cost), 44 at the baseline this batch started from, and 46 now -- the one
+    # refusal added here is quoted twice, in the manual and in the table.
+    assert len(found) >= 46, ("quotes that used to reach this guard no longer do (%d of 46). If a"
                               " page really lost one, lower this on purpose." % len(found))
 
 
@@ -339,7 +348,7 @@ def test_every_quoted_refusal_row_is_pinned_or_excused():
                            " REFUSALS or a reason to NOT_OURS: %r" % unpinned)
     # Also exact. ``len(REFUSALS) - 2`` left five rows' worth of slack, which a
     # reviewer walked straight through.
-    assert len(rows) >= 25, ("the refusals table lost a row that quotes a message (%d of 25);"
+    assert len(rows) >= 26, ("the refusals table lost a row that quotes a message (%d of 26);"
                              " lower this on purpose if that was the intent" % len(rows))
 
 
@@ -675,3 +684,143 @@ def test_each_skill_script_runs_under_python3_dash_i(script):
     assert not imported - set(__import__("sys").stdlib_module_names), \
         f"{script.name} needs a third-party package: {sorted(imported - set(__import__('sys').stdlib_module_names))}"
     assert ast.get_docstring(tree), f"{script.name} has no docstring saying what it does"
+
+
+def entry_file(dotted):
+    """The file ``python3 -m <dotted>`` runs: a package's ``__main__.py``, else the module itself."""
+    parts = dotted.split(".")
+    package = REPO.joinpath("src", *parts, "__main__.py")
+    module = REPO.joinpath("src", *parts).with_suffix(".py")
+    if package.is_file():
+        return package
+    return module if module.is_file() else None
+
+
+def declared_flags(path):
+    """The long flags one entry file declares to argparse, read from its own source.
+
+    Literal first arguments of ``add_argument`` calls, not words in the file.
+    The first version of this asked whether the flag's text appeared anywhere in
+    the file, and a mutation renaming ``--no-inferred`` in the parser left every
+    test green, because the module's own docstring still spelled the old name.
+    All five entry files these pages name declare their flags as literals; one
+    that builds them some other way declares none, which the tests below treat
+    as a hole rather than a pass.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    found = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_argument"):
+            found.update(argument.value for argument in node.args
+                         if isinstance(argument, ast.Constant)
+                         and isinstance(argument.value, str)
+                         and argument.value.startswith("--"))
+    return found
+
+
+def flag_claims_in(text):
+    """``(module, flags)`` for every command line in one page's text that passes a flag.
+
+    Two deliberate steps, each measured on what these pages really carry. A
+    line that ends in a backslash is joined with the next one first, because one
+    of the manual's commands carries two of its flags there and a one-line
+    reader skipped that line in silence. And a match whose rest begins with a
+    colon is dropped: the pages also quote ``python -m rsiplat.activity: error:
+    --inferred ...``, which is a refusal and not a command line, and reading it
+    as one took four flags out of a message and counted them as something a
+    reader was told to pass.
+    """
+    text = re.sub(r"\\\n\s*", " ", text)
+    for dotted, rest in COMMAND.findall(text):
+        if rest.startswith(":"):
+            continue
+        named = tuple(FLAG.findall(rest.split("#")[0]))
+        if named:
+            yield dotted, named
+
+
+def flag_command_lines(page=None):
+    """``(page, module, flags)`` across the pages, or one of them."""
+    for name in PAGES if page is None else [page]:
+        for dotted, named in flag_claims_in((REPO / name).read_text(encoding="utf-8")):
+            yield name, dotted, named
+
+
+def test_what_the_extractor_reads_and_what_it_refuses_to_read():
+    """The two shapes these pages carry, so the two rules above are measurements.
+
+    Neither rule is hypothetical: the manual has one command whose flags
+    continue after a backslash, and the manual and the refusals table both
+    quote a refusal that begins with the same words a command line does.
+    """
+    assert list(flag_claims_in("python3 -m rsiplat.monitoring.server --config x.json \\\n"
+                               "    --runs-root <runs_root> --port 8765\n")) == [
+        ("rsiplat.monitoring.server", ("--config", "--runs-root", "--port"))]
+    assert list(flag_claims_in(
+        "`python -m rsiplat.activity: error: --inferred prints the inferred calls alone;"
+        " not with --rows, --survey or --no-inferred`")) == []
+    assert list(flag_claims_in("python3 -m rsiplat.activity --rows --kind tool <run directory>")) == [
+        ("rsiplat.activity", ("--rows", "--kind"))]
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_every_flag_a_command_line_passes_is_in_the_module_that_runs_it(page):
+    """A renamed flag leaves the page telling the reader to pass something gone.
+
+    The other four kinds of reference were pinned and this one was not, so
+    ``--inferred``, ``--show-output`` or ``--runs-root`` could be renamed in a
+    module's parser while every page kept naming the old one. What this cannot
+    check is the other half of a flag: that it still does what the page says it
+    does.
+    """
+    missing, unchecked = [], []
+    for _page, dotted, named in flag_command_lines(page):
+        source = entry_file(dotted)
+        declared = declared_flags(source) if source is not None else set()
+        if not declared:
+            unchecked.append(dotted)
+            continue
+        missing.extend((dotted, flag) for flag in named if flag not in declared)
+    assert missing == [], f"{page}: {sorted(set(missing))}"
+    # Two ways this can read nothing and still pass: no entry file for the
+    # module, and an entry file that declares no flag this can see. Both are
+    # holes, because every flag on that line goes uncompared.
+    assert unchecked == [], f"{page}: nothing to check {sorted(set(unchecked))} against"
+
+
+def test_the_flags_checked_are_every_one_the_pages_pass():
+    """The universe, because "nothing missing" is also what reading nothing gives.
+
+    Measured at the commit this was written on: 16 command lines carrying 23
+    flags, in five modules. The counts are floors to raise deliberately; the
+    set of modules is exact, because a page that stops naming one of these is a
+    change worth stopping on. What a floor cannot see is the other direction --
+    an extractor that starts reading more than command lines -- which is what
+    the test above measures instead.
+    """
+    found = list(flag_command_lines())
+    flags = sum(len(named) for _page, _dotted, named in found)
+    assert len(found) >= 16, ("command lines carrying a flag: %d of 16. Lower this on purpose if a"
+                              " page really dropped one." % len(found))
+    assert flags >= 23, ("flags compared: %d of 23. Lower this on purpose if a page really dropped"
+                         " one." % flags)
+    assert {dotted for _page, dotted, _named in found} == {
+        "rsiplat.activity", "rsiplat.monitoring.server", "rsiplat.run_config",
+        "rsiplat.runs", "rsiplat.storage"}
+
+
+def test_the_activity_flag_the_manual_names_only_in_prose_is_real():
+    """``--no-inferred`` is named in the paragraph, never on a command line.
+
+    So the extractor above cannot reach it, and this says so rather than
+    leaving the sentence unpinned. It is also the shape to copy when a page
+    starts explaining a flag in prose: name it here, or the only thing holding
+    it is that someone reread the paragraph.
+    """
+    declared = declared_flags(entry_file("rsiplat.activity"))
+    for flag in ("--inferred", "--no-inferred"):
+        assert flag in declared, f"{flag} is not declared in the module that runs it"
+    text = prose("docs/USER_MANUAL.md")
+    assert "`--no-inferred`" in text, "the manual stopped naming --no-inferred in prose"
+    assert "`--inferred`" in text
