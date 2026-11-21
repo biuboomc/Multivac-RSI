@@ -86,6 +86,36 @@ def test_a_call_s_arguments_are_redacted_before_they_become_text():
     assert masks("proxy", "dev-128-rows") is None and masks("proxy", "http://10.0.0.1:1") == "proxy"
 
 
+def test_a_limit_bounds_the_work_and_never_shows_the_head_of_a_secret():
+    """Only what will be shown is read by the name rules; by value still covers all of it."""
+    secret = "s3cr3t-value-of-this-test"
+    long = "echo start; " + "x" * 5000 + " API_KEY=abcdefgh12345 tail " + secret
+    assert shown(long, secrets=(secret,), limit=40) == ("echo start; " + "x" * 5000)[:40]
+    # A value that begins just inside the limit is still recognised, and masked.
+    text = "run --flag 1 API_KEY=abcdefgh12345 and then more"
+    for limit in range(len("run --flag 1 API_KEY="), len(text) + 1):
+        kept = shown(text, secrets=(), limit=limit)
+        assert len(kept) <= limit and "abcd" not in kept, (limit, kept)
+        assert kept == "run --flag 1 API_KEY=[REDACTED] and then more"[:limit]
+    # By value, a secret that straddles the limit is gone whole, not cut in half.
+    straddling = "0123456789 " + secret + " after"
+    for limit in range(8, 30):
+        assert "s3cr" not in shown(straddling, secrets=(secret,), limit=limit)
+    # Megabytes cost what is shown of them: the name rules never read past the
+    # limit and its look-ahead. Said by what they counted, not by a stopwatch.
+    from rsiplat.redaction import LOOKAHEAD
+    inside, beyond = Counter(), Counter()
+    slot = " API_KEY=abcdefgh12345 "
+    shown("x" * 100 + slot + "y" * 5000, secrets=(), tally=inside, limit=4000)
+    shown("x" * (4000 + LOOKAHEAD) + slot + "y" * 5000, secrets=(), tally=beyond, limit=4000)
+    assert dict(inside) == {("credential", "API_KEY"): 1} and dict(beyond) == {}
+    huge = "cat > f <<'EOF'\n" + ("key = value; token: x\n" * 200000) + "EOF"
+    assert len(shown(huge, secrets=(), limit=4000)) == 4000
+    # A structure's long strings are cut one by one, and say so.
+    kept = shown_arguments({"content": "y" * 50, "path": "/a/b"}, secrets=(), limit=20)
+    assert kept == {"content": "y" * 20 + "… (+30 chars)", "path": "/a/b"}
+
+
 def test_redacting_twice_changes_nothing_more():
     text = ("HTTPS_PROXY=http://10.0.0.1:1 curl -H 'Authorization: Bearer abcdefgh' "
             "https://u:abcdefgh@h/ --api-key abcdefgh -d '{\"token\": \"abcdefgh\"}'")

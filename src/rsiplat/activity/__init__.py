@@ -119,8 +119,10 @@ def instant(seconds) -> str | None:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (moment.microsecond // 1000)
 
 
-def _cut(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit] + "… (+%d chars)" % (len(text) - limit)
+def _cut(text: str, limit: int, whole: int | None = None) -> str:
+    """``text`` at most ``limit`` long, saying how much of the ``whole`` is not shown."""
+    whole = len(text) if whole is None else whole
+    return text if whole <= limit and len(text) <= limit else text[:limit] + "… (+%d chars)" % (whole - limit)
 
 
 def _json(value) -> str:
@@ -173,14 +175,16 @@ class _Reading:
         if value is None or value == "":
             return None
         tally = self.masked.setdefault(kind, Counter())
-        return _cut(shown(str(value), secrets=self.secrets, tally=tally), limit)
+        value = str(value)
+        return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit), limit, len(value))
 
     def arguments(self, value, kind: str) -> str | None:
         """All of a call's arguments as JSON text, redacted leaf by leaf before they are text."""
         if value is None:
             return None
         tally = self.masked.setdefault(kind, Counter())
-        return _cut(_json(shown_arguments(value, secrets=self.secrets, tally=tally)), INPUT_LIMIT)
+        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT)
+        return _cut(_json(kept), INPUT_LIMIT)
 
     def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
             engine=None, model=None, generation=None, target=None, target_kind=None, input=None,

@@ -670,7 +670,7 @@ SPENT = ("cmd", "exit", "duration_s", "denied",
          "queued_s", "provisioning_s", "scheduler_queue_s", "boot_s",
          "usage", "exit_code", "run_id", "task_id")
 
-def command_text(text) -> str:
+def command_text(text, limit: int | None = None) -> str:
     """A recorded command line as a console may show it.
 
     The ledger keeps the command as it was run. Before it reaches a screen it
@@ -678,11 +678,13 @@ def command_text(text) -> str:
     slot whose name says it is a credential or a proxy
     (:func:`rsiplat.redaction.shown`, which the activity timeline
     uses for the Agent's own commands too, so the two never disagree about
-    what may be shown).
+    what may be shown). ``limit`` is how much of it the caller will show: a
+    command can be megabytes, and only that much is then read by the name
+    rules.
     """
     from rsiplat.redaction import shown
 
-    return shown(text)
+    return shown(text, limit=limit)
 
 
 #: The fields of :data:`SPENT` that describe a command the platform ran.
@@ -714,7 +716,8 @@ def about_entry(row: dict) -> list:
             # ``exit`` is an integer, so a zero exit is not caught here.
             continue
         if name == "cmd":
-            text = command_text(value).strip()
+            # One character more than is shown, so the cut below still marks it.
+            text = command_text(value, FIELD_CHARS + 1).strip()
         elif name == "duration_s" and isinstance(value, (int, float)) and not isinstance(value, bool):
             text = _seconds_text(float(value))
         else:

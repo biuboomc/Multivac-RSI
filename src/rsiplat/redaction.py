@@ -83,6 +83,10 @@ _ADDRESS = re.compile(r"://|^[A-Za-z0-9.\-]+:\d{2,5}$")
 
 #: How a masked slot is tallied, by what its name says it holds.
 PROXY, CREDENTIAL, SESSION = "proxy", "credential", "session"
+#: How far past a limit the name rules still read, so that a value which
+#: starts just inside the limit is seen whole enough to be recognised (and
+#: masked) rather than shown as its first few characters.
+LOOKAHEAD = 256
 
 
 def _unquoted(value: str) -> str:
@@ -131,7 +135,8 @@ def masks(name: str, value: str) -> str | None:
     return kind
 
 
-def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None = None) -> str:
+def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None = None,
+          limit: int | None = None) -> str:
     """``text`` with every secret this process holds and every named credential removed.
 
     ``secrets`` are the values to remove by value; left out, they are read from
@@ -140,6 +145,15 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     ``tally``, when given, counts what was masked: ``("value",)`` for each
     by-value replacement and ``(class, NAME)`` for each by-name one, the class
     being :func:`name_class`'s. It counts and never keeps a value.
+
+    ``limit`` is for a caller that will show only the first ``limit``
+    characters: the answer is then at most that long, and the name rules are
+    run on that much of the text and not on all of it. A command the platform
+    ran can be megabytes (a whole file passed on the command line; one
+    recorded ledger of this site holds 35 MB in 979 entries), and five
+    patterns over all of it took ten seconds to show four thousand
+    characters. Secrets are still removed by value from the whole text first,
+    so no cut can leave half of one behind.
     """
     text = str(text or "")
     if not text:
@@ -155,6 +169,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             if found:
                 tally[("value",)] += found
                 out = out.replace(secret, failure_text.REDACTED)
+
+    if limit is not None:
+        out = out[:max(0, limit) + LOOKAHEAD]
 
     def note(kind, name):
         if tally is not None:
@@ -209,10 +226,12 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     out = _FLAG.sub(flag, out)
     out = _FIELD.sub(field, out)
     out = _HEADER.sub(header, out)
-    return _USERINFO.sub(userinfo, out)
+    out = _USERINFO.sub(userinfo, out)
+    return out if limit is None else out[:max(0, limit)]
 
 
-def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Counter | None = None):
+def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Counter | None = None,
+                    limit: int | None = None):
     """A tool call's recorded arguments, redacted leaf by leaf, in the same structure.
 
     Each string is redacted as :func:`shown` would, and a string held under a
@@ -221,12 +240,18 @@ def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Count
     and a rule that reads up to the end of a word then reads
     ``start_new_session=True,\\n`` as a seven-character value (measured: 18
     such slots across this site's recorded runs).
+
+    ``limit`` bounds each string: a longer one is cut there and says how much
+    of it is not shown (a file's whole content is an argument too).
     """
     held = failure_text.secret_values() if secrets is None else secrets
     if isinstance(value, str):
-        return shown(value, secrets=held, tally=tally)
+        kept = shown(value, secrets=held, tally=tally, limit=limit)
+        if limit is not None and len(value) > limit:
+            kept += "… (+%d chars)" % (len(value) - limit)
+        return kept
     if isinstance(value, list):
-        return [shown_arguments(item, secrets=held, tally=tally) for item in value]
+        return [shown_arguments(item, secrets=held, tally=tally, limit=limit) for item in value]
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -236,6 +261,6 @@ def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Count
                     tally[(kind, str(key).lstrip("-").upper())] += 1
                 out[key] = failure_text.REDACTED
             else:
-                out[key] = shown_arguments(item, secrets=held, tally=tally)
+                out[key] = shown_arguments(item, secrets=held, tally=tally, limit=limit)
         return out
     return value
