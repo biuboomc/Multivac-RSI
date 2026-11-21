@@ -54,7 +54,7 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 
 运行控制台（`python3 -m rsiplat.runs` 和它的网页版）显示平台在租约会话里执行的命令原文，`rsiplat.activity` 的时间线还显示 Agent 调用工具时给的参数原文。
 这两处显示之前都先经过 `rsiplat.redaction`，但**这层脱敏是部分的**：它挡住的是常见写法，挡不住所有写法。
-**本页这个 Monitor 的原始记录页不经过这一层**：分页读取的平台事件和原生会话存档按存下来的原样显示；原生存档只在留存时按值替换过运行传入的已知凭据（`redacted_credentials`），名字规则在那里不起作用。
+**本页这个 Monitor 的原始记录页不经过这一层**：分页读取的平台事件和原生会话存档按存下来的原样显示。原生存档在留存时怎么处理，看运行配置 `agent.evidence.trace_content`（存档清单的 `sanitized` 字段记着是哪一种）：默认 `original` 保留会话记录的原字节，只按值替换运行传入的已知凭据（次数记在 `redacted_credentials`）；显式选 `sanitized` 时（`rsiplat.runner.trace_evidence`），另外把形如 `sk-…` 的串和 `Bearer …` 换掉，并把键名含 `api_key`、`authorization`、`password`、`secret` 或以独立一段 `token` 结尾的 JSON 字段整值换掉——这也是一条按名字的规则，但只看 JSON 字段的键，不看命令行里的赋值、选项和请求头，比下面这一层窄。
 所以这些屏幕上的命令、参数、时间线和原始记录**都不应该被当作可以截图、复制给别人的内容**；要外传，先自己看一遍。
 
 脱敏只有两条规则。
@@ -69,19 +69,22 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 名字怎么判：按 `_`、`-`、`.` 和大小写交界拆成几段，
 - 最后一段是 `key`、`token`、`secret`、`password`、`passwd`、`credential(s)`、`auth`、`authorization`、`bearer`、`apikey`，或者以 `password`、`passwd`、`token`、`secret`、`apikey`、`credential` 结尾（`PGPASSWORD`）——是凭据；
   但 `key` / `token` 前面那一段若在**已知无害名单**里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在 `rsiplat.redaction.BENIGN_BEFORE`），不算；单独一个小写的 `key` 也不算。
-  名单之外的一律算：`RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY`、一个没人见过的 `FOO_KEY` 都会被遮；
-- 最后一段以 `pwd` 结尾、前面还有一段（`MYSQL_PWD`、`DB_PWD`）是密码，除非前面那段说它是目录（`OLD_PWD`）；单独的 `PWD`、`OLDPWD` 不算；
+  名字里别的哪一段说了秘密（`secret`、`private`、`password`、`api`、`access` ……，如 `secret_cache_key`），无害名单不放行。
+  最后一段是 `key` / `token`、而前一段不在名单里的，一律算：`RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY`、一个没人见过的 `FOO_KEY` 都会被遮（复数 `keys` / `tokens` 不在此列，见下）；
+- 最后一段以 `pwd` 结尾、前面还有别的段（`MYSQL_PWD`、`DB_PWD`、`DB_OLD_PWD`）是密码；只有整个名字就是「目录词 + `pwd`」（`OLD_PWD`、`PREV_PWD`，目录词 12 个，在 `PWD_PLACES`）或单独的 `PWD`、`OLDPWD` 时才当目录，不算；
 - 任何一段是 `cookie` 是会话凭据；
 - 有 `proxy` 一段、并且另有一段是网络词（`http`、`https`、`no`、`all`、`url`、`host`、`driver`、`scope` ……）是代理设置；单独一个 `proxy` 只在值是地址时才算。
 
 值短于 6 个字符、或只是一个引用（`$DRIVER_KEY`）时不遮。显示时只截头的地方，被遮的值从它开头就遮，不管它的收尾引号或 `@` 落在截断点的哪一边。
 每次遮了什么，按「哪一类、哪个名字、几次」计数（时间线摘要里的 `masked`），从不记值。一个无害的名字如果开始成片地抹掉时间线，会在这里表现为一个很大的数字。
+**这个计数只能发现遮多了，发现不了遮少了**：没被遮的密钥不会出现在任何计数里。无害名单的风险恰恰在后一个方向——名单里的名字装着真密钥时，屏幕和计数都不会有任何提示。
 
 **它保证不了的**：名字不像凭据、而控制台又不持有那个值的密钥，**照原样显示**。已知的这几类（都钉在 `tests/test_redaction.py` 的 `NOT_BY_NAME` 里）：
 - 名字不说自己是凭据：`export X=<密钥>`、复数 `API_KEYS=<密钥>`（复数故意不算，`sort_keys`、`max_tokens` 是普通代码）；
 - 根本没有名字：位置参数 `tool <密钥>`、`echo <密钥>`、单横线选项 `mysql -p<密钥>`、`sshpass -p <密钥>`，以及贴在任意文本中间的密钥；
 - 请求头名既不是上面四个、也不带连字符：`apikey: <密钥>`；
-- 名字在无害名单里，无论它实际装的是什么：`cache_key=<密钥>`；
+- 名字在无害名单里、且别的段没说秘密，无论它实际装的是什么：`cache_key=<密钥>`；
+- 名字整个是「目录词 + `pwd`」：`OLD_PWD=<密钥>`；
 - `--no-` 开头的选项一律当开关读，后面那个词不当它的值：`--no-verify-token <密钥>`。
 
 ## API

@@ -37,6 +37,10 @@ from rsiplat.run_facts import command_text
     ("monkey", None), ("hotkey", None), ("PWD", None), ("OLDPWD", None), ("API_KEYS", None), ("TOKENS", None),
     # ``pwd`` after another word is a password, unless that word says it is a directory after all.
     ("MYSQL_PWD", "credential"), ("DB_PWD", "credential"), ("pwd_output", None), ("OLD_PWD", None),
+    ("DB_OLD_PWD", "credential"), ("DB_PREV_PWD", "credential"), ("OLDPWD", None), ("PWD", None),
+    # A harmless word does not excuse a name that says secret elsewhere.
+    ("secret_cache_key", "credential"), ("SECRET_CACHE_KEY", "credential"), ("private_sort_key", "credential"),
+    ("cache_key", None), ("tokenizer_cache_key", None),
     # This platform's own keys, and any key nobody has listed as harmless.
     ("RSI_DRIVER_KEY", "credential"), ("RSI_BRAINBOX_KEY", "credential"), ("tensoris_driver_key", "credential"),
     ("FOO_KEY", "credential"), ("fooKey", "credential"), ("--foo-key", "credential"),
@@ -195,6 +199,8 @@ NOT_BY_NAME = [
     "apikey: " + KEY,
     # A name on the harmless list, whatever it holds.
     "cache_key=" + KEY,
+    # A name that is a place word and ``pwd`` and nothing else: a directory.
+    "OLD_PWD=" + KEY,
     # An option written as a switch: ``--no-...`` never takes a value.
     "tool --no-verify-token " + KEY,
 ]
@@ -268,6 +274,37 @@ NEVER_HARMLESS = {
               "csrf", "jwt", "oauth", "personal", "bot", "service", "user", "admin", "new", "next", "page",
               "registry", "npm", "pypi", "deploy", "driver", "foo"),
 }
+
+
+#: ``pwd`` after one of these, and nothing else in the name, is a directory.
+DIRECTORY_WORDS = ("old", "cur", "current", "orig", "original", "prev", "previous", "start", "initial", "base",
+                   "work", "working")
+
+
+def test_the_directory_words_are_exactly_what_was_decided():
+    assert set(redaction.PWD_PLACES) == set(DIRECTORY_WORDS)
+
+
+@pytest.mark.parametrize("place", DIRECTORY_WORDS)
+def test_pwd_after_a_place_is_a_directory_only_when_that_is_the_whole_name(place):
+    for name in (place + "_pwd", (place + "_pwd").upper(), place + "Pwd"):
+        assert name_class(name) is None, name
+    # Anything more in front, and it is somebody's previous password.
+    for name in ("db_" + place + "_pwd", "MYSQL_" + (place + "_pwd").upper(), "--db-" + place + "-pwd"):
+        assert name_class(name) == "credential", name
+    assert "a-value-long-enough" not in shown("DB_%s_PWD=a-value-long-enough" % place.upper(), secrets=())
+
+
+@pytest.mark.parametrize("word,before", sorted((word, before) for word, listed in HARMLESS.items()
+                                               for before in listed))
+def test_a_harmless_word_never_excuses_a_name_that_says_secret(word, before):
+    """``secret_cache_key`` was masked at 805fffd0 and shown once ``cache`` was listed."""
+    for said in ("secret", "private", "password", "api", "access", "passwd", "credential", "auth", "dbpassword"):
+        for name in ("%s_%s_%s" % (said, before, word), ("%s_%s_%s" % (said, before, word)).upper(),
+                     "%s_x_%s_%s" % (said, before, word), "db_%s_%s_%s" % (said, before, word)):
+            assert name_class(name) == "credential", name
+    typed = "secret_%s_%s = \"a-value-long-enough\"" % (before, word)
+    assert "a-value-long-enough" not in shown(typed, secrets=())
 
 
 def test_the_harmless_list_is_exactly_what_was_decided():

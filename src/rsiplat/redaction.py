@@ -131,6 +131,11 @@ BENIGN_BEFORE = {
 #: Alone it is the shell's working directory and names nothing.
 PWD_PLACES = frozenset({
     "old", "cur", "current", "orig", "original", "prev", "previous", "start", "initial", "base", "work", "working"})
+#: Words that say a name is about a secret wherever they stand in it. With one
+#: of these anywhere before the last component, the harmless list does not
+#: apply: ``secret_cache_key``, ``private_sort_key``, ``api_index_token``.
+SECRET_WORDS = (CREDENTIAL_WORDS - {"key", "token"}) | frozenset({
+    "private", "api", "access", "master", "signing", "hmac", "pwd", "passphrase"})
 #: A cookie is a credential by another name, wherever the word stands.
 COOKIE_WORDS = frozenset({"cookie", "cookies"})
 #: What makes a name with ``proxy`` in it a *network* proxy setting:
@@ -257,11 +262,18 @@ def name_class(name: str) -> str | None:
     if COOKIE_WORDS.intersection(parts):
         return SESSION
     last, before = parts[-1], parts[-2] if len(parts) > 1 else ""
-    if before in BENIGN_BEFORE.get(last, ()):
+    # A harmless word excuses a ``key`` or ``token`` only in a name that says
+    # nothing secret elsewhere: ``secret_cache_key`` was masked at 805fffd0 and
+    # shown once ``cache`` was listed, the one name in that change that went
+    # from hidden to shown.
+    said_secret = any(part in SECRET_WORDS or part.endswith(GLUED_WORDS) for part in parts[:-1])
+    if before in BENIGN_BEFORE.get(last, ()) and not said_secret:
         return None
     if last in CREDENTIAL_WORDS or last.endswith(GLUED_WORDS):
         return CREDENTIAL
-    if before and last.endswith("pwd") and before not in PWD_PLACES:
+    # ``pwd`` after a place word is a directory only when that is the whole
+    # name (``OLD_PWD``); ``DB_OLD_PWD`` is a database's previous password.
+    if last.endswith("pwd") and len(parts) > 1 and not (len(parts) == 2 and before in PWD_PLACES):
         return CREDENTIAL
     if "proxy" in parts or "proxies" in parts:
         if len(parts) == 1 or NETWORK_WORDS.intersection(parts):

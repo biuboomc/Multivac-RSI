@@ -45,6 +45,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 **不显示凭据。** 命令和参数按原文显示——这正是目的——但先过 `rsiplat.redaction`：
 按值去掉本进程手里的每个密钥，按名字去掉「名字说自己是凭据或网络代理」的那个位置上的值
 （赋值、`--flag`、带引号的字段、请求头、URL 里的用户信息）。摘要里的 `masked` 只记「哪个名字、几次」，从不记值。
+这个计数只能发现遮多了，发现不了遮少了：没被遮的密钥不会出现在任何计数里。判定规则和它保证不了的写法见 [Monitor 控制台 · 命令原文与脱敏](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)。
 
 **不编位置。** `where.how_known` 只有三个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`unknown`。
 今天只有循环步本身是 `recorded`；工具调用上没有任何地方记位置，所以最多是 `time_window`。界面可以画 `time_window`，但必须画得和 `recorded` 不一样。
@@ -86,5 +87,6 @@ def my_engine(records, trace):
 
 - **运行进行中的新鲜度。** 会话存档在会话结束时才写，中途的快照最快 5 分钟一份，所以时间线目前说的是「已经存档的部分」。
 - **位置。** 只有配置了循环的运行才有循环步；由 Agent 自己决定顺序的运行，所有行的位置都是 `unknown`。
+- **codex 和 Claude Code 的模型回复没有起始时刻。** 这两个引擎的记录只在回复写下时留一个时刻，`model_turn` 行的 `started_at` 是 `null`、`duration_s` 也就没有（五个验收运行上实测：codex 0/281、Claude Code 0/75 有起始时刻；dsh、pi、opencode 全部有）。不要拿它们和另三个引擎比回复耗时。
 - **Gate 操作的耗时和参数。** 审计文件只记一个时刻和 `has_argv`，没有耗时，也没有参数原文。
 - **评测侧主机自己的账本**（`evaluator_host/ledger.jsonl`）和子代理内部的工具调用，还没读。
