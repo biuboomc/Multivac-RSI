@@ -6,6 +6,8 @@ import time
 import pytest
 
 from rsiplat.budget import LedgerKind
+from rsiplat.compute import gateway as gateway_module
+from rsiplat.compute import lease as lease_module
 from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
 from rsiplat.host import Host
 
@@ -46,15 +48,61 @@ def test_local_exec_timeout_marks_timed_out(host: Host):
         assert res.timed_out and not res.ok
 
 
-def test_lease_wallclock_timeout_is_billed(host: Host):
+class _HandClock:
+    """``time`` as the gateway and the lease record see it, with a monotonic clock moved by hand.
+
+    A lease's deadline is the moment it turned READY plus ``timeout_s``, read
+    from ``time.monotonic``. On the local backend ``request`` itself turns the
+    lease READY, so with the real clock a one-second lease had to be looked at
+    again within one second of ``request`` returning, or it was TIMEOUT before
+    anyone saw it READY -- which a busy host does not promise. Here time moves
+    only when the test says so; everything else on ``time`` is the real thing.
+
+    Under this clock only a receipt's ``held_s`` (and the ledger's ``wall_s``)
+    means anything; do not assert the rest. Every state before READY is
+    stamped at the same instant, and ``durations()`` looks for a strictly
+    later stamp, so ``queued_s`` and ``provisioning_s`` each fall back to the
+    whole held time (1.2 here, for a lease that never queued). The backend's
+    own usage (``usage.wall_s``) comes from its own clock, and the record's
+    ``created_at`` from a ``default_factory`` bound to the real
+    ``time.monotonic`` when the class was defined -- neither moves with this.
+    """
+
+    def __init__(self):
+        self.now = time.monotonic()
+
+    def monotonic(self):
+        return self.now
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def test_lease_wallclock_timeout_is_billed(host: Host, monkeypatch):
+    clock = _HandClock()
+    for module in (gateway_module, lease_module):
+        monkeypatch.setattr(module, "time", clock)
     ctx = host.agent_context()
     lid = ctx.compute.request(LeaseSpec(role=Role.ENV, image="x", timeout_s=1))
-    ctx.compute.wait(lid)
-    time.sleep(1.2)
+    # READY before its deadline, however long this host took to get here.
+    # ``state`` and not ``wait``: on a clock that does not move, a wait that
+    # never saw READY would never reach its own deadline either.
+    assert ctx.compute.state(lid) == LeaseState.READY
+    # Short of the deadline nothing is closed or billed.
+    clock.advance(0.9)
+    assert host.gateway.sweep() == []
+    assert ctx.compute.state(lid) == LeaseState.READY
+    assert not host.ledger.of_kind(LedgerKind.LEASE)
+    # Past it, the sweep times the lease out and bills the time it was held.
+    clock.advance(0.3)
     assert host.gateway.sweep() == [lid]
     assert ctx.compute.state(lid) == LeaseState.TIMEOUT
-    entry = host.ledger.of_kind(LedgerKind.LEASE)[-1]
+    entry, = host.ledger.of_kind(LedgerKind.LEASE)
     assert entry.charged and "TIMEOUT" in entry.note
+    assert entry.wall_s == pytest.approx(1.2)
     with pytest.raises(RuntimeError):
         ctx.compute.exec(lid, ["echo"], timeout_s=1)
 
