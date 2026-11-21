@@ -882,9 +882,11 @@ prints the inferred calls alone; not with --rows, --survey or --no-inferred`, ex
 leaves inference out. They are inferred, not recorded: no row changes, and a view must draw them apart
 from recorded steps. The rules were checked on a sample before being turned on. Where they cannot tell
 they say unknown rather than guess. Inference is on only for the five engines checked (claude-code,
-codex, dsh, opencode, pi), not all checked equally, and only while the rule files and the input they
-read are the ones checked; otherwise the summary says why it is off. How they were checked — on a sample
-of 750 calls in which 150 could not be labelled — with the numbers and what they cannot tell, is in
+codex, dsh, opencode, pi), not all checked equally, and only while the three files the measurement is
+bound to are byte for byte the ones checked: the rules, the file that says what they read, and the
+canary that holds the chain in front of them steady. Otherwise the summary says why it is off, naming
+the file when a file is what changed. How they were checked — on a sample of 750 calls in which 150
+could not be labelled — with the numbers and what they cannot tell, is in
 [activity](ACTIVITY.md#推断上线前核对了什么) under 推断上线前核对了什么.
 
 Two measured behaviours worth knowing before you trust an empty result. A path
