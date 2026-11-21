@@ -153,8 +153,9 @@ def what_stays_visible(instance, patterns, shapes=ANSWER_SHAPES):
     matches its instance-relative path. The caller is what keeps the condition
     true: an instance holding a link is reported by ``symlink_problems`` and
     then **not asked this question at all**, because the honest answer is not
-    "nothing" but "this scan cannot say". The condition fails loudly: a link to a directory is walked by ``copytree`` but not by
-    ``rglob``, so the copy holds paths this scan never saw (measured on the
+    "nothing" but "this scan cannot say". The condition fails loudly: a link to
+    a directory is walked by ``copytree`` but not by ``rglob``, so the copy
+    holds paths this scan never saw (measured on the
     host's Python 3.10: ``real/answer.json`` hidden, ``link/answer.json``
     delivered).
 
@@ -204,6 +205,13 @@ def symlink_problems(instance, patterns):
     """Every symlink inside an instance, with the reason it is refused.
 
     The reasons and what was measured for each are in :data:`SYMLINK_REASONS`.
+    Each branch below names a **key** and the text is looked up once, at the
+    end: a branch cannot carry its own sentence, because an unknown key raises
+    ``KeyError`` here and a test reads this function's own source and requires
+    every string it appends to be a key of the table. That closes the gap a
+    review measured -- the table was pinned against the pages, the branches
+    were not, so a sixth branch with an inline sentence passed both guards and
+    appeared on no page. Which is the original defect with one more layer.
 
     The evaluation plugin takes the same position wherever it looks at the
     source at all: ``source data must not contain links:``, raised while
@@ -222,18 +230,19 @@ def symlink_problems(instance, patterns):
         try:
             target = path.resolve(strict=True)
         except (OSError, RuntimeError):
-            found.append((relative, SYMLINK_REASONS["broken"]))
+            found.append((relative, "broken"))
             continue
         if target.is_dir():
-            found.append((relative, SYMLINK_REASONS["directory"]))
+            found.append((relative, "directory"))
         elif not str(target).startswith(str(resolved_root) + os.sep):
-            found.append((relative, SYMLINK_REASONS["outside"]))
+            found.append((relative, "outside"))
         elif any(fnmatch.fnmatchcase(target.relative_to(resolved_root).as_posix(), pattern)
                  for pattern in patterns):
-            found.append((relative, SYMLINK_REASONS["hidden"]))
+            found.append((relative, "hidden"))
         else:
-            found.append((relative, SYMLINK_REASONS["plain"]))
-    return found
+            found.append((relative, "plain"))
+    # One lookup for all of them, so an invented reason cannot reach a user.
+    return [(relative, SYMLINK_REASONS[key]) for relative, key in found]
 
 
 def matching(instance, patterns):
@@ -479,7 +488,13 @@ def main(argv=None):
                         " evaluation plugin refuses links wherever it reads the source at all"
                         " (`source data must not contain links:`, while verifying checksums), and"
                         " that only runs when checksums are configured. Replace each link with"
-                        " the file or directory itself."
+                        " the file or directory itself -- or, for a large input shared across"
+                        " instances, put it in the bundle's own data directory, or configure"
+                        " checksums and let the platform refuse links for you. **These instances"
+                        " were not scanned for readable answers** (they are listed in"
+                        " `unscanned`): with a link in the instance this check cannot say what the"
+                        " staged copy will hold, so expect a second, different refusal after you"
+                        " replace the links and run it again."
                         % (len(linked), first,
                            "; ".join("%s %s" % pair for pair in linked[first][:2]),
                            " …" if len(linked) > 1 else ""))

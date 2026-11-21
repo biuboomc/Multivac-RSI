@@ -561,6 +561,34 @@ def test_every_symlink_reason_is_described_for_both_readers(key):
     assert skill, f"no page of the skill says anything like {phrase!r} for {key!r}"
 
 
+def test_a_symlink_branch_can_only_name_a_reason_in_the_table():
+    """The branch → table → page chain, pinned at its first link.
+
+    A review measured the gap this closes: the table was checked against the
+    pages and the **branches** were not, so a sixth branch carrying its own
+    sentence satisfied every guard here and appeared on no page -- the original
+    defect with one more layer. So this reads the function's own source: every
+    string constant it appends must be a key of ``SYMLINK_REASONS``, and every
+    key must be appended by some branch, because a reason the pages describe
+    and nothing can emit is the same bookkeeping error the other way round.
+    """
+    tree = ast.parse((SKILL / "scripts/check_task_bundle.py").read_text(encoding="utf-8"))
+    function = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "symlink_problems")
+    named = set()
+    for node in ast.walk(function):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "append" and node.args):
+            for element in getattr(node.args[0], "elts", []):
+                if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                    named.add(element.value)
+    script = load_check_script()
+    assert named, "no branch names a reason; this test has stopped reading anything"
+    assert named == set(script.SYMLINK_REASONS), (
+        "the branches and the reason table have diverged: %r"
+        % (named ^ set(script.SYMLINK_REASONS),))
+
+
 def test_the_set_of_symlink_reasons_is_the_set_the_pages_cover():
     """The other pin: the universe of reasons, not only the ones listed here.
 
@@ -610,6 +638,11 @@ def test_the_symlink_refusal_reaches_the_output(tmp_path, capsys):
     assert printed["unscanned"] == ["dev-1"]
     assert not [problem for problem in printed["problems"]
                 if "reads like a per-instance answer" in problem], printed["problems"]
+    # And the person reading `problems` has to be told that, not only the
+    # program reading `unscanned`: otherwise they fix the links, run again, and
+    # meet a second refusal they were never warned about.
+    assert [problem for problem in printed["problems"]
+            if "not scanned for readable answers" in problem], printed["problems"]
 
 
 def test_patterning_the_answer_at_both_depths_clears_it(tmp_path, capsys):
