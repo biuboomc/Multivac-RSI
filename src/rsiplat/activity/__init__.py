@@ -41,7 +41,7 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from rsiplat.activity import native
+from rsiplat.activity import block_inputs, inferred, native
 from rsiplat.redaction import (ADDRESS_CLASS, KEY_BLOCK_CLASS, TOKEN_SHAPE_CLASS, SiteAddresses, machine_site_addresses,
                                shown, shown_arguments)
 
@@ -169,8 +169,10 @@ def aim(arguments) -> tuple[str | None, str | None, dict | None]:
 class _Reading:
     """One :func:`read_run`: the rows so far and everything it has to say about them."""
 
-    def __init__(self, run: Path, layer, secrets, site) -> None:
-        self.run, self.layer = run, layer
+    def __init__(self, run: Path, layer, secrets, site, infer: bool = False) -> None:
+        self.run, self.layer, self.infer = run, layer, infer
+        #: ``seq`` -> what the block rules read of that tool call, when it is not the row's own fields.
+        self.for_rules: dict[int, dict] = {}
         if secrets is None:
             from rsiplat import failure_text
             secrets = failure_text.secret_values()
@@ -184,14 +186,15 @@ class _Reading:
         self.traces: list[dict] = []
         self._order = 0
 
-    def text(self, value, limit: int, kind: str) -> str | None:
+    def text(self, value, limit: int, kind: str, tally: Counter | None = None) -> str | None:
         if value is None or value == "":
             return None
-        tally = self.masked.setdefault(kind, Counter())
+        tally = self.masked.setdefault(kind, Counter()) if tally is None else tally
         value = str(value)
         return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit, site=self.site), limit, len(value))
 
-    def output(self, value, kind: str) -> dict | None:
+    def output(self, value, kind: str, tally: Counter | None = None, head_limit: int | None = None,
+               tail_limit: int | None = None) -> dict | None:
         """``{"text", "chars", "cut"}`` for a ``(text, length)`` a reader kept, or None.
 
         ``chars`` is the length of what was recorded; ``cut`` whether the text
@@ -200,25 +203,43 @@ class _Reading:
         if value is None:
             return None
         text, length = value
-        tally = self.masked.setdefault(kind, Counter())
+        tally = self.masked.setdefault(kind, Counter()) if tally is None else tally
+        head_limit = OUTPUT_HEAD if head_limit is None else head_limit
+        tail_limit = OUTPUT_TAIL if tail_limit is None else tail_limit
         if len(text) == length:
             whole = shown(text, secrets=self.secrets, tally=tally, site=self.site)
-            if len(whole) <= OUTPUT_HEAD + OUTPUT_TAIL:
+            if len(whole) <= head_limit + tail_limit:
                 return {"text": whole, "chars": length, "cut": False}
-            left_out = len(whole) - OUTPUT_HEAD - OUTPUT_TAIL
-            return {"text": whole[:OUTPUT_HEAD] + "\n… (%d characters not shown) …\n" % left_out + whole[-OUTPUT_TAIL:],
+            left_out = len(whole) - head_limit - tail_limit
+            return {"text": whole[:head_limit] + "\n… (%d characters not shown) …\n" % left_out + whole[-tail_limit:],
                     "chars": length, "cut": True}
-        head = shown(text, secrets=self.secrets, tally=tally, limit=OUTPUT_HEAD, site=self.site)
+        head = shown(text, secrets=self.secrets, tally=tally, limit=head_limit, site=self.site)
         return {"text": head + "\n… (%d more characters; too long to show its end) …" % (length - len(head)),
                 "chars": length, "cut": True}
 
-    def arguments(self, value, kind: str) -> str | None:
+    def arguments(self, value, kind: str, tally: Counter | None = None, limit: int | None = None) -> str | None:
         """All of a call's arguments as JSON text, redacted leaf by leaf before they are text."""
         if value is None:
             return None
-        tally = self.masked.setdefault(kind, Counter())
-        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT, site=self.site)
-        return _cut(_json(kept), INPUT_LIMIT)
+        tally = self.masked.setdefault(kind, Counter()) if tally is None else tally
+        limit = INPUT_LIMIT if limit is None else limit
+        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=limit, site=self.site)
+        return _cut(_json(kept), limit)
+
+    def as_measured(self, target, input, output) -> dict | None:
+        """What the block rules read of one tool call, at the shape they were measured at (:mod:`.block_inputs`).
+
+        None while the display limits are that shape: then the row's own fields are exactly that. When they
+        differ, the call is redacted again at the measured limits, so a display limit raised or lowered later
+        never changes an inferred answer. What redaction removes the second time is not counted again.
+        """
+        if (TARGET_LIMIT, INPUT_LIMIT, OUTPUT_HEAD, OUTPUT_TAIL) == (
+                block_inputs.INPUT_LIMIT, block_inputs.INPUT_LIMIT, block_inputs.OUTPUT_HEAD, block_inputs.OUTPUT_TAIL):
+            return None
+        scratch: Counter = Counter()
+        return {"target": self.text(target, block_inputs.INPUT_LIMIT, TOOL, scratch),
+                "input": self.arguments(input, TOOL, scratch, block_inputs.INPUT_LIMIT),
+                "output": self.output(output, TOOL, scratch, block_inputs.OUTPUT_HEAD, block_inputs.OUTPUT_TAIL)}
 
     def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
             engine=None, model=None, generation=None, target=None, target_kind=None, input=None,
@@ -241,6 +262,8 @@ class _Reading:
         }
         self._order += 1
         row["_at"], row["_order"] = at, self._order
+        if kind == TOOL and self.infer:
+            row["_as_measured"] = self.as_measured(target, input, output)
         self.rows.append(row)
         return row
 
@@ -516,6 +539,9 @@ def _settle(reading: _Reading, spans: list) -> None:
         row["seq"] = seq
         at = row.pop("_at")
         row.pop("_order")
+        measured = row.pop("_as_measured", None)
+        if measured is not None:
+            reading.for_rules[seq] = measured
         if row["where"]["how_known"] == RECORDED or not spans:
             continue
         inside = [span for span in spans if span["started"] <= at <= span["until"]]
@@ -527,7 +553,7 @@ def _settle(reading: _Reading, spans: list) -> None:
 
 
 def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | None = None,
-             site: SiteAddresses | None = None) -> dict:
+             site: SiteAddresses | None = None, infer: bool = True) -> dict:
     """Everything recorded about what ``run`` did, as rows of :data:`SCHEMA` in time order.
 
     ``layer`` is passed by a caller that knows it (a child run is a run
@@ -548,9 +574,15 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     under ``key_blocks``, by the label of their BEGIN line; credentials of a
     published shape under ``token_shapes``, by their kind (``github``, ``jwt``, ...); and
     ``site_addresses`` says whether this machine's site profile was read.
+
+    With ``infer`` (the default) the answer also has ``inferred``: which of
+    the three blocks each tool call was doing, by rule, beside the rows and
+    never in them (:mod:`rsiplat.activity.inferred`); its calls point at rows
+    by ``seq`` of this answer only. ``summary["inferred"]`` counts them. The
+    rows are the same with and without it.
     """
     run = Path(run)
-    reading = _Reading(run, layer, secrets, site)
+    reading = _Reading(run, layer, secrets, site, infer)
     for archive, generation in trace_archives(run):
         _read_trace(reading, archive, generation)
     gate = _read_gate(reading)
@@ -579,7 +611,7 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
                 else:
                     names = into["by_name"].setdefault(key[0], {})
                     names[key[1]] = names.get(key[1], 0) + found
-    return {
+    answer = {
         "schema": SCHEMA, "run": run.name, "rows": reading.rows,
         "summary": {
             "rows": len(reading.rows), "kinds": {kind: kinds.get(kind, 0) for kind in KINDS},
@@ -588,6 +620,10 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
             "unread": reading.unread, "masked": masked,
         },
     }
+    if infer:
+        answer["inferred"] = inferred.infer(reading.rows, reading.for_rules)
+        answer["summary"]["inferred"] = inferred.counts(answer["inferred"], reading.rows)
+    return answer
 
 
 def run_directories(root: Path) -> Iterator[Path]:
@@ -625,7 +661,7 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None, site: SiteAddres
     for run in run_directories(Path(root)):
         runs += 1
         try:
-            summary = read_run(run, secrets=secrets, site=site)["summary"]
+            summary = read_run(run, secrets=secrets, site=site, infer=False)["summary"]
         except Exception as error:  # noqa: BLE001 - a survey reports what it could not read
             failed += 1
             unread[("(the whole run)", "reading it raised " + type(error).__name__)] += 1

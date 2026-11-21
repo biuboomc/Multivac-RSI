@@ -12,6 +12,13 @@ catch every shape (docs/ACTIVITY.md); thinking is long. ``--show-output`` and
 ``--show-thinking`` print them. What the Agent said is printed: it is the
 conversation of the run.
 
+The summary also says, under ``inferred``, which of the three blocks
+(observe / change / experiment) the tool calls were doing as far as a rule
+can tell, how many it left unknown and which engines it is off for; those
+are inferred, not recorded (docs/ACTIVITY.md). ``--inferred`` prints the
+inferred calls instead, one JSON object per line, each pointing at its row
+by ``seq``; ``--no-inferred`` leaves inference out.
+
 ``--survey`` takes a runs root instead and reports how well every run under
 it can be read -- per engine, what its reader read and what it could not --
 as counts, with no row's content.
@@ -47,20 +54,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--show-output", action="store_true", help="with --rows, print what each tool gave back")
     parser.add_argument("--show-thinking", action="store_true", help="with --rows, print the Agent's plain-text thinking")
     parser.add_argument("--layer", type=int, default=None, help="the layer this run is, when the caller knows")
+    parser.add_argument("--inferred", action="store_true",
+                        help="print the inferred calls, one JSON object per line (inferred by rule, not recorded)")
+    parser.add_argument("--no-inferred", action="store_true", help="leave the inferred blocks out")
     args = parser.parse_args(argv)
     if not args.run.is_dir():
         parser.error("not a directory: %s" % args.run)
+    if args.inferred and (args.rows or args.survey or args.no_inferred):
+        parser.error("--inferred prints the inferred calls alone; not with --rows, --survey or --no-inferred")
     if args.survey:
         sys.stdout.write(json.dumps(survey(args.run), ensure_ascii=False, indent=2) + "\n")
         return 0
-    answer = read_run(args.run, layer=args.layer)
-    if args.rows:
+    answer = read_run(args.run, layer=args.layer, infer=args.inferred or not (args.no_inferred or args.rows))
+    if args.inferred:
+        for call in answer["inferred"]["calls"]:
+            sys.stdout.write(json.dumps(call, ensure_ascii=False) + "\n")
+    elif args.rows:
         for row in answer["rows"]:
             if args.kind in (None, row["kind"]):
                 row = folded(row, show_output=args.show_output, show_thinking=args.show_thinking)
                 sys.stdout.write(json.dumps(row, ensure_ascii=False) + "\n")
     else:
-        sys.stdout.write(json.dumps({"schema": answer["schema"], "run": answer["run"], **answer["summary"]},
+        summary = dict(answer["summary"])
+        if "inferred" in answer:
+            # What the section says about itself, with the counts in place of the list of calls.
+            summary["inferred"] = {**{key: value for key, value in answer["inferred"].items() if key != "calls"},
+                                   **summary["inferred"]}
+        sys.stdout.write(json.dumps({"schema": answer["schema"], "run": answer["run"], **summary},
                                     ensure_ascii=False, indent=2) + "\n")
     return 0
 
