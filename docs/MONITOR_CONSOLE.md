@@ -50,6 +50,39 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 
 监控读取端缺少数据时返回缺失/未知，不修复账本、不重启运行、不刷新Broker去触发评分，也不把UI展示变成新的Agent决策。摘要目前是结构化事件投影，未调用额外LLM。真实N层RSI、GPU遥测采集、统计显著性推断不作为本次已完成项。
 
+## 命令原文与脱敏：屏幕上的内容不能当作可以外传的
+
+控制台（终端界面和网页）显示平台在租约上执行的命令原文，`rsiplat.activity` 的时间线还显示 Agent 调用工具时给的参数原文。
+显示之前都先经过 `rsiplat.redaction`，但**这层脱敏是部分的**：它挡住的是常见写法，挡不住所有写法。
+所以控制台上的命令、参数和时间线**不应该被当作可以截图、复制给别人的内容**；要外传，先自己看一遍。
+
+脱敏只有两条规则。
+
+**按值。** 去掉渲染进程**自己**持有的每一个密钥值（`rsiplat.failure_text.secret_values()`：读的是控制台这个进程的环境），出现在哪里都去掉。
+控制台不是控制器，通常不持有运行自己的密钥，所以这一条对运行的密钥往往什么都不做。
+
+**按名字。** 一个位置的名字说它装的是凭据或网络代理，就把那个位置上的值换成 `[REDACTED]`。
+位置包括：赋值（`NAME=值`、`name = "值"`）、长选项（`--name 值`、`--name=值`）、带引号的字段（`"name": "值"`）、
+请求头（`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`，以及带连字符的名字如 `X-Api-Key`；遮整段值，不管前面是什么方案词）、
+`curl -u` / `curl --user` 的密码部分，和 URL 里 `user:密码@` 的密码部分。一个值里面的位置（`RUN="API_KEY=..."`、`--build-arg HF_TOKEN=...`）也读。
+名字怎么判：按 `_`、`-`、`.` 和大小写交界拆成几段，
+- 最后一段是 `key`、`token`、`secret`、`password`、`passwd`、`credential(s)`、`auth`、`authorization`、`bearer`、`apikey`，或者以 `password`、`passwd`、`token`、`secret`、`apikey`、`credential` 结尾（`PGPASSWORD`）——是凭据；
+  但 `key` / `token` 前面那一段若在**已知无害名单**里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在 `rsiplat.redaction.BENIGN_BEFORE`），不算；单独一个小写的 `key` 也不算。
+  名单之外的一律算：`RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY`、一个没人见过的 `FOO_KEY` 都会被遮；
+- 最后一段以 `pwd` 结尾、前面还有一段（`MYSQL_PWD`、`DB_PWD`）是密码，除非前面那段说它是目录（`OLD_PWD`）；单独的 `PWD`、`OLDPWD` 不算；
+- 任何一段是 `cookie` 是会话凭据；
+- 有 `proxy` 一段、并且另有一段是网络词（`http`、`https`、`no`、`all`、`url`、`host`、`driver`、`scope` ……）是代理设置；单独一个 `proxy` 只在值是地址时才算。
+
+值短于 6 个字符、或只是一个引用（`$DRIVER_KEY`）时不遮。显示时只截头的地方，被遮的值从它开头就遮，不管它的收尾引号或 `@` 落在截断点的哪一边。
+每次遮了什么，按「哪一类、哪个名字、几次」计数（时间线摘要里的 `masked`），从不记值。一个无害的名字如果开始成片地抹掉时间线，会在这里表现为一个很大的数字。
+
+**它保证不了的**：名字不像凭据、而控制台又不持有那个值的密钥，**照原样显示**。已知的这几类（都钉在 `tests/test_redaction.py` 的 `NOT_BY_NAME` 里）：
+- 名字不说自己是凭据：`export X=<密钥>`、复数 `API_KEYS=<密钥>`（复数故意不算，`sort_keys`、`max_tokens` 是普通代码）；
+- 根本没有名字：位置参数 `tool <密钥>`、`echo <密钥>`、单横线选项 `mysql -p<密钥>`、`sshpass -p <密钥>`，以及贴在任意文本中间的密钥；
+- 请求头名既不是上面四个、也不带连字符：`apikey: <密钥>`；
+- 名字在无害名单里，无论它实际装的是什么：`cache_key=<密钥>`；
+- `--no-` 开头的选项一律当开关读，后面那个词不当它的值：`--no-verify-token <密钥>`。
+
 ## API
 
 - `GET /api/runs`：运行概览、最新事件、资源观测与分数组。

@@ -50,11 +50,87 @@ CREDENTIAL_WORDS = frozenset({
 #: The same, for names written as one word: ``PGPASSWORD``, ``DBPASSWORD``,
 #: ``AUTHTOKEN``, ``clientsecret``. Only the words long enough that nothing
 #: ordinary ends in them -- ``monkey`` and ``hotkey`` end in ``key``. Neither
-#: list has ``pwd`` (it is the shell's working directory far more often than a
-#: password), ``keys`` or ``tokens`` (``sort_keys``, ``max_tokens``): each of
-#: those would blank ordinary code to catch a spelling no recorded command of
-#: this site has used.
+#: list has ``pwd`` (alone it is the shell's working directory; see
+#: :data:`PWD_PLACES`), ``keys`` or ``tokens`` (``sort_keys``, ``max_tokens``):
+#: each of those would blank ordinary code to catch a spelling no recorded
+#: command of this site has used.
 GLUED_WORDS = ("password", "passwd", "token", "secret", "apikey", "credential")
+#: What stands before ``key`` or ``token`` when the name is ordinary code and
+#: not a credential: ``cache_key``, ``primary_key``, ``sort_key``; ``eos_token``,
+#: ``pad_token``. A list of what is known to be harmless and not of what is
+#: known to be secret, on purpose: this platform's own keys are
+#: ``RSI_DRIVER_KEY`` and ``RSI_BRAINBOX_KEY``, and nobody's list of "kinds of
+#: secret key" has ``driver`` or ``brainbox`` in it. Showing a key costs more
+#: than hiding a ``cache_key``, so a name nobody has listed is masked, and the
+#: list grows by evidence: ``best``, ``stem``, ``water`` and ``plan`` are here
+#: because the commands Agents ran on this site used exactly those, and
+#: ``eos`` because they set ``eos_token`` eight times.
+#:
+#: Every entry is a decision to *show* a slot, so it is held to what a
+#: redaction rule is held to: each says why it is harmless, a test fails when
+#: any one is removed, and a test names words that may never be added
+#: (``secret``, ``private``, ``access``, ``api``, ...). Words that look
+#: harmless and are not stay out: ``hash_key`` is as often an HMAC key as a
+#: table's partition key, and ``new_token`` or ``next_token`` is as often a
+#: freshly issued credential as a tokenizer's. Nor does the list need to be
+#: complete -- a harmless name it misses is masked, and the run's summary
+#: counts masked slots by name, so a name that starts blanking a timeline
+#: shows up as one large number.
+BENIGN_BEFORE = {
+    "key": {
+        "cache": "the key a cached entry is stored under",
+        "primary": "a database table's identifying column",
+        "foreign": "a column that refers to another table's row",
+        "composite": "a primary key made of several columns",
+        "natural": "a primary key taken from the data itself",
+        "surrogate": "a primary key made up for the table",
+        "unique": "a column constraint",
+        "partition": "the column or field rows are partitioned by",
+        "shard": "the field records are sharded by",
+        "routing": "the field messages are routed by",
+        "sort": "the field results are ordered by",
+        "sorting": "the field results are ordered by",
+        "order": "the field results are ordered by",
+        "group": "the field records are grouped by",
+        "grouping": "the field records are grouped by",
+        "join": "the column two tables are joined on",
+        "merge": "the column two tables are merged on",
+        "dedup": "the field duplicates are recognised by",
+        "idempotency": "the label that makes a retried request count once; not a secret by design",
+        "row": "a row's address in a wide-column store",
+        "column": "a column's name",
+        "field": "a field's name",
+        "index": "an index's name or position",
+        "dict": "a key in a dictionary",
+        "map": "a key in a map",
+        "lookup": "the value a table is looked up by",
+        "object": "an object's name in a bucket store, a path and not a credential",
+        "bucket": "a bucket's name or the key of an object in it",
+        "record": "the field a record is identified by",
+        "entry": "the field an entry is identified by",
+        "item": "the field an item is identified by",
+        "metric": "a metric's name in a results table",
+        "best": "the name of the best-scoring entry; an Agent's own code on this site (6 times)",
+        "stem": "a layer or file stem used as a key; an Agent's own code on this site (2 times)",
+        "water": "a column name in an Agent's own code on this site (once)",
+        "plan": "a plan's name; an Agent's own code on this site (once)",
+    },
+    "token": {
+        "eos": "a tokenizer's end-of-sequence token; set by Agents on this site 8 times",
+        "bos": "a tokenizer's beginning-of-sequence token",
+        "pad": "a tokenizer's padding token",
+        "unk": "a tokenizer's unknown-word token",
+        "sep": "a tokenizer's separator token",
+        "cls": "a tokenizer's classification token",
+        "mask": "a tokenizer's mask token",
+        "special": "a tokenizer's special tokens",
+    },
+}
+#: ``pwd`` after another word is a password (``MYSQL_PWD``, ``DB_PWD``) unless
+#: that word says it is a directory after all (``OLD_PWD``, ``START_PWD``).
+#: Alone it is the shell's working directory and names nothing.
+PWD_PLACES = frozenset({
+    "old", "cur", "current", "orig", "original", "prev", "previous", "start", "initial", "base", "work", "working"})
 #: A cookie is a credential by another name, wherever the word stands.
 COOKIE_WORDS = frozenset({"cookie", "cookies"})
 #: What makes a name with ``proxy`` in it a *network* proxy setting:
@@ -74,15 +150,40 @@ NETWORK_WORDS = frozenset({
 HEADER_NAMES = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie"})
 
 _COMPONENT = re.compile(r"[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])")
-#: ``NAME=value`` / ``name = "value"``: an identifier, ``=``, one shell word or
-#: one quoted string, all on one line.
+#: A quoted value. It may run over lines (a key file pasted into an assignment
+#: does), and its closing quote is optional. Optional, because a caller that
+#: shows only the head of a text has the rules read only that head
+#: (``limit``): a quoted value whose closing quote lay beyond the cut matched
+#: no alternative at all -- the bare-word one cannot start at a quote -- and
+#: its first ``limit`` characters went to the screen as typed (measured at
+#: 805fffd0: 3991 of a 20000-character value at ``limit=4000``). Every pattern
+#: below that takes a value takes its quoted forms from here, so there is one
+#: place where a value is allowed to end at the cut.
+#:
+#: A quote after ``NAME=`` is not always an opening one. ``grep -v 'TOKEN='
+#: .env; export API_KEY='...'`` closes a pattern there, and read as an opening
+#: quote it pairs with the quote that opens the real key -- so the key itself
+#: was left outside every match and shown (the old one-line value pattern did
+#: this on one line; letting a value span lines made it reach the next line
+#: too). See :func:`shown`'s ``crossing``.
+_QUOTED = r""""[^"]*"?|'[^']*'?"""
+_QUOTED_VALUE = re.compile(_QUOTED)
+#: A slot's name and separator at the very end of a quoted value: ``... API_KEY=``,
+#: ``... --token ``, ``... "token": ``. When a value ends this way, its closing
+#: quote may just as well be the opening quote of that slot's value.
+_OPENS_A_SLOT = re.compile(
+    r"""(?:(?<![A-Za-z0-9_$.\-])([A-Za-z_][A-Za-z0-9_]*)[ \t]?=[ \t]?"""
+    r"""|(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(?:=|[ \t]+)"""
+    r"""|(["'])([A-Za-z_][A-Za-z0-9_\-]*)\3[ \t]*:[ \t]*)\Z""")
+#: ``NAME=value`` / ``name = "value"``: an identifier, ``=``, a quoted string
+#: or one shell word.
 _ASSIGNMENT = re.compile(
-    r"""(?<![A-Za-z0-9_$.\-])([A-Za-z_][A-Za-z0-9_]*)([ \t]?=[ \t]?)("[^"\n]*"|'[^'\n]*'|[^\s;&|"'`()]+)""")
+    r"""(?<![A-Za-z0-9_$.\-])([A-Za-z_][A-Za-z0-9_]*)([ \t]?=[ \t]?)(""" + _QUOTED + r"""|[^\s;&|"'`()]+)""")
 #: ``--name value`` / ``--name=value``.
 _FLAG = re.compile(
-    r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s;&|"'`\-][^\s;&|"'`]*)""")
+    r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)(""" + _QUOTED + r"""|[^\s;&|"'`\-][^\s;&|"'`]*)""")
 #: ``"name": "value"`` / ``'name': 'value'``.
-_FIELD = re.compile(r"""(["'])([A-Za-z_][A-Za-z0-9_\-]*)\1([ \t]*:[ \t]*)("[^"\n]*"|'[^'\n]*')""")
+_FIELD = re.compile(r"""(["'])([A-Za-z_][A-Za-z0-9_\-]*)\1([ \t]*:[ \t]*)(""" + _QUOTED + r""")""")
 #: The name and colon of ``Name: value``, as a header is written on a command line.
 _HEADER_NAME = re.compile(r"""(?<![A-Za-z0-9_\-])([A-Za-z][A-Za-z0-9\-]*):[ \t]*""")
 #: The scheme word some headers put before the credential (``Bearer``, ``Token``, ``Digest``).
@@ -93,9 +194,18 @@ _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9]*[ \t]+")
 #: stamp nearly every wait loop -- has a colon in its argument too (replaying
 #: this site's recorded runs through the unanchored rule masked 40 of them).
 _USER_FLAG = re.compile(
-    r"""(\bcurl\b[^\n;&|]*?[ \t])(-u|--user)(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s;&|"'`]+)""")
+    r"""(\bcurl\b[^\n;&|]*?[ \t])(-u|--user)(=|[ \t]+)(""" + _QUOTED + r"""|[^\s;&|"'`]+)""")
 #: ``scheme://user:password@host``.
-_USERINFO = re.compile(r"""([A-Za-z][A-Za-z0-9+.\-]*://)([^\s/@:"'`]+):([^\s/@"'`]+)@""")
+_USERINFO = re.compile(r"""([A-Za-z][A-Za-z0-9+.\-]*://)([^\s/@:"'`]+):([^\s/@"'`]+)(@)""")
+#: The same with its ``@`` beyond the cut: a URL whose ``user:...`` runs to the
+#: very end of what is read. Looked for only when the text was cut. The ``@``
+#: is the one other closing delimiter a pattern here waits for; the header
+#: rule already runs to the end of what it is given, and nothing else in this
+#: module needs a closing bracket, backquote or heredoc marker to match.
+_USERINFO_CUT = re.compile(r"""([A-Za-z][A-Za-z0-9+.\-]*://)([^\s/@:"'`]+):([^\s/@"'`]+)()\Z""")
+#: What a text must contain to hold any slot at all: every pattern above needs
+#: an ``=``, a ``:`` or a ``--``. Most values have none, and are not read twice.
+_MAY_HOLD_A_SLOT = re.compile(r"[=:]|--")
 #: What an address looks like: a URL, or ``host:port``.
 _ADDRESS = re.compile(r"://|^[A-Za-z0-9.\-]+:\d{2,5}$")
 
@@ -105,10 +215,22 @@ PROXY, CREDENTIAL, SESSION = "proxy", "credential", "session"
 #: starts just inside the limit is seen whole enough to be recognised (and
 #: masked) rather than shown as its first few characters.
 LOOKAHEAD = 256
+#: How deep a value inside a value inside a value is still read
+#: (``RUN="sh -c 'API_KEY=... ./go'"``). Past it the text is left as it is.
+NESTING = 6
+
+
+def _quoted(value: str) -> tuple[str, str, str]:
+    """``(opening quote, what is inside, closing quote)`` of a matched value; a bare word has neither quote."""
+    if value[:1] in ('"', "'"):
+        if len(value) >= 2 and value[-1] == value[0]:
+            return value[0], value[1:-1], value[0]
+        return value[0], value[1:], ""
+    return "", value, ""
 
 
 def _unquoted(value: str) -> str:
-    return value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'" else value
+    return _quoted(value)[1]
 
 
 def _parts(name: str) -> list[str]:
@@ -126,14 +248,20 @@ def name_class(name: str) -> str | None:
     that says both, ``Proxy-Authorization`` or ``proxy_password``, is the
     credential of an authenticated proxy, and reading ``proxy`` first let
     every one of them through. A bare lower-case ``key`` -- the commonest
-    keyword argument there is -- names nothing.
+    keyword argument there is -- names nothing, and neither does a ``key`` or
+    ``token`` that the word before it says is ordinary (:data:`BENIGN_BEFORE`).
     """
     parts = _parts(name)
     if not parts or name.lstrip("-") == "key":
         return None
     if COOKIE_WORDS.intersection(parts):
         return SESSION
-    if parts[-1] in CREDENTIAL_WORDS or parts[-1].endswith(GLUED_WORDS):
+    last, before = parts[-1], parts[-2] if len(parts) > 1 else ""
+    if before in BENIGN_BEFORE.get(last, ()):
+        return None
+    if last in CREDENTIAL_WORDS or last.endswith(GLUED_WORDS):
+        return CREDENTIAL
+    if before and last.endswith("pwd") and before not in PWD_PLACES:
         return CREDENTIAL
     if "proxy" in parts or "proxies" in parts:
         if len(parts) == 1 or NETWORK_WORDS.intersection(parts):
@@ -145,13 +273,15 @@ def masks(name: str, value: str) -> str | None:
     """The class ``name`` gives its slot when ``value`` is one to mask there, else None.
 
     A value is masked when the name asks for it, it is long enough to be a
-    secret, and it is not merely a reference (``$DRIVER_KEY``). The one test
-    of a value's content is for a bare ``proxy``: research text uses the word
-    for a stand-in, so there the value must also be an address.
+    secret, and it is not merely a reference (``$DRIVER_KEY``) or already
+    masked. The one test of a value's content is for a bare ``proxy``:
+    research text uses the word for a stand-in, so there the value must also
+    be an address.
     """
     kind = name_class(name)
     inner = _unquoted(value)
-    if kind is None or len(inner) < failure_text.MIN_SECRET_LENGTH or inner.startswith("$"):
+    if (kind is None or len(inner) < failure_text.MIN_SECRET_LENGTH or inner.startswith("$")
+            or inner.startswith(failure_text.REDACTED)):
         return None
     if kind == PROXY and len(_parts(name)) == 1 and not _ADDRESS.search(inner):
         return None
@@ -175,8 +305,14 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     ran can be megabytes (a whole file passed on the command line; one
     recorded ledger of this site holds 35 MB in 979 entries), and five
     patterns over all of it took ten seconds to show four thousand
-    characters. Secrets are still removed by value from the whole text first,
-    so no cut can leave half of one behind.
+    characters. What a limit does and does not promise: a secret this process
+    holds is removed by value from the whole text before any cut, so the cut
+    cannot leave half of one behind; a value masked by name is masked from
+    where it starts whether or not its end -- its closing quote, the ``@``
+    after a URL's password -- lies within what is read, because every pattern
+    accepts a value that ends at the cut (:data:`_QUOTED`,
+    :data:`_USERINFO_CUT`). A slot whose *name* lies beyond what is read is not
+    looked at, and nothing beyond the limit is shown.
     """
     text = str(text or "")
     if not text:
@@ -193,6 +329,7 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
                 tally[("value",)] += found
                 out = out.replace(secret, failure_text.REDACTED)
 
+    cut = limit is not None and len(out) > max(0, limit) + LOOKAHEAD
     if limit is not None:
         out = out[:max(0, limit) + LOOKAHEAD]
 
@@ -200,102 +337,182 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
         if tally is not None:
             tally[(kind, name.lstrip("-").upper())] += 1
 
-    def assignment(match):
-        name, equals, value = match.group(1), match.group(2), match.group(3)
-        # ``token=make_token(user)`` is a call, not a credential: the value
-        # pattern stops at the parenthesis, which is how it is told apart.
-        called = match.string[match.end():match.end() + 1] == "("
-        # A trailing comma separates arguments and is not part of the value.
-        tail = "," if value.endswith(",") and value[0] not in "\"'" else ""
-        kind = None if called else masks(name, value[:len(value) - len(tail)])
-        if kind is None:
-            return match.group(0)
-        note(kind, name)
-        return name + equals + failure_text.REDACTED + tail
+    def by_name(text, depth=0):
+        if depth > NESTING or not text:
+            return text
 
-    def flag(match):
-        name, gap, value = match.group(1), match.group(2), match.group(3)
-        kind = masks(name, value)
-        if kind is None:
-            return match.group(0)
-        note(kind, name)
-        return name + gap + failure_text.REDACTED
+        def inside(value):
+            """A value that is not itself masked, read again for the slots inside it.
 
-    def field(match):
-        quote, name, colon, value = match.group(1), match.group(2), match.group(3), match.group(4)
-        kind = masks(name, value)
-        if kind is None:
-            return match.group(0)
-        note(kind, name)
-        return quote + name + quote + colon + value[0] + failure_text.REDACTED + value[-1]
+            ``--build-arg HF_TOKEN=...`` and ``RUN="API_KEY=... ./go"`` each
+            hold a credential inside the value of a slot whose own name says
+            nothing. The outer match used to return its value as typed, and
+            the inner slot was never looked at because the outer had consumed it.
+            """
+            opening, inner, closing = _quoted(value)
+            if not _MAY_HOLD_A_SLOT.search(inner):
+                return value
+            return opening + by_name(inner, depth + 1) + closing
 
-    def headers(text):
-        """Mask a credential header's whole value: to its closing quote, else to the end of the line.
+        def crossing(match, value):
+            """Where to resume when ``value``'s closing quote may open another slot's value, else None.
 
-        The whole value and not one word of it. ``Authorization: Digest
-        username="u", response="..."`` carries its credential four words in,
-        and a rule that masked the first word after ``Bearer`` or ``Basic``
-        left ``Token <key>`` untouched and turned ``ApiKey <key>`` into
-        ``[REDACTED] <key>`` -- worse than nothing, since the line then looks
-        handled. Whether to mask is decided by the first word after an
-        optional scheme word: long enough to be a secret and not a reference.
-        """
-        kept, done = [], 0
-        for match in _HEADER_NAME.finditer(text):
-            name = match.group(1)
-            if match.start() < done or (name.lower() not in HEADER_NAMES and "-" not in name):
-                continue
-            kind = name_class(name)
+            ``grep -v 'TOKEN=' .env; export API_KEY='...'``: read left to right,
+            ``TOKEN=`` takes ``' .env; export API_KEY='`` as its value, and the
+            key after it lies outside every match. Which quote opens and which
+            closes cannot be told from the text, so both readings are taken and
+            whatever either masks is masked: if a quoted value ends with a
+            slot's name (:data:`_OPENS_A_SLOT`) and the value that would
+            follow its closing quote is one that name masks, that value is
+            masked too, and reading resumes after it.
+            """
+            _opening, inner, closing = _quoted(value)
+            if not closing:
+                return None
+            end = _OPENS_A_SLOT.search(inner)
+            if end is None:
+                return None
+            name = end.group(1) or end.group(2) or end.group(4)
+            if name.startswith("--no-"):
+                return None
+            after = _QUOTED_VALUE.match(match.string, match.end() - 1)
+            kind = masks(name, after.group(0))
             if kind is None:
-                continue
-            start = match.end()
-            end = text.find("\n", start)
-            end = len(text) if end < 0 else end
-            opener = text[match.start() - 1] if match.start() and text[match.start() - 1] in "\"'`" else ""
-            if opener:
-                at = start
-                while True:
-                    at = text.find(opener, at, end)
-                    if at < 0 or text[at - 1] != "\\":
-                        break
-                    at += 1
-                end = at if at >= 0 else end
-            rest = text[start:end]
-            scheme = _SCHEME.match(rest)
-            value_at = scheme.end() if scheme else 0
-            words = rest[value_at:].split(None, 1)
-            first = words[0] if words else ""
-            if (len(first) < failure_text.MIN_SECRET_LENGTH or first.startswith("$")
-                    or first.startswith(failure_text.REDACTED)):
-                continue
-            kept.append(text[done:start + value_at] + failure_text.REDACTED)
-            done = end
+                return None
             note(kind, name)
-        kept.append(text[done:])
-        return "".join(kept)
+            return after.end()
 
-    def user_flag(match):
-        before, flag, gap, value = match.group(1), match.group(2), match.group(3), match.group(4)
-        quote = value[0] if value[0] in "\"'" and value[-1] == value[0] and len(value) >= 2 else ""
-        user, colon, password = _unquoted(value).partition(":")
-        if (not colon or len(password) < failure_text.MIN_SECRET_LENGTH or password.startswith("$")
-                or password == failure_text.REDACTED):
-            return match.group(0)
-        note(CREDENTIAL, "USER")
-        return before + flag + gap + quote + user + ":" + failure_text.REDACTED + quote
+        def joined(shown_value, over):
+            """A value as shown, followed by the masked value its closing quote opened, if any."""
+            return shown_value if over is None else shown_value[:-1] + failure_text.REDACTED
 
-    def userinfo(match):
-        if match.group(3).startswith("$") or match.group(3) == failure_text.REDACTED:
-            return match.group(0)
-        note(CREDENTIAL, "URL_USERINFO")
-        return match.group(1) + match.group(2) + ":" + failure_text.REDACTED + "@"
+        def assignment(match):
+            name, equals, value = match.group(1), match.group(2), match.group(3)
+            # ``token=make_token(user)`` is a call, not a credential: the value
+            # pattern stops at the parenthesis, which is how it is told apart.
+            called = match.string[match.end():match.end() + 1] == "("
+            # A trailing comma separates arguments and is not part of the value.
+            tail = "," if value.endswith(",") and value[0] not in "\"'" else ""
+            kind = None if called else masks(name, value[:len(value) - len(tail)])
+            over = None if called else crossing(match, value)
+            if kind is None:
+                return name + equals + joined(inside(value), over), over or match.end()
+            note(kind, name)
+            return name + equals + failure_text.REDACTED + tail, over or match.end()
 
-    out = _ASSIGNMENT.sub(assignment, out)
-    out = _FLAG.sub(flag, out)
-    out = _FIELD.sub(field, out)
-    out = headers(out)
-    out = _USER_FLAG.sub(user_flag, out)
-    out = _USERINFO.sub(userinfo, out)
+        def flag(match):
+            name, gap, value = match.group(1), match.group(2), match.group(3)
+            # ``--no-auth`` switches something off; the word after it is not its value.
+            kind = None if name.startswith("--no-") else masks(name, value)
+            over = crossing(match, value)
+            if kind is None:
+                return name + gap + joined(inside(value), over), over or match.end()
+            note(kind, name)
+            return name + gap + failure_text.REDACTED, over or match.end()
+
+        def field(match):
+            quote, name, colon, value = match.group(1), match.group(2), match.group(3), match.group(4)
+            kind = masks(name, value)
+            over = crossing(match, value)
+            if kind is None:
+                return quote + name + quote + colon + joined(inside(value), over), over or match.end()
+            note(kind, name)
+            opening, _inner, closing = _quoted(value)
+            return quote + name + quote + colon + joined(opening + failure_text.REDACTED + closing, over), \
+                over or match.end()
+
+        def scan(pattern, handler, text):
+            """``pattern.sub(handler, text)``, except that a handler may say where reading resumes."""
+            kept, at = [], 0
+            while True:
+                match = pattern.search(text, at)
+                if match is None:
+                    break
+                piece, resume = handler(match)
+                kept.append(text[at:match.start()])
+                kept.append(piece)
+                at = resume
+            kept.append(text[at:])
+            return "".join(kept)
+
+        def headers(text):
+            """Mask a credential header's whole value: to its closing quote, else to the end of the line.
+
+            The whole value and not one word of it. ``Authorization: Digest
+            username="u", response="..."`` carries its credential four words
+            in, and a rule that masked the first word after ``Bearer`` or
+            ``Basic`` left ``Token <key>`` untouched and turned ``ApiKey
+            <key>`` into ``[REDACTED] <key>`` -- worse than nothing, since the
+            line then looks handled. Whether to mask is decided by the first
+            word after an optional scheme word: long enough to be a secret and
+            not a reference. A value whose closing quote is not in what is
+            read runs to the end of its line, or of the text.
+            """
+            kept, done = [], 0
+            for match in _HEADER_NAME.finditer(text):
+                name = match.group(1)
+                if match.start() < done or (name.lower() not in HEADER_NAMES and "-" not in name):
+                    continue
+                kind = name_class(name)
+                if kind is None:
+                    continue
+                start = match.end()
+                end = text.find("\n", start)
+                end = len(text) if end < 0 else end
+                opener = text[match.start() - 1] if match.start() and text[match.start() - 1] in "\"'`" else ""
+                if opener:
+                    at = start
+                    while True:
+                        at = text.find(opener, at, end)
+                        if at < 0 or text[at - 1] != "\\":
+                            break
+                        at += 1
+                    end = at if at >= 0 else end
+                rest = text[start:end]
+                scheme = _SCHEME.match(rest)
+                value_at = scheme.end() if scheme else 0
+                words = rest[value_at:].split(None, 1)
+                first = words[0] if words else ""
+                if (len(first) < failure_text.MIN_SECRET_LENGTH or first.startswith("$")
+                        or first.startswith(failure_text.REDACTED)):
+                    continue
+                kept.append(text[done:start + value_at] + failure_text.REDACTED)
+                done = end
+                note(kind, name)
+            kept.append(text[done:])
+            return "".join(kept)
+
+        def user_flag(match):
+            before, name, gap, value = match.group(1), match.group(2), match.group(3), match.group(4)
+            opening, inner, closing = _quoted(value)
+            user, colon, password = inner.partition(":")
+            if (not colon or len(password) < failure_text.MIN_SECRET_LENGTH or password.startswith("$")
+                    or password.startswith(failure_text.REDACTED)):
+                return match.group(0)
+            note(CREDENTIAL, "USER")
+            return before + name + gap + opening + user + ":" + failure_text.REDACTED + closing
+
+        def userinfo(match):
+            password = match.group(3)
+            if password.startswith("$") or password.startswith(failure_text.REDACTED):
+                return match.group(0)
+            note(CREDENTIAL, "URL_USERINFO")
+            return match.group(1) + match.group(2) + ":" + failure_text.REDACTED + match.group(4)
+
+        text = scan(_ASSIGNMENT, assignment, text)
+        text = scan(_FLAG, flag, text)
+        text = scan(_FIELD, field, text)
+        text = headers(text)
+        text = _USER_FLAG.sub(user_flag, text)
+        text = _USERINFO.sub(userinfo, text)
+        if cut and depth == 0:
+            # Only where the text really was cut, and only at its very end: a
+            # complete ``http://host:8080`` at the end of a short text is an
+            # address and a port, not a user and half a password.
+            text = _USERINFO_CUT.sub(userinfo, text)
+        return text
+
+    out = by_name(out)
     return out if limit is None else out[:max(0, limit)]
 
 

@@ -6,6 +6,7 @@ from collections import Counter
 
 import pytest
 
+from rsiplat import redaction
 from rsiplat.redaction import masks, name_class, shown, shown_arguments
 from rsiplat.run_facts import command_text
 
@@ -34,6 +35,13 @@ from rsiplat.run_facts import command_text
     ("clientsecret", "credential"), ("SECRETS", "credential"), ("PASSWORDS", "credential"),
     # ...but nothing ordinary: these end in "key", are the working directory, or are plurals of code words.
     ("monkey", None), ("hotkey", None), ("PWD", None), ("OLDPWD", None), ("API_KEYS", None), ("TOKENS", None),
+    # ``pwd`` after another word is a password, unless that word says it is a directory after all.
+    ("MYSQL_PWD", "credential"), ("DB_PWD", "credential"), ("pwd_output", None), ("OLD_PWD", None),
+    # This platform's own keys, and any key nobody has listed as harmless.
+    ("RSI_DRIVER_KEY", "credential"), ("RSI_BRAINBOX_KEY", "credential"), ("tensoris_driver_key", "credential"),
+    ("FOO_KEY", "credential"), ("fooKey", "credential"), ("--foo-key", "credential"),
+    ("access_token", "credential"), ("refresh_token", "credential"), ("id_token", "credential"),
+    ("HF_TOKEN", "credential"),
     # The commonest keyword argument there is.
     ("key", None),
 ])
@@ -175,7 +183,21 @@ KEPT = [
 #: nobody reads the tables above as covering them. A plural of ``key`` would take
 #: ``--sort-keys ascending`` with it, and a name that says nothing has nothing to
 #: be read. Both are still removed when the value is one this process holds.
-NOT_BY_NAME = ["API_KEYS=" + KEY, "OPENAI_ORG=" + KEY]
+#: What the name rule does not catch, on purpose or by its nature. Each of
+#: these is listed in docs/MONITOR_CONSOLE.md ("命令原文与脱敏") as shown as
+#: typed unless the console itself holds the value; keep the two in step.
+NOT_BY_NAME = [
+    # A name that does not say it holds a credential (plurals included: ``sort_keys``, ``max_tokens``).
+    "API_KEYS=" + KEY, "OPENAI_ORG=" + KEY, "export X=" + KEY,
+    # No name at all: a positional argument, an echo, a single-dash option.
+    "tool " + KEY, "echo " + KEY, "mysql -u root -p" + KEY, "sshpass -p " + KEY + " ssh host",
+    # A header whose name is neither one of the four nor hyphenated.
+    "apikey: " + KEY,
+    # A name on the harmless list, whatever it holds.
+    "cache_key=" + KEY,
+    # An option written as a switch: ``--no-...`` never takes a value.
+    "tool --no-verify-token " + KEY,
+]
 
 
 @pytest.mark.parametrize("text", HIDDEN)
@@ -221,3 +243,183 @@ def test_a_header_s_whole_value_is_masked_and_its_neighbours_are_not():
 ])
 def test_a_structure_of_arguments_loses_the_same_shapes(arguments, expected):
     assert shown_arguments(arguments, secrets=()) == expected
+
+
+#: The harmless list, written out here a second time on purpose. Each entry is
+#: a decision to show a slot; removing one from the code, or adding one to it,
+#: without the same change here fails
+#: ``test_the_harmless_list_is_exactly_what_was_decided``.
+HARMLESS = {
+    "key": ("cache", "primary", "foreign", "composite", "natural", "surrogate", "unique", "partition", "shard",
+            "routing", "sort", "sorting", "order", "group", "grouping", "join", "merge", "dedup", "idempotency",
+            "row", "column", "field", "index", "dict", "map", "lookup", "object", "bucket", "record", "entry",
+            "item", "metric", "best", "stem", "water", "plan"),
+    "token": ("eos", "bos", "pad", "unk", "sep", "cls", "mask", "special"),
+}
+#: Words that may never stand on the harmless list: before ``key`` or
+#: ``token`` each of them names a secret. ``secret_key`` and ``private_key``
+#: look like configuration names, which is exactly why they are pinned.
+NEVER_HARMLESS = {
+    "key": ("secret", "private", "access", "api", "master", "signing", "sign", "encryption", "encrypt", "decryption",
+            "hmac", "hash", "session", "client", "service", "license", "ssh", "gpg", "pgp", "deploy", "auth",
+            "driver", "brainbox", "openai", "anthropic", "account", "app", "admin", "root", "user", "aws", "gcp",
+            "azure", "jwt", "webhook", "bot", "consumer", "subscription", "tensoris", "foo"),
+    "token": ("access", "refresh", "id", "auth", "bearer", "session", "api", "hf", "github", "gitlab", "slack",
+              "csrf", "jwt", "oauth", "personal", "bot", "service", "user", "admin", "new", "next", "page",
+              "registry", "npm", "pypi", "deploy", "driver", "foo"),
+}
+
+
+def test_the_harmless_list_is_exactly_what_was_decided():
+    assert {word: set(listed) for word, listed in redaction.BENIGN_BEFORE.items()} == \
+        {word: set(listed) for word, listed in HARMLESS.items()}
+    for word, listed in redaction.BENIGN_BEFORE.items():
+        for before, why in listed.items():
+            assert isinstance(why, str) and len(why) > 10, (word, before)
+
+
+@pytest.mark.parametrize("word,before", sorted((word, before) for word, listed in NEVER_HARMLESS.items()
+                                               for before in listed))
+def test_a_word_that_names_a_secret_never_excuses_a_key(word, before):
+    assert before not in redaction.BENIGN_BEFORE.get(word, {})
+    for name in (before + "_" + word, (before + "_" + word).upper(), before + word.capitalize(),
+                 "--" + before + "-" + word, "RSI_" + (before + "_" + word).upper()):
+        assert name_class(name) == "credential", name
+    typed = "%s_%s = \"a-value-long-enough\"" % (before, word)
+    assert "a-value-long-enough" not in shown(typed, secrets=())
+
+
+@pytest.mark.parametrize("word,before", sorted((word, before) for word, listed in HARMLESS.items()
+                                               for before in listed))
+def test_every_listed_harmless_name_is_left_alone_in_every_spelling(word, before):
+    """Each member of the list, through the classifier and through the rule: a list is only what is tested of it."""
+    for name in (before + "_" + word, (before + "_" + word).upper(), before + word.capitalize(),
+                 "--" + before + "-" + word):
+        assert name_class(name) is None, name
+    typed = "%s_%s = \"a-value-long-enough\"" % (before, word)
+    assert shown(typed, secrets=()) == typed
+    # The same word before anything else is no excuse: ``cache_password`` is a password.
+    assert name_class(before + "_password") == "credential"
+
+
+@pytest.mark.parametrize("text", [
+    "MYSQL_PWD=" + KEY, "DB_PWD=" + KEY, "RSI_DRIVER_KEY=" + KEY, "RSI_BRAINBOX_KEY=" + KEY,
+    "tensoris_driver_key=" + KEY, "FOO_KEY=" + KEY,
+    "export OPENAI_API_KEY=\"%s\"" % KEY, "KEY=" + KEY, "tool --foo-key " + KEY,
+    # A slot inside the value of a slot whose own name says nothing.
+    "docker build --build-arg HF_TOKEN=%s ." % KEY, "docker build --build-arg \"HF_TOKEN=%s\" ." % KEY,
+    "RUN=\"API_KEY=%s ./go\"" % KEY, "CMD='tool --token %s --verbose'" % KEY,
+    "ENTRY=\"curl -H 'Authorization: Token %s' https://x.invalid\"" % KEY,
+    "{\"cmd\": \"env DB_PASSWORD=%s psql\"}" % KEY,
+    "OUTER=\"MIDDLE='INNER_TOKEN=%s'\"" % KEY,
+    # A value that runs over lines is one value.
+    "PRIVATE_KEY=\"-----BEGIN KEY-----\n%s\n-----END KEY-----\"\necho done" % KEY,
+    "{\"private_key\": \"-----BEGIN KEY-----\n%s\n-----END KEY-----\"}" % KEY,
+    # A value whose closing quote never comes is still a value.
+    "API_KEY=\"" + KEY, "--api-key '" + KEY, "{\"api_key\": \"" + KEY, "curl -u \"alice:" + KEY,
+    # A switch does not make the next slot its value.
+    "tool --no-verify --token " + KEY,
+    # A quote that closes a pattern, read as one that opens a value: the key
+    # after it lay outside every match (the first two on one line already at
+    # 805fffd0; the next line once values were let span lines).
+    "grep -v 'TOKEN=' .env; export API_KEY='%s'" % KEY, "grep -v 'FOO=' .env; export API_KEY='%s'" % KEY,
+    "grep -v 'COOKIE=' .env\nexport API_KEY='%s'" % KEY, "grep -v 'FOO=' .env\nexport API_KEY='%s'" % KEY,
+    "grep -v \"TOKEN=\" .env; export API_KEY=\"%s\"" % KEY, "print(\"token=\", t); API_KEY=\"%s\"" % KEY,
+    "grep -e '--token ' log; tool --token '%s'" % KEY, "grep '\"x\": ' f; d = {'y': 1, \"api_key\": \"%s\"}" % KEY,
+    "tool --flag 'a API_KEY=' 'b'; tool --api-key '%s'" % KEY,
+    # The same with a quoted field's name before the misread quote.
+    "jq --arg p '\"api_key\": ' f; cfg = {\"api_key\": '%s'}" % KEY,
+])
+def test_more_ways_a_credential_is_handed_over(text):
+    kept = shown(text, secrets=())
+    assert "FAKE" not in kept and "[REDACTED]" in kept, kept
+    assert shown(kept, secrets=()) == kept
+
+
+@pytest.mark.parametrize("text", [
+    "cache_key=\"user:42:profile\"", "primary_key = \"customer_id\"", "sort_key=created_at_desc",
+    "partition_key=\"2026-11-21\"", "foreign_key='orders.customer_id'", "group_key=\"region/product\"",
+    "row_key = f\"{tenant}#{stamp}\"", "idempotency_key=\"order-12345-attempt-2\"", "best_key = max(scores, key=scores.get)",
+    "stem_key=\"layer4.conv1\"", "plan_key = \"baseline-v2\"", "eos_token=\"<|endoftext|>\"",
+    "tokenizer.pad_token = tokenizer.eos_token", "pad_token=\"<|padding|>\"", "OLD_PWD=/workspace/elsewhere",
+    "tool --no-auth disabled_now", "tool --no-token-check sometimes", "x = \"a: b = c -- d\"",
+])
+def test_ordinary_code_about_keys_and_tokens_is_left_as_typed(text):
+    assert shown(text, secrets=()) == text
+
+
+#: One long value in every form a pattern accepts it in. ``{}`` is where the
+#: value goes; it is 600 characters, longer than the look-ahead, so that for
+#: some limits its end lies beyond what the rules read.
+VALUE = "S" * 600
+FORMS = {
+    "assignment, double-quoted": 'run API_KEY="{}" --go',
+    "assignment, single-quoted": "run API_KEY='{}' --go",
+    "assignment, bare": "run API_KEY={} --go",
+    "assignment, spaced": 'api_key = "{}"\nprint(1)',
+    "flag, double-quoted": 'tool --api-key "{}" file',
+    "flag, single-quoted": "tool --api-key '{}' file",
+    "flag, bare": "tool --api-key {} file",
+    "flag with =, bare": "tool --api-key={} file",
+    "flag with =, double-quoted": 'tool --api-key="{}" file',
+    "field, double-quoted": 'curl -d \'{{"api_key": "{}", "n": 1}}\' https://x.invalid',
+    "field, single-quoted": "cfg = {{'api_key': '{}', 'n': 1}}",
+    "header, double-quoted": 'curl -H "Authorization: Bearer {}" https://x.invalid',
+    "header, single-quoted": "curl -H 'X-Api-Key: {}' https://x.invalid",
+    "header, bare line": "GET / HTTP/1.1\nAuthorization: Token {}\nHost: x.invalid",
+    "header, no scheme": 'curl -H "Authorization: {}" https://x.invalid',
+    "curl -u, double-quoted": 'curl -u "alice:{}" https://x.invalid',
+    "curl -u, single-quoted": "curl -u 'alice:{}' https://x.invalid",
+    "curl -u, bare": "curl -u alice:{} https://x.invalid",
+    "curl --user=, bare": "curl --user=alice:{} https://x.invalid",
+    "curl --user=, double-quoted": 'curl --user="alice:{}" https://x.invalid',
+    "URL user-info": "git clone https://alice:{}@example.invalid/repo.git",
+    "URL user-info, port and fragment": "pip install git+https://alice:{}@example.invalid:8443/r.git#egg=r",
+    "URL user-info, quoted": 'git remote add o "https://alice:{}@example.invalid/r.git"',
+    "after a quote that closes a pattern": "grep -v 'TOKEN=' .env; export API_KEY='{}'",
+    "slot inside a double-quoted value": 'RUN="API_KEY={} ./go" make',
+    "slot inside a flag's value": "docker build --build-arg HF_TOKEN={} .",
+    "value over several lines": 'PRIVATE_KEY="-----BEGIN-----\n{}\n-----END-----"\necho done',
+}
+
+
+@pytest.mark.parametrize("form", sorted(FORMS))
+def test_no_cut_shows_the_head_of_a_value_masked_by_name(form):
+    """Every limit, for every form of value: the property the limit test's name states.
+
+    That test tried every limit on a bare value and on a secret held by value,
+    and a quoted value was cut open all the same: with its closing quote
+    beyond what the rules read, no alternative of the pattern matched and the
+    first ``limit`` characters of the value were shown. So this is the set of
+    alternatives, each cut at every position.
+    """
+    text = FORMS[form].format(VALUE)
+    whole = shown(text, secrets=())
+    assert "SSSS" not in whole and "[REDACTED]" in whole, whole
+    for limit in range(0, len(text) + 2):
+        kept = shown(text, secrets=(), limit=limit)
+        assert len(kept) <= limit
+        assert "SSSS" not in kept, (form, limit, kept[-60:])
+    # Past the end of the text a limit changes nothing.
+    assert shown(text, secrets=(), limit=len(text) + redaction.LOOKAHEAD) == whole
+    # And the structure's own cut is the same cut.
+    for limit in (40, 300, 700):
+        assert "SSSS" not in str(shown_arguments({"command": text, "n": 1}, secrets=(), limit=limit))
+
+
+def test_a_slot_inside_a_value_is_masked_once_and_counted_once():
+    tally = Counter()
+    kept = shown('RUN="tool --token %s" OUT=\'API_KEY=%s\'' % (KEY, KEY), secrets=(), tally=tally)
+    assert kept == 'RUN="tool --token [REDACTED]" OUT=\'API_KEY=[REDACTED]\''
+    assert dict(tally) == {("credential", "TOKEN"): 1, ("credential", "API_KEY"): 1}
+    # Nesting deeper than is read is left as typed rather than recursed into without end.
+    deep = "a=" * 5000 + "x"
+    assert shown(deep, secrets=()) == deep
+
+
+def test_a_complete_address_at_the_end_of_a_short_text_is_not_half_a_password():
+    """The rule for a URL cut inside its password applies only where the text was cut."""
+    for text in ("curl http://localhost:8080", "wget https://example.invalid:8443/path", "open http://user:8080"):
+        assert shown(text, secrets=()) == text
+        assert shown(text, secrets=(), limit=len(text)) == text
+        assert shown(text, secrets=(), limit=4000) == text
