@@ -213,8 +213,8 @@ STILL_SHOWN_IN_OUTPUT = [
     # 1. No name beside it: a bare line, a token in a table, the Agent repeating what it read.
     # Of no published shape: a credential with a known prefix is hidden (TOKEN_SHAPES below).
     KEY + "\n", "| API key | " + KEY + " |", "The key in that file is " + KEY + ".",
-    # 2. A space between the name and the value: ``.netrc``.
-    "machine example.invalid login me password " + KEY,
+    # 2. A space between the name and the value, in a sentence and not as netrc writes it.
+    "The password " + KEY + " still works.",
     # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
     "data:\n  api_key: " + KEY, "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
     # 4. A dot in the name whose last part is not exactly a credential word.
@@ -836,4 +836,25 @@ def test_a_dotted_name_ending_in_a_credential_word_is_masked(text, name):
     "user.password=$PASS", "cfg.secret=abc", "a.password == b.password",
 ])
 def test_a_dotted_name_that_is_not_a_credential_slot_is_left_as_written(text):
+    assert shown(text, secrets=()) == text
+
+
+@pytest.mark.parametrize("text", [
+    "machine example.invalid login me password " + KEY,
+    "machine example.invalid\n  login me\n  password " + KEY + "\n",
+    "default login anonymous password " + KEY,
+    "passwd " + KEY,
+])
+def test_a_netrc_password_is_masked(text):
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    assert KEY not in kept and "[REDACTED]" in kept, kept
+    assert dict(tally) == {(redaction.CREDENTIAL, "NETRC_PASSWORD"): 1}
+
+
+@pytest.mark.parametrize("text", [
+    "the password reset link", "Password protected archive", "a password manager", "  password $NETRC_PASS",
+    "check the login form and password field", "login me password", "password",
+])
+def test_password_as_a_word_in_prose_is_left_as_written(text):
     assert shown(text, secrets=()) == text

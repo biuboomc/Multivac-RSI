@@ -218,6 +218,13 @@ _DOTTED_ASSIGNMENT = re.compile(
     r"""(?<![A-Za-z0-9_$.\-])((?:[A-Za-z_][A-Za-z0-9_\-]*\.)+"""
     r"""(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?))"""
     r"""([ \t]*=[ \t]*)(""" + _QUOTED + r"""|[^\s;&|"'`()]+)""", re.I)
+#: ``.netrc``: ``password <value>`` after ``login <user>`` on the same line,
+#: or at the start of a line. Lower-case only, as netrc writes it: a word and
+#: a space is how prose runs (a looser "credential word, space, value" form
+#: matched 839 places in this site's 104037 shown text fields, all of them
+#: prose like "key insight" and "token budget"); this one matches none.
+_NETRC = re.compile(r"""(?m)((?:(?<![A-Za-z0-9_\-.])login[ \t]+\S+[ \t]+|^[ \t]*)(?:password|passwd))([ \t]+)"""
+                    r"""([^\s"'`]+)""")
 #: ``--name value`` / ``--name=value``.
 _FLAG = re.compile(
     r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)(""" + _QUOTED + r"""|[^\s;&|"'`\-][^\s;&|"'`]*)""")
@@ -803,6 +810,14 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             note(kind, name)
             return name + equals + failure_text.REDACTED, match.end()
 
+        def netrc(match):
+            lead, gap, value = match.group(1), match.group(2), match.group(3)
+            kind = masks("password", value)
+            if kind is None:
+                return match.group(0), match.end()
+            note(kind, "NETRC_PASSWORD")
+            return lead + gap + failure_text.REDACTED, match.end()
+
         def flag(match):
             name, gap, value = match.group(1), match.group(2), match.group(3)
             # ``--no-auth`` switches something off; the word after it is not its value.
@@ -904,6 +919,7 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
 
         text = scan(_ASSIGNMENT, assignment, text)
         text = scan(_DOTTED_ASSIGNMENT, dotted, text)
+        text = scan(_NETRC, netrc, text)
         text = scan(_FLAG, flag, text)
         text = scan(_FIELD, field, text)
         text = headers(text)
