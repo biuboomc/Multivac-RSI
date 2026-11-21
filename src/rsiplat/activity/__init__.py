@@ -1,0 +1,611 @@
+"""What a run did, as one timeline: every tool call, every Gate operation, every command, every step.
+
+A run's consoles could show that the Agent "called a tool" and not which tool,
+with what, for how long, or at which point of the loop. None of that was
+missing from the run directory. It sat in four places that nothing read
+together:
+
+* the engine's own session trace -- the tools the Agent itself used -- archived
+  per session and read by :mod:`rsiplat.activity.native`;
+* ``gate_audit.jsonl`` -- what the Agent asked the platform to do;
+* ``ledger.jsonl`` -- the commands the platform ran on a lease;
+* ``monitor_trajectory.jsonl`` and ``loop/steps.jsonl`` -- which step of the
+  loop was running.
+
+:func:`read_run` reads the four and returns them as rows of one format,
+:data:`SCHEMA`, ordered by when they happened. It reads only what a finished
+or running run has already written, starts nothing and writes nothing.
+
+Three things a row never does:
+
+* **Show a credential.** Command lines and arguments are shown as recorded --
+  that is the point -- after :func:`rsiplat.redaction.shown` has
+  removed secrets by value and by name.
+* **Invent where it happened.** ``where.how_known`` says whether a row's place
+  in the loop was ``recorded`` by the platform, matched by ``time_window``
+  against a recorded step, or is ``unknown``. A view may draw a matched place;
+  it must be able to draw it differently from a recorded one.
+* **Hide what it could not read.** A trace whose engine has no reader, a
+  manifest of a format this was not written for, a line that is not JSON, a
+  record kind a reader has never seen: each is counted in the summary with its
+  file, so an empty timeline is never the only sign that something was skipped.
+"""
+from __future__ import annotations
+
+import json
+import re
+import tarfile
+from collections import Counter
+from collections.abc import Iterable, Iterator
+from datetime import datetime, timezone
+from pathlib import Path
+
+from rsiplat.activity import native
+from rsiplat.redaction import shown, shown_arguments
+
+#: The format of one row. A new identifier, so it carries the product's new
+#: package name from the start rather than being renamed with everything else.
+SCHEMA = "multivac_rsi.activity.v1"
+
+#: What a row is.
+TOOL = "tool"                  # a tool the Agent itself used (the engine's trace)
+GATE = "gate"                  # an operation the Agent asked the platform for
+PLATFORM_CMD = "platform_cmd"  # a command the platform ran on a lease
+MODEL_TURN = "model_turn"      # one reply of the model
+LOOP_STEP = "loop_step"        # one step of the configured loop
+KINDS = (TOOL, GATE, PLATFORM_CMD, MODEL_TURN, LOOP_STEP)
+
+#: How a row's place in the loop is known.
+RECORDED, TIME_WINDOW, UNKNOWN = "recorded", "time_window", "unknown"
+
+#: How a row ended. ``open`` has not ended in what was read; ``orphan`` is a
+#: tool result nobody is recorded as having asked for.
+OK, FAILED, DENIED, OPEN, ORPHAN = "ok", "failed", "denied", native.OPEN, native.ORPHAN
+
+#: Where a run keeps a session's archived trace, relative to the run directory.
+#: ``generations/*`` is globbed; a child run is a run directory of its own.
+TRACE_DIRS = ("agent_process/native_trace", "evidence/native_trace")
+GENERATION_TRACE_DIRS = "generations/*/agent_process/native_trace"
+#: The archive of a finished session, then the one written while it ran.
+ARCHIVES = ("session_evidence.tar.gz", "session_evidence_snapshot.tar.gz")
+#: The trace archive's manifest format, as the part after the product's name.
+#: Runs recorded before the product was renamed say ``rsiplat.`` in front of
+#: it and later ones will say the new name; both are the same format, so only
+#: the suffix is compared, here and nowhere else in this package.
+TRACE_FORMAT = "native_trace.v1"
+#: The manifest's name for a member that is the engine's own session file.
+NATIVE_MEMBER = "native_jsonl"
+
+#: The most of a command line, of a tool's arguments, and of an error a row keeps.
+TARGET_LIMIT = 4000
+INPUT_LIMIT = 4000
+ERROR_LIMIT = 300
+
+#: Which argument of a tool call is what it was aimed at, most telling first.
+TARGETS = (
+    ("command", ("command", "cmd", "script")),
+    ("path", ("file_path", "path", "filePath", "filename")),
+    ("url", ("url",)),
+    ("query", ("query", "queries", "pattern")),
+    ("name", ("name",)),
+    ("handle", ("job_id", "session_id")),
+    ("text", ("chars", "input")),
+)
+#: What a model call is named: an ordinary reply, or the engine summarising
+#: its own context to make room (which spends tokens like any other call).
+REPLY, COMPACTION = native.REPLY, native.COMPACTION
+#: Trajectory events that each record one step of the loop
+#: (:data:`rsiplat.run_facts.STEP_EVENTS`): a declared operation announces its
+#: start, the harness's own evaluation is written when it ends.
+STEP_STARTED, FRAMEWORK_EVALUATION = "loop_step_started", "loop_framework_evaluation"
+#: What the step the harness itself performs is called (as the consoles do).
+FRAMEWORK_STEP = "(harness evaluates)"
+#: Rows that begin at the same instant keep this order: the step, then the
+#: reply, then what the reply asked for.
+_RANK = {LOOP_STEP: 0, MODEL_TURN: 1, GATE: 2, TOOL: 3, PLATFORM_CMD: 4}
+
+
+def same_format(recorded, suffix: str) -> bool:
+    """Whether a recorded format name is ``<product>.<suffix>``, whatever the product was called."""
+    name = str(recorded or "")
+    return name == suffix or name.endswith("." + suffix)
+
+
+def instant(seconds) -> str | None:
+    """An epoch time as ``2026-11-15T10:33:55.100Z``, or None."""
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+        return None
+    moment = datetime.fromtimestamp(seconds, tz=timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (moment.microsecond // 1000)
+
+
+def _cut(text: str, limit: int, whole: int | None = None) -> str:
+    """``text`` at most ``limit`` long, saying how much of the ``whole`` is not shown."""
+    whole = len(text) if whole is None else whole
+    return text if whole <= limit and len(text) <= limit else text[:limit] + "… (+%d chars)" % (whole - limit)
+
+
+def _json(value) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def aim(arguments) -> tuple[str | None, str | None, dict | None]:
+    """A tool call's ``(target, target_kind, more)`` from its recorded arguments.
+
+    ``target`` is the one argument that says what the call was aimed at -- the
+    command, the path, the query -- and ``more`` is all of the arguments, given
+    only when they say more than the target does. Nothing is redacted here.
+    """
+    if arguments is None:
+        return None, None, None
+    if isinstance(arguments, str):
+        return arguments, "text", None
+    if not isinstance(arguments, dict):
+        return _json(arguments), "arguments", None
+    for target_kind, names in TARGETS:
+        for name in names:
+            value = arguments.get(name)
+            if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+                value = ", ".join(value)
+            if isinstance(value, str) and value:
+                return value, target_kind, (arguments if len(arguments) > 1 else None)
+    return (_json(arguments), "arguments", None) if arguments else (None, None, None)
+
+
+class _Reading:
+    """One :func:`read_run`: the rows so far and everything it has to say about them."""
+
+    def __init__(self, run: Path, layer, secrets) -> None:
+        self.run, self.layer = run, layer
+        if secrets is None:
+            from rsiplat import failure_text
+            secrets = failure_text.secret_values()
+        self.secrets = set(secrets)
+        self.rows: list[dict] = []
+        #: What redaction removed, per kind of row: ``("value",)`` or ``(class, NAME)`` -> count.
+        self.masked: dict[str, Counter] = {}
+        self.unread: list[dict] = []
+        self.traces: list[dict] = []
+        self._order = 0
+
+    def text(self, value, limit: int, kind: str) -> str | None:
+        if value is None or value == "":
+            return None
+        tally = self.masked.setdefault(kind, Counter())
+        value = str(value)
+        return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit), limit, len(value))
+
+    def arguments(self, value, kind: str) -> str | None:
+        """All of a call's arguments as JSON text, redacted leaf by leaf before they are text."""
+        if value is None:
+            return None
+        tally = self.masked.setdefault(kind, Counter())
+        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT)
+        return _cut(_json(kept), INPUT_LIMIT)
+
+    def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
+            engine=None, model=None, generation=None, target=None, target_kind=None, input=None,
+            exit_code=None, error=None, tokens=None, source=None, where=None) -> dict:
+        duration = (round(ended - started, 3) if isinstance(started, (int, float)) and isinstance(ended, (int, float))
+                    else None)
+        place = {"round": None, "position": None, "step": None, "phase": None, "attempt_id": None,
+                 "how_known": UNKNOWN}
+        place.update(where or {})
+        row = {
+            "schema": SCHEMA, "seq": None, "run": self.run.name, "layer": self.layer, "generation": generation,
+            "where": place, "who": who, "engine": engine, "model": model or None,
+            "kind": kind, "name": str(name or ""),
+            "target": self.text(target, TARGET_LIMIT, kind), "target_kind": target_kind if target else None,
+            "input": self.arguments(input, kind),
+            "started_at": instant(started), "ended_at": instant(ended), "duration_s": duration,
+            "status": status, "exit_code": exit_code, "error": self.text(error, ERROR_LIMIT, kind),
+            "tokens": tokens, "source": source or {},
+        }
+        self._order += 1
+        row["_at"], row["_order"] = at, self._order
+        self.rows.append(row)
+        return row
+
+    def skipped(self, file: str, reason: str) -> None:
+        self.unread.append({"file": file, "reason": reason})
+
+
+def _lines(stream, on_bad) -> Iterator[tuple[int, dict]]:
+    """``(line_number, record)`` for every JSON object of a JSONL stream."""
+    for number, raw in enumerate(stream, start=1):
+        if not raw.strip():
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            on_bad()
+            continue
+        if isinstance(record, dict):
+            yield number, record
+        else:
+            on_bad()
+
+
+def _file_lines(path: Path, on_bad) -> Iterator[tuple[int, dict]]:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            yield from _lines(stream, on_bad)
+    except OSError:
+        return
+
+
+def trace_archives(run: Path) -> list[tuple[Path, int | None]]:
+    """Every session trace archive of a run, with the generation its place names."""
+    folders: list[tuple[Path, int | None]] = [(run / name, None) for name in TRACE_DIRS]
+    for folder in sorted(run.glob(GENERATION_TRACE_DIRS)):
+        found = re.fullmatch(r"gen(\d+)", folder.parent.parent.name)
+        folders.append((folder, int(found.group(1)) if found else None))
+    archives = []
+    for folder, generation in folders:
+        for name in ARCHIVES:
+            if (folder / name).is_file():
+                archives.append((folder / name, generation))
+                break
+    return archives
+
+
+def _read_trace(reading: _Reading, archive: Path, generation) -> None:
+    """One archived session: every native member, through its engine's reader."""
+    from rsiplat.harness_engine import native_activity_reader
+
+    rel = archive.relative_to(reading.run).as_posix()
+    try:
+        opened = tarfile.open(archive, "r:*")
+    except (OSError, tarfile.TarError) as error:
+        reading.skipped(rel, "the archive cannot be opened (%s)" % type(error).__name__)
+        return
+    with opened:
+        try:
+            manifest = json.load(opened.extractfile("manifest.json"))
+        except (KeyError, ValueError, OSError, tarfile.TarError, AttributeError):
+            reading.skipped(rel, "the archive has no readable manifest.json")
+            return
+        if not isinstance(manifest, dict) or not same_format(manifest.get("schema_version"), TRACE_FORMAT):
+            reading.skipped(rel, "its manifest says format %r, which this reader was not written for"
+                            % (manifest.get("schema_version") if isinstance(manifest, dict) else None))
+            return
+        engine = str(manifest.get("engine") or "")
+        try:
+            reader = native_activity_reader(engine)
+        except Exception as error:  # noqa: BLE001 - a misdeclared reader is reported, not raised into a console
+            reader, why = None, "engine %r names an activity reader that cannot be loaded (%s)" % (
+                engine, type(error).__name__)
+        else:
+            why = "engine %r declares no activity reader (native_activity)" % engine
+        if reader is None:
+            reading.skipped(rel, why)
+            return
+        members = [item for item in manifest.get("files") or () if isinstance(item, dict)]
+        native_members = [item for item in members if item.get("kind") == NATIVE_MEMBER]
+        if not native_members:
+            reading.skipped(rel, "the archive holds no member of kind " + NATIVE_MEMBER)
+        for item in native_members:
+            member = str(item.get("path") or "")
+            found = native.Trace()
+            bad = Counter()
+            try:
+                stream = opened.extractfile(member)
+                if stream is None:
+                    raise KeyError(member)
+            except (KeyError, OSError, tarfile.TarError) as error:
+                reading.skipped(rel + "!" + member, "the member cannot be read (%s)" % type(error).__name__)
+                continue
+            try:
+                reader(_lines(stream, lambda: bad.update(["line"])), found)
+            except Exception as error:  # noqa: BLE001 - one strange trace must not take a console down
+                # What the reader had found before it failed is kept and the
+                # failure is reported beside it, never instead of it.
+                reading.skipped(rel + "!" + member, "its reader stopped part way (%s)" % type(error).__name__)
+            tools = turns = 0
+            for held in found.tools():
+                target, target_kind, more = aim(held.get("arguments"))
+                reading.add(TOOL, held.get("name"), at=held.get("started"), started=held.get("started"),
+                            ended=held.get("ended"), status=held["status"], who="agent", engine=engine,
+                            model=held.get("model"), generation=generation, target=target,
+                            target_kind=target_kind, input=more, exit_code=held.get("exit_code"),
+                            error=held.get("error"),
+                            source={"file": rel, "member": member, "line": held.get("line"),
+                                    "end_line": held.get("end_line"), "call_id": held.get("call_id")})
+                tools += 1
+            for held in found.turns():
+                begins = held.get("started")
+                reading.add(MODEL_TURN, held.get("label") or REPLY, at=begins if begins is not None else held.get("ended"),
+                            started=begins, ended=held.get("ended"), status=OK, who="model", engine=engine,
+                            model=held.get("model"), generation=generation, tokens=held.get("tokens"),
+                            source={"file": rel, "member": member, "line": held.get("line"),
+                                    "turn_id": held.get("turn_id")})
+                turns += 1
+            reading.traces.append({
+                "file": rel, "member": member, "engine": engine, "generation": generation,
+                "snapshot": archive.name != ARCHIVES[0], "tools": tools, "model_turns": turns,
+                "unpaired": found.unpaired(), "repeated_calls": found.repeated_calls,
+                "undecodable_lines": bad["line"], "unrecognized": dict(sorted(found.unknown.items()))})
+
+
+def _epoch(value) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return native.seconds_from_iso(value)
+
+
+def _read_gate(reading: _Reading) -> int:
+    """``gate_audit.jsonl``: what the Agent asked the platform for, and whether it got it."""
+    rel, count, bad = "gate_audit.jsonl", 0, Counter()
+    for line, record in _file_lines(reading.run / rel, lambda: bad.update(["line"])):
+        at = _epoch(record.get("ts"))
+        about = " ".join("%s=%s" % (name, record[name]) for name in ("kind", "path", "role", "mode", "image", "id")
+                         if record.get(name) not in (None, ""))
+        failed = record.get("ok") is False
+        error = ": ".join(str(record[name]) for name in ("error_type", "error") if record.get(name)) if failed else None
+        reading.add(GATE, record.get("op"), at=at, started=at, status=FAILED if failed else OK,
+                    who=str(record.get("requester") or "") or None, target=about, target_kind="details",
+                    error=error, where={"attempt_id": record.get("attempt_id") or None},
+                    source={"file": rel, "line": line})
+        count += 1
+    if bad["line"]:
+        reading.skipped(rel, "%d lines are not JSON objects" % bad["line"])
+    return count
+
+
+def _read_ledger(reading: _Reading) -> int:
+    """``ledger.jsonl``: each command the platform ran on a lease (``session_cmd``).
+
+    The entry is written when the command returns, so its time is the end and
+    the start is that less the recorded duration. A refused command never ran:
+    its one time is when it was refused, and it has no end.
+    """
+    rel, count, bad = "ledger.jsonl", 0, Counter()
+    for line, record in _file_lines(reading.run / rel, lambda: bad.update(["line"])):
+        if record.get("kind") != "session_cmd":
+            continue
+        data = record.get("data") if isinstance(record.get("data"), dict) else {}
+        written = _epoch(record.get("ts"))
+        took = data.get("duration_s")
+        took = float(took) if isinstance(took, (int, float)) and not isinstance(took, bool) else None
+        code = data.get("exit") if isinstance(data.get("exit"), int) and not isinstance(data.get("exit"), bool) else None
+        denied = data.get("denied") is True
+        if denied:
+            started, ended = written, None
+        else:
+            started, ended = (written - took if written is not None and took is not None else None), written
+        status = DENIED if denied else None if code is None else OK if code == 0 else FAILED
+        reading.add(PLATFORM_CMD, "session_cmd", at=started if started is not None else written, started=started,
+                    ended=ended, status=status, who="platform", target=data.get("cmd"),
+                    target_kind="command", exit_code=code, error=record.get("note") if denied else None,
+                    source={"file": rel, "line": line, "lease": str(record.get("ref") or "") or None})
+        count += 1
+    if bad["line"]:
+        reading.skipped(rel, "%d lines are not JSON objects" % bad["line"])
+    return count
+
+
+def place(step_id) -> dict | None:
+    """The round, position, index and nesting a step id names, or None.
+
+    A step id is ``round/N/position/index``, prefixed by the id of the step it
+    ran inside when it is nested; the place is read from the last ``round``.
+    """
+    parts = str(step_id or "").split("/")
+    marks = [index for index, part in enumerate(parts) if part == "round"]
+    if not marks or len(parts) - marks[-1] < 4:
+        return None
+    head = marks[-1]
+    try:
+        return {"round": int(parts[head + 1]), "position": parts[head + 2], "index": int(parts[head + 3]),
+                "nested": len(marks) - 1}
+    except ValueError:
+        return None
+
+
+def _read_loop(reading: _Reading) -> tuple[int, list]:
+    """The loop's steps: when each began (the trajectory) and how long it took (``loop/steps.jsonl``).
+
+    Returns the number of rows and the spans other rows are matched against.
+    """
+    took: dict[str, list] = {}
+    for _line, record in _file_lines(reading.run / "loop/steps.jsonl", lambda: None):
+        seconds = record.get("seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+            took.setdefault(str(record.get("step") or ""), []).append(float(seconds))
+    rel, count, spans, bad = "monitor_trajectory.jsonl", 0, [], Counter()
+    for line, record in _file_lines(reading.run / rel, lambda: bad.update(["line"])):
+        event = record.get("event")
+        if event not in (STEP_STARTED, FRAMEWORK_EVALUATION):
+            continue
+        step = str(record.get("step") or "")
+        named = place(step)
+        if named is None:
+            continue
+        at = _epoch(record.get("ts"))
+        seconds = took[step].pop(0) if took.get(step) else None
+        framework = event == FRAMEWORK_EVALUATION
+        if framework:
+            started, ended = (at - seconds if at is not None and seconds is not None else None), at
+        else:
+            started, ended = at, (at + seconds if at is not None and seconds is not None else None)
+        failed = record.get("ok") is False
+        status = FAILED if failed else OK if ended is not None else OPEN
+        reading.add(LOOP_STEP, FRAMEWORK_STEP if framework else record.get("operation"),
+                    at=started if started is not None else at, started=started, ended=ended, status=status,
+                    who="framework" if framework else str(record.get("performer") or "") or None,
+                    error=record.get("error") if failed else None,
+                    where={"round": named["round"], "position": named["position"], "step": step,
+                           "attempt_id": record.get("attempt_id") or None, "how_known": RECORDED},
+                    source={"file": rel, "line": line})
+        if started is not None:
+            spans.append({"started": started, "ended": ended, "step": step, "nested": named["nested"], **named})
+        count += 1
+    if bad["line"]:
+        reading.skipped(rel, "%d lines are not JSON objects" % bad["line"])
+    return count, spans
+
+
+def _settle(reading: _Reading, spans: list) -> None:
+    """Order the rows, number them, and match each against the step it fell in.
+
+    A row with no time of its own (an engine that does not stamp a record)
+    takes the time of the row before it in the same file, so it stays where it
+    was written. A step that has not ended runs until the next one starts.
+    """
+    previous: dict = {}
+    for row in reading.rows:
+        key = (row["source"].get("file"), row["source"].get("member"))
+        if row["_at"] is None:
+            row["_at"] = previous.get(key, 0.0)
+        previous[key] = row["_at"]
+    reading.rows.sort(key=lambda row: (row["_at"], _RANK.get(row["kind"], 9), row["_order"]))
+    spans = sorted(spans, key=lambda span: span["started"])
+    starts = [span["started"] for span in spans]
+    for index, span in enumerate(spans):
+        if span["ended"] is None:
+            later = [start for start in starts[index + 1:] if start > span["started"]]
+            span["until"] = later[0] if later else float("inf")
+        else:
+            span["until"] = span["ended"]
+    for seq, row in enumerate(reading.rows, start=1):
+        row["seq"] = seq
+        at = row.pop("_at")
+        row.pop("_order")
+        if row["where"]["how_known"] == RECORDED or not spans:
+            continue
+        inside = [span for span in spans if span["started"] <= at <= span["until"]]
+        if inside:
+            # The innermost: the most deeply nested, then the latest to start.
+            span = max(inside, key=lambda item: (item["nested"], item["started"]))
+            row["where"].update({"round": span["round"], "position": span["position"], "step": span["step"],
+                                 "how_known": TIME_WINDOW})
+
+
+def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | None = None) -> dict:
+    """Everything recorded about what ``run`` did, as rows of :data:`SCHEMA` in time order.
+
+    ``layer`` is passed by a caller that knows it (a child run is a run
+    directory of its own and does not say which layer it is). ``secrets`` are
+    the values to redact by value; left out they are read from this process's
+    environment.
+
+    The answer is ``{"schema", "run", "rows", "summary"}``. ``summary`` counts
+    the rows by kind and says, for every trace read, how many calls had no
+    result and which record kinds its reader did not know; ``unread`` lists
+    what could not be read at all, each with its file and the reason; and
+    ``masked`` counts what redaction removed -- in all and per kind of row --
+    by the name of the slot it was removed from: names and counts, never a
+    value.
+    """
+    run = Path(run)
+    reading = _Reading(run, layer, secrets)
+    for archive, generation in trace_archives(run):
+        _read_trace(reading, archive, generation)
+    gate = _read_gate(reading)
+    commands = _read_ledger(reading)
+    steps, spans = _read_loop(reading)
+    _settle(reading, spans)
+    kinds = Counter(row["kind"] for row in reading.rows)
+    known = Counter(row["where"]["how_known"] for row in reading.rows)
+    masked = {"by_value": 0, "by_name": {}, "by_kind": {}}
+    for kind, tally in sorted(reading.masked.items()):
+        if not tally:
+            continue
+        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}})
+        for key, found in sorted(tally.items()):
+            for into in (masked, here):
+                if key == ("value",):
+                    into["by_value"] += found
+                else:
+                    names = into["by_name"].setdefault(key[0], {})
+                    names[key[1]] = names.get(key[1], 0) + found
+    return {
+        "schema": SCHEMA, "run": run.name, "rows": reading.rows,
+        "summary": {
+            "rows": len(reading.rows), "kinds": {kind: kinds.get(kind, 0) for kind in KINDS},
+            "how_known": dict(sorted(known.items())), "traces": reading.traces,
+            "sources": {"gate_audit.jsonl": gate, "ledger.jsonl": commands, "monitor_trajectory.jsonl": steps},
+            "unread": reading.unread, "masked": masked,
+        },
+    }
+
+
+def run_directories(root: Path) -> Iterator[Path]:
+    """Every run directory under a runs root: each run, then the child runs inside it."""
+    def children(run: Path) -> Iterator[Path]:
+        for child in sorted((run / "children").glob("*/run")):
+            if child.is_dir():
+                yield child
+                yield from children(child)
+
+    for run in sorted(path for path in Path(root).iterdir() if path.is_dir()):
+        yield run
+        yield from children(run)
+
+
+def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
+    """How well every recorded run under ``root`` can be read: counts, never content.
+
+    One :func:`read_run` per run directory, added up. The question it answers
+    is the one a green test suite cannot: were the readers ever run on what
+    engines really wrote here, and what did they fail to make sense of? So it
+    reports, per engine, how many traces its reader read and what it left
+    unpaired or unrecognised; which registered engines no recorded trace
+    reached at all; and every file that could not be read, by reason.
+    """
+    from rsiplat.harness_engine import harness_engine_names, native_activity_reader
+
+    engines: dict[str, dict] = {}
+    unread: Counter = Counter()
+    kinds: Counter = Counter()
+    how_known: Counter = Counter()
+    masked: dict[str, Counter] = {}
+    runs = failed = with_rows = 0
+    for run in run_directories(Path(root)):
+        runs += 1
+        try:
+            summary = read_run(run, secrets=secrets)["summary"]
+        except Exception as error:  # noqa: BLE001 - a survey reports what it could not read
+            failed += 1
+            unread[("(the whole run)", "reading it raised " + type(error).__name__)] += 1
+            continue
+        with_rows += bool(summary["rows"])
+        kinds.update(summary["kinds"])
+        how_known.update(summary["how_known"])
+        for trace in summary["traces"]:
+            seen = engines.setdefault(trace["engine"], {
+                "traces": 0, "tools": 0, "model_turns": 0, "open": 0, "orphan": 0, "repeated_calls": 0,
+                "undecodable_lines": 0, "snapshots": 0, "unrecognized": {}})
+            seen["traces"] += 1
+            seen["tools"] += trace["tools"]
+            seen["model_turns"] += trace["model_turns"]
+            seen["open"] += trace["unpaired"][OPEN]
+            seen["orphan"] += trace["unpaired"][ORPHAN]
+            seen["repeated_calls"] += trace["repeated_calls"]
+            seen["undecodable_lines"] += trace["undecodable_lines"]
+            seen["snapshots"] += bool(trace["snapshot"])
+            for kind, found in trace["unrecognized"].items():
+                seen["unrecognized"][kind] = seen["unrecognized"].get(kind, 0) + found
+        for item in summary["unread"]:
+            file = item["file"].split("!")[0].rsplit("/", 1)[-1]
+            unread[(file, re.sub(r"\d+", "N", item["reason"]))] += 1
+        for kind, here in summary["masked"]["by_kind"].items():
+            tally = masked.setdefault(kind, Counter())
+            tally["by value"] += here["by_value"]
+            for group, names in here["by_name"].items():
+                for name, found in names.items():
+                    tally[group + " " + name] += found
+    readable = sorted(name for name in harness_engine_names() if native_activity_reader(name) is not None)
+    return {
+        "runs": runs, "runs_with_rows": with_rows, "runs_that_could_not_be_read": failed,
+        "kinds": {kind: kinds.get(kind, 0) for kind in KINDS}, "how_known": dict(sorted(how_known.items())),
+        "engines": dict(sorted(engines.items())),
+        "engines_with_a_reader_no_trace_reached": [name for name in readable if name not in engines],
+        "unread": [{"file": file, "reason": reason, "times": times}
+                   for (file, reason), times in sorted(unread.items(), key=lambda item: (-item[1], item[0]))],
+        "masked": {kind: {name: found for name, found in sorted(tally.items()) if found}
+                   for kind, tally in sorted(masked.items()) if any(tally.values())},
+    }

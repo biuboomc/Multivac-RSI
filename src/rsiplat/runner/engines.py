@@ -378,6 +378,9 @@ class DshHarness(CliHarnessGlue):
     # capabilities() reports this too; declared here so the registry reads the
     # same answer off the class that the live adapter gives.
     native_trace_export = True
+    #: How this engine's archived session trace is read as activity
+    #: (:mod:`rsiplat.activity.native`). A reference, so the runner imports no reader.
+    native_activity = "rsiplat.activity.native:dsh"
     # Its SDK session store is the one native checkpoint format the platform
     # restores (runner/native_checkpoint.py, runner/dsh_restore.py).
     native_checkpoint_export = True
@@ -768,6 +771,9 @@ class CodexHarness(CliHarnessGlue):
     driver_defaults = {"provider": "newapi"}
     prompt_delivery = "stdin"
     native_trace_export = True
+    #: How this engine's archived session trace is read as activity
+    #: (:mod:`rsiplat.activity.native`). A reference, so the runner imports no reader.
+    native_activity = "rsiplat.activity.native:codex"
     driver_proxy_routed = True
     harness_profile = True
     image_file_tool = "view_image"
@@ -1214,6 +1220,9 @@ class OpenCodeHarness(CliHarnessGlue):
     # Sessions live in OpenCode's local database; ``opencode export`` writes
     # each as JSON, which trace_sources turns into JSONL under the workdir.
     native_trace_export = True
+    #: How this engine's archived session trace is read as activity
+    #: (:mod:`rsiplat.activity.native`). A reference, so the runner imports no reader.
+    native_activity = "rsiplat.activity.native:opencode"
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1526,6 +1535,9 @@ class PiHarness(CliHarnessGlue):
     harness_profile = True
     # Pi appends each session to a JSONL file in --session-dir as it goes.
     native_trace_export = True
+    #: How this engine's archived session trace is read as activity
+    #: (:mod:`rsiplat.activity.native`). A reference, so the runner imports no reader.
+    native_activity = "rsiplat.activity.native:pi"
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1789,6 +1801,9 @@ class ClaudeCodeHarness(CliHarnessGlue):
                      "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
     prompt_delivery = "stdin"
     native_trace_export = True
+    #: How this engine's archived session trace is read as activity
+    #: (:mod:`rsiplat.activity.native`). A reference, so the runner imports no reader.
+    native_activity = "rsiplat.activity.native:claude_code"
     driver_proxy_routed = True
     harness_profile = True
     # The CLI reads a rendered profile and its own skills directory, not the

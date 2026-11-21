@@ -557,55 +557,58 @@ shell 里的 `rsiplat` CLI 发出——恰恰是死掉的那条路。`answered` 
 
 ## 14. 运行控制台显示的命令原文只做了按值和按名字的脱敏，这不是一道保证
 
-**影响。** 运行控制台（终端里的 `python3 -m rsiplat.runs` 和它的网页版）现在把账本里
-`session_cmd` 的 `cmd` 显示出来——平台在租约上执行的命令原文，其中也包括 Agent 经
-`lease.exec` 请求执行的命令。在此之前这个字段不上屏，屏幕上只有 `session_cmd` 这个词。
+**影响。** 运行控制台（终端里的 `python3 -m rsiplat.runs` 和它的网页版）把账本里 `session_cmd` 的 `cmd`
+显示出来：平台在租约会话里执行的命令原文。活动时间线（`rsiplat.activity`）还显示 Agent 调用工具时给的参数原文。
+Agent 经 `lease.exec` 请求执行的命令**不在**这些账本行里：`lease.exec` 由 `ComputeGateway.exec` 直接交给后端执行，
+不经过写 `session_cmd` 的会话（`compute/gateway.py` 的 `_on_session_cmd` 只挂在 `Session` 上）；
+本站点 Agent 发出过 228 次 `lease.exec`（219 次在同一个运行），它们所在运行的账本里一行 `session_cmd` 都没有。
+所以控制台上的命令全是平台自己执行的；Agent 自己的命令只出现在时间线里（来自引擎自己的会话记录）。
+Monitor 的原始记录页（平台事件、原生会话存档）**不经过下面这一层**，按存下来的原样显示；原生存档在留存时默认只按值替换运行传入的已知凭据，显式选 `sanitized` 时另有一条只看 JSON 字段键名的规则（见 [Monitor 控制台](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)）。
+
 上屏之前，文本经过 `rsiplat.redaction.shown`，它只做两件事：
 
-- **按值**：去掉**渲染进程自己**的环境里持有的密钥值。控制台不是控制器，通常并不持有那次
-  运行的密钥，所以这条规则对那次运行自己的密钥基本不起作用。运行启动时登记的密钥变量名
-  （`run_config._declare_run_secrets`）写在**那次运行自己的进程**里，作用是它的错误文本；
-  控制台是另一个进程，拿不到那份登记。
-- **按名字**：一个槽位的**名字**说它是凭据或网络代理时，遮掉它的值——赋值、命令行选项、
-  带引号的字段、请求头、URL 里的 user-info。它读的是名字，不判断值像不像一个密钥。
+- **按值**：去掉**渲染进程自己**的环境里持有的密钥值。控制台不是控制器，通常并不持有那次运行的密钥，
+  所以这条规则对那次运行自己的密钥基本不起作用。运行启动时登记的密钥变量名（`run_config._declare_run_secrets`）
+  写在**那次运行自己的进程**里，作用是它的错误文本；控制台是另一个进程，拿不到那份登记。
+- **按名字**：一个槽位的**名字**说它是凭据、会话凭据或网络代理时，遮掉它的值——赋值、长选项、带引号的字段、
+  请求头（遮整段值，不管方案词是什么）、`curl -u` / `--user` 的密码、URL 里 user-info 的密码，以及一个值里面的这些槽位。
+  它读的是名字，不判断值像不像一个密钥。名字怎么判，写在 [Monitor 控制台 · 命令原文与脱敏](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)。
 
 所以**名字不像凭据的槽位里的密钥、旁边根本没有名字的裸密钥，都会原样显示**。
 "控制台做了脱敏"不等于"这一屏可以截图贴出去"。
 
-**名字对了也不遮的情形**（2026-11-21 在 `d3fdef6b` 上实测）：
+**名字对了也不遮的情形**（2026-11-21 在 `b1b2860a` 上实测，最后两条在本条改写所在的提交上实测）：
 
 - **值短于 6 个字符**：`API_KEY=abcde` 原样显示，`API_KEY=abcdef` 才被遮。
-- 名字只是 `proxy` 一个词时，值要像一个地址才遮：`PROXY=http://10.0.0.1:3128` 被遮，
-  `PROXY=dev-128-cluster` 不遮。
+- 名字只是 `proxy` 一个词时，值要像一个地址才遮：`PROXY=http://proxy.example:3128` 被遮，`PROXY=dev-128-cluster` 不遮。
 - 值只是一个 `$` 引用（`API_KEY=$DRIVER_KEY`）：不遮，它说的是密钥从哪里来，本身不是密钥。
+- `key` / `token` 前面那个词在已知无害名单里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在
+  `rsiplat.redaction.BENIGN_BEFORE`）、且名字里别的段没说秘密：无论值是什么都不遮。名字里别的段是 `secret`、`private`、`password`、`api`、`access` 这类词时
+  名单不放行（`secret_cache_key` 被遮）。最后一段是 `key` / `token`、而前一段不在名单里的一律遮，
+  包括 `RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY` 和任何没人列过的名字；复数 `*_keys` / `*_tokens` 不在此列（见下表）。
+- 名字整个是「目录词 + `pwd`」（`OLD_PWD`、`PREV_PWD` 等 12 个词，在 `PWD_PLACES`），或单独的 `PWD`、`OLDPWD`：当作目录，不遮。
+  前面还有别的段就是密码：`MYSQL_PWD`、`DB_OLD_PWD` 被遮。
 
-**目前按名字也漏掉的四种写法**（同一天在 `d3fdef6b` 上逐条实测，下面每一种的密钥都原样上屏；
-对照组 `API_KEY=…`、`Authorization: Bearer …`、`HTTPS_PROXY=http://user:pass@host` 都被遮住）：
+**名字不说自己是凭据、因而照原样显示的写法**（同一天在 `b1b2860a` 上逐条实测，每一种的密钥都原样上屏；
+这几种钉在 `tests/test_redaction.py` 的 `NOT_BY_NAME` 里，规则一变那条测试就红）：
 
 | 写法 | 例子 |
 | --- | --- |
-| 名字里同时有 `proxy` 和凭据词 | `Proxy-Authorization: …`、`proxy_password=…`、`PROXY_TOKEN=…` |
-| `Authorization` 头用了 `Bearer` / `Basic` 以外的方案 | `Authorization: token …`、`Digest …`、`ApiKey …` |
-| 凭据词粘在前一个词后面，中间没有分隔符 | `PGPASSWORD=…`、`DBPASSWORD=…`、`AUTHTOKEN=…` |
-| `curl` 的用户名密码选项 | `curl -u user:pass`、`curl --user user:pass` |
+| 名字不像凭据，包括复数 | `export X=…`、`API_KEYS=…`（复数故意不算：`sort_keys`、`max_tokens` 是普通代码） |
+| 旁边没有名字 | 位置参数 `tool …`、`echo …`、单横线选项 `mysql -p…`、`sshpass -p …` |
+| 请求头名既不是 `Authorization` / `Proxy-Authorization` / `Cookie` / `Set-Cookie`，也不带连字符 | `apikey: …` |
+| `--no-` 开头的选项（一律当开关读，后面的词不当它的值） | `--no-verify-token …` |
 
-第二行里有一种**比完全不遮更容易让人放心**：`Authorization: Digest <密钥>` 和
-`Authorization: ApiKey <密钥>` 显示成 `Authorization: [REDACTED] <密钥>`——被遮掉的是方案词，
-密钥留在原处。屏幕上出现了 `[REDACTED]`，不说明那一行已经脱敏。
+**这些写法出现的可能有多大。** 运行控制台上的命令全是平台拼的：本站点账本里带命令的行共 19982 行，
+但不同的命令只有 193 条，来自 59 个运行目录（2026-11-21 05:2x 数的。口径：运行根目录下第一层的每个运行目录，读它的 `ledger.jsonl` 和 `generations/gen*/ledger.jsonl`，数 `data.cmd` 是字符串的行；**不含**子运行目录（`children/<id>/run` 下的账本没有读）。行数比之前的 19980 多两行，是新运行）。
+平台拼命令时用的代理变量名是写死的一组（`egress_watch.PROXY_VARIABLES` 加 `NO_PROXY` / `no_proxy`），都能被认出；
+带凭据的代理地址（`HTTP_PROXY=http://user:pass@host`）也被遮住。会产生上表写法的是 Agent 自己敲的命令，
+而它们只出现在活动时间线里。**这些数不代表别的站点。**
 
-**这四种写法出现的可能有多大。** 平台拼命令时用的代理变量名是写死的一组
-（`egress_watch.PROXY_VARIABLES` 加 `NO_PROXY` / `no_proxy`），不含这四种写法；在这四种写法的
-范围内，站点能改变的只有代理地址的值，而带凭据的代理地址（`HTTP_PROXY=http://user:pass@host`）
-是被遮住的。会产生这四种写法的是 Agent 自己敲的命令。本站点已有运行的账本
-（各运行的 `ledger.jsonl` 和 `generations/gen*/ledger.jsonl`，共 19980 条命令）里这四种写法
-一次也没有出现过；同一批运行里 Agent 经 `lease.exec` 请求执行命令的次数是 228。
-**这些数不代表别的站点**，一个新站点连这 228 次都没有。
+**遮少了没有任何计数能发现。** 时间线摘要里的 `masked` 按名字计数，一个无害的名字开始成片地抹掉时间线时会表现为一个大数；但没被遮的密钥不出现在任何计数里。无害名单的风险正在这个方向：名单里的名字装着真密钥时，屏幕和计数都没有提示。
 
-**使用者现在应该怎么做。** 把控制台的屏幕当作含敏感信息的内容对待：不要截图、不要复制到站点
-之外。网页版默认绑定回环地址（绑定到别的地址必须带路径密钥）；它显示的是运行目录里同一个用户
-本来就读得到的账本，而账本写入时不做任何脱敏（`session_cmd` 的 `cmd` 是原样记下的）——脱敏改变的
-只是屏幕。让 Agent 用到的凭据走环境变量，并且用名字以 `_KEY`、`_TOKEN`、`_SECRET`、`_PASSWORD`
-结尾的变量：这四种结尾是按名字规则认得的。
-
-上面四种写法的修复在做，尚未合并。它合并之后，这一条会改写成"修完之后仍然保证不了什么"——
-按值和按名字这两条规则的边界不会因为那次修复而消失。
+**使用者现在应该怎么做。** 把控制台的屏幕当作含敏感信息的内容对待：不要截图、不要复制到站点之外。
+网页版默认绑定回环地址（绑定到别的地址必须带路径密钥）；它显示的是运行目录里同一个用户本来就读得到的账本，
+而账本写入时不做任何脱敏（`session_cmd` 的 `cmd` 是原样记下的）——脱敏改变的只是屏幕。
+让 Agent 用到的凭据走环境变量，并且用名字以 `_KEY`、`_TOKEN`、`_SECRET`、`_PASSWORD` 结尾的变量：这几种结尾是按名字规则认得的
+（`_KEY` / `_TOKEN` 前面别用无害名单里的词）。
