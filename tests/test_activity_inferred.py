@@ -105,15 +105,39 @@ def dsh_run(tmp_path: Path, commands, name="run") -> Path:
     return run
 
 
-#: A command whose answer depends on its end, past the measured 4000 characters.
-LONG = "echo " + "x" * 4100 + " && python train.py"
-#: A short command whose answer depends on more than its first ten characters.
-SHORT = "cat notes.txt && python train.py"
-COMMANDS = ["ls -la /workspace", "frobnicate --fast", SHORT, LONG]
+@pytest.fixture(autouse=True)
+def fresh_check():
+    """Every test starts and ends with the kept check forgotten, so none passes on another's cache."""
+    inferred.reset()
+    yield
+    inferred.reset()
+
+
+def reaching_the_check(monkeypatch) -> list:
+    """Counts how many times the check's own body runs (not the kept answer)."""
+    reached = []
+    real = inferred._check
+
+    def counted():
+        reached.append(1)
+        return real()
+
+    monkeypatch.setattr(inferred, "_check", counted)
+    inferred.reset()
+    return reached
 
 
 def answers(answer):
     return [(call["block"], call["rule"]) for call in answer["inferred"]["calls"]]
+
+
+#: A command whose answer depends on its end, past the measured 4000 characters (4124 long).
+LONG = "echo " + "x" * 4100 + " && python train.py"
+#: A short command whose answer depends on more than its first ten characters.
+SHORT = "cat notes.txt && python train.py"
+#: A command with a credential in it, so redaction has something to count.
+KEYED = "API_TOKEN=" + "madeUpRun" + "Token88 python eval.py"
+COMMANDS = ["ls -la /workspace", "frobnicate --fast", SHORT, LONG]
 
 
 def test_each_tool_call_gets_one_inferred_answer_or_unknown(tmp_path):
@@ -123,15 +147,41 @@ def test_each_tool_call_gets_one_inferred_answer_or_unknown(tmp_path):
     tool_seqs = [row["seq"] for row in answer["rows"] if row["kind"] == "tool"]
     assert [call["seq"] for call in answer["inferred"]["calls"]] == tool_seqs
     for call in answer["inferred"]["calls"]:
+        assert set(call) == {"seq", "inferred", "block", "rule", "rule_version", "engine"}
         assert call["inferred"] is True and call["engine"] == "dsh"
         assert call["rule_version"] == inferred.rule_version() == answer["inferred"]["rule_version"]
     assert answer["summary"]["inferred"] == {"calls": 4, "unknown": 2, "engines_off": []}
     assert answer["inferred"]["schema"] == inferred.SCHEMA
-    assert answer["inferred"]["labels"]["unknown"].startswith("unknown")
+
+
+def test_the_words_shown_count_this_run_and_never_give_an_agreement_rate(tmp_path):
+    labels = read_run(dsh_run(tmp_path, COMMANDS))["inferred"]["labels"]
+    assert "In this run, 2 of 4 calls were left unknown" in labels["overall"]
+    assert "In this run, 2 of its 4 calls were left unknown" in labels["engines"]["dsh"]
+    shown = json.dumps(labels)
+    assert "%" not in shown and "agree" not in shown and "quarter" not in shown
+
+
+def test_reliability_is_raw_counts_of_the_measurement():
+    reliability = inferred.infer([{"seq": 1, "kind": "tool", "engine": "pi", "name": "bash", "target": "ls"}])[
+        "reliability"]
+    assert reliability["measured"] == "round3-20261121"
+    assert reliability["engines"]["pi"] == {"sampling_frame": 280, "d1": 76, "wrong": 0, "agreed_block": 115,
+                                            "agreed_block_unknown": 39}
+
+    def leaves(value):
+        if isinstance(value, dict):
+            for item in value.values():
+                yield from leaves(item)
+        else:
+            yield value
+
+    numbers = [value for value in leaves(reliability) if not isinstance(value, str)]
+    assert numbers and all(type(value) is int for value in numbers)  # counts: no rate, no float
 
 
 def test_rows_are_the_same_with_and_without_inference(tmp_path):
-    run = dsh_run(tmp_path, COMMANDS)
+    run = dsh_run(tmp_path, COMMANDS + [KEYED])
     on, off = read_run(run), read_run(run, infer=False)
     assert json.dumps(on["rows"], sort_keys=True) == json.dumps(off["rows"], sort_keys=True)
     assert "inferred" not in off and "inferred" not in off["summary"]
@@ -141,52 +191,109 @@ def test_rows_are_the_same_with_and_without_inference(tmp_path):
 
 @pytest.mark.parametrize("limit", [10, 100_000])
 def test_a_display_limit_raised_or_lowered_does_not_change_an_inferred_answer(tmp_path, monkeypatch, limit):
-    run = dsh_run(tmp_path, COMMANDS)
+    run = dsh_run(tmp_path, COMMANDS + [KEYED])
     measured = read_run(run)
     for name in ("TARGET_LIMIT", "INPUT_LIMIT", "OUTPUT_HEAD", "OUTPUT_TAIL"):
         monkeypatch.setattr(activity, name, limit)
-    shown = read_run(run)
+    shown, plain = read_run(run), read_run(run, infer=False)
     assert answers(shown) == answers(measured)
-    # The rows did change, and fed as they are now the rules would have answered differently: the limit was
-    # reached by something the rules read.
+    assert inferred.canary_changed() == []  # the canary reads at the measured shape too, not the display's
+    # The limit was reached by something the rules read: fed the rows as they are now, the rules would have
+    # answered differently.
     naive = [block_rules.explain(*block_inputs.call_inputs(row)[:2])
              for row in shown["rows"] if row["kind"] == "tool"]
     assert [(block or "unknown", rule) for block, rule in naive] != answers(measured)
+    # The copy made for the rules at the measured shape is put out nowhere, and what redaction removed from it
+    # is not counted: the summary's masked counts are those of the rows alone.
+    printed = json.dumps(shown, ensure_ascii=False)
+    copy_only = SHORT if limit == 10 else "x… (+124 chars)"
+    assert copy_only not in printed
+    assert shown["summary"]["masked"] == plain["summary"]["masked"]
+    assert shown["summary"]["masked"]["by_name"]  # there was something to count
 
 
-# ------------------------------------------------- version and engine switches
-def test_with_the_measured_sources_every_measured_engine_is_on():
-    assert inferred.SOURCES == inferred.MEASURED["sources"]
+# --------------------------------------------------------------- the canary
+def test_the_canary_still_renders_as_it_did_when_the_rules_were_measured():
+    assert [label for label, *_ in block_inputs.CANARY] == list(block_inputs.CANARY_EXPECTED)
+    assert 6 <= len(block_inputs.CANARY) <= 10
+    assert inferred.canary_renders() == block_inputs.CANARY_EXPECTED
+
+
+def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_terms():
+    """Written without the expected strings: pasting new expected values cannot satisfy these."""
+    from collections import Counter
+
+    from rsiplat.redaction import SiteAddresses
+
+    renders = inferred.canary_renders()
+    for label, _tool, arguments, _output in block_inputs.CANARY:
+        assert "madeUp" not in renders[label], label  # no made-up secret survives the chain
+        if "--verbose" in json.dumps(arguments):  # an ordinary flag survives, unless it lies past the cut
+            assert ("--verbose" in renders[label]) == (label != "command over 4000"), label
+    assert len(json.loads(renders["command over 4000"])[1]) == 4000 + len("… (+134 chars)")
+    output = json.loads(renders["output head and tail"])[3]
+    assert output.startswith("Output:\nstep 1 begins\n") and output.endswith("\nstep 9 ends")
+    head, tail = output.split("\n… (1035 characters not shown) …\n")
+    assert (len(head), len(tail)) == (3000, 1000)  # the measured head and tail
+    tally = Counter()
+    for label, tool, arguments, output_text in block_inputs.CANARY:
+        reading = activity._Reading(Path("canary"), None, {block_inputs.CANARY_SECRET}, SiteAddresses({}, "t"), True)
+        target, kind, more = activity.aim(arguments)
+        reading.add(activity.TOOL, tool, at=0.0, engine="canary", target=target, target_kind=kind, input=more,
+                    output=(output_text, len(output_text)))
+        found = sum(reading.masked.values(), Counter())
+        assert bool(found) == (label not in ("command over 4000", "output head and tail")), label
+        tally.update(found)
+    assert set(tally) == {("value",), ("credential", "API_TOKEN"), ("credential", "AUTHORIZATION"),
+                          ("credential", "PASSWORD"), ("credential", "DB.PASSWORD"), ("token_shape", "sk"),
+                          ("credential", "NETRC_PASSWORD"), ("credential", "API_KEY")}
+
+
+# ------------------------------------------------- version, canary and engine switches
+def test_with_the_measured_sources_and_canary_every_measured_engine_is_on(tmp_path, monkeypatch):
+    reached = reaching_the_check(monkeypatch)
+    assert inferred.check()["sources"] == inferred.MEASURED["sources"]
+    assert inferred.check() == {"sources": inferred.MEASURED["sources"], "off": None, "canary_changed": []}
     states = inferred.engine_states(set())
     assert sorted(states) == ["claude-code", "codex", "dsh", "opencode", "pi"]
     assert all(state == {"on": True} for state in states.values())
+    assert len(read_run(dsh_run(tmp_path, COMMANDS))["inferred"]["calls"]) == 4
+    assert reached == [1]  # checked once, then kept
 
 
 def module_at(name: str, path: Path):
     return types.SimpleNamespace(__name__="rsiplat.activity." + name, __file__=str(path))
 
 
-def test_one_byte_changed_in_the_rule_table_turns_every_engine_off(tmp_path):
+def off_everywhere(tmp_path, why_for_dsh):
+    answer = read_run(dsh_run(tmp_path, COMMANDS))
+    assert answer["inferred"]["calls"] == []  # not one inferred call
+    assert answer["summary"]["inferred"] == {"calls": 0, "unknown": 0, "engines_off": ["dsh"]}
+    assert all(not state["on"] for state in answer["inferred"]["engines"].values())
+    assert answer["inferred"]["engines"]["dsh"]["why"] == why_for_dsh
+    assert "reliability" not in answer["inferred"] and "overall" not in answer["inferred"]["labels"]
+
+
+def test_one_byte_changed_in_the_rule_table_turns_every_engine_off(tmp_path, monkeypatch):
     copy = tmp_path / "block_rules.py"
     data = bytearray(Path(block_rules.__file__).read_bytes())
     data[data.index(b"RULE_ID")] = ord(b"r")
     copy.write_bytes(bytes(data))
-    sources = inferred.source_shas((module_at("block_rules", copy), block_inputs))
-    assert sources["block_inputs.py"] == inferred.MEASURED["sources"]["block_inputs.py"]
-    states = inferred.engine_states({"dsh"}, sources)
-    assert all(not state["on"] for state in states.values())
-    assert states["dsh"]["why"] == ("inference off for dsh: the rule table changed after it was measured; "
-                                    "re-measure before turning it on")
-    rows = [{"seq": 1, "kind": "tool", "engine": "dsh", "name": "bash", "target": "ls"}]
-    section = inferred.infer(rows, sources=sources)
-    assert section["calls"] == [] and "reliability" not in section
+    monkeypatch.setattr(inferred, "SOURCE_MODULES", (module_at("block_rules", copy), block_inputs))
+    reached = reaching_the_check(monkeypatch)
+    off_everywhere(tmp_path, "inference off for dsh: the rule table changed after it was measured; "
+                             "re-measure before turning it on")
+    assert reached == [1]
 
 
-def test_a_changed_input_module_turns_every_engine_off_too(tmp_path):
+def test_a_changed_input_module_turns_every_engine_off_too(tmp_path, monkeypatch):
     copy = tmp_path / "block_inputs.py"
     copy.write_bytes(Path(block_inputs.__file__).read_bytes() + b"\n")
-    sources = inferred.source_shas((block_rules, module_at("block_inputs", copy)))
-    assert all(not state["on"] for state in inferred.engine_states(set(), sources).values())
+    monkeypatch.setattr(inferred, "SOURCE_MODULES", (block_rules, module_at("block_inputs", copy)))
+    reached = reaching_the_check(monkeypatch)
+    off_everywhere(tmp_path, "inference off for dsh: the rule table changed after it was measured; "
+                             "re-measure before turning it on")
+    assert reached == [1]
 
 
 def compiled_only(tmp_path: Path) -> Path:
@@ -205,14 +312,22 @@ def zipped(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize("where", [compiled_only, zipped, lambda tmp_path: tmp_path / "missing" / "block_rules.py"],
                          ids=["pyc-only", "zip", "missing"])
-def test_a_rule_source_that_cannot_be_read_turns_every_engine_off(tmp_path, where):
-    sources = inferred.source_shas((module_at("block_rules", where(tmp_path)), block_inputs))
-    assert sources["block_rules.py"] is None
-    states = inferred.engine_states({"codex"}, sources)
-    assert all(not state["on"] for state in states.values())
-    assert states["codex"]["why"] == ("inference off for codex: the rule source files cannot be read, so their "
-                                      "version cannot be checked")
-    assert inferred.rule_version(sources).endswith("@unreadab+" + sources["block_inputs.py"][:8])
+def test_a_rule_source_that_cannot_be_read_turns_every_engine_off(tmp_path, monkeypatch, where):
+    monkeypatch.setattr(inferred, "SOURCE_MODULES", (module_at("block_rules", where(tmp_path)), block_inputs))
+    reached = reaching_the_check(monkeypatch)
+    assert inferred.check()["sources"]["block_rules.py"] is None
+    off_everywhere(tmp_path, "inference off for dsh: the rule source files cannot be read, so their version "
+                             "cannot be checked")
+    assert reached == [1]
+    assert inferred.rule_version().endswith("@unreadab+" + inferred.check()["sources"]["block_inputs.py"][:8])
+
+
+def test_a_canary_that_renders_differently_turns_every_engine_off(tmp_path, monkeypatch):
+    monkeypatch.setitem(block_inputs.CANARY_EXPECTED, "netrc", block_inputs.CANARY_EXPECTED["netrc"] + " ")
+    reached = reaching_the_check(monkeypatch)
+    off_everywhere(tmp_path, "inference off for dsh: the input pipeline changed after the rules were measured")
+    assert inferred.check()["canary_changed"] == ["netrc"]
+    assert reached == [1]
 
 
 def test_an_engine_switched_off_or_never_measured_gets_no_inferred_call(monkeypatch):
@@ -229,6 +344,14 @@ def test_an_engine_switched_off_or_never_measured_gets_no_inferred_call(monkeypa
     assert inferred.counts(section, rows) == {"calls": 1, "unknown": 0, "engines_off": ["dsh", "newcomer"]}
 
 
+def test_a_rule_id_is_put_out_escaped_and_capped(monkeypatch):
+    monkeypatch.setattr(block_rules, "explain", lambda *a, **k: ("observe", "tool:\x1b[2Joddé" + "z" * 200))
+    rule = inferred.infer([{"seq": 1, "kind": "tool", "engine": "dsh", "name": "x", "target": "y"}])["calls"][0]["rule"]
+    assert rule.startswith("tool:\\x1b[2Jodd\\xe9") and rule.isascii() and rule.isprintable()
+    assert len(rule) <= inferred.RULE_LIMIT + len("...(+999)") and rule.endswith(")")
+    assert inferred.safe_rule("outrank:skipped:echo") == "outrank:skipped:echo"
+
+
 # --------------------------------------------------------------- the command
 def test_the_command_shows_the_inferred_section_prints_its_calls_or_leaves_it_out(tmp_path, capsys):
     run = dsh_run(tmp_path, COMMANDS)
@@ -236,6 +359,7 @@ def test_the_command_shows_the_inferred_section_prints_its_calls_or_leaves_it_ou
     summary = json.loads(capsys.readouterr().out)
     assert summary["inferred"]["calls"] == 4 and summary["inferred"]["unknown"] == 2
     assert summary["inferred"]["engines"]["dsh"] == {"on": True} and "reliability" in summary["inferred"]
+    assert "2 of 4 calls" in summary["inferred"]["labels"]["overall"]
     assert main([str(run), "--inferred"]) == 0
     printed = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [call["block"] for call in printed] == ["observe", "unknown", "experiment", "unknown"]

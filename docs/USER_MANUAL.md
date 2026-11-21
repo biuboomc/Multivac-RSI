@@ -841,6 +841,7 @@ python3 -m rsiplat.activity <run directory>                  # one summary objec
 python3 -m rsiplat.activity --survey <runs_root>              # every run under a root
 python3 -m rsiplat.activity --rows --kind tool <run directory>   # one JSON object per row
 python3 -m rsiplat.activity --rows --show-output <run directory>  # and what the tools returned
+python3 -m rsiplat.activity --inferred <run directory>        # the inferred blocks, one per line
 ```
 
 No site profile, no key, no running controller: it reads the records a finished
@@ -867,6 +868,18 @@ not an oversight: why a call failed is worth more on the screen than that line
 costs. So the default is a summary, not a safe screen. What the redaction pass
 does and does not catch in this text, with the four families it leaves verbatim,
 is in [activity](ACTIVITY.md) under 送上屏的输出和文字里，什么仍然可见.
+
+**Inferred blocks.** The summary's `inferred` says which of three blocks each tool call was doing —
+observe, change or experiment — as judged by a rule table (action-block v3), or `unknown` when the rules
+cannot tell; `--inferred` prints them one per line, each pointing at its row by `seq` of that same read, and
+`--no-inferred` leaves them out. They are inferred, not recorded: no row changes, and a view must draw them
+apart from recorded steps. The rules were checked on a sample before being turned on. Where they cannot
+tell they say unknown rather than guess, and the summary says how many calls of this run were left unknown.
+Inference is on only for the five engines checked (claude-code, codex, dsh, opencode, pi), not all checked
+equally, and only while the rule files and the input they read are the ones checked; otherwise the summary
+says why it is off. How they were checked — on a sample in which 150 calls could not be labelled — with the
+numbers and what they cannot tell, is in [activity](ACTIVITY.md#推断上线前核对了什么) under
+推断上线前核对了什么.
 
 Two measured behaviours worth knowing before you trust an empty result. A path
 that does not exist refuses — `python -m rsiplat.activity: error: not a

@@ -11,21 +11,24 @@ section of their own (:data:`SCHEMA`)::
      "calls": [{"seq", "inferred": true, "block", "rule", "rule_version", "engine"}, ...]}
 
 ``block`` is ``observe``, ``change``, ``experiment`` or ``unknown`` -- unknown when the rules cannot tell,
-never a guess and never another rule's answer. ``rule`` is the id of the rule that decided.
+never a guess and never another rule's answer. ``rule`` is the id of the rule that decided; it is not a
+fixed list (docs/ACTIVITY.md says which parts of an id come from the row), so it is escaped and capped.
 
 A call's ``seq`` is the ``seq`` of its row **in the same read_run answer** and means nothing outside it:
 rows are numbered afresh on every read, so a section is only ever matched to the rows it came with.
 
-The rules are on for an engine only when two things hold. The engine is one the rules were measured on
-(:data:`MEASURED`; the engine is the row's ``engine``, the field the measurement's sampling frame used),
-and the two source files the measurement ran -- the rule table and :mod:`rsiplat.activity.block_inputs`,
-which says what the rules read -- are byte for byte the ones measured (sha256, read once at import). A
-change to either file turns every engine off until it is measured again; so does a file that cannot be
-read, since then its version cannot be checked.
+The rules are on for an engine only when all of this holds, checked once per process (:func:`check`):
+the engine is one the rules were measured on (:data:`MEASURED`; the engine is the row's ``engine``, the
+field the measurement's sampling frame used); the rule table and :mod:`rsiplat.activity.block_inputs`,
+which says what the rules read, are byte for byte the files measured (sha256); and the input canary in
+``block_inputs`` still renders as it did, so the reading, redaction and cuts in front of the rules have
+not changed what they see. Anything else turns every engine off, a source file that cannot be read too.
 """
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from pathlib import Path
 
 from rsiplat.activity import block_inputs, block_rules
@@ -34,51 +37,64 @@ SCHEMA = "multivac_rsi.activity.inferred.v1"
 UNKNOWN = "unknown"
 #: A tool row whose ``engine`` is empty is reported under this name.
 NO_ENGINE = "(no engine)"
+#: The longest rule id put out; a longer one is cut and says so.
+RULE_LIMIT = 120
 
-#: What was measured (round 3, 2026-11-21): the sha256 of the two source files the measurement ran, the
-#: engines it qualified, and what it found. The numbers are the measurement's own, not recomputed here.
-#: The rule table measured was the frozen rules_v3.py (sha256 3c0c57ccb112f744...); block_rules.py is that
-#: file with one docstring changed (tests/test_activity_inferred.py turns it back and checks the bytes).
+#: What was measured (round 3, 2026-11-21): the sha256 of the two source files, the engines it qualified,
+#: and what it counted. The rule table measured was the frozen rules_v3.py (sha256 3c0c57ccb112f744...);
+#: block_rules.py is that file with one docstring changed (tests/test_activity_inferred.py turns it back and
+#: checks the bytes). The sha256 binds the files to this record of a measurement, not to a measurement
+#: anyone ran: a commit that changes either file and this sha must bring a new measurement with it.
 MEASURED = {
     "measured": "round3-20261121",
     "sources": {
         "block_rules.py": "47290b7222238ea6d41de5f457b273249707288929c2ca958cdc08b840d8dabb",
-        "block_inputs.py": "cd177d79315c67040bc8b3219f8dea917e759b7132a352b1540a38659b6ac8d3",
+        "block_inputs.py": "39c6e2ca446ef13f70db625bc87cd986a8771635aadfa46b0ae6412b34a44196",
     },
     "engines": {"claude-code": True, "codex": True, "dsh": True, "opencode": True, "pi": True},
+    #: Counts, not rates: per engine, the calls in the sampling frame; ``d1`` the calls the rules gave a block
+    #: and both labels agreed on one, ``wrong`` those whose block differed from the labels'; ``agreed_block``
+    #: the calls both labels put in one block, ``agreed_block_unknown`` those the rules left unknown. The
+    #: labels are a labelling model's, under one written guide: agreement with it, not correctness.
     "reliability": {
-        "compared_with": "a labelling model's judgement under the same written guide (agreement, not correctness)",
-        "overall": {"agree_pct": 96.8, "interval_pct": [93.3, 98.5],
-                    "weighted_by": {"dsh": 61.7, "codex": 27.0, "claude-code": 9.9, "pi": 0.9, "opencode": 0.5},
-                    "unknown": {"calls": 160, "of": 600}},
+        "labelled": 600, "not_labelled": 150, "labels_disagreed": 3, "unknown_of_labelled": 160,
         "engines": {
-            "claude-code": {"inferred_checked": 93, "agreed": 88, "unknown_of_clear_pct": 23.1},
-            "codex": {"inferred_checked": 88, "agreed": 86, "unknown_of_clear_pct": 11.1},
-            "dsh": {"inferred_checked": 89, "agreed": 86, "unknown_of_clear_pct": 27.0},
-            "opencode": {"inferred_checked": 91, "agreed": 90, "unknown_of_clear_pct": 21.6},
-            "pi": {"inferred_checked": 76, "agreed": 76, "unknown_of_clear_pct": 33.9},
+            "claude-code": {"sampling_frame": 2980, "d1": 93, "wrong": 5, "agreed_block": 121,
+                            "agreed_block_unknown": 28},
+            "codex": {"sampling_frame": 8140, "d1": 88, "wrong": 2, "agreed_block": 99, "agreed_block_unknown": 11},
+            "dsh": {"sampling_frame": 18590, "d1": 89, "wrong": 3, "agreed_block": 122, "agreed_block_unknown": 33},
+            "opencode": {"sampling_frame": 156, "d1": 91, "wrong": 1, "agreed_block": 116,
+                         "agreed_block_unknown": 25},
+            "pi": {"sampling_frame": 280, "d1": 76, "wrong": 0, "agreed_block": 115, "agreed_block_unknown": 39},
         },
     },
 }
 
-LABELS = {
-    "inferred": "inferred (rule action-block v3, not recorded)",
-    "unknown": "unknown — the rules could not tell which block this call is",
-}
+LABEL = "inferred (rule action-block v3, not recorded)"
+UNKNOWN_LABEL = "unknown — the rules could not tell which block this call is"
+OVERALL = ("Steps drawn dashed are inferred by rule (action-block v3), not recorded. The rules were checked on a "
+           "sample before being turned on. In this run, {unknown} of {calls} calls were left unknown rather than "
+           "guessed.")
+PER_ENGINE = ("{engine}: inferred by rule (action-block v3), checked on a sample before being turned on. In this "
+              "run, {unknown} of its {calls} calls were left unknown.")
 CHANGED = "inference off for {engine}: the rule table changed after it was measured; re-measure before turning it on"
-NOT_MEASURED = "inference off for {engine}: not measured"
-SWITCHED_OFF = "inference off for {engine}: switched off in the measurement table"
+PIPELINE = "inference off for {engine}: the input pipeline changed after the rules were measured"
 UNREADABLE = ("inference off for {engine}: the rule source files cannot be read, so their version cannot be "
               "checked")
+NOT_MEASURED = "inference off for {engine}: not measured"
+SWITCHED_OFF = "inference off for {engine}: switched off in the measurement table"
+
+#: The modules whose source files the sha256 covers.
+SOURCE_MODULES = (block_rules, block_inputs)
 
 
-def source_shas(modules=(block_rules, block_inputs)) -> dict[str, str | None]:
+def source_shas(modules=None) -> dict[str, str | None]:
     """``{file name: sha256 of its bytes}`` for each module's source file; None for one that cannot be read.
 
     A module loaded from a ``.pyc`` alone, or from inside a zip, has no ``.py`` file to read: None.
     """
     found: dict[str, str | None] = {}
-    for module in modules:
+    for module in SOURCE_MODULES if modules is None else modules:
         name = module.__name__.rsplit(".", 1)[-1] + ".py"
         path = getattr(module, "__file__", None) or ""
         try:
@@ -90,13 +106,64 @@ def source_shas(modules=(block_rules, block_inputs)) -> dict[str, str | None]:
     return found
 
 
-#: The sources this process runs, read once.
-SOURCES = source_shas()
+def canary_renders() -> dict[str, str]:
+    """What the chain in front of the rules makes of each canary call, as read_run would read it now."""
+    from rsiplat import activity
+    from rsiplat.redaction import SiteAddresses
+
+    renders = {}
+    for label, tool, arguments, output in block_inputs.CANARY:
+        reading = activity._Reading(Path("canary"), None, {block_inputs.CANARY_SECRET}, SiteAddresses({}, "canary"),
+                                    True)
+        target, target_kind, more = activity.aim(arguments)
+        row = reading.add(activity.TOOL, tool, at=0.0, engine="canary", target=target, target_kind=target_kind,
+                          input=more, output=(output, len(output)))
+        view = row.pop("_as_measured", None)
+        renders[label] = json.dumps(list(block_inputs.call_inputs(row if view is None else {**row, **view})),
+                                    ensure_ascii=False, sort_keys=True)
+    return renders
+
+
+def canary_changed() -> list[str]:
+    """The canary calls whose rendering is not the expected one (empty when the chain is unchanged)."""
+    renders = canary_renders()
+    return [label for label, _tool, _arguments, _output in block_inputs.CANARY
+            if renders.get(label) != block_inputs.CANARY_EXPECTED.get(label)]
+
+
+def _check() -> dict:
+    """The check itself: the source files' sha256, then the canary. ``off`` is the reason all engines are off."""
+    sources = source_shas()
+    measured = MEASURED["sources"]
+    off, canary = None, []
+    if any(sources.get(name) is None for name in measured):
+        off = UNREADABLE
+    elif any(sources.get(name) != sha for name, sha in measured.items()):
+        off = CHANGED
+    else:
+        canary = canary_changed()
+        off = PIPELINE if canary else None
+    return {"sources": sources, "off": off, "canary_changed": canary}
+
+
+_CHECKED: dict = {}
+
+
+def check() -> dict:
+    """:func:`_check`, done once per process and kept; :func:`reset` forgets it."""
+    if not _CHECKED:
+        _CHECKED.update(_check())
+    return _CHECKED
+
+
+def reset() -> None:
+    """Forget the kept check, so the next :func:`check` runs it again."""
+    _CHECKED.clear()
 
 
 def rule_version(sources: dict[str, str | None] | None = None) -> str:
     """``action-block/3@<rules sha8>+<inputs sha8>``: the rules and what they read, as this process runs them."""
-    sources = SOURCES if sources is None else sources
+    sources = check()["sources"] if sources is None else sources
 
     def short(name):
         return (sources.get(name) or "unreadable")[:8]
@@ -105,22 +172,17 @@ def rule_version(sources: dict[str, str | None] | None = None) -> str:
                             short("block_inputs.py"))
 
 
-def engine_states(engines, sources: dict[str, str | None] | None = None) -> dict[str, dict]:
+def engine_states(engines, checked: dict | None = None) -> dict[str, dict]:
     """``{engine: {"on": True} | {"on": False, "why": ...}}`` for every measured engine and every one in ``engines``."""
-    sources = SOURCES if sources is None else sources
-    measured = MEASURED["sources"]
-    unreadable = any(sources.get(name) is None for name in measured)
-    changed = any(sources.get(name) != sha for name, sha in measured.items())
+    checked = check() if checked is None else checked
     states = {}
     for engine in sorted(set(MEASURED["engines"]) | set(engines)):
         if engine not in MEASURED["engines"]:
             why = NOT_MEASURED
         elif not MEASURED["engines"][engine]:
             why = SWITCHED_OFF
-        elif unreadable:
-            why = UNREADABLE
-        elif changed:
-            why = CHANGED
+        elif checked["off"]:
+            why = checked["off"]
         else:
             states[engine] = {"on": True}
             continue
@@ -128,16 +190,24 @@ def engine_states(engines, sources: dict[str, str | None] | None = None) -> dict
     return states
 
 
-def infer(rows: list[dict], for_rules: dict | None = None, *, sources: dict[str, str | None] | None = None) -> dict:
+def safe_rule(rule) -> str:
+    """A rule id as put out: printable ASCII only (anything else escaped), at most :data:`RULE_LIMIT` long."""
+    text = str(rule).encode("ascii", "backslashreplace").decode("ascii")
+    text = re.sub(r"[\x00-\x1f\x7f]", lambda match: "\\x%02x" % ord(match.group()), text)
+    return text if len(text) <= RULE_LIMIT else text[:RULE_LIMIT] + "...(+%d)" % (len(text) - RULE_LIMIT)
+
+
+def infer(rows: list[dict], for_rules: dict | None = None, *, checked: dict | None = None) -> dict:
     """The inferred section for the rows of one read_run answer.
 
     ``for_rules`` maps a row's ``seq`` to the fields the rules read when they differ from the row's own
-    (read_run gives them when its display limits are not the shape the rules were measured at).
+    (read_run gives them when its display limits are not the shape the rules were measured at); they are
+    read here and put out nowhere.
     """
-    sources = SOURCES if sources is None else sources
+    checked = check() if checked is None else checked
     tools = [row for row in rows if row.get("kind") == "tool"]
-    states = engine_states({row.get("engine") or NO_ENGINE for row in tools}, sources)
-    version = rule_version(sources)
+    states = engine_states({row.get("engine") or NO_ENGINE for row in tools}, checked)
+    version = rule_version(checked["sources"])
     calls = []
     for row in tools:
         engine = row.get("engine") or NO_ENGINE
@@ -148,12 +218,21 @@ def infer(rows: list[dict], for_rules: dict | None = None, *, sources: dict[str,
         # block_rules keeps a module-level list (_FIRED) that explain() clears and refills on every call: a trace
         # for explain_full, which nothing here calls. The answer explain() returns does not read it.
         block, rule = block_rules.explain(tool, command, args=args, output=output)
-        calls.append({"seq": row["seq"], "inferred": True, "block": block or UNKNOWN, "rule": rule,
+        calls.append({"seq": row["seq"], "inferred": True, "block": block or UNKNOWN, "rule": safe_rule(rule),
                       "rule_version": version, "engine": engine})
+    labels = {"inferred": LABEL, "unknown": UNKNOWN_LABEL}
+    if calls:
+        labels["overall"] = OVERALL.format(calls=len(calls), unknown=sum(c["block"] == UNKNOWN for c in calls))
+        labels["engines"] = {}
+        for engine in sorted({call["engine"] for call in calls}):
+            mine = [call for call in calls if call["engine"] == engine]
+            labels["engines"][engine] = PER_ENGINE.format(engine=engine, calls=len(mine),
+                                                          unknown=sum(c["block"] == UNKNOWN for c in mine))
     section = {"schema": SCHEMA, "rule_version": version, "measured": MEASURED["measured"], "engines": states,
-               "labels": dict(LABELS)}
+               "labels": labels}
     if any(state["on"] for state in states.values()):
-        section["reliability"] = MEASURED["reliability"]
+        section["reliability"] = {"measured": MEASURED["measured"], "rule_version": rule_version(MEASURED["sources"]),
+                                  **MEASURED["reliability"]}
     section["calls"] = calls
     return section
 

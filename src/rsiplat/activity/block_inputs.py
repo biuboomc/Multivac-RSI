@@ -13,6 +13,10 @@ What the rules read is also held to the shape it was measured at, whatever the d
 activity record later become: a command and the arguments at most :data:`INPUT_LIMIT` characters, an
 output as its first :data:`OUTPUT_HEAD` and last :data:`OUTPUT_TAIL`. ``read_run`` passes rows of that
 shape here; this module does not cut anything itself.
+
+The input canary (:data:`CANARY`) holds made-up calls and what the whole chain -- the record's reading,
+redaction and cuts, then :func:`call_inputs` -- must make of each. It guards what this module cannot: the
+redaction and the readers it does not own (docs/ACTIVITY.md, the canary's procedure).
 """
 from __future__ import annotations
 
@@ -41,3 +45,47 @@ def call_inputs(row: dict) -> tuple[str, str, dict, str]:
     """``(tool, command, args, output)`` for one tool row, as the rules were measured on them."""
     return (row.get("name") or "", row.get("target") or "", arguments(row.get("input")),
             (row.get("output") or {}).get("text") or "")
+
+
+# ---------------------------------------------------------------------- the input canary
+#: Every secret below is made up and starts with "madeUp" (split in two so no scanner mistakes it for a
+#: live one); a test checks that none of them survives the chain. The by-value one is the secret the
+#: canary's reading holds, as a run's reading holds the process's own.
+CANARY_SECRET = "madeUpByValue" + "Secret31"
+#: ``(what it guards, tool, the call's arguments, what the tool gave back)``. The first eight each reach
+#: one family of redaction; the last two pin the measured cuts.
+CANARY = (
+    ("by value", "bash", {"command": "python run.py --seed 3 --note " + CANARY_SECRET + " --verbose"}, "ok"),
+    ("NAME=value", "bash", {"command": "API_TOKEN=" + "madeUpAssign" + "Value12 python train.py --verbose"}, "ok"),
+    ("request header", "bash",
+     {"command": 'curl --verbose -H "Authorization: Bearer ' + "madeUpBearer" + '9876" https://example.invalid/v1'},
+     "{}"),
+    ("arguments by name", "edit",
+     {"file_path": "/w/settings.env", "content": "PASSWORD=" + "madeUpEdit" + "Pw77\nDEBUG=1"}, "edited"),
+    ("dotted name", "bash", {"command": "python3 set.py db.password=" + "madeUpDotted" + "777 --verbose"}, "ok"),
+    ("published shape", "bash", {"command": "echo " + "sk" + "-madeUp0Canary1Value2Shape3 | wc -c"}, "36"),
+    ("netrc", "bash",
+     {"command": "printf 'machine example.invalid login bob password " + "madeUpNetrc" + "42\\n' >> netrc.txt"}, ""),
+    ("YAML field", "bash", {"command": "cat > cfg.yaml <<'EOF'\napi_key: " + "madeUpYaml" + "Key55\nmode: fast\nEOF"}, ""),
+    ("command over 4000", "bash", {"command": "echo " + "y" * 4100 + " && python train.py --verbose"}, "ok"),
+    ("output head and tail", "write_stdin", {"chars": "", "session_id": 7},
+     "Output:\nstep 1 begins\n" + "a" * 3200 + "\n" + "b" * 1800 + "\nstep 9 ends"),
+)
+#: What :func:`call_inputs` gives for each, as ``json.dumps(..., ensure_ascii=False, sort_keys=True)``.
+CANARY_EXPECTED = {
+    "by value": '["bash", "python run.py --seed 3 --note [REDACTED] --verbose", {}, "ok"]',
+    "NAME=value": '["bash", "API_TOKEN=[REDACTED] python train.py --verbose", {}, "ok"]',
+    "request header":
+        '["bash", "curl --verbose -H \\"Authorization: Bearer [REDACTED]\\" https://example.invalid/v1", {}, "{}"]',
+    "arguments by name":
+        '["edit", "/w/settings.env", {"content": "PASSWORD=[REDACTED]\\nDEBUG=1", "file_path": "/w/settings.env"}, '
+        '"edited"]',
+    "dotted name": '["bash", "python3 set.py db.password=[REDACTED] --verbose", {}, "ok"]',
+    "published shape": '["bash", "echo [REDACTED] | wc -c", {}, "36"]',
+    "netrc": '["bash", "printf \'machine example.invalid login bob password [REDACTED]\' >> netrc.txt", {}, ""]',
+    "YAML field": '["bash", "cat > cfg.yaml <<\'EOF\'\\napi_key: [REDACTED]\\nmode: fast\\nEOF", {}, ""]',
+    "command over 4000": '["bash", "echo ' + "y" * 3995 + '\u2026 (+134 chars)", {}, "ok"]',
+    "output head and tail":
+        '["write_stdin", "{\\"chars\\": \\"\\", \\"session_id\\": 7}", {}, "Output:\\nstep 1 begins\\n'
+        + "a" * 2978 + '\\n\u2026 (1035 characters not shown) \u2026\\n' + "b" * 988 + '\\nstep 9 ends"]',
+}
