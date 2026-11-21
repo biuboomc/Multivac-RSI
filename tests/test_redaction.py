@@ -217,8 +217,8 @@ STILL_SHOWN_IN_OUTPUT = [
     "machine example.invalid login me password " + KEY,
     # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
     "data:\n  api_key: " + KEY, "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
-    # 4. A dot in the name: ``git config -l``.
-    "user.password=" + KEY,
+    # 4. A dot in the name whose last part is not exactly a credential word.
+    "app.db_password=" + KEY,
 ]
 
 
@@ -816,3 +816,24 @@ def test_a_shaped_credential_a_limit_cuts_through_shows_none_of_it():
         for at in range(0, len(value) + 2, 5):
             kept = shown("x" * 99 + " " + value + " after", secrets=(), limit=100 + at)
             assert no_body_in(kept), (kind, at, kept)
+
+
+@pytest.mark.parametrize("text,name", [
+    ("user.password=" + KEY, "user.password"),                       # git config -l
+    ("spring.datasource.password = " + KEY, "spring.datasource.password"),
+    ("remote.origin.TOKEN='%s'" % KEY, "remote.origin.TOKEN"),
+    ("x.api-key=" + KEY, "x.api-key"),
+])
+def test_a_dotted_name_ending_in_a_credential_word_is_masked(text, name):
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    assert KEY not in kept and kept.endswith("[REDACTED]"), kept
+    assert sum(tally.values()) == 1 and list(tally)[0][1] == name.upper()
+
+
+@pytest.mark.parametrize("text", [
+    "exports.createScalarToken = createScalarToken", "app.db_password=" + KEY, "self.token=make_token(u)",
+    "user.password=$PASS", "cfg.secret=abc", "a.password == b.password",
+])
+def test_a_dotted_name_that_is_not_a_credential_slot_is_left_as_written(text):
+    assert shown(text, secrets=()) == text

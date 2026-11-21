@@ -84,7 +84,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 | ① 旁边没有名字（且不是上面那几种公开形状） | 单独一行的裸 token、没名字的 base64 串、表格行 `\| API key \| <密钥> \|`；**Agent 在说话或思考里复述它读到的密钥**（「the key in that file is <密钥>」） | 没有名字可读 |
 | ② 名字和值之间是空格 | `.netrc` 的 `password <密钥>` | 赋值要 `=`，长选项要 `--` |
 | ③ 名字不带引号、后面跟冒号 | `kubectl get secret -o yaml` 的 `api_key: <base64>`、`API key: <密钥>`、`.pgpass` 的 `host:port:db:user:<密钥>` | 字段规则要名字带引号；请求头规则只认四个名字或带连字符的名字 |
-| ④ 名字里有点 | `git config -l` 的 `user.password=<密钥>` | 赋值规则不读前面是 `.` 的名字 |
+| ④ 名字里有点、且最后一段不正好是凭据词 | `app.db_password=<密钥>` | 带点的名字只在最后一段**正好**是 password、passwd、secret、token、api_key、access_key、private_key、credential(s) 之一时遮（`git config -l` 的 `user.password=`、Spring 的 `spring.datasource.password =` 会遮） |
 
 所以：
 

@@ -209,6 +209,15 @@ _OPENS_A_SLOT = re.compile(
 #: or one shell word.
 _ASSIGNMENT = re.compile(
     r"""(?<![A-Za-z0-9_$.\-])([A-Za-z_][A-Za-z0-9_]*)([ \t]?=[ \t]?)(""" + _QUOTED + r"""|[^\s;&|"'`()]+)""")
+#: ``a.b.password=value``: a dotted name whose *last* component is exactly one
+#: of these words, as ``git config -l``, Java properties and Spring write it.
+#: Exactly, not "ends with": ``app.db_password`` and ``exports.createScalarToken``
+#: stay as written (the second is the one dotted match a looser form found in
+#: this site's 104037 shown text fields, all of it code).
+_DOTTED_ASSIGNMENT = re.compile(
+    r"""(?<![A-Za-z0-9_$.\-])((?:[A-Za-z_][A-Za-z0-9_\-]*\.)+"""
+    r"""(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?))"""
+    r"""([ \t]*=[ \t]*)(""" + _QUOTED + r"""|[^\s;&|"'`()]+)""", re.I)
 #: ``--name value`` / ``--name=value``.
 _FLAG = re.compile(
     r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)(""" + _QUOTED + r"""|[^\s;&|"'`\-][^\s;&|"'`]*)""")
@@ -783,6 +792,17 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             note(kind, name)
             return name + equals + failure_text.REDACTED + tail, over or match.end()
 
+        def dotted(match):
+            name, equals, value = match.group(1), match.group(2), match.group(3)
+            last = name.rsplit(".", 1)[-1]
+            # ``self.token=make_token(u)`` is a call, as for a plain assignment.
+            called = match.string[match.end():match.end() + 1] == "("
+            kind = None if called else masks(last, value)
+            if kind is None:
+                return match.group(0), match.end()
+            note(kind, name)
+            return name + equals + failure_text.REDACTED, match.end()
+
         def flag(match):
             name, gap, value = match.group(1), match.group(2), match.group(3)
             # ``--no-auth`` switches something off; the word after it is not its value.
@@ -883,6 +903,7 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             return match.group(1) + match.group(2) + ":" + failure_text.REDACTED + match.group(4)
 
         text = scan(_ASSIGNMENT, assignment, text)
+        text = scan(_DOTTED_ASSIGNMENT, dotted, text)
         text = scan(_FLAG, flag, text)
         text = scan(_FIELD, field, text)
         text = headers(text)
