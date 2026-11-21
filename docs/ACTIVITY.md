@@ -69,7 +69,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 - **按值**只对**读时间线的这个进程自己持有**的值有效。控制台不是控制器，通常不持有运行的密钥，所以这一条对运行的密钥往往什么都不做。
 - **按名字**只读**名字和值挨着**的位置。到不了没有名字的东西。
 - **私钥块**按 BEGIN / END 标记整块遮（OpenSSH、RSA、EC、ENCRYPTED、PGP……；文本在 END 之前断了就遮到末尾）。证书和公钥不遮。
-  END 行的标签和 BEGIN 行不同名时也遮到文本末尾，块后面的普通文字跟着看不到——宁可多遮。标记只认大写，小写的 `-----begin … private key-----` 不认。**只有 END 行、没有 BEGIN 行的半块**（`tail -n`、只打尾部的工具会留下这种形状）**原样可见**。时间线读取时自己的截断都留头截尾（唯一留尾的一处，切的是已经整段脱敏过的文本），留下的是相反的半块（有 BEGIN 没有 END），那一种遮到末尾。
+  END 行的标签和 BEGIN 行不同名时也遮到文本末尾，块后面的普通文字跟着看不到——宁可多遮。标记只认大写，小写的 `-----begin … private key-----` 不认。**只有 END 行、没有 BEGIN 行的半块**（`tail -n`、只打尾部的工具会留下这种形状）从文本开头、或从它前面的上一个 END 行起，遮到这个 END 行，END 行留着——和「有 BEGIN 没有 END 遮到末尾」对称，同样宁可多遮：半块前面的普通文字也一起看不到。证书、公钥的 END 行不触发。
 - **公开形状的凭据**：发布方公开了「前缀 + 长度 + 字符集」的，不看名字，出现在哪儿都整个遮（前缀一起遮，所以按名字的规则把它当已遮过，只计一次）。
   - 每种的来源写在 `redaction.TOKEN_SHAPES` 旁边：GitHub（`ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_` + 36 位，`github_pat_`）、AWS 访问密钥 ID（`AKIA`/`ASIA` + 16 位）、`sk-` 密钥（OpenAI、Anthropic，后面至少 20 位且带数字）、Hugging Face（`hf_` + 至少 30 位、大小写都有）、Slack（`xoxb-` 等）、Google API 密钥（`AIza` + 35 位）、GitLab（`glpat-`）、JWT（三段 base64url，前两段以 `eyJ` 开头）。
   - 两边都要有边界（不能紧挨字母、数字、`_`、`-`），所以 `task-specific`、`risk-averse`、`hf_hub_download`、单独一段的 base64 JSON 都不动。

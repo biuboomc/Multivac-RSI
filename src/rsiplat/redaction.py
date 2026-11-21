@@ -25,7 +25,9 @@ Declaring it in the profile is what hides it.
 
 And it hides a private key's PEM block whole (:data:`_KEY_BLOCK`): everything
 from a ``-----BEGIN ... PRIVATE KEY-----`` line to its matching ``END`` line,
-or to the end of the text when the text stops before the ``END`` line. It is
+or to the end of the text when the text stops before the ``END`` line; and
+from the start of the text, or from the END line before it, to an ``END``
+line that no BEGIN line opened, when the text starts inside the block. It is
 found by its markers and not by how its content looks, so a certificate, a
 public key, a digest or a base64 test fixture is left as written.
 
@@ -254,6 +256,11 @@ KEY_BLOCK_CLASS = "key_block"
 #: of the key. Nothing is enumerated and nothing is judged by entropy:
 #: ``BEGIN CERTIFICATE`` and ``BEGIN PUBLIC KEY`` do not match.
 _KEY_BLOCK = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----(.*?)(-----END \1-----|\Z)", re.S)
+#: An END line of a private key. One that no BEGIN line opened -- the text
+#: starts inside a block, as ``tail -n`` and every tool that keeps only an
+#: output's end leave it -- hides everything before it back to the start of
+#: the text or to the previous END line: the mirror of a BEGIN line with no END.
+_KEY_END = re.compile(r"-----END ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----")
 #: How a value hidden by its issuer's published shape is tallied:
 #: ``(TOKEN_SHAPE_CLASS, kind)``, ``kind`` a name from :data:`TOKEN_SHAPES`.
 #: A class of its own, like a key block.
@@ -584,7 +591,10 @@ def key_blocks(text: str, tally: Counter | None = None) -> str:
     """``text`` with the content of every PEM private-key block (:data:`_KEY_BLOCK`) removed.
 
     The BEGIN line stays, so a reader sees that a key was there and of which
-    kind; so does the END line when the text has one.
+    kind; so does the END line when the text has one. An END line that no
+    BEGIN line opened (a text that keeps only the end of a key) hides what
+    precedes it back to the start of the text or to the END line before it,
+    and stays too.
     """
     if not text or "PRIVATE KEY" not in text:
         return text
@@ -594,7 +604,20 @@ def key_blocks(text: str, tally: Counter | None = None) -> str:
             tally[(KEY_BLOCK_CLASS, match.group(1))] += 1
         return "-----BEGIN %s-----%s%s" % (match.group(1), failure_text.REDACTED, match.group(3))
 
-    return _KEY_BLOCK.sub(swap, text)
+    text = _KEY_BLOCK.sub(swap, text)
+    # Then the END lines no BEGIN line opened: everything before each, back to
+    # the start of the text or to the END line before it, is the rest of a key.
+    pieces, last = [], 0
+    for match in _KEY_END.finditer(text):
+        closed = "-----BEGIN %s-----%s" % (match.group(1), failure_text.REDACTED)
+        before = text[last:match.start()]
+        if not before.endswith(closed) and before != failure_text.REDACTED:
+            if tally is not None:
+                tally[(KEY_BLOCK_CLASS, match.group(1))] += 1
+            before = failure_text.REDACTED
+        pieces.append(before + match.group(0))
+        last = match.end()
+    return "".join(pieces) + text[last:]
 
 
 def token_shapes(text: str, tally: Counter | None = None) -> str:

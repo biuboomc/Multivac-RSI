@@ -704,6 +704,43 @@ def test_a_text_cut_anywhere_before_the_end_line_shows_none_of_the_key():
         assert no_key_body_in(limited), (at, limited)
 
 
+def test_an_end_line_no_begin_line_opened_hides_what_comes_before_it():
+    # ``tail -n`` of a key file: the text starts inside the block.
+    tail = "Zp3k" * 16 + "\n" + "q7Wv" * 16 + "\n" + marker("END", "OPENSSH PRIVATE KEY") + "\n"
+    tally = Counter()
+    kept = shown(tail + "$ ls\n", secrets=(), tally=tally)
+    assert kept == "[REDACTED]" + marker("END", "OPENSSH PRIVATE KEY") + "\n$ ls\n"
+    assert dict(tally) == {(redaction.KEY_BLOCK_CLASS, "OPENSSH PRIVATE KEY"): 1}
+    # Shown again, it stays as it is and is not counted again.
+    again = Counter()
+    assert shown(kept, secrets=(), tally=again) == kept and not again
+
+
+def test_an_end_line_after_a_whole_block_hides_back_only_to_that_block():
+    text = (key_block("RSA PRIVATE KEY") + "between the two\n" + "q7Wv" * 16 + "\n"
+            + marker("END", "EC PRIVATE KEY") + "\nafter\n")
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    assert no_key_body_in(kept) and "between the two" not in kept and kept.endswith("\nafter\n")
+    assert kept.startswith(marker("BEGIN", "RSA PRIVATE KEY") + "[REDACTED]" + marker("END", "RSA PRIVATE KEY"))
+    assert dict(tally) == {(redaction.KEY_BLOCK_CLASS, "RSA PRIVATE KEY"): 1,
+                           (redaction.KEY_BLOCK_CLASS, "EC PRIVATE KEY"): 1}
+
+
+@pytest.mark.parametrize("label", ["CERTIFICATE", "PUBLIC KEY", "RSA PUBLIC KEY"])
+def test_an_end_line_of_a_certificate_or_public_key_hides_nothing(label):
+    text = "q7Wv" * 16 + "\n" + marker("END", label) + "\n"
+    assert shown(text, secrets=()) == text
+
+
+def test_every_tail_of_a_key_block_shows_none_of_the_key():
+    # The mirror of a text cut before the END line: every start inside the block.
+    text = "$ cat key\n" + key_block() + "done\n"
+    for at in range(0, len(text) + 1):
+        kept = shown(text[at:], secrets=())
+        assert no_key_body_in(kept), (at, kept)
+
+
 # Credentials of a published shape. Each is put together at run time, like the
 # PEM markers above, so that no file in the repository holds one whole; the
 # body is a fixed pattern, so a test can say that none of it is left.
