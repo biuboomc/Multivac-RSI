@@ -5,8 +5,9 @@ with what, for how long, or at which point of the loop. None of that was
 missing from the run directory. It sat in four places that nothing read
 together:
 
-* the engine's own session trace -- the tools the Agent itself used -- archived
-  per session and read by :mod:`rsiplat.activity.native`;
+* the engine's own session trace -- the tools the Agent itself used, what
+  they gave back, and what the Agent said -- archived per session and read by
+  :mod:`rsiplat.activity.native`;
 * ``gate_audit.jsonl`` -- what the Agent asked the platform to do;
 * ``ledger.jsonl`` -- the commands the platform ran on a lease;
 * ``monitor_trajectory.jsonl`` and ``loop/steps.jsonl`` -- which step of the
@@ -53,7 +54,8 @@ GATE = "gate"                  # an operation the Agent asked the platform for
 PLATFORM_CMD = "platform_cmd"  # a command the platform ran on a lease
 MODEL_TURN = "model_turn"      # one reply of the model
 LOOP_STEP = "loop_step"        # one step of the configured loop
-KINDS = (TOOL, GATE, PLATFORM_CMD, MODEL_TURN, LOOP_STEP)
+AGENT_TEXT = "agent_text"      # something the Agent wrote: its reply text, or its reasoning in words
+KINDS = (TOOL, GATE, PLATFORM_CMD, MODEL_TURN, LOOP_STEP, AGENT_TEXT)
 
 #: How a row's place in the loop is known.
 RECORDED, TIME_WINDOW, UNKNOWN = "recorded", "time_window", "unknown"
@@ -80,6 +82,14 @@ NATIVE_MEMBER = "native_jsonl"
 TARGET_LIMIT = 4000
 INPUT_LIMIT = 4000
 ERROR_LIMIT = 300
+#: How much of a tool's output, or of what the Agent said, a row keeps: its
+#: head and its tail (an error, a test summary, an exit status are usually at
+#: the end). Text up to :data:`native.KEEP` long is redacted whole and only
+#: then cut, so no cut can leave part of a secret showing; a longer one keeps
+#: only its head, read through the cut-safe limit of
+#: :func:`rsiplat.redaction.shown`, and says its end is not shown.
+OUTPUT_HEAD = 3000
+OUTPUT_TAIL = 1000
 
 #: Which argument of a tool call is what it was aimed at, most telling first.
 TARGETS = (
@@ -102,7 +112,7 @@ STEP_STARTED, FRAMEWORK_EVALUATION = "loop_step_started", "loop_framework_evalua
 FRAMEWORK_STEP = "(harness evaluates)"
 #: Rows that begin at the same instant keep this order: the step, then the
 #: reply, then what the reply asked for.
-_RANK = {LOOP_STEP: 0, MODEL_TURN: 1, GATE: 2, TOOL: 3, PLATFORM_CMD: 4}
+_RANK = {LOOP_STEP: 0, MODEL_TURN: 1, AGENT_TEXT: 2, GATE: 3, TOOL: 4, PLATFORM_CMD: 5}
 
 
 def same_format(recorded, suffix: str) -> bool:
@@ -180,6 +190,27 @@ class _Reading:
         value = str(value)
         return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit, site=self.site), limit, len(value))
 
+    def output(self, value, kind: str) -> dict | None:
+        """``{"text", "chars", "cut"}`` for a ``(text, length)`` a reader kept, or None.
+
+        ``chars`` is the length of what was recorded; ``cut`` whether the text
+        shown is less than all of it.
+        """
+        if value is None:
+            return None
+        text, length = value
+        tally = self.masked.setdefault(kind, Counter())
+        if len(text) == length:
+            whole = shown(text, secrets=self.secrets, tally=tally, site=self.site)
+            if len(whole) <= OUTPUT_HEAD + OUTPUT_TAIL:
+                return {"text": whole, "chars": length, "cut": False}
+            left_out = len(whole) - OUTPUT_HEAD - OUTPUT_TAIL
+            return {"text": whole[:OUTPUT_HEAD] + "\n… (%d characters not shown) …\n" % left_out + whole[-OUTPUT_TAIL:],
+                    "chars": length, "cut": True}
+        head = shown(text, secrets=self.secrets, tally=tally, limit=OUTPUT_HEAD, site=self.site)
+        return {"text": head + "\n… (%d more characters; too long to show its end) …" % (length - len(head)),
+                "chars": length, "cut": True}
+
     def arguments(self, value, kind: str) -> str | None:
         """All of a call's arguments as JSON text, redacted leaf by leaf before they are text."""
         if value is None:
@@ -190,7 +221,7 @@ class _Reading:
 
     def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
             engine=None, model=None, generation=None, target=None, target_kind=None, input=None,
-            exit_code=None, error=None, tokens=None, source=None, where=None) -> dict:
+            exit_code=None, error=None, tokens=None, source=None, where=None, output=None) -> dict:
         duration = (round(ended - started, 3) if isinstance(started, (int, float)) and isinstance(ended, (int, float))
                     else None)
         place = {"round": None, "position": None, "step": None, "phase": None, "attempt_id": None,
@@ -204,6 +235,7 @@ class _Reading:
             "input": self.arguments(input, kind),
             "started_at": instant(started), "ended_at": instant(ended), "duration_s": duration,
             "status": status, "exit_code": exit_code, "error": self.text(error, ERROR_LIMIT, kind),
+            "output": self.output(output, kind),
             "tokens": tokens, "source": source or {},
         }
         self._order += 1
@@ -313,7 +345,7 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             ended=held.get("ended"), status=held["status"], who="agent", engine=engine,
                             model=held.get("model"), generation=generation, target=target,
                             target_kind=target_kind, input=more, exit_code=held.get("exit_code"),
-                            error=held.get("error"),
+                            error=held.get("error"), output=held.get("output"),
                             source={"file": rel, "member": member, "line": held.get("line"),
                                     "end_line": held.get("end_line"), "call_id": held.get("call_id")})
                 tools += 1
@@ -325,9 +357,16 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             source={"file": rel, "member": member, "line": held.get("line"),
                                     "turn_id": held.get("turn_id")})
                 turns += 1
+            said = 0
+            for held in found.texts():
+                reading.add(AGENT_TEXT, held["kind"], at=held.get("at"), started=held.get("at"), status=OK,
+                            who="agent", engine=engine, model=held.get("model"), generation=generation,
+                            output=held["output"], source={"file": rel, "member": member, "line": held.get("line")})
+                said += 1
             reading.traces.append({
                 "file": rel, "member": member, "engine": engine, "generation": generation,
                 "snapshot": archive.name != ARCHIVES[0], "tools": tools, "model_turns": turns,
+                "agent_texts": said, "thinking_withheld": found.thinking_withheld,
                 "unpaired": found.unpaired(), "repeated_calls": found.repeated_calls,
                 "undecodable_lines": bad["line"], "unrecognized": dict(sorted(found.unknown.items()))})
 
@@ -588,11 +627,14 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None, site: SiteAddres
         how_known.update(summary["how_known"])
         for trace in summary["traces"]:
             seen = engines.setdefault(trace["engine"], {
-                "traces": 0, "tools": 0, "model_turns": 0, "open": 0, "orphan": 0, "repeated_calls": 0,
+                "traces": 0, "tools": 0, "model_turns": 0, "agent_texts": 0, "thinking_withheld": 0,
+                "open": 0, "orphan": 0, "repeated_calls": 0,
                 "undecodable_lines": 0, "snapshots": 0, "unrecognized": {}})
             seen["traces"] += 1
             seen["tools"] += trace["tools"]
             seen["model_turns"] += trace["model_turns"]
+            seen["agent_texts"] += trace["agent_texts"]
+            seen["thinking_withheld"] += trace["thinking_withheld"]
             seen["open"] += trace["unpaired"][OPEN]
             seen["orphan"] += trace["unpaired"][ORPHAN]
             seen["repeated_calls"] += trace["repeated_calls"]

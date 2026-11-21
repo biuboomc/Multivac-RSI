@@ -33,13 +33,20 @@ def ms(seconds: float) -> int:
 
 
 # --------------------------------------------------------------- shapes
+#: What every fixture's Agent says before its first call: a thought in words,
+#: a thought with no words (empty or encrypted, so withheld), and a reply.
+THOUGHT, REPLY_TEXT = "Look first, then read.", "I will list the files."
+
+
 def dsh_records():
     return [
         {"type": "session", "version": 3, "id": "s", "createdAt": ms(T0), "cwd": "/workspace"},
         {"type": "step/start", "seq": 6, "time": ms(T0 + 1), "data": {"turn": 1, "step": 1}},
         {"type": "assistant/message", "seq": 14, "time": ms(T0 + 3), "data": {
             "turn": 1, "step": 1,
-            "message": {"role": "assistant", "content": [{}], "id": "m1",
+            "message": {"role": "assistant", "content": [
+                {"type": "reasoning", "text": THOUGHT}, {"type": "reasoning", "text": ""},
+                {"type": "text", "text": REPLY_TEXT}, {}], "id": "m1",
                         "source": {"kind": "model", "provider": "p", "model": "model-a"}},
             "usage": {"inputTokens": 100, "outputTokens": 20, "totalTokens": 150, "cacheReadTokens": 30}}},
         {"type": "tool/call", "seq": 15, "time": ms(T0 + 3), "data": {
@@ -68,7 +75,10 @@ def codex_records():
     return [
         {"timestamp": iso(T0), "type": "session_meta", "payload": {"id": "s", "cwd": "/workspace"}},
         {"timestamp": iso(T0), "type": "turn_context", "payload": {"turn_id": "t", "model": "model-a"}},
-        item(T0 + 1, {"type": "reasoning", "id": "x", "summary": [], "content": []}),
+        item(T0 + 1, {"type": "reasoning", "id": "x", "summary": [],
+                      "content": [{"type": "reasoning_text", "text": THOUGHT}]}),
+        item(T0 + 1, {"type": "reasoning", "id": "y", "summary": [], "content": [], "encrypted_content": "gAAA"}),
+        item(T0 + 2, {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": REPLY_TEXT}]}),
         item(T0 + 3, {"type": "function_call", "id": "f1", "name": "exec_command", "call_id": "call_1",
                       "arguments": json.dumps({"cmd": "ls -la /workspace"})}),
         {"timestamp": iso(T0 + 3), "type": "token_usage_record", "payload": {
@@ -103,7 +113,9 @@ def claude_code_records():
     return [
         {"type": "queue-operation", "operation": "enqueue", "timestamp": iso(T0), "sessionId": "s"},
         {"type": "user", "timestamp": iso(T0), "uuid": "u", "message": {"role": "user", "content": "the task"}},
+        reply(T0 + 3, {"type": "thinking", "thinking": THOUGHT, "signature": "sig"}),
         reply(T0 + 3, {"type": "thinking", "thinking": "", "signature": "sig"}),
+        reply(T0 + 3, {"type": "text", "text": REPLY_TEXT}),
         reply(T0 + 3, {"type": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "ls -la /workspace"}}),
         # The same blocks again as a request body: not a call.
         {"type": "api-request-blob", "sessionId": "s", "hash": "h", "message": {"role": "assistant", "content": [
@@ -118,11 +130,11 @@ def claude_code_records():
 
 
 def pi_records():
-    def reply(at, sent, calls):
+    def reply(at, sent, calls, said=()):
         return {"type": "message", "id": "a", "parentId": "p", "timestamp": iso(at), "message": {
             "role": "assistant", "model": "model-a", "responseId": "resp-%d" % at, "timestamp": ms(sent),
-            "content": [{"type": "toolCall", "id": call, "name": "bash", "arguments": {"command": cmd}}
-                        for call, cmd in calls],
+            "content": list(said) + [{"type": "toolCall", "id": call, "name": "bash", "arguments": {"command": cmd}}
+                                     for call, cmd in calls],
             "usage": {"input": 100, "output": 20, "cacheRead": 30, "cacheWrite": 0, "reasoning": 5,
                       "totalTokens": 150}}}
 
@@ -135,7 +147,9 @@ def pi_records():
         {"type": "model_change", "id": "c", "timestamp": iso(T0), "provider": "p", "modelId": "model-a"},
         {"type": "message", "id": "u", "timestamp": iso(T0), "message": {
             "role": "user", "content": [{"type": "text", "text": "the task"}], "timestamp": ms(T0)}},
-        reply(T0 + 3, T0 + 1, [("call_1", "ls -la /workspace")]),
+        reply(T0 + 3, T0 + 1, [("call_1", "ls -la /workspace")], said=[
+            {"type": "thinking", "thinking": THOUGHT}, {"type": "thinking", "thinking": ""},
+            {"type": "text", "text": REPLY_TEXT}]),
         result(T0 + 5, "call_1", False, "file"),
         reply(T0 + 6, T0 + 5, [("call_2", "cat /workspace/missing.txt")]),
         result(T0 + 7, "call_2", True, "no such file"),
@@ -158,7 +172,9 @@ def opencode_records():
         {"type": "message", "info": {"role": "user", "id": "u", "time": {"created": ms(T0)}},
          "parts": [{"type": "text", "text": "the task"}]},
         message(T0 + 1, T0 + 5, [{"type": "step-start", "id": "p"},
-                                 {"type": "reasoning", "text": "think", "id": "p"},
+                                 {"type": "reasoning", "text": THOUGHT, "id": "p", "time": {"start": ms(T0 + 2)}},
+                                 {"type": "reasoning", "text": "", "id": "p"},
+                                 {"type": "text", "text": REPLY_TEXT, "id": "p", "time": {"start": ms(T0 + 2)}},
                                  tool("call_1", "ls -la /workspace", T0 + 3, T0 + 5),
                                  {"type": "step-finish", "id": "p"}], "msg_1"),
         message(T0 + 5, T0 + 7, [tool("call_2", "cat /workspace/missing.txt", T0 + 6, T0 + 7,
@@ -224,6 +240,77 @@ def test_each_engine_s_trace_becomes_the_same_two_tool_rows(tmp_path, engine):
     trace, = answer["summary"]["traces"]
     assert trace["unpaired"] == {"open": 0, "orphan": 0} and trace["unrecognized"] == {}
     assert trace["tools"] == 2 and trace["undecodable_lines"] == 0
+
+
+@pytest.mark.parametrize("engine", sorted(SHAPES))
+def test_each_engine_s_agent_says_the_same_thing_and_withholds_a_wordless_thought(tmp_path, engine):
+    answer = read_run(run_with(tmp_path, engine))
+    said = rows_of(answer, activity.AGENT_TEXT)
+    assert [(row["name"], row["output"]["text"]) for row in said] == [("thinking", THOUGHT), ("text", REPLY_TEXT)]
+    assert all(row["who"] == "agent" and row["engine"] == engine and row["model"] == "model-a" and row["started_at"]
+               and row["output"]["cut"] is False and row["status"] == activity.OK for row in said)
+    trace, = answer["summary"]["traces"]
+    assert trace["agent_texts"] == 2 and trace["thinking_withheld"] == 1 and trace["unrecognized"] == {}
+    # Each points back at the line it was read from.
+    for row in said:
+        with tarfile.open(run_with(tmp_path / "again", engine) / row["source"]["file"]) as tar:
+            line = tar.extractfile(row["source"]["member"]).read().decode().splitlines()[row["source"]["line"] - 1]
+        assert row["output"]["text"] in line
+
+
+#: What each fixture's two calls gave back.
+OUTPUTS = {"dsh": ("", "no such file"), "pi": ("file", "no such file"), "claude-code": ("file", "no such file"),
+           "codex": ("Chunk ID: ab12cd\nWall time: 0.1 seconds\nProcess exited with code 0\nOutput:\nfile",
+                     "Chunk ID: ef34ab\nWall time: 0.0 seconds\nProcess exited with code 1\nOutput:\nno such file"),
+           "opencode": ("out", "out")}
+
+
+@pytest.mark.parametrize("engine", sorted(SHAPES))
+def test_each_engine_s_tool_rows_carry_what_the_tool_gave_back(tmp_path, engine):
+    first, second = rows_of(read_run(run_with(tmp_path, engine)), activity.TOOL)
+    assert (first["output"]["text"], second["output"]["text"]) == OUTPUTS[engine]
+    assert all(row["output"]["chars"] == len(row["output"]["text"]) and not row["output"]["cut"]
+               for row in (first, second))
+
+
+def test_an_open_call_has_no_output_yet(tmp_path):
+    records = pi_records()[:-1]  # the second call's result was never written
+    second = rows_of(read_run(run_with(tmp_path, "pi", records)), activity.TOOL)[1]
+    assert second["status"] == activity.OPEN and second["output"] is None
+
+
+def long_result(text):
+    records = pi_records()
+    records[4]["message"]["content"] = [{"type": "text", "text": text}]
+    return records
+
+
+def test_a_long_output_is_redacted_whole_and_then_cut_to_its_head_and_tail(tmp_path):
+    held = "a-secret-this-process-holds"
+    # A secret held by value, and a credential slot, each straddling the head's cut.
+    head = "x" * (activity.OUTPUT_HEAD - 10) + held + " API_KEY=" + "S" * 40 + " "
+    text = head + "m" * 20000 + " end: 3 passed, TOKEN=" + "T" * 30
+    answer = read_run(run_with(tmp_path, "pi", long_result(text)), secrets=[held])
+    output = rows_of(answer, activity.TOOL)[0]["output"]
+    assert output["chars"] == len(text) and output["cut"] is True
+    for gone in (held, held[:9], "SSSS", "TTTT"):
+        assert gone not in output["text"], gone
+    # The end is shown: that is where a test summary or an error usually is.
+    assert output["text"].endswith(" end: 3 passed, TOKEN=[REDACTED]")
+    assert "characters not shown" in output["text"]
+    assert len(output["text"]) < activity.OUTPUT_HEAD + activity.OUTPUT_TAIL + 60
+
+
+def test_an_output_longer_than_is_kept_shows_only_its_head_and_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(native, "KEEP", 8000)
+    held = "a-secret-this-process-holds"
+    text = "x" * (activity.OUTPUT_HEAD - 10) + held + " API_KEY=" + "S" * 40 + "y" * 20000
+    answer = read_run(run_with(tmp_path, "pi", long_result(text)), secrets=[held])
+    output = rows_of(answer, activity.TOOL)[0]["output"]
+    assert output["chars"] == len(text) and output["cut"] is True
+    for gone in (held, held[:9], "SSSS", "yyyy"):
+        assert gone not in output["text"], gone
+    assert "too long to show its end" in output["text"]
 
 
 @pytest.mark.parametrize("engine", sorted(SHAPES))
@@ -502,7 +589,8 @@ def full_run(tmp_path: Path) -> Path:
 
 def test_gate_operations_commands_and_loop_steps_join_the_timeline(tmp_path):
     answer = read_run(full_run(tmp_path))
-    assert answer["summary"]["kinds"] == {"tool": 2, "gate": 2, "platform_cmd": 2, "model_turn": 2, "loop_step": 3}
+    assert answer["summary"]["kinds"] == {"tool": 2, "gate": 2, "platform_cmd": 2, "model_turn": 2, "loop_step": 3,
+                                          "agent_text": 2}
     assert answer["summary"]["sources"] == {"gate_audit.jsonl": 2, "ledger.jsonl": 2, "monitor_trajectory.jsonl": 3}
 
     submit, wait = rows_of(answer, activity.GATE)
@@ -545,7 +633,8 @@ def test_a_row_s_place_in_the_loop_says_how_it_is_known(tmp_path):
     early = rows_of(answer, activity.MODEL_TURN)[0]
     assert early["started_at"] == iso(T0 + 1) and early["where"]["how_known"] == activity.UNKNOWN
     assert early["where"]["round"] is None
-    assert answer["summary"]["how_known"] == {"recorded": 3, "time_window": 7, "unknown": 1}
+    # What the Agent said before its first call falls in a step's window like the call does.
+    assert answer["summary"]["how_known"] == {"recorded": 3, "time_window": 9, "unknown": 1}
 
 
 def test_without_a_loop_no_place_is_claimed(tmp_path):
@@ -562,7 +651,7 @@ def test_rows_are_in_time_order_numbered_and_all_of_one_shape(tmp_path):
     assert all(moments) and moments == sorted(moments)
     fields = {"schema", "seq", "run", "layer", "generation", "where", "who", "engine", "model", "kind", "name",
               "target", "target_kind", "input", "started_at", "ended_at", "duration_s", "status", "exit_code",
-              "error", "tokens", "source"}
+              "error", "output", "tokens", "source"}
     assert all(set(row) == fields for row in rows)
     assert {row["schema"] for row in rows} == {"multivac_rsi.activity.v1"} == {answer["schema"]}
     assert {row["kind"] for row in rows} <= set(activity.KINDS)
@@ -594,7 +683,7 @@ SECRET = "s3cr3t-value-of-this-test"
 def test_what_a_row_shows_has_lost_every_credential_by_value_and_by_name(tmp_path, monkeypatch):
     monkeypatch.setenv("SOME_SERVICE_TOKEN", SECRET)
     records = pi_records()
-    records[3]["message"]["content"][0]["arguments"] = {
+    records[3]["message"]["content"][-1]["arguments"] = {
         "command": "export OPENAI_API_KEY=abcdefgh12345 && curl -H 'Authorization: Bearer zyxwvu98765' "
                    "https://example.invalid/v1 -d " + SECRET, "timeout": 30}
     records[6]["message"]["content"][0]["text"] = "denied for " + SECRET
@@ -613,16 +702,19 @@ def test_what_a_row_shows_has_lost_every_credential_by_value_and_by_name(tmp_pat
     assert json.loads(first["input"])["timeout"] == 30 and SECRET not in first["input"]
     assert json.loads(first["input"])["command"] == first["target"]
     assert rows_of(answer, activity.TOOL)[1]["error"] == "denied for [REDACTED]"
+    # The same result is the call's output too, redacted the same way.
+    assert rows_of(answer, activity.TOOL)[1]["output"] == {"text": "denied for [REDACTED]", "chars": len("denied for " + SECRET), "cut": False}
     command, = rows_of(answer, activity.PLATFORM_CMD)
     assert command["target"] == "HTTPS_PROXY=[REDACTED] NO_PROXY=[REDACTED] python3 evaluate.py [REDACTED]"
     # What was removed is counted by the slot's name; no value is kept anywhere.
     masked = answer["summary"]["masked"]
-    assert masked["by_value"] == 4
+    # Each place a value was shown counts: the denied call's error and its output are two.
+    assert masked["by_value"] == 5
     assert masked["by_name"] == {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2},
                                  "proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}}
     # And per kind of row, so "what the Agent typed" can be told from "what the platform ran".
     assert masked["by_kind"] == {
-        "tool": {"by_value": 3, "by_name": {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2}},
+        "tool": {"by_value": 4, "by_name": {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2}},
                  "addresses": {}},
         "platform_cmd": {"by_value": 1, "by_name": {"proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}},
                          "addresses": {}}}
@@ -636,7 +728,7 @@ def test_addresses_are_hidden_everywhere_a_row_shows_text_and_counted_apart(tmp_
     site = site_addresses({"egress_proxy": "http://198.51.100.7:3128", "control_host": "ctl.example.test"})
     near = "10.0.0.9"
     records = pi_records()
-    records[3]["message"]["content"][0]["arguments"] = {"command": "ssh %s -p 22 ; ping 198.51.100.7" % near}
+    records[3]["message"]["content"][-1]["arguments"] = {"command": "ssh %s -p 22 ; ping 198.51.100.7" % near}
     records[6]["message"]["content"][0]["text"] = "dial tcp %s:22: connection refused" % near
     run = run_with(tmp_path, "pi", records)
     journal(run / "ledger.jsonl", [{"kind": "session_cmd", "ref": "lease-1", "ts": T0 + 4, "note": "", "data": {
@@ -653,7 +745,9 @@ def test_addresses_are_hidden_everywhere_a_row_shows_text_and_counted_apart(tmp_
     assert command["target"] == "curl -x {site:egress_proxy} https://{site:control_host}/x"
     masked = answer["summary"]["masked"]
     assert masked["by_value"] == 0 and masked["by_name"] == {}
-    assert masked["addresses"] == {"private": 2, "site:egress_proxy:host": 1, "site:egress_proxy": 1,
+    assert second["output"]["text"] == "dial tcp [ADDRESS]:22: connection refused"
+    # The command's target, the failed call's error and the same call's output.
+    assert masked["addresses"] == {"private": 3, "site:egress_proxy:host": 1, "site:egress_proxy": 1,
                                    "site:control_host": 1}
     assert masked["site_addresses"] == "loaded"
     # Read with no profile, it says so instead of hiding fewer addresses quietly.

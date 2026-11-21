@@ -1,11 +1,11 @@
 # 活动时间线：一次运行到底做了什么
 
-控制台以前只能告诉你 Agent「调了工具」，说不出是哪个工具、带什么参数、用了多久、在循环的哪一步。
+控制台以前只能告诉你 Agent「调了工具」，说不出是哪个工具、带什么参数、工具回了什么、Agent 当时说了什么、用了多久、在循环的哪一步。
 这些其实都记下来了，只是分散在四个地方，没有任何代码把它们读到一起：
 
 | 来源 | 记的是什么 | 时间线里的 `kind` |
 |---|---|---|
-| 引擎自己的会话记录（`agent_process/native_trace/session_evidence.tar.gz`） | Agent 自己用的工具、每次模型回复用了多少令牌 | `tool`、`model_turn` |
+| 引擎自己的会话记录（`agent_process/native_trace/session_evidence.tar.gz`） | Agent 自己用的工具和工具回的话、Agent 说的话和明文的思考、每次模型回复用了多少令牌 | `tool`、`agent_text`、`model_turn` |
 | `gate_audit.jsonl` | Agent 向平台要的操作，成没成 | `gate` |
 | `ledger.jsonl` 里的 `session_cmd` | 平台在租约上代执行的命令 | `platform_cmd` |
 | `monitor_trajectory.jsonl` + `loop/steps.jsonl` | 循环走到了哪一步、每步多久 | `loop_step` |
@@ -30,12 +30,13 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 |---|---|
 | `seq` | 这次读取里的序号，按时间从 1 起 |
 | `run` / `layer` / `generation` | 哪个运行；第几层（调用方知道才有）；第几代（记录放在 `generations/genN/` 下才有） |
-| `kind` / `name` | 上表的五类之一；工具名、Gate 操作名、`session_cmd`、`reply` / `compaction`、循环操作名 |
+| `kind` / `name` | 上表的六类之一；工具名、Gate 操作名、`session_cmd`、`reply` / `compaction`、`text` / `thinking`（`agent_text`）、循环操作名 |
 | `who` / `engine` / `model` | 谁做的（`agent` / `model` / `platform` / 循环里的执行者）；哪个引擎；哪个模型 |
 | `target` / `target_kind` | 这次动作对着什么：命令原文、文件路径、查询词……以及它是哪一种 |
 | `input` | 工具的全部参数（JSON 文本），只在比 `target` 多说了东西时才有 |
 | `started_at` / `ended_at` / `duration_s` | 起、止（UTC，毫秒）、秒数 |
 | `status` / `exit_code` / `error` | `ok` / `failed` / `denied` / `open`（读到的范围内还没结束）/ `orphan`（有结果、没人发起）；退出码；出错时的头一段话 |
+| `output` | 工具回的话（`tool`）或 Agent 说的话、明文思考（`agent_text`）：`{"text", "chars", "cut"}`；别的类、还没结束的调用是 `null`。`chars` 是原文长度，`cut` 说显示的是不是全文 |
 | `tokens` | 只有 `model_turn` 有：`input`（没走缓存的输入）、`cached`、`cache_write`、`output`（含推理）、`reasoning`、`total` |
 | `where` | 在循环的哪里：`round`、`position`、`step`、`attempt_id`，以及 **`how_known`** |
 | `source` | 这一行是从哪个文件的第几行读出来的（存档里的还带成员名和调用号），可以原样查回去 |
@@ -48,6 +49,10 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 地址单列一类：本机站点配置里的地址显示成 `{site:NAME}` / `{site:NAME:host}`，私网、CGNAT、链路本地 IPv4 显示成 `[ADDRESS]`（端口留着），
 计在 `masked.addresses`（每种行下面也有一份），不进 `by_name`；`masked.site_addresses` 说本机站点配置读到了没有。站点没声明的公网地址原样显示；IPv6 地址和内部主机名（`*.svc`、`*.cluster.local`、内部域名）不按形状遮，只有写进站点配置的才按值遮。
 这个计数只能发现遮多了，发现不了遮少了：没被遮的密钥不会出现在任何计数里。判定规则和它保证不了的写法见 [Monitor 控制台 · 命令原文与脱敏](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)。
+
+**不截半个密钥。** `output` 先整段脱敏，再截：不超过 4000 字照原样；超过的留头 3000、尾 1000，中间换成「… (N characters not shown) …」。
+单条超过 100 万字的只读前 100 万字，显示头 3000 加「… (N more characters; too long to show its end) …」，不显示尾巴——读到的不是尾巴。
+思考只在引擎给出明文时显示：codex 的 `encrypted_content` 从不读；引擎只留了个空壳的思考不出行，只在摘要的 `traces[].thinking_withheld` 里计数，不会出现一个空的「思考」占位。
 
 **不编位置。** `where.how_known` 只有三个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`unknown`。
 今天只有循环步本身是 `recorded`；工具调用上没有任何地方记位置，所以最多是 `time_window`。界面可以画 `time_window`，但必须画得和 `recorded` 不一样。
@@ -73,7 +78,10 @@ def my_engine(records, trace):
         if record["type"] == "call":
             trace.call(record["id"], record["tool"], record["args"], at_seconds, line)
         elif record["type"] == "result":
-            trace.result(record["id"], at_seconds, line, ok=not record["failed"], error=record.get("text"))
+            trace.result(record["id"], at_seconds, line, ok=not record["failed"], error=record.get("text"),
+                         output=record.get("text"))      # 工具回的全文，截断和脱敏由平台做
+        elif record["type"] in ("say", "think"):
+            trace.said(native.TEXT if record["type"] == "say" else native.THINKING, record["text"], at_seconds, line)
         elif record["type"] == "reply":
             trace.turn(ended=at_seconds, line=line, model=record["model"], counts=native.tokens(...))
         elif record["type"] in QUIET:      # 认识、但不是动作
