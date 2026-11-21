@@ -1,0 +1,501 @@
+---
+name: multivac-deploy
+description: Put a task onto Multivac (the recursive-self-improvement research platform, Python package `rsiplat`) on compute the user already has. Use when someone wants to run their own task, benchmark, solver or model-improvement loop on this platform; to wire their machine, container host or cluster in as a compute backend; to turn a problem of theirs into a task package, evaluation and run configuration; or when a `rsiplat` / `python3 -m rsiplat.*` command refuses and they need to know why. Covers probing the environment, choosing or writing a backend, the site file, the task bundle, `--check`, a first run, and reading the result.
+---
+
+# Putting your task on Multivac
+
+You are wiring someone else's task onto someone else's compute. The platform is
+a loop -- observe, change, experiment -- and what the loop does is described by
+configuration, not code. So the job is almost never "write a module". It is:
+decide which compute backend honestly describes this environment, write a task
+package and a run configuration, and get both past the checks before a model
+spends anything.
+
+Work through the steps in order. **Each step has a success test. Do not go on
+until it passes.** When one fails, the step says where to look; a failure here
+costs seconds, and the same failure inside a launched run costs a budget.
+
+One name collision to get out of the way: the platform also has "skills" of its
+own, the markdown files in `src/rsiplat/runner/skills_data/` that are seeded
+into a research Agent's harness profile. Those are for the Agent inside a run.
+This one is for you, outside it.
+
+## Hard rules
+
+These hold at every step and are not yours to relax.
+
+1. **A site's real values -- hostnames, addresses, storage roots, registries,
+   quota groups, credential paths -- never enter the repository.** They live in
+   one per-machine file outside every checkout. Configurations that go into the
+   repository write `{site:NAME}`.
+2. **Never a key, only the name of the variable holding it.** Configurations
+   carry `api_key_env`; the value is exported in the launching shell or read
+   from a file the site profile names. Do not echo a key, do not pass one in
+   argv, do not write one into a configuration, a log or a report.
+3. **A backend declares only what it actually enforces.** The gateway compares a
+   request against the declaration and *refuses*; it never quietly degrades. A
+   dishonest `capabilities()` turns a refusal into a silent loss of isolation.
+4. **Do not delete or reclaim anything you did not create**, and on a shared
+   machine do not touch other people's run directories, worktrees or processes.
+   Print the command and hand it to whoever owns the data.
+5. **The research is the Agent's.** Your job ends at the configuration. Do not
+   pick candidates, order the rounds, or write the Agent's rationale.
+6. **Check before you launch, and say what a check did not cover.** `--check`
+   passing does not mean a run starts.
+
+## Step 0 — Find the checkout and read nothing else yet
+
+```bash
+cd <checkout>
+ls -d src/rsiplat/run_config.py README.md examples/run_configs
+```
+
+Success: all three paths are echoed back. The package is `rsiplat`; the product
+is Multivac. (`-d` matters: without it `ls` prints the *contents* of
+`examples/run_configs`, which buries the answer in 90 filenames.)
+
+Every platform command in this skill is run from the checkout with
+`PYTHONPATH=src`, never from an installed copy:
+
+```bash
+export PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
+```
+
+The second one is for the reader's sake, not the platform's: without it every
+`python3 -m rsiplat.…` leaves `__pycache__` directories in the checkout, which
+on a checkout you are only borrowing is a change you did not mean to make.
+
+An install also gives console scripts (`rsiplat-run`, `rsiplat-monitor`,
+`rsiplat`), which are the same entry points under different names. The
+module form works in a fresh checkout with nothing installed, so it is the one
+used here. The mapping is in
+[the user manual](../../docs/USER_MANUAL.md#appendix-a--command-names-with-and-without-an-install).
+
+## Step 1 — Probe the environment, then choose a backend
+
+```bash
+python3 -I skills/multivac-deploy/scripts/probe_environment.py --repo . [--egress-probe]
+```
+
+Success: it prints a JSON object and exits 0. Read these fields before deciding
+anything:
+
+| Field | What it decides |
+|---|---|
+| `python.supported` | false means stop: the controller needs 3.10 or newer |
+| `repo.metadata_generated` | false means step 2 is not done yet; its `fix` is the command |
+| `docker.usable` | a container runtime *answering*, not a client binary on PATH |
+| `gpu.present` | whether GPU roles are even possible here |
+| `cpu.count`, `memory.available_mib` | one controller per layer; budget from this |
+| `harnesses` | which Agent harness binaries exist *on this machine* -- only relevant when the Agent runs beside the controller |
+| `site_profile.present` | whether step 3 is already done |
+
+Then pick a backend:
+
+- **`local`** — processes beside the controller. Good for checking a bundle, and
+  **it cannot start a `configured` run**: it shares the controller's filesystem,
+  enforces no network isolation (so a run on it must set the evaluation plugin's
+  `require_offline: false`), and offers no Host-visible shared mount, which is
+  what a configured task setup seeds the Agent's workspace in. Measured, after
+  every check passed: `local_process` →
+  `worker_ready task setup requires compute_worker transport`; switch the
+  transport → `BackendError: compute backend has no Host shared mount
+  capability`. Never put private evaluation data behind it.
+- **`docker`** — sibling containers on this host. The smallest backend a run has
+  been seen to **start** on: measured, the Agent's session runs real turns and
+  the reference program is executed in a unit of its own, and then a
+  `solver-checker` evaluation fails with `solver lease could not clear an
+  instance` — the backend runs a unit as root with `--cap-drop ALL`, so root has
+  no `CAP_DAC_OVERRIDE` and cannot remove files `docker cp` placed with the
+  host's ownership. Right for watching the loop move; not yet shown to finish a
+  run. It needs `workspace_root` in its options, and an image your daemon can
+  run that carries the harness binary.
+- **`rjob`** — an existing rjob/rlaunch cluster; needs the site profile's
+  `rjob_*` fields.
+- **a backend you write** — anything else: Slurm, Kubernetes, a cloud API, an
+  ssh machine pool, an instrument. Nine methods; see
+  [references/backends.md](references/backends.md). Do not fake one of the three
+  above to stand in for your scheduler.
+
+The probe's `recommendation` is a recommendation. It cannot see your
+scheduler's policy, your isolation requirements or who else uses the machine.
+When it says `local`, it has also told you how far you can get, and that is
+worth saying to the user **now** rather than after you have built a bundle: on
+one machine with no usable container runtime you can write the task, pass every
+check, and not start a run. Getting to a run from there means one of — a
+container runtime they can actually reach (check whether `sudo -n docker info`
+answers, not just `docker info`), access to a cluster, or a backend of their own
+that implements `host_mount_path` / `agent_mount_path`.
+
+Say that before step 4, not after.
+
+## Step 2 — Make the checkout usable
+
+**Only if step 1 reported `repo.metadata_generated: false`.** When it was true,
+this is already done: run the second line as the success test and write nothing.
+
+```bash
+PYTHONPATH=src python3 -m rsiplat.snapshot_metadata .
+python3 -m pytest -x tests/test_plugin_selection.py
+```
+
+Success: the first writes `src/rsiplat.egg-info/entry_points.txt` and more, and
+the second passes.
+
+`src/rsiplat.egg-info` is build output and git-ignored, so a fresh clone or
+worktree does not have it. Without it the distribution is invisible,
+*every* entry-point group resolves to zero entries, and the full test suite
+errors during collection in a way that looks like broken code. Do not reach for
+`pip install -e .` to produce it.
+
+Run the whole suite (`python3 -m pytest`) when you have the minutes; it needs
+`pytest>=8` and uses local stand-ins only -- no cluster, no model. Do not add
+`-q`: the configuration already omits it and a second one hides the result line.
+
+## Step 3 — Write the site file
+
+**Only if step 1 reported `site_profile.present: false`.** When it was true, the
+machine already has one: run the success tests below and write nothing — not the
+copy, not the `chmod`, not the hooks. On a machine you share, those three
+commands land on somebody else's file and somebody else's git configuration.
+
+```bash
+mkdir -p ~/.config/rsiplat
+cp -n examples/sites/example.json ~/.config/rsiplat/site.json
+chmod 600 ~/.config/rsiplat/site.json
+```
+
+`-n` matters: this file is the only copy of the machine's real values, and a
+copy that overwrites one destroys them.
+
+Fill in from the probe. Required: `schema_version` (`rsiplat.site.v1`),
+`control_host`, `snapshots_root`, `runs_root`, `records_root`, `python`,
+`tmp_root`. Everything a configuration refers to as `{site:NAME}` goes under
+`values`, whose names are `lower_snake_case` and whose values are **non-empty
+strings** -- a deployment that lacks an optional value omits the key rather than
+writing `""`, which is refused. `credential_files` maps an environment variable
+name to a file holding the secret.
+
+Delete the template's `rjob_*` fields and the `values` your configurations do
+not use. A field the running code does not know refuses the *whole* profile, so
+adding a top-level field is a flag day; additions belong in `values`.
+
+Success:
+
+```bash
+python3 -c "from rsiplat.site_profile import load_site, machine_profile; load_site(machine_profile()); print('site profile loads')"
+python3 -I scripts/site_leak_check.py
+git status --short examples/sites/
+```
+
+The first prints `site profile loads`. The leak check exits 0. The third prints
+nothing -- a site file inside the checkout is the pre-2026-11 location and
+should not be created again.
+
+Also install the pre-push guard, which is what stops a site value from leaving
+the machine by accident — unless this checkout is not yours, since it writes
+`core.hooksPath`, which every worktree of the repository shares:
+
+```bash
+scripts/install_git_hooks.sh          # --vendor if this repository has worktrees
+```
+
+Fuller detail: [deployment guide](../../docs/DEPLOYMENT_GUIDE.md) §3.
+
+## Step 4 — Turn the user's task into a bundle
+
+Ask one question first: **what does one attempt produce, and what scores it?**
+The answer picks the route.
+
+| One attempt is | Route | Where |
+|---|---|---|
+| a program that reads an input and writes an output, scored by a checker you already have | the `solver-checker` plugin — **start here** | step 4a |
+| answers in a JSON file, scored against a private answer key | the `json_accuracy` example plugin, or a `command` evaluator | [references/task-and-evaluation.md](references/task-and-evaluation.md) |
+| anything scored by running one command that writes a `receipt.json` | the registered `command` evaluation adapter | same file |
+| a model's weights, or a suite from lm-evaluation-harness / Inspect AI | an existing evaluation plugin | same file |
+| something none of those fit | a new evaluation plugin in a distribution of your own | same file |
+
+Do not write a new plugin before reading that file. Most tasks are a
+configuration of one that exists.
+
+### Step 4a — Generate a bundle, then replace the placeholder problem
+
+Read `--help` first; the flags carry their own caveats.
+
+```bash
+python3 -I skills/multivac-deploy/scripts/new_cpu_task.py --help
+python3 -I skills/multivac-deploy/scripts/new_cpu_task.py \
+    --output ~/my-task --repo . --task-id my-task \
+    --backend local \
+    --harness <one step 1 found, or one your image carries> \
+    --base-url <your model base URL> --model <your model>
+```
+
+Success: it prints the paths it wrote, exits 0, and `~/my-task/NEXT_STEPS.md`
+exists. Three fields in that output are the point of reading it:
+
+- **`can_start`** — `false` for `--backend local`, for the reason in step 1. For
+  a bundle that can start, pass `--backend docker --worker-image
+  <name@sha256:…> --advertise-host <an address the container can dial>`; the
+  image must be one the daemon can run and must carry the harness binary.
+- **`reference_headroom`** — what the reference program leaves on the table, per
+  split. Above zero is the only reason the placeholder problem is worth running
+  at all.
+- **`instances`** — twelve, four per split, which keeps the placeholder fast and
+  is far too few for a held-out mean to distinguish anything. Your own task
+  wants more; see `NEXT_STEPS.md`.
+
+`--harness` has to be a harness that will actually be there at run time: for
+`--backend local` that means a binary on **this** machine's PATH (step 1's
+`harnesses` table), and for `--backend docker` one inside the image. The checks
+in step 6 do not import engines, so a harness that is not installed passes every
+one of them and fails on the run's first turn.
+
+What it writes already runs, on a placeholder problem ("pick the fewest items
+whose values reach a target"). That is deliberate: you now have something that
+passes every check, so each edit can be checked against a known-good state. Four
+files hold the problem, and `NEXT_STEPS.md` names them again:
+
+| File | Contract |
+|---|---|
+| `source/instances/<id>/…` | one instance, any files and any names; the program is given the **directory** as argv[1] |
+| `source/checker/check.py` | print **one** JSON object on stdout: `{"feasible": true, "objective": <number>}`, or `{"feasible": false, "reason": "…"}`. Nothing else is read |
+| `source/references.json` | one number per instance id: the **best known** value, which the metric compares against. Not your own program's output — a reference equal to it scores 0 and the Agent can only tie |
+| `package/baseline/solve.py` | the program the Agent starts from, reached through `baseline/run.sh <instance_dir> <output_file>`; the output's filename is `solver.output` in the run configuration |
+
+The metric the generator writes is `relative_gap`, minimising: an instance
+scores `(objective - reference) / max(|reference|, scale_floor)`, capped at
+`infeasible_score`, and the target's score is the mean over the split. Three
+other modes exist (`primal_gap`, `ratio`, `objective`), defined in
+[references/task-and-evaluation.md](references/task-and-evaluation.md). Pick the
+one that fits your objective's shape before you write the checker: `relative_gap`
+is meaningless with a zero reference, and `ratio` refuses one outright.
+
+Then edit `run_config.json`'s
+`task_setup.options.evaluation.options.splits` so every instance id you created
+is in **exactly one** of `dev` / `validation` / `test`, and rewrite
+`package/opening_brief.md` to describe your problem. That file is the first part
+of what the Agent reads -- the package's own brief always is, unless
+`agent.package_brief` is set to false, and whatever
+`task_setup.options.agent.brief` lists is appended after it. A brief about
+someone else's problem wastes the whole run.
+
+Which split is which matters more than it looks:
+
+- `dev` is staged into the Agent's workspace. It is the only thing it can run
+  itself.
+- `validation` scores its submissions. It is the number it optimises against.
+- `test` is scored once, at the end, on the selected candidate and on the
+  reference program. It is the only number that answers "did this improve".
+
+Good on `validation` does not mean good on `test`; on one of the platform's own
+tasks the arm that won the feedback split lost the held-out one, with the two
+rankings exactly reversed. Never report a feedback score as a result.
+
+### Step 4b — Check the bundle before the platform sees it
+
+```bash
+python3 -I skills/multivac-deploy/scripts/check_task_bundle.py ~/my-task/run_config.json
+python3 -I skills/multivac-deploy/scripts/check_task_bundle.py ~/my-task/run_config.json --split validation
+python3 -I skills/multivac-deploy/scripts/check_task_bundle.py ~/my-task/run_config.json --split test
+```
+
+Success: `"ok": true` and an empty `problems`, all three times.
+
+It runs your reference program and your checker exactly as the Host will, and
+reports what the Host would score. It imports nothing from the platform and
+calls no model, so it is cheap to repeat after every edit. One call *executes*
+one split only -- the bookkeeping covers all of them, but a `test` instance
+whose files your program cannot read is otherwise not found until the final
+evaluation, which is the most expensive moment in the run to find it.
+
+Read the result, do not just read the exit status:
+
+- a `problems` entry names what is wrong and what reads the field;
+- `checker: "no_report"` means your checker printed no JSON object. This is the
+  single most common cause of a run that produces nothing but penalty scores,
+  and from inside a run it looks like a bad candidate rather than a bad checker;
+- `mean_reference_score` is what the reference program scores, and **both ends
+  of its range are dead**, so both are reported as problems rather than as
+  numbers. At the infeasible penalty, every candidate is compared against the
+  penalty and anything feasible "wins". At the reference value itself — a
+  `relative_gap` of 0 on every instance — there is nothing to beat and the best
+  a candidate can do is tie. The second is the easier mistake: it happens
+  whenever `references.json` holds your own program's output instead of the best
+  known value, and it looks exactly like a configuration that works.
+
+## Step 5 — Choose the Agent's harness, model, budget and freedoms
+
+Five harnesses ship: `claude-code`, `codex`, `dsh`, `opencode`, `pi`.
+
+```bash
+python3 -m rsiplat.harness_engine
+```
+
+Success: a JSON registry naming each one and what it needs -- the binaries its
+image must carry, the settings it reads, which protocol it defaults to. A
+`harness` id outside this registry stops the run on its first line with
+`ValueError: unknown harness`.
+
+The generator already wrote the driver and environment settings each harness
+needs, following the committed fragments in
+`examples/config_fragments/agent_<harness>.json`. One of them looks alarming and
+is not: `DSH_PERMISSION_MODE: danger-full-access` (and `RSI_CODEX_SANDBOX` for
+Codex) turns off the *harness's own* interactive permission prompts. It does not
+widen the platform's boundary — the Agent is inside a unit whose network,
+mounts and command denylist come from the role policy, and every request to the
+outside goes through the gate, which is where permission is decided. A harness
+stopping to ask a human who is not there would simply hang.
+
+What you still decide:
+
+- **the model**: `agent.driver.base_url`, `.model`, `.api_protocol`
+  (`chat_completions`, `responses` or `messages`), and `.api_key_env` -- the
+  *name* of the variable, exported in the launching shell.
+- **the budget**: `task_spec.json`'s `budget` (`wall_s`, `llm_tokens`,
+  `lease_count`, `max_cpu_per_lease`, GPU ceilings). A run never exceeds eight
+  single GPUs, a platform limit, not a site one.
+- **the freedoms**: which roles the Agent may lease, whether it gets a session
+  or direct ssh, which metrics it sees. These live in the run configuration, not
+  in the code and not in the task package:
+  [run-level access policy](../../docs/RUN_ACCESS_POLICY.md) and
+  [references/run-config.md](references/run-config.md).
+
+Two defaults worth stating out loud: the Agent reaches its model only through a
+metered proxy, so its tokens count against the run's budget; and
+`agent_requestable` is the list of roles it may ask for at all. Evaluation
+(`heval`, `judge`) is never one of them.
+
+## Step 6 — Pass the checks, in this order
+
+```bash
+export RSI_DRIVER_KEY=...                       # whatever api_key_env names
+python3 -m rsiplat.run_config ~/my-task/run_config.json --check
+python3 -m rsiplat.run_config ~/my-task/run_config.json --check-plugins
+python3 scripts/launch_example.py --config ~/my-task/run_config.json my-task-001 --check-only
+```
+
+Success: **exit status 0 from each**, with `"ok": true` from the first two and
+`"check_ok": true` from the third.
+
+Grade on the exit status, not on `check_ok`. That field reports the
+configuration check only, and the launcher does more after it: without
+`--check-only` it bills one minimal completion against `agent.driver` to prove
+the key works, and a launch refused there prints `"check_ok": true` and exits
+**1**, having started nothing. A reader grading on the field alone scores a
+refused launch as a pass.
+
+What each one proves, and what it does not:
+
+| Command | Does | Does not |
+|---|---|---|
+| `--check` | validates the configuration and loads the task package | import any plugin |
+| `--check-plugins` | also imports the selected task-setup and evaluation plugins and checks their arguments by signature | construct them, call a model, test a backend's real capabilities, or verify an image exists |
+| `launch_example --check-only` | binds the site profile, archives the commit, writes `launch.json`, runs `--check-plugins` inside the snapshot | start the controller |
+
+A configuration that passes all three can still fail to start: the engines that
+would refuse it are not imported by a check. So the check is a floor, never a
+verdict. See [what a check proves](../../docs/WHAT_A_CHECK_PROVES.md).
+
+When any of them refuses, read the refusal text before changing anything -- it
+names the field, the file or the variable. The ones you will actually meet, with
+the cause and the fix, are in [references/refusals.md](references/refusals.md).
+
+## Step 7 — One real run, as small as it can be
+
+Before you launch, say out loud how far this backend has been seen to get, and
+do not promise more. On `local` the checks are the end of the road. On `docker`
+the run starts and the Agent works, and a `solver-checker` evaluation has not
+been seen to complete there. A **complete** run of that route wants `rjob`, or a
+backend of your own that implements `host_mount_path` / `agent_mount_path`,
+declares `protected_runtime` with `NetworkMode.NONE`, and does not need
+`CAP_DAC_OVERRIDE` to manage the files the Host copies in.
+
+```bash
+python3 scripts/launch_example.py --config ~/my-task/run_config.json my-task-001
+```
+
+Make the first one tiny: one or two attempts, minutes of wall clock, no GPU.
+Before you launch:
+
+```bash
+free -m                      # one controller per layer; this one needs room
+df -h <runs_root>            # below the site's storage floor the launch is refused
+```
+
+The launcher archives the **committed** `HEAD` as a read-only snapshot and runs
+the controller from that, so commit the checkout first; your bundle is outside
+the checkout and its edits apply immediately. By default it also bills one
+minimal completion to prove the key works, and refuses the launch if it cannot.
+
+Watch it:
+
+```bash
+python3 -m rsiplat.runs --list                  # one table, then exit
+python3 -m rsiplat.runs                         # the console
+python3 -m rsiplat.monitoring.server --runs-root <runs_root> --port 8765   # read-only, loopback
+```
+
+Success for a first run is not a good score. It is: the reference program was
+evaluated, the Agent submitted at least once and read the feedback, a candidate
+was selected, the final evaluation produced a receipt, and every lease was
+released.
+
+Read it in this order:
+
+| Read | For |
+|---|---|
+| `<run_dir>/control/monitor_result.json` | `ok`, and the stop reason |
+| `<run_dir>/final_evaluation/selected/receipt.json` | the held-out score — the result |
+| `<run_dir>/final_evaluation/baseline-solver/receipt.json` (name from `references`) | the reference, re-measured in the same run; the only fair comparison |
+| `<run_dir>/monitor_trajectory.jsonl` | the event stream; `event=="submit"` carries each attempt's feedback score as a bare float in `aggregate` |
+| `<run_dir>/ledger.jsonl` | what it cost |
+| `<run_dir>/agent_process/report.json` | how the session ended |
+
+Report the held-out number with the reference beside it, and say how many runs
+it is. One run is one run.
+
+## Step 8 — When it fails
+
+Work outward, not inward:
+
+1. `control/monitor_result.json` — did the platform stop it, or the Agent?
+2. `agent_process/report.json` — `stop`, `agent_stop`, `returncode`.
+3. `compute_device.jsonl` — every backend call and its outcome. A lease that
+   never became usable shows here.
+4. `monitor_trajectory.jsonl` — the last events before it stopped.
+
+Then [references/refusals.md](references/refusals.md), and
+[known issues](../../docs/KNOWN_ISSUES.md) — it is a list of real defects with
+their symptoms, and several of them look exactly like broken code.
+
+Two endings that are not the same thing: `missing_session_report` means the
+session never said anything at all, and `transport_lost` means it was writing
+heartbeats and the transport was cut from the far end. The second has no known
+cause.
+
+## What this skill does not do
+
+- **It does not prove layering or self-improvement pays off.** Both mechanisms
+  run; neither has a demonstrated gain. Read
+  [the release notes](../../docs/RELEASE_NOTES.md) before you rely on a result.
+- **It does not build images.** No prebuilt image is published. A containerised
+  Agent needs one built and pushed to a registry of yours, referenced by digest:
+  [Agent runner image](../../docs/AGENT_RUNNER_IMAGE.md).
+- **It has not been run on a machine outside the platform's own site.** The path
+  above is checked on one deployment; the parts that need another kernel, another
+  scheduler or another registry are planned, not evidenced:
+  [external user path](../../docs/EXTERNAL_USER_PATH_PLAN.md).
+
+## Further reading
+
+- [User manual](../../docs/USER_MANUAL.md) — the same path written for a person,
+  with more on each stage
+- [references/backends.md](references/backends.md) — the nine methods, the hard
+  rules, conformance tests
+- [references/task-and-evaluation.md](references/task-and-evaluation.md) — task
+  package layout, the evaluation routes, the information boundary
+- [references/run-config.md](references/run-config.md) — the fields of a run
+  configuration, and which of them are the Agent's freedoms
+- [references/refusals.md](references/refusals.md) — refusal text, cause, fix

@@ -149,6 +149,8 @@ Three kinds of registration cover every row on the right — a **device**, a **l
 
 ## 📚 Documentation
 
+**Bring your own** — [user manual](docs/USER_MANUAL.md): your own compute, your own task, start to finish · [deployment skill](skills/multivac-deploy/SKILL.md) for an AI agent doing it for you
+
 **Start here** — [usage guide](docs/USAGE.md) · [deployment guide](docs/DEPLOYMENT_GUIDE.md) ·
 [configuration reference and every example](examples/run_configs/README.md)
 

@@ -4,6 +4,7 @@ Every page, as the README listed them until 2026-11-21. The [README](../README.m
 grouped selection; this is the full list.
 
 
+- [**User manual (your own compute, your own task, start to finish)**](USER_MANUAL.md) · [deployment skill for an AI agent](../skills/multivac-deploy/SKILL.md)
 - [**Usage documentation (installing, launching, watching a run, reading scores)**](USAGE.md)
 - [**Release notes: AC002, then AC001 (everything that is not proven is written here)**](RELEASE_NOTES.md)
 - [**Known issues (read this page before you ship)**](KNOWN_ISSUES.md)
