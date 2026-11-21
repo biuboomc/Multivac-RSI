@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from rsiplat.activity import native
-from rsiplat.redaction import shown, shown_arguments
+from rsiplat.redaction import ADDRESS_CLASS, SiteAddresses, machine_site_addresses, shown, shown_arguments
 
 #: The format of one row. A new identifier, so it carries the product's new
 #: package name from the start rather than being renamed with everything else.
@@ -158,14 +158,16 @@ def aim(arguments) -> tuple[str | None, str | None, dict | None]:
 class _Reading:
     """One :func:`read_run`: the rows so far and everything it has to say about them."""
 
-    def __init__(self, run: Path, layer, secrets) -> None:
+    def __init__(self, run: Path, layer, secrets, site) -> None:
         self.run, self.layer = run, layer
         if secrets is None:
             from rsiplat import failure_text
             secrets = failure_text.secret_values()
         self.secrets = set(secrets)
+        self.site: SiteAddresses = machine_site_addresses() if site is None else site
         self.rows: list[dict] = []
-        #: What redaction removed, per kind of row: ``("value",)`` or ``(class, NAME)`` -> count.
+        #: What redaction removed, per kind of row: ``("value",)``, ``(class, NAME)`` or
+        #: ``(ADDRESS_CLASS, what it is shown as)`` -> count.
         self.masked: dict[str, Counter] = {}
         self.unread: list[dict] = []
         self.traces: list[dict] = []
@@ -176,14 +178,14 @@ class _Reading:
             return None
         tally = self.masked.setdefault(kind, Counter())
         value = str(value)
-        return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit), limit, len(value))
+        return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit, site=self.site), limit, len(value))
 
     def arguments(self, value, kind: str) -> str | None:
         """All of a call's arguments as JSON text, redacted leaf by leaf before they are text."""
         if value is None:
             return None
         tally = self.masked.setdefault(kind, Counter())
-        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT)
+        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT, site=self.site)
         return _cut(_json(kept), INPUT_LIMIT)
 
     def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
@@ -484,13 +486,16 @@ def _settle(reading: _Reading, spans: list) -> None:
                                  "how_known": TIME_WINDOW})
 
 
-def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | None = None) -> dict:
+def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | None = None,
+             site: SiteAddresses | None = None) -> dict:
     """Everything recorded about what ``run`` did, as rows of :data:`SCHEMA` in time order.
 
     ``layer`` is passed by a caller that knows it (a child run is a run
     directory of its own and does not say which layer it is). ``secrets`` are
     the values to redact by value; left out they are read from this process's
-    environment.
+    environment. ``site`` is the site profile's addresses
+    (:func:`rsiplat.redaction.site_addresses`); left out they are this
+    machine's (:func:`rsiplat.redaction.machine_site_addresses`).
 
     The answer is ``{"schema", "run", "rows", "summary"}``. ``summary`` counts
     the rows by kind and says, for every trace read, how many calls had no
@@ -498,10 +503,12 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     what could not be read at all, each with its file and the reason; and
     ``masked`` counts what redaction removed -- in all and per kind of row --
     by the name of the slot it was removed from: names and counts, never a
-    value.
+    value. Hidden addresses are counted apart, under ``addresses``, by what
+    each is now shown as (``{site:NAME}``, ``private``), and
+    ``site_addresses`` says whether this machine's site profile was read.
     """
     run = Path(run)
-    reading = _Reading(run, layer, secrets)
+    reading = _Reading(run, layer, secrets, site)
     for archive, generation in trace_archives(run):
         _read_trace(reading, archive, generation)
     gate = _read_gate(reading)
@@ -510,15 +517,18 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     _settle(reading, spans)
     kinds = Counter(row["kind"] for row in reading.rows)
     known = Counter(row["where"]["how_known"] for row in reading.rows)
-    masked = {"by_value": 0, "by_name": {}, "by_kind": {}}
+    masked = {"by_value": 0, "by_name": {}, "addresses": {}, "by_kind": {},
+              "site_addresses": reading.site.state}
     for kind, tally in sorted(reading.masked.items()):
         if not tally:
             continue
-        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}})
+        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}, "addresses": {}})
         for key, found in sorted(tally.items()):
             for into in (masked, here):
                 if key == ("value",):
                     into["by_value"] += found
+                elif key[0] == ADDRESS_CLASS:
+                    into["addresses"][key[1]] = into["addresses"].get(key[1], 0) + found
                 else:
                     names = into["by_name"].setdefault(key[0], {})
                     names[key[1]] = names.get(key[1], 0) + found
@@ -546,7 +556,7 @@ def run_directories(root: Path) -> Iterator[Path]:
         yield from children(run)
 
 
-def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
+def survey(root: Path, *, secrets: Iterable[str] | None = None, site: SiteAddresses | None = None) -> dict:
     """How well every recorded run under ``root`` can be read: counts, never content.
 
     One :func:`read_run` per run directory, added up. The question it answers
@@ -564,10 +574,11 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
     how_known: Counter = Counter()
     masked: dict[str, Counter] = {}
     runs = failed = with_rows = 0
+    site = machine_site_addresses() if site is None else site
     for run in run_directories(Path(root)):
         runs += 1
         try:
-            summary = read_run(run, secrets=secrets)["summary"]
+            summary = read_run(run, secrets=secrets, site=site)["summary"]
         except Exception as error:  # noqa: BLE001 - a survey reports what it could not read
             failed += 1
             unread[("(the whole run)", "reading it raised " + type(error).__name__)] += 1
@@ -598,6 +609,8 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
             for group, names in here["by_name"].items():
                 for name, found in names.items():
                     tally[group + " " + name] += found
+            for shown_as, found in here["addresses"].items():
+                tally[ADDRESS_CLASS + " " + shown_as] += found
     readable = sorted(name for name in harness_engine_names() if native_activity_reader(name) is not None)
     return {
         "runs": runs, "runs_with_rows": with_rows, "runs_that_could_not_be_read": failed,
@@ -608,4 +621,5 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
                    for (file, reason), times in sorted(unread.items(), key=lambda item: (-item[1], item[0]))],
         "masked": {kind: {name: found for name, found in sorted(tally.items()) if found}
                    for kind, tally in sorted(masked.items()) if any(tally.values())},
+        "site_addresses": site.state,
     }

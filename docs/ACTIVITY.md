@@ -45,6 +45,8 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 **不显示凭据。** 命令和参数按原文显示——这正是目的——但先过 `rsiplat.redaction`：
 按值去掉本进程手里的每个密钥，按名字去掉「名字说自己是凭据或网络代理」的那个位置上的值
 （赋值、`--flag`、带引号的字段、请求头、URL 里的用户信息）。摘要里的 `masked` 只记「哪个名字、几次」，从不记值。
+地址单列一类：本机站点配置里的地址显示成 `{site:NAME}` / `{site:NAME:host}`，私网、CGNAT、链路本地 IPv4 显示成 `[ADDRESS]`（端口留着），
+计在 `masked.addresses`（每种行下面也有一份），不进 `by_name`；`masked.site_addresses` 说本机站点配置读到了没有。站点没声明的公网地址原样显示。
 这个计数只能发现遮多了，发现不了遮少了：没被遮的密钥不会出现在任何计数里。判定规则和它保证不了的写法见 [Monitor 控制台 · 命令原文与脱敏](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)。
 
 **不编位置。** `where.how_known` 只有三个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`unknown`。

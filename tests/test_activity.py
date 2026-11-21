@@ -622,8 +622,45 @@ def test_what_a_row_shows_has_lost_every_credential_by_value_and_by_name(tmp_pat
                                  "proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}}
     # And per kind of row, so "what the Agent typed" can be told from "what the platform ran".
     assert masked["by_kind"] == {
-        "tool": {"by_value": 3, "by_name": {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2}}},
-        "platform_cmd": {"by_value": 1, "by_name": {"proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}}}}
+        "tool": {"by_value": 3, "by_name": {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2}},
+                 "addresses": {}},
+        "platform_cmd": {"by_value": 1, "by_name": {"proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}},
+                         "addresses": {}}}
+    # The private address inside NO_PROXY went with the slot's value: not counted again as an address.
+    assert masked["addresses"] == {}
+
+
+def test_addresses_are_hidden_everywhere_a_row_shows_text_and_counted_apart(tmp_path):
+    from rsiplat.redaction import site_addresses
+
+    site = site_addresses({"egress_proxy": "http://198.51.100.7:3128", "control_host": "ctl.example.test"})
+    near = "10.0.0.9"
+    records = pi_records()
+    records[3]["message"]["content"][0]["arguments"] = {"command": "ssh %s -p 22 ; ping 198.51.100.7" % near}
+    records[6]["message"]["content"][0]["text"] = "dial tcp %s:22: connection refused" % near
+    run = run_with(tmp_path, "pi", records)
+    journal(run / "ledger.jsonl", [{"kind": "session_cmd", "ref": "lease-1", "ts": T0 + 4, "note": "", "data": {
+        "cmd": "curl -x http://198.51.100.7:3128 https://ctl.example.test/x", "exit": 0, "duration_s": 1.5,
+        "denied": False}}])
+    answer = read_run(run, site=site, secrets=())
+    printed = json.dumps(answer, ensure_ascii=False)
+    for gone in (near, "198.51.100.7", "ctl.example.test"):
+        assert gone not in printed, gone
+    first, second = rows_of(answer, activity.TOOL)[:2]
+    assert first["target"] == "ssh [ADDRESS] -p 22 ; ping {site:egress_proxy:host}"
+    assert second["error"] == "dial tcp [ADDRESS]:22: connection refused"
+    command, = rows_of(answer, activity.PLATFORM_CMD)
+    assert command["target"] == "curl -x {site:egress_proxy} https://{site:control_host}/x"
+    masked = answer["summary"]["masked"]
+    assert masked["by_value"] == 0 and masked["by_name"] == {}
+    assert masked["addresses"] == {"private": 2, "site:egress_proxy:host": 1, "site:egress_proxy": 1,
+                                   "site:control_host": 1}
+    assert masked["site_addresses"] == "loaded"
+    # Read with no profile, it says so instead of hiding fewer addresses quietly.
+    from rsiplat.redaction import SiteAddresses
+    bare = read_run(run, site=SiteAddresses({}, "profile missing"), secrets=())
+    assert bare["summary"]["masked"]["site_addresses"] == "profile missing"
+    assert near not in json.dumps(bare)
 
 
 # ------------------------------------------------------------------ CLI

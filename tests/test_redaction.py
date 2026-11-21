@@ -460,3 +460,149 @@ def test_a_complete_address_at_the_end_of_a_short_text_is_not_half_a_password():
         assert shown(text, secrets=()) == text
         assert shown(text, secrets=(), limit=len(text)) == text
         assert shown(text, secrets=(), limit=4000) == text
+
+
+# ------------------------------------------------------------------ addresses
+# Every address below is derived from a range's canonical name, or is a
+# documentation address (RFC 5737) or a reserved name (RFC 6761): what is
+# tested is which range a host sits in, never a real network.
+import ipaddress  # noqa: E402
+
+from rsiplat.redaction import (ADDRESS, ADDRESS_CLASS, PRIVATE, SiteAddresses,  # noqa: E402
+                               machine_site_addresses, private_addresses, site_addresses)
+
+PRIVATE_RANGES = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
+
+
+def test_the_hidden_ranges_are_exactly_the_private_shared_and_link_local_ones():
+    assert {str(network) for network in redaction.PRIVATE_NETWORKS} == PRIVATE_RANGES
+
+
+@pytest.mark.parametrize("network", sorted(PRIVATE_RANGES))
+def test_an_address_inside_a_private_range_is_hidden_and_one_just_outside_is_not(network):
+    net = ipaddress.ip_network(network)
+    for inside in (net[1], net[-2]):
+        tally = Counter()
+        assert shown("ssh %s:22 true" % inside, secrets=(), tally=tally) == "ssh %s:22 true" % ADDRESS
+        assert dict(tally) == {(ADDRESS_CLASS, PRIVATE): 1}
+    for outside in (net[0] - 1, net[-1] + 1):
+        text = "ping %s" % outside
+        assert shown(text, secrets=()) == text
+
+
+def test_what_only_looks_like_an_address_is_left_whole():
+    first = ipaddress.ip_network("10.0.0.0/8")[1]
+    for text in ("pip install pkg==%s.2" % first, "version 1.%s" % first, "loopback %s" % ipaddress.ip_address("127.0.0.1"),
+                 "documentation %s" % ipaddress.ip_network("203.0.113.0/24")[7], "not one 999.%s" % "1.1.1",
+                 "unspecified 0.0.0.0"):
+        assert shown(text, secrets=()) == text, text
+    # A sentence's full stop after an address is not part of it.
+    assert private_addresses("reach %s." % first) == "reach %s." % ADDRESS
+
+
+def test_an_address_a_name_rule_already_masked_is_not_counted_again():
+    first = ipaddress.ip_network("10.0.0.0/8")[1]
+    tally = Counter()
+    assert shown("HTTPS_PROXY=http://%s:3128 go" % first, secrets=(), tally=tally) == "HTTPS_PROXY=[REDACTED] go"
+    assert dict(tally) == {("proxy", "HTTPS_PROXY"): 1}
+
+
+def test_a_cut_never_shows_part_of_a_private_address():
+    address = str(ipaddress.ip_network("192.168.0.0/16")[-2])
+    text = "x" * 30 + " dial tcp " + address + ":22: connection refused"
+    for limit in range(0, len(text) + 2):
+        kept = shown(text, secrets=(), limit=limit)
+        assert "192.168" not in kept and "168.255" not in kept, (limit, kept)
+
+
+SITE = {
+    "control_host": "ctl.example.test",
+    "egress_proxy": "http://198.51.100.7:3128",
+    "runs_root": "/data/runs",
+    "credential_files": ["credentials.env"],
+    "operator_ssh": "someone@gw.example.test",
+    "no_proxy": "localhost,203.0.113.20,.svc",
+    "values": {
+        "gateway_ip": "203.0.113.9",
+        "agent_runner_image": "registry.example.test/ns/runner@sha256:" + "0" * 64,
+        "report_name": "summary.html",
+        "local_url": "http://localhost:8000",
+        "metrics_url": "http://127.0.0.2:9000",
+        "bind_addr": "0.0.0.0:8080",
+        "dns_host": "x.test",
+    },
+}
+
+
+def test_a_site_profile_names_its_addresses_and_only_those():
+    found = site_addresses(SITE).replacements
+    assert found == {
+        "203.0.113.9": "{site:gateway_ip}",
+        "registry.example.test": "{site:agent_runner_image:host}",
+        "ctl.example.test": "{site:control_host}",
+        "http://198.51.100.7:3128": "{site:egress_proxy}",
+        "198.51.100.7": "{site:egress_proxy:host}",
+        "someone@gw.example.test": "{site:operator_ssh}",
+        "gw.example.test": "{site:operator_ssh:host}",
+        # An item of a list is read on its own.
+        "203.0.113.20": "{site:no_proxy}",
+    }
+    # A path, a file name in a field that names no address, and localhost are not a site's addresses.
+    assert not set(found) & {"/data/runs", "credentials.env", "summary.html", "localhost", "http://localhost:8000",
+                             "127.0.0.2", "0.0.0.0", "0.0.0.0:8080", "x.test"}
+
+
+def test_a_site_address_is_shown_by_its_name_whole_words_only():
+    site = site_addresses(SITE)
+    tally = Counter()
+    text = ("curl -x http://198.51.100.7:3128 https://ctl.example.test:8443/x ; ping 198.51.100.7 ; "
+            "docker pull registry.example.test/ns/x ; ssh someone@gw.example.test ; "
+            "HTTPS_PROXY=http://198.51.100.7:3128 ./go ; ctl.example.test.other ; myctl.example.test")
+    assert shown(text, secrets=(), tally=tally, site=site) == (
+        "curl -x {site:egress_proxy} https://{site:control_host}:8443/x ; ping {site:egress_proxy:host} ; "
+        "docker pull {site:agent_runner_image:host}/ns/x ; ssh {site:operator_ssh} ; "
+        "HTTPS_PROXY={site:egress_proxy} ./go ; ctl.example.test.other ; myctl.example.test")
+    # A proxy slot holding only a site reference shows it: it is a name, not the value.
+    assert dict(tally) == {(ADDRESS_CLASS, "site:egress_proxy"): 2, (ADDRESS_CLASS, "site:control_host"): 1,
+                           (ADDRESS_CLASS, "site:egress_proxy:host"): 1,
+                           (ADDRESS_CLASS, "site:agent_runner_image:host"): 1, (ADDRESS_CLASS, "site:operator_ssh"): 1}
+    assert masks("HTTPS_PROXY", "{site:egress_proxy}") is None and masks("NO_PROXY", "{site:egress_proxy:host}:3128") is None
+    # One with anything else in it is still a value.
+    assert masks("HTTPS_PROXY", "http://user:pw@{site:egress_proxy:host}:3128") == "proxy"
+    # And the structure's leaves get the same.
+    assert shown_arguments({"cmd": "ping 198.51.100.7"}, secrets=(), site=site) == {"cmd": "ping {site:egress_proxy:host}"}
+
+
+def test_a_cut_never_shows_part_of_a_site_address():
+    site = site_addresses(SITE)
+    text = "x" * 30 + " curl -x http://198.51.100.7:3128 done"
+    for limit in range(0, len(text) + 2):
+        kept = shown(text, secrets=(), limit=limit, site=site)
+        assert "198.51" not in kept and "100.7" not in kept, (limit, kept)
+
+
+def test_without_a_site_profile_only_the_private_ranges_are_hidden():
+    text = "ping 198.51.100.7 ; ping %s" % ipaddress.ip_network("10.0.0.0/8")[1]
+    assert shown(text, secrets=()) == "ping 198.51.100.7 ; ping %s" % ADDRESS
+    assert shown(text, secrets=(), site=SiteAddresses({}, "none")) == shown(text, secrets=())
+
+
+def test_this_machines_profile_is_read_and_its_absence_is_said(monkeypatch, tmp_path):
+    from rsiplat import site_profile
+
+    monkeypatch.setenv(site_profile.PROFILE_ENV, "")
+    assert machine_site_addresses().state == "none on this machine"
+    monkeypatch.setenv(site_profile.PROFILE_ENV, str(tmp_path / "gone.json"))
+    missing = machine_site_addresses()
+    assert missing.state == "profile missing" and not missing
+    profile = tmp_path / "site.json"
+    template = (site_profile.Path(__file__).resolve().parents[1] / "examples/sites/example.json").read_text()
+    profile.write_text(template)
+    monkeypatch.setenv(site_profile.PROFILE_ENV, str(profile))
+    loaded = machine_site_addresses()
+    assert loaded.state == "loaded" and loaded.replacements == site_addresses(site_profile.load_site(profile)).replacements
+    # The console's command text reads it: an address the profile names is shown by its name.
+    some = sorted(loaded.replacements)[0]
+    assert loaded.replacements and command_text("ping " + some) == "ping " + loaded.replacements[some]
+    profile.write_text("{not json")
+    assert machine_site_addresses().state == "unreadable (JSONDecodeError)"
