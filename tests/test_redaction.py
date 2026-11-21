@@ -606,3 +606,8 @@ def test_this_machines_profile_is_read_and_its_absence_is_said(monkeypatch, tmp_
     assert loaded.replacements and command_text("ping " + some) == "ping " + loaded.replacements[some]
     profile.write_text("{not json")
     assert machine_site_addresses().state == "unreadable (JSONDecodeError)"
+    # A profile the loader refuses (wrong schema) is unreadable too, and the console still shows what it can.
+    profile.write_text('{"schema_version": "not-this-one"}')
+    assert machine_site_addresses().state == "unreadable (ValueError)"
+    near = str(ipaddress.ip_network("10.0.0.0/8")[1])
+    assert command_text("ssh %s:22" % near) == "ssh %s:22" % ADDRESS
