@@ -68,6 +68,8 @@ REFUSALS = (
     ("runs volume has", "scripts"),
     ("the controller environment lacks", "src"),
     ("checks pass; the controller refuses to start", "skills"),
+    ("contain a symlink, and an instance may not", "skills"),
+    ("source data must not contain links:", "plugins"),
 )
 #: Rows of the refusals table that quote something no tree of ours raises, with
 #: why. The enumeration test below allows exactly these and nothing more, so a
@@ -314,9 +316,9 @@ def test_every_message_shaped_quote_on_every_page_is_pinned_or_excused():
                             " stem to REFUSALS or a reason to NOT_OURS: %r" % unpinned)
     # Exact, not a floor with room: at a floor of 20 a reviewer deleted five
     # quotes and this still passed. Raise it deliberately when a page gains one.
-    # 40 on 5 of the 6 pages at the commit this was written on -- 28 before the
+    # 43 on 5 of the 6 pages at the commit this was written on -- 28 before the
     # line-unwrapping above, which is how many a wrapped-quote blind spot cost.
-    assert len(found) >= 40, ("quotes that used to reach this guard no longer do (%d of 40). If a"
+    assert len(found) >= 43, ("quotes that used to reach this guard no longer do (%d of 43). If a"
                               " page really lost one, lower this on purpose." % len(found))
 
 
@@ -337,7 +339,7 @@ def test_every_quoted_refusal_row_is_pinned_or_excused():
                            " REFUSALS or a reason to NOT_OURS: %r" % unpinned)
     # Also exact. ``len(REFUSALS) - 2`` left five rows' worth of slack, which a
     # reviewer walked straight through.
-    assert len(rows) >= 24, ("the refusals table lost a row that quotes a message (%d of 24);"
+    assert len(rows) >= 25, ("the refusals table lost a row that quotes a message (%d of 25);"
                              " lower this on purpose if that was the intent" % len(rows))
 
 
@@ -414,12 +416,15 @@ def test_a_checker_only_glob_that_misses_one_depth_is_reported(tmp_path):
         "the survivor predicate finds nothing, which is why it is not a guard"
 
 
-def minimal_bundle(tmp_path, globs):
+def minimal_bundle(tmp_path, globs, link=False):
     """The smallest configuration the check will read, with an answer at two depths."""
     source = tmp_path / "source"
     (source / "instances" / "dev-1" / "nested").mkdir(parents=True)
     for relative in ("items.json", "answer.json", "nested/answer.json"):
         (source / "instances" / "dev-1" / relative).write_text("{}", encoding="utf-8")
+    if link:
+        (source / "instances" / "dev-1" / "link").symlink_to(
+            source / "instances" / "dev-1" / "nested", target_is_directory=True)
     (source / "checker").mkdir()
     (source / "references.json").write_text(json.dumps({"dev-1": 1.0}), encoding="utf-8")
     (tmp_path / "package" / "baseline").mkdir(parents=True)
@@ -456,6 +461,98 @@ def test_an_answer_the_candidate_can_still_read_reaches_the_output(tmp_path, cap
     assert code == 1
     assert [problem for problem in printed["problems"]
             if "reads like a per-instance answer" in problem], printed["problems"]
+
+
+def test_the_reviewers_symlink_shape_is_refused_and_why(tmp_path, capsys):
+    """The exact layout a review built, and the two facts that make it a refusal.
+
+    ``real/answer.json`` with ``link -> real`` and
+    ``checker_only: ["real/answer.json"]``: the glob hides the answer from the
+    copy and the copy delivers it anyway as ``link/answer.json``, because
+    ``copytree`` walks a directory symlink and ``rglob`` does not descend it.
+    So the scan that is otherwise equal to scanning the copy reports nothing
+    (first assertion), the copy really does hold the file (second), and the
+    bundle is refused with the link named (third). Measured on the host's
+    Python 3.10 before any of this was written.
+    """
+    script = load_check_script()
+    instance = tmp_path / "dev-1"
+    (instance / "real").mkdir(parents=True)
+    (instance / "problem.json").write_text("{}", encoding="utf-8")
+    (instance / "real" / "answer.json").write_text("{}", encoding="utf-8")
+    (instance / "link").symlink_to(instance / "real", target_is_directory=True)
+
+    assert script.what_stays_visible(instance, ["real/answer.json"]) == []
+    view, hidden = script.solver_view(instance, ["real/answer.json"], tmp_path / "view")
+    assert (view / "link" / "answer.json").is_file(), "delivered by the path the scan cannot see"
+    assert not (view / "real" / "answer.json").exists(), "and hidden by the path it can"
+
+    found = dict(script.symlink_problems(instance, ["real/answer.json"]))
+    assert list(found) == ["link"], found
+    assert "directory" in found["link"]
+
+
+@pytest.mark.parametrize("shape,reason", [
+    ("dir", "directory"),
+    ("hidden", "checker_only"),
+    ("outside", "out of the instance"),
+    ("broken", "nothing that exists"),
+    ("plain", "second readable path"),
+])
+def test_every_symlink_shape_is_refused_with_its_own_reason(tmp_path, shape, reason):
+    """Five shapes, five reasons, because "a link" is not one failure.
+
+    Each was measured against ``shutil.copytree(symlinks=False)`` on the host:
+    the directory link delivers unseen paths, a link to a hidden file carries
+    its bytes past the glob, a link out carries a foreign file's bytes in, a
+    broken link makes the Host's own copy raise, and a plain one is a duplicate
+    path with nothing to recommend it. A single "contains a link" message would
+    pass this test while telling a reader none of that.
+    """
+    script = load_check_script()
+    instance = tmp_path / "dev-1"
+    (instance / "real").mkdir(parents=True)
+    (instance / "real" / "answer.json").write_text("{}", encoding="utf-8")
+    (instance / "problem.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "outside.json").write_text("{}", encoding="utf-8")
+    links = {"dir": (instance / "link", instance / "real"),
+             "hidden": (instance / "copy.json", instance / "real" / "answer.json"),
+             "outside": (instance / "elsewhere.json", tmp_path / "outside.json"),
+             "broken": (instance / "gone.json", instance / "not-there.json"),
+             "plain": (instance / "also.json", instance / "problem.json")}
+    link, target = links[shape]
+    link.symlink_to(target)
+
+    found = dict(script.symlink_problems(instance, ["real/answer.json"]))
+    assert list(found) == [link.name], found
+    assert reason in found[link.name], found
+
+
+def test_an_instance_without_links_is_not_complained_about(tmp_path):
+    """The other side, so the check above is not "always refuse"."""
+    script = load_check_script()
+    instance = tmp_path / "dev-1"
+    (instance / "real").mkdir(parents=True)
+    for relative in ("problem.json", "real/answer.json"):
+        (instance / relative).write_text("{}", encoding="utf-8")
+    assert script.symlink_problems(instance, ["real/answer.json"]) == []
+
+
+def test_the_symlink_refusal_reaches_the_output(tmp_path, capsys):
+    """The wiring, not the function -- the mistake this file made one batch ago.
+
+    ``symlink_problems`` has its own tests; this one checks that what it finds
+    reaches ``problems`` and the exit status, on a bundle read end to end.
+    """
+    script = load_check_script()
+    config = minimal_bundle(tmp_path, ["answer.json", "**/answer.json"], link=True)
+    code = script.main([str(config), "--no-run"])
+    printed = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert [problem for problem in printed["problems"]
+            if "contain a symlink" in problem], printed["problems"]
+    assert printed["symlinks"] == {"dev-1": {"link": printed["symlinks"]["dev-1"]["link"]}}
+    assert "directory" in printed["symlinks"]["dev-1"]["link"]
 
 
 def test_patterning_the_answer_at_both_depths_clears_it(tmp_path, capsys):

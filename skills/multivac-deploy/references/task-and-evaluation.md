@@ -116,7 +116,13 @@ predicate that dropped the files decides what it flags, and a review measured
 99 layout and glob combinations without producing it once. Pattern each file at
 every depth (`answer.json` **and** `**/answer.json`; `**/` needs a slash, so
 alone it misses the top-level file) and read what step 4b says is still
-visible. With the list empty, everything in the instance directory is the candidate's to read —
+visible. An instance may hold no symlinks, and `check_task_bundle.py` refuses one that
+does: staging is `shutil.copytree(symlinks=False)`, so a directory link
+delivers its tree under paths no scan of the source sees, a link to a hidden
+file carries its bytes past the glob, a link out of the instance carries a
+foreign file's bytes in, and a broken link makes the copy raise.
+
+With the list empty, everything in the instance directory is the candidate's to read —
 which for any task with a per-instance answer means the task can be solved by
 opening it, with every check passing and every score looking excellent.
 

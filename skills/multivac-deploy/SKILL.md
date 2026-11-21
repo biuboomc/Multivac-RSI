@@ -343,7 +343,13 @@ Leave it empty with an answer in the directory and the task is solvable by
 reading the answer. Nothing says so: the checks pass, the scores look excellent,
 and the run measures file-reading. This is the most expensive mistake available
 on this path, which is why Step 4b runs the reference program against the same
-filtered copy and reports answer-shaped file names when nothing is declared.
+filtered copy and reports, per instance of every split, the answer-shaped
+files still readable after the declared globs — equal to scanning the staged
+copy because an instance may hold **no symlinks**, which it also refuses, each
+with its reason (a link to a directory delivers paths no scan of the source can
+see; a link to a `checker_only` file carries its bytes past the glob; a link out
+of the instance carries a foreign file's bytes in; a broken one makes the Host's
+own copy raise).
 
 The metric the generator writes is `relative_gap`, minimising: an instance
 scores `(objective - reference) / max(|reference|, scale_floor)`, capped at

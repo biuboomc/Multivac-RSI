@@ -464,11 +464,25 @@ own lets the top-level copy through. A prompt file named there is refused: `a
 prompt file is declared checker_only: a session would read what only the checker
 may`.
 
+**No symlinks inside an instance.** The Host stages one with
+`shutil.copytree(symlinks=False)`, so what a link means depends on what it
+points at, and none of the four shapes is safe: a link to a directory delivers
+that tree under paths nothing reading the source can see (so a glob can hide
+`real/answer.json` and the copy still carries `link/answer.json`), a link to a
+`checker_only` file carries its bytes past the glob written for the target, a
+link out of the instance carries a foreign file's bytes in, and a broken link
+makes the Host's own copy raise mid-evaluation. `check_task_bundle.py` refuses
+them all, naming each link and its reason; the evaluation plugin refuses links
+too wherever it reads the source (`source data must not contain links:`), but
+only when `checksums` is configured.
+
 Leave it empty with the answer in the directory and the task is solvable by
 opening the answer. No check fails, no score looks wrong, and the run measures
 file-reading. `check_task_bundle.py` (below) runs the reference program against
 the same filtered copy and, for every instance of every split, reports the
-answer-shaped files a candidate could still read — whether or not any glob is
+answer-shaped files a candidate could still read (which is the same set as
+scanning the staged copy, given the no-symlink rule above — that rule is what
+makes it the same set) — whether or not any glob is
 declared, since a declaration that looks right and misses one depth is the case
 nothing else reports. It is the only place this gets caught before a launch.
 

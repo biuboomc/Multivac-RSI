@@ -338,8 +338,14 @@ the path, so alone it lets the top-level file through. Leave it empty and
 every file in the instance directory is readable by the candidate program: the
 task is then solvable by opening the answer, the scores look excellent, and
 nothing in any output says why. `check_task_bundle.py` runs the reference
-program against the same filtered copy, and reports answer-shaped file names
-when nothing is declared.
+program against the same filtered copy, and reports the answer-shaped files
+still readable after your globs — per instance, of every split. It also refuses
+an instance that holds a **symlink**: the Host copies an instance with
+`shutil.copytree(symlinks=False)`, and a link to a directory then delivers that
+tree under paths nothing reading the source can see, a link to a `checker_only`
+file carries its bytes past the glob written for the target, a link out of the
+instance carries a foreign file's bytes in, and a broken one makes the copy
+raise. Use real files and real directories.
 
 The metric is `relative_gap`, minimising: one instance scores
 `(objective - reference) / max(|reference|, scale_floor)`, capped at

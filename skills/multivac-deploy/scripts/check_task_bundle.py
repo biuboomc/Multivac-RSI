@@ -87,8 +87,10 @@ REDACT_ENV = ("key", "apikey", "token", "secret", "secrets", "password", "passwo
 #: and without this ``PGPASSWORD`` reached the child, since its only component
 #: is in neither list.
 REDACT_ENV_GLUED = ("password", "passwd", "token", "secret", "apikey", "credential")
-#: Names that look like a per-instance answer. Reported when nothing is declared
-#: ``checker_only``, because then the candidate program can read them.
+#: Names that look like a per-instance answer. Reported whenever one is still
+#: readable by the candidate after the declared globs are applied -- which
+#: includes "nothing is declared", and includes a glob that covers the file at
+#: one depth and misses it at another.
 ANSWER_SHAPES = ("answer*", "*answer.*", "solution*", "*solution.*", "label*", "labels*",
                  "expected*", "truth*", "*.ans", "*.key", "reference_output*")
 
@@ -146,14 +148,75 @@ def solver_view(instance, patterns, into):
 def what_stays_visible(instance, patterns, shapes=ANSWER_SHAPES):
     """Answer-shaped files the candidate can still read, given these globs.
 
-    The same set as scanning the filtered copy, without copying: a file is in
-    the copy exactly when no glob matches its instance-relative path. Asked of
-    every instance of every split, declared globs or none, because the
+    **Given no symlinks in the instance**, this is the same set as scanning the
+    staged copy, without copying: a file is in the copy exactly when no glob
+    matches its instance-relative path. That condition is not an assumption --
+    ``symlink_problems`` below refuses the instances where it fails, and it
+    fails loudly: a link to a directory is walked by ``copytree`` but not by
+    ``rglob``, so the copy holds paths this scan never saw (measured on the
+    host's Python 3.10: ``real/answer.json`` hidden, ``link/answer.json``
+    delivered).
+
+    Asked of every instance of every split, declared globs or none, because the
     expensive failure is not "the declaration is missing" but "the declaration
     looks right and leaves a file readable".
     """
     return [rel for rel in matching(instance, shapes)
             if not any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns)]
+
+
+def symlink_problems(instance, patterns):
+    """Why every symlink inside an instance is refused, one reason per shape.
+
+    All four shapes were measured on the host's Python 3.10 against
+    ``shutil.copytree(symlinks=False)``, which is how the Host stages an
+    instance. None of them is safe, and the one that is merely harmless has no
+    use a real file would not serve:
+
+    * **a link to a directory** -- ``copytree`` copies the linked tree's
+      contents, ``rglob`` does not descend it. The copy holds
+      ``link/answer.json`` while the source scan and the plugin's own
+      post-copy check both report nothing, so ``checker_only:
+      ["real/answer.json"]`` hides the answer and delivers it at the same time.
+    * **a link to a file the globs hide** -- the link is not the target, so no
+      glob written for the target touches it: the copy carries the hidden
+      file's bytes under the link's name.
+    * **a link out of the instance** -- the copy carries that file's bytes in.
+      A link to ``../references.json`` hands the candidate every reference
+      value, under a name no scan would think to look at.
+    * **a broken link** -- ``copytree`` raises ``shutil.Error``, so the Host's
+      staging dies in the middle of an evaluation instead of here.
+
+    The evaluation plugin takes the same position wherever it looks at the
+    source at all: ``source data must not contain links:``, raised while
+    verifying checksums -- which only runs when ``checksums`` is configured,
+    and this is the check for every bundle that has none.
+    """
+    instance = Path(instance)
+    resolved_root = instance.resolve()
+    found = []
+    for path in sorted(instance.rglob("*")):
+        if not path.is_symlink():
+            continue
+        relative = path.relative_to(instance).as_posix()
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            found.append((relative, "points at nothing that exists; the Host's copytree raises"))
+            continue
+        if target.is_dir():
+            found.append((relative, "points at a directory, whose contents arrive in the copy"
+                                    " under paths nothing here can see"))
+        elif not str(target).startswith(str(resolved_root) + os.sep):
+            found.append((relative, "points out of the instance, so the copy carries that file's"
+                                    " bytes in"))
+        elif any(fnmatch.fnmatchcase(target.relative_to(resolved_root).as_posix(), pattern)
+                 for pattern in patterns):
+            found.append((relative, "points at a checker_only file, which no glob written for the"
+                                    " target covers: the copy carries its bytes"))
+        else:
+            found.append((relative, "is a second readable path to the same bytes; use the file"))
+    return found
 
 
 def matching(instance, patterns):
@@ -361,11 +424,14 @@ def main(argv=None):
     # that runs. With globs declared, an instance they match nothing in hides
     # nothing there; with none declared, a file shaped like a per-instance
     # answer is a file the candidate program can read.
-    exposed, uncovered = {}, []
+    exposed, uncovered, linked = {}, [], {}
     for name in sorted(membership):
         instance = instances_root / name
         if not instance.is_dir():
             continue
+        links = symlink_problems(instance, checker_only)
+        if links:
+            linked[name] = links
         if checker_only and not matching(instance, checker_only):
             uncovered.append(name)
         # Not an ``elif``. A glob that matches the top-level ``answer.json`` and
@@ -375,6 +441,22 @@ def main(argv=None):
         still_visible = what_stays_visible(instance, checker_only)
         if still_visible:
             exposed[name] = still_visible
+    if linked:
+        first = sorted(linked)[0]
+        problems.append("%d instance(s) contain a symlink, and an instance may not (%s: %s)%s. The"
+                        " Host stages an instance with shutil.copytree(symlinks=False), so what a"
+                        " link means for the copy depends on what it points at -- a link to a"
+                        " directory delivers that tree under paths no scan of the source can see,"
+                        " a link to a checker_only file carries its bytes past the glob written"
+                        " for the target, a link out of the instance carries a foreign file's"
+                        " bytes in, and a broken link makes the Host's own copy raise. The"
+                        " evaluation plugin refuses links wherever it reads the source at all"
+                        " (`source data must not contain links:`, while verifying checksums), and"
+                        " that only runs when checksums are configured. Replace each link with"
+                        " the file or directory itself."
+                        % (len(linked), first,
+                           "; ".join("%s %s" % pair for pair in linked[first][:2]),
+                           " …" if len(linked) > 1 else ""))
     if uncovered:
         problems.append("options.checker_only is declared, but matches no file in %d of the %d"
                         " instances (%s%s). The candidate program sees the whole instance"
@@ -518,6 +600,7 @@ def main(argv=None):
         "splits_from": splits_file or "inline",
         "metric": metric,
         "checker_only": checker_only,
+        "symlinks": {name: dict(pairs) for name, pairs in sorted(linked.items())},
         "ran": None if args.no_run else args.split,
         "dropped_env": dropped_env,
         "results": results,
