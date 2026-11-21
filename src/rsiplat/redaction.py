@@ -29,6 +29,13 @@ or to the end of the text when the text stops before the ``END`` line. It is
 found by its markers and not by how its content looks, so a certificate, a
 public key, a digest or a base64 test fixture is left as written.
 
+And it hides a credential whose issuer publishes its shape (:data:`TOKEN_SHAPES`:
+GitHub, AWS access key IDs, ``sk-`` keys, Hugging Face, Slack, Google API
+keys, GitLab, JSON Web Tokens) wherever it stands, with no name beside it:
+a fixed prefix, a length, a character set and an edge on both sides. A secret
+of no published shape, standing with no name beside it, is still shown as
+written unless this process holds its value.
+
 Both, because neither is enough alone. A console is not the controller and
 does not hold the run's own keys, so by value alone it removes nothing of that
 run's: measured on the 8074 commands the platform ran across this site, 47
@@ -247,6 +254,54 @@ KEY_BLOCK_CLASS = "key_block"
 #: of the key. Nothing is enumerated and nothing is judged by entropy:
 #: ``BEGIN CERTIFICATE`` and ``BEGIN PUBLIC KEY`` do not match.
 _KEY_BLOCK = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----(.*?)(-----END \1-----|\Z)", re.S)
+#: How a value hidden by its issuer's published shape is tallied:
+#: ``(TOKEN_SHAPE_CLASS, kind)``, ``kind`` a name from :data:`TOKEN_SHAPES`.
+#: A class of its own, like a key block.
+TOKEN_SHAPE_CLASS = "token_shape"
+#: Credentials whose issuer publishes their shape -- a fixed prefix, a length
+#: and a character set -- found wherever they stand, with no name beside them:
+#: the prefix is the issuer's mark and not a word. Each row is ``(kind,
+#: prefix, rest)`` and names where the shape is documented. Every match needs
+#: an edge on both sides (no letter, digit, ``_`` or ``-`` touching it), so
+#: ``task-specific``, ``risk-averse``, ``hf_hub_download`` and ``XAKIA...``
+#: are left as written. Measured before this rule existed: on the 128276 text
+#: fields this site's timelines show, none of these shapes occurs, so the
+#: rule's worth here rests on its shapes and its synthetic cases, not on what
+#: it found. The whole value is replaced, prefix included, so the by-name rule
+#: reads it as already masked and a value is counted once.
+TOKEN_SHAPES = (
+    # GitHub, "Behind GitHub's new authentication token formats" (2021): a
+    # ghp_/gho_/ghu_/ghs_/ghr_ prefix and 36 base62 characters; fine-grained
+    # personal access tokens are github_pat_ and 82 more.
+    ("github", r"gh[pousr]_", r"[A-Za-z0-9]{36}"),
+    ("github", r"github_pat_", r"[A-Za-z0-9_]{50,255}"),
+    # AWS IAM user guide, "Understanding unique ID prefixes": an access key ID
+    # is AKIA (long-term) or ASIA (temporary) and 16 upper-case letters or digits.
+    ("aws", r"AKIA|ASIA", r"[A-Z0-9]{16}"),
+    # OpenAI and Anthropic secret keys: sk- (sk-proj-, sk-ant-api03-, ...) and
+    # at least 20 more characters with a digit among them. The digit and the
+    # length keep a hyphenated word (``sk-learn``) out.
+    ("sk", r"sk-", r"(?=[A-Za-z0-9_\-]*[0-9])[A-Za-z0-9_\-]{20,}"),
+    # Hugging Face, "User access tokens": hf_ and a run of letters (34 in
+    # practice); both cases required, so a long lower-case name is not one.
+    ("huggingface", r"hf_", r"(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[a-z])[A-Za-z0-9]{30,}"),
+    # Slack API, "Token types": xoxb-, xoxp-, xoxa-, xoxo-, xoxr-, xoxs- and
+    # dash-separated groups, at least 20 characters after the prefix.
+    ("slack", r"xox[abposr]-", r"(?=[A-Za-z0-9\-]{20})[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+"),
+    # Google Cloud, "API keys": AIza and 35 characters.
+    ("google", r"AIza", r"[0-9A-Za-z_\-]{35}"),
+    # GitLab, "Personal access tokens" (token prefixes): glpat- and 20 characters.
+    ("gitlab", r"glpat-", r"[0-9A-Za-z_\-]{20,}"),
+    # A JSON Web Token, RFC 7519: header, payload and signature in base64url,
+    # dot-separated; header and payload are JSON objects, so each starts eyJ.
+    # One base64 JSON blob alone (``eyJhIjoxfQ==``) is not one.
+    ("jwt", r"eyJ", r"[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{10,}"),
+)
+_TOKEN_SHAPE = re.compile(r"(?<![A-Za-z0-9_\-])(?:%s)(?![A-Za-z0-9_\-])" % "|".join(
+    "(?P<t%d>(?:%s)%s)" % (index, prefix, rest) for index, (_kind, prefix, rest) in enumerate(TOKEN_SHAPES)))
+#: Text without one of these cannot hold a shape: checked before the pattern runs.
+_TOKEN_NEEDLES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AKIA", "ASIA", "sk-", "hf_", "xox",
+                  "AIza", "glpat-", "eyJ")
 #: What a private, shared or link-local IPv4 address is shown as. A port after
 #: it stays: ``[ADDRESS]:22`` still says ssh, and that is most of what an
 #: error about it needs to say.
@@ -542,6 +597,19 @@ def key_blocks(text: str, tally: Counter | None = None) -> str:
     return _KEY_BLOCK.sub(swap, text)
 
 
+def token_shapes(text: str, tally: Counter | None = None) -> str:
+    """``text`` with every credential of a published shape (:data:`TOKEN_SHAPES`) replaced whole."""
+    if not text or not any(needle in text for needle in _TOKEN_NEEDLES):
+        return text
+
+    def swap(match):
+        if tally is not None:
+            tally[(TOKEN_SHAPE_CLASS, TOKEN_SHAPES[int(match.lastgroup[1:])][0])] += 1
+        return failure_text.REDACTED
+
+    return _TOKEN_SHAPE.sub(swap, text)
+
+
 def private_addresses(text: str, tally: Counter | None = None) -> str:
     """``text`` with every private, shared or link-local IPv4 address shown as :data:`ADDRESS`."""
     if not text or "." not in text or not _A_DOTTED_DIGIT.search(text):
@@ -592,7 +660,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     there; left out, only the private-range rule hides addresses. Addresses
     are tallied as ``(ADDRESS_CLASS, ...)``, apart from the by-name classes.
     A private key's PEM block is removed whole (:func:`key_blocks`), before
-    any cut, and tallied as ``(KEY_BLOCK_CLASS, label)``.
+    any cut, and tallied as ``(KEY_BLOCK_CLASS, label)``; so is a credential
+    of a published shape (:func:`token_shapes`), tallied as
+    ``(TOKEN_SHAPE_CLASS, kind)``.
     """
     text = str(text or "")
     if not text:
@@ -611,6 +681,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     # A key block by its markers, on the whole text and before any cut: the
     # END line may lie far beyond what is shown.
     out = key_blocks(out, tally)
+    # A credential of a published shape, likewise on the whole text: a cut
+    # could leave a prefix and half a token, which no shape matches.
+    out = token_shapes(out, tally)
     if site:
         # By value, like a secret, so before any cut: a cut cannot leave half
         # of a site's address behind.

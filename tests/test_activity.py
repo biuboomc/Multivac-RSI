@@ -314,6 +314,17 @@ def test_a_private_key_in_a_long_output_is_hidden_whole_wherever_the_cut_falls(t
     assert activity.survey(tmp_path)["masked"]["tool"] == {"key_block OPENSSH PRIVATE KEY": 1}
 
 
+def test_a_shaped_credential_in_an_output_is_hidden_and_counted_by_its_kind(tmp_path):
+    token = "gh" + "p_" + "Qx7mZ2kL" * 4 + "Qx7m"
+    text = "x" * (activity.OUTPUT_HEAD - 20) + " token " + token + " " + "y" * 6000 + " done"
+    answer = read_run(run_with(tmp_path, "pi", long_result(text)), secrets=())
+    output = rows_of(answer, activity.TOOL)[0]["output"]
+    assert "Qx7m" not in output["text"] and output["text"].endswith(" done")
+    assert answer["summary"]["masked"]["token_shapes"] == {"github": 1}
+    assert answer["summary"]["masked"]["by_name"] == {}
+    assert activity.survey(tmp_path)["masked"]["tool"] == {"token_shape github": 1}
+
+
 def test_an_output_longer_than_is_kept_shows_only_its_head_and_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "KEEP", 8000)
     held = "a-secret-this-process-holds"
@@ -728,9 +739,9 @@ def test_what_a_row_shows_has_lost_every_credential_by_value_and_by_name(tmp_pat
     # And per kind of row, so "what the Agent typed" can be told from "what the platform ran".
     assert masked["by_kind"] == {
         "tool": {"by_value": 4, "by_name": {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2}},
-                 "addresses": {}, "key_blocks": {}},
+                 "addresses": {}, "key_blocks": {}, "token_shapes": {}},
         "platform_cmd": {"by_value": 1, "by_name": {"proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}},
-                         "addresses": {}, "key_blocks": {}}}
+                         "addresses": {}, "key_blocks": {}, "token_shapes": {}}}
     # The private address inside NO_PROXY went with the slot's value: not counted again as an address.
     assert masked["addresses"] == {}
 

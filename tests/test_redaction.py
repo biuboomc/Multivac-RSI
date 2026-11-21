@@ -211,8 +211,8 @@ NOT_BY_NAME = [
 #: then say so.
 STILL_SHOWN_IN_OUTPUT = [
     # 1. No name beside it: a bare line, a token in a table, the Agent repeating what it read.
+    # Of no published shape: a credential with a known prefix is hidden (TOKEN_SHAPES below).
     KEY + "\n", "| API key | " + KEY + " |", "The key in that file is " + KEY + ".",
-    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0." + KEY,
     # 2. A space between the name and the value: ``.netrc``.
     "machine example.invalid login me password " + KEY,
     # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
@@ -702,3 +702,80 @@ def test_a_text_cut_anywhere_before_the_end_line_shows_none_of_the_key():
         assert no_key_body_in(kept), (at, kept)
         limited = shown(text, secrets=(), limit=at)
         assert no_key_body_in(limited), (at, limited)
+
+
+# Credentials of a published shape. Each is put together at run time, like the
+# PEM markers above, so that no file in the repository holds one whole; the
+# body is a fixed pattern, so a test can say that none of it is left.
+BODY = "Qx7mZ2kL" * 12
+
+
+def body(n):
+    return BODY[:n]
+
+
+def no_body_in(text):
+    return not any(piece in text for piece in ("Qx7m", "7mZ2", "Z2kL", "kLQx"))
+
+
+SHAPED = [
+    ("github", "gh" + "p_" + body(36)),
+    ("github", "gh" + "s_" + body(36)),
+    ("github", "github" + "_pat_" + body(22) + "_" + body(59)),
+    ("aws", "AK" + "IA" + body(16).upper()),
+    ("aws", "AS" + "IA" + body(16).upper()),
+    ("sk", "sk" + "-proj-" + body(48)),
+    ("sk", "sk" + "-ant-api03-" + body(40) + "-" + body(20)),
+    ("sk", "sk" + "-" + body(48)),
+    ("huggingface", "hf" + "_" + body(34)),
+    ("slack", "xo" + "xb-1234567890-1234567890123-" + body(24)),
+    ("google", "AI" + "za" + body(35)),
+    ("gitlab", "gl" + "pat-" + body(20)),
+    ("jwt", "ey" + "JhbGciOiJIUzI1NiJ9." + "ey" + "JzdWIiOiJ4In0." + body(43)),
+]
+
+
+@pytest.mark.parametrize("kind,value", SHAPED)
+def test_a_credential_of_a_published_shape_is_hidden_with_no_name_beside_it(kind, value):
+    for text in ("%s\n", "| token | %s |", "The key in that file is %s.", "tool %s --verbose", "'%s'",
+                 "echo %s", '{"t": "%s"}', "(%s)", "export X=%s"):
+        tally = Counter()
+        kept = shown(text % value, secrets=(), tally=tally)
+        assert no_body_in(kept) and "[REDACTED]" in kept, kept
+        assert dict(tally) == {(redaction.TOKEN_SHAPE_CLASS, kind): 1}, text
+        # Nothing of the issuer's prefix is left beside the mark either.
+        assert kept == (text % "[REDACTED]"), kept
+
+
+#: Text near one of those shapes that is not a credential. Each must come back exactly as typed.
+NEAR_A_SHAPE = [
+    "task-specific", "a risk-averse policy", "pip install scikit-learn", "import sk-learn",
+    "sk-" + "abcdefgh" * 5,                                # no digit
+    "my-sk-" + body(40) + "1",                             # sk- touching a word
+    "sk-" + body(12),                                      # too short (this file's own KEY is one)
+    "hf_hub_download(repo_id='x')", "hf_" + "abcdefghij" * 4,   # a name; one case only
+    "X" + "AKIA" + body(16).upper(), "AKIA" + body(15).upper(), "AKIA" + body(17).upper(), "the AKIA prefix",
+    "eyJhIjoxfQ==", "ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JhbGciOiJIUzI1NiJ9." + "ey" + "JzdWIiOiJ4In0.",
+    "ghp_" + body(35), "ghp_" + body(37), "github_pat_" + body(20),
+    "xoxb-short", "xox" + "b-" + body(12), "glpat-short", "AIza" + body(34), "AIza" + body(36),
+]
+
+
+@pytest.mark.parametrize("text", NEAR_A_SHAPE)
+def test_text_near_a_published_shape_is_left_as_written(text):
+    assert shown(text, secrets=()) == text
+
+
+def test_a_shaped_credential_in_a_named_slot_is_masked_and_counted_once():
+    tally = Counter()
+    kept = shown("api_key=%s ./go" % SHAPED[0][1], secrets=(), tally=tally)
+    assert kept == "api_key=[REDACTED] ./go"
+    assert dict(tally) == {(redaction.TOKEN_SHAPE_CLASS, "github"): 1}
+
+
+def test_a_shaped_credential_a_limit_cuts_through_shows_none_of_it():
+    # Replaced on the whole text before the cut, like a key block.
+    for kind, value in SHAPED:
+        for at in range(0, len(value) + 2, 5):
+            kept = shown("x" * 99 + " " + value + " after", secrets=(), limit=100 + at)
+            assert no_body_in(kept), (kind, at, kept)

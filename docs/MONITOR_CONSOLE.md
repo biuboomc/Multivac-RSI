@@ -88,7 +88,7 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 - `--no-` 开头的选项一律当开关读，后面那个词不当它的值：`--no-verify-token <密钥>`。
 
 **工具输出和 Agent 的文字。** 时间线还把工具回的整段文字、Agent 说的话和明文思考送上屏（`output`），过的是同样这几条规则，
-外加一条：PEM 私钥块从 BEGIN 行到同名 END 行整块遮（END 之前断了就遮到末尾；证书、公钥不遮；计数在 `masked.key_blocks`）。
+外加两条：PEM 私钥块从 BEGIN 行到同名 END 行整块遮（END 之前断了就遮到末尾；证书、公钥不遮；计数在 `masked.key_blocks`）；发布方公开了形状的凭据（GitHub、AWS 访问密钥 ID、`sk-` 密钥、Hugging Face、Slack、Google API 密钥、GitLab、JWT）不管旁边有没有名字都整个遮，前缀一起遮（计数在 `masked.token_shapes`，按种类）。这一条命令和参数也过。
 输出里常见、却照原样上屏的四族写法——旁边没有名字（含 Agent 复述它读到的密钥）、名字和值之间是空格、名字不带引号后跟冒号、名字里有点——
 每族的例子和读它的界面默认折叠什么，写在 [活动时间线 · 送上屏的输出和文字里，什么仍然可见](ACTIVITY.md#送上屏的输出和文字里什么仍然可见)。
 

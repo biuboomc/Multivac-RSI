@@ -42,7 +42,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from rsiplat.activity import native
-from rsiplat.redaction import ADDRESS_CLASS, KEY_BLOCK_CLASS, SiteAddresses, machine_site_addresses, shown, shown_arguments
+from rsiplat.redaction import (ADDRESS_CLASS, KEY_BLOCK_CLASS, TOKEN_SHAPE_CLASS, SiteAddresses, machine_site_addresses,
+                               shown, shown_arguments)
 
 #: The format of one row. A new identifier, so it carries the product's new
 #: package name from the start rather than being renamed with everything else.
@@ -544,7 +545,8 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     by the name of the slot it was removed from: names and counts, never a
     value. Hidden addresses are counted apart, under ``addresses``, by what
     each is now shown as (``{site:NAME}``, ``private``); private-key blocks
-    under ``key_blocks``, by the label of their BEGIN line; and
+    under ``key_blocks``, by the label of their BEGIN line; credentials of a
+    published shape under ``token_shapes``, by their kind (``github``, ``jwt``, ...); and
     ``site_addresses`` says whether this machine's site profile was read.
     """
     run = Path(run)
@@ -557,12 +559,13 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     _settle(reading, spans)
     kinds = Counter(row["kind"] for row in reading.rows)
     known = Counter(row["where"]["how_known"] for row in reading.rows)
-    masked = {"by_value": 0, "by_name": {}, "addresses": {}, "key_blocks": {}, "by_kind": {},
+    masked = {"by_value": 0, "by_name": {}, "addresses": {}, "key_blocks": {}, "token_shapes": {}, "by_kind": {},
               "site_addresses": reading.site.state}
     for kind, tally in sorted(reading.masked.items()):
         if not tally:
             continue
-        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}, "addresses": {}, "key_blocks": {}})
+        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}, "addresses": {}, "key_blocks": {},
+                                                    "token_shapes": {}})
         for key, found in sorted(tally.items()):
             for into in (masked, here):
                 if key == ("value",):
@@ -571,6 +574,8 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
                     into["addresses"][key[1]] = into["addresses"].get(key[1], 0) + found
                 elif key[0] == KEY_BLOCK_CLASS:
                     into["key_blocks"][key[1]] = into["key_blocks"].get(key[1], 0) + found
+                elif key[0] == TOKEN_SHAPE_CLASS:
+                    into["token_shapes"][key[1]] = into["token_shapes"].get(key[1], 0) + found
                 else:
                     names = into["by_name"].setdefault(key[0], {})
                     names[key[1]] = names.get(key[1], 0) + found
@@ -658,6 +663,8 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None, site: SiteAddres
                 tally[ADDRESS_CLASS + " " + shown_as] += found
             for label, found in here["key_blocks"].items():
                 tally[KEY_BLOCK_CLASS + " " + label] += found
+            for shape, found in here["token_shapes"].items():
+                tally[TOKEN_SHAPE_CLASS + " " + shape] += found
     readable = sorted(name for name in harness_engine_names() if native_activity_reader(name) is not None)
     return {
         "runs": runs, "runs_with_rows": with_rows, "runs_that_could_not_be_read": failed,
