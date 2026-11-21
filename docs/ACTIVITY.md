@@ -76,7 +76,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
   - 已知会多遮的：以 `hf_` 开头、30 位以上、大小写混排、不带下划线的驼峰名字。已知会漏的：发布方改了格式；`sk-` 紧挨在别的词后面（`my-sk-…`）；只有 AWS 的访问密钥 ID 有形状，它配对的秘密访问密钥没有。
   - 本站的时间线上这些形状一处都没有（2026-11-21 量的，128276 个文字字段），所以它在本站遮掉的是零；价值在形状本身和合成用例。
 
-下面四族照原样上屏。2026-11-21 复审在 `7d9fff6b` 上用合成凭据量了 27 种写法，13 种原样上屏；其中两种是私钥块，本节所在的提交起被遮。旁边没有名字、但属于公开形状的（JWT、带发布方前缀的 token）自形状规则起也被遮。
+下面四族照原样上屏，第⑤族只上屏后半截。2026-11-21 复审在 `7d9fff6b` 上用合成凭据量了 27 种写法，13 种原样上屏；其中两种是私钥块，本节所在的提交起被遮。旁边没有名字、但属于公开形状的（JWT、带发布方前缀的 token）自形状规则起也被遮。
 每族一个例子钉在 `tests/test_redaction.py` 的 `STILL_SHOWN_IN_OUTPUT` 里，规则一变那条测试就红，本节也就得跟着改：
 
 | 族 | 例子 | 为什么遮不到 |
@@ -85,6 +85,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 | ② 名字和值之间是空格，且不是 netrc 的写法 | 句子里的「the password <密钥>」；单独一行、文本里没有 `machine` 或 `login` 的 `passwd <密钥>` | 只认 netrc：`login <用户> password <值>`，或行首的 `password <值>`（小写，值要到行尾，且文本里另有 `machine` 或 `login`——全文任意位置出现就算，包括 `machine learning` 这种无关用法，所以这一条偏向多遮）；空格分隔的「名字 值」在散文里到处都是（「password rotation is due next month」） |
 | ③ 名字不带引号、后面跟冒号，且不是一行一个、名字是凭据词的 YAML 写法 | 句子里的 `API key: <密钥>`、行内的 `{api_key: <密钥>}`、`.pgpass` 的 `host:port:db:user:<密钥>`；**一行一个也照原样的**：名字是光秃秃的 `key:`（Kubernetes secret 里最常见的字段名）、带点的 `tls.key:`、不像凭据词的 `privatekey:`、`keyfile:` | 不带引号的「名字: 值」只在像 YAML 那样独占一行、且名字是凭据词时遮（`kubectl get secret -o yaml` 的 `api_key: <base64>` 会遮）；名字不能是光秃秃的 `key`，也不能带点；请求头规则只认四个名字或带连字符的名字。`privatekey`、`keyfile`、裸 `key` 在四种写法下都照原样显示，是既有的洞 |
 | ④ 名字里有点、且最后一段不正好是凭据词 | `app.db_password=<密钥>` | 带点的名字只在最后一段**正好**是 password、passwd、secret、token、api_key、access_key、private_key、credential(s) 之一时遮（`git config -l` 的 `user.password=`、Spring 的 `spring.datasource.password =` 会遮） |
+| ⑤ 带点的凭据名，值本身含「逗号 + 空白」 | `app.password=hunter, 2<密钥后半>` 显示成 `app.password=[REDACTED], 2<密钥后半>` | 不带引号的值到「逗号 + 空白」为止，这样 `app.user=me, app.token=<值>, app.host=h` 才切得对；值里不跟空白的逗号算值的一部分（`app.password=hunter,2…` 整个遮）。密钥自己带「逗号 + 空格」时只遮到逗号前，是剩下的已知缺口 |
 
 所以：
 
@@ -92,6 +93,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
   `python -m rsiplat.activity --rows` 默认把工具输出和思考的 `output.text` 换成 `null` 并标 `"folded": true`，加 `--show-output` / `--show-thinking` 才打印正文。
   失败的调用另有 `error` 字段，是结果的头 300 字，折叠时照样打印：失败的输出头一段仍然在屏上；而这一段可能带着凭据——服务把密钥回显在 401 正文里是一种，shell 把裸 token 当命令名报错是另一种。
 - **Agent 说的话默认显示**：它就是这次运行的对话。但它会复述读到的东西，表 ① 的最后一个例子说的就是这个。
+- **已知会多遮的：元组赋值里带点的凭据名。** `self.base_url, self.api_key = base_url, api_key` 显示成 `self.base_url, self.api_key = [REDACTED], api_key`，`masked` 里 `SELF.API_KEY` 记一次。元组赋值和逗号列表里的「`名字=密钥`」在文本上是同一个东西——`first, cfg.password=<密钥>, last` 连 `ast.parse` 都读成元组赋值——任何只看文本的豁免都会让后者的密钥原样上屏，所以宁可多遮一个变量名。
 - 一行上出现 `[REDACTED]` 不代表这一行干净；`masked` 的计数只能发现遮多了，发现不了遮少了。
 - 不按「高熵长串」的形状遮：它会抹掉 sha256 摘要、UUID 和 base64 夹具，和不遮所有 IPv4 是同一个理由。只按发布方公开的前缀遮，前缀是发布方的标记、不是普通的词。
 
