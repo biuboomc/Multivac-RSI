@@ -57,6 +57,15 @@ class _HandClock:
     again within one second of ``request`` returning, or it was TIMEOUT before
     anyone saw it READY -- which a busy host does not promise. Here time moves
     only when the test says so; everything else on ``time`` is the real thing.
+
+    Under this clock only a receipt's ``held_s`` (and the ledger's ``wall_s``)
+    means anything; do not assert the rest. Every state before READY is
+    stamped at the same instant, and ``durations()`` looks for a strictly
+    later stamp, so ``queued_s`` and ``provisioning_s`` each fall back to the
+    whole held time (1.2 here, for a lease that never queued). The backend's
+    own usage (``usage.wall_s``) comes from its own clock, and the record's
+    ``created_at`` from a ``default_factory`` bound to the real
+    ``time.monotonic`` when the class was defined -- neither moves with this.
     """
 
     def __init__(self):
