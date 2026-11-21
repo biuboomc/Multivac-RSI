@@ -10,8 +10,9 @@ through :func:`shown` first, which removes two things:
 * **By name.** The value in a slot whose *name* says it is a credential or a
   network proxy: an assignment (``HTTPS_PROXY=...``, ``api_key = "..."``), a
   flag (``--api-key ...``), a quoted field (``"token": "..."``), a header
-  (``x-api-key: ...``, ``Authorization: Bearer ...``) and the user-info part
-  of a URL (``https://user:secret@host``).
+  (``x-api-key: ...``, ``Authorization: <any scheme> ...``), ``curl -u
+  user:password`` and the user-info part of a URL
+  (``https://user:secret@host``).
 
 Both, because neither is enough alone. A console is not the controller and
 does not hold the run's own keys, so by value alone it removes nothing of that
@@ -44,8 +45,16 @@ from rsiplat import failure_text
 #: substring rule blanked exactly those in an Agent's own code (measured on a
 #: recorded Claude Code run: a constant ``KEY_MODE = 'fit'``, twice).
 CREDENTIAL_WORDS = frozenset({
-    "key", "apikey", "token", "secret", "password", "passwd", "pwd", "credential", "credentials",
-    "auth", "authorization", "bearer"})
+    "key", "apikey", "token", "secret", "secrets", "password", "passwords", "passwd", "credential",
+    "credentials", "auth", "authorization", "bearer"})
+#: The same, for names written as one word: ``PGPASSWORD``, ``DBPASSWORD``,
+#: ``AUTHTOKEN``, ``clientsecret``. Only the words long enough that nothing
+#: ordinary ends in them -- ``monkey`` and ``hotkey`` end in ``key``. Neither
+#: list has ``pwd`` (it is the shell's working directory far more often than a
+#: password), ``keys`` or ``tokens`` (``sort_keys``, ``max_tokens``): each of
+#: those would blank ordinary code to catch a spelling no recorded command of
+#: this site has used.
+GLUED_WORDS = ("password", "passwd", "token", "secret", "apikey", "credential")
 #: A cookie is a credential by another name, wherever the word stands.
 COOKIE_WORDS = frozenset({"cookie", "cookies"})
 #: What makes a name with ``proxy`` in it a *network* proxy setting:
@@ -74,8 +83,17 @@ _FLAG = re.compile(
     r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s;&|"'`\-][^\s;&|"'`]*)""")
 #: ``"name": "value"`` / ``'name': 'value'``.
 _FIELD = re.compile(r"""(["'])([A-Za-z_][A-Za-z0-9_\-]*)\1([ \t]*:[ \t]*)("[^"\n]*"|'[^'\n]*')""")
-#: ``Name: value`` as a header is written on a command line.
-_HEADER = re.compile(r"""(?<![A-Za-z0-9_\-])([A-Za-z][A-Za-z0-9\-]*)(:[ \t]*)((?:(?i:bearer|basic)[ \t]+)?)([^\s"'`]+)""")
+#: The name and colon of ``Name: value``, as a header is written on a command line.
+_HEADER_NAME = re.compile(r"""(?<![A-Za-z0-9_\-])([A-Za-z][A-Za-z0-9\-]*):[ \t]*""")
+#: The scheme word some headers put before the credential (``Bearer``, ``Token``, ``Digest``).
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9]*[ \t]+")
+#: ``curl ... -u user:password`` / ``--user user:password``. Only after
+#: ``curl`` in the same command: ``-u`` alone means something else to almost
+#: every other program, and ``date -u +%H:%M:%SZ`` -- which an Agent types to
+#: stamp nearly every wait loop -- has a colon in its argument too (replaying
+#: this site's recorded runs through the unanchored rule masked 40 of them).
+_USER_FLAG = re.compile(
+    r"""(\bcurl\b[^\n;&|]*?[ \t])(-u|--user)(=|[ \t]+)("[^"\n]*"|'[^'\n]*'|[^\s;&|"'`]+)""")
 #: ``scheme://user:password@host``.
 _USERINFO = re.compile(r"""([A-Za-z][A-Za-z0-9+.\-]*://)([^\s/@:"'`]+):([^\s/@"'`]+)@""")
 #: What an address looks like: a URL, or ``host:port``.
@@ -101,21 +119,26 @@ def name_class(name: str) -> str | None:
     """What ``name`` says its slot holds: a proxy, a credential, a session, or None.
 
     The name is split into components (``_``, ``-``, ``.`` and camelCase) and
-    read by :data:`COOKIE_WORDS`, by ``proxy`` (see :data:`NETWORK_WORDS`; a
-    bare ``proxy`` answers proxy here and :func:`masks` then asks its value to
-    be an address) and by :data:`CREDENTIAL_WORDS`. A bare lower-case ``key``
-    -- the commonest keyword argument there is -- names nothing.
+    read by :data:`COOKIE_WORDS`, then by its last component
+    (:data:`CREDENTIAL_WORDS`, :data:`GLUED_WORDS`), then by ``proxy`` (see
+    :data:`NETWORK_WORDS`; a bare ``proxy`` answers proxy here and
+    :func:`masks` then asks its value to be an address). In that order: a name
+    that says both, ``Proxy-Authorization`` or ``proxy_password``, is the
+    credential of an authenticated proxy, and reading ``proxy`` first let
+    every one of them through. A bare lower-case ``key`` -- the commonest
+    keyword argument there is -- names nothing.
     """
     parts = _parts(name)
     if not parts or name.lstrip("-") == "key":
         return None
     if COOKIE_WORDS.intersection(parts):
         return SESSION
+    if parts[-1] in CREDENTIAL_WORDS or parts[-1].endswith(GLUED_WORDS):
+        return CREDENTIAL
     if "proxy" in parts or "proxies" in parts:
         if len(parts) == 1 or NETWORK_WORDS.intersection(parts):
             return PROXY
-        return None
-    return CREDENTIAL if parts[-1] in CREDENTIAL_WORDS else None
+    return None
 
 
 def masks(name: str, value: str) -> str | None:
@@ -206,15 +229,60 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
         note(kind, name)
         return quote + name + quote + colon + value[0] + failure_text.REDACTED + value[-1]
 
-    def header(match):
-        name, colon, scheme, value = match.group(1), match.group(2), match.group(3), match.group(4)
-        if name.lower() not in HEADER_NAMES and "-" not in name:
+    def headers(text):
+        """Mask a credential header's whole value: to its closing quote, else to the end of the line.
+
+        The whole value and not one word of it. ``Authorization: Digest
+        username="u", response="..."`` carries its credential four words in,
+        and a rule that masked the first word after ``Bearer`` or ``Basic``
+        left ``Token <key>`` untouched and turned ``ApiKey <key>`` into
+        ``[REDACTED] <key>`` -- worse than nothing, since the line then looks
+        handled. Whether to mask is decided by the first word after an
+        optional scheme word: long enough to be a secret and not a reference.
+        """
+        kept, done = [], 0
+        for match in _HEADER_NAME.finditer(text):
+            name = match.group(1)
+            if match.start() < done or (name.lower() not in HEADER_NAMES and "-" not in name):
+                continue
+            kind = name_class(name)
+            if kind is None:
+                continue
+            start = match.end()
+            end = text.find("\n", start)
+            end = len(text) if end < 0 else end
+            opener = text[match.start() - 1] if match.start() and text[match.start() - 1] in "\"'`" else ""
+            if opener:
+                at = start
+                while True:
+                    at = text.find(opener, at, end)
+                    if at < 0 or text[at - 1] != "\\":
+                        break
+                    at += 1
+                end = at if at >= 0 else end
+            rest = text[start:end]
+            scheme = _SCHEME.match(rest)
+            value_at = scheme.end() if scheme else 0
+            words = rest[value_at:].split(None, 1)
+            first = words[0] if words else ""
+            if (len(first) < failure_text.MIN_SECRET_LENGTH or first.startswith("$")
+                    or first.startswith(failure_text.REDACTED)):
+                continue
+            kept.append(text[done:start + value_at] + failure_text.REDACTED)
+            done = end
+            note(kind, name)
+        kept.append(text[done:])
+        return "".join(kept)
+
+    def user_flag(match):
+        before, flag, gap, value = match.group(1), match.group(2), match.group(3), match.group(4)
+        quote = value[0] if value[0] in "\"'" and value[-1] == value[0] and len(value) >= 2 else ""
+        user, colon, password = _unquoted(value).partition(":")
+        if (not colon or len(password) < failure_text.MIN_SECRET_LENGTH or password.startswith("$")
+                or password == failure_text.REDACTED):
             return match.group(0)
-        kind = masks(name, value)
-        if kind is None or value.startswith(failure_text.REDACTED):
-            return match.group(0)
-        note(kind, name)
-        return name + colon + scheme + failure_text.REDACTED
+        note(CREDENTIAL, "USER")
+        return before + flag + gap + quote + user + ":" + failure_text.REDACTED + quote
 
     def userinfo(match):
         if match.group(3).startswith("$") or match.group(3) == failure_text.REDACTED:
@@ -225,7 +293,8 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     out = _ASSIGNMENT.sub(assignment, out)
     out = _FLAG.sub(flag, out)
     out = _FIELD.sub(field, out)
-    out = _HEADER.sub(header, out)
+    out = headers(out)
+    out = _USER_FLAG.sub(user_flag, out)
     out = _USERINFO.sub(userinfo, out)
     return out if limit is None else out[:max(0, limit)]
 

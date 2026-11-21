@@ -359,6 +359,14 @@ class RunFacts:
         result said ``stopped``, and of the 107 that said ``finished`` not one
         had recorded a successful ending -- 39 had failed before they recorded
         a stop, and the rest had recorded nothing at all.
+
+        When a run recorded both a verdict and a stop from outside, the stop
+        wins: someone or something ending the run is what happened last and is
+        what a reader of the list needs first, and the verdict is still in the
+        run's own view. A review of this rule counted the 41 runs it calls
+        ``stopped`` on this site: every one had also recorded a failing
+        verdict and none a successful one, so today the order hides no
+        success -- and this is the line that decides it if one ever is.
         """
         if self.released:
             return RELEASED

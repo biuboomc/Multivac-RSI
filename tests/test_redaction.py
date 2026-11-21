@@ -26,6 +26,14 @@ from rsiplat.run_facts import command_text
     ("proxy_set", None), ("PROXY_N", None), ("proxy_metric", None),
     # A session is not a credential: ``start_new_session=True`` is a subprocess argument.
     ("session", None), ("start_new_session", None), ("SESSION", None),
+    # A name that says both is the credential of an authenticated proxy.
+    ("Proxy-Authorization", "credential"), ("proxy_password", "credential"), ("PROXY_TOKEN", "credential"),
+    ("proxy_auth", "credential"), ("PROXY_SECRET", "credential"),
+    # Written as one word.
+    ("PGPASSWORD", "credential"), ("DBPASSWORD", "credential"), ("AUTHTOKEN", "credential"),
+    ("clientsecret", "credential"), ("SECRETS", "credential"), ("PASSWORDS", "credential"),
+    # ...but nothing ordinary: these end in "key", are the working directory, or are plurals of code words.
+    ("monkey", None), ("hotkey", None), ("PWD", None), ("OLDPWD", None), ("API_KEYS", None), ("TOKENS", None),
     # The commonest keyword argument there is.
     ("key", None),
 ])
@@ -121,3 +129,95 @@ def test_redacting_twice_changes_nothing_more():
             "https://u:abcdefgh@h/ --api-key abcdefgh -d '{\"token\": \"abcdefgh\"}'")
     once = shown(text, secrets=())
     assert shown(once, secrets=()) == once and "abcdefgh" not in once
+
+
+#: A value that must never reach a screen, in every way a command line hands one
+#: over. The table is the set of shapes, not the result of one search: each row
+#: was once shown as typed by some version of this rule (two independent reviews
+#: of it listed them), and "search the output for the real keys" could not have
+#: found any, because no recorded command of this site contains one.
+KEY = "sk-FAKEFAKEFAKE1234"
+HIDDEN = [
+    "AWS_SECRET_ACCESS_KEY=" + KEY, "PGPASSWORD=" + KEY, "DBPASSWORD=" + KEY, "AUTHTOKEN=" + KEY,
+    "password=" + KEY, "Api_Key=" + KEY, "SECRETS=" + KEY, "PASSWORDS=" + KEY,
+    "HTTPS_PROXY=http://198.51.100.7:3128/" + KEY, "https_proxy=http://198.51.100.7:3128/" + KEY,
+    "--api-key " + KEY, "--api-key=" + KEY, "--token " + KEY,
+    "https://alice:%s@registry.invalid/x" % KEY,
+    "curl -u alice:" + KEY, "curl --user 'alice:%s' https://x.invalid" % KEY,
+    "curl -sS --retry 3 -u alice:%s -o out.json https://x.invalid" % KEY,
+    '-H "X-Api-Key: %s"' % KEY,
+    '-H "Authorization: Bearer %s"' % KEY, '-H "Authorization: Basic %s"' % KEY,
+    '-H "Authorization: Token %s"' % KEY, "-H 'Authorization: ApiKey %s'" % KEY,
+    "-H 'Authorization: DPoP %s'" % KEY, "-H 'Authorization: %s'" % KEY,
+    '-H "Authorization: Digest username=\\"alice\\", realm=\\"r\\", response=\\"%s\\"" https://x.invalid' % KEY,
+    "-H 'Authorization: Digest username=\"alice\", response=\"%s\"'" % KEY,
+    '-H "Proxy-Authorization: Basic %s"' % KEY,
+    "proxy_password=" + KEY, "PROXY_TOKEN=" + KEY, "proxy_auth=" + KEY, "PROXY_SECRET=" + KEY,
+    "printf 'GET / HTTP/1.1\nAuthorization: Token %s\nHost: x\n'" % KEY,
+    "Cookie: session=%s; theme=dark" % KEY,
+    "client = Client(api_key=\"%s\")" % KEY, "requests.get(u, headers={\"Authorization\": \"Token %s\"})" % KEY,
+]
+#: Text that looks like one of those and is not. Each must come back exactly as typed.
+KEPT = [
+    "sort_keys=True", "--max-tokens 4096", "author=someone_else", "--keyboard us-intl", "token_budget=100000",
+    "KEY_MODE = 'fitted'", "tokenizer=AutoTokenizer.from_pretrained('m')", "proxy_metric=0.5123",
+    'PROXY = "dev-128"', "ssh -o StrictHostKeyChecking=no host", "Content-Type: application/json",
+    "X-Request-Id: 1234567890", "--secret-dir /x/y/z", "DRIVER_KEY=$RSI_DRIVER_KEY",
+    "if not token:\n    continue", "token=make_token(u)", "--sort-keys always", "token_count=1234567",
+    "Authorization: see the runbook", "echo password: >&2", "PWD=/workspace/somewhere",
+    "OLDPWD=/workspace/elsewhere", "docker run -u 1000:1000 image", "sudo -u postgres psql",
+    "python -u script.py", "sort -u file.txt", "monkey=banana123", "max_tokens=100000",
+    "date -u +%H:%M:%SZ", "ts=$(date -u +%Y-%m-%dT%H:%M:%SZ); echo \"[$ts] waiting\"",
+    "curl -s https://x.invalid | sort -u -t: -k1,1 > hosts.txt", "chown -R -u alice:developers /srv",
+    "RSI_MAX_TOKENS=131072", '-H "Authorization: Bearer $TOKEN"', "curl -u $USER:$PASSWORD https://x.invalid",
+]
+#: Two shapes this rule knowingly does not catch by name, written down so that
+#: nobody reads the tables above as covering them. A plural of ``key`` would take
+#: ``--sort-keys ascending`` with it, and a name that says nothing has nothing to
+#: be read. Both are still removed when the value is one this process holds.
+NOT_BY_NAME = ["API_KEYS=" + KEY, "OPENAI_ORG=" + KEY]
+
+
+@pytest.mark.parametrize("text", HIDDEN)
+def test_every_way_of_handing_over_a_credential_is_masked(text):
+    kept = shown(text, secrets=())
+    assert "FAKE" not in kept and "[REDACTED]" in kept, kept
+    # A masked line is not a half-masked line: nothing of the value is left beside the mark.
+    assert KEY[:6] not in kept and KEY[-6:] not in kept
+    assert shown(kept, secrets=()) == kept
+
+
+@pytest.mark.parametrize("text", KEPT)
+def test_text_that_only_looks_like_a_credential_is_left_as_typed(text):
+    assert shown(text, secrets=()) == text
+
+
+@pytest.mark.parametrize("text", NOT_BY_NAME)
+def test_what_the_name_rule_does_not_catch_is_still_caught_by_value(text):
+    assert shown(text, secrets=()) == text
+    assert KEY not in shown(text, secrets=(KEY,))
+
+
+def test_a_header_s_whole_value_is_masked_and_its_neighbours_are_not():
+    text = ('curl -H "Accept: text/plain" -H "Authorization: Digest username=\\"u\\", response=\\"%s\\"" '
+            '-H "X-Trace: on" https://x.invalid' % KEY)
+    assert shown(text, secrets=()) == ('curl -H "Accept: text/plain" -H "Authorization: Digest [REDACTED]" '
+                                       '-H "X-Trace: on" https://x.invalid')
+    # With no quote around it, a header runs to the end of its line and no further.
+    assert shown("Authorization: Token %s extra\nHost: x.invalid" % KEY, secrets=()) == (
+        "Authorization: Token [REDACTED]\nHost: x.invalid")
+    # The scheme word alone is not masked in place of the key (it once was).
+    assert shown("Authorization: ApiKey " + KEY, secrets=()) == "Authorization: ApiKey [REDACTED]"
+
+
+@pytest.mark.parametrize("arguments,expected", [
+    ({"PGPASSWORD": KEY}, {"PGPASSWORD": "[REDACTED]"}),
+    ({"Proxy-Authorization": "Basic " + KEY}, {"Proxy-Authorization": "[REDACTED]"}),
+    ({"headers": {"Authorization": "Token " + KEY, "Accept": "text/plain"}},
+     {"headers": {"Authorization": "[REDACTED]", "Accept": "text/plain"}}),
+    ({"env": {"proxy_password": KEY, "LANG": "C.UTF-8"}}, {"env": {"proxy_password": "[REDACTED]", "LANG": "C.UTF-8"}}),
+    ({"command": "curl -u alice:%s https://x.invalid" % KEY}, {"command": "curl -u alice:[REDACTED] https://x.invalid"}),
+    ({"key": "column_name", "PWD": "/workspace/somewhere"}, {"key": "column_name", "PWD": "/workspace/somewhere"}),
+])
+def test_a_structure_of_arguments_loses_the_same_shapes(arguments, expected):
+    assert shown_arguments(arguments, secrets=()) == expected
