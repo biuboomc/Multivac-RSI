@@ -120,7 +120,13 @@ visible. An instance may hold no symlinks, and `check_task_bundle.py` refuses on
 does: staging is `shutil.copytree(symlinks=False)`, so a directory link
 delivers its tree under paths no scan of the source sees, a link to a hidden
 file carries its bytes past the glob, a link out of the instance carries a
-foreign file's bytes in, and a broken link makes the copy raise.
+foreign file's bytes in, and a broken link makes the copy raise. A link to an
+ordinary file inside the instance behaves, and is refused as a second readable
+path every glob would have to cover. **The platform itself refuses links only
+while verifying `checksums`** (`source data must not contain links:`), so a
+configuration without `checksums` has nothing of the platform's saying this: on
+this path the pre-flight script is the only gate, which is why it refuses every
+shape and not only the ones that are provably unsafe.
 
 With the list empty, everything in the instance directory is the candidate's to read —
 which for any task with a per-instance answer means the task can be solved by

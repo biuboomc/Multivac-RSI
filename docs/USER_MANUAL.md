@@ -466,12 +466,25 @@ may`.
 
 **No symlinks inside an instance.** The Host stages one with
 `shutil.copytree(symlinks=False)`, so what a link means depends on what it
-points at, and none of the four shapes is safe: a link to a directory delivers
-that tree under paths nothing reading the source can see (so a glob can hide
-`real/answer.json` and the copy still carries `link/answer.json`), a link to a
-`checker_only` file carries its bytes past the glob written for the target, a
-link out of the instance carries a foreign file's bytes in, and a broken link
-makes the Host's own copy raise mid-evaluation. `check_task_bundle.py` refuses
+points at. Four shapes were measured and none is safe: a link to a directory
+delivers that tree under paths nothing reading the source can see (so a glob can
+hide `real/answer.json` and the copy still carries `link/answer.json`), a link
+to a `checker_only` file carries its bytes past the glob written for the target,
+a link out of the instance carries a foreign file's bytes in, and a broken link
+makes the Host's own copy raise mid-evaluation. The fifth shape — a link to an
+ordinary file inside the instance — behaves, and is refused anyway on an
+argument rather than a measurement: it is a second readable path to the same
+bytes, one more thing every glob has to cover, and a real file does the same
+job.
+
+The case where this costs you something is a large read-only input shared by
+many instances, where links are how you avoid copying it per instance. Two ways
+out that are not "copy it 100 times": put the shared input in the bundle's own
+data directory and point the configuration at it, or configure `checksums`,
+which brings the source under the platform's own link refusal. The generator in
+the deployment skill writes no `checksums`, so a bundle built the way these
+pages describe never reaches that refusal — which is why this check covers every
+shape rather than only the ones that are provably unsafe. `check_task_bundle.py` refuses
 them all, naming each link and its reason; the evaluation plugin refuses links
 too wherever it reads the source (`source data must not contain links:`), but
 only when `checksums` is configured.

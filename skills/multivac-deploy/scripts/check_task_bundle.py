@@ -150,9 +150,10 @@ def what_stays_visible(instance, patterns, shapes=ANSWER_SHAPES):
 
     **Given no symlinks in the instance**, this is the same set as scanning the
     staged copy, without copying: a file is in the copy exactly when no glob
-    matches its instance-relative path. That condition is not an assumption --
-    ``symlink_problems`` below refuses the instances where it fails, and it
-    fails loudly: a link to a directory is walked by ``copytree`` but not by
+    matches its instance-relative path. The caller is what keeps the condition
+    true: an instance holding a link is reported by ``symlink_problems`` and
+    then **not asked this question at all**, because the honest answer is not
+    "nothing" but "this scan cannot say". The condition fails loudly: a link to a directory is walked by ``copytree`` but not by
     ``rglob``, so the copy holds paths this scan never saw (measured on the
     host's Python 3.10: ``real/answer.json`` hidden, ``link/answer.json``
     delivered).
@@ -165,32 +166,51 @@ def what_stays_visible(instance, patterns, shapes=ANSWER_SHAPES):
             if not any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns)]
 
 
+#: Why a symlink inside an instance is refused, one entry per shape. Five, and
+#: the count matters: four were measured on the host's Python 3.10 against
+#: ``shutil.copytree(symlinks=False)`` (which is how the Host stages an
+#: instance), and the fifth was not measured because there is nothing to
+#: measure -- it is refused on the argument stated in its text. Every one of
+#: these has to be described on a page, and
+#: ``tests/test_user_manual_and_skill.py`` asserts that: a reader who gets one
+#: of these refusals should be able to find it written down.
+SYMLINK_REASONS = {
+    # Measured: the copy holds ``link/answer.json`` while the source scan and
+    # the plugin's own post-copy check both report nothing, so
+    # ``checker_only: ["real/answer.json"]`` hides the answer and delivers it
+    # in the same breath.
+    "directory": "points at a directory, whose contents arrive in the copy under paths nothing"
+                 " here can see",
+    # Measured: the link is not the target, so no glob written for the target
+    # touches it, and the copy carries the hidden file's bytes under the link's
+    # name.
+    "hidden": "points at a checker_only file, which no glob written for the target covers: the"
+              " copy carries its bytes",
+    # Measured: the copy carries that file's bytes in. A link to
+    # ``../references.json`` hands over every reference value under a name no
+    # scan would think to look at.
+    "outside": "points out of the instance, so the copy carries that file's bytes in",
+    # Measured: ``copytree`` raises ``shutil.Error``, so the Host's staging
+    # dies in the middle of an evaluation instead of here.
+    "broken": "points at nothing that exists; the Host's copytree raises",
+    # Not measured, and not a defect of its own: it behaves. It is refused
+    # because a second readable path to the same bytes is one more thing every
+    # glob has to cover, and a real file does the same job.
+    "plain": "is a second readable path to the same bytes; use the file",
+}
+
+
 def symlink_problems(instance, patterns):
-    """Why every symlink inside an instance is refused, one reason per shape.
+    """Every symlink inside an instance, with the reason it is refused.
 
-    All four shapes were measured on the host's Python 3.10 against
-    ``shutil.copytree(symlinks=False)``, which is how the Host stages an
-    instance. None of them is safe, and the one that is merely harmless has no
-    use a real file would not serve:
-
-    * **a link to a directory** -- ``copytree`` copies the linked tree's
-      contents, ``rglob`` does not descend it. The copy holds
-      ``link/answer.json`` while the source scan and the plugin's own
-      post-copy check both report nothing, so ``checker_only:
-      ["real/answer.json"]`` hides the answer and delivers it at the same time.
-    * **a link to a file the globs hide** -- the link is not the target, so no
-      glob written for the target touches it: the copy carries the hidden
-      file's bytes under the link's name.
-    * **a link out of the instance** -- the copy carries that file's bytes in.
-      A link to ``../references.json`` hands the candidate every reference
-      value, under a name no scan would think to look at.
-    * **a broken link** -- ``copytree`` raises ``shutil.Error``, so the Host's
-      staging dies in the middle of an evaluation instead of here.
+    The reasons and what was measured for each are in :data:`SYMLINK_REASONS`.
 
     The evaluation plugin takes the same position wherever it looks at the
     source at all: ``source data must not contain links:``, raised while
-    verifying checksums -- which only runs when ``checksums`` is configured,
-    and this is the check for every bundle that has none.
+    verifying checksums -- which only runs when ``checksums`` is configured.
+    The generator in this skill writes no ``checksums``, so a bundle built the
+    way these pages describe never reaches that refusal, which is why this
+    check covers every shape rather than the one that is provably unsafe.
     """
     instance = Path(instance)
     resolved_root = instance.resolve()
@@ -202,20 +222,17 @@ def symlink_problems(instance, patterns):
         try:
             target = path.resolve(strict=True)
         except (OSError, RuntimeError):
-            found.append((relative, "points at nothing that exists; the Host's copytree raises"))
+            found.append((relative, SYMLINK_REASONS["broken"]))
             continue
         if target.is_dir():
-            found.append((relative, "points at a directory, whose contents arrive in the copy"
-                                    " under paths nothing here can see"))
+            found.append((relative, SYMLINK_REASONS["directory"]))
         elif not str(target).startswith(str(resolved_root) + os.sep):
-            found.append((relative, "points out of the instance, so the copy carries that file's"
-                                    " bytes in"))
+            found.append((relative, SYMLINK_REASONS["outside"]))
         elif any(fnmatch.fnmatchcase(target.relative_to(resolved_root).as_posix(), pattern)
                  for pattern in patterns):
-            found.append((relative, "points at a checker_only file, which no glob written for the"
-                                    " target covers: the copy carries its bytes"))
+            found.append((relative, SYMLINK_REASONS["hidden"]))
         else:
-            found.append((relative, "is a second readable path to the same bytes; use the file"))
+            found.append((relative, SYMLINK_REASONS["plain"]))
     return found
 
 
@@ -431,7 +448,16 @@ def main(argv=None):
             continue
         links = symlink_problems(instance, checker_only)
         if links:
+            # And then nothing else about this instance. Everything below asks
+            # what the staged copy will hold, and with a link in the instance
+            # this scan cannot answer that -- which is the whole reason links
+            # are refused. Printing "nothing is visible" for such an instance
+            # would be the one number this check must never print: a review
+            # found the receipt saying `symlinks: {dev-1: …}` and `exposed: {}`
+            # at the same time, while the copy really did hold
+            # link/answer.json. The instance is named in ``unscanned`` instead.
             linked[name] = links
+            continue
         if checker_only and not matching(instance, checker_only):
             uncovered.append(name)
         # Not an ``elif``. A glob that matches the top-level ``answer.json`` and
@@ -601,6 +627,10 @@ def main(argv=None):
         "metric": metric,
         "checker_only": checker_only,
         "symlinks": {name: dict(pairs) for name, pairs in sorted(linked.items())},
+        # Instances the two scans above say nothing about, because they hold a
+        # link. Read beside ``exposed``: an empty ``exposed`` means nothing was
+        # found in the instances that were scanned, not in these.
+        "unscanned": sorted(linked),
         "ran": None if args.no_run else args.split,
         "dropped_env": dropped_env,
         "results": results,

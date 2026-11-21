@@ -346,10 +346,14 @@ on this path, which is why Step 4b runs the reference program against the same
 filtered copy and reports, per instance of every split, the answer-shaped
 files still readable after the declared globs — equal to scanning the staged
 copy because an instance may hold **no symlinks**, which it also refuses, each
-with its reason (a link to a directory delivers paths no scan of the source can
+with its reason: a link to a directory delivers paths no scan of the source can
 see; a link to a `checker_only` file carries its bytes past the glob; a link out
 of the instance carries a foreign file's bytes in; a broken one makes the Host's
-own copy raise).
+own copy raise; and a link to an ordinary file inside the instance — which
+behaves — is refused as a second readable path to the same bytes that every glob
+would have to cover. An instance that holds one is then **not scanned** for
+readable answers at all, and is named in `unscanned`: the honest answer for it
+is not "nothing is visible" but "this cannot say".
 
 The metric the generator writes is `relative_gap`, minimising: an instance
 scores `(objective - reference) / max(|reference|, scale_floor)`, capped at

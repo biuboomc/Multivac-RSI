@@ -528,6 +528,52 @@ def test_every_symlink_shape_is_refused_with_its_own_reason(tmp_path, shape, rea
     assert reason in found[link.name], found
 
 
+#: For each reason ``symlink_problems`` can give, a phrase a page has to carry.
+#: Not the reason's own text -- a page says it in prose, not in the script's
+#: words -- but something specific enough that the phrase cannot be there by
+#: accident. A review found all five reasons pinned in code and the fifth
+#: described on no page at all, so a reader could get a refusal that nothing
+#: written down explained.
+SYMLINK_REASON_ON_A_PAGE = {
+    "directory": "paths no",
+    "hidden": "past the glob",
+    "outside": "bytes in",
+    "broken": "copy raise",
+    "plain": "second readable path",
+}
+
+
+@pytest.mark.parametrize("key", sorted(SYMLINK_REASON_ON_A_PAGE))
+def test_every_symlink_reason_is_described_for_both_readers(key):
+    """Each reason has to be findable by both readers, not by one of them.
+
+    The manual is read by a person and the skill by an agent, and they are
+    delivered together for that reason, so "some page says it" is the wrong
+    bar: deleting the sentence from the manual while the skill keeps it leaves
+    half the audience with an unexplained refusal. Measured by mutation --
+    with "some page" it passed.
+    """
+    phrase = SYMLINK_REASON_ON_A_PAGE[key].lower()
+    manual = phrase in prose("docs/USER_MANUAL.md").lower()
+    skill = [page for page in PAGES
+             if page.startswith("skills/") and phrase in prose(page).lower()]
+    assert manual, f"docs/USER_MANUAL.md says nothing like {phrase!r} for {key!r}"
+    assert skill, f"no page of the skill says anything like {phrase!r} for {key!r}"
+
+
+def test_the_set_of_symlink_reasons_is_the_set_the_pages_cover():
+    """The other pin: the universe of reasons, not only the ones listed here.
+
+    Without this, adding a sixth reason to the script passes every test above
+    while no page mentions it -- which is exactly how the fifth got shipped
+    undescribed.
+    """
+    script = load_check_script()
+    assert set(script.SYMLINK_REASONS) == set(SYMLINK_REASON_ON_A_PAGE), (
+        "symlink reasons and the phrases pages must carry for them have diverged: %r"
+        % (set(script.SYMLINK_REASONS) ^ set(SYMLINK_REASON_ON_A_PAGE),))
+
+
 def test_an_instance_without_links_is_not_complained_about(tmp_path):
     """The other side, so the check above is not "always refuse"."""
     script = load_check_script()
@@ -545,7 +591,12 @@ def test_the_symlink_refusal_reaches_the_output(tmp_path, capsys):
     reaches ``problems`` and the exit status, on a bundle read end to end.
     """
     script = load_check_script()
-    config = minimal_bundle(tmp_path, ["answer.json", "**/answer.json"], link=True)
+    # The globs cover the top-level answer and miss the nested one, so the
+    # answer scan *would* report something here if it ran. That is what makes
+    # the assertion below a measurement: with the instance skipped there is no
+    # exposure problem, and without the skip there is one. With globs covering
+    # both depths this test passed either way -- found by mutation.
+    config = minimal_bundle(tmp_path, ["answer.json"], link=True)
     code = script.main([str(config), "--no-run"])
     printed = json.loads(capsys.readouterr().out)
     assert code == 1
@@ -553,6 +604,12 @@ def test_the_symlink_refusal_reaches_the_output(tmp_path, capsys):
             if "contain a symlink" in problem], printed["problems"]
     assert printed["symlinks"] == {"dev-1": {"link": printed["symlinks"]["dev-1"]["link"]}}
     assert "directory" in printed["symlinks"]["dev-1"]["link"]
+    # And the receipt must not answer the question it cannot answer: a review
+    # found `symlinks: {dev-1: …}` printed beside `exposed: {}` while the copy
+    # really did hold link/answer.json.
+    assert printed["unscanned"] == ["dev-1"]
+    assert not [problem for problem in printed["problems"]
+                if "reads like a per-instance answer" in problem], printed["problems"]
 
 
 def test_patterning_the_answer_at_both_depths_clears_it(tmp_path, capsys):

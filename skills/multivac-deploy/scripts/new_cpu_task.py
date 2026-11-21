@@ -345,7 +345,11 @@ an instance that holds a **symlink**: the Host copies an instance with
 tree under paths nothing reading the source can see, a link to a `checker_only`
 file carries its bytes past the glob written for the target, a link out of the
 instance carries a foreign file's bytes in, and a broken one makes the copy
-raise. Use real files and real directories.
+raise. A link to an ordinary file inside the instance behaves and is refused
+anyway, as a second readable path every glob would have to cover. Use real files
+and real directories — and if a large input is shared across instances, put it
+in the bundle's own data directory, or configure `checksums` (which this
+generator does not write) so the platform's own link refusal applies.
 
 The metric is `relative_gap`, minimising: one instance scores
 `(objective - reference) / max(|reference|, scale_floor)`, capped at
