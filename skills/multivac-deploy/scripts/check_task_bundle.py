@@ -71,8 +71,22 @@ PENALTY_REASONS = ("timeout", "no_output", "exit_code", "checker_failed")
 #: a reason that has nothing to do with the bundle. This is not isolation -- the
 #: child still has your network access and your filesystem permissions -- it
 #: only keeps the one class of value that has no business in a solver.
-REDACT_ENV = ("key", "token", "secret", "password", "passwd", "credential",
-              "credentials", "auth", "authorization", "bearer", "apikey")
+#:
+#: These two lists are copies of ``rsiplat.redaction.CREDENTIAL_WORDS`` and
+#: ``GLUED_WORDS``, because this script imports nothing from the platform (that
+#: is what lets ``python3 -I`` run it in a checkout with no metadata yet).
+#: Copies drift, so ``tests/test_user_manual_and_skill.py`` asserts the two
+#: pairs are equal; the first version of this list was missing ``secrets`` and
+#: ``passwords``. Neither list has ``keys`` or ``tokens``: for the platform
+#: because ``sort_keys`` and ``max_tokens`` are ordinary code, and here for the
+#: same reason the lists are kept identical, so ``API_KEYS`` is inherited.
+REDACT_ENV = ("key", "apikey", "token", "secret", "secrets", "password", "passwords", "passwd",
+              "credential", "credentials", "auth", "authorization", "bearer")
+#: The same words written as one: ``PGPASSWORD``, ``AUTHTOKEN``. Matched as a
+#: suffix of the name's last component, which is how the platform reads them --
+#: and without this ``PGPASSWORD`` reached the child, since its only component
+#: is in neither list.
+REDACT_ENV_GLUED = ("password", "passwd", "token", "secret", "apikey", "credential")
 #: Names that look like a per-instance answer. Reported when nothing is declared
 #: ``checker_only``, because then the candidate program can read them.
 ANSWER_SHAPES = ("answer*", "*answer.*", "solution*", "*solution.*", "label*", "labels*",
@@ -89,7 +103,8 @@ def child_env():
     kept, dropped = {}, []
     for name, value in os.environ.items():
         parts = [part for part in name.replace("-", "_").replace(".", "_").lower().split("_") if part]
-        if parts and parts[-1] in REDACT_ENV:
+        last = parts[-1] if parts else ""
+        if last in REDACT_ENV or last.endswith(REDACT_ENV_GLUED):
             dropped.append(name)
         else:
             kept[name] = value

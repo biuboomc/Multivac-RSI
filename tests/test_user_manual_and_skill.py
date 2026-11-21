@@ -255,13 +255,51 @@ def quoted_refusal_rows():
             yield quoted[0]
 
 
-def test_every_quoted_refusal_row_is_pinned_or_excused():
-    """The other half of the pin: the universe, not only the chosen members.
+#: A quote is message-shaped when it reads like a sentence the platform printed:
+#: five words or more, four of them plain words, no table pipe, and starting
+#: with a character rather than punctuation. Formulas (``min(p, (objective -
+#: reference) / s)``) and flag strings fail all three of the last tests, which
+#: is why the discriminator is positive rather than a list of exclusions.
+def quoted_messages():
+    """Every message-shaped quote on every page, as (page, fragment)."""
+    for page in PAGES:
+        for fragment in re.findall(r"`([^`\n]+)`", (REPO / page).read_text(encoding="utf-8")):
+            words = fragment.split()
+            plain = [word for word in words if word.isalpha() and len(word) >= 3]
+            if (len(words) >= 5 and len(plain) >= 4 and "|" not in fragment
+                    and fragment[:1].isalnum()):
+                yield page, fragment
 
-    ``REFUSALS`` on its own says nothing about a row added next week. So every
-    row that quotes a message has to be covered by a stem in ``REFUSALS`` or
-    named in ``NOT_OURS`` with a reason -- there is no third option, and no
-    floor to pass by accident.
+
+def test_every_message_shaped_quote_on_every_page_is_pinned_or_excused():
+    """The universe is all six pages, not just the refusals table.
+
+    The table was the first place quotes were pinned, and pinning only it left
+    the manual and SKILL.md free to quote anything. So every message-shaped
+    quote on any page has to be covered by a stem in ``REFUSALS`` or named in
+    ``NOT_OURS`` with a reason. The count is pinned too, because a
+    discriminator that stopped matching would otherwise pass with nothing to
+    check. Measured at the commit this was written on: 28 quotes on 4 of the 6
+    pages (the floor below leaves a margin of 8, not of 28).
+    """
+    found = list(quoted_messages())
+    unpinned = sorted({fragment for _, fragment in found
+                       if not any(stem.lower() in fragment.lower() for stem, _ in REFUSALS)
+                       and not any(excused in fragment for excused in NOT_OURS)})
+    assert unpinned == [], ("these quotes read as platform messages and nothing checks them; add a"
+                            " stem to REFUSALS or a reason to NOT_OURS: %r" % unpinned)
+    assert len(found) >= 20, ("the discriminator now matches almost nothing, so this test checks"
+                              " almost nothing: %d" % len(found))
+
+
+def test_every_quoted_refusal_row_is_pinned_or_excused():
+    """The same, narrowed to the refusals table, where a row is the unit.
+
+    A row can quote a message the discriminator above does not read as one --
+    ``checker_only entries are instance-relative globs: <pattern>`` has two
+    plain words in it -- so the table is enumerated by rows as well. The last
+    assertion is a floor, and it is there for the case the two enumerations
+    cannot see: a table emptied of its rows would satisfy "nothing unpinned".
     """
     rows = list(quoted_refusal_rows())
     unpinned = [row for row in rows
@@ -270,6 +308,36 @@ def test_every_quoted_refusal_row_is_pinned_or_excused():
     assert unpinned == [], ("these refusal rows quote a message nothing checks; add a stem to"
                            " REFUSALS or a reason to NOT_OURS: %r" % unpinned)
     assert len(rows) >= len(REFUSALS) - 2, (len(rows), len(REFUSALS))
+
+
+def test_the_scripts_credential_words_match_the_platforms():
+    """A copy of a list in a file that may not import it needs something to hold it.
+
+    ``check_task_bundle.py`` keeps the environment-variable word lists as
+    literals, because importing ``rsiplat.redaction`` would cost it
+    ``python3 -I`` and so cost a reader the one checkout where the script
+    matters most. A test can import both and compare, which is the only reason
+    the copy is allowed: the first version of it was missing ``secrets`` and
+    ``passwords``, so ``MY_SECRETS`` was handed to the bundle's own programs.
+    """
+    from rsiplat.redaction import CREDENTIAL_WORDS, GLUED_WORDS
+
+    source = (SKILL / "scripts/check_task_bundle.py").read_text(encoding="utf-8")
+    namespace = {}
+    for line in ("REDACT_ENV", "REDACT_ENV_GLUED"):
+        start = source.index(line + " = ")
+        end = source.index(")", start) + 1
+        exec(compile(source[start:end], "<lists>", "exec"), namespace)  # noqa: S102
+    assert set(namespace["REDACT_ENV"]) == set(CREDENTIAL_WORDS)
+    assert set(namespace["REDACT_ENV_GLUED"]) == set(GLUED_WORDS)
+    # The property both lists exist for, stated as cases rather than as words.
+    for name in ("RSI_DRIVER_KEY", "PGPASSWORD", "MY_SECRETS", "db-passwords", "x.api.token"):
+        parts = [part for part in name.replace("-", "_").replace(".", "_").lower().split("_") if part]
+        assert parts[-1] in namespace["REDACT_ENV"] or parts[-1].endswith(namespace["REDACT_ENV_GLUED"]), name
+    for name in ("PWD", "OLDPWD", "PATH", "HOME", "API_KEYS"):
+        parts = [part for part in name.replace("-", "_").replace(".", "_").lower().split("_") if part]
+        assert not (parts[-1] in namespace["REDACT_ENV"]
+                    or parts[-1].endswith(namespace["REDACT_ENV_GLUED"])), name
 
 
 @pytest.mark.parametrize("script", SCRIPTS)
