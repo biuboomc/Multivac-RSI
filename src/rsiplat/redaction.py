@@ -213,18 +213,24 @@ _ASSIGNMENT = re.compile(
 #: of these words, as ``git config -l``, Java properties and Spring write it.
 #: Exactly, not "ends with": ``app.db_password`` and ``exports.createScalarToken``
 #: stay as written (the second is the one dotted match a looser form found in
-#: this site's 104037 shown text fields, all of it code).
+#: this site's 104037 shown text fields, all of it code). No comma in a bare
+#: value; and a name with a comma before it and one after its value is one
+#: target of a tuple (``self.base_url, self.api_key = base_url, api_key``),
+#: left as written. A comma on one side only is a list (``a.user=me, a.token=...``).
 _DOTTED_ASSIGNMENT = re.compile(
     r"""(?<![A-Za-z0-9_$.\-])((?:[A-Za-z_][A-Za-z0-9_\-]*\.)+"""
     r"""(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?))"""
-    r"""([ \t]*=[ \t]*)(""" + _QUOTED + r"""|[^\s;&|"'`()]+)""", re.I)
+    r"""([ \t]*=[ \t]*)(""" + _QUOTED + r"""|[^\s;&|"'`(),]+)""", re.I)
 #: ``.netrc``: ``password <value>`` after ``login <user>`` on the same line,
-#: or at the start of a line. Lower-case only, as netrc writes it: a word and
+#: or at the start of a line -- there only when the value ends its line and
+#: the text has a ``machine`` or ``login`` keyword somewhere ("password
+#: rotation is due next month" is prose). Lower-case only, as netrc writes it: a word and
 #: a space is how prose runs (a looser "credential word, space, value" form
 #: matched 839 places in this site's 104037 shown text fields, all of them
 #: prose like "key insight" and "token budget"); this one matches none.
 _NETRC = re.compile(r"""(?m)((?:(?<![A-Za-z0-9_\-.])login[ \t]+\S+[ \t]+|^[ \t]*)(?:password|passwd))([ \t]+)"""
                     r"""([^\s"'`]+)""")
+_NETRC_KEYWORD = re.compile(r"""(?<![A-Za-z0-9_\-.])(?:machine|login)[ \t]""")
 #: ``name: value`` as YAML writes it (``kubectl get secret -o yaml``, a
 #: config file): the name alone on its line -- indented, or after ``- `` --
 #: one identifier with no hyphen (a hyphenated name is the header rule's), the
@@ -303,7 +309,8 @@ TOKEN_SHAPE_CLASS = "token_shape"
 TOKEN_SHAPES = (
     # GitHub, "Behind GitHub's new authentication token formats" (2021): a
     # ghp_/gho_/ghu_/ghs_/ghr_ prefix and 36 base62 characters; fine-grained
-    # personal access tokens are github_pat_ and 82 more.
+    # personal access tokens are github_pat_ and 82 more (50-255 here errs
+    # toward hiding more).
     ("github", r"gh[pousr]_", r"[A-Za-z0-9]{36}"),
     ("github", r"github_pat_", r"[A-Za-z0-9_]{50,255}"),
     # AWS IAM user guide, "Understanding unique ID prefixes": an access key ID
@@ -810,9 +817,12 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
         def dotted(match):
             name, equals, value = match.group(1), match.group(2), match.group(3)
             last = name.rsplit(".", 1)[-1]
-            # ``self.token=make_token(u)`` is a call, as for a plain assignment.
+            # ``self.token=make_token(u)`` is a call, as for a plain assignment;
+            # ``a.x, b.token = x, token`` a tuple, whose values do not sit beside their names.
             called = match.string[match.end():match.end() + 1] == "("
-            kind = None if called else masks(last, value)
+            in_tuple = (match.string[:match.start()].rstrip(" \t").endswith(",")
+                        and match.string[match.end():].lstrip(" \t")[:1] == ",")
+            kind = None if called or in_tuple else masks(last, value)
             if kind is None:
                 return match.group(0), match.end()
             note(kind, name)
@@ -820,6 +830,10 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
 
         def netrc(match):
             lead, gap, value = match.group(1), match.group(2), match.group(3)
+            if not lead.lstrip(" \t").startswith("login") and not (
+                    re.match(r"[ \t]*(?:\n|$)", match.string[match.end():])
+                    and _NETRC_KEYWORD.search(match.string)):
+                return match.group(0), match.end()
             kind = masks("password", value)
             if kind is None:
                 return match.group(0), match.end()
@@ -907,7 +921,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
                 scheme = _SCHEME.match(rest)
                 value_at = scheme.end() if scheme else 0
                 words = rest[value_at:].split(None, 1)
-                first = words[0] if words else ""
+                # Without its quotes, as masks() reads a value: a quoted "[REDACTED]"
+                # is already masked, and two quote marks do not make "abcd" long enough.
+                first = _unquoted(words[0]) if words else ""
                 if (len(first) < failure_text.MIN_SECRET_LENGTH or first.startswith("$")
                         or first.startswith(failure_text.REDACTED)):
                     continue

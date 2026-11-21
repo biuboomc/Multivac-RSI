@@ -213,10 +213,14 @@ STILL_SHOWN_IN_OUTPUT = [
     # 1. No name beside it: a bare line, a token in a table, the Agent repeating what it read.
     # Of no published shape: a credential with a known prefix is hidden (TOKEN_SHAPES below).
     KEY + "\n", "| API key | " + KEY + " |", "The key in that file is " + KEY + ".",
-    # 2. A space between the name and the value, in a sentence and not as netrc writes it.
-    "The password " + KEY + " still works.",
-    # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
+    # 2. A space between the name and the value, in a sentence and not as netrc writes it --
+    # nor a lone netrc line with no ``machine`` or ``login`` keyword in the text.
+    "The password " + KEY + " still works.", "passwd " + KEY,
+    # 3. An unquoted name and a colon, not one to a line as YAML writes it: prose, inline, ``.pgpass``.
     "config = {api_key: " + KEY + "}", "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
+    # ... and one to a line, where the name is the bare ``key`` (a Kubernetes secret's commonest
+    # field), dotted, or not a credential word: these are visible in every form.
+    "key: " + KEY, "tls.key: " + KEY, "privatekey: " + KEY, "keyfile: " + KEY,
     # 4. A dot in the name whose last part is not exactly a credential word.
     "app.db_password=" + KEY,
 ]
@@ -246,6 +250,23 @@ def test_text_that_only_looks_like_a_credential_is_left_as_typed(text):
 def test_what_the_name_rule_does_not_catch_is_still_caught_by_value(text):
     assert shown(text, secrets=()) == text
     assert KEY not in shown(text, secrets=(KEY,))
+
+
+@pytest.mark.parametrize("text,tally_wanted", [
+    ('cookie: "[REDACTED]"', {}),                        # already masked: no secret to count
+    ('cookie: "abcd"', {}), ('authorization: "abcd"', {}), ('x-api-key: "abcd"', {}),  # too short, quotes or not
+])
+def test_a_quoted_header_value_is_judged_without_its_quotes(text, tally_wanted):
+    tally = Counter()
+    assert shown(text, secrets=(), tally=tally) == text
+    assert dict(tally) == tally_wanted
+
+
+def test_a_quoted_header_value_one_to_a_line_is_masked_and_counted_once():
+    # The YAML rule masks it first; the header rule then sees a quoted "[REDACTED]" and leaves it.
+    tally = Counter()
+    assert shown('cookie: "hunter2secretvalue"', secrets=(), tally=tally) == 'cookie: "[REDACTED]"'
+    assert dict(tally) == {(redaction.SESSION, "COOKIE"): 1}
 
 
 def test_a_header_s_whole_value_is_masked_and_its_neighbours_are_not():
@@ -823,6 +844,7 @@ def test_a_shaped_credential_a_limit_cuts_through_shows_none_of_it():
     ("spring.datasource.password = " + KEY, "spring.datasource.password"),
     ("remote.origin.TOKEN='%s'" % KEY, "remote.origin.TOKEN"),
     ("x.api-key=" + KEY, "x.api-key"),
+    ("app.user=me, app.token=" + KEY, "app.token"),     # a comma on one side only is a list, not a tuple
 ])
 def test_a_dotted_name_ending_in_a_credential_word_is_masked(text, name):
     tally = Counter()
@@ -834,6 +856,8 @@ def test_a_dotted_name_ending_in_a_credential_word_is_masked(text, name):
 @pytest.mark.parametrize("text", [
     "exports.createScalarToken = createScalarToken", "app.db_password=" + KEY, "self.token=make_token(u)",
     "user.password=$PASS", "cfg.secret=abc", "a.password == b.password",
+    "        self.base_url, self.api_key = base_url, api_key",   # tests/test_ragas_evaluation.py
+    "x.user, x.token = user, " + KEY,                            # a tuple: values do not sit beside names
 ])
 def test_a_dotted_name_that_is_not_a_credential_slot_is_left_as_written(text):
     assert shown(text, secrets=()) == text
@@ -843,7 +867,7 @@ def test_a_dotted_name_that_is_not_a_credential_slot_is_left_as_written(text):
     "machine example.invalid login me password " + KEY,
     "machine example.invalid\n  login me\n  password " + KEY + "\n",
     "default login anonymous password " + KEY,
-    "passwd " + KEY,
+    "machine example.invalid login me\npasswd " + KEY,
 ])
 def test_a_netrc_password_is_masked(text):
     tally = Counter()
@@ -855,6 +879,8 @@ def test_a_netrc_password_is_masked(text):
 @pytest.mark.parametrize("text", [
     "the password reset link", "Password protected archive", "a password manager", "  password $NETRC_PASS",
     "check the login form and password field", "login me password", "password",
+    "password rotation is due next month", "password reset links expire after one hour",
+    "  password policy requires twelve characters", "machine learning notes\npassword rotation is due next month",
 ])
 def test_password_as_a_word_in_prose_is_left_as_written(text):
     assert shown(text, secrets=()) == text
