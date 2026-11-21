@@ -379,10 +379,17 @@ power to set a ceiling belongs to the side that cannot raise it.
 
 What the Agent may see is fixed, not configured per task: goal and budget
 summaries, allowed targets, the brief, readable file names, the score backend's
-**name**, and the projected `TaskSpec`. The full eval profile, dataset paths,
-gold answers, sealed splits, backend implementations, verifier products, the
-role policy, secrets and the Monitor rules stay Host-side
-([isolation](HEVAL_ISOLATION.md)).
+**name**, and the projected `TaskSpec`. The full evaluation profile, the data
+locations, the reference answers the Host holds, sealed splits, backend
+implementations, verifier products, the role policy, secrets and the Monitor
+rules stay Host-side ([isolation](HEVAL_ISOLATION.md)).
+
+Write that boundary into your brief in those words, not the obvious ones: the
+loader rejects an agent view or opening brief containing `gold`, `heldout`,
+`reward.json`, `profile_path` or `dataset_path` anywhere in its text (only
+`golden` is exempt), with `task package agent view must not contain host-only
+marker 'gold'`. The sentence that explains the boundary best is the one most
+likely to be refused.
 
 ### The evaluation configuration
 
@@ -433,8 +440,26 @@ which matters more than it looks:
   improve".
 
 An instance may be in exactly one split (`instances must belong to exactly one
-split`), because an instance the Agent practised on cannot also hold the result
-out.
+split` — from the evaluation plugin, not the platform core), because an instance
+the Agent practised on cannot also hold the result out.
+
+**What inside an instance directory is the candidate's to read.** By default,
+all of it: the solver program is handed the directory, and the Agent's `dev`
+copy is the same directory. A task with a per-instance answer — a label, an
+expected output, a key — names those files in
+`task_setup.options.evaluation.options.checker_only`, as instance-relative globs
+(`answer.json`, `**/answer.json`). The Host then stages a copy without them for
+the solver lease and for the Agent's `dev` split, gives the checker the whole
+directory, and re-checks the copy after writing it (`a checker-only file
+survived the solver view of <id>`). A prompt file named there is refused: `a
+prompt file is declared checker_only: a session would read what only the checker
+may`.
+
+Leave it empty with the answer in the directory and the task is solvable by
+opening the answer. No check fails, no score looks wrong, and the run measures
+file-reading. `check_task_bundle.py` (below) runs the reference program against
+the same filtered copy and reports answer-shaped file names when nothing is
+declared, which is the only place this gets caught before a launch.
 
 **How many per split is a question the platform will not ask you, and it
 decides whether your run can conclude anything.** A held-out mean over a handful
@@ -452,7 +477,11 @@ per-instance `solver.time_limit_s`, were sized for the count you started with.
 reference value is exactly what your reference program already achieves
 contributes a tie to every attempt the Agent makes — it dilutes the comparison
 the run exists to make, and looks like an ordinary instance everywhere else.
-A split mean comfortably above zero hides any number of them.
+A split mean comfortably above zero hides any number of them. With a **capped**
+measure — accuracy, F1, exact match — this is structural rather than a mistake:
+once the best known value is the cap, every instance the reference already
+solves perfectly can only tie, and the answer is a harder split, not different
+reference values.
 
 **A better feedback score is not a better task score.** On the platform's own
 `epfl-lut6-synthesis` task, in a paired comparison, the arm that won the
@@ -524,12 +553,31 @@ The first writes a task package, a source directory and a run configuration for
 a placeholder optimisation problem that has deliberate headroom — its reference
 program overshoots, and the generator refuses to write a bundle where it does
 not — plus a `NEXT_STEPS.md` naming the four files that hold the problem. The
-second runs your reference program and your checker exactly as the Host will,
-reports what the Host would score, and imports nothing from the platform, so it
-is cheap to repeat after every edit; it executes one split per call, so run it
-for `--split validation` and `--split test` too. Add `--backend docker
+second runs your reference program under the configured argv, output name and
+time limit, hands the solver side the same filtered copy of the instance the
+Host stages (`checker_only`) while the checker gets the whole directory, reports
+what the Host would score, and imports nothing from the platform, so it is cheap
+to repeat after every edit; it executes one split per call, so run it for
+`--split validation` and `--split test` too. Add `--backend docker
 --worker-image <name@sha256:…> --advertise-host <address>` for a bundle that can
 also start.
+
+It is not a lease, and the difference decides what a pass means. It executes the
+bundle's own programs **as you** — your environment variables (minus the
+credential-shaped ones, which it lists as `dropped_env`), your network access,
+your filesystem permissions, no container — so run it on bundles you trust, and
+use `--no-run` to inspect one without executing anything. It does not run your
+evaluator image, so a program that works here and needs a package the image
+lacks still fails in the run; and it does not verify the source checksums, which
+is what `--check` is for.
+
+Two configuration traps it will tell you about, both of which pass every launch
+check: a `score: objective` metric with `objective: maximize` (per-instance
+scores are higher-is-better, but the plugin declares the direction as `minimize`
+regardless and the broker picks the winner with `min()` — the run selects the
+worst candidate it measured, so express the task as a minimisation until the
+platform is fixed), and references that equal what your own program already
+achieves, on all instances or on some.
 
 ## 5. The Agent: harness, model, budget, freedoms
 
@@ -688,17 +736,25 @@ Without `--runs-root` these read the site profile's `runs_root`; pointed at a
 directory that is not there, they refuse with `runs root not found: <path>`
 rather than showing an empty table.
 
-**Treat whatever is on that screen as carrying sensitive material.** The run
-console shows the text of commands the platform executed on your compute,
-including the ones the Agent asked for. That text goes through a redaction pass
-first, and the pass is **best-effort, not a guarantee**: it removes key values
-the rendering process itself happens to hold, and it blanks a slot whose *name*
-reads like a credential. A key in a slot whose name does not read that way, or a
-bare key with no name beside it, reaches the screen unchanged — and a
-`[REDACTED]` appearing on a line does not mean that line is clean. The exact
-rules, what has been measured to slip through, and how likely each shape is, are
-in [known issues](KNOWN_ISSUES.md), item 14; the console's own page is
-[Monitor console](MONITOR_CONSOLE.md). Read those before you screenshot a
+**What the console shows is the platform's commands, not the Agent's.** The run
+console displays the text of the commands the platform executed through its
+lease sessions. A command the Agent asked for with `lease.exec` is handed to the
+backend by `ComputeGateway.exec` and never passes the session that writes a
+`session_cmd` ledger line, so it never appears there: looking for what the Agent
+ran on a console is looking at a screen that will not show it. For that, read
+the activity timeline (§8, `python3 -m rsiplat.activity <run directory>`), which
+also carries the arguments the Agent passed to its tools.
+
+**Treat whatever is on either screen as carrying sensitive material.** That text
+goes through a redaction pass first, and the pass is **best-effort, not a
+guarantee**: it removes key values the rendering process itself happens to hold,
+and it blanks a slot whose *name* reads like a credential. A key in a slot whose
+name does not read that way, or a bare key with no name beside it, reaches the
+screen unchanged — and a `[REDACTED]` appearing on a line does not mean that
+line is clean. Monitor's raw-records page (platform events, native session
+archives) does not pass through that layer at all. The exact rules and the
+shapes measured to slip through are in [known issues](KNOWN_ISSUES.md), item 14,
+and in [Monitor console](MONITOR_CONSOLE.md). Read those before you screenshot a
 console for anyone, and do not assume a screenshot is safe to share.
 
 The web console has four screens — `runs`, `tasks`, `compare`, `storage` — and
@@ -739,6 +795,33 @@ each gives away: [deployment guide](DEPLOYMENT_GUIDE.md) §8.1.
 | `compute_device.jsonl` | every backend call and its outcome |
 | `agent_process/report.json` | how the session ended |
 | `control/layer/` | a layered run's own records |
+
+### Reading what a run did, offline
+
+```bash
+python3 -m rsiplat.activity <run directory>                  # one summary object
+python3 -m rsiplat.activity --survey <runs_root>              # every run under a root
+python3 -m rsiplat.activity --rows --kind tool <run directory>   # one JSON object per row
+```
+
+No site profile, no key, no running controller: it reads the records a finished
+run left behind. The summary counts the rows it built and, more usefully, says
+where they came from and what it could not read — `sources` per file, `unread`,
+`how_known`, and in `--survey` both `runs_that_could_not_be_read` and
+`engines_with_a_reader_no_trace_reached` (an engine whose records it knows how to
+read but found none of). `--kind` selects `tool`, `gate`, `platform_cmd`,
+`model_turn` or `loop_step`. `masked` counts what the redaction pass blanked, by
+name and kind — never values; it can show you that too much was hidden, never
+that too little was.
+
+Two measured behaviours worth knowing before you trust an empty result. A path
+that does not exist refuses — `python -m rsiplat.activity: error: not a
+directory: <path>`, exit 2 — but **a directory that is not a run does not**: it
+exits 0 with `rows: 0` and an empty `unread`, which is indistinguishable from a
+run that did nothing. Check the path before you conclude a run was idle. And the
+timeline carries tool arguments verbatim through the same best-effort redaction
+as the console (§7), so it is the same kind of screen: not something to paste
+elsewhere. The page for it is [activity](ACTIVITY.md).
 
 Three readings to keep apart, because mixing them is how a run gets
 over-reported:

@@ -240,6 +240,31 @@ The answer picks the route.
 Do not write a new plugin before reading that file. Most tasks are a
 configuration of one that exists.
 
+**What this path was built for, and what it costs you elsewhere.** The
+`solver-checker` route and the generator below were written for the shape the
+platform already runs: an open-ended objective to *minimise*, no private
+per-instance key, and references that are published best-known values. A task
+of that shape is a few edits. A task of another shape is still possible, and
+four specific things are what make it work rather than merely pass:
+
+- **a per-instance answer** needs `checker_only` (step 4a). Without it the
+  candidate program can read the answer, every check passes, and the run
+  measures nothing you wanted;
+- **a higher-is-better objective** cannot use `score: objective` today — the
+  winner is picked with `min()` regardless (step 4a). Negate it in the checker
+  and keep the task a minimisation;
+- **a capped measure** (accuracy, F1, exact match) makes zero-headroom
+  instances structural rather than a mistake: once the reference is the cap,
+  those instances can only tie. Expect step 4b to say so, and answer it with a
+  harder split rather than with different references;
+- and **the brief has a word list**: `gold`, `heldout`, `reward.json`,
+  `profile_path`, `dataset_path` are refused anywhere in the agent-visible text
+  (`golden` excepted), which is exactly how one would phrase the information
+  boundary.
+
+None of these four is announced by a failing check at launch time; three of them
+are announced by step 4b, and the fourth by the loader.
+
 ### Step 4a — Generate a bundle, then replace the placeholder problem
 
 ```bash
@@ -271,6 +296,12 @@ exists. Three fields in that output are the point of reading it:
   `task_spec.json` (`wall_s`, `lease_count`) sized for twelve instances is not
   sized for ninety.
 
+The paths it writes into `run_config.json` are **absolute** (`package`, and each
+`task_setup.options.sources.<name>.path`). If you copy the bundle directory to
+try a variant, rewrite those two fields in the copy: otherwise every check you
+run on the copy reads the original's files and reports on them, which looks like
+a check that passed.
+
 `--harness` has to be a harness that will actually be there at run time: for
 `--backend local` that means a binary on **this** machine's PATH (step 1's
 `harnesses` table), and for `--backend docker` one inside the image. The checks
@@ -284,10 +315,30 @@ files hold the problem, and `NEXT_STEPS.md` names them again:
 
 | File | Contract |
 |---|---|
-| `source/instances/<id>/…` | one instance, any files and any names; the program is given the **directory** as argv[1] |
+| `source/instances/<id>/…` | one instance, any files and any names; the program is given the **directory** as argv[1] — and everything in it, unless named in `checker_only` below |
 | `source/checker/check.py` | print **one** JSON object on stdout: `{"feasible": true, "objective": <number>}`, or `{"feasible": false, "reason": "…"}`. Nothing else is read |
 | `source/references.json` | one number per instance id: the **best known** value, which the metric compares against. Not your own program's output — a reference equal to it scores 0 and the Agent can only tie |
 | `package/baseline/solve.py` | the program the Agent starts from, reached through `baseline/run.sh <instance_dir> <output_file>`; the output's filename is `solver.output` in the run configuration |
+
+**If an instance holds the answer, declare it `checker_only`.** The generated
+placeholder is an optimisation problem with nothing to hide, so its list is
+empty — do not read that as "an instance has no private part". Any task with a
+per-instance answer (a label, an expected output, a key) names those files in
+`task_setup.options.evaluation.options.checker_only`, as instance-relative globs
+(`answer.json`, `**/answer.json`, validated by
+`plugins/rsiplat-evals-solvers/.../solver_checker.py`). The Host then stages a
+copy of the instance without them for the solver lease *and* for the Agent's
+`dev` split, keeps the whole directory for the checker, and re-checks the copy
+after writing it (`a checker-only file survived the solver view of <id>` is
+raised if a glob missed a nested file). A prompt file declared `checker_only` is
+refused outright: `a prompt file is declared checker_only: a session would read
+what only the checker may`.
+
+Leave it empty with an answer in the directory and the task is solvable by
+reading the answer. Nothing says so: the checks pass, the scores look excellent,
+and the run measures file-reading. This is the most expensive mistake available
+on this path, which is why Step 4b runs the reference program against the same
+filtered copy and reports answer-shaped file names when nothing is declared.
 
 The metric the generator writes is `relative_gap`, minimising: an instance
 scores `(objective - reference) / max(|reference|, scale_floor)`, capped at
@@ -297,12 +348,21 @@ other modes exist (`primal_gap`, `ratio`, `objective`), defined in
 one that fits your objective's shape before you write the checker: `relative_gap`
 is meaningless with a zero reference, and `ratio` refuses one outright.
 
+**`score: objective` with `objective: maximize` is broken today.** Per-instance
+scores are then higher-is-better, but the evaluation plugin declares the
+metric's direction as `minimize` whatever the configuration says
+(`solver_checker.py`) and the broker picks the winner with `min()`
+(`eval_broker.py`) — the run selects the *worst* candidate it measured. No
+configuration fixes it; express the task as a minimisation until the platform
+does. Step 4b refuses the combination.
+
 Then edit `run_config.json`'s
 `task_setup.options.evaluation.options.splits` so every instance id you created
 is in **exactly one** of `dev` / `validation` / `test`. That field is either the
 mapping itself or a string naming a file under `source/` — one form or the
 other, never both, and the string form is what brings the split assignment under
-the source digests.
+the source digests. Step 4b reads both forms and prints which one it read, as
+`splits_from`.
 
 Then rewrite `package/opening_brief.md` to describe your problem. That file is
 the first part of what the Agent reads -- the package's own brief always is,
@@ -340,12 +400,27 @@ Success: `"ok": true` and an empty `problems`, all three times. The first call
 has no `--split` and runs `dev`; the three together cover every split, so you do
 not owe a fourth.
 
-It runs your reference program and your checker exactly as the Host will, and
-reports what the Host would score. It imports nothing from the platform and
-calls no model, so it is cheap to repeat after every edit. One call *executes*
-one split only -- the bookkeeping covers all of them, but a `test` instance
-whose files your program cannot read is otherwise not found until the final
-evaluation, which is the most expensive moment in the run to find it.
+It runs your reference program under the configured argv, output name and time
+limit, gives the solver side the same filtered copy of the instance the Host
+stages (`checker_only`, below) while the checker gets the whole instance
+directory, and reports what the Host would score. It imports nothing from the
+platform and calls no model, so it is cheap to repeat after every edit. One call
+*executes* one split only -- the bookkeeping covers all of them, but a `test`
+instance whose files your program cannot read is otherwise not found until the
+final evaluation, which is the most expensive moment in the run to find it.
+
+**It is not a lease, and you are not the Host.** Three differences that decide
+what a pass means:
+
+- it executes the bundle's own programs **as you**, with your environment
+  variables and your network access, in a temporary directory — no container, no
+  offline namespace. It drops credential-shaped variables from the child
+  environment and lists them as `dropped_env`, and that is all it does. So run
+  it on bundles you trust; `--no-run` inspects one without executing anything;
+- it does not run the image, so a program that works here and depends on a
+  package your evaluator image lacks still fails in the run;
+- it does not verify the source checksums or the digests, which is what
+  `--check` is for.
 
 Read the result, do not just read the exit status:
 
@@ -466,7 +541,7 @@ What each one proves, and what it does not:
 |---|---|---|
 | `--check` | validates the configuration and loads the task package | import any plugin |
 | `--check-plugins` | also imports the selected task-setup and evaluation plugins and checks their arguments by signature | construct them, call a model, test a backend's real capabilities, or verify an image exists |
-| `launch_example --check-only` | binds the site profile, archives the commit, writes `launch.json`, runs `--check-plugins` inside the snapshot | start the controller |
+| `launch_example --check-only` | binds the site profile, archives the commit, runs `--check-plugins` inside the snapshot | start the controller, or write a launch record — it prints where one *would* go and `"recorded": false` |
 
 A configuration that passes all three can still fail to start: the engines that
 would refuse it are not imported by a check. So the check is a floor, never a
@@ -509,18 +584,26 @@ Watch it:
 python3 -m rsiplat.runs --list                  # one table, then exit
 python3 -m rsiplat.runs                         # the console
 python3 -m rsiplat.monitoring.server --runs-root <runs_root> --port 8765   # read-only, loopback
+python3 -m rsiplat.activity <run directory>     # offline, after or during a run
 ```
 
-The run console shows the text of commands executed on the compute, the Agent's
-`lease.exec` requests included. It redacts first, and that redaction is
-**best-effort, not a guarantee** — a key in a slot whose name does not read like
-a credential reaches the screen, and a `[REDACTED]` on a line does not mean the
-line is clean. So treat the screen as carrying sensitive material, and do not
-hand a screenshot to anyone on the assumption that it is safe. The rules and
-what has been measured to slip through are in
-[known issues](../../docs/KNOWN_ISSUES.md), item 14, and in
-[Monitor console](../../docs/MONITOR_CONSOLE.md). Say this to whoever you set
-the console up for; it is not obvious from looking at it.
+The run console shows the text of commands **the platform** executed through the
+lease sessions. The Agent's own commands are not there: a `lease.exec` goes
+straight from `ComputeGateway.exec` to the backend and never passes the session
+that writes a `session_cmd` ledger line, so a reader looking for what the Agent
+ran is looking at a screen that will never show it. Those are in the activity
+timeline (`python3 -m rsiplat.activity <run directory>`, which also reads a
+finished run offline), together with the arguments it passed its tools.
+
+Both screens redact first, and that redaction is **best-effort, not a
+guarantee** — a key in a slot whose name does not read like a credential reaches
+the screen, and a `[REDACTED]` on a line does not mean the line is clean.
+Monitor's raw-records page does not pass through that layer at all. So treat
+what is on the screen as carrying sensitive material, and do not hand a
+screenshot to anyone on the assumption that it is safe. The rules and the shapes
+measured to slip through are in [known issues](../../docs/KNOWN_ISSUES.md), item
+14, and in [Monitor console](../../docs/MONITOR_CONSOLE.md). Say this to whoever
+you set the console up for; it is not obvious from looking at it.
 
 Success for a first run is not a good score. It is: the reference program was
 evaluated, the Agent submitted at least once and read the feedback, a candidate

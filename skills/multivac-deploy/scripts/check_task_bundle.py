@@ -3,8 +3,17 @@
 
     python3 -I check_task_bundle.py <run_config.json> [--split dev] [--no-run]
 
-It imports nothing from the platform, leases nothing and calls no model. It
-reads the run configuration, then answers the questions that otherwise only a
+It imports nothing from the platform, leases nothing and calls no model. But it
+**executes the bundle's own programs** -- the reference program and the checker
+-- and it runs them with *your* environment variables and *your* network access,
+as you, with no container and no network namespace. The only things it does take
+away are the credential-shaped variables (see ``REDACT_ENV``), which it drops
+from the child environment and lists in ``dropped_env``. So: check packages you
+trust. A package someone else wrote, or one an Agent produced, is a program you
+are about to run, and ``--no-run`` is how you look at such a bundle without
+running anything.
+
+It reads the run configuration, then answers the questions that otherwise only a
 launched run answers -- and answers them in seconds instead of after a model has
 spent its budget:
 
@@ -17,15 +26,23 @@ spent its budget:
 4. What score would the Host compute from that pair, under the configured
    ``metric``?
 5. Is the reference beatable at all -- or does it already achieve the reference
-   value everywhere (nothing to beat), or score the infeasible penalty
-   everywhere (nothing to lose to)? Either passes every other check and makes
-   the run measure nothing.
+   value everywhere (nothing to beat), on *some* instances (ties the mean
+   hides), or score the infeasible penalty everywhere (nothing to lose to)?
+   Each of those passes every other check and makes the run measure nothing.
+6. Does the candidate program get to see the answer? The solver side runs
+   against the same filtered copy of the instance the Host stages for it
+   (``options.checker_only``, instance-relative globs), while the checker keeps
+   the whole instance directory -- so a program that reads a checker-only file
+   fails here the way it would fail there. With no ``checker_only`` declared,
+   anything in the instance directory is readable by the candidate, and a file
+   that looks like a per-instance answer is reported.
 
 What it does **not** cover: it runs the reference program on one split, ``dev``
 by default. The bookkeeping in question 1 covers every split, but a ``test``
 instance whose files the program cannot read is not found until the final
 evaluation. Run it once per split (``--split validation``, ``--split test``)
-before you launch.
+before you launch. It reads ``options.splits`` in either form -- the mapping
+written inline, or the name of a JSON file inside the source directory.
 
 A checker that prints nothing usable is the most common reason a run produces
 only penalty scores, and from inside a run it looks like a bad candidate rather
@@ -37,19 +54,79 @@ configuration could not be read at all.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import math
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
 PENALTY_REASONS = ("timeout", "no_output", "exit_code", "checker_failed")
+#: Environment variable names whose value is not handed to the bundle's own
+#: programs. Credential-shaped names only: the rest of the environment is
+#: inherited, because a program that cannot see PATH, HOME or a locale fails for
+#: a reason that has nothing to do with the bundle. This is not isolation -- the
+#: child still has your network access and your filesystem permissions -- it
+#: only keeps the one class of value that has no business in a solver.
+REDACT_ENV = ("key", "token", "secret", "password", "passwd", "credential",
+              "credentials", "auth", "authorization", "bearer", "apikey")
+#: Names that look like a per-instance answer. Reported when nothing is declared
+#: ``checker_only``, because then the candidate program can read them.
+ANSWER_SHAPES = ("answer*", "*answer.*", "solution*", "*solution.*", "label*", "labels*",
+                 "expected*", "truth*", "*.ans", "*.key", "reference_output*")
 
 
 def fail(message):
     print("cannot read the bundle: " + message, file=sys.stderr)
     return 2
+
+
+def child_env():
+    """The environment the bundle's programs get, and the names kept out of it."""
+    kept, dropped = {}, []
+    for name, value in os.environ.items():
+        parts = [part for part in name.replace("-", "_").replace(".", "_").lower().split("_") if part]
+        if parts and parts[-1] in REDACT_ENV:
+            dropped.append(name)
+        else:
+            kept[name] = value
+    return kept, sorted(dropped)
+
+
+def solver_view(instance, patterns, into):
+    """What the candidate side may see of one instance: a copy without the checker-only files.
+
+    Mirrors ``rsiplat_evals_solvers.solver_checker_backend.solver_view``,
+    including the check *after* the copy, so a glob that misses a nested file
+    cannot pass here and then be caught by the platform.
+
+    Returns the path the candidate side should be given, the checker-only files
+    that survived the copy (none, unless a glob is wrong), and the ones it did
+    hide.
+    """
+    instance, into = Path(instance), Path(into)
+    if not patterns:
+        return instance, [], []
+
+    def ignore(folder, names):
+        base = Path(folder).relative_to(instance)
+        return [name for name in names if (Path(folder) / name).is_file()
+                and any(fnmatch.fnmatchcase((base / name).as_posix(), pattern) for pattern in patterns)]
+
+    shutil.copytree(instance, into, ignore=ignore)
+    survivors = matching(into, patterns)
+    return into, survivors, sorted(set(matching(instance, patterns)) - set(survivors))
+
+
+def matching(instance, patterns):
+    """Instance-relative paths under ``instance`` matching any of ``patterns``."""
+    instance = Path(instance)
+    return sorted(rel for rel in (path.relative_to(instance).as_posix()
+                                  for path in instance.rglob("*") if path.is_file())
+                  if any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns))
 
 
 def expand(token, values):
@@ -114,16 +191,26 @@ def checker_report(output, problems, label):
     return None
 
 
-def run_one(instance_dir, reference_program, checker_dir, solver, checker, work, problems, label):
+def run_one(instance_dir, reference_program, checker_dir, solver, checker, work, problems, label,
+            checker_only=(), env=None):
     output = work / solver.get("output", "output")
-    values = {"{solver}": str(reference_program), "{instance}": str(instance_dir),
-              "{output}": str(output), "{checker}": str(checker_dir),
+    # The candidate side sees the filtered copy, the checker the whole
+    # instance: that is the split the Host stages, and the only way this check
+    # can catch a program that reads an answer it is not meant to have.
+    view, survivors, hidden = solver_view(instance_dir, checker_only, work / "instance_view")
+    if survivors:
+        problems.append("%s: these checker_only files survived the filtered copy (%s). The platform"
+                        " raises here too: a glob that matches a file at the top but not the same"
+                        " file nested deeper leaves it readable." % (label, ", ".join(survivors)))
+    common = {"{output}": str(output), "{checker}": str(checker_dir),
               "{time_limit_s}": str(solver.get("time_limit_s", 60)),
               "{threads}": str(solver.get("threads", 1))}
+    values = {"{solver}": str(reference_program), "{instance}": str(view), **common}
     argv = [expand(token, values) for token in solver["argv"]]
     limit = int(solver.get("time_limit_s", 60)) + int(solver.get("grace_s", 30))
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=limit, cwd=str(work))
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=limit, cwd=str(work),
+                              env=env)
     except subprocess.TimeoutExpired:
         problems.append(label + ": the reference program did not finish within time_limit_s +"
                                 " grace_s (%ds). The Host would score this instance as"
@@ -143,9 +230,11 @@ def run_one(instance_dir, reference_program, checker_dir, solver, checker, work,
                         % (label, solver.get("output", "output")))
         return {"instance": instance_dir.name, "solver": "no_output"}
 
-    argv = [expand(token, values) for token in checker["argv"]]
+    argv = [expand(token, {"{solver}": str(reference_program),
+                           "{instance}": str(instance_dir), **common})
+            for token in checker["argv"]]
     try:
-        scored = subprocess.run(argv, capture_output=True, text=True,
+        scored = subprocess.run(argv, capture_output=True, text=True, env=env,
                                 timeout=int(checker.get("timeout_s", 120)))
     except subprocess.TimeoutExpired:
         problems.append(label + ": the checker did not finish within checker.timeout_s")
@@ -158,7 +247,8 @@ def run_one(instance_dir, reference_program, checker_dir, solver, checker, work,
     if report is None:
         return {"instance": instance_dir.name, "solver": "ok", "checker": "no_report",
                 "checker_exit": scored.returncode, "stderr_tail": scored.stderr.strip()[-200:]}
-    return {"instance": instance_dir.name, "solver": "ok", "checker": "ok", "report": report}
+    return {"instance": instance_dir.name, "solver": "ok", "checker": "ok", "report": report,
+            **({"hidden_from_solver": hidden} if hidden else {})}
 
 
 def main(argv=None):
@@ -185,12 +275,32 @@ def main(argv=None):
         package = (config_path.parent / config["package"]).resolve()
     except (KeyError, TypeError) as error:
         return fail("task_setup.options is not a solver-checker configuration (%s)" % error)
-    if not isinstance(splits, dict):
-        return fail("this script only reads inline splits; options.splits names a file instead")
 
     source = Path(expand(str(source_raw), {"{config_dir}": str(config_path.parent)}))
     if not source.is_absolute():
         source = (config_path.parent / source).resolve()
+    splits_file = None
+    if isinstance(splits, str):
+        # The other legal form: a JSON file inside the source directory, which
+        # puts the split assignment under the source digests. The plugin
+        # resolves it the same way and refuses a path that leaves the source
+        # (``solver_checker.py``: "must be a relative path inside the source").
+        splits_file = splits
+        candidate = Path(splits)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            return fail("options.splits must be a relative path inside the source: %r" % splits)
+        splits = read_json(source / splits_file, "the splits file %s" % splits_file, problems)
+        if splits is None:
+            return fail(problems[-1])
+    if not isinstance(splits, dict):
+        return fail("options.splits is neither a mapping nor the name of a file in the source")
+    checker_only = options.get("checker_only") or []
+    if isinstance(checker_only, str) or not isinstance(checker_only, list):
+        return fail("options.checker_only lists instance-relative globs")
+    for pattern in checker_only:
+        if (not isinstance(pattern, str) or not pattern or Path(pattern).is_absolute()
+                or ".." in Path(pattern).parts):
+            return fail("options.checker_only entries are instance-relative globs: %r" % (pattern,))
     instances_root, checker_dir = source / "instances", source / "checker"
     references = read_json(source / "references.json", "references.json", problems) or {}
 
@@ -215,6 +325,40 @@ def main(argv=None):
                             % name)
     for extra in sorted(set(references) - set(membership)):
         problems.append("references.json has a value for %r, which is in no split" % extra)
+
+    # The bookkeeping half of question 6, over every split, not only the one
+    # that runs. With globs declared, an instance they match nothing in hides
+    # nothing there; with none declared, a file shaped like a per-instance
+    # answer is a file the candidate program can read.
+    exposed, uncovered = {}, []
+    for name in sorted(membership):
+        instance = instances_root / name
+        if not instance.is_dir():
+            continue
+        if checker_only:
+            if not matching(instance, checker_only):
+                uncovered.append(name)
+        elif matching(instance, ANSWER_SHAPES):
+            exposed[name] = matching(instance, ANSWER_SHAPES)
+    if uncovered:
+        problems.append("options.checker_only is declared, but matches no file in %d of the %d"
+                        " instances (%s%s). The candidate program sees the whole instance"
+                        " directory there: a glob that is right for one instance and misses in the"
+                        " others hides nothing where it misses."
+                        % (len(uncovered), len(membership), ", ".join(uncovered[:6]),
+                           ", …" if len(uncovered) > 6 else ""))
+    if exposed:
+        names = sorted(exposed)
+        problems.append("nothing is declared checker_only, and %d instance(s) hold a file whose name"
+                        " reads like a per-instance answer (%s: %s%s). The candidate program is"
+                        " given the instance directory, so it can read them -- the one failure this"
+                        " check exists to stop is a task that can be solved by opening the answer."
+                        " Either list the globs in"
+                        " task_setup.options.evaluation.options.checker_only (the Host then stages a"
+                        " copy without them, for the solver lease and for the Agent's dev split"
+                        " alike), or rename the file if it is not an answer."
+                        % (len(exposed), names[0], ", ".join(exposed[names[0]][:4]),
+                           " …" if len(names) > 1 else ""))
     if not checker_dir.is_dir():
         problems.append("no checker directory at %s" % checker_dir)
     reference_program = package / "baseline"
@@ -225,7 +369,23 @@ def main(argv=None):
     if not reference_program.is_dir():
         problems.append("the reference program directory %s does not exist" % reference_program)
 
+    # Declared higher-is-better, scored as higher-is-better per instance, and
+    # then the winner is picked with ``min`` because the plugin declares the
+    # metric's direction as "minimize" regardless (solver_checker.py:476,
+    # eval_broker.py:3009). Read the run config, not the output, to see it.
+    mode = metric.get("score", "relative_gap")
+    if mode == "objective" and metric.get("objective", "minimize") != "minimize":
+        problems.append("metric.score is 'objective' with metric.objective 'maximize'. Per-instance"
+                        " scores are then higher-is-better, but the evaluation plugin declares the"
+                        " metric direction as 'minimize' whatever this says, and the broker picks"
+                        " the winning attempt with min() -- so the run would select the *worst*"
+                        " candidate it measured. Known platform defect, not something you can fix"
+                        " in this configuration: until it is fixed, express the task as a"
+                        " minimization (negate the objective in the checker, or use relative_gap"
+                        " against a best-known reference).")
+
     results, scores = [], {}
+    kept_env, dropped_env = child_env()
     if not args.no_run and not problems:
         chosen = splits.get(args.split)
         if not chosen:
@@ -237,7 +397,8 @@ def main(argv=None):
                     work.mkdir()
                     outcome = run_one(instances_root / name, reference_program, checker_dir,
                                       solver, checker, work, problems,
-                                      "instance " + name)
+                                      "instance " + name, checker_only=checker_only,
+                                      env=kept_env)
                     if outcome.get("checker") == "ok":
                         try:
                             scores[name] = instance_score(outcome["report"], references[name], metric)
@@ -250,7 +411,12 @@ def main(argv=None):
             # against the penalty, so any feasible answer "wins" and the number
             # measures nothing. It looks like a configuration that works.
             penalty = float(metric["infeasible_score"])
-            if scores and all(value >= penalty for value in scores.values()):
+            # In 'objective' + maximize an instance scores max(penalty, objective),
+            # so "every instance is at or above the penalty" is true of every
+            # bundle and diagnoses nothing. That combination is reported above
+            # for what it really is.
+            vacuous = mode == "objective" and metric.get("objective", "minimize") != "minimize"
+            if scores and not vacuous and all(value >= penalty for value in scores.values()):
                 problems.append(
                     "the reference program scores the infeasible penalty (%g) on every instance of"
                     " the %r split. Every check above passes and the run would still measure"
@@ -276,8 +442,11 @@ def main(argv=None):
                     "the reference program already achieves the reference value on every instance"
                     " of the %r split, so the best a candidate can do is tie and the run would"
                     " measure nothing. Either references.json holds this program's own output"
-                    " rather than the best known value, or the problem as stated has no headroom."
-                    % args.split)
+                    " rather than the best known value, or the problem as stated has no headroom,"
+                    " or the measure has a ceiling this program already reaches -- accuracy, F1 and"
+                    " exact match cap at 1.0, and against a best-known reference that is the cap"
+                    " there is nothing left to win. A capped measure wants a harder split, not"
+                    " different references." % args.split)
             # The same thing on some instances and not others, which the mean
             # hides: a split whose mean reference score is comfortably above
             # zero can still carry instances where the reference is exactly
@@ -292,7 +461,10 @@ def main(argv=None):
                     " scored instances of the %r split (%s), so on those the best a candidate can"
                     " do is tie. The mean does not show this. Either those references are this"
                     " program's own output rather than the best known value, or those instances"
-                    " have no headroom and belong out of the split."
+                    " have no headroom and belong out of the split -- and with a capped measure"
+                    " (accuracy, F1, exact match) this is structural rather than a mistake: every"
+                    " instance the reference already solves perfectly can only ever tie, so moving"
+                    " them out leaves the split easier, not more informative."
                     % (len(matched), len(scored), args.split,
                        ", ".join(sorted(outcome["instance"] for outcome in matched))))
 
@@ -303,8 +475,11 @@ def main(argv=None):
         "reference_program": str(reference_program),
         "splits": {split: len(ids) for split, ids in sorted(splits.items())
                    if isinstance(ids, list)},
+        "splits_from": splits_file or "inline",
         "metric": metric,
+        "checker_only": checker_only,
         "ran": None if args.no_run else args.split,
+        "dropped_env": dropped_env,
         "results": results,
         "reference_scores": scores,
         "mean_reference_score": (round(sum(scores.values()) / len(scores), 6) if scores else None),

@@ -6,16 +6,18 @@ A dead link or a module name that moved is not a cosmetic defect there -- it is
 the reader's next command failing, with no way to tell whether the page is wrong
 or their machine is.
 
-So this pins three kinds of reference: relative links resolve (and an anchor
+So this pins four kinds of reference: relative links resolve (and an anchor
 names a heading that is really in the target), every ``python3 -m rsiplat.X``
-and every ``from rsiplat.X import`` names a module in ``src/``, and every
-repository script a page tells the reader to run is there. Each test also says
+and every ``from rsiplat.X import`` names a module in ``src/``, every
+repository script a page tells the reader to run is there, and every refusal the
+pages quote is still raised by the tree they attribute it to. Each test also says
 how many references it looked at, because a link check that found nothing passes
 for the wrong reason -- and the scripts are checked for the one property that
 makes ``python3 -I`` the right way to run them: they import nothing from the
 platform, so they work in a checkout whose metadata has not been generated yet.
 """
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -23,6 +25,53 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = REPO / "skills/multivac-deploy"
+#: The three trees a refusal can come from. A message raised by an evaluation
+#: plugin is not in ``src/``, and a page that reads as if it were sends the
+#: reader grepping the wrong tree -- which looks exactly like an invented
+#: message.
+TREES = {"src": REPO / "src", "plugins": REPO / "plugins", "scripts": REPO / "scripts"}
+#: ``(stem, tree)`` for every refusal the pages quote: the longest run of fixed
+#: words in the message, short enough not to cross a line break in the source,
+#: and the tree it must come from. Each stem is also required *not* to be in
+#: ``src/`` when the tree is not ``src`` -- that is what makes the page's
+#: provenance label a claim rather than a decoration. Without this table the
+#: quotes are copies with nothing holding them: a reviewer rewrote one of these
+#: messages in the source and the whole suite stayed green.
+REFUSALS = (
+    # The variable name and "required by <what>" are formatted in at run
+    # time, so only the tail of this one is fixed text.
+    ("the run would fail when that code first reads it", "src"),
+    ("needs the site profile", "src"),
+    ("could not clear an instance", "plugins"),
+    ("no site profile for this machine", "scripts"),
+    ("still carries the unbound site placeholder", "src"),
+    ("task package path not found", "src"),
+    ("task setup requires compute_worker transport", "src"),
+    ("gate address is not dialable from the container", "src"),
+    ("compute backend has no Host shared mount capability", "src"),
+    ("evaluation workspace must be a separate direct run child", "src"),
+    ("must not contain host-only marker", "src"),
+    ("known open-source adapters", "src"),
+    ("plugin selection requires exactly one", "src"),
+    ("runs root not found", "src"),
+    ("exceeds the platform ceiling of", "src"),
+    ("instances must belong to exactly one split", "plugins"),
+    ("requires protected offline execution", "plugins"),
+    ("a checker-only file survived the solver view of", "plugins"),
+    ("a prompt file is declared checker_only", "plugins"),
+    ("checker_only lists instance-relative globs", "plugins"),
+    ("runs volume has", "scripts"),
+)
+#: Rows of the refusals table that quote something no tree of ours raises, with
+#: why. The enumeration test below allows exactly these and nothing more, so a
+#: new quoted message has to be pinned in ``REFUSALS`` or excused here.
+NOT_OURS = {
+    "mkdir: cannot create directory": "coreutils inside the unit, not our text",
+    "resource_limit": "a rejection code, not a message",
+    "python -m rsiplat.activity: error: not a directory": "argparse's own wording",
+    "RSI_DSH_FILE_TOOLS": "a variable to set, not a refusal",
+    "score: objective": "a configuration combination nothing refuses -- that is the row",
+}
 
 
 def own(paths):
@@ -169,6 +218,58 @@ def test_every_repository_script_named_exists(page):
             missing.append(named)
     assert missing == [], f"{page}: {sorted(set(missing))}"
     assert looked_at >= 0  # the total across pages is pinned separately
+
+
+@functools.lru_cache(maxsize=None)
+def tree_text(name):
+    """Every Python source line in one tree, lowercased, as one string."""
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace")
+                     for path in sorted(TREES[name].rglob("*.py"))
+                     if "__pycache__" not in path.parts).lower()
+
+
+@pytest.mark.parametrize("stem,tree", REFUSALS)
+def test_each_quoted_refusal_is_still_in_the_tree_the_pages_name(stem, tree):
+    """The quotes are copies; this is the only thing that keeps them true.
+
+    Two assertions per message, because the second is the one with content: the
+    stem has to be in the tree the pages say it comes from, and a message the
+    pages attribute to a plugin or to a repository script must *not* also be in
+    ``src/``. Attribution with nothing checking it drifts the moment a message
+    moves.
+    """
+    assert stem.lower() in tree_text(tree), f"{stem!r} is no longer in {tree}/"
+    if tree != "src":
+        assert stem.lower() not in tree_text("src"), \
+            f"{stem!r} is now in src/ too; the pages call it {tree}/-only"
+
+
+def quoted_refusal_rows():
+    """Rows of the refusals table whose first cell quotes a literal message."""
+    text = (SKILL / "references/refusals.md").read_text(encoding="utf-8")
+    for line in text.split("\n"):
+        if not line.startswith("| `"):
+            continue
+        quoted = re.findall(r"`([^`]+)`", line.split("|")[1])
+        if quoted and len(quoted[0].split()) >= 2:
+            yield quoted[0]
+
+
+def test_every_quoted_refusal_row_is_pinned_or_excused():
+    """The other half of the pin: the universe, not only the chosen members.
+
+    ``REFUSALS`` on its own says nothing about a row added next week. So every
+    row that quotes a message has to be covered by a stem in ``REFUSALS`` or
+    named in ``NOT_OURS`` with a reason -- there is no third option, and no
+    floor to pass by accident.
+    """
+    rows = list(quoted_refusal_rows())
+    unpinned = [row for row in rows
+                if not any(stem.lower() in row.lower() for stem, _ in REFUSALS)
+                and not any(excused in row for excused in NOT_OURS)]
+    assert unpinned == [], ("these refusal rows quote a message nothing checks; add a stem to"
+                           " REFUSALS or a reason to NOT_OURS: %r" % unpinned)
+    assert len(rows) >= len(REFUSALS) - 2, (len(rows), len(REFUSALS))
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

@@ -4,8 +4,18 @@ The platform refuses rather than degrades, and a refusal names the thing that is
 wrong. Read it before changing anything: the field name, the file path or the
 variable name is usually in the text.
 
-Every message below was produced on a real checkout at commit `d3fdef6b`, by
+Every message below was produced on a real checkout — most at commit
+`d3fdef6b`, the `checker_only`, `gold` and `rsiplat.activity` ones later — by
 breaking a known-good bundle one way at a time.
+
+**Where a message comes from matters when you go looking for it.** Three
+different things refuse here: the platform core (`src/rsiplat/`), the evaluation
+plugin that implements this task shape
+(`plugins/rsiplat-evals-solvers/`), and the launcher script
+(`scripts/launch_example.py`). A message from a plugin is not in the core, so
+grepping the wrong tree for it reads like the text being invented. The rows
+below name the source whenever it is not the core, and
+`tests/test_user_manual_and_skill.py` pins each of those claims.
 
 ## Refusals you will actually meet
 
@@ -22,12 +32,17 @@ breaking a known-good bundle one way at a time.
 | `evaluation workspace must be a separate direct run child` | the backend's `workspace_root` is a folder *inside* the run directory, so the per-lease child it creates is a grandchild | set `workspace_root` to `{run_dir}` itself |
 | `solver-checker requires protected offline execution` | the evaluation plugin's `require_offline` is true on a backend that does not declare both `capabilities().protected_runtime` and `NetworkMode.NONE` | today only `rjob` declares both. Set `require_offline: false` and know what it gives up, or use a backend that honestly declares them |
 | `mkdir: cannot create directory '/workspace/.rsi': Permission denied` | the `docker` backend runs a unit as root with `--cap-drop ALL`, so root has no `CAP_DAC_OVERRIDE`, and `/workspace` in the agent-runner image belongs to a non-root user | point `agent.worker.workdir` at a path writable regardless of ownership, such as `/tmp/agent` |
-| `solver lease could not clear an instance` | the same missing capability, one stage later: root cannot remove the files `docker cp` placed with the host's ownership. No configuration fixes it | run this route on `rjob`, or on a backend that does not need `CAP_DAC_OVERRIDE` for Host-copied files |
+| `solver lease could not clear an instance` (**evaluation plugin**) | the same missing capability, one stage later: root cannot remove the files `docker cp` placed with the host's ownership. No configuration fixes it | run this route on `rjob`, or on a backend that does not need `CAP_DAC_OVERRIDE` for Host-copied files |
 | `unknown harness 'my-harness'; known open-source adapters: claude-code, codex, dsh, opencode, pi` | `agent.harness` is not in the built-in registry | `python3 -m rsiplat.harness_engine` prints the registry; another distribution may add to it through `rsiplat.harness_engines`, but may not take a built-in name |
-| `instances must belong to exactly one split` | an instance id in two splits | an instance the Agent practised on cannot also hold the result out. Split them |
+| `instances must belong to exactly one split` (from the **evaluation plugin**, `plugins/rsiplat-evals-solvers/…/solver_checker.py`) | an instance id in two splits | an instance the Agent practised on cannot also hold the result out. Split them |
+| `task package agent view must not contain host-only marker 'gold'` | the agent-visible text or the opening brief contains `gold`, `heldout`, `reward.json`, `profile_path` or `dataset_path` anywhere, case-insensitively (`golden` is the only exemption) — `assert_no_host_leak` in `src/rsiplat/task_package.py` | reword. The sentence most likely to trip it is the one explaining the information boundary correctly: say "the reference answer the Host holds" |
+| `a checker-only file survived the solver view of <id>` (**evaluation plugin**) | a `checker_only` glob matched the file at the top of an instance but not the same file nested deeper, so the copy staged for the solver still held it | make the globs match everywhere the file can appear (`**/answer.json`). `check_task_bundle.py` applies the same filter and the same post-check |
+| `a prompt file is declared checker_only: a session would read what only the checker may` (**evaluation plugin**) | a file listed in `checker_only` is also one of the plan harness's prompt files | one or the other. A file cannot be both hidden from the candidate and read to it |
+| `checker_only lists instance-relative globs` / `checker_only entries are instance-relative globs: <pattern>` (**evaluation plugin**) | `checker_only` is a string instead of a list, or an entry is absolute or contains `..` | instance-relative globs in a list |
+| `python -m rsiplat.activity: error: not a directory: <path>` | `rsiplat.activity` pointed at a path that does not exist | fix the path. A directory that exists but holds no run does **not** refuse: it exits 0 with `rows: 0` |
 | `max_concurrent_gpus=12 exceeds the platform ceiling of 8 GPUs at once for one run` | a budget above the platform limit | lower it. Eight single GPUs per run is a platform limit, not a site setting |
 | a rejection with code `resource_limit` | a lease asking for more than the budget, the role or the backend allows | the effective ask must satisfy all three. The gateway never clamps |
-| `runs volume has … free bytes` | free space below the site profile's `storage.min_free_bytes` | `python3 -m rsiplat.storage status --runs-root <root> --store <store>`, then ask whoever owns the data to reclaim |
+| `runs volume has … free bytes` (from the **launcher script**, `scripts/launch_example.py`) | free space below the site profile's `storage.min_free_bytes` | `python3 -m rsiplat.storage status --runs-root <root> --store <store>`, then ask whoever owns the data to reclaim |
 | `ValueError: plugin selection requires exactly one rsiplat.task_setups:configured; found 0` | no distribution metadata, so every entry-point group resolves empty | `PYTHONPATH=src python3 -m rsiplat.snapshot_metadata .` |
 | `runs root not found: <path>` | `python3 -m rsiplat.runs` pointed at a directory that is not there | create it, or pass the site profile's `runs_root` |
 | the test suite errors during collection, looking like broken code | same missing metadata | same fix. This is [known issue](../../../docs/KNOWN_ISSUES.md) 3 |
@@ -48,6 +63,8 @@ All three of these **passed**:
 | a harness that is not installed where the Agent will run | the run's first turn: `unknown harness` for a name outside the registry, and a missing binary for a name inside it. Checks do not import engines |
 | a task with no headroom — a reference program that already achieves every reference value | never. The run completes and every score is 0 |
 | the same on *some* instances only | never, and the mean hides it: those instances contribute a tie to every attempt, so they dilute the held-out comparison while looking ordinary. `check_task_bundle.py` names them |
+| an instance directory holding the answer with nothing declared `checker_only` | never, in the direction that matters: the candidate program reads the answer, every check passes and the scores look excellent. `check_task_bundle.py` reports answer-shaped file names when the list is empty, and runs the solver against the filtered copy when it is not |
+| `score: objective` with `objective: maximize` | never as a refusal: the plugin declares the metric direction `minimize` whatever the configuration says and the broker picks the winner with `min()`, so the run selects the worst candidate it measured. `check_task_bundle.py` refuses the combination |
 
 That is what "a check is a floor, not a verdict" means concretely: a check
 validates the configuration and imports the selected plugins, and does not
@@ -55,10 +72,14 @@ construct them, call a model, test a backend's real capabilities or confirm an
 image exists.
 
 `python3 -I skills/multivac-deploy/scripts/check_task_bundle.py <run_config>`
-catches the first and the last of those, and several things no check looks at --
-a checker that prints no JSON, a reference program that writes no output or
-exits non-zero, an instance directory that is not there. It executes one split
-per call, so run it for `validation` and `test` as well as `dev`.
+catches the reference-value rows and the three at the bottom of that table, plus
+several things no check looks at -- a checker that prints no JSON, a reference
+program that writes no output or exits non-zero, an instance directory that is
+not there. It executes one split per call, so run it for `validation` and `test`
+as well as `dev`. What it is not: a lease. It runs the bundle's own programs as
+you, with your environment minus the credential-shaped variables (`dropped_env`
+in its output) and with your network access, so point it at bundles you trust
+and use `--no-run` for the rest.
 
 One more place a success field and an exit status disagree:
 `scripts/launch_example.py` without `--check-only` prints `"check_ok": true` and

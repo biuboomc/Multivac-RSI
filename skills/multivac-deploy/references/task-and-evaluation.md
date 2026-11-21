@@ -42,9 +42,19 @@ Red lines the loader and the broker enforce
 ([details](../../../docs/TASK_PACKAGE.md), [HEVAL isolation](../../../docs/HEVAL_ISOLATION.md)):
 the Agent sees goal and budget summaries, allowed targets, the brief, readable
 file names, the score backend's **name** and the projected `TaskSpec`. The full
-eval profile, dataset paths, gold answers, sealed splits, backend
-implementations, verifier products, the role policy, secrets and the Monitor
-rules stay with the Host.
+evaluation profile, the data locations, the reference answers the Host holds,
+sealed splits, backend implementations, verifier products, the role policy,
+secrets and the Monitor rules stay with the Host.
+
+**Say that in those words, not the obvious ones.** `assert_no_host_leak`
+(`src/rsiplat/task_package.py`) rejects a package whose agent view or opening
+brief contains `gold`, `heldout`, `reward.json`, `profile_path` or
+`dataset_path` as a substring, anywhere, case-insensitively — `golden` is the
+only exemption. So a brief that explains the information boundary with "scored
+against a gold answer you do not hold" is refused at load with
+`task package agent view must not contain host-only marker 'gold'`, and the
+sentence describing the boundary correctly is the sentence most likely to trip
+it. The earlier wording of this very paragraph was one of them.
 
 ## The unified evaluation configuration
 
@@ -97,8 +107,17 @@ unit. The checker prints `{"feasible": …, "objective": …}` and the Host turn
 that plus the reference value into one instance's score. Infeasible, timed out,
 no output and checker failure all score `infeasible_score`.
 
-**The four score modes**, from `metric.score`. Every one of them is
-lower-is-better once the Host is done with it, whichever way the problem's own
+What of an instance the candidate may read is `options.checker_only`:
+instance-relative globs (`answer.json`, `**/answer.json`) that the Host strips
+from the copy it stages for the solver lease and for the Agent's `dev` split,
+while the checker keeps the whole directory. It re-checks its own copy
+afterwards (`a checker-only file survived the solver view of <id>`). With the
+list empty, everything in the instance directory is the candidate's to read —
+which for any task with a per-instance answer means the task can be solved by
+opening it, with every check passing and every score looking excellent.
+
+**The four score modes**, from `metric.score`. Three of them are
+lower-is-better once the Host is done with them, whichever way the problem's own
 objective points; `metric.objective` (`minimize` or `maximize`) says which way
 that is, and `p` below is `infeasible_score`.
 
@@ -107,7 +126,16 @@ that is, and `p` below is `infeasible_score`.
 | `relative_gap` (the default) | `min(p, (objective - reference) / s)` minimising, `min(p, (reference - objective) / s)` maximising, with `s = max(abs(reference), scale_floor)` and `scale_floor` 1e-9 by default | the objective's units are arbitrary and you want "how far off the best known value, in proportion to it" |
 | `primal_gap` | `0` when the two are equal; `min(p, 1.0)` when they have opposite signs; otherwise `min(p, abs(objective - reference) / max(abs(objective), abs(reference)))` | MIP-style gaps, where the two values may straddle zero |
 | `ratio` | `min(p, objective / reference)` | the objective is naturally a multiple of the reference. It **refuses a zero reference** |
-| `objective` | `min(p, objective)` minimising, `max(p, objective)` maximising; the reference is not consulted | the problem's own number is the answer, as with a published record |
+| `objective` | `min(p, objective)` minimising, `max(p, objective)` maximising; the reference is not consulted | the problem's own number is the answer, as with a published record. **Minimising only, today** — see below |
+
+The exception is the fourth mode with `metric.objective: maximize`. Its
+per-instance score is then higher-is-better, but the plugin declares the
+metric's direction to the broker as `"minimize"` regardless
+(`solver_checker.py`), and the broker picks the winning attempt with `min()`
+(`eval_broker.py`) — so the run selects the *worst* candidate it measured. A
+configuration cannot fix it; negate the objective in the checker and keep the
+task a minimisation. `check_task_bundle.py` refuses the combination rather than
+letting it reach a launch.
 
 Two consequences to settle *before* writing the checker. A **zero reference**
 makes `relative_gap` meaningless — it divides by `scale_floor`, so every gap

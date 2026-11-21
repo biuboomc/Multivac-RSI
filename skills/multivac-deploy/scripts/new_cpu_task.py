@@ -286,6 +286,13 @@ NEXT_STEPS = """# What to do with this bundle
 It runs as it stands, on a placeholder problem. Check it first, then replace the
 problem.
 
+One thing to know before you move anything: the paths in `run_config.json` are
+**absolute** — `package`, and `task_setup.options.sources.<name>.path`. Copying
+this directory to try a variant therefore gives you a copy whose configuration
+still points at the original, and every check you then run measures the original
+while appearing to measure the copy. After a copy, rewrite those two fields
+(that is also why `launch_example --config` refuses a relative `package`).
+
 ## 1. Check it
 
     cd {repo}
@@ -312,6 +319,23 @@ that variable in the shell you launch from.
 | `source/checker/check.py` | the checker | print **one** JSON object on stdout: `{{"feasible": true, "objective": <number>}}`, or `{{"feasible": false, "reason": "…"}}`. Nothing else is read |
 | `source/references.json` | one number per instance id | the **best known** value for that instance — what this run's metric compares against. Not your program's own output: a reference equal to it scores 0 and the Agent can only tie |
 | `package/baseline/solve.py` | the program the Agent starts from | read the instance directory (argv[1]), write the output file at argv[2]. Its name is fixed by `solver.output` in `run_config.json` (here `picked.json`) and capped by `max_output_mb`. Renaming it means editing that one field and nothing else — no other generated file names the output |
+| `…evaluation.options.checker_only` | instance-relative globs only the checker may read | **declare every per-instance answer file here.** Nothing else hides it — see below |
+
+**If an instance directory holds the answer, declare it checker_only.** This
+placeholder is an optimisation problem: there is no answer to hide, so the list
+is empty, and reading that as "instances have no private part" is the single
+most expensive mistake you can make here. For any task with a per-instance
+answer — a label, an expected output, a key — list
+`task_setup.options.evaluation.options.checker_only` as instance-relative globs
+(`answer.json`, `**/answer.json`). The Host then stages a copy of the instance
+without those files for the solver lease *and* for the Agent's `dev` split,
+keeps the whole directory for the checker, and re-checks the copy afterwards
+(`a checker-only file survived the solver view of <id>`). Leave it empty and
+every file in the instance directory is readable by the candidate program: the
+task is then solvable by opening the answer, the scores look excellent, and
+nothing in any output says why. `check_task_bundle.py` runs the reference
+program against the same filtered copy, and reports answer-shaped file names
+when nothing is declared.
 
 The metric is `relative_gap`, minimising: one instance scores
 `(objective - reference) / max(|reference|, scale_floor)`, capped at
@@ -320,6 +344,15 @@ reference must be non-zero to mean anything, and an objective that can
 legitimately be 0 wants `ratio` or `objective` instead — `ratio` refuses a zero
 reference outright. The four modes are listed in the skill's
 task-and-evaluation reference.
+
+**Do not pair `score: objective` with `objective: maximize` yet.** Per-instance
+scores are then higher-is-better, but the evaluation plugin declares the
+metric's direction as `minimize` whatever the configuration says, and the broker
+picks the winning attempt with `min()` — so the run selects the *worst*
+candidate it measured. It is a platform defect, not something a configuration
+can fix; express the task as a minimisation (negate in the checker, or score
+`relative_gap` against a best-known reference). `check_task_bundle.py` refuses
+the combination.
 
 Check the references **per instance**, not on the mean. A mean comfortably
 above zero hides individual instances whose reference is exactly what your own
@@ -333,7 +366,8 @@ appears in exactly one split, and re-run step 1. An id in two splits is
 refused; an id with no reference value is refused. That field is **either** the
 mapping written here **or** a string naming a file under `source/` (a
 `splits.json`) — one or the other, not both, and the string form is what keeps
-the split assignment under the source digests.
+the split assignment under the source digests. `check_task_bundle.py` reads
+both forms, and prints which one it read as `splits_from`.
 
 `dev` has to be drawn from the same distribution as the other two. It is the
 only split the Agent can run itself, so it is where every idea it has comes
