@@ -1,0 +1,11 @@
+rerun-format: infer-input-drift/1
+drift_rows: 0
+tree_sha: 3fe877d5f0e5588eeb5208b5a8f884de2783171a
+tree_dirty: no
+baseline: 2e642c0b src, manifest e7c0f2164fce2402... (checked)
+frozen_rules: rules_v3.py 3c0c57ccb112f744... (rebuilt from the tree's block_rules.py, checked)
+block_inputs_sha256: f718df021f4cbd1e713cdfaae8a9d5f57bbae10c455faaee52516de82ed3280a
+block_canary_sha256: e1b624f11c04779c9e746e2d6c521ddb66acbe90c1e3b01553a45eae8bd5c2e9
+measure_dump_sha256: 29bfe0ee8c958ea9ca4821c170669725509b2fda27489a01d21f1d112879f852
+measure_compare_sha256: 92dea9cc2fcf7a06e364712a214d04c6a85433c5c86bc91c2cdf25f90c72d729
+counts: {"answer_changed_rows": 0, "block_changed_rows": 0, "drift_rows": 0, "fields_changed": {}, "fired_changed_rows": 0, "keys_only_base": 0, "keys_only_new": 0, "sample750_current-src": {"answers_changed": 0, "fields_changed": 0, "missing": 0}, "sample750_sampling-src": {"answers_changed": 0, "fields_changed": 0, "missing": 0}, "src_vs_frozen_differ_current-src": 0, "src_vs_frozen_differ_sampling-src": 0, "tool_rows_base": 31046, "tool_rows_new": 31046}
