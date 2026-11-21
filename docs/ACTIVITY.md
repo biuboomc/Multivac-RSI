@@ -14,7 +14,8 @@
 
 ```bash
 python -m rsiplat.activity <运行目录>                      # 摘要：各类多少行、哪些没读成、遮掉了什么
-python -m rsiplat.activity <运行目录> --rows --kind tool   # 每行一个 JSON
+python -m rsiplat.activity <运行目录> --rows --kind tool   # 每行一个 JSON；工具输出和思考只给摘要
+python -m rsiplat.activity <运行目录> --rows --show-output --show-thinking   # 连正文一起打印
 python -m rsiplat.activity <运行根目录> --survey           # 把根目录下每个运行都读一遍，只报计数
 ```
 
@@ -41,17 +42,18 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 | `where` | 在循环的哪里：`round`、`position`、`step`、`attempt_id`，以及 **`how_known`** |
 | `source` | 这一行是从哪个文件的第几行读出来的（存档里的还带成员名和调用号），可以原样查回去 |
 
-## 三条不会破的规矩
+## 四条不会破的规矩
 
 **不显示凭据。** 命令和参数按原文显示——这正是目的——但先过 `rsiplat.redaction`：
 按值去掉本进程手里的每个密钥，按名字去掉「名字说自己是凭据或网络代理」的那个位置上的值
 （赋值、`--flag`、带引号的字段、请求头、URL 里的用户信息）。摘要里的 `masked` 只记「哪个名字、几次」，从不记值。
 地址单列一类：本机站点配置里的地址显示成 `{site:NAME}` / `{site:NAME:host}`，私网、CGNAT、链路本地 IPv4 显示成 `[ADDRESS]`（端口留着），
-计在 `masked.addresses`（每种行下面也有一份），不进 `by_name`；`masked.site_addresses` 说本机站点配置读到了没有。站点没声明的公网地址原样显示；IPv6 地址和内部主机名（`*.svc`、`*.cluster.local`、内部域名）不按形状遮，只有写进站点配置的才按值遮。
+计在 `masked.addresses`（每种行下面也有一份），不进 `by_name`；PEM 私钥块从 BEGIN 行到同名 END 行整块遮，计在 `masked.key_blocks`；`masked.site_addresses` 说本机站点配置读到了没有。站点没声明的公网地址原样显示；IPv6 地址和内部主机名（`*.svc`、`*.cluster.local`、内部域名）不按形状遮，只有写进站点配置的才按值遮。
 这个计数只能发现遮多了，发现不了遮少了：没被遮的密钥不会出现在任何计数里。判定规则和它保证不了的写法见 [Monitor 控制台 · 命令原文与脱敏](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)。
 
-**不截半个密钥。** `output` 先整段脱敏，再截：不超过 4000 字照原样；超过的留头 3000、尾 1000，中间换成「… (N characters not shown) …」。
+**不截半个被遮的密钥。** `output` 先整段脱敏，再截：不超过 4000 字照原样；超过的留头 3000、尾 1000，中间换成「… (N characters not shown) …」。
 单条超过 100 万字的只读前 100 万字，显示头 3000 加「… (N more characters; too long to show its end) …」，不显示尾巴——读到的不是尾巴。
+这只对规则遮得住的密钥成立：一个没被遮的裸密钥可能正好被截成两半，但它本来就整条可见，截断没有多露什么（见下一节）。
 思考只在引擎给出明文时显示：codex 的 `encrypted_content` 从不读；引擎只留了个空壳的思考不出行，只在摘要的 `traces[].thinking_withheld` 里计数，不会出现一个空的「思考」占位。
 
 **不编位置。** `where.how_known` 只有三个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`unknown`。
@@ -59,6 +61,33 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 
 **不藏读不了的。** 引擎没有读取函数、存档清单是别的格式、某行不是 JSON、读取函数没见过的记录类型——每一样都在摘要里按文件记数
 （`unread`、`traces[].unrecognized`、`traces[].undecodable_lines`、`traces[].unpaired`）。时间线空着，永远不是「有东西被跳过了」的唯一信号。
+
+## 送上屏的输出和文字里，什么仍然可见
+
+`output` 把工具回的整段文字和 Agent 自己的话送上了屏，脱敏还是上面那几条，没有别的：
+
+- **按值**只对**读时间线的这个进程自己持有**的值有效。控制台不是控制器，通常不持有运行的密钥，所以这一条对运行的密钥往往什么都不做。
+- **按名字**只读**名字和值挨着**的位置。到不了没有名字的东西。
+- **私钥块**按 BEGIN / END 标记整块遮（OpenSSH、RSA、EC、ENCRYPTED、PGP……；文本在 END 之前断了就遮到末尾）。证书和公钥不遮。
+
+下面四族照原样上屏。2026-11-21 复审在 `7d9fff6b` 上用合成凭据量了 27 种写法，13 种原样上屏；其中两种是私钥块，本节所在的提交起被遮。
+每族一个例子钉在 `tests/test_redaction.py` 的 `STILL_SHOWN_IN_OUTPUT` 里，规则一变那条测试就红，本节也就得跟着改：
+
+| 族 | 例子 | 为什么遮不到 |
+|---|---|---|
+| ① 旁边没有名字 | 单独一行的裸 token、JWT、没名字的 base64 串、表格行 `\| API key \| <密钥> \|`；**Agent 在说话或思考里复述它读到的密钥**（「the key in that file is <密钥>」） | 没有名字可读 |
+| ② 名字和值之间是空格 | `.netrc` 的 `password <密钥>` | 赋值要 `=`，长选项要 `--` |
+| ③ 名字不带引号、后面跟冒号 | `kubectl get secret -o yaml` 的 `api_key: <base64>`、`API key: <密钥>`、`.pgpass` 的 `host:port:db:user:<密钥>` | 字段规则要名字带引号；请求头规则只认四个名字或带连字符的名字 |
+| ④ 名字里有点 | `git config -l` 的 `user.password=<密钥>` | 赋值规则不读前面是 `.` 的名字 |
+
+所以：
+
+- **工具输出是最可能整块带出凭据文件的地方**（`cat ~/.netrc`、`env`、`kubectl get secret`）。读它的界面默认只显示摘要——成败、耗时、多少字、截没截——要看正文得显式要。
+  `python -m rsiplat.activity --rows` 默认把工具输出和思考的 `output.text` 换成 `null` 并标 `"folded": true`，加 `--show-output` / `--show-thinking` 才打印正文。
+  失败的调用另有 `error` 字段，是结果的头 300 字，折叠时照样打印：失败的输出头一段仍然在屏上。
+- **Agent 说的话默认显示**：它就是这次运行的对话。但它会复述读到的东西，表 ① 的最后一个例子说的就是这个。
+- 一行上出现 `[REDACTED]` 不代表这一行干净；`masked` 的计数只能发现遮多了，发现不了遮少了。
+- 不按「高熵长串」的形状遮：它会抹掉 sha256 摘要、UUID 和 base64 夹具，和不遮所有 IPv4 是同一个理由。
 
 ## 新引擎怎么接进来
 

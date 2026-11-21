@@ -301,6 +301,19 @@ def test_a_long_output_is_redacted_whole_and_then_cut_to_its_head_and_tail(tmp_p
     assert len(output["text"]) < activity.OUTPUT_HEAD + activity.OUTPUT_TAIL + 60
 
 
+def test_a_private_key_in_a_long_output_is_hidden_whole_wherever_the_cut_falls(tmp_path):
+    begin, end = "-----BEGIN " + "OPENSSH PRIVATE KEY-----", "-----END " + "OPENSSH PRIVATE KEY-----"
+    body = ("b3Bl" * 17 + "\n") * 40
+    # The block starts before the head's cut and ends long after it.
+    text = "x" * (activity.OUTPUT_HEAD - 50) + begin + "\n" + body + end + "\n" + "y" * 6000 + " done"
+    answer = read_run(run_with(tmp_path, "pi", long_result(text)), secrets=())
+    output = rows_of(answer, activity.TOOL)[0]["output"]
+    assert "b3Bl" not in output["text"] and output["text"].endswith(" done")
+    assert answer["summary"]["masked"]["key_blocks"] == {"OPENSSH PRIVATE KEY": 1}
+    # And in a survey, apart from the by-name counts.
+    assert activity.survey(tmp_path)["masked"]["tool"] == {"key_block OPENSSH PRIVATE KEY": 1}
+
+
 def test_an_output_longer_than_is_kept_shows_only_its_head_and_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "KEEP", 8000)
     held = "a-secret-this-process-holds"
@@ -715,9 +728,9 @@ def test_what_a_row_shows_has_lost_every_credential_by_value_and_by_name(tmp_pat
     # And per kind of row, so "what the Agent typed" can be told from "what the platform ran".
     assert masked["by_kind"] == {
         "tool": {"by_value": 4, "by_name": {"credential": {"AUTHORIZATION": 2, "OPENAI_API_KEY": 2}},
-                 "addresses": {}},
+                 "addresses": {}, "key_blocks": {}},
         "platform_cmd": {"by_value": 1, "by_name": {"proxy": {"HTTPS_PROXY": 1, "NO_PROXY": 1}},
-                         "addresses": {}}}
+                         "addresses": {}, "key_blocks": {}}}
     # The private address inside NO_PROXY went with the slot's value: not counted again as an address.
     assert masked["addresses"] == {}
 
@@ -768,6 +781,30 @@ def test_the_command_prints_a_summary_or_the_rows(tmp_path, capsys):
     assert [row["source"]["call_id"] for row in printed] == ["call_1", "call_2"]
     with pytest.raises(SystemExit):
         main([str(tmp_path / "nowhere")])
+
+
+def test_the_command_folds_tool_output_and_thinking_unless_asked_and_prints_what_the_agent_said(tmp_path, capsys):
+    run = run_with(tmp_path, "pi")
+    assert main([str(run), "--rows"]) == 0
+    printed = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    tools = [row for row in printed if row["kind"] == activity.TOOL and row["output"]]
+    thoughts = [row for row in printed if row["kind"] == activity.AGENT_TEXT and row["name"] == "thinking"]
+    said = [row for row in printed if row["kind"] == activity.AGENT_TEXT and row["name"] == "text"]
+    assert tools and thoughts and said
+    for row in tools + thoughts:
+        # Folded to its size: how long it was and whether it was cut stay.
+        assert row["output"]["text"] is None and row["output"]["folded"] is True and row["output"]["chars"] > 0
+    assert [row["output"]["text"] for row in said] == [REPLY_TEXT]
+    assert THOUGHT not in json.dumps(printed)
+    assert main([str(run), "--rows", "--show-output", "--show-thinking"]) == 0
+    shown_all = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert all(row["output"]["text"] and "folded" not in row["output"] for row in shown_all if row["output"])
+    assert THOUGHT in json.dumps(shown_all)
+    # One flag opens one of the two.
+    assert main([str(run), "--rows", "--show-output"]) == 0
+    one = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert all(row["output"]["text"] for row in one if row["kind"] == activity.TOOL and row["output"])
+    assert THOUGHT not in json.dumps(one)
 
 
 def test_a_survey_says_which_engines_real_traces_reached_and_what_was_not_read(tmp_path, capsys):

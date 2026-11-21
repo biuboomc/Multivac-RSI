@@ -205,6 +205,28 @@ NOT_BY_NAME = [
     "tool --no-verify-token " + KEY,
 ]
 
+#: What a tool's output or the Agent's own words show as written: one example
+#: of each family in docs/ACTIVITY.md ("送上屏的输出和文字里，什么仍然可见").
+#: A rule that starts catching one of these turns this red; the page must
+#: then say so.
+STILL_SHOWN_IN_OUTPUT = [
+    # 1. No name beside it: a bare line, a token in a table, the Agent repeating what it read.
+    KEY + "\n", "| API key | " + KEY + " |", "The key in that file is " + KEY + ".",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0." + KEY,
+    # 2. A space between the name and the value: ``.netrc``.
+    "machine example.invalid login me password " + KEY,
+    # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
+    "data:\n  api_key: " + KEY, "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
+    # 4. A dot in the name: ``git config -l``.
+    "user.password=" + KEY,
+]
+
+
+@pytest.mark.parametrize("text", STILL_SHOWN_IN_OUTPUT)
+def test_what_an_output_still_shows_as_written_is_caught_only_by_value(text):
+    assert shown(text, secrets=()) == text
+    assert KEY not in shown(text, secrets=(KEY,))
+
 
 @pytest.mark.parametrize("text", HIDDEN)
 def test_every_way_of_handing_over_a_credential_is_masked(text):
@@ -611,3 +633,72 @@ def test_this_machines_profile_is_read_and_its_absence_is_said(monkeypatch, tmp_
     assert machine_site_addresses().state == "unreadable (ValueError)"
     near = str(ipaddress.ip_network("10.0.0.0/8")[1])
     assert command_text("ssh %s:22" % near) == "ssh %s:22" % ADDRESS
+
+
+# A private key's PEM block. The markers are put together at run time so that
+# no file in the repository holds one whole: a scanner that looks for them
+# would otherwise stop at this test.
+def marker(which, label):
+    return "-----%s %s-----" % (which, label)
+
+
+KEY_BODY = "q7Wv" * 16 + "\n" + "Zp3k" * 16 + "\n"
+
+
+def key_block(label="RSA PRIVATE KEY", body=KEY_BODY):
+    return marker("BEGIN", label) + "\n" + body + marker("END", label) + "\n"
+
+
+def no_key_body_in(text):
+    return not any(piece in text for piece in ("q7W", "7Wv", "Wvq", "vq7", "Zp3", "p3k", "3kZ", "kZp"))
+
+
+@pytest.mark.parametrize("label", ["RSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY",
+                                   "ENCRYPTED PRIVATE KEY", "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+def test_a_private_key_block_is_hidden_whole_by_its_markers_and_counted_apart(label):
+    tally = Counter()
+    kept = shown("$ cat id\n" + key_block(label) + "$ ls\n", secrets=(), tally=tally)
+    assert kept == "$ cat id\n" + marker("BEGIN", label) + "[REDACTED]" + marker("END", label) + "\n$ ls\n"
+    assert dict(tally) == {(redaction.KEY_BLOCK_CLASS, label): 1}
+
+
+@pytest.mark.parametrize("label", ["CERTIFICATE", "PUBLIC KEY", "RSA PUBLIC KEY", "CERTIFICATE REQUEST"])
+def test_a_certificate_or_a_public_key_is_left_as_written(label):
+    text = key_block(label)
+    assert shown(text, secrets=()) == text
+    # Also beside a private key, which takes the rule past its quick look.
+    beside = shown(text + key_block("RSA PRIVATE KEY"), secrets=())
+    assert beside.startswith(text) and no_key_body_in(beside[len(text):])
+
+
+def test_what_follows_a_long_key_block_is_still_shown_under_a_limit():
+    # The block is removed from the whole text before the cut, so its END line
+    # and what comes after it fit in what is shown.
+    text = "$ cat id\n" + key_block(body=KEY_BODY * 80) + "$ echo done\n"
+    kept = shown(text, secrets=(), limit=200)
+    assert no_key_body_in(kept) and kept.endswith("$ echo done\n")
+
+
+def test_a_key_block_inside_escaped_json_and_two_blocks_apart_are_each_hidden():
+    escaped = '{"key": "%s", "n": 1}' % key_block().replace("\n", "\\n")
+    assert no_key_body_in(shown(escaped, secrets=())) and shown(escaped, secrets=()).endswith('\\n", "n": 1}')
+    two = key_block("EC PRIVATE KEY") + "between the two\n" + key_block("OPENSSH PRIVATE KEY")
+    kept = shown(two, secrets=())
+    assert no_key_body_in(kept) and "between the two" in kept
+
+
+def test_an_end_line_of_another_label_does_not_close_the_block():
+    # Hidden to the end of the text: the safe side of a mismatch.
+    text = marker("BEGIN", "RSA PRIVATE KEY") + "\n" + KEY_BODY + marker("END", "EC PRIVATE KEY") + "\nafter " + KEY_BODY
+    assert no_key_body_in(shown(text, secrets=()))
+
+
+def test_a_text_cut_anywhere_before_the_end_line_shows_none_of_the_key():
+    # The text a reader kept may stop inside the block (an output longer than
+    # is kept); a limit may fall inside it, or before its END line.
+    text = "x" * 20 + " $ cat key\n" + key_block() + "done\n"
+    for at in range(0, len(text) + 1):
+        kept = shown(text[:at], secrets=())
+        assert no_key_body_in(kept), (at, kept)
+        limited = shown(text, secrets=(), limit=at)
+        assert no_key_body_in(limited), (at, limited)

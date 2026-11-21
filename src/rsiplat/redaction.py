@@ -23,6 +23,12 @@ was written: the platform cannot tell a deployment's own public address from
 any other one, and an every-IPv4 rule blanks version numbers and test data.
 Declaring it in the profile is what hides it.
 
+And it hides a private key's PEM block whole (:data:`_KEY_BLOCK`): everything
+from a ``-----BEGIN ... PRIVATE KEY-----`` line to its matching ``END`` line,
+or to the end of the text when the text stops before the ``END`` line. It is
+found by its markers and not by how its content looks, so a certificate, a
+public key, a digest or a base64 test fixture is left as written.
+
 Both, because neither is enough alone. A console is not the controller and
 does not hold the run's own keys, so by value alone it removes nothing of that
 run's: measured on the 8074 commands the platform ran across this site, 47
@@ -231,6 +237,16 @@ PROXY, CREDENTIAL, SESSION = "proxy", "credential", "session"
 #: class of its own and never one of the by-name classes above, so "an address
 #: was hidden" is not read as "a credential was hidden".
 ADDRESS_CLASS, PRIVATE = "address", "private"
+#: How a hidden private-key block is tallied: ``(KEY_BLOCK_CLASS, "RSA PRIVATE KEY")``,
+#: the label of its BEGIN line. A class of its own, like an address.
+KEY_BLOCK_CLASS = "key_block"
+#: A PEM private-key block, found by its markers: a BEGIN line whose label
+#: ends in ``PRIVATE KEY`` (RSA, EC, DSA, OPENSSH, ENCRYPTED, plain PKCS#8;
+#: ``PGP PRIVATE KEY BLOCK`` too), up to the END line with the same label --
+#: or up to the end of the text, so a text cut before the END line shows none
+#: of the key. Nothing is enumerated and nothing is judged by entropy:
+#: ``BEGIN CERTIFICATE`` and ``BEGIN PUBLIC KEY`` do not match.
+_KEY_BLOCK = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----(.*?)(-----END \1-----|\Z)", re.S)
 #: What a private, shared or link-local IPv4 address is shown as. A port after
 #: it stays: ``[ADDRESS]:22`` still says ssh, and that is most of what an
 #: error about it needs to say.
@@ -509,6 +525,23 @@ def _load_site_addresses(site_profile, paths) -> SiteAddresses:
     return SiteAddresses(replacements)
 
 
+def key_blocks(text: str, tally: Counter | None = None) -> str:
+    """``text`` with the content of every PEM private-key block (:data:`_KEY_BLOCK`) removed.
+
+    The BEGIN line stays, so a reader sees that a key was there and of which
+    kind; so does the END line when the text has one.
+    """
+    if not text or "PRIVATE KEY" not in text:
+        return text
+
+    def swap(match):
+        if tally is not None:
+            tally[(KEY_BLOCK_CLASS, match.group(1))] += 1
+        return "-----BEGIN %s-----%s%s" % (match.group(1), failure_text.REDACTED, match.group(3))
+
+    return _KEY_BLOCK.sub(swap, text)
+
+
 def private_addresses(text: str, tally: Counter | None = None) -> str:
     """``text`` with every private, shared or link-local IPv4 address shown as :data:`ADDRESS`."""
     if not text or "." not in text or not _A_DOTTED_DIGIT.search(text):
@@ -558,6 +591,8 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     :func:`machine_site_addresses`), replaced by value with the name each has
     there; left out, only the private-range rule hides addresses. Addresses
     are tallied as ``(ADDRESS_CLASS, ...)``, apart from the by-name classes.
+    A private key's PEM block is removed whole (:func:`key_blocks`), before
+    any cut, and tallied as ``(KEY_BLOCK_CLASS, label)``.
     """
     text = str(text or "")
     if not text:
@@ -573,6 +608,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             if found:
                 tally[("value",)] += found
                 out = out.replace(secret, failure_text.REDACTED)
+    # A key block by its markers, on the whole text and before any cut: the
+    # END line may lie far beyond what is shown.
+    out = key_blocks(out, tally)
     if site:
         # By value, like a secret, so before any cut: a cut cannot leave half
         # of a site's address behind.
