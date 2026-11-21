@@ -196,7 +196,7 @@ NOT_BY_NAME = [
     # No name at all: a positional argument, an echo, a single-dash option.
     "tool " + KEY, "echo " + KEY, "mysql -u root -p" + KEY, "sshpass -p " + KEY + " ssh host",
     # A header whose name is neither one of the four nor hyphenated.
-    "apikey: " + KEY,
+    "curl -H 'apikey: %s' https://x.invalid" % KEY,
     # A name on the harmless list, whatever it holds.
     "cache_key=" + KEY,
     # A name that is a place word and ``pwd`` and nothing else: a directory.
@@ -216,7 +216,7 @@ STILL_SHOWN_IN_OUTPUT = [
     # 2. A space between the name and the value, in a sentence and not as netrc writes it.
     "The password " + KEY + " still works.",
     # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
-    "data:\n  api_key: " + KEY, "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
+    "config = {api_key: " + KEY + "}", "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
     # 4. A dot in the name whose last part is not exactly a credential word.
     "app.db_password=" + KEY,
 ]
@@ -857,4 +857,38 @@ def test_a_netrc_password_is_masked(text):
     "check the login form and password field", "login me password", "password",
 ])
 def test_password_as_a_word_in_prose_is_left_as_written(text):
+    assert shown(text, secrets=()) == text
+
+
+@pytest.mark.parametrize("text,name", [
+    ("data:\n  api_key: " + KEY + "\n", "API_KEY"),             # kubectl get secret -o yaml
+    ("- token: " + KEY, "TOKEN"),
+    ("password: '%s'  # rotated\n" % KEY, "PASSWORD"),
+    ("auth:\n    client_secret: \"%s\"\n" % KEY, "CLIENT_SECRET"),
+])
+def test_a_yaml_field_named_as_a_credential_is_masked(text, name):
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    # Only the value goes; its quotes, the comment and the line around it stay.
+    assert kept == text.replace(KEY, "[REDACTED]"), kept
+    assert dict(tally) == {(redaction.CREDENTIAL, name): 1}
+
+
+@pytest.mark.parametrize("text", [
+    "echo token: " + KEY,                        # not at the start of its line
+    "token: " + KEY + " was rotated yesterday",  # not the whole rest of its line
+])
+def test_a_yaml_field_is_a_whole_line_and_nothing_less(text):
+    # A name and a colon in the middle of a line, or followed by more words,
+    # is prose or a command, not a field; only the value rule sees it.
+    assert shown(text, secrets=()) == text
+    assert KEY not in shown(text, secrets=(KEY,))
+
+
+@pytest.mark.parametrize("text", [
+    "key: value_of_thing", "  Key: the_main_idea", "the key: insight", "token: the thing we need",
+    "max_tokens: 4096", "password: $DB_PASS", "secret_key_base: <%= ENV['X'] %>", "api_key:",
+    "sort_keys: true", "token_count: 123456",
+])
+def test_a_yaml_looking_line_that_is_not_a_credential_slot_is_left_as_written(text):
     assert shown(text, secrets=()) == text

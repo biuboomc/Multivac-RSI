@@ -225,6 +225,14 @@ _DOTTED_ASSIGNMENT = re.compile(
 #: prose like "key insight" and "token budget"); this one matches none.
 _NETRC = re.compile(r"""(?m)((?:(?<![A-Za-z0-9_\-.])login[ \t]+\S+[ \t]+|^[ \t]*)(?:password|passwd))([ \t]+)"""
                     r"""([^\s"'`]+)""")
+#: ``name: value`` as YAML writes it (``kubectl get secret -o yaml``, a
+#: config file): the name alone on its line -- indented, or after ``- `` --
+#: one identifier with no hyphen (a hyphenated name is the header rule's), the
+#: value the rest of the line, a comment allowed after it. Never the bare word
+#: ``key``: an unanchored form matched 86 places in this site's 104037 shown
+#: text fields, all prose ("the key: ...", "key: insight"); this one matches none.
+_YAML_FIELD = re.compile(r"""(?m)^([ \t]*(?:- )?)(?![Kk][Ee][Yy][ \t]*:)([A-Za-z_][A-Za-z0-9_]*)([ \t]*:[ \t]+)"""
+                         r"""(""" + _QUOTED + r"""|[^\s"'`#,;{}\[\]]+)(?=[ \t]*(?:\#.*)?$)""")
 #: ``--name value`` / ``--name=value``.
 _FLAG = re.compile(
     r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)(""" + _QUOTED + r"""|[^\s;&|"'`\-][^\s;&|"'`]*)""")
@@ -818,6 +826,15 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             note(kind, "NETRC_PASSWORD")
             return lead + gap + failure_text.REDACTED, match.end()
 
+        def yaml_field(match):
+            indent, name, colon, value = match.group(1), match.group(2), match.group(3), match.group(4)
+            kind = masks(name, value)
+            if kind is None:
+                return match.group(0), match.end()
+            note(kind, name)
+            opening, _inner, closing = _quoted(value)
+            return indent + name + colon + opening + failure_text.REDACTED + closing, match.end()
+
         def flag(match):
             name, gap, value = match.group(1), match.group(2), match.group(3)
             # ``--no-auth`` switches something off; the word after it is not its value.
@@ -922,6 +939,7 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
         text = scan(_NETRC, netrc, text)
         text = scan(_FLAG, flag, text)
         text = scan(_FIELD, field, text)
+        text = scan(_YAML_FIELD, yaml_field, text)
         text = headers(text)
         text = _USER_FLAG.sub(user_flag, text)
         text = _USERINFO.sub(userinfo, text)
