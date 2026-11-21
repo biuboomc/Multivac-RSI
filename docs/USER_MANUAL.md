@@ -802,6 +802,7 @@ each gives away: [deployment guide](DEPLOYMENT_GUIDE.md) §8.1.
 python3 -m rsiplat.activity <run directory>                  # one summary object
 python3 -m rsiplat.activity --survey <runs_root>              # every run under a root
 python3 -m rsiplat.activity --rows --kind tool <run directory>   # one JSON object per row
+python3 -m rsiplat.activity --rows --show-output <run directory>  # and what the tools returned
 ```
 
 No site profile, no key, no running controller: it reads the records a finished
@@ -810,17 +811,33 @@ where they came from and what it could not read — `sources` per file, `unread`
 `how_known`, and in `--survey` both `runs_that_could_not_be_read` and
 `engines_with_a_reader_no_trace_reached` (an engine whose records it knows how to
 read but found none of). `--kind` selects `tool`, `gate`, `platform_cmd`,
-`model_turn` or `loop_step`. `masked` counts what the redaction pass blanked, by
-name and kind — never values; it can show you that too much was hidden, never
-that too little was.
+`model_turn`, `loop_step` or `agent_text`. `masked` counts what the redaction
+pass blanked, by name and kind — never values; it can show you that too much was
+hidden, never that too little was.
+
+**What `--rows` prints by default, and what it holds back.** A tool row's
+`output` arrives as `{chars, cut, folded: true, text: null}`: how much there
+was, whether it was cut, and no text. `--show-output` prints the text and
+`--show-thinking` the Agent's plain-text thinking — measured on one run, the
+same 37 tool rows went from 0 characters of text to 30816. The Agent's own
+speech is shown either way, and it quotes what it read. One thing prints even
+while folded: the head of a *failed* call's result, in `error` — measured across
+60 runs, 40 folded rows carried one, the longest 314 characters. That is a place
+a credential can reach the screen (a service echoing a key in a 401 body, a
+shell reporting a bare token as an unknown command), and it is a kept trade,
+not an oversight: why a call failed is worth more on the screen than that line
+costs. So the default is a summary, not a safe screen. What the redaction pass
+does and does not catch in this text, with the four families it leaves verbatim,
+is in [activity](ACTIVITY.md) under 送上屏的输出和文字里，什么仍然可见.
 
 Two measured behaviours worth knowing before you trust an empty result. A path
 that does not exist refuses — `python -m rsiplat.activity: error: not a
 directory: <path>`, exit 2 — but **a directory that is not a run does not**: it
 exits 0 with `rows: 0` and an empty `unread`, which is indistinguishable from a
 run that did nothing. Check the path before you conclude a run was idle. And the
-timeline carries tool arguments verbatim through the same best-effort redaction
-as the console (§7), so it is the same kind of screen: not something to paste
+timeline carries the arguments the Agent passed its tools verbatim — with
+`--show-output`, the results too — through the same best-effort redaction as the
+console (§7), so it is the same kind of screen: not something to paste
 elsewhere. The page for it is [activity](ACTIVITY.md).
 
 Three readings to keep apart, because mixing them is how a run gets

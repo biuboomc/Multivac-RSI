@@ -594,6 +594,11 @@ that writes a `session_cmd` ledger line, so a reader looking for what the Agent
 ran is looking at a screen that will never show it. Those are in the activity
 timeline (`python3 -m rsiplat.activity <run directory>`, which also reads a
 finished run offline), together with the arguments it passed its tools.
+`--rows` folds tool output and thinking by default (`folded: true`, `text:
+null`); `--show-output` and `--show-thinking` print them, and a failed call's
+`error` head — up to a few hundred characters of the result — prints either way,
+which is where a credential can reach the screen without anyone asking for the
+text.
 
 Both screens redact first, and that redaction is **best-effort, not a
 guarantee** — a key in a slot whose name does not read like a credential reaches
