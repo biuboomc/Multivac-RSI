@@ -214,9 +214,7 @@ _ASSIGNMENT = re.compile(
 #: Exactly, not "ends with": ``app.db_password`` and ``exports.createScalarToken``
 #: stay as written (the second is the one dotted match a looser form found in
 #: this site's 104037 shown text fields, all of it code). No comma in a bare
-#: value; and a name with a comma before it and one after its value is one
-#: target of a tuple (``self.base_url, self.api_key = base_url, api_key``),
-#: left as written. A comma on one side only is a list (``a.user=me, a.token=...``).
+#: value; and one target of a tuple is left as written (see _tuple_target).
 _DOTTED_ASSIGNMENT = re.compile(
     r"""(?<![A-Za-z0-9_$.\-])((?:[A-Za-z_][A-Za-z0-9_\-]*\.)+"""
     r"""(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?))"""
@@ -230,6 +228,30 @@ _DOTTED_ASSIGNMENT = re.compile(
 #: prose like "key insight" and "token budget"); this one matches none.
 _NETRC = re.compile(r"""(?m)((?:(?<![A-Za-z0-9_\-.])login[ \t]+\S+[ \t]+|^[ \t]*)(?:password|passwd))([ \t]+)"""
                     r"""([^\s"'`]+)""")
+_TUPLE_ITEM_START = re.compile(r"""[,;(\[{'"`]|^""", re.M)
+_IDENTIFIER = re.compile(r"""[A-Za-z_][A-Za-z0-9_]*""")
+
+
+def _tuple_target(match) -> bool:
+    """Whether a dotted ``name = value`` match is one target of a tuple assignment.
+
+    ``self.base_url, self.api_key = base_url, api_key``: the item before the
+    name has no ``=`` of its own, a comma follows the value, and the value is
+    a bare identifier -- a variable, not a secret. Any one missing and it is a
+    list or a lone assignment, masked as usual: ``a.user=me, a.token=<v>, ...``
+    (the item before has its own ``=``), ``x, a.token=<v>, y`` (the value is
+    not an identifier).
+    """
+    text, value = match.string, match.group(3)
+    before = text[:match.start()].rstrip(" \t")
+    if not before.endswith(",") or text[match.end():].lstrip(" \t")[:1] != ",":
+        return False
+    item = before[:-1]
+    starts = [m.end() for m in _TUPLE_ITEM_START.finditer(item)]
+    item = item[starts[-1]:] if starts else item
+    return "=" not in item and bool(_IDENTIFIER.fullmatch(value))
+
+
 _NETRC_KEYWORD = re.compile(r"""(?<![A-Za-z0-9_\-.])(?:machine|login)[ \t]""")
 #: ``name: value`` as YAML writes it (``kubectl get secret -o yaml``, a
 #: config file): the name alone on its line -- indented, or after ``- `` --
@@ -817,12 +839,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
         def dotted(match):
             name, equals, value = match.group(1), match.group(2), match.group(3)
             last = name.rsplit(".", 1)[-1]
-            # ``self.token=make_token(u)`` is a call, as for a plain assignment;
-            # ``a.x, b.token = x, token`` a tuple, whose values do not sit beside their names.
+            # ``self.token=make_token(u)`` is a call, as for a plain assignment.
             called = match.string[match.end():match.end() + 1] == "("
-            in_tuple = (match.string[:match.start()].rstrip(" \t").endswith(",")
-                        and match.string[match.end():].lstrip(" \t")[:1] == ",")
-            kind = None if called or in_tuple else masks(last, value)
+            kind = None if called or _tuple_target(match) else masks(last, value)
             if kind is None:
                 return match.group(0), match.end()
             note(kind, name)

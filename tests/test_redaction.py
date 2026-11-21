@@ -853,11 +853,33 @@ def test_a_dotted_name_ending_in_a_credential_word_is_masked(text, name):
     assert sum(tally.values()) == 1 and list(tally)[0][1] == name.upper()
 
 
+@pytest.mark.parametrize("text,name", [
+    # A middle item of a list: the item before it has its own ``=``, or the value is no identifier.
+    ("app.user=me, app.token=%s, app.host=h" % KEY, "app.token"),
+    ("x, a.token=%s, y" % KEY, "a.token"),
+    ("curl -d 'u=me, cfg.api_key=%s, scope=all'" % KEY, "cfg.api_key"),
+    ("cfg: a.user=me, a.token=%s, a.host=h" % KEY, "a.token"),
+])
+def test_a_dotted_credential_in_the_middle_of_a_list_is_masked(text, name):
+    tally = Counter()
+    assert shown(text, secrets=(), tally=tally) == text.replace(KEY, "[REDACTED]")
+    assert dict(tally) == {(redaction.CREDENTIAL, name.upper()): 1}
+
+
+@pytest.mark.parametrize("text", [
+    "app.user=me, app.token=abcdEFGH1234wxyz, app.host=h",   # the item before has its own =
+    "a, b.token=abcdEFGH1234wxyz",                           # no comma after: not a tuple
+])
+def test_a_secret_that_looks_like_a_variable_is_masked_outside_a_tuple(text):
+    assert shown(text, secrets=()) == text.replace("abcdEFGH1234wxyz", "[REDACTED]")
+
+
 @pytest.mark.parametrize("text", [
     "exports.createScalarToken = createScalarToken", "app.db_password=" + KEY, "self.token=make_token(u)",
     "user.password=$PASS", "cfg.secret=abc", "a.password == b.password",
     "        self.base_url, self.api_key = base_url, api_key",   # tests/test_ragas_evaluation.py
-    "x.user, x.token = user, " + KEY,                            # a tuple: values do not sit beside names
+    "x.user, x.token = user, token",                             # a tuple of variables
+    "X=1; a.base_url, a.api_key = base_url, api_key",            # the item starts after the ;
 ])
 def test_a_dotted_name_that_is_not_a_credential_slot_is_left_as_written(text):
     assert shown(text, secrets=()) == text

@@ -82,7 +82,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 | 族 | 例子 | 为什么遮不到 |
 |---|---|---|
 | ① 旁边没有名字（且不是上面那几种公开形状） | 单独一行的裸 token、没名字的 base64 串、表格行 `\| API key \| <密钥> \|`；**Agent 在说话或思考里复述它读到的密钥**（「the key in that file is <密钥>」） | 没有名字可读 |
-| ② 名字和值之间是空格，且不是 netrc 的写法 | 句子里的「the password <密钥>」；单独一行、文本里没有 `machine` 或 `login` 的 `passwd <密钥>` | 只认 netrc：`login <用户> password <值>`，或行首的 `password <值>`（小写，值要到行尾，且文本里另有 `machine` 或 `login`）；空格分隔的「名字 值」在散文里到处都是（「password rotation is due next month」） |
+| ② 名字和值之间是空格，且不是 netrc 的写法 | 句子里的「the password <密钥>」；单独一行、文本里没有 `machine` 或 `login` 的 `passwd <密钥>` | 只认 netrc：`login <用户> password <值>`，或行首的 `password <值>`（小写，值要到行尾，且文本里另有 `machine` 或 `login`——全文任意位置出现就算，包括 `machine learning` 这种无关用法，所以这一条偏向多遮）；空格分隔的「名字 值」在散文里到处都是（「password rotation is due next month」） |
 | ③ 名字不带引号、后面跟冒号，且不是一行一个、名字是凭据词的 YAML 写法 | 句子里的 `API key: <密钥>`、行内的 `{api_key: <密钥>}`、`.pgpass` 的 `host:port:db:user:<密钥>`；**一行一个也照原样的**：名字是光秃秃的 `key:`（Kubernetes secret 里最常见的字段名）、带点的 `tls.key:`、不像凭据词的 `privatekey:`、`keyfile:` | 不带引号的「名字: 值」只在像 YAML 那样独占一行、且名字是凭据词时遮（`kubectl get secret -o yaml` 的 `api_key: <base64>` 会遮）；名字不能是光秃秃的 `key`，也不能带点；请求头规则只认四个名字或带连字符的名字。`privatekey`、`keyfile`、裸 `key` 在四种写法下都照原样显示，是既有的洞 |
 | ④ 名字里有点、且最后一段不正好是凭据词 | `app.db_password=<密钥>` | 带点的名字只在最后一段**正好**是 password、passwd、secret、token、api_key、access_key、private_key、credential(s) 之一时遮（`git config -l` 的 `user.password=`、Spring 的 `spring.datasource.password =` 会遮） |
 
