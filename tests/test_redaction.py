@@ -149,6 +149,8 @@ def test_redacting_twice_changes_nothing_more():
 #: of it listed them), and "search the output for the real keys" could not have
 #: found any, because no recorded command of this site contains one.
 KEY = "sk-FAKEFAKEFAKE1234"
+#: A synthetic secret of letters and digits only: nothing in it says "value" rather than "variable name".
+WORDLIKE = "hunterzFAKEsecretvalue"
 HIDDEN = [
     "AWS_SECRET_ACCESS_KEY=" + KEY, "PGPASSWORD=" + KEY, "DBPASSWORD=" + KEY, "AUTHTOKEN=" + KEY,
     "password=" + KEY, "Api_Key=" + KEY, "SECRETS=" + KEY, "PASSWORDS=" + KEY,
@@ -168,6 +170,11 @@ HIDDEN = [
     "printf 'GET / HTTP/1.1\nAuthorization: Token %s\nHost: x\n'" % KEY,
     "Cookie: session=%s; theme=dark" % KEY,
     "client = Client(api_key=\"%s\")" % KEY, "requests.get(u, headers={\"Authorization\": \"Token %s\"})" % KEY,
+    # A dotted credential among commas: a value with no symbol in it (shaped like a variable name, which is
+    # what a tuple exemption let through), a comma inside a value, and a list item between two others.
+    "first, cfg.password=%s, last" % WORDLIKE, "x, a.token = %s, y" % WORDLIKE,
+    "app.password=hunter,2FAKEsecretvalue", "app.token=abc,defFAKEghijklmno",
+    "app.user=me, app.token=%s, app.host=h" % WORDLIKE,
 ]
 #: Text that looks like one of those and is not. Each must come back exactly as typed.
 KEPT = [
@@ -196,7 +203,7 @@ NOT_BY_NAME = [
     # No name at all: a positional argument, an echo, a single-dash option.
     "tool " + KEY, "echo " + KEY, "mysql -u root -p" + KEY, "sshpass -p " + KEY + " ssh host",
     # A header whose name is neither one of the four nor hyphenated.
-    "apikey: " + KEY,
+    "curl -H 'apikey: %s' https://x.invalid" % KEY,
     # A name on the harmless list, whatever it holds.
     "cache_key=" + KEY,
     # A name that is a place word and ``pwd`` and nothing else: a directory.
@@ -211,20 +218,28 @@ NOT_BY_NAME = [
 #: then say so.
 STILL_SHOWN_IN_OUTPUT = [
     # 1. No name beside it: a bare line, a token in a table, the Agent repeating what it read.
+    # Of no published shape: a credential with a known prefix is hidden (TOKEN_SHAPES below).
     KEY + "\n", "| API key | " + KEY + " |", "The key in that file is " + KEY + ".",
-    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0." + KEY,
-    # 2. A space between the name and the value: ``.netrc``.
-    "machine example.invalid login me password " + KEY,
-    # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
-    "data:\n  api_key: " + KEY, "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
-    # 4. A dot in the name: ``git config -l``.
-    "user.password=" + KEY,
+    # 2. A space between the name and the value, in a sentence and not as netrc writes it --
+    # nor a lone netrc line with no ``machine`` or ``login`` keyword in the text.
+    "The password " + KEY + " still works.", "passwd " + KEY,
+    # 3. An unquoted name and a colon, not one to a line as YAML writes it: prose, inline, ``.pgpass``.
+    "config = {api_key: " + KEY + "}", "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
+    # ... and one to a line, where the name is the bare ``key`` (a Kubernetes secret's commonest
+    # field), dotted, or not a credential word: these are visible in every form.
+    "key: " + KEY, "tls.key: " + KEY, "privatekey: " + KEY, "keyfile: " + KEY,
+    # 4. A dot in the name whose last part is not exactly a credential word.
+    "app.db_password=" + KEY,
+    # 5. A dotted credential whose value itself holds a comma and a space: hidden only up to the comma
+    # (a pair: the text, and what is shown of it).
+    ("app.password=%s, %s" % (KEY[:8], KEY[8:]), "app.password=[REDACTED], " + KEY[8:]),
 ]
 
 
-@pytest.mark.parametrize("text", STILL_SHOWN_IN_OUTPUT)
-def test_what_an_output_still_shows_as_written_is_caught_only_by_value(text):
-    assert shown(text, secrets=()) == text
+@pytest.mark.parametrize("item", STILL_SHOWN_IN_OUTPUT)
+def test_what_an_output_still_shows_as_written_is_caught_only_by_value(item):
+    text, want = item if isinstance(item, tuple) else (item, item)
+    assert shown(text, secrets=()) == want
     assert KEY not in shown(text, secrets=(KEY,))
 
 
@@ -246,6 +261,23 @@ def test_text_that_only_looks_like_a_credential_is_left_as_typed(text):
 def test_what_the_name_rule_does_not_catch_is_still_caught_by_value(text):
     assert shown(text, secrets=()) == text
     assert KEY not in shown(text, secrets=(KEY,))
+
+
+@pytest.mark.parametrize("text,tally_wanted", [
+    ('cookie: "[REDACTED]"', {}),                        # already masked: no secret to count
+    ('cookie: "abcd"', {}), ('authorization: "abcd"', {}), ('x-api-key: "abcd"', {}),  # too short, quotes or not
+])
+def test_a_quoted_header_value_is_judged_without_its_quotes(text, tally_wanted):
+    tally = Counter()
+    assert shown(text, secrets=(), tally=tally) == text
+    assert dict(tally) == tally_wanted
+
+
+def test_a_quoted_header_value_one_to_a_line_is_masked_and_counted_once():
+    # The YAML rule masks it first; the header rule then sees a quoted "[REDACTED]" and leaves it.
+    tally = Counter()
+    assert shown('cookie: "hunter2secretvalue"', secrets=(), tally=tally) == 'cookie: "[REDACTED]"'
+    assert dict(tally) == {(redaction.SESSION, "COOKIE"): 1}
 
 
 def test_a_header_s_whole_value_is_masked_and_its_neighbours_are_not():
@@ -702,3 +734,244 @@ def test_a_text_cut_anywhere_before_the_end_line_shows_none_of_the_key():
         assert no_key_body_in(kept), (at, kept)
         limited = shown(text, secrets=(), limit=at)
         assert no_key_body_in(limited), (at, limited)
+
+
+def test_an_end_line_no_begin_line_opened_hides_what_comes_before_it():
+    # ``tail -n`` of a key file: the text starts inside the block.
+    tail = "Zp3k" * 16 + "\n" + "q7Wv" * 16 + "\n" + marker("END", "OPENSSH PRIVATE KEY") + "\n"
+    tally = Counter()
+    kept = shown(tail + "$ ls\n", secrets=(), tally=tally)
+    assert kept == "[REDACTED]" + marker("END", "OPENSSH PRIVATE KEY") + "\n$ ls\n"
+    assert dict(tally) == {(redaction.KEY_BLOCK_CLASS, "OPENSSH PRIVATE KEY"): 1}
+    # Shown again, it stays as it is and is not counted again.
+    again = Counter()
+    assert shown(kept, secrets=(), tally=again) == kept and not again
+
+
+def test_an_end_line_after_a_whole_block_hides_back_only_to_that_block():
+    text = (key_block("RSA PRIVATE KEY") + "between the two\n" + "q7Wv" * 16 + "\n"
+            + marker("END", "EC PRIVATE KEY") + "\nafter\n")
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    assert no_key_body_in(kept) and "between the two" not in kept and kept.endswith("\nafter\n")
+    assert kept.startswith(marker("BEGIN", "RSA PRIVATE KEY") + "[REDACTED]" + marker("END", "RSA PRIVATE KEY"))
+    assert dict(tally) == {(redaction.KEY_BLOCK_CLASS, "RSA PRIVATE KEY"): 1,
+                           (redaction.KEY_BLOCK_CLASS, "EC PRIVATE KEY"): 1}
+
+
+@pytest.mark.parametrize("label", ["CERTIFICATE", "PUBLIC KEY", "RSA PUBLIC KEY"])
+def test_an_end_line_of_a_certificate_or_public_key_hides_nothing(label):
+    text = "q7Wv" * 16 + "\n" + marker("END", label) + "\n"
+    assert shown(text, secrets=()) == text
+
+
+def test_every_tail_of_a_key_block_shows_none_of_the_key():
+    # The mirror of a text cut before the END line: every start inside the block.
+    text = "$ cat key\n" + key_block() + "done\n"
+    for at in range(0, len(text) + 1):
+        kept = shown(text[at:], secrets=())
+        assert no_key_body_in(kept), (at, kept)
+
+
+# Credentials of a published shape. Each is put together at run time, like the
+# PEM markers above, so that no file in the repository holds one whole; the
+# body is a fixed pattern, so a test can say that none of it is left.
+BODY = "Qx7mZ2kL" * 12
+
+
+def body(n):
+    return BODY[:n]
+
+
+def no_body_in(text):
+    return not any(piece in text for piece in ("Qx7m", "7mZ2", "Z2kL", "kLQx"))
+
+
+SHAPED = [
+    ("github", "gh" + "p_" + body(36)),
+    ("github", "gh" + "s_" + body(36)),
+    ("github", "github" + "_pat_" + body(22) + "_" + body(59)),
+    ("aws", "AK" + "IA" + body(16).upper()),
+    ("aws", "AS" + "IA" + body(16).upper()),
+    ("sk", "sk" + "-proj-" + body(48)),
+    ("sk", "sk" + "-ant-api03-" + body(40) + "-" + body(20)),
+    ("sk", "sk" + "-" + body(48)),
+    ("huggingface", "hf" + "_" + body(34)),
+    ("slack", "xo" + "xb-1234567890-1234567890123-" + body(24)),
+    ("google", "AI" + "za" + body(35)),
+    ("gitlab", "gl" + "pat-" + body(20)),
+    ("jwt", "ey" + "JhbGciOiJIUzI1NiJ9." + "ey" + "JzdWIiOiJ4In0." + body(43)),
+]
+
+
+@pytest.mark.parametrize("kind,value", SHAPED)
+def test_a_credential_of_a_published_shape_is_hidden_with_no_name_beside_it(kind, value):
+    for text in ("%s\n", "| token | %s |", "The key in that file is %s.", "tool %s --verbose", "'%s'",
+                 "echo %s", '{"t": "%s"}', "(%s)", "export X=%s"):
+        tally = Counter()
+        kept = shown(text % value, secrets=(), tally=tally)
+        assert no_body_in(kept) and "[REDACTED]" in kept, kept
+        assert dict(tally) == {(redaction.TOKEN_SHAPE_CLASS, kind): 1}, text
+        # Nothing of the issuer's prefix is left beside the mark either.
+        assert kept == (text % "[REDACTED]"), kept
+
+
+#: Text near one of those shapes that is not a credential. Each must come back exactly as typed.
+NEAR_A_SHAPE = [
+    "task-specific", "a risk-averse policy", "pip install scikit-learn", "import sk-learn",
+    "sk-" + "abcdefgh" * 5,                                # no digit
+    "my-sk-" + body(40) + "1",                             # sk- touching a word
+    "sk-" + body(12),                                      # too short (this file's own KEY is one)
+    "hf_hub_download(repo_id='x')", "hf_" + "abcdefghij" * 4,   # a name; one case only
+    "X" + "AKIA" + body(16).upper(), "AKIA" + body(15).upper(), "AKIA" + body(17).upper(), "the AKIA prefix",
+    "eyJhIjoxfQ==", "ey" + "JhbGciOiJIUzI1NiJ9", "ey" + "JhbGciOiJIUzI1NiJ9." + "ey" + "JzdWIiOiJ4In0.",
+    "ghp_" + body(35), "ghp_" + body(37), "github_pat_" + body(20),
+    "xoxb-short", "xox" + "b-" + body(12), "glpat-short", "AIza" + body(34), "AIza" + body(36),
+]
+
+
+@pytest.mark.parametrize("text", NEAR_A_SHAPE)
+def test_text_near_a_published_shape_is_left_as_written(text):
+    assert shown(text, secrets=()) == text
+
+
+def test_a_shaped_credential_in_a_named_slot_is_masked_and_counted_once():
+    tally = Counter()
+    kept = shown("api_key=%s ./go" % SHAPED[0][1], secrets=(), tally=tally)
+    assert kept == "api_key=[REDACTED] ./go"
+    assert dict(tally) == {(redaction.TOKEN_SHAPE_CLASS, "github"): 1}
+
+
+def test_a_shaped_credential_a_limit_cuts_through_shows_none_of_it():
+    # Replaced on the whole text before the cut, like a key block.
+    for kind, value in SHAPED:
+        for at in range(0, len(value) + 2, 5):
+            kept = shown("x" * 99 + " " + value + " after", secrets=(), limit=100 + at)
+            assert no_body_in(kept), (kind, at, kept)
+
+
+@pytest.mark.parametrize("text,name", [
+    ("user.password=" + KEY, "user.password"),                       # git config -l
+    ("spring.datasource.password = " + KEY, "spring.datasource.password"),
+    ("remote.origin.TOKEN='%s'" % KEY, "remote.origin.TOKEN"),
+    ("x.api-key=" + KEY, "x.api-key"),
+    ("app.user=me, app.token=" + KEY, "app.token"),
+])
+def test_a_dotted_name_ending_in_a_credential_word_is_masked(text, name):
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    assert KEY not in kept and kept.endswith("[REDACTED]"), kept
+    assert sum(tally.values()) == 1 and list(tally)[0][1] == name.upper()
+
+
+@pytest.mark.parametrize("text,name", [
+    # A middle item of a list: the value ends at a comma followed by a space.
+    ("app.user=me, app.token=%s, app.host=h" % KEY, "app.token"),
+    ("x, a.token=%s, y" % KEY, "a.token"),
+    ("curl -d 'u=me, cfg.api_key=%s, scope=all'" % KEY, "cfg.api_key"),
+    ("cfg: a.user=me, a.token=%s, a.host=h" % KEY, "a.token"),
+])
+def test_a_dotted_credential_in_the_middle_of_a_list_is_masked(text, name):
+    tally = Counter()
+    assert shown(text, secrets=(), tally=tally) == text.replace(KEY, "[REDACTED]")
+    assert dict(tally) == {(redaction.CREDENTIAL, name.upper()): 1}
+
+
+@pytest.mark.parametrize("text", [
+    "app.user=me, app.token=abcdEFGH1234wxyz, app.host=h",
+    "a, b.token=abcdEFGH1234wxyz",
+    "first, cfg.password=abcdEFGH1234wxyz, last",            # reads as a tuple assignment, even to ast.parse
+    "x, a.token=abcdEFGH1234wxyz, y",
+    "connect failed, db.password=abcdEFGH1234wxyz, retrying",  # a log line of that shape
+])
+def test_a_secret_that_looks_like_a_variable_is_masked(text):
+    assert shown(text, secrets=()) == text.replace("abcdEFGH1234wxyz", "[REDACTED]")
+
+
+@pytest.mark.parametrize("text,want,name", [
+    # Known over-masking: in a tuple assignment the variable after a dotted credential name is hidden and
+    # tallied once. In text a tuple target and a ``name=secret`` item of a comma list are the same thing.
+    ("        self.base_url, self.api_key = base_url, api_key",   # tests/test_ragas_evaluation.py
+     "        self.base_url, self.api_key = [REDACTED], api_key", "self.api_key"),
+    ("X=1; a.base_url, a.api_key = base_url, api_key", "X=1; a.base_url, a.api_key = [REDACTED], api_key", "a.api_key"),
+])
+def test_a_tuple_assignment_after_a_dotted_credential_name_is_masked_and_tallied(text, want, name):
+    tally = Counter()
+    assert shown(text, secrets=(), tally=tally) == want
+    assert dict(tally) == {(redaction.CREDENTIAL, name.upper()): 1}
+
+
+@pytest.mark.parametrize("text,want", [
+    # A comma inside a bare value is part of it; only a comma followed by a space ends it.
+    ("app.password=hunter,2secretvalue", "app.password=[REDACTED]"),
+    ("app.token=abc,defghijklmno", "app.token=[REDACTED]"),
+    ("app.user=me, app.token=abc,defghijklmno, app.host=h", "app.user=me, app.token=[REDACTED], app.host=h"),
+])
+def test_a_comma_without_a_space_stays_in_a_dotted_value(text, want):
+    assert shown(text, secrets=()) == want
+
+
+@pytest.mark.parametrize("text", [
+    "exports.createScalarToken = createScalarToken", "app.db_password=" + KEY, "self.token=make_token(u)",
+    "user.password=$PASS", "cfg.secret=abc", "a.password == b.password",
+    "x.user, x.token = user, token",                             # a value too short to be a secret
+])
+def test_a_dotted_name_that_is_not_a_credential_slot_is_left_as_written(text):
+    assert shown(text, secrets=()) == text
+
+
+@pytest.mark.parametrize("text", [
+    "machine example.invalid login me password " + KEY,
+    "machine example.invalid\n  login me\n  password " + KEY + "\n",
+    "default login anonymous password " + KEY,
+    "machine example.invalid login me\npasswd " + KEY,
+])
+def test_a_netrc_password_is_masked(text):
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    assert KEY not in kept and "[REDACTED]" in kept, kept
+    assert dict(tally) == {(redaction.CREDENTIAL, "NETRC_PASSWORD"): 1}
+
+
+@pytest.mark.parametrize("text", [
+    "the password reset link", "Password protected archive", "a password manager", "  password $NETRC_PASS",
+    "check the login form and password field", "login me password", "password",
+    "password rotation is due next month", "password reset links expire after one hour",
+    "  password policy requires twelve characters", "machine learning notes\npassword rotation is due next month",
+])
+def test_password_as_a_word_in_prose_is_left_as_written(text):
+    assert shown(text, secrets=()) == text
+
+
+@pytest.mark.parametrize("text,name", [
+    ("data:\n  api_key: " + KEY + "\n", "API_KEY"),             # kubectl get secret -o yaml
+    ("- token: " + KEY, "TOKEN"),
+    ("password: '%s'  # rotated\n" % KEY, "PASSWORD"),
+    ("auth:\n    client_secret: \"%s\"\n" % KEY, "CLIENT_SECRET"),
+])
+def test_a_yaml_field_named_as_a_credential_is_masked(text, name):
+    tally = Counter()
+    kept = shown(text, secrets=(), tally=tally)
+    # Only the value goes; its quotes, the comment and the line around it stay.
+    assert kept == text.replace(KEY, "[REDACTED]"), kept
+    assert dict(tally) == {(redaction.CREDENTIAL, name): 1}
+
+
+@pytest.mark.parametrize("text", [
+    "echo token: " + KEY,                        # not at the start of its line
+    "token: " + KEY + " was rotated yesterday",  # not the whole rest of its line
+])
+def test_a_yaml_field_is_a_whole_line_and_nothing_less(text):
+    # A name and a colon in the middle of a line, or followed by more words,
+    # is prose or a command, not a field; only the value rule sees it.
+    assert shown(text, secrets=()) == text
+    assert KEY not in shown(text, secrets=(KEY,))
+
+
+@pytest.mark.parametrize("text", [
+    "key: value_of_thing", "  Key: the_main_idea", "the key: insight", "token: the thing we need",
+    "max_tokens: 4096", "password: $DB_PASS", "secret_key_base: <%= ENV['X'] %>", "api_key:",
+    "sort_keys: true", "token_count: 123456",
+])
+def test_a_yaml_looking_line_that_is_not_a_credential_slot_is_left_as_written(text):
+    assert shown(text, secrets=()) == text

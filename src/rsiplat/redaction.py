@@ -25,9 +25,18 @@ Declaring it in the profile is what hides it.
 
 And it hides a private key's PEM block whole (:data:`_KEY_BLOCK`): everything
 from a ``-----BEGIN ... PRIVATE KEY-----`` line to its matching ``END`` line,
-or to the end of the text when the text stops before the ``END`` line. It is
+or to the end of the text when the text stops before the ``END`` line; and
+from the start of the text, or from the END line before it, to an ``END``
+line that no BEGIN line opened, when the text starts inside the block. It is
 found by its markers and not by how its content looks, so a certificate, a
 public key, a digest or a base64 test fixture is left as written.
+
+And it hides a credential whose issuer publishes its shape (:data:`TOKEN_SHAPES`:
+GitHub, AWS access key IDs, ``sk-`` keys, Hugging Face, Slack, Google API
+keys, GitLab, JSON Web Tokens) wherever it stands, with no name beside it:
+a fixed prefix, a length, a character set and an edge on both sides. A secret
+of no published shape, standing with no name beside it, is still shown as
+written unless this process holds its value.
 
 Both, because neither is enough alone. A console is not the controller and
 does not hold the run's own keys, so by value alone it removes nothing of that
@@ -200,6 +209,42 @@ _OPENS_A_SLOT = re.compile(
 #: or one shell word.
 _ASSIGNMENT = re.compile(
     r"""(?<![A-Za-z0-9_$.\-])([A-Za-z_][A-Za-z0-9_]*)([ \t]?=[ \t]?)(""" + _QUOTED + r"""|[^\s;&|"'`()]+)""")
+#: ``a.b.password=value``: a dotted name whose *last* component is exactly one
+#: of these words, as ``git config -l``, Java properties and Spring write it.
+#: Exactly, not "ends with": ``app.db_password`` and ``exports.createScalarToken``
+#: stay as written (the second is the one dotted match a looser form found in
+#: this site's 104037 shown text fields, all of it code). A bare value ends at
+#: a comma followed by a space (``a.user=me, a.token=<v>, a.host=h``); a comma
+#: with no space after it stays in the value, so ``a.password=hunter,2xyz`` is
+#: hidden whole. Known gaps, both on purpose: a secret that itself holds ", " is
+#: hidden only up to there; and in a tuple assignment such as
+#: ``self.base_url, self.api_key = base_url, api_key`` the variable after a
+#: credential name is hidden (and tallied) -- in text a tuple target and a
+#: ``name=secret`` item of a comma list are the same thing, and even
+#: ``ast.parse`` reads ``first, cfg.password=<v>, last`` as a tuple; hiding one
+#: variable name too many is better than showing a password.
+_DOTTED_ASSIGNMENT = re.compile(
+    r"""(?<![A-Za-z0-9_$.\-])((?:[A-Za-z_][A-Za-z0-9_\-]*\.)+"""
+    r"""(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?))"""
+    r"""([ \t]*=[ \t]*)(""" + _QUOTED + r"""|[^\s;&|"'`(),](?:[^\s;&|"'`(),]|,(?=[^\s;&|"'`(),]))*)""", re.I)
+#: ``.netrc``: ``password <value>`` after ``login <user>`` on the same line,
+#: or at the start of a line -- there only when the value ends its line and
+#: the text has a ``machine`` or ``login`` keyword somewhere ("password
+#: rotation is due next month" is prose). Lower-case only, as netrc writes it: a word and
+#: a space is how prose runs (a looser "credential word, space, value" form
+#: matched 839 places in this site's 104037 shown text fields, all of them
+#: prose like "key insight" and "token budget"); this one matches none.
+_NETRC = re.compile(r"""(?m)((?:(?<![A-Za-z0-9_\-.])login[ \t]+\S+[ \t]+|^[ \t]*)(?:password|passwd))([ \t]+)"""
+                    r"""([^\s"'`]+)""")
+_NETRC_KEYWORD = re.compile(r"""(?<![A-Za-z0-9_\-.])(?:machine|login)[ \t]""")
+#: ``name: value`` as YAML writes it (``kubectl get secret -o yaml``, a
+#: config file): the name alone on its line -- indented, or after ``- `` --
+#: one identifier with no hyphen (a hyphenated name is the header rule's), the
+#: value the rest of the line, a comment allowed after it. Never the bare word
+#: ``key``: an unanchored form matched 86 places in this site's 104037 shown
+#: text fields, all prose ("the key: ...", "key: insight"); this one matches none.
+_YAML_FIELD = re.compile(r"""(?m)^([ \t]*(?:- )?)(?![Kk][Ee][Yy][ \t]*:)([A-Za-z_][A-Za-z0-9_]*)([ \t]*:[ \t]+)"""
+                         r"""(""" + _QUOTED + r"""|[^\s"'`#,;{}\[\]]+)(?=[ \t]*(?:\#.*)?$)""")
 #: ``--name value`` / ``--name=value``.
 _FLAG = re.compile(
     r"""(?<![A-Za-z0-9_\-])(--[A-Za-z][A-Za-z0-9_\-]*)(=|[ \t]+)(""" + _QUOTED + r"""|[^\s;&|"'`\-][^\s;&|"'`]*)""")
@@ -247,6 +292,60 @@ KEY_BLOCK_CLASS = "key_block"
 #: of the key. Nothing is enumerated and nothing is judged by entropy:
 #: ``BEGIN CERTIFICATE`` and ``BEGIN PUBLIC KEY`` do not match.
 _KEY_BLOCK = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----(.*?)(-----END \1-----|\Z)", re.S)
+#: An END line of a private key. One that no BEGIN line opened -- the text
+#: starts inside a block, as ``tail -n`` and every tool that keeps only an
+#: output's end leave it -- hides everything before it back to the start of
+#: the text or to the previous END line: the mirror of a BEGIN line with no END.
+_KEY_END = re.compile(r"-----END ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----")
+#: How a value hidden by its issuer's published shape is tallied:
+#: ``(TOKEN_SHAPE_CLASS, kind)``, ``kind`` a name from :data:`TOKEN_SHAPES`.
+#: A class of its own, like a key block.
+TOKEN_SHAPE_CLASS = "token_shape"
+#: Credentials whose issuer publishes their shape -- a fixed prefix, a length
+#: and a character set -- found wherever they stand, with no name beside them:
+#: the prefix is the issuer's mark and not a word. Each row is ``(kind,
+#: prefix, rest)`` and names where the shape is documented. Every match needs
+#: an edge on both sides (no letter, digit, ``_`` or ``-`` touching it), so
+#: ``task-specific``, ``risk-averse``, ``hf_hub_download`` and ``XAKIA...``
+#: are left as written. Measured before this rule existed: on the 128276 text
+#: fields this site's timelines show, none of these shapes occurs, so the
+#: rule's worth here rests on its shapes and its synthetic cases, not on what
+#: it found. The whole value is replaced, prefix included, so the by-name rule
+#: reads it as already masked and a value is counted once.
+TOKEN_SHAPES = (
+    # GitHub, "Behind GitHub's new authentication token formats" (2021): a
+    # ghp_/gho_/ghu_/ghs_/ghr_ prefix and 36 base62 characters; fine-grained
+    # personal access tokens are github_pat_ and 82 more (50-255 here errs
+    # toward hiding more).
+    ("github", r"gh[pousr]_", r"[A-Za-z0-9]{36}"),
+    ("github", r"github_pat_", r"[A-Za-z0-9_]{50,255}"),
+    # AWS IAM user guide, "Understanding unique ID prefixes": an access key ID
+    # is AKIA (long-term) or ASIA (temporary) and 16 upper-case letters or digits.
+    ("aws", r"AKIA|ASIA", r"[A-Z0-9]{16}"),
+    # OpenAI and Anthropic secret keys: sk- (sk-proj-, sk-ant-api03-, ...) and
+    # at least 20 more characters with a digit among them. The digit and the
+    # length keep a hyphenated word (``sk-learn``) out.
+    ("sk", r"sk-", r"(?=[A-Za-z0-9_\-]*[0-9])[A-Za-z0-9_\-]{20,}"),
+    # Hugging Face, "User access tokens": hf_ and a run of letters (34 in
+    # practice); both cases required, so a long lower-case name is not one.
+    ("huggingface", r"hf_", r"(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[a-z])[A-Za-z0-9]{30,}"),
+    # Slack API, "Token types": xoxb-, xoxp-, xoxa-, xoxo-, xoxr-, xoxs- and
+    # dash-separated groups, at least 20 characters after the prefix.
+    ("slack", r"xox[abposr]-", r"(?=[A-Za-z0-9\-]{20})[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+"),
+    # Google Cloud, "API keys": AIza and 35 characters.
+    ("google", r"AIza", r"[0-9A-Za-z_\-]{35}"),
+    # GitLab, "Personal access tokens" (token prefixes): glpat- and 20 characters.
+    ("gitlab", r"glpat-", r"[0-9A-Za-z_\-]{20,}"),
+    # A JSON Web Token, RFC 7519: header, payload and signature in base64url,
+    # dot-separated; header and payload are JSON objects, so each starts eyJ.
+    # One base64 JSON blob alone (``eyJhIjoxfQ==``) is not one.
+    ("jwt", r"eyJ", r"[A-Za-z0-9_\-]{5,}\.eyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{10,}"),
+)
+_TOKEN_SHAPE = re.compile(r"(?<![A-Za-z0-9_\-])(?:%s)(?![A-Za-z0-9_\-])" % "|".join(
+    "(?P<t%d>(?:%s)%s)" % (index, prefix, rest) for index, (_kind, prefix, rest) in enumerate(TOKEN_SHAPES)))
+#: Text without one of these cannot hold a shape: checked before the pattern runs.
+_TOKEN_NEEDLES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AKIA", "ASIA", "sk-", "hf_", "xox",
+                  "AIza", "glpat-", "eyJ")
 #: What a private, shared or link-local IPv4 address is shown as. A port after
 #: it stays: ``[ADDRESS]:22`` still says ssh, and that is most of what an
 #: error about it needs to say.
@@ -529,7 +628,10 @@ def key_blocks(text: str, tally: Counter | None = None) -> str:
     """``text`` with the content of every PEM private-key block (:data:`_KEY_BLOCK`) removed.
 
     The BEGIN line stays, so a reader sees that a key was there and of which
-    kind; so does the END line when the text has one.
+    kind; so does the END line when the text has one. An END line that no
+    BEGIN line opened (a text that keeps only the end of a key) hides what
+    precedes it back to the start of the text or to the END line before it,
+    and stays too.
     """
     if not text or "PRIVATE KEY" not in text:
         return text
@@ -539,7 +641,33 @@ def key_blocks(text: str, tally: Counter | None = None) -> str:
             tally[(KEY_BLOCK_CLASS, match.group(1))] += 1
         return "-----BEGIN %s-----%s%s" % (match.group(1), failure_text.REDACTED, match.group(3))
 
-    return _KEY_BLOCK.sub(swap, text)
+    text = _KEY_BLOCK.sub(swap, text)
+    # Then the END lines no BEGIN line opened: everything before each, back to
+    # the start of the text or to the END line before it, is the rest of a key.
+    pieces, last = [], 0
+    for match in _KEY_END.finditer(text):
+        closed = "-----BEGIN %s-----%s" % (match.group(1), failure_text.REDACTED)
+        before = text[last:match.start()]
+        if not before.endswith(closed) and before != failure_text.REDACTED:
+            if tally is not None:
+                tally[(KEY_BLOCK_CLASS, match.group(1))] += 1
+            before = failure_text.REDACTED
+        pieces.append(before + match.group(0))
+        last = match.end()
+    return "".join(pieces) + text[last:]
+
+
+def token_shapes(text: str, tally: Counter | None = None) -> str:
+    """``text`` with every credential of a published shape (:data:`TOKEN_SHAPES`) replaced whole."""
+    if not text or not any(needle in text for needle in _TOKEN_NEEDLES):
+        return text
+
+    def swap(match):
+        if tally is not None:
+            tally[(TOKEN_SHAPE_CLASS, TOKEN_SHAPES[int(match.lastgroup[1:])][0])] += 1
+        return failure_text.REDACTED
+
+    return _TOKEN_SHAPE.sub(swap, text)
 
 
 def private_addresses(text: str, tally: Counter | None = None) -> str:
@@ -592,7 +720,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     there; left out, only the private-range rule hides addresses. Addresses
     are tallied as ``(ADDRESS_CLASS, ...)``, apart from the by-name classes.
     A private key's PEM block is removed whole (:func:`key_blocks`), before
-    any cut, and tallied as ``(KEY_BLOCK_CLASS, label)``.
+    any cut, and tallied as ``(KEY_BLOCK_CLASS, label)``; so is a credential
+    of a published shape (:func:`token_shapes`), tallied as
+    ``(TOKEN_SHAPE_CLASS, kind)``.
     """
     text = str(text or "")
     if not text:
@@ -611,6 +741,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     # A key block by its markers, on the whole text and before any cut: the
     # END line may lie far beyond what is shown.
     out = key_blocks(out, tally)
+    # A credential of a published shape, likewise on the whole text: a cut
+    # could leave a prefix and half a token, which no shape matches.
+    out = token_shapes(out, tally)
     if site:
         # By value, like a secret, so before any cut: a cut cannot leave half
         # of a site's address behind.
@@ -687,6 +820,38 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             note(kind, name)
             return name + equals + failure_text.REDACTED + tail, over or match.end()
 
+        def dotted(match):
+            name, equals, value = match.group(1), match.group(2), match.group(3)
+            last = name.rsplit(".", 1)[-1]
+            # ``self.token=make_token(u)`` is a call, as for a plain assignment.
+            called = match.string[match.end():match.end() + 1] == "("
+            kind = None if called else masks(last, value)
+            if kind is None:
+                return match.group(0), match.end()
+            note(kind, name)
+            return name + equals + failure_text.REDACTED, match.end()
+
+        def netrc(match):
+            lead, gap, value = match.group(1), match.group(2), match.group(3)
+            if not lead.lstrip(" \t").startswith("login") and not (
+                    re.match(r"[ \t]*(?:\n|$)", match.string[match.end():])
+                    and _NETRC_KEYWORD.search(match.string)):
+                return match.group(0), match.end()
+            kind = masks("password", value)
+            if kind is None:
+                return match.group(0), match.end()
+            note(kind, "NETRC_PASSWORD")
+            return lead + gap + failure_text.REDACTED, match.end()
+
+        def yaml_field(match):
+            indent, name, colon, value = match.group(1), match.group(2), match.group(3), match.group(4)
+            kind = masks(name, value)
+            if kind is None:
+                return match.group(0), match.end()
+            note(kind, name)
+            opening, _inner, closing = _quoted(value)
+            return indent + name + colon + opening + failure_text.REDACTED + closing, match.end()
+
         def flag(match):
             name, gap, value = match.group(1), match.group(2), match.group(3)
             # ``--no-auth`` switches something off; the word after it is not its value.
@@ -759,7 +924,9 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
                 scheme = _SCHEME.match(rest)
                 value_at = scheme.end() if scheme else 0
                 words = rest[value_at:].split(None, 1)
-                first = words[0] if words else ""
+                # Without its quotes, as masks() reads a value: a quoted "[REDACTED]"
+                # is already masked, and two quote marks do not make "abcd" long enough.
+                first = _unquoted(words[0]) if words else ""
                 if (len(first) < failure_text.MIN_SECRET_LENGTH or first.startswith("$")
                         or first.startswith(failure_text.REDACTED)):
                     continue
@@ -787,8 +954,11 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             return match.group(1) + match.group(2) + ":" + failure_text.REDACTED + match.group(4)
 
         text = scan(_ASSIGNMENT, assignment, text)
+        text = scan(_DOTTED_ASSIGNMENT, dotted, text)
+        text = scan(_NETRC, netrc, text)
         text = scan(_FLAG, flag, text)
         text = scan(_FIELD, field, text)
+        text = scan(_YAML_FIELD, yaml_field, text)
         text = headers(text)
         text = _USER_FLAG.sub(user_flag, text)
         text = _USERINFO.sub(userinfo, text)
