@@ -2,7 +2,8 @@
 
 The rules (rsiplat.activity.block_rules) and what they read (rsiplat.activity.block_inputs) were measured
 on 2026-11-21 (round 3). These tests pin the two things that measurement depends on -- the rule table's
-bytes and the shape of what it reads -- and the switches that turn inference off when either moves.
+bytes and the shape of what it reads -- the input canary (rsiplat.activity.block_canary) that guards the
+chain in front of them, and the switches that turn inference off when any of it moves.
 No test here holds a recorded command: every input is made up.
 """
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from rsiplat import activity
-from rsiplat.activity import block_inputs, block_rules, inferred, read_run
+from rsiplat.activity import block_canary, block_inputs, block_rules, inferred, read_run
 from rsiplat.activity.__main__ import main
 
 T0 = 1794738827.0  # 2026-11-15T10:33:47Z
@@ -47,6 +48,35 @@ def test_the_rule_table_is_the_measured_one_with_only_the_listed_changes():
 
 
 # ------------------------------------------------------ what the rules read
+def test_block_inputs_holds_only_what_the_rules_read():
+    """Its sha256 binds what the rules read; nothing else may live in the file, so nothing else can move it.
+
+    A file that also held something else would have to change its registered sha256 when that thing changes,
+    and the byte comparison that lets a pure move through (docs/ACTIVITY.md) would no longer cover the file.
+    """
+    import ast
+
+    text = Path(block_inputs.__file__).read_text(encoding="utf-8")
+    shape = []
+    for index, node in enumerate(ast.parse(text).body):
+        if index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            shape.append(("docstring", ""))
+        elif isinstance(node, ast.ImportFrom):
+            shape.append(("from", "%s import %s" % (node.module, ", ".join(alias.name for alias in node.names))))
+        elif isinstance(node, ast.Import):
+            shape.append(("import", ", ".join(alias.name for alias in node.names)))
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            shape.append(("assign", ", ".join(item.id for item in getattr(target, "elts", [target]))))
+        elif isinstance(node, ast.FunctionDef):
+            shape.append(("def", node.name))
+        else:
+            shape.append((type(node).__name__, ""))
+    assert shape == [("docstring", ""), ("from", "__future__ import annotations"), ("import", "json"),
+                     ("assign", "INPUT_LIMIT"), ("assign", "OUTPUT_HEAD, OUTPUT_TAIL"),
+                     ("def", "arguments"), ("def", "call_inputs")]
+
+
 @pytest.mark.parametrize("row, expected", [
     ({"name": "bash", "target": "ls -la", "input": None, "output": {"text": "a\nb"}}, ("bash", "ls -la", {}, "a\nb")),
     ({"name": "read", "target": "/w/a.txt", "input": '{"file_path": "/w/a.txt", "limit": 5}', "output": None},
@@ -214,9 +244,18 @@ def test_a_display_limit_raised_or_lowered_does_not_change_an_inferred_answer(tm
 
 # --------------------------------------------------------------- the canary
 def test_the_canary_still_renders_as_it_did_when_the_rules_were_measured():
-    assert [label for label, *_ in block_inputs.CANARY] == list(block_inputs.CANARY_EXPECTED)
-    assert 6 <= len(block_inputs.CANARY) <= 10
-    assert inferred.canary_renders() == block_inputs.CANARY_EXPECTED
+    assert [label for label, *_ in block_canary.CANARY] == list(block_canary.CANARY_EXPECTED)
+    assert 6 <= len(block_canary.CANARY) <= 11
+    assert inferred.canary_renders() == block_canary.CANARY_EXPECTED
+
+
+def test_the_canary_lives_apart_from_what_the_rules_read():
+    """Updating the expected strings moves block_canary.py's sha256 and never block_inputs.py's."""
+    assert "CANARY" not in Path(block_inputs.__file__).read_text(encoding="utf-8").replace(
+        ":mod:`rsiplat.activity.block_canary`", "")
+    assert set(inferred.MEASURED["sources"]) == {"block_rules.py", "block_inputs.py", "block_canary.py"}
+    assert [module.__name__ for module in inferred.SOURCE_MODULES] == [
+        "rsiplat.activity.block_rules", "rsiplat.activity.block_inputs", "rsiplat.activity.block_canary"]
 
 
 def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_terms():
@@ -226,8 +265,9 @@ def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_term
     from rsiplat.redaction import SiteAddresses
 
     renders = inferred.canary_renders()
-    for label, _tool, arguments, _output in block_inputs.CANARY:
+    for label, _tool, arguments, _output in block_canary.CANARY:
         assert "madeUp" not in renders[label], label  # no made-up secret survives the chain
+        assert not any(value in renders[label] for value in block_canary.CANARY_SITE), label  # nor a site value
         if "--verbose" in json.dumps(arguments):  # an ordinary flag survives, unless it lies past the cut
             assert ("--verbose" in renders[label]) == (label != "command over 4000"), label
     assert len(json.loads(renders["command over 4000"])[1]) == 4000 + len("… (+134 chars)")
@@ -236,8 +276,9 @@ def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_term
     head, tail = output.split("\n… (1035 characters not shown) …\n")
     assert (len(head), len(tail)) == (3000, 1000)  # the measured head and tail
     tally = Counter()
-    for label, tool, arguments, output_text in block_inputs.CANARY:
-        reading = activity._Reading(Path("canary"), None, {block_inputs.CANARY_SECRET}, SiteAddresses({}, "t"), True)
+    for label, tool, arguments, output_text in block_canary.CANARY:
+        reading = activity._Reading(Path("canary"), None, {block_canary.CANARY_SECRET},
+                                    SiteAddresses(block_canary.CANARY_SITE, "t"), True)
         target, kind, more = activity.aim(arguments)
         reading.add(activity.TOOL, tool, at=0.0, engine="canary", target=target, target_kind=kind, input=more,
                     output=(output_text, len(output_text)))
@@ -246,7 +287,8 @@ def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_term
         tally.update(found)
     assert set(tally) == {("value",), ("credential", "API_TOKEN"), ("credential", "AUTHORIZATION"),
                           ("credential", "PASSWORD"), ("credential", "DB.PASSWORD"), ("token_shape", "sk"),
-                          ("credential", "NETRC_PASSWORD"), ("credential", "API_KEY")}
+                          ("credential", "NETRC_PASSWORD"), ("credential", "API_KEY"),
+                          ("address", "site:egress_proxy")}
 
 
 # ------------------------------------------------- version, canary and engine switches
@@ -279,9 +321,9 @@ def test_one_byte_changed_in_the_rule_table_turns_every_engine_off(tmp_path, mon
     data = bytearray(Path(block_rules.__file__).read_bytes())
     data[data.index(b"RULE_ID")] = ord(b"r")
     copy.write_bytes(bytes(data))
-    monkeypatch.setattr(inferred, "SOURCE_MODULES", (module_at("block_rules", copy), block_inputs))
+    monkeypatch.setattr(inferred, "SOURCE_MODULES", (module_at("block_rules", copy), block_inputs, block_canary))
     reached = reaching_the_check(monkeypatch)
-    off_everywhere(tmp_path, "inference off for dsh: the rule table changed after it was measured; "
+    off_everywhere(tmp_path, "inference off for dsh: block_rules.py changed after the rules were measured; "
                              "re-measure before turning it on")
     assert reached == [1]
 
@@ -289,9 +331,20 @@ def test_one_byte_changed_in_the_rule_table_turns_every_engine_off(tmp_path, mon
 def test_a_changed_input_module_turns_every_engine_off_too(tmp_path, monkeypatch):
     copy = tmp_path / "block_inputs.py"
     copy.write_bytes(Path(block_inputs.__file__).read_bytes() + b"\n")
-    monkeypatch.setattr(inferred, "SOURCE_MODULES", (block_rules, module_at("block_inputs", copy)))
+    monkeypatch.setattr(inferred, "SOURCE_MODULES", (block_rules, module_at("block_inputs", copy), block_canary))
     reached = reaching_the_check(monkeypatch)
-    off_everywhere(tmp_path, "inference off for dsh: the rule table changed after it was measured; "
+    # The reason names the file that changed, so nobody is sent to read the rule table for it.
+    off_everywhere(tmp_path, "inference off for dsh: block_inputs.py changed after the rules were measured; "
+                             "re-measure before turning it on")
+    assert reached == [1]
+
+
+def test_a_changed_canary_file_turns_every_engine_off_and_names_only_itself(tmp_path, monkeypatch):
+    copy = tmp_path / "block_canary.py"
+    copy.write_bytes(Path(block_canary.__file__).read_bytes() + b"\n")
+    monkeypatch.setattr(inferred, "SOURCE_MODULES", (block_rules, block_inputs, module_at("block_canary", copy)))
+    reached = reaching_the_check(monkeypatch)
+    off_everywhere(tmp_path, "inference off for dsh: block_canary.py changed after the rules were measured; "
                              "re-measure before turning it on")
     assert reached == [1]
 
@@ -313,7 +366,8 @@ def zipped(tmp_path: Path) -> Path:
 @pytest.mark.parametrize("where", [compiled_only, zipped, lambda tmp_path: tmp_path / "missing" / "block_rules.py"],
                          ids=["pyc-only", "zip", "missing"])
 def test_a_rule_source_that_cannot_be_read_turns_every_engine_off(tmp_path, monkeypatch, where):
-    monkeypatch.setattr(inferred, "SOURCE_MODULES", (module_at("block_rules", where(tmp_path)), block_inputs))
+    monkeypatch.setattr(inferred, "SOURCE_MODULES",
+                        (module_at("block_rules", where(tmp_path)), block_inputs, block_canary))
     reached = reaching_the_check(monkeypatch)
     assert inferred.check()["sources"]["block_rules.py"] is None
     off_everywhere(tmp_path, "inference off for dsh: the rule source files cannot be read, so their version "
@@ -323,7 +377,7 @@ def test_a_rule_source_that_cannot_be_read_turns_every_engine_off(tmp_path, monk
 
 
 def test_a_canary_that_renders_differently_turns_every_engine_off(tmp_path, monkeypatch):
-    monkeypatch.setitem(block_inputs.CANARY_EXPECTED, "netrc", block_inputs.CANARY_EXPECTED["netrc"] + " ")
+    monkeypatch.setitem(block_canary.CANARY_EXPECTED, "netrc", block_canary.CANARY_EXPECTED["netrc"] + " ")
     reached = reaching_the_check(monkeypatch)
     off_everywhere(tmp_path, "inference off for dsh: the input pipeline changed after the rules were measured")
     assert inferred.check()["canary_changed"] == ["netrc"]

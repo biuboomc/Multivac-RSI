@@ -19,10 +19,11 @@ rows are numbered afresh on every read, so a section is only ever matched to the
 
 The rules are on for an engine only when all of this holds, checked once per process (:func:`check`):
 the engine is one the rules were measured on (:data:`MEASURED`; the engine is the row's ``engine``, the
-field the measurement's sampling frame used); the rule table and :mod:`rsiplat.activity.block_inputs`,
-which says what the rules read, are byte for byte the files measured (sha256); and the input canary in
-``block_inputs`` still renders as it did, so the reading, redaction and cuts in front of the rules have
-not changed what they see. Anything else turns every engine off, a source file that cannot be read too.
+field the measurement's sampling frame used); the rule table, :mod:`rsiplat.activity.block_inputs`, which
+says what the rules read, and the input canary :mod:`rsiplat.activity.block_canary` are byte for byte the
+files measured (sha256, one per file); and the canary still renders as it did, so the reading, redaction
+and cuts in front of the rules have not changed what they see. Anything else turns every engine off, a
+source file that cannot be read too; a changed file is named in the reason.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ import json
 import re
 from pathlib import Path
 
-from rsiplat.activity import block_inputs, block_rules
+from rsiplat.activity import block_canary, block_inputs, block_rules
 
 SCHEMA = "multivac_rsi.activity.inferred.v1"
 UNKNOWN = "unknown"
@@ -40,16 +41,19 @@ NO_ENGINE = "(no engine)"
 #: The longest rule id put out; a longer one is cut and says so.
 RULE_LIMIT = 120
 
-#: What was measured (round 3, 2026-11-21): the sha256 of the two source files, the engines it qualified,
+#: What was measured (round 3, 2026-11-21): the sha256 of each source file, the engines it qualified,
 #: and what it counted. The rule table measured was the frozen rules_v3.py (sha256 3c0c57ccb112f744...);
 #: block_rules.py is that file with one docstring changed (tests/test_activity_inferred.py turns it back and
 #: checks the bytes). The sha256 binds the files to this record of a measurement, not to a measurement
-#: anyone ran: a commit that changes either file and this sha must bring a new measurement with it.
+#: anyone ran: a commit that changes block_rules.py or block_inputs.py and its sha must bring a new
+#: measurement with it. block_canary.py has its own sha so that updating the canary's expected strings moves
+#: only that one, with the rerun's output beside it (docs/ACTIVITY.md); it never blesses the other two.
 MEASURED = {
     "measured": "round3-20261121",
     "sources": {
         "block_rules.py": "47290b7222238ea6d41de5f457b273249707288929c2ca958cdc08b840d8dabb",
-        "block_inputs.py": "39c6e2ca446ef13f70db625bc87cd986a8771635aadfa46b0ae6412b34a44196",
+        "block_inputs.py": "f718df021f4cbd1e713cdfaae8a9d5f57bbae10c455faaee52516de82ed3280a",
+        "block_canary.py": "e1b624f11c04779c9e746e2d6c521ddb66acbe90c1e3b01553a45eae8bd5c2e9",
     },
     "engines": {"claude-code": True, "codex": True, "dsh": True, "opencode": True, "pi": True},
     #: Counts, not rates: per engine, the calls in the sampling frame; ``d1`` the calls the rules gave a block
@@ -77,7 +81,7 @@ OVERALL = ("Steps drawn dashed are inferred by rule (action-block v3), not recor
            "guessed.")
 PER_ENGINE = ("{engine}: inferred by rule (action-block v3), checked on a sample before being turned on. In this "
               "run, {unknown} of its {calls} calls were left unknown.")
-CHANGED = "inference off for {engine}: the rule table changed after it was measured; re-measure before turning it on"
+CHANGED = "inference off for {engine}: {files} changed after the rules were measured; re-measure before turning it on"
 PIPELINE = "inference off for {engine}: the input pipeline changed after the rules were measured"
 UNREADABLE = ("inference off for {engine}: the rule source files cannot be read, so their version cannot be "
               "checked")
@@ -85,7 +89,7 @@ NOT_MEASURED = "inference off for {engine}: not measured"
 SWITCHED_OFF = "inference off for {engine}: switched off in the measurement table"
 
 #: The modules whose source files the sha256 covers.
-SOURCE_MODULES = (block_rules, block_inputs)
+SOURCE_MODULES = (block_rules, block_inputs, block_canary)
 
 
 def source_shas(modules=None) -> dict[str, str | None]:
@@ -112,9 +116,9 @@ def canary_renders() -> dict[str, str]:
     from rsiplat.redaction import SiteAddresses
 
     renders = {}
-    for label, tool, arguments, output in block_inputs.CANARY:
-        reading = activity._Reading(Path("canary"), None, {block_inputs.CANARY_SECRET}, SiteAddresses({}, "canary"),
-                                    True)
+    for label, tool, arguments, output in block_canary.CANARY:
+        reading = activity._Reading(Path("canary"), None, {block_canary.CANARY_SECRET},
+                                    SiteAddresses(block_canary.CANARY_SITE, "canary"), True)
         target, target_kind, more = activity.aim(arguments)
         row = reading.add(activity.TOOL, tool, at=0.0, engine="canary", target=target, target_kind=target_kind,
                           input=more, output=(output, len(output)))
@@ -127,8 +131,8 @@ def canary_renders() -> dict[str, str]:
 def canary_changed() -> list[str]:
     """The canary calls whose rendering is not the expected one (empty when the chain is unchanged)."""
     renders = canary_renders()
-    return [label for label, _tool, _arguments, _output in block_inputs.CANARY
-            if renders.get(label) != block_inputs.CANARY_EXPECTED.get(label)]
+    return [label for label, _tool, _arguments, _output in block_canary.CANARY
+            if renders.get(label) != block_canary.CANARY_EXPECTED.get(label)]
 
 
 def _check() -> dict:
@@ -139,7 +143,9 @@ def _check() -> dict:
     if any(sources.get(name) is None for name in measured):
         off = UNREADABLE
     elif any(sources.get(name) != sha for name, sha in measured.items()):
-        off = CHANGED
+        # Named, so whoever changed block_inputs.py is not sent to read the rule table.
+        changed = sorted(name for name, sha in measured.items() if sources.get(name) != sha)
+        off = CHANGED.replace("{files}", " and ".join(changed))
     else:
         canary = canary_changed()
         off = PIPELINE if canary else None
