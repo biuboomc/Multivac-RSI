@@ -250,8 +250,10 @@ write, and how to submit.
 
 You improve one program. It is given one problem instance directory and writes
 one output file; a checker that is not yours scores the output. Lower is
-better: the score is the objective the checker reports, divided by the
-reference value for that instance, averaged over the instances of the split.
+better: one instance scores `(objective - reference) / |reference|`, the gap
+between the objective the checker reports and the best known value for that
+instance, and the split's score is the mean of those. Zero means you matched
+the best known value; a negative score means you beat it.
 
 The instances in `dev/instances` and the checker in `dev/checker` are yours to
 run as often as you like. The instances your submissions are scored on, and the
@@ -309,7 +311,7 @@ that variable in the shell you launch from.
 | `source/instances/<id>/items.json` | one instance | any files you like, any names; the program is given the **directory** as its first argument |
 | `source/checker/check.py` | the checker | print **one** JSON object on stdout: `{{"feasible": true, "objective": <number>}}`, or `{{"feasible": false, "reason": "…"}}`. Nothing else is read |
 | `source/references.json` | one number per instance id | the **best known** value for that instance — what this run's metric compares against. Not your program's own output: a reference equal to it scores 0 and the Agent can only tie |
-| `package/baseline/solve.py` | the program the Agent starts from | read the instance directory (argv[1]), write the output file at argv[2]. Its name is fixed by `solver.output` in `run_config.json` (here `picked.json`) and capped by `max_output_mb` |
+| `package/baseline/solve.py` | the program the Agent starts from | read the instance directory (argv[1]), write the output file at argv[2]. Its name is fixed by `solver.output` in `run_config.json` (here `picked.json`) and capped by `max_output_mb`. Renaming it means editing that one field and nothing else — no other generated file names the output |
 
 The metric is `relative_gap`, minimising: one instance scores
 `(objective - reference) / max(|reference|, scale_floor)`, capped at
@@ -319,23 +321,45 @@ legitimately be 0 wants `ratio` or `objective` instead — `ratio` refuses a zer
 reference outright. The four modes are listed in the skill's
 task-and-evaluation reference.
 
+Check the references **per instance**, not on the mean. A mean comfortably
+above zero hides individual instances whose reference is exactly what your own
+program achieves, and on those the best any attempt can do is tie — so they
+dilute every comparison the run makes while looking like ordinary instances.
+`check_task_bundle.py` prints the per-instance map and flags the ones at zero.
+
 Then fix the three lists in `run_config.json` under
 `task_setup.options.evaluation.options.splits` so every instance id you created
 appears in exactly one split, and re-run step 1. An id in two splits is
-refused; an id with no reference value is refused.
+refused; an id with no reference value is refused. That field is **either** the
+mapping written here **or** a string naming a file under `source/` (a
+`splits.json`) — one or the other, not both, and the string form is what keeps
+the split assignment under the source digests.
+
+`dev` has to be drawn from the same distribution as the other two. It is the
+only split the Agent can run itself, so it is where every idea it has comes
+from; instances that are easier, smaller or differently shaped than the scored
+ones train it to improve something you are not measuring. The split sizes need
+not match.
 
 **Bring more instances than this ships.** Four per split keeps the placeholder
 fast; it is far too few for the mean of a held-out split to distinguish anything.
 Aim for enough that the spread of your metric across instances is small beside
 the difference you would act on — the platform's own solver tasks use dozens,
-sharded 3–8 ways, and the user manual quotes the measured spreads for two of
-them.
+and the user manual quotes the measured spreads for two of them. Two knobs
+follow from the count, and nothing checks either: evaluation concurrency, which
+is `task_setup.options.evaluation.options.shards` (an integer 1–64, default 1,
+each shard a lease of its own), and the budget — raising the count multiplies
+the work in every evaluation, so revisit `task_spec.json`'s `wall_s` and
+`lease_count`, and `solver.time_limit_s` if your instances grew.
 
 Edit `package/opening_brief.md` so it describes your problem: it is the first
 part of what the Agent reads (the package's own brief always is, unless
 `agent.package_brief` is set to false; anything listed in
 `task_setup.options.agent.brief` is appended after it). A brief about someone
-else's problem is the fastest way to waste a run.
+else's problem is the fastest way to waste a run. **Read its scoring paragraph
+too, not only the problem description**: it states the metric in words, so if
+you change `metric` away from `relative_gap` and leave that paragraph alone,
+the Agent optimises against a rule the Host is not using.
 
 ## 4. Launch
 

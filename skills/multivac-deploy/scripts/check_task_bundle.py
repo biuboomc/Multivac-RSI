@@ -262,8 +262,13 @@ def main(argv=None):
             # everywhere. Nothing is wrong with the configuration and the task
             # cannot be improved -- the best a candidate can do is tie.
             scored = [outcome for outcome in results if outcome["instance"] in scores]
+            # Only for the modes that put the reference in the score. In
+            # ``objective`` mode the reference is not read at all, so a
+            # reference equal to the objective says nothing about headroom.
+            uses_reference = metric.get("score", "relative_gap") != "objective"
             matched = [outcome for outcome in scored
-                       if isinstance(outcome.get("report", {}).get("objective"), (int, float))
+                       if uses_reference
+                       and isinstance(outcome.get("report", {}).get("objective"), (int, float))
                        and float(outcome["report"]["objective"])
                        == float(references[outcome["instance"]])]
             if scored and len(matched) == len(scored):
@@ -273,6 +278,23 @@ def main(argv=None):
                     " measure nothing. Either references.json holds this program's own output"
                     " rather than the best known value, or the problem as stated has no headroom."
                     % args.split)
+            # The same thing on some instances and not others, which the mean
+            # hides: a split whose mean reference score is comfortably above
+            # zero can still carry instances where the reference is exactly
+            # what this program achieves. Those contribute a tie to every
+            # attempt the Agent makes, so they dilute the comparison the whole
+            # run exists to make, and they look like ordinary instances in
+            # every other output. Found by a reader who had to read
+            # reference_scores by hand to see it.
+            elif matched:
+                problems.append(
+                    "the reference program already achieves the reference value on %d of the %d"
+                    " scored instances of the %r split (%s), so on those the best a candidate can"
+                    " do is tie. The mean does not show this. Either those references are this"
+                    " program's own output rather than the best known value, or those instances"
+                    " have no headroom and belong out of the split."
+                    % (len(matched), len(scored), args.split,
+                       ", ".join(sorted(outcome["instance"] for outcome in matched))))
 
     summary = {
         "run_config": str(config_path),

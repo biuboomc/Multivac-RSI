@@ -95,9 +95,8 @@ Then pick a backend:
 
 - **`local`** — processes beside the controller. Good for checking a bundle, and
   **it cannot start a `configured` run**: it shares the controller's filesystem,
-  enforces no network isolation (so a run on it must set the evaluation plugin's
-  `require_offline: false`), and offers no Host-visible shared mount, which is
-  what a configured task setup seeds the Agent's workspace in. Measured, after
+  enforces no network isolation, and offers no Host-visible shared mount, which
+  is what a configured task setup seeds the Agent's workspace in. Measured, after
   every check passed: `local_process` →
   `worker_ready task setup requires compute_worker transport`; switch the
   transport → `BackendError: compute backend has no Host shared mount
@@ -118,6 +117,14 @@ Then pick a backend:
   [references/backends.md](references/backends.md). Do not fake one of the three
   above to stand in for your scheduler.
 
+One line this decides for you, whichever of the three you pick: the evaluation
+plugin's `require_offline`. It asks the backend for `protected_runtime` **and**
+`NetworkMode.NONE`, and only `rjob` declares both — so on `local` or `docker` a
+run has to set it false, and the refusal if you do not is
+`solver-checker requires protected offline execution`. False is what lets a
+candidate reach the network while it is being scored, so it is a thing to say
+out loud rather than a default to inherit.
+
 The probe's `recommendation` is a recommendation. It cannot see your
 scheduler's policy, your isolation requirements or who else uses the machine.
 When it says `local`, it has also told you how far you can get, and that is
@@ -137,11 +144,19 @@ this is already done: run the second line as the success test and write nothing.
 
 ```bash
 PYTHONPATH=src python3 -m rsiplat.snapshot_metadata .
-python3 -m pytest -x tests/test_plugin_selection.py
+python3 -m pytest -x -p no:cacheprovider --basetemp=<a directory of your own> \
+    tests/test_plugin_selection.py
 ```
 
 Success: the first writes `src/rsiplat.egg-info/entry_points.txt` and more, and
 the second passes.
+
+The two pytest flags are the same courtesy as `PYTHONDONTWRITEBYTECODE`, for the
+same reason: without them pytest writes a `.pytest_cache` into the checkout you
+are borrowing, and its temporary files land in a shared default path that
+another suite running on the machine is already using. Use them on every pytest
+command in a checkout that is not yours, and keep the base temp path short — a
+long one has made a test fail on the path length alone.
 
 `src/rsiplat.egg-info` is build output and git-ignored, so a fresh clone or
 worktree does not have it. Without it the distribution is invisible,
@@ -149,7 +164,10 @@ worktree does not have it. Without it the distribution is invisible,
 errors during collection in a way that looks like broken code. Do not reach for
 `pip install -e .` to produce it.
 
-Run the whole suite (`python3 -m pytest`) when you have the minutes; it needs
+Run the whole suite (`python3 -m pytest`, with the same two flags) when you have
+the minutes, and check first that nobody else on the machine is running one —
+two suites at once make the timing-sensitive tests fail for neither party's
+reason. It needs
 `pytest>=8` and uses local stand-ins only -- no cluster, no model. Do not add
 `-q`: the configuration already omits it and a second one hides the result line.
 
@@ -193,9 +211,12 @@ The first prints `site profile loads`. The leak check exits 0. The third prints
 nothing -- a site file inside the checkout is the pre-2026-11 location and
 should not be created again.
 
-Also install the pre-push guard, which is what stops a site value from leaving
-the machine by accident — unless this checkout is not yours, since it writes
-`core.hooksPath`, which every worktree of the repository shares:
+One thing is left, and the decision comes before the command: the pre-push guard
+is what stops a site value from leaving the machine by accident, and installing
+it writes `core.hooksPath`, which every worktree of the repository shares. So
+install it on a checkout that is yours, and on one you are borrowing do not —
+you would be changing the owner's git configuration, and `git config --get
+core.hooksPath` printing nothing is not permission.
 
 ```bash
 scripts/install_git_hooks.sh          # --vendor if this repository has worktrees
@@ -221,8 +242,6 @@ configuration of one that exists.
 
 ### Step 4a — Generate a bundle, then replace the placeholder problem
 
-Read `--help` first; the flags carry their own caveats.
-
 ```bash
 python3 -I skills/multivac-deploy/scripts/new_cpu_task.py --help
 python3 -I skills/multivac-deploy/scripts/new_cpu_task.py \
@@ -235,16 +254,22 @@ python3 -I skills/multivac-deploy/scripts/new_cpu_task.py \
 Success: it prints the paths it wrote, exits 0, and `~/my-task/NEXT_STEPS.md`
 exists. Three fields in that output are the point of reading it:
 
-- **`can_start`** — `false` for `--backend local`, for the reason in step 1. For
-  a bundle that can start, pass `--backend docker --worker-image
-  <name@sha256:…> --advertise-host <an address the container can dial>`; the
-  image must be one the daemon can run and must carry the harness binary.
+- **`observed_ceiling`** — how far a bundle of this shape has been seen to get
+  on the backend you asked for. For `--backend local` it reads `checks pass; the
+  controller refuses to start`, for the reason in step 1. For a bundle that can
+  start, pass `--backend docker --worker-image <name@sha256:…>
+  --advertise-host <an address the container can dial>`; the image must be one
+  the daemon can run and must carry the harness binary.
 - **`reference_headroom`** — what the reference program leaves on the table, per
   split. Above zero is the only reason the placeholder problem is worth running
   at all.
 - **`instances`** — twelve, four per split, which keeps the placeholder fast and
   is far too few for a held-out mean to distinguish anything. Your own task
-  wants more; see `NEXT_STEPS.md`.
+  wants more; see `NEXT_STEPS.md`. Two things follow from the count and nothing
+  checks either: `task_setup.options.evaluation.options.shards` (1–64, default
+  1) is how many leases an evaluation splits across, and the budget in
+  `task_spec.json` (`wall_s`, `lease_count`) sized for twelve instances is not
+  sized for ninety.
 
 `--harness` has to be a harness that will actually be there at run time: for
 `--backend local` that means a binary on **this** machine's PATH (step 1's
@@ -274,17 +299,27 @@ is meaningless with a zero reference, and `ratio` refuses one outright.
 
 Then edit `run_config.json`'s
 `task_setup.options.evaluation.options.splits` so every instance id you created
-is in **exactly one** of `dev` / `validation` / `test`, and rewrite
-`package/opening_brief.md` to describe your problem. That file is the first part
-of what the Agent reads -- the package's own brief always is, unless
-`agent.package_brief` is set to false, and whatever
+is in **exactly one** of `dev` / `validation` / `test`. That field is either the
+mapping itself or a string naming a file under `source/` — one form or the
+other, never both, and the string form is what brings the split assignment under
+the source digests.
+
+Then rewrite `package/opening_brief.md` to describe your problem. That file is
+the first part of what the Agent reads -- the package's own brief always is,
+unless `agent.package_brief` is set to false, and whatever
 `task_setup.options.agent.brief` lists is appended after it. A brief about
-someone else's problem wastes the whole run.
+someone else's problem wastes the whole run. Read its **scoring** paragraph as
+well as its problem description: the brief states the metric in words, so a
+reader who rewrites the problem and leaves that paragraph behind has told the
+Agent to optimise a rule the Host is not using.
 
 Which split is which matters more than it looks:
 
-- `dev` is staged into the Agent's workspace. It is the only thing it can run
-  itself.
+- `dev` is staged into the Agent's workspace, as `dev/instances` and
+  `dev/checker` (the plugin copies them there and `.rsi/inventory.json` names
+  both paths). It is the only thing it can run itself — so it has to be drawn
+  from the same distribution as the other two, or the Agent spends the run
+  improving something you are not measuring. Sizes need not match.
 - `validation` scores its submissions. It is the number it optimises against.
 - `test` is scored once, at the end, on the selected candidate and on the
   reference program. It is the only number that answers "did this improve".
@@ -301,7 +336,9 @@ python3 -I skills/multivac-deploy/scripts/check_task_bundle.py ~/my-task/run_con
 python3 -I skills/multivac-deploy/scripts/check_task_bundle.py ~/my-task/run_config.json --split test
 ```
 
-Success: `"ok": true` and an empty `problems`, all three times.
+Success: `"ok": true` and an empty `problems`, all three times. The first call
+has no `--split` and runs `dev`; the three together cover every split, so you do
+not owe a fourth.
 
 It runs your reference program and your checker exactly as the Host will, and
 reports what the Host would score. It imports nothing from the platform and
@@ -323,7 +360,16 @@ Read the result, do not just read the exit status:
   `relative_gap` of 0 on every instance — there is nothing to beat and the best
   a candidate can do is tie. The second is the easier mistake: it happens
   whenever `references.json` holds your own program's output instead of the best
-  known value, and it looks exactly like a configuration that works.
+  known value, and it looks exactly like a configuration that works;
+- `reference_scores` is the same number **per instance**, and it is worth reading
+  even when `problems` is empty. A mean comfortably above zero can hide
+  individual instances whose reference is exactly what the reference program
+  achieves; on those the best any attempt can do is tie, so they dilute every
+  comparison the run makes while looking ordinary everywhere else. The checker
+  names them when some are affected and not all — but it can only catch the ones
+  that *tie*. A reference that is merely weak, a percent away from what your own
+  program does, is indistinguishable from a good one here, and the only thing
+  that settles it is work on the problem itself.
 
 ## Step 5 — Choose the Agent's harness, model, budget and freedoms
 
@@ -386,6 +432,34 @@ the key works, and a launch refused there prints `"check_ok": true` and exits
 **1**, having started nothing. A reader grading on the field alone scores a
 refused launch as a pass.
 
+Four things about these three commands that their output does not show. Each one
+was measured on a real configuration, not read off the code:
+
+- **None of them reads the key's value**, and they disagree about whether it has
+  to exist. `--check` does not look at the variable at all: it passes with
+  `RSI_DRIVER_KEY` entirely unset. `--check-plugins` requires it to be *set*,
+  and refuses with `the controller environment lacks RSI_DRIVER_KEY (required by
+  agent.driver api_key_env)`. Neither reads what is in it —
+  `RSI_DRIVER_KEY=placeholder` passes both — so a dry run costs nothing and
+  proves nothing about the key.
+- **The third can pass where the second refuses.** `launch_example.py` runs that
+  same `--check-plugins` in a shell that has sourced the site profile's
+  environment script, so a key the site profile supplies through
+  `credential_files` is present there even when your own shell has none. Do not
+  read a passing `--check-only` as proof that your shell is set up to launch.
+- **`python3 -m rsiplat.run_config` does not bind `{site:NAME}`.** Only
+  `launch_example.py` does. So a configuration reaching for a site value is
+  checkable with the third command and not with the first two — if you point
+  `run_dir` or `artifact_object_store` at a site value rather than an absolute
+  path, expect the first two to refuse what the launcher accepts.
+- **`--check-only` writes outside your own directory, though less than it looks.**
+  It archives the commit into the site profile's `snapshots_root`, and that
+  snapshot stays — on a shared deployment it is the deployment's storage, not
+  yours. The `launch` path it prints is where a record *would* go: `"recorded":
+  false` in the same output says none was written, and the check itself runs in a
+  temporary directory that is removed. Measured: no record directory and no
+  staging leftovers, one snapshot directory.
+
 What each one proves, and what it does not:
 
 | Command | Does | Does not |
@@ -436,6 +510,17 @@ python3 -m rsiplat.runs --list                  # one table, then exit
 python3 -m rsiplat.runs                         # the console
 python3 -m rsiplat.monitoring.server --runs-root <runs_root> --port 8765   # read-only, loopback
 ```
+
+The run console shows the text of commands executed on the compute, the Agent's
+`lease.exec` requests included. It redacts first, and that redaction is
+**best-effort, not a guarantee** — a key in a slot whose name does not read like
+a credential reaches the screen, and a `[REDACTED]` on a line does not mean the
+line is clean. So treat the screen as carrying sensitive material, and do not
+hand a screenshot to anyone on the assumption that it is safe. The rules and
+what has been measured to slip through are in
+[known issues](../../docs/KNOWN_ISSUES.md), item 14, and in
+[Monitor console](../../docs/MONITOR_CONSOLE.md). Say this to whoever you set
+the console up for; it is not obvious from looking at it.
 
 Success for a first run is not a good score. It is: the reference program was
 evaluated, the Agent submitted at least once and read the feedback, a candidate

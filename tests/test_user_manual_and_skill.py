@@ -23,8 +23,23 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = REPO / "skills/multivac-deploy"
-PAGES = ["docs/USER_MANUAL.md"] + sorted(
-    str(path.relative_to(REPO)) for path in SKILL.rglob("*.md"))
+
+
+def own(paths):
+    """The skill's own files, not the tooling's.
+
+    A dot-prefixed sibling is something a tool left here -- an editor backup, or
+    the ``._name`` AppleDouble that an archive written on macOS unpacks beside
+    every file. These globs are deliberately an enumeration of the universe, so
+    without this filter such a file is collected as a page of the skill and
+    fails tests about content it does not have.
+    """
+    return sorted(path for path in paths if not path.name.startswith("."))
+
+
+PAGES = ["docs/USER_MANUAL.md"] + [
+    str(path.relative_to(REPO)) for path in own(SKILL.rglob("*.md"))]
+SCRIPTS = own((SKILL / "scripts").glob("*.py"))
 EXTERNAL = ("http://", "https://", "mailto:")
 #: ``python3 -I skills/.../x.py`` and ``scripts/x.py`` as a page spells them.
 SCRIPT = re.compile(r"(?:^|[\s`(])((?:skills|scripts)/[\w./-]+\.(?:py|sh))")
@@ -51,7 +66,7 @@ def test_the_manual_and_the_skill_are_both_present():
     """Neither half of this delivery is useful without the other."""
     assert (REPO / "docs/USER_MANUAL.md").is_file()
     assert (SKILL / "SKILL.md").is_file()
-    assert sorted(path.name for path in (SKILL / "scripts").glob("*.py")) == [
+    assert [path.name for path in SCRIPTS] == [
         "check_task_bundle.py", "new_cpu_task.py", "probe_environment.py"]
     assert len(PAGES) >= 5, PAGES
 
@@ -156,7 +171,7 @@ def test_every_repository_script_named_exists(page):
     assert looked_at >= 0  # the total across pages is pinned separately
 
 
-@pytest.mark.parametrize("script", sorted((SKILL / "scripts").glob("*.py")))
+@pytest.mark.parametrize("script", SCRIPTS)
 def test_each_skill_script_runs_under_python3_dash_i(script):
     """``-I`` ignores PYTHONPATH, so a script that imports the platform cannot use it.
 

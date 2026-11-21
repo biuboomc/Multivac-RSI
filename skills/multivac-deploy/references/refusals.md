@@ -11,7 +11,7 @@ breaking a known-good bundle one way at a time.
 
 | It says | What is wrong | Fix |
 |---|---|---|
-| `the controller environment lacks RSI_DRIVER_KEY (required by agent.driver api_key_env) -- the run would fail when that code first reads it. Export it before launching (the site profile's credential_files, or the launching shell)` | the configuration names a variable that is not set | export it, or point the site profile's `credential_files` at a file holding it |
+| `the controller environment lacks RSI_DRIVER_KEY (required by agent.driver api_key_env) -- the run would fail when that code first reads it. Export it before launching (the site profile's credential_files, or the launching shell)` | the configuration names a variable that is not set. `--check-plugins` and a launch refuse; plain `--check` does not look at the variable at all, and `launch_example.py` runs its check with the site profile's environment sourced, so it can pass where `--check-plugins` in your own shell refuses | export it, or point the site profile's `credential_files` at a file holding it |
 | `no site profile for this machine, and --site names none. put this deployment's profile at <config>/rsiplat/site.json (cp examples/sites/example.json there and fill it in), name one with RSIPLAT_SITE_PROFILE=/path/to/site.json, or -- on a machine that has no site values -- record that: touch <config>/rsiplat/no-site-profile` | `launch_example.py` found no site profile | write the profile. **The third option does not work for launching**: the marker satisfies the leak check, and the launcher reads only whether a profile was found |
 | `agent runner image '{site:user_images}@sha256:…' still carries the unbound site placeholder {site:user_images}. A launch fills it from the site profile's values; add that name to this machine's site profile, or pass the reference directly` | a `{site:NAME}` the profile has no `values` entry for | add the name under `values`, or run through `launch_example.py`, which is what binds them. `python3 -m rsiplat.run_config` does not bind site values |
 | `… needs the site profile's values.X` / `unbound placeholders` | same cause, other field | same |
@@ -47,6 +47,7 @@ All three of these **passed**:
 | an unknown key in `compute.options` | when the backend factory is called with it |
 | a harness that is not installed where the Agent will run | the run's first turn: `unknown harness` for a name outside the registry, and a missing binary for a name inside it. Checks do not import engines |
 | a task with no headroom — a reference program that already achieves every reference value | never. The run completes and every score is 0 |
+| the same on *some* instances only | never, and the mean hides it: those instances contribute a tie to every attempt, so they dilute the held-out comparison while looking ordinary. `check_task_bundle.py` names them |
 
 That is what "a check is a floor, not a verdict" means concretely: a check
 validates the configuration and imports the selected plugins, and does not

@@ -115,7 +115,17 @@ saturates at `p` — and makes `ratio` refuse outright, so an objective that can
 legitimately be zero wants `objective` mode or a shifted objective. And a
 reference equal to what your reference program already achieves scores 0 on
 every instance: nothing is wrong with the configuration, and nothing can be
-improved.
+improved. Per instance it is the same trap and harder to see — an instance whose
+reference the baseline already reaches contributes a tie to every attempt, and
+the split's mean looks healthy.
+
+Three other `options` keys that the instance count decides:
+`shards` (an integer 1 to 64, default 1) is how many leases one evaluation runs
+concurrently, each taking every n-th instance; `solver.time_limit_s` and
+`checker.timeout_s` are per instance, and an instance that overruns scores
+`infeasible_score`. None of them is checked against the budget, so a count
+raised tenfold wants `task_spec.json`'s `wall_s` and `lease_count` looked at
+again.
 
 Selected by `task_setup.plugin: "configured"` with
 `options.evaluation.plugin: "solver-checker"`.

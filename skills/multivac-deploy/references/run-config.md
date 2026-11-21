@@ -79,8 +79,14 @@ platform deploys is configured separately under `driver_service`.
 `api_protocol` is `chat_completions`, `responses` or `messages`, and
 `output_limit_parameter` names the matching field. `api_key_env` is the **name**
 of a variable; the value comes from the launching shell or from a file the site
-profile's `credential_files` names, and it never enters the configuration, the
-ledger or the trajectory.
+profile's `credential_files` names, and the platform does not write it into the
+configuration, the launch record or the ledger.
+
+That is a statement about what the platform writes, not a guarantee that no
+secret is ever in those files. The ledger records the text of commands executed
+on a lease, including the ones the Agent asked for — so a secret the Agent puts
+on a command line is in the ledger, and the run console's redaction of that text
+is best-effort. See [known issues](../../../docs/KNOWN_ISSUES.md), item 14.
 
 `driver_transport.kind: "budgeted_proxy"` is the recommended shape: the Agent's
 model requests go through a metering proxy on the controller, the tokens count
@@ -101,7 +107,7 @@ For `plugin: "configured"`:
 | `sources` | named source directories, with optional `files` digests to pin |
 | `agent.brief` | which package files become the Agent's brief |
 | `agent.inventory` | what `.rsi/inventory.json` tells the Agent: candidate kind, where its work is, how to submit |
-| `workspace` | what is seeded into the Agent's workspace and what is writable |
+| `workspace` | what is seeded into the Agent's workspace and what is writable. The *evaluation plugin* stages its own paths on top of this: `solver-checker` copies the agent-visible split and the checker in as `dev/instances` and `dev/checker`, and names both in `.rsi/inventory.json`, so a brief may point the Agent at them without `workspace.seed` mentioning them |
 | `references` | the baseline candidates the final protocol re-measures |
 | `final` | which candidates the final evaluation scores, on which split, and a one-line `report.scope` |
 | `probe` | an unbilled level, when the task has one |

@@ -72,10 +72,26 @@ Do not use `pip install -e .` as a way to produce it, and do not use
 `UNKNOWN-0.0.0` silently and exits 0.
 
 **Do not add `-q` to pytest.** The configuration already omits it; a second one
-becomes `-qq` and hides even the `N passed` line.
+becomes `-qq` and hides even the `N passed` line. On a checkout that is not
+yours, add `-p no:cacheprovider --basetemp=<a short path of your own>`: the
+first keeps a `.pytest_cache` out of someone else's tree, the second keeps your
+temporary files out of the default path another suite may be using — and check
+that nobody else is running a suite before you start one, since two at once fail
+each other's timing-sensitive tests.
 
 **The suite touches nothing real.** Local stand-ins and mock backends only: no
 cluster, no model, no network. The rules are in [test safety](TEST_SAFETY.md).
+
+Every command on this page was run on a clean checkout before it was written
+down, with one exception marked here: the `pip install` line above. The machine
+these were checked on already had pytest 9.1.1, and installing a package to
+confirm the line would have changed that machine rather than checked the line.
+What *was* confirmed is the requirement — the suite runs on pytest 9.1.1, and
+the version floor comes from the README's own quick start. Likewise
+`scripts/install_git_hooks.sh` in §2 and the SSH tunnel in §7 are quoted from
+the [deployment guide](DEPLOYMENT_GUIDE.md) rather than run: the first writes a
+`core.hooksPath` every worktree of the repository shares, and the second had
+nothing to tunnel to.
 
 Then check a committed configuration. This one needs no site values at all,
 which makes it the right first command on a machine that has nothing set up:
@@ -404,8 +420,13 @@ the Host-only image, dependency lock and fingerprint. With
 The `solver-checker` plugin names them `dev`, `validation`, `test`, and which is
 which matters more than it looks:
 
-- **`dev`** is staged into the Agent's workspace. The only instances it can run
-  itself.
+- **`dev`** is staged into the Agent's workspace, as `dev/instances` and
+  `dev/checker` — the plugin copies them there itself and names both paths in
+  `.rsi/inventory.json`, so a brief may point at them without
+  `workspace.seed` listing them. The only instances the Agent can run itself,
+  which is why they have to be drawn from the same distribution as the other
+  two: a `dev` split that is easier, smaller or differently shaped teaches it to
+  improve something you are not measuring. The three sizes need not match.
 - **`validation`** scores its submissions. The number it optimises against.
 - **`test`** is scored once, at the end, on the selected candidate *and* on the
   reference re-measured in the same run. The only number that answers "did this
@@ -419,8 +440,19 @@ out.
 decides whether your run can conclude anything.** A held-out mean over a handful
 of instances cannot distinguish two candidates; the measured spreads at the end
 of §8 are what that looks like in numbers. The platform's own solver tasks use
-dozens of instances, sharded three to eight ways. Bring enough that the spread
-of your metric across instances is small beside the difference you would act on.
+dozens of instances, sharded three to eight ways
+(`options.shards`, an integer 1 to 64). Bring enough that the spread of your
+metric across instances is small beside the difference you would act on.
+
+Nothing then re-checks the budget for you. Raising the count multiplies the work
+in every evaluation, and `task_spec.json`'s `wall_s` and `lease_count`, and the
+per-instance `solver.time_limit_s`, were sized for the count you started with.
+
+**Check the references per instance, not on the mean.** An instance whose
+reference value is exactly what your reference program already achieves
+contributes a tie to every attempt the Agent makes — it dilutes the comparison
+the run exists to make, and looks like an ordinary instance everywhere else.
+A split mean comfortably above zero hides any number of them.
 
 **A better feedback score is not a better task score.** On the platform's own
 `epfl-lut6-synthesis` task, in a paired comparison, the arm that won the
@@ -622,6 +654,19 @@ bills one minimal completion against `agent.driver` and refuses the launch if
 the key cannot bill; `--no-probe-driver` skips that, making the run's first turn
 the first thing to try the credential.
 
+Four measured facts about those first three lines, none of them visible in their
+output. Plain `--check` does not look at `RSI_DRIVER_KEY` at all and passes with
+it unset; `--check-plugins` requires the variable to be *set* and refuses with
+`the controller environment lacks RSI_DRIVER_KEY (required by agent.driver
+api_key_env)`; neither reads the value, so a placeholder passes both. And
+`--check-only` runs that same check in a shell that has sourced the site
+profile's environment, so a key the profile supplies through `credential_files`
+is there even when your own shell has none — which means the third line can pass
+where the second refuses, and a passing `--check-only` is not evidence that your
+shell is ready to launch. `--check-only` also leaves the commit snapshot behind
+under `snapshots_root`; the `launch` path it prints is where a record *would* go,
+and the `"recorded": false` beside it says none was written.
+
 Useful arguments: `--site` for another profile, `--check-only`, `--patch
 <fragment>` (repeatable, applied in order), `--parent-run`, `--from-node`.
 Launching a committed example instead of your own file is the same command with
@@ -642,6 +687,19 @@ python3 -m rsiplat.runs --web       # the same facts as a page, loopback only
 Without `--runs-root` these read the site profile's `runs_root`; pointed at a
 directory that is not there, they refuse with `runs root not found: <path>`
 rather than showing an empty table.
+
+**Treat whatever is on that screen as carrying sensitive material.** The run
+console shows the text of commands the platform executed on your compute,
+including the ones the Agent asked for. That text goes through a redaction pass
+first, and the pass is **best-effort, not a guarantee**: it removes key values
+the rendering process itself happens to hold, and it blanks a slot whose *name*
+reads like a credential. A key in a slot whose name does not read that way, or a
+bare key with no name beside it, reaches the screen unchanged — and a
+`[REDACTED]` appearing on a line does not mean that line is clean. The exact
+rules, what has been measured to slip through, and how likely each shape is, are
+in [known issues](KNOWN_ISSUES.md), item 14; the console's own page is
+[Monitor console](MONITOR_CONSOLE.md). Read those before you screenshot a
+console for anyone, and do not assume a screenshot is safe to share.
 
 The web console has four screens — `runs`, `tasks`, `compare`, `storage` — and
 is **read-only unless you say otherwise**. Each write is a separate permission,
