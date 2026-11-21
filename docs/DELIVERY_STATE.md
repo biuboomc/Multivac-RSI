@@ -345,7 +345,7 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 - 控制机 `/tmp` 是 7 GiB tmpfs、只有约 25.5 万 inode 且已用满，全是反复跑测试留下的
   `/tmp/pytest-of-account`。这会让 `tests/test_child_runs.py` 的控制 socket 建不起来
   （那个 fixture 用 `/tmp` 是对的，socket 路径必须短）。清理：`rm -rf /tmp/pytest-of-account`。
-- `python -m multivac_rsi.storage release|gc` 从未 `--apply` 过。
+- `python -m multivac_rsi.storage reclaim` 从未 `--apply` 过。
 - 另外 5 个能 push 的 checkout 没装 pre-push 钩子，它们的 HEAD 仍带 358–612 个含站点值的文件；
   装法 `cd <checkout> && scripts/install_git_hooks.sh`（见[部署指南](DEPLOYMENT_GUIDE.md) §3.1）。
 
