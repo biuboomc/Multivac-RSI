@@ -328,11 +328,16 @@ per-instance answer (a label, an expected output, a key) names those files in
 (`answer.json`, `**/answer.json`, validated by
 `plugins/rsiplat-evals-solvers/.../solver_checker.py`). The Host then stages a
 copy of the instance without them for the solver lease *and* for the Agent's
-`dev` split, keeps the whole directory for the checker, and re-checks the copy
-after writing it (`a checker-only file survived the solver view of <id>` is
-raised if a glob missed a nested file). A prompt file declared `checker_only` is
-refused outright: `a prompt file is declared checker_only: a session would read
-what only the checker may`.
+`dev` split, keeps the whole directory for the checker, and runs a re-check
+afterwards — **which cannot catch a glob that misses a nested copy of the same
+file.** The re-check applies the same predicate that decided what to drop, so
+every file it could name is already gone; a review measured 99 layout and glob
+combinations and never once produced `a checker-only file survived the solver
+view of <id>`. Give each file a pattern per depth — `answer.json` **and**
+`**/answer.json`, since fnmatch's `**/` needs a slash and alone lets the
+top-level file through — and let step 4b tell you what is still readable. A
+prompt file declared `checker_only` is refused outright: `a prompt file is
+declared checker_only: a session would read what only the checker may`.
 
 Leave it empty with an answer in the directory and the task is solvable by
 reading the answer. Nothing says so: the checks pass, the scores look excellent,

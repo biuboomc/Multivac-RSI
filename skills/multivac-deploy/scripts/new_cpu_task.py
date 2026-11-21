@@ -329,8 +329,12 @@ answer — a label, an expected output, a key — list
 `task_setup.options.evaluation.options.checker_only` as instance-relative globs
 (`answer.json`, `**/answer.json`). The Host then stages a copy of the instance
 without those files for the solver lease *and* for the Agent's `dev` split,
-keeps the whole directory for the checker, and re-checks the copy afterwards
-(`a checker-only file survived the solver view of <id>`). Leave it empty and
+keeps the whole directory for the checker, and runs a re-check afterwards that
+**cannot catch a glob that misses a nested copy of the same file** (it applies
+the predicate that already dropped the files; 99 measured layout and glob
+combinations produced its refusal zero times). So give each file a pattern per
+depth: `answer.json` **and** `**/answer.json` — fnmatch's `**/` needs a slash in
+the path, so alone it lets the top-level file through. Leave it empty and
 every file in the instance directory is readable by the candidate program: the
 task is then solvable by opening the answer, the scores look excellent, and
 nothing in any output says why. `check_task_bundle.py` runs the reference

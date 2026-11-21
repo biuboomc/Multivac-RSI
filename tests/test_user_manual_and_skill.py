@@ -18,6 +18,8 @@ platform, so they work in a checkout whose metadata has not been generated yet.
 """
 import ast
 import functools
+import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -29,7 +31,10 @@ SKILL = REPO / "skills/multivac-deploy"
 #: plugin is not in ``src/``, and a page that reads as if it were sends the
 #: reader grepping the wrong tree -- which looks exactly like an invented
 #: message.
-TREES = {"src": REPO / "src", "plugins": REPO / "plugins", "scripts": REPO / "scripts"}
+#: ``skills`` is here because the pages also quote the output of their own
+#: generator, and that string drifts as easily as a platform message.
+TREES = {"src": REPO / "src", "plugins": REPO / "plugins", "scripts": REPO / "scripts",
+         "skills": SKILL / "scripts"}
 #: ``(stem, tree)`` for every refusal the pages quote: the longest run of fixed
 #: words in the message, short enough not to cross a line break in the source,
 #: and the tree it must come from. Each stem is also required *not* to be in
@@ -61,6 +66,8 @@ REFUSALS = (
     ("a prompt file is declared checker_only", "plugins"),
     ("checker_only lists instance-relative globs", "plugins"),
     ("runs volume has", "scripts"),
+    ("the controller environment lacks", "src"),
+    ("checks pass; the controller refuses to start", "skills"),
 )
 #: Rows of the refusals table that quote something no tree of ours raises, with
 #: why. The enumeration test below allows exactly these and nothing more, so a
@@ -239,6 +246,11 @@ def test_each_quoted_refusal_is_still_in_the_tree_the_pages_name(stem, tree):
     moves.
     """
     assert stem.lower() in tree_text(tree), f"{stem!r} is no longer in {tree}/"
+    # What this cannot pin, said here so nobody reads it as more: that the
+    # refusal can actually happen. ``a checker-only file survived the solver
+    # view of`` is in plugins/, so this test is green, and a review measured 99
+    # layout and glob combinations without the plugin ever raising it. A string
+    # being where a page says it is, is all this checks.
     if tree != "src":
         assert stem.lower() not in tree_text("src"), \
             f"{stem!r} is now in src/ too; the pages call it {tree}/-only"
@@ -260,10 +272,22 @@ def quoted_refusal_rows():
 #: with a character rather than punctuation. Formulas (``min(p, (objective -
 #: reference) / s)``) and flag strings fail all three of the last tests, which
 #: is why the discriminator is positive rather than a list of exclusions.
+def prose(page):
+    """One page with its fenced code blocks removed and its line wrapping undone.
+
+    Both steps are needed to see a quote at all: a fenced block would become
+    one enormous span, and a quote in prose wraps across lines like any other
+    text -- which an earlier version of this did not account for, so deleting a
+    wrapped quote from the manual left the count unchanged and the guard green.
+    """
+    text = re.sub(r"```.*?```", "", (REPO / page).read_text(encoding="utf-8"), flags=re.DOTALL)
+    return re.sub(r"\s*\n\s*", " ", text)
+
+
 def quoted_messages():
     """Every message-shaped quote on every page, as (page, fragment)."""
     for page in PAGES:
-        for fragment in re.findall(r"`([^`\n]+)`", (REPO / page).read_text(encoding="utf-8")):
+        for fragment in re.findall(r"`([^`\n]+)`", prose(page)):
             words = fragment.split()
             plain = [word for word in words if word.isalpha() and len(word) >= 3]
             if (len(words) >= 5 and len(plain) >= 4 and "|" not in fragment
@@ -288,8 +312,12 @@ def test_every_message_shaped_quote_on_every_page_is_pinned_or_excused():
                        and not any(excused in fragment for excused in NOT_OURS)})
     assert unpinned == [], ("these quotes read as platform messages and nothing checks them; add a"
                             " stem to REFUSALS or a reason to NOT_OURS: %r" % unpinned)
-    assert len(found) >= 20, ("the discriminator now matches almost nothing, so this test checks"
-                              " almost nothing: %d" % len(found))
+    # Exact, not a floor with room: at a floor of 20 a reviewer deleted five
+    # quotes and this still passed. Raise it deliberately when a page gains one.
+    # 40 on 5 of the 6 pages at the commit this was written on -- 28 before the
+    # line-unwrapping above, which is how many a wrapped-quote blind spot cost.
+    assert len(found) >= 40, ("quotes that used to reach this guard no longer do (%d of 40). If a"
+                              " page really lost one, lower this on purpose." % len(found))
 
 
 def test_every_quoted_refusal_row_is_pinned_or_excused():
@@ -307,7 +335,10 @@ def test_every_quoted_refusal_row_is_pinned_or_excused():
                 and not any(excused in row for excused in NOT_OURS)]
     assert unpinned == [], ("these refusal rows quote a message nothing checks; add a stem to"
                            " REFUSALS or a reason to NOT_OURS: %r" % unpinned)
-    assert len(rows) >= len(REFUSALS) - 2, (len(rows), len(REFUSALS))
+    # Also exact. ``len(REFUSALS) - 2`` left five rows' worth of slack, which a
+    # reviewer walked straight through.
+    assert len(rows) >= 24, ("the refusals table lost a row that quotes a message (%d of 24);"
+                             " lower this on purpose if that was the intent" % len(rows))
 
 
 def test_the_scripts_credential_words_match_the_platforms():
@@ -338,6 +369,103 @@ def test_the_scripts_credential_words_match_the_platforms():
         parts = [part for part in name.replace("-", "_").replace(".", "_").lower().split("_") if part]
         assert not (parts[-1] in namespace["REDACT_ENV"]
                     or parts[-1].endswith(namespace["REDACT_ENV_GLUED"])), name
+
+
+def load_check_script():
+    """Import ``check_task_bundle.py`` by path, which nothing else does.
+
+    It is a script a reader runs with ``python3 -I``, not a module of the
+    package; importing it here is only so two of its functions can be put
+    against a real directory layout.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "check_task_bundle_under_test", SKILL / "scripts/check_task_bundle.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_checker_only_glob_that_misses_one_depth_is_reported(tmp_path):
+    """The layout nothing in the chain used to report.
+
+    ``checker_only: ["answer.json"]`` with a ``nested/answer.json`` beside it.
+    The staged copy keeps the nested one; the plugin's post-copy re-check
+    applies the same predicate that dropped the top-level one, so it finds
+    nothing; and the script's own report used to sit in the ``elif`` arm of
+    "nothing declared", so a declaration that looked right silenced it. The
+    second half of this test is the proof of the first: the view really does
+    still hold the file that the survivor predicate cannot see.
+    """
+    script = load_check_script()
+    instance = tmp_path / "dev-1"
+    (instance / "nested").mkdir(parents=True)
+    for relative in ("items.json", "answer.json", "nested/answer.json"):
+        (instance / relative).write_text("{}", encoding="utf-8")
+
+    assert script.what_stays_visible(instance, []) == ["answer.json", "nested/answer.json"]
+    assert script.what_stays_visible(instance, ["answer.json"]) == ["nested/answer.json"]
+    assert script.what_stays_visible(instance, ["**/answer.json"]) == ["answer.json"]
+    assert script.what_stays_visible(instance, ["answer.json", "**/answer.json"]) == []
+
+    view, hidden = script.solver_view(instance, ["answer.json"], tmp_path / "view")
+    assert hidden == ["answer.json"]
+    assert (view / "nested" / "answer.json").is_file(), "the candidate side can still read it"
+    assert script.matching(view, ["answer.json"]) == [], \
+        "the survivor predicate finds nothing, which is why it is not a guard"
+
+
+def minimal_bundle(tmp_path, globs):
+    """The smallest configuration the check will read, with an answer at two depths."""
+    source = tmp_path / "source"
+    (source / "instances" / "dev-1" / "nested").mkdir(parents=True)
+    for relative in ("items.json", "answer.json", "nested/answer.json"):
+        (source / "instances" / "dev-1" / relative).write_text("{}", encoding="utf-8")
+    (source / "checker").mkdir()
+    (source / "references.json").write_text(json.dumps({"dev-1": 1.0}), encoding="utf-8")
+    (tmp_path / "package" / "baseline").mkdir(parents=True)
+    options = {"source": "data", "splits": {"dev": ["dev-1"]},
+               "metric": {"id": "m", "score": "relative_gap", "objective": "minimize",
+                          "infeasible_score": 10},
+               "solver": {"argv": ["true"], "output": "out.json", "time_limit_s": 5},
+               "checker": {"argv": ["true"]}}
+    if globs is not None:
+        options["checker_only"] = globs
+    config = tmp_path / "run_config.json"
+    config.write_text(json.dumps({
+        "package": str(tmp_path / "package"),
+        "task_setup": {"options": {"sources": {"data": {"path": str(source)}},
+                                   "evaluation": {"options": options}}}}), encoding="utf-8")
+    return config
+
+
+@pytest.mark.parametrize("globs", [None, [], ["answer.json"], ["**/answer.json"]])
+def test_an_answer_the_candidate_can_still_read_reaches_the_output(tmp_path, capsys, globs):
+    """The call site, not the function -- which is the whole point of this one.
+
+    The first version of the fix passed its own unit test with the call site
+    mutated back to "only scan when no globs are declared": the function was
+    tested, the wiring was not. So this runs ``main`` on a bundle with
+    ``answer.json`` *and* ``nested/answer.json`` and reads the printed report.
+    Every glob set here leaves one of the two readable -- ``**/answer.json``
+    needs a slash in the path, so on its own it lets the top-level file
+    through -- and each has to be reported.
+    """
+    script = load_check_script()
+    code = script.main([str(minimal_bundle(tmp_path, globs)), "--no-run"])
+    printed = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert [problem for problem in printed["problems"]
+            if "reads like a per-instance answer" in problem], printed["problems"]
+
+
+def test_patterning_the_answer_at_both_depths_clears_it(tmp_path, capsys):
+    """And the other direction, so the test above is not passing on something else."""
+    script = load_check_script()
+    config = minimal_bundle(tmp_path, ["answer.json", "**/answer.json"])
+    code = script.main([str(config), "--no-run"])
+    printed = json.loads(capsys.readouterr().out)
+    assert (code, printed["problems"]) == (0, [])
+    assert printed["checker_only"] == ["answer.json", "**/answer.json"]
 
 
 @pytest.mark.parametrize("script", SCRIPTS)

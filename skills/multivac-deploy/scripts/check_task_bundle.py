@@ -114,17 +114,25 @@ def child_env():
 def solver_view(instance, patterns, into):
     """What the candidate side may see of one instance: a copy without the checker-only files.
 
-    Mirrors ``rsiplat_evals_solvers.solver_checker_backend.solver_view``,
-    including the check *after* the copy, so a glob that misses a nested file
-    cannot pass here and then be caught by the platform.
+    Mirrors ``rsiplat_evals_solvers.solver_checker_backend.solver_view``, and
+    deliberately **not** its post-copy re-check. That check asks whether any
+    file under the copy matches a ``checker_only`` glob, using the same
+    predicate on the same instance-relative paths that decided what to drop --
+    so every file it could flag was dropped a moment earlier, and it cannot
+    fire. A review measured 99 layout x glob combinations and produced the
+    refusal zero times. The platform's docstring says such a check means "a
+    pattern that misses a nested file cannot pass silently"; that case
+    (``checker_only: ["answer.json"]`` with a ``nested/answer.json`` beside it)
+    is exactly the one that does pass silently, there and here. What catches it
+    instead is ``what_stays_visible`` below, which asks the opposite question:
+    not "did I hide what I meant to" but "what can the candidate still read".
 
-    Returns the path the candidate side should be given, the checker-only files
-    that survived the copy (none, unless a glob is wrong), and the ones it did
-    hide.
+    Returns the path the candidate side should be given and the files this copy
+    did hide.
     """
     instance, into = Path(instance), Path(into)
     if not patterns:
-        return instance, [], []
+        return instance, []
 
     def ignore(folder, names):
         base = Path(folder).relative_to(instance)
@@ -132,8 +140,20 @@ def solver_view(instance, patterns, into):
                 and any(fnmatch.fnmatchcase((base / name).as_posix(), pattern) for pattern in patterns)]
 
     shutil.copytree(instance, into, ignore=ignore)
-    survivors = matching(into, patterns)
-    return into, survivors, sorted(set(matching(instance, patterns)) - set(survivors))
+    return into, matching(instance, patterns)
+
+
+def what_stays_visible(instance, patterns, shapes=ANSWER_SHAPES):
+    """Answer-shaped files the candidate can still read, given these globs.
+
+    The same set as scanning the filtered copy, without copying: a file is in
+    the copy exactly when no glob matches its instance-relative path. Asked of
+    every instance of every split, declared globs or none, because the
+    expensive failure is not "the declaration is missing" but "the declaration
+    looks right and leaves a file readable".
+    """
+    return [rel for rel in matching(instance, shapes)
+            if not any(fnmatch.fnmatchcase(rel, pattern) for pattern in patterns)]
 
 
 def matching(instance, patterns):
@@ -212,11 +232,7 @@ def run_one(instance_dir, reference_program, checker_dir, solver, checker, work,
     # The candidate side sees the filtered copy, the checker the whole
     # instance: that is the split the Host stages, and the only way this check
     # can catch a program that reads an answer it is not meant to have.
-    view, survivors, hidden = solver_view(instance_dir, checker_only, work / "instance_view")
-    if survivors:
-        problems.append("%s: these checker_only files survived the filtered copy (%s). The platform"
-                        " raises here too: a glob that matches a file at the top but not the same"
-                        " file nested deeper leaves it readable." % (label, ", ".join(survivors)))
+    view, hidden = solver_view(instance_dir, checker_only, work / "instance_view")
     common = {"{output}": str(output), "{checker}": str(checker_dir),
               "{time_limit_s}": str(solver.get("time_limit_s", 60)),
               "{threads}": str(solver.get("threads", 1))}
@@ -350,11 +366,15 @@ def main(argv=None):
         instance = instances_root / name
         if not instance.is_dir():
             continue
-        if checker_only:
-            if not matching(instance, checker_only):
-                uncovered.append(name)
-        elif matching(instance, ANSWER_SHAPES):
-            exposed[name] = matching(instance, ANSWER_SHAPES)
+        if checker_only and not matching(instance, checker_only):
+            uncovered.append(name)
+        # Not an ``elif``. A glob that matches the top-level ``answer.json`` and
+        # misses ``nested/answer.json`` leaves ``uncovered`` empty, and the
+        # platform's own post-copy check cannot fire (see ``solver_view``), so
+        # with this as the other arm of a branch nothing reported it at all.
+        still_visible = what_stays_visible(instance, checker_only)
+        if still_visible:
+            exposed[name] = still_visible
     if uncovered:
         problems.append("options.checker_only is declared, but matches no file in %d of the %d"
                         " instances (%s%s). The candidate program sees the whole instance"
@@ -364,16 +384,21 @@ def main(argv=None):
                            ", …" if len(uncovered) > 6 else ""))
     if exposed:
         names = sorted(exposed)
-        problems.append("nothing is declared checker_only, and %d instance(s) hold a file whose name"
-                        " reads like a per-instance answer (%s: %s%s). The candidate program is"
-                        " given the instance directory, so it can read them -- the one failure this"
-                        " check exists to stop is a task that can be solved by opening the answer."
-                        " Either list the globs in"
-                        " task_setup.options.evaluation.options.checker_only (the Host then stages a"
-                        " copy without them, for the solver lease and for the Agent's dev split"
-                        " alike), or rename the file if it is not an answer."
+        problems.append("%d instance(s) hold a file whose name reads like a per-instance answer and"
+                        " that the candidate program can still read (%s: %s%s)%s. The solver side is"
+                        " given the instance directory minus the checker_only globs, so these are in"
+                        " it -- the one failure this check exists to stop is a task that can be"
+                        " solved by opening the answer, which no score and no other check will tell"
+                        " you about. List the globs in"
+                        " task_setup.options.evaluation.options.checker_only and give each file a"
+                        " pattern for every depth it can appear at (`answer.json` **and**"
+                        " `**/answer.json`: fnmatch's `**/` needs a slash in the path, so on its own"
+                        " it lets the top-level copy through). Or rename the file if it is not an"
+                        " answer."
                         % (len(exposed), names[0], ", ".join(exposed[names[0]][:4]),
-                           " …" if len(names) > 1 else ""))
+                           " …" if len(names) > 1 else "",
+                           "" if not checker_only else " -- these are what is left after"
+                           " checker_only=%r" % (checker_only,)))
     if not checker_dir.is_dir():
         problems.append("no checker directory at %s" % checker_dir)
     reference_program = package / "baseline"

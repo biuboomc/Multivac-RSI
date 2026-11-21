@@ -110,9 +110,13 @@ no output and checker failure all score `infeasible_score`.
 What of an instance the candidate may read is `options.checker_only`:
 instance-relative globs (`answer.json`, `**/answer.json`) that the Host strips
 from the copy it stages for the solver lease and for the Agent's `dev` split,
-while the checker keeps the whole directory. It re-checks its own copy
-afterwards (`a checker-only file survived the solver view of <id>`). With the
-list empty, everything in the instance directory is the candidate's to read —
+while the checker keeps the whole directory. Its post-copy re-check
+(`a checker-only file survived the solver view of <id>`) is dead code: the same
+predicate that dropped the files decides what it flags, and a review measured
+99 layout and glob combinations without producing it once. Pattern each file at
+every depth (`answer.json` **and** `**/answer.json`; `**/` needs a slash, so
+alone it misses the top-level file) and read what step 4b says is still
+visible. With the list empty, everything in the instance directory is the candidate's to read —
 which for any task with a per-instance answer means the task can be solved by
 opening it, with every check passing and every score looking excellent.
 

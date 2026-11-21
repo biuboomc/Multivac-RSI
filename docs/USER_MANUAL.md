@@ -450,16 +450,27 @@ expected output, a key — names those files in
 `task_setup.options.evaluation.options.checker_only`, as instance-relative globs
 (`answer.json`, `**/answer.json`). The Host then stages a copy without them for
 the solver lease and for the Agent's `dev` split, gives the checker the whole
-directory, and re-checks the copy after writing it (`a checker-only file
-survived the solver view of <id>`). A prompt file named there is refused: `a
+directory, and runs a re-check afterwards — **which cannot catch the mistake you
+are most likely to make.** That re-check asks whether any file in the copy
+matches a `checker_only` glob, with the same predicate that decided what to
+drop, so every file it could name was dropped a moment earlier; a review
+measured 99 layout and glob combinations and produced its refusal
+(`a checker-only file survived the solver view of <id>`) zero times. The case it
+is described as catching — `checker_only: ["answer.json"]` with a
+`nested/answer.json` beside it — is the one that passes silently. So give each
+file a pattern for every depth it can appear at: `answer.json` **and**
+`**/answer.json`, because fnmatch's `**/` needs a slash in the path and on its
+own lets the top-level copy through. A prompt file named there is refused: `a
 prompt file is declared checker_only: a session would read what only the checker
 may`.
 
 Leave it empty with the answer in the directory and the task is solvable by
 opening the answer. No check fails, no score looks wrong, and the run measures
 file-reading. `check_task_bundle.py` (below) runs the reference program against
-the same filtered copy and reports answer-shaped file names when nothing is
-declared, which is the only place this gets caught before a launch.
+the same filtered copy and, for every instance of every split, reports the
+answer-shaped files a candidate could still read — whether or not any glob is
+declared, since a declaration that looks right and misses one depth is the case
+nothing else reports. It is the only place this gets caught before a launch.
 
 **How many per split is a question the platform will not ask you, and it
 decides whether your run can conclude anything.** A held-out mean over a handful
