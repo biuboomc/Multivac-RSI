@@ -291,7 +291,7 @@ class RunConfig:
         secret_names = {"OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY", "RSI_AGENT_API_KEY", "RSI_AGENT_DRIVER_API_KEY", spec.driver.api_key_env}
         if secret_names & set(agent_env):
             raise ValueError("driver credentials must use driver.api_key_env, not literal agent.env values")
-        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG", "RSI_DRIVER_PROXY_SCOPE_ID"} for key in agent_env):
+        if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG", "RSI_DRIVER_PROXY_SCOPE_ID", "RSI_AGENT_PLACEMENT"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
         _fields(plugins, ("compute", "adapters"), "plugins")

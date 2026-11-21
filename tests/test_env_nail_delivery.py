@@ -32,6 +32,10 @@ from multivac_rsi.agent_runner_gate import (
 )
 from multivac_rsi.runner.main import (
     AGENT_COMMAND,
+    IMAGE_PREDATES_RENAME,
+    LOCAL_PROCESS,
+    PLACEMENT_ENV,
+    missing_agent_command,
     assert_image_carries_the_agent_command,
     assert_pack1_nails_effective,
     assert_timeout_nail_matches_glue,
@@ -544,6 +548,7 @@ def _run_main_until_the_session(tmp_path: Path, monkeypatch) -> int:
 
 def test_an_image_built_before_the_rename_is_refused_before_the_first_turn(tmp_path: Path, monkeypatch, capsys):
     _image_path(tmp_path, monkeypatch, has_command=False)
+    monkeypatch.delenv(PLACEMENT_ENV, raising=False)   # no placement named: an image
     monkeypatch.setenv(AGENT_GATE_ENV, "tcp://10.0.0.2:9400")
     with pytest.raises(RuntimeError, match="predates the rename"):
         assert_image_carries_the_agent_command()
@@ -594,3 +599,44 @@ def test_the_host_reads_a_missing_agent_command_as_an_image_from_before_the_rena
     assert _live_env_nail_error({"agent_command": "", "RSI_AGENT_GATE_present": False}, {}, "s") is None
     # A payload that does not report the field at all (the inline probe's) is not judged by it.
     assert _live_env_nail_error({"RSI_AGENT_GATE_present": True}, {}, "s") is None
+
+
+def test_a_local_process_without_the_command_is_told_about_its_path_not_an_image(tmp_path: Path, monkeypatch, capsys):
+    """agent.transport local_process has no image: the refusal names agent.env.PATH, never a rebuild."""
+    _image_path(tmp_path, monkeypatch, has_command=False)
+    monkeypatch.setenv(AGENT_GATE_ENV, "tcp://10.0.0.2:9400")
+    monkeypatch.setenv(PLACEMENT_ENV, LOCAL_PROCESS)
+    with pytest.raises(RuntimeError, match="runs as a local process"):
+        assert_image_carries_the_agent_command()
+    status = _run_main_until_the_session(tmp_path, monkeypatch)
+    assert status != 0
+    said = capsys.readouterr()
+    text = said.out + said.err
+    assert "agent.env.PATH" in text and "not on this local session's PATH" in text
+    assert "predates the rename" not in text and "Rebuild the agent-runner image" not in text
+    # The placement only chooses the words: with the command on PATH the same session starts.
+    (tmp_path / "with").mkdir()
+    _image_path(tmp_path / "with", monkeypatch, has_command=True)
+    assert_image_carries_the_agent_command()
+
+
+def test_the_two_placements_get_different_remedies_and_an_unnamed_one_is_an_image():
+    image, image_stop = missing_agent_command({})
+    local, local_stop = missing_agent_command({PLACEMENT_ENV: LOCAL_PROCESS})
+    assert image == IMAGE_PREDATES_RENAME and "rebuild" in image_stop
+    assert "agent.env.PATH" in local and "agent.env.PATH" in local_stop
+    assert "Rebuild" not in local and "rebuild" not in local_stop
+    # Anything other than the one value the Host sets is read as an image, the placement every other launcher uses.
+    assert missing_agent_command({PLACEMENT_ENV: "compute_worker"})[0] == IMAGE_PREDATES_RENAME
+
+
+def test_a_run_configuration_cannot_name_the_placement_itself(tmp_path: Path):
+    """The Host sets the placement; agent.env setting it would let a config choose which remedy is printed."""
+    import multivac_rsi.run_config as run_config
+    source = Path(__file__).resolve().parents[1] / "examples/run_configs/library_arc_cpu.json"
+    config = json.loads(source.read_text(encoding="utf-8"))
+    config.setdefault("agent", {}).setdefault("env", {})[PLACEMENT_ENV] = LOCAL_PROCESS
+    path = tmp_path / "placement.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(ValueError, match="supplied by the configured transport"):
+        run_config.RunConfig.load(path)

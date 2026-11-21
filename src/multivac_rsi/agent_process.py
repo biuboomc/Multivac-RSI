@@ -522,6 +522,8 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
     # commonly exceed it. This local transport uses a short ephemeral address.
     gate = host.agent_gate_path or host.start_agent_gate(Path(tempfile.gettempdir()) / ("multivac-rsi-" + uuid.uuid4().hex + ".sock"), listen_tcp="")
     env["RSI_AGENT_GATE"] = str(gate)
+    # No image here: the runner's refusals name a PATH to fix, not an image to rebuild.
+    env["RSI_AGENT_PLACEMENT"] = "local_process"
     env["RSI_WORKDIR"] = str(host.workspace.resolve())
     argv = [spec.python, "-m", "multivac_rsi.runner.main", "--harness", spec.harness,
             "--workdir", env["RSI_WORKDIR"], "--session-id", spec.session_id]

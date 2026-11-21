@@ -193,6 +193,34 @@ IMAGE_PREDATES_RENAME = (
     "would run the code it was built with, not this checkout's). Rebuild the agent-runner image with "
     "this repository's wheel -- docker/agent-runner/wheels/multivac_rsi-*.whl, see "
     "docs/AGENT_RUNNER_IMAGE.md -- and name the new digest in the site profile.")
+#: Set by the Host on the one transport that does not start this runner in an
+#: image: ``agent.transport: local_process`` (multivac_rsi.agent_process). Absent
+#: means an image -- every other launcher runs the runner inside a lease.
+PLACEMENT_ENV = "RSI_AGENT_PLACEMENT"
+LOCAL_PROCESS = "local_process"
+LOCAL_PATH_LACKS_COMMAND = (
+    "this session runs as a local process (agent.transport local_process), not in an image, and `"
+    + AGENT_COMMAND + "` is not on the PATH it was started with, so the Agent could not lease compute or "
+    "call an evaluation. Install this repository's wheel -- docker/agent-runner/wheels/multivac_rsi-*.whl -- "
+    "into a virtual environment and name that environment's bin directory in agent.env.PATH. The launching "
+    "shell's PATH is not enough when the site's controller_profile sets PATH again before the controller starts.")
+
+
+def missing_agent_command(environ=None) -> tuple[str, str]:
+    """What a session without the Agent's command is told: (the reason, the one-line stop error).
+
+    The remedy depends on where the session runs: an image is rebuilt with this
+    repository's wheel; a local process is given a PATH that has the command.
+    Telling a local session to rebuild an image it does not have sends its
+    operator to the wrong place.
+    """
+    placement = ((environ if environ is not None else os.environ).get(PLACEMENT_ENV) or "").strip()
+    if placement == LOCAL_PROCESS:
+        return LOCAL_PATH_LACKS_COMMAND, (AGENT_COMMAND + " is not on this local session's PATH; name the bin "
+                                          "directory of a virtual environment that has this repository's wheel "
+                                          "in agent.env.PATH")
+    return IMAGE_PREDATES_RENAME, ("the agent-runner image predates the rename and has no " + AGENT_COMMAND
+                                   + " command; rebuild it with this repository's wheel")
 
 
 def assert_image_carries_the_agent_command() -> None:
@@ -206,12 +234,13 @@ def assert_image_carries_the_agent_command() -> None:
     and evaluation call fails with "command not found" -- loud to the Agent,
     invisible to the platform, which would record an ordinary session that
     happened to use no compute. A session without a gate has no such command
-    to call and is not judged.
+    to call and is not judged. A local process (no image at all) is held to
+    the same command and told what applies to it (:func:`missing_agent_command`).
     """
     if not (os.environ.get("RSI_AGENT_GATE") or "").strip():
         return
     if shutil.which(AGENT_COMMAND) is None:
-        raise RuntimeError("ENV_NAIL fail-closed: " + IMAGE_PREDATES_RENAME)
+        raise RuntimeError("ENV_NAIL fail-closed: " + missing_agent_command()[0])
 
 
 def _retry_bound(name: str) -> int:
@@ -480,9 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as e:
         print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
         return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
-                             stop="configuration_error",
-                             error="the agent-runner image predates the rename and has no " + AGENT_COMMAND
-                                   + " command; rebuild it with this repository's wheel")
+                             stop="configuration_error", error=missing_agent_command()[1])
 
     from multivac_rsi.gate_relay import worker_tool_gate_transport
     from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values

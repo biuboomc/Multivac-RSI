@@ -83,6 +83,9 @@ def test_process_launches_once_with_declared_driver_and_records_worker_report(tm
         argv, env = calls[0]
         assert "multivac_rsi.runner.main" in argv
         assert "--prompt" not in argv  # Worker loads the initial configured brief.
+        # The runner is told it is not in an image, so a missing command is reported as a PATH to fix.
+        from multivac_rsi.runner.main import LOCAL_PROCESS, PLACEMENT_ENV
+        assert env[PLACEMENT_ENV] == LOCAL_PROCESS
         assert env["OPENAI_API_KEY"] == "selected-secret"
         assert "require_engine" not in json.loads(env["RSI_AGENT_RUNTIME_CONFIG"])
         assert "selected-secret" not in (host.run_dir / "agent_process/report.json").read_text()
