@@ -14,6 +14,21 @@ through :func:`shown` first, which removes two things:
   user:password`` and the user-info part of a URL
   (``https://user:secret@host``).
 
+And it hides addresses, as a class of their own (:func:`site_addresses`,
+:data:`PRIVATE_NETWORKS`): a deployment's own addresses, read from the site
+profile, are shown as the ``{site:NAME}`` the repository writes for them, and
+any private, shared or link-local IPv4 address as :data:`ADDRESS` with its
+port kept. A public address the site profile does not declare is shown as it
+was written: the platform cannot tell a deployment's own public address from
+any other one, and an every-IPv4 rule blanks version numbers and test data.
+Declaring it in the profile is what hides it.
+
+And it hides a private key's PEM block whole (:data:`_KEY_BLOCK`): everything
+from a ``-----BEGIN ... PRIVATE KEY-----`` line to its matching ``END`` line,
+or to the end of the text when the text stops before the ``END`` line. It is
+found by its markers and not by how its content looks, so a certificate, a
+public key, a digest or a base64 test fixture is left as written.
+
 Both, because neither is enough alone. A console is not the controller and
 does not hold the run's own keys, so by value alone it removes nothing of that
 run's: measured on the 8074 commands the platform ran across this site, 47
@@ -32,9 +47,10 @@ run of this site, and each says which.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from rsiplat import failure_text
 
@@ -216,6 +232,52 @@ _ADDRESS = re.compile(r"://|^[A-Za-z0-9.\-]+:\d{2,5}$")
 
 #: How a masked slot is tallied, by what its name says it holds.
 PROXY, CREDENTIAL, SESSION = "proxy", "credential", "session"
+#: How a hidden address is tallied: ``(ADDRESS_CLASS, "site:NAME")``,
+#: ``(ADDRESS_CLASS, "site:NAME:host")`` or ``(ADDRESS_CLASS, PRIVATE)``. A
+#: class of its own and never one of the by-name classes above, so "an address
+#: was hidden" is not read as "a credential was hidden".
+ADDRESS_CLASS, PRIVATE = "address", "private"
+#: How a hidden private-key block is tallied: ``(KEY_BLOCK_CLASS, "RSA PRIVATE KEY")``,
+#: the label of its BEGIN line. A class of its own, like an address.
+KEY_BLOCK_CLASS = "key_block"
+#: A PEM private-key block, found by its markers: a BEGIN line whose label
+#: ends in ``PRIVATE KEY`` (RSA, EC, DSA, OPENSSH, ENCRYPTED, plain PKCS#8;
+#: ``PGP PRIVATE KEY BLOCK`` too), up to the END line with the same label --
+#: or up to the end of the text, so a text cut before the END line shows none
+#: of the key. Nothing is enumerated and nothing is judged by entropy:
+#: ``BEGIN CERTIFICATE`` and ``BEGIN PUBLIC KEY`` do not match.
+_KEY_BLOCK = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?)-----(.*?)(-----END \1-----|\Z)", re.S)
+#: What a private, shared or link-local IPv4 address is shown as. A port after
+#: it stays: ``[ADDRESS]:22`` still says ssh, and that is most of what an
+#: error about it needs to say.
+ADDRESS = "[ADDRESS]"
+#: The ranges :data:`ADDRESS` replaces: RFC 1918, the shared (CGNAT) range
+#: RFC 6598 and link-local. ``ipaddress``'s own ``is_private`` is not used:
+#: whether it counts 100.64/10 differs between Python releases.
+PRIVATE_NETWORKS = tuple(ipaddress.ip_network(network) for network in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"))
+#: A dotted quad standing alone. A digit or a dot before it, or a digit, or a
+#: dot and a digit after it, make it part of something longer -- a version
+#: (``1.10.0.0.1``, ``10.0.0.1.2``) -- which is left alone whole.
+_DOTTED_QUAD = re.compile(r"(?<![0-9.])\d{1,3}(?:\.\d{1,3}){3}(?![0-9]|\.[0-9])")
+#: What any address has somewhere: a digit, a dot, a digit. Most text has none.
+_A_DOTTED_DIGIT = re.compile(r"\d\.\d")
+#: A reference to a site value, as :func:`shown` writes one and as a
+#: configuration names one: a slot holding only that is not a secret any more
+#: than ``$DRIVER_KEY`` is.
+_SITE_REFERENCE = re.compile(r"\{site:[a-z][a-z0-9_]*(?::host)?\}(?::\d{1,5})?/?")
+#: The host of ``scheme://[user@]host[:port]...`` and of ``user@host``.
+_URL_HOST = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://(?:[^@/\s]*@)?([^:/?#\s\[\]{}]+)")
+_HOST_PORT = re.compile(r"(?:[^@\s/]+@)?([A-Za-z0-9.\-]+)(?::\d{1,5})?")
+_IMAGE_HOST = re.compile(r"([A-Za-z0-9.\-]+)(?::\d{1,5})?/[^\s]+")
+#: A domain name: two labels or more, the last one alphabetic.
+_DOMAIN = re.compile(r"(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}")
+#: The shortest host a site value is replaced by: seven, the length of the shortest dotted quad.
+MIN_HOST_LENGTH = 7
+#: Words in a site field's name that say its value is an address even when it
+#: is written as a bare host (``control_host``, ``values.gateway_ip``).
+SITE_NETWORK_WORDS = NETWORK_WORDS | frozenset({
+    "domain", "endpoint", "ip", "registry", "gateway", "hostname", "dns", "base", "ssh", "proxy"})
 #: How far past a limit the name rules still read, so that a value which
 #: starts just inside the limit is seen whole enough to be recognised (and
 #: masked) rather than shown as its first few characters.
@@ -285,23 +347,222 @@ def masks(name: str, value: str) -> str | None:
     """The class ``name`` gives its slot when ``value`` is one to mask there, else None.
 
     A value is masked when the name asks for it, it is long enough to be a
-    secret, and it is not merely a reference (``$DRIVER_KEY``) or already
-    masked. The one test of a value's content is for a bare ``proxy``:
+    secret, and it is not merely a reference (``$DRIVER_KEY``,
+    ``{site:egress_proxy}``) or already masked. The one test of a value's content is for a bare ``proxy``:
     research text uses the word for a stand-in, so there the value must also
     be an address.
     """
     kind = name_class(name)
     inner = _unquoted(value)
     if (kind is None or len(inner) < failure_text.MIN_SECRET_LENGTH or inner.startswith("$")
-            or inner.startswith(failure_text.REDACTED)):
+            or inner.startswith(failure_text.REDACTED) or _SITE_REFERENCE.fullmatch(inner)):
         return None
     if kind == PROXY and len(_parts(name)) == 1 and not _ADDRESS.search(inner):
         return None
     return kind
 
 
+class SiteAddresses:
+    """A site profile's addresses, ready to be found in text and replaced by name.
+
+    ``state`` says where they came from -- ``"loaded"``, or why there are none
+    (:func:`machine_site_addresses`) -- so a reader that found no profile says
+    so instead of quietly hiding less.
+    """
+
+    def __init__(self, replacements: Mapping[str, str], state: str = "loaded") -> None:
+        #: text -> what it is shown as (``{site:NAME}`` / ``{site:NAME:host}``).
+        self.replacements = dict(replacements)
+        self.state = state
+        texts = sorted(self.replacements, key=len, reverse=True)
+        # Whole words only: a site host inside a longer name is a different name.
+        self.pattern = (re.compile(r"(?<![A-Za-z0-9.\-])(?:%s)(?![A-Za-z0-9\-]|\.[A-Za-z0-9])"
+                                   % "|".join(re.escape(text) for text in texts)) if texts else None)
+
+    def __bool__(self) -> bool:
+        return self.pattern is not None
+
+    def replace(self, text: str, tally: Counter | None = None) -> str:
+        # Plain substring tests first: nearly every text holds none of them,
+        # and the pattern's look-arounds cost a step at every character.
+        if self.pattern is None or not text or not any(item in text for item in self.replacements):
+            return text
+
+        def swap(match):
+            shown_as = self.replacements[match.group(0)]
+            if tally is not None:
+                tally[(ADDRESS_CLASS, shown_as[1:-1])] += 1
+            return shown_as
+
+        return self.pattern.sub(swap, text)
+
+
+def _an_ipv4(text: str) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _a_host(text: str) -> bool:
+    """Is ``text`` a host a deployment could be reached by: an IPv4 address or a domain name?"""
+    if len(text) < MIN_HOST_LENGTH:
+        return False
+    if _an_ipv4(text):
+        # Loopback and "any" name no deployment: every machine has them.
+        address = ipaddress.IPv4Address(text)
+        return not (address.is_loopback or address.is_unspecified)
+    # ``localhost`` has no dot, so is no domain.
+    return bool(_DOMAIN.fullmatch(text))
+
+
+def site_addresses(site: Mapping | None, state: str = "loaded") -> SiteAddresses:
+    """The addresses a site profile names, each to be shown as the name it has there.
+
+    Every string in the profile is looked at -- ``values`` under their own
+    names, the profile's top-level fields under theirs -- and of each, what is
+    an address: a whole value that is a URL or ``[user@]host[:port]`` is shown
+    as ``{site:NAME}``, and the host inside it, or the registry host of an
+    image reference, as ``{site:NAME:host}`` (an address is also written
+    without the scheme and port it was configured with). A comma- or
+    space-separated list is read item by item. Paths, names and numbers are
+    not addresses and are left to the leak check that keeps them out of the
+    repository.
+    """
+    found: dict[str, str] = {}
+    if not site:
+        return SiteAddresses(found, state)
+
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                yield from strings(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from strings(item)
+
+    named: list[tuple[str, object]] = sorted((name, value) for name, value in (site.get("values") or {}).items())
+    named += sorted((name, value) for name, value in site.items() if name != "values")
+    wholes: list[tuple[str, str]] = []
+    hosts: list[tuple[str, str]] = []
+    for name, value in named:
+        says_network = bool(set(_parts(name)) & SITE_NETWORK_WORDS)
+        for text in strings(value):
+            for item in dict.fromkeys([text, *(part for part in re.split(r"[,\s]+", text) if part)]):
+                url, bare, image = _URL_HOST.match(item), _HOST_PORT.fullmatch(item), _IMAGE_HOST.fullmatch(item)
+                if url:
+                    host, whole = url.group(1), item
+                elif bare and (item != bare.group(1) or says_network or _an_ipv4(item)):
+                    # ``user@host`` and ``host:port`` are addresses by their shape; a
+                    # bare ``name.ext`` is one only where the field says so --
+                    # ``credentials.env`` is a file.
+                    host, whole = bare.group(1), item
+                elif image and ("." in image.group(1) or ":" in item.split("/")[0]):
+                    host, whole = image.group(1), None
+                else:
+                    continue
+                if not _a_host(host):
+                    continue
+                if whole is not None:
+                    wholes.append((whole, "{site:%s}" % name))
+                hosts.append((host, "{site:%s:host}" % name))
+    # A whole value wins over the same text found as the host of another one:
+    # it is shown under the name it was configured by.
+    for text, shown_as in wholes + hosts:
+        found.setdefault(text, shown_as)
+    return SiteAddresses(found, state)
+
+
+def machine_site_addresses() -> SiteAddresses:
+    """This machine's site profile's addresses, or none and the reason.
+
+    Read through :func:`rsiplat.site_profile.find_profiles`, so its three
+    answers stay distinct: ``"loaded"``; ``"none on this machine"`` when the
+    machine says it holds no site values; ``"profile missing"`` when it was set
+    up as a deployment and the profile is gone -- the one where a console hides
+    fewer addresses than it should, so it is said rather than assumed away.
+    """
+    try:
+        from rsiplat import site_profile
+    except ImportError:
+        return SiteAddresses({}, "site profiles cannot be read here")
+    try:
+        paths, state, _searched = site_profile.find_profiles()
+    except Exception as error:  # noqa: BLE001 - a console must still show what it can
+        return SiteAddresses({}, "unreadable (%s)" % type(error).__name__)
+    if state == site_profile.DECLARED_NONE:
+        return SiteAddresses({}, "none on this machine")
+    if not paths:
+        return SiteAddresses({}, "profile missing")
+    try:
+        key = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in paths)
+    except OSError:
+        key = None
+    # A console redacts row by row; the profile is read again only when it changed.
+    if key is not None and _MACHINE_SITE.get("key") == key:
+        return _MACHINE_SITE["answer"]
+    answer = _load_site_addresses(site_profile, paths)
+    if key is not None:
+        _MACHINE_SITE.update(key=key, answer=answer)
+    return answer
+
+
+_MACHINE_SITE: dict = {}
+
+
+def _load_site_addresses(site_profile, paths) -> SiteAddresses:
+    replacements: dict[str, str] = {}
+    for path in paths:
+        try:
+            site = site_profile.load_site(path)
+        except Exception as error:  # noqa: BLE001
+            return SiteAddresses(replacements, "unreadable (%s)" % type(error).__name__)
+        for text, shown_as in site_addresses(site).replacements.items():
+            replacements.setdefault(text, shown_as)
+    return SiteAddresses(replacements)
+
+
+def key_blocks(text: str, tally: Counter | None = None) -> str:
+    """``text`` with the content of every PEM private-key block (:data:`_KEY_BLOCK`) removed.
+
+    The BEGIN line stays, so a reader sees that a key was there and of which
+    kind; so does the END line when the text has one.
+    """
+    if not text or "PRIVATE KEY" not in text:
+        return text
+
+    def swap(match):
+        if tally is not None:
+            tally[(KEY_BLOCK_CLASS, match.group(1))] += 1
+        return "-----BEGIN %s-----%s%s" % (match.group(1), failure_text.REDACTED, match.group(3))
+
+    return _KEY_BLOCK.sub(swap, text)
+
+
+def private_addresses(text: str, tally: Counter | None = None) -> str:
+    """``text`` with every private, shared or link-local IPv4 address shown as :data:`ADDRESS`."""
+    if not text or "." not in text or not _A_DOTTED_DIGIT.search(text):
+        return text
+
+    def swap(match):
+        try:
+            address = ipaddress.IPv4Address(match.group(0))
+        except ValueError:
+            return match.group(0)
+        if not any(address in network for network in PRIVATE_NETWORKS):
+            return match.group(0)
+        if tally is not None:
+            tally[(ADDRESS_CLASS, PRIVATE)] += 1
+        return ADDRESS
+
+    return _DOTTED_QUAD.sub(swap, text)
+
+
 def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None = None,
-          limit: int | None = None) -> str:
+          limit: int | None = None, site: SiteAddresses | None = None) -> str:
     """``text`` with every secret this process holds and every named credential removed.
 
     ``secrets`` are the values to remove by value; left out, they are read from
@@ -325,6 +586,13 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
     accepts a value that ends at the cut (:data:`_QUOTED`,
     :data:`_USERINFO_CUT`). A slot whose *name* lies beyond what is read is not
     looked at, and nothing beyond the limit is shown.
+
+    ``site`` is a site profile's addresses (:func:`site_addresses`,
+    :func:`machine_site_addresses`), replaced by value with the name each has
+    there; left out, only the private-range rule hides addresses. Addresses
+    are tallied as ``(ADDRESS_CLASS, ...)``, apart from the by-name classes.
+    A private key's PEM block is removed whole (:func:`key_blocks`), before
+    any cut, and tallied as ``(KEY_BLOCK_CLASS, label)``.
     """
     text = str(text or "")
     if not text:
@@ -340,6 +608,13 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
             if found:
                 tally[("value",)] += found
                 out = out.replace(secret, failure_text.REDACTED)
+    # A key block by its markers, on the whole text and before any cut: the
+    # END line may lie far beyond what is shown.
+    out = key_blocks(out, tally)
+    if site:
+        # By value, like a secret, so before any cut: a cut cannot leave half
+        # of a site's address behind.
+        out = site.replace(out, tally)
 
     cut = limit is not None and len(out) > max(0, limit) + LOOKAHEAD
     if limit is not None:
@@ -525,11 +800,15 @@ def shown(text, *, secrets: Iterable[str] | None = None, tally: Counter | None =
         return text
 
     out = by_name(out)
+    # After the name rules, so an address a credential or proxy slot already
+    # masked is not counted twice; on what was read, which runs past the
+    # limit, so an address the limit cuts through is replaced whole first.
+    out = private_addresses(out, tally)
     return out if limit is None else out[:max(0, limit)]
 
 
 def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Counter | None = None,
-                    limit: int | None = None):
+                    limit: int | None = None, site: SiteAddresses | None = None):
     """A tool call's recorded arguments, redacted leaf by leaf, in the same structure.
 
     Each string is redacted as :func:`shown` would, and a string held under a
@@ -544,12 +823,12 @@ def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Count
     """
     held = failure_text.secret_values() if secrets is None else secrets
     if isinstance(value, str):
-        kept = shown(value, secrets=held, tally=tally, limit=limit)
+        kept = shown(value, secrets=held, tally=tally, limit=limit, site=site)
         if limit is not None and len(value) > limit:
             kept += "… (+%d chars)" % (len(value) - limit)
         return kept
     if isinstance(value, list):
-        return [shown_arguments(item, secrets=held, tally=tally, limit=limit) for item in value]
+        return [shown_arguments(item, secrets=held, tally=tally, limit=limit, site=site) for item in value]
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -559,6 +838,6 @@ def shown_arguments(value, *, secrets: Iterable[str] | None = None, tally: Count
                     tally[(kind, str(key).lstrip("-").upper())] += 1
                 out[key] = failure_text.REDACTED
             else:
-                out[key] = shown_arguments(item, secrets=held, tally=tally, limit=limit)
+                out[key] = shown_arguments(item, secrets=held, tally=tally, limit=limit, site=site)
         return out
     return value

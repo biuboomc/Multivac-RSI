@@ -7,7 +7,9 @@ session file, and the runner archives it (:mod:`rsiplat.runner.trace_evidence`)
 
 One function per engine turns that engine's records into the same few facts:
 a tool call (name, call id, arguments, when it started and ended, whether it
-failed) and a model reply (when, which model, how many tokens). The functions
+failed, what it gave back), a model reply (when, which model, how many
+tokens), and what the Agent said -- its reply text, and its reasoning where the
+engine wrote that down in words (:meth:`Trace.said`). The functions
 are plugin-shaped: an engine class names its reader in ``native_activity``
 (``module:function``), exactly as it declares ``native_trace_export``, so an
 engine registered from outside the platform brings its reader with it and
@@ -43,6 +45,13 @@ from datetime import datetime, timezone
 OK, FAILED, OPEN, ORPHAN = "ok", "failed", "open", "orphan"
 #: What a model call was for.
 REPLY, COMPACTION = "reply", "compaction"
+#: What the Agent said, as a reader reports it: its reply text, or its
+#: reasoning when the engine wrote that down in plain words.
+TEXT, THINKING = "text", "thinking"
+#: The most of one output or one piece of text a :class:`Trace` keeps. More
+#: than any recorded on this site (the longest tool output is under 200 000
+#: characters); a longer one keeps this much and its full length.
+KEEP = 1_000_000
 
 
 def seconds_from_ms(value) -> float | None:
@@ -96,6 +105,23 @@ def _text(content, limit: int = 4000) -> str:
     return ""
 
 
+def full_text(content) -> str:
+    """All the text of a tool result or a message part, whichever of the usual shapes it is in."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        return full_text(content.get("text") if "text" in content else content.get("content"))
+    if isinstance(content, list):
+        return "\n".join(part for part in (full_text(item) for item in content) if part)
+    return ""
+
+
+def kept(content) -> tuple[str, int]:
+    """``(text, length)``: the text of ``content``, at most :data:`KEEP` of it, and how long it all was."""
+    text = full_text(content)
+    return text[:KEEP], len(text)
+
+
 class Trace:
     """What one reader found in one member file.
 
@@ -111,6 +137,11 @@ class Trace:
         self._calls: dict[str, dict] = {}
         self._orphans: list[dict] = []
         self._turns: list[dict] = []
+        self._said: list[dict] = []
+        #: Reasoning the engine recorded with no words in it -- empty, or
+        #: encrypted -- which is therefore not shown; counted so that its
+        #: absence from a timeline has a number beside it.
+        self.thinking_withheld = 0
         #: Record kinds the reader was not written for, with how many of each.
         self.unknown: Counter = Counter()
         #: Call ids seen more than once as a call (the first is kept).
@@ -131,14 +162,16 @@ class Trace:
                      "started": at, "line": line, "model": self.model})
 
     def result(self, call_id, at, line: int, *, ok: bool = True, error="", exit_code=None,
-               name=None, still_running: bool = False) -> None:
+               name=None, still_running: bool = False, output=None) -> None:
+        """A call's result. ``output`` is what the tool gave back, in whatever shape the engine wrote it."""
         call_id = str(call_id or "")
         self.used["result"] += 1
         held = self._calls.get(call_id)
         outcome = {"ended": None if still_running else at, "end_line": line,
                    "status": OPEN if still_running else OK if ok else FAILED,
                    "error": "" if ok else _text(error, 600),
-                   "exit_code": exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None}
+                   "exit_code": exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None,
+                   "output": None if still_running else kept(output)}
         if held is None:
             held = self._calls.setdefault(call_id, {"call_id": call_id, "name": str(name or ""), "line": None})
         if "status" in held and held.get("line") is not None:
@@ -154,6 +187,20 @@ class Trace:
         self._turns.append({"started": started, "ended": ended, "line": line, "model": str(model or self.model or ""),
                             "tokens": counts, "turn_id": str(turn_id or ""), "label": label})
 
+    def said(self, kind: str, content, at, line: int) -> None:
+        """Something the Agent wrote that is not a tool call: :data:`TEXT` or :data:`THINKING`.
+
+        Reasoning with no words in it is counted in :attr:`thinking_withheld`
+        and not kept; an empty reply text is not anything at all.
+        """
+        text, length = kept(content)
+        if not text.strip():
+            if kind == THINKING:
+                self.thinking_withheld += 1
+            return
+        self.used["said"] += 1
+        self._said.append({"kind": kind, "output": (text, length), "at": at, "line": line, "model": self.model})
+
     def unrecognized(self, kind) -> None:
         self.unknown[str(kind)] += 1
 
@@ -166,11 +213,16 @@ class Trace:
                 row.update({"status": ORPHAN, "line": row.get("end_line"), "started": row.get("ended"),
                             "arguments": None})
             elif "status" not in row:
-                row.update({"status": OPEN, "ended": None, "end_line": None, "error": "", "exit_code": None})
+                row.update({"status": OPEN, "ended": None, "end_line": None, "error": "", "exit_code": None,
+                            "output": None})
             yield row
 
     def turns(self) -> Iterator[dict]:
         yield from self._turns
+
+    def texts(self) -> Iterator[dict]:
+        """Everything the Agent said, in the order it was found."""
+        yield from self._said
 
     def unpaired(self) -> dict:
         """How many calls have no result, and how many results have no call."""
@@ -225,7 +277,7 @@ def dsh(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             content = message.get("content") if isinstance(message.get("content"), list) else []
             failed = any(isinstance(item, dict) and item.get("isError") is True for item in content) or "error" in data
             trace.result(source.get("callId"), at, line, ok=not failed,
-                         error=data.get("error") if isinstance(data.get("error"), str) else content)
+                         error=data.get("error") if isinstance(data.get("error"), str) else content, output=content)
         elif kind == "step/start":
             step_started[(data.get("turn"), data.get("step"))] = at
         elif kind == "assistant/message":
@@ -233,6 +285,11 @@ def dsh(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             source = message.get("source") if isinstance(message.get("source"), dict) else {}
             usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
             trace.model = str(source.get("model") or trace.model)
+            for block in message.get("content") if isinstance(message.get("content"), list) else ():
+                if isinstance(block, dict) and block.get("type") == "text":
+                    trace.said(TEXT, block.get("text"), at, line)
+                elif isinstance(block, dict) and block.get("type") == "reasoning":
+                    trace.said(THINKING, block.get("text") or block.get("reasoning"), at, line)
             trace.turn(started=step_started.get((data.get("turn"), data.get("step"))), ended=at, line=line,
                        model=source.get("model"), turn_id=message.get("id"),
                        counts=None if usage is None else tokens(
@@ -258,8 +315,9 @@ def dsh(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
 # ---------------------------------------------------------------- codex
 #: Top-level record kinds of a codex rollout that are not activity.
 CODEX_QUIET = frozenset({"session_meta", "event_msg", "world_state", "turn_context", "compacted"})
-#: ``response_item`` payload kinds that are not activity.
-CODEX_QUIET_ITEMS = frozenset({"reasoning", "message"})
+#: ``response_item`` payload kinds that are not activity (a ``message`` is,
+#: when the assistant wrote it; ``reasoning`` is read for its words).
+CODEX_QUIET_ITEMS = frozenset({"message"})
 _CODEX_EXIT = re.compile(r"^Process exited with code (-?\d+)\s*$", re.MULTILINE)
 
 
@@ -291,10 +349,21 @@ def codex(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             trace.call(payload.get("call_id"), payload.get("name") or item, _arguments(arguments), at, line)
         elif kind == "response_item" and payload.get("call_id") and str(item).endswith("_call_output"):
             output = payload.get("output")
-            text = output if isinstance(output, str) else _text(output)
+            text = output if isinstance(output, str) else full_text(output)
             found = _CODEX_EXIT.search(text[:400]) if text else None
             code = int(found.group(1)) if found else None
-            trace.result(payload.get("call_id"), at, line, ok=code in (None, 0), error=text, exit_code=code)
+            trace.result(payload.get("call_id"), at, line, ok=code in (None, 0), error=text, exit_code=code,
+                         output=text)
+        elif kind == "response_item" and item == "message" and payload.get("role") == "assistant":
+            for block in payload.get("content") if isinstance(payload.get("content"), list) else ():
+                if isinstance(block, dict) and block.get("type") == "output_text":
+                    trace.said(TEXT, block.get("text"), at, line)
+        elif kind == "response_item" and item == "reasoning":
+            # The words, where the provider sent them; else the summary, which
+            # is mostly empty; ``encrypted_content`` is never read.
+            words = [part for part in payload.get("content") or () if isinstance(part, dict)]
+            summary = [part for part in payload.get("summary") or () if isinstance(part, dict)]
+            trace.said(THINKING, words if full_text(words).strip() else summary, at, line)
         elif kind == "response_item" and item in CODEX_QUIET_ITEMS:
             trace.used["quiet"] += 1
         elif kind == "token_usage_record":
@@ -350,6 +419,10 @@ def claude_code(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             for block in content if isinstance(content, list) else ():
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     trace.call(block.get("id"), block.get("name"), block.get("input"), at, line)
+                elif isinstance(block, dict) and block.get("type") == "text":
+                    trace.said(TEXT, block.get("text"), at, line)
+                elif isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking"):
+                    trace.said(THINKING, block.get("thinking"), at, line)
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else None
             reply = str(message.get("id") or "line-%d" % line)
             if usage is not None:
@@ -360,7 +433,7 @@ def claude_code(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             for block in content if isinstance(content, list) else ():
                 if isinstance(block, dict) and block.get("type") == "tool_result":
                     trace.result(block.get("tool_use_id"), at, line, ok=block.get("is_error") is not True,
-                                 error=block.get("content"))
+                                 error=block.get("content"), output=block.get("content"))
             trace.used["user_line"] += 1
         elif kind in CLAUDE_CODE_QUIET:
             trace.used["quiet"] += 1
@@ -399,6 +472,10 @@ def pi(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             for block in message.get("content") if isinstance(message.get("content"), list) else ():
                 if isinstance(block, dict) and block.get("type") == "toolCall":
                     trace.call(block.get("id"), block.get("name"), _arguments(block.get("arguments")), at, line)
+                elif isinstance(block, dict) and block.get("type") == "text":
+                    trace.said(TEXT, block.get("text"), at, line)
+                elif isinstance(block, dict) and block.get("type") == "thinking":
+                    trace.said(THINKING, block.get("thinking"), at, line)
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else None
             trace.turn(started=seconds_from_ms(message.get("timestamp")), ended=at, line=line,
                        model=message.get("model"), turn_id=message.get("responseId") or record.get("id"),
@@ -408,7 +485,7 @@ def pi(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
                            total=usage.get("totalTokens")))
         elif kind == "message" and role == "toolResult":
             trace.result(message.get("toolCallId"), at, line, ok=message.get("isError") is not True,
-                         error=message.get("content"), name=message.get("toolName"))
+                         error=message.get("content"), name=message.get("toolName"), output=message.get("content"))
         elif kind == "message" and role == "user":
             trace.used["quiet"] += 1
         elif kind == "model_change":
@@ -423,8 +500,7 @@ def pi(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
 # ------------------------------------------------------------- opencode
 #: Part kinds of an OpenCode message that are not activity.
 OPENCODE_QUIET_PARTS = frozenset({
-    "step-start", "step-finish", "reasoning", "text", "patch", "file", "snapshot", "agent", "retry",
-    "compaction", "subtask"})
+    "step-start", "step-finish", "patch", "file", "snapshot", "agent", "retry", "compaction", "subtask"})
 #: How OpenCode says a tool call ended, as this module's outcome.
 _OPENCODE_STATUS = {"completed": OK, "error": FAILED}
 
@@ -453,6 +529,12 @@ def opencode(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
         for part in record.get("parts") if isinstance(record.get("parts"), list) else ():
             if not isinstance(part, dict):
                 continue
+            if part.get("type") in ("text", "reasoning"):
+                when = part.get("time") if isinstance(part.get("time"), dict) else {}
+                created = info.get("time") if isinstance(info.get("time"), dict) else {}
+                trace.said(TEXT if part["type"] == "text" else THINKING, part.get("text"),
+                           seconds_from_ms(when.get("start") or created.get("created")), line)
+                continue
             if part.get("type") != "tool":
                 if part.get("type") not in OPENCODE_QUIET_PARTS:
                     trace.unrecognized("part/" + str(part.get("type")))
@@ -464,7 +546,7 @@ def opencode(records: Iterable[tuple[int, dict]], trace: Trace) -> None:
             outcome = _OPENCODE_STATUS.get(state.get("status"))
             trace.result(part.get("callID"), seconds_from_ms(span.get("end")), line, ok=outcome != FAILED,
                          error=state.get("error") or state.get("output"), exit_code=meta.get("exit"),
-                         still_running=outcome is None)
+                         still_running=outcome is None, output=state.get("output"))
         used = info.get("tokens") if isinstance(info.get("tokens"), dict) else None
         cache = used.get("cache") if used and isinstance(used.get("cache"), dict) else {}
         span = info.get("time") if isinstance(info.get("time"), dict) else {}

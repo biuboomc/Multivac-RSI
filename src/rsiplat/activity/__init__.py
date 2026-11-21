@@ -5,8 +5,9 @@ with what, for how long, or at which point of the loop. None of that was
 missing from the run directory. It sat in four places that nothing read
 together:
 
-* the engine's own session trace -- the tools the Agent itself used -- archived
-  per session and read by :mod:`rsiplat.activity.native`;
+* the engine's own session trace -- the tools the Agent itself used, what
+  they gave back, and what the Agent said -- archived per session and read by
+  :mod:`rsiplat.activity.native`;
 * ``gate_audit.jsonl`` -- what the Agent asked the platform to do;
 * ``ledger.jsonl`` -- the commands the platform ran on a lease;
 * ``monitor_trajectory.jsonl`` and ``loop/steps.jsonl`` -- which step of the
@@ -41,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from rsiplat.activity import native
-from rsiplat.redaction import shown, shown_arguments
+from rsiplat.redaction import ADDRESS_CLASS, KEY_BLOCK_CLASS, SiteAddresses, machine_site_addresses, shown, shown_arguments
 
 #: The format of one row. A new identifier, so it carries the product's new
 #: package name from the start rather than being renamed with everything else.
@@ -53,7 +54,8 @@ GATE = "gate"                  # an operation the Agent asked the platform for
 PLATFORM_CMD = "platform_cmd"  # a command the platform ran on a lease
 MODEL_TURN = "model_turn"      # one reply of the model
 LOOP_STEP = "loop_step"        # one step of the configured loop
-KINDS = (TOOL, GATE, PLATFORM_CMD, MODEL_TURN, LOOP_STEP)
+AGENT_TEXT = "agent_text"      # something the Agent wrote: its reply text, or its reasoning in words
+KINDS = (TOOL, GATE, PLATFORM_CMD, MODEL_TURN, LOOP_STEP, AGENT_TEXT)
 
 #: How a row's place in the loop is known.
 RECORDED, TIME_WINDOW, UNKNOWN = "recorded", "time_window", "unknown"
@@ -80,6 +82,14 @@ NATIVE_MEMBER = "native_jsonl"
 TARGET_LIMIT = 4000
 INPUT_LIMIT = 4000
 ERROR_LIMIT = 300
+#: How much of a tool's output, or of what the Agent said, a row keeps: its
+#: head and its tail (an error, a test summary, an exit status are usually at
+#: the end). Text up to :data:`native.KEEP` long is redacted whole and only
+#: then cut, so no cut can leave part of a secret showing; a longer one keeps
+#: only its head, read through the cut-safe limit of
+#: :func:`rsiplat.redaction.shown`, and says its end is not shown.
+OUTPUT_HEAD = 3000
+OUTPUT_TAIL = 1000
 
 #: Which argument of a tool call is what it was aimed at, most telling first.
 TARGETS = (
@@ -102,7 +112,7 @@ STEP_STARTED, FRAMEWORK_EVALUATION = "loop_step_started", "loop_framework_evalua
 FRAMEWORK_STEP = "(harness evaluates)"
 #: Rows that begin at the same instant keep this order: the step, then the
 #: reply, then what the reply asked for.
-_RANK = {LOOP_STEP: 0, MODEL_TURN: 1, GATE: 2, TOOL: 3, PLATFORM_CMD: 4}
+_RANK = {LOOP_STEP: 0, MODEL_TURN: 1, AGENT_TEXT: 2, GATE: 3, TOOL: 4, PLATFORM_CMD: 5}
 
 
 def same_format(recorded, suffix: str) -> bool:
@@ -158,14 +168,16 @@ def aim(arguments) -> tuple[str | None, str | None, dict | None]:
 class _Reading:
     """One :func:`read_run`: the rows so far and everything it has to say about them."""
 
-    def __init__(self, run: Path, layer, secrets) -> None:
+    def __init__(self, run: Path, layer, secrets, site) -> None:
         self.run, self.layer = run, layer
         if secrets is None:
             from rsiplat import failure_text
             secrets = failure_text.secret_values()
         self.secrets = set(secrets)
+        self.site: SiteAddresses = machine_site_addresses() if site is None else site
         self.rows: list[dict] = []
-        #: What redaction removed, per kind of row: ``("value",)`` or ``(class, NAME)`` -> count.
+        #: What redaction removed, per kind of row: ``("value",)``, ``(class, NAME)`` or
+        #: ``(ADDRESS_CLASS, what it is shown as)`` -> count.
         self.masked: dict[str, Counter] = {}
         self.unread: list[dict] = []
         self.traces: list[dict] = []
@@ -176,19 +188,40 @@ class _Reading:
             return None
         tally = self.masked.setdefault(kind, Counter())
         value = str(value)
-        return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit), limit, len(value))
+        return _cut(shown(value, secrets=self.secrets, tally=tally, limit=limit, site=self.site), limit, len(value))
+
+    def output(self, value, kind: str) -> dict | None:
+        """``{"text", "chars", "cut"}`` for a ``(text, length)`` a reader kept, or None.
+
+        ``chars`` is the length of what was recorded; ``cut`` whether the text
+        shown is less than all of it.
+        """
+        if value is None:
+            return None
+        text, length = value
+        tally = self.masked.setdefault(kind, Counter())
+        if len(text) == length:
+            whole = shown(text, secrets=self.secrets, tally=tally, site=self.site)
+            if len(whole) <= OUTPUT_HEAD + OUTPUT_TAIL:
+                return {"text": whole, "chars": length, "cut": False}
+            left_out = len(whole) - OUTPUT_HEAD - OUTPUT_TAIL
+            return {"text": whole[:OUTPUT_HEAD] + "\n… (%d characters not shown) …\n" % left_out + whole[-OUTPUT_TAIL:],
+                    "chars": length, "cut": True}
+        head = shown(text, secrets=self.secrets, tally=tally, limit=OUTPUT_HEAD, site=self.site)
+        return {"text": head + "\n… (%d more characters; too long to show its end) …" % (length - len(head)),
+                "chars": length, "cut": True}
 
     def arguments(self, value, kind: str) -> str | None:
         """All of a call's arguments as JSON text, redacted leaf by leaf before they are text."""
         if value is None:
             return None
         tally = self.masked.setdefault(kind, Counter())
-        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT)
+        kept = shown_arguments(value, secrets=self.secrets, tally=tally, limit=INPUT_LIMIT, site=self.site)
         return _cut(_json(kept), INPUT_LIMIT)
 
     def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
             engine=None, model=None, generation=None, target=None, target_kind=None, input=None,
-            exit_code=None, error=None, tokens=None, source=None, where=None) -> dict:
+            exit_code=None, error=None, tokens=None, source=None, where=None, output=None) -> dict:
         duration = (round(ended - started, 3) if isinstance(started, (int, float)) and isinstance(ended, (int, float))
                     else None)
         place = {"round": None, "position": None, "step": None, "phase": None, "attempt_id": None,
@@ -202,6 +235,7 @@ class _Reading:
             "input": self.arguments(input, kind),
             "started_at": instant(started), "ended_at": instant(ended), "duration_s": duration,
             "status": status, "exit_code": exit_code, "error": self.text(error, ERROR_LIMIT, kind),
+            "output": self.output(output, kind),
             "tokens": tokens, "source": source or {},
         }
         self._order += 1
@@ -311,7 +345,7 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             ended=held.get("ended"), status=held["status"], who="agent", engine=engine,
                             model=held.get("model"), generation=generation, target=target,
                             target_kind=target_kind, input=more, exit_code=held.get("exit_code"),
-                            error=held.get("error"),
+                            error=held.get("error"), output=held.get("output"),
                             source={"file": rel, "member": member, "line": held.get("line"),
                                     "end_line": held.get("end_line"), "call_id": held.get("call_id")})
                 tools += 1
@@ -323,9 +357,16 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             source={"file": rel, "member": member, "line": held.get("line"),
                                     "turn_id": held.get("turn_id")})
                 turns += 1
+            said = 0
+            for held in found.texts():
+                reading.add(AGENT_TEXT, held["kind"], at=held.get("at"), started=held.get("at"), status=OK,
+                            who="agent", engine=engine, model=held.get("model"), generation=generation,
+                            output=held["output"], source={"file": rel, "member": member, "line": held.get("line")})
+                said += 1
             reading.traces.append({
                 "file": rel, "member": member, "engine": engine, "generation": generation,
                 "snapshot": archive.name != ARCHIVES[0], "tools": tools, "model_turns": turns,
+                "agent_texts": said, "thinking_withheld": found.thinking_withheld,
                 "unpaired": found.unpaired(), "repeated_calls": found.repeated_calls,
                 "undecodable_lines": bad["line"], "unrecognized": dict(sorted(found.unknown.items()))})
 
@@ -484,13 +525,16 @@ def _settle(reading: _Reading, spans: list) -> None:
                                  "how_known": TIME_WINDOW})
 
 
-def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | None = None) -> dict:
+def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | None = None,
+             site: SiteAddresses | None = None) -> dict:
     """Everything recorded about what ``run`` did, as rows of :data:`SCHEMA` in time order.
 
     ``layer`` is passed by a caller that knows it (a child run is a run
     directory of its own and does not say which layer it is). ``secrets`` are
     the values to redact by value; left out they are read from this process's
-    environment.
+    environment. ``site`` is the site profile's addresses
+    (:func:`rsiplat.redaction.site_addresses`); left out they are this
+    machine's (:func:`rsiplat.redaction.machine_site_addresses`).
 
     The answer is ``{"schema", "run", "rows", "summary"}``. ``summary`` counts
     the rows by kind and says, for every trace read, how many calls had no
@@ -498,10 +542,13 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     what could not be read at all, each with its file and the reason; and
     ``masked`` counts what redaction removed -- in all and per kind of row --
     by the name of the slot it was removed from: names and counts, never a
-    value.
+    value. Hidden addresses are counted apart, under ``addresses``, by what
+    each is now shown as (``{site:NAME}``, ``private``); private-key blocks
+    under ``key_blocks``, by the label of their BEGIN line; and
+    ``site_addresses`` says whether this machine's site profile was read.
     """
     run = Path(run)
-    reading = _Reading(run, layer, secrets)
+    reading = _Reading(run, layer, secrets, site)
     for archive, generation in trace_archives(run):
         _read_trace(reading, archive, generation)
     gate = _read_gate(reading)
@@ -510,15 +557,20 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
     _settle(reading, spans)
     kinds = Counter(row["kind"] for row in reading.rows)
     known = Counter(row["where"]["how_known"] for row in reading.rows)
-    masked = {"by_value": 0, "by_name": {}, "by_kind": {}}
+    masked = {"by_value": 0, "by_name": {}, "addresses": {}, "key_blocks": {}, "by_kind": {},
+              "site_addresses": reading.site.state}
     for kind, tally in sorted(reading.masked.items()):
         if not tally:
             continue
-        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}})
+        here = masked["by_kind"].setdefault(kind, {"by_value": 0, "by_name": {}, "addresses": {}, "key_blocks": {}})
         for key, found in sorted(tally.items()):
             for into in (masked, here):
                 if key == ("value",):
                     into["by_value"] += found
+                elif key[0] == ADDRESS_CLASS:
+                    into["addresses"][key[1]] = into["addresses"].get(key[1], 0) + found
+                elif key[0] == KEY_BLOCK_CLASS:
+                    into["key_blocks"][key[1]] = into["key_blocks"].get(key[1], 0) + found
                 else:
                     names = into["by_name"].setdefault(key[0], {})
                     names[key[1]] = names.get(key[1], 0) + found
@@ -546,7 +598,7 @@ def run_directories(root: Path) -> Iterator[Path]:
         yield from children(run)
 
 
-def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
+def survey(root: Path, *, secrets: Iterable[str] | None = None, site: SiteAddresses | None = None) -> dict:
     """How well every recorded run under ``root`` can be read: counts, never content.
 
     One :func:`read_run` per run directory, added up. The question it answers
@@ -564,10 +616,11 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
     how_known: Counter = Counter()
     masked: dict[str, Counter] = {}
     runs = failed = with_rows = 0
+    site = machine_site_addresses() if site is None else site
     for run in run_directories(Path(root)):
         runs += 1
         try:
-            summary = read_run(run, secrets=secrets)["summary"]
+            summary = read_run(run, secrets=secrets, site=site)["summary"]
         except Exception as error:  # noqa: BLE001 - a survey reports what it could not read
             failed += 1
             unread[("(the whole run)", "reading it raised " + type(error).__name__)] += 1
@@ -577,11 +630,14 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
         how_known.update(summary["how_known"])
         for trace in summary["traces"]:
             seen = engines.setdefault(trace["engine"], {
-                "traces": 0, "tools": 0, "model_turns": 0, "open": 0, "orphan": 0, "repeated_calls": 0,
+                "traces": 0, "tools": 0, "model_turns": 0, "agent_texts": 0, "thinking_withheld": 0,
+                "open": 0, "orphan": 0, "repeated_calls": 0,
                 "undecodable_lines": 0, "snapshots": 0, "unrecognized": {}})
             seen["traces"] += 1
             seen["tools"] += trace["tools"]
             seen["model_turns"] += trace["model_turns"]
+            seen["agent_texts"] += trace["agent_texts"]
+            seen["thinking_withheld"] += trace["thinking_withheld"]
             seen["open"] += trace["unpaired"][OPEN]
             seen["orphan"] += trace["unpaired"][ORPHAN]
             seen["repeated_calls"] += trace["repeated_calls"]
@@ -598,6 +654,10 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
             for group, names in here["by_name"].items():
                 for name, found in names.items():
                     tally[group + " " + name] += found
+            for shown_as, found in here["addresses"].items():
+                tally[ADDRESS_CLASS + " " + shown_as] += found
+            for label, found in here["key_blocks"].items():
+                tally[KEY_BLOCK_CLASS + " " + label] += found
     readable = sorted(name for name in harness_engine_names() if native_activity_reader(name) is not None)
     return {
         "runs": runs, "runs_with_rows": with_rows, "runs_that_could_not_be_read": failed,
@@ -608,4 +668,5 @@ def survey(root: Path, *, secrets: Iterable[str] | None = None) -> dict:
                    for (file, reason), times in sorted(unread.items(), key=lambda item: (-item[1], item[0]))],
         "masked": {kind: {name: found for name, found in sorted(tally.items()) if found}
                    for kind, tally in sorted(masked.items()) if any(tally.values())},
+        "site_addresses": site.state,
     }

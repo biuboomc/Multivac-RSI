@@ -205,6 +205,28 @@ NOT_BY_NAME = [
     "tool --no-verify-token " + KEY,
 ]
 
+#: What a tool's output or the Agent's own words show as written: one example
+#: of each family in docs/ACTIVITY.md ("送上屏的输出和文字里，什么仍然可见").
+#: A rule that starts catching one of these turns this red; the page must
+#: then say so.
+STILL_SHOWN_IN_OUTPUT = [
+    # 1. No name beside it: a bare line, a token in a table, the Agent repeating what it read.
+    KEY + "\n", "| API key | " + KEY + " |", "The key in that file is " + KEY + ".",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0." + KEY,
+    # 2. A space between the name and the value: ``.netrc``.
+    "machine example.invalid login me password " + KEY,
+    # 3. An unquoted name and a colon: ``kubectl get secret -o yaml``, prose, ``.pgpass``.
+    "data:\n  api_key: " + KEY, "API key: " + KEY, "db.example.invalid:5432:app:me:" + KEY,
+    # 4. A dot in the name: ``git config -l``.
+    "user.password=" + KEY,
+]
+
+
+@pytest.mark.parametrize("text", STILL_SHOWN_IN_OUTPUT)
+def test_what_an_output_still_shows_as_written_is_caught_only_by_value(text):
+    assert shown(text, secrets=()) == text
+    assert KEY not in shown(text, secrets=(KEY,))
+
 
 @pytest.mark.parametrize("text", HIDDEN)
 def test_every_way_of_handing_over_a_credential_is_masked(text):
@@ -460,3 +482,223 @@ def test_a_complete_address_at_the_end_of_a_short_text_is_not_half_a_password():
         assert shown(text, secrets=()) == text
         assert shown(text, secrets=(), limit=len(text)) == text
         assert shown(text, secrets=(), limit=4000) == text
+
+
+# ------------------------------------------------------------------ addresses
+# Every address below is derived from a range's canonical name, or is a
+# documentation address (RFC 5737) or a reserved name (RFC 6761): what is
+# tested is which range a host sits in, never a real network.
+import ipaddress  # noqa: E402
+
+from rsiplat.redaction import (ADDRESS, ADDRESS_CLASS, PRIVATE, SiteAddresses,  # noqa: E402
+                               machine_site_addresses, private_addresses, site_addresses)
+
+PRIVATE_RANGES = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
+
+
+def test_the_hidden_ranges_are_exactly_the_private_shared_and_link_local_ones():
+    assert {str(network) for network in redaction.PRIVATE_NETWORKS} == PRIVATE_RANGES
+
+
+@pytest.mark.parametrize("network", sorted(PRIVATE_RANGES))
+def test_an_address_inside_a_private_range_is_hidden_and_one_just_outside_is_not(network):
+    net = ipaddress.ip_network(network)
+    for inside in (net[1], net[-2]):
+        tally = Counter()
+        assert shown("ssh %s:22 true" % inside, secrets=(), tally=tally) == "ssh %s:22 true" % ADDRESS
+        assert dict(tally) == {(ADDRESS_CLASS, PRIVATE): 1}
+    for outside in (net[0] - 1, net[-1] + 1):
+        text = "ping %s" % outside
+        assert shown(text, secrets=()) == text
+
+
+def test_what_only_looks_like_an_address_is_left_whole():
+    first = ipaddress.ip_network("10.0.0.0/8")[1]
+    for text in ("pip install pkg==%s.2" % first, "version 1.%s" % first, "loopback %s" % ipaddress.ip_address("127.0.0.1"),
+                 "documentation %s" % ipaddress.ip_network("203.0.113.0/24")[7], "not one 999.%s" % "1.1.1",
+                 "unspecified 0.0.0.0"):
+        assert shown(text, secrets=()) == text, text
+    # A sentence's full stop after an address is not part of it.
+    assert private_addresses("reach %s." % first) == "reach %s." % ADDRESS
+
+
+def test_an_address_a_name_rule_already_masked_is_not_counted_again():
+    first = ipaddress.ip_network("10.0.0.0/8")[1]
+    tally = Counter()
+    assert shown("HTTPS_PROXY=http://%s:3128 go" % first, secrets=(), tally=tally) == "HTTPS_PROXY=[REDACTED] go"
+    assert dict(tally) == {("proxy", "HTTPS_PROXY"): 1}
+
+
+def test_a_cut_never_shows_part_of_a_private_address():
+    address = str(ipaddress.ip_network("192.168.0.0/16")[-2])
+    text = "x" * 30 + " dial tcp " + address + ":22: connection refused"
+    for limit in range(0, len(text) + 2):
+        kept = shown(text, secrets=(), limit=limit)
+        assert "192.168" not in kept and "168.255" not in kept, (limit, kept)
+
+
+SITE = {
+    "control_host": "ctl.example.test",
+    "egress_proxy": "http://198.51.100.7:3128",
+    "runs_root": "/data/runs",
+    "credential_files": ["credentials.env"],
+    "operator_ssh": "someone@gw.example.test",
+    "no_proxy": "localhost,203.0.113.20,.svc",
+    "values": {
+        "gateway_ip": "203.0.113.9",
+        "agent_runner_image": "registry.example.test/ns/runner@sha256:" + "0" * 64,
+        "report_name": "summary.html",
+        "local_url": "http://localhost:8000",
+        "metrics_url": "http://127.0.0.2:9000",
+        "bind_addr": "0.0.0.0:8080",
+        "dns_host": "x.test",
+    },
+}
+
+
+def test_a_site_profile_names_its_addresses_and_only_those():
+    found = site_addresses(SITE).replacements
+    assert found == {
+        "203.0.113.9": "{site:gateway_ip}",
+        "registry.example.test": "{site:agent_runner_image:host}",
+        "ctl.example.test": "{site:control_host}",
+        "http://198.51.100.7:3128": "{site:egress_proxy}",
+        "198.51.100.7": "{site:egress_proxy:host}",
+        "someone@gw.example.test": "{site:operator_ssh}",
+        "gw.example.test": "{site:operator_ssh:host}",
+        # An item of a list is read on its own.
+        "203.0.113.20": "{site:no_proxy}",
+    }
+    # A path, a file name in a field that names no address, and localhost are not a site's addresses.
+    assert not set(found) & {"/data/runs", "credentials.env", "summary.html", "localhost", "http://localhost:8000",
+                             "127.0.0.2", "0.0.0.0", "0.0.0.0:8080", "x.test"}
+
+
+def test_a_site_address_is_shown_by_its_name_whole_words_only():
+    site = site_addresses(SITE)
+    tally = Counter()
+    text = ("curl -x http://198.51.100.7:3128 https://ctl.example.test:8443/x ; ping 198.51.100.7 ; "
+            "docker pull registry.example.test/ns/x ; ssh someone@gw.example.test ; "
+            "HTTPS_PROXY=http://198.51.100.7:3128 ./go ; ctl.example.test.other ; myctl.example.test")
+    assert shown(text, secrets=(), tally=tally, site=site) == (
+        "curl -x {site:egress_proxy} https://{site:control_host}:8443/x ; ping {site:egress_proxy:host} ; "
+        "docker pull {site:agent_runner_image:host}/ns/x ; ssh {site:operator_ssh} ; "
+        "HTTPS_PROXY={site:egress_proxy} ./go ; ctl.example.test.other ; myctl.example.test")
+    # A proxy slot holding only a site reference shows it: it is a name, not the value.
+    assert dict(tally) == {(ADDRESS_CLASS, "site:egress_proxy"): 2, (ADDRESS_CLASS, "site:control_host"): 1,
+                           (ADDRESS_CLASS, "site:egress_proxy:host"): 1,
+                           (ADDRESS_CLASS, "site:agent_runner_image:host"): 1, (ADDRESS_CLASS, "site:operator_ssh"): 1}
+    assert masks("HTTPS_PROXY", "{site:egress_proxy}") is None and masks("NO_PROXY", "{site:egress_proxy:host}:3128") is None
+    # One with anything else in it is still a value.
+    assert masks("HTTPS_PROXY", "http://user:pw@{site:egress_proxy:host}:3128") == "proxy"
+    # And the structure's leaves get the same.
+    assert shown_arguments({"cmd": "ping 198.51.100.7"}, secrets=(), site=site) == {"cmd": "ping {site:egress_proxy:host}"}
+
+
+def test_a_cut_never_shows_part_of_a_site_address():
+    site = site_addresses(SITE)
+    text = "x" * 30 + " curl -x http://198.51.100.7:3128 done"
+    for limit in range(0, len(text) + 2):
+        kept = shown(text, secrets=(), limit=limit, site=site)
+        assert "198.51" not in kept and "100.7" not in kept, (limit, kept)
+
+
+def test_without_a_site_profile_only_the_private_ranges_are_hidden():
+    text = "ping 198.51.100.7 ; ping %s" % ipaddress.ip_network("10.0.0.0/8")[1]
+    assert shown(text, secrets=()) == "ping 198.51.100.7 ; ping %s" % ADDRESS
+    assert shown(text, secrets=(), site=SiteAddresses({}, "none")) == shown(text, secrets=())
+
+
+def test_this_machines_profile_is_read_and_its_absence_is_said(monkeypatch, tmp_path):
+    from rsiplat import site_profile
+
+    monkeypatch.setenv(site_profile.PROFILE_ENV, "")
+    assert machine_site_addresses().state == "none on this machine"
+    monkeypatch.setenv(site_profile.PROFILE_ENV, str(tmp_path / "gone.json"))
+    missing = machine_site_addresses()
+    assert missing.state == "profile missing" and not missing
+    profile = tmp_path / "site.json"
+    template = (site_profile.Path(__file__).resolve().parents[1] / "examples/sites/example.json").read_text()
+    profile.write_text(template)
+    monkeypatch.setenv(site_profile.PROFILE_ENV, str(profile))
+    loaded = machine_site_addresses()
+    assert loaded.state == "loaded" and loaded.replacements == site_addresses(site_profile.load_site(profile)).replacements
+    # The console's command text reads it: an address the profile names is shown by its name.
+    some = sorted(loaded.replacements)[0]
+    assert loaded.replacements and command_text("ping " + some) == "ping " + loaded.replacements[some]
+    profile.write_text("{not json")
+    assert machine_site_addresses().state == "unreadable (JSONDecodeError)"
+    # A profile the loader refuses (wrong schema) is unreadable too, and the console still shows what it can.
+    profile.write_text('{"schema_version": "not-this-one"}')
+    assert machine_site_addresses().state == "unreadable (ValueError)"
+    near = str(ipaddress.ip_network("10.0.0.0/8")[1])
+    assert command_text("ssh %s:22" % near) == "ssh %s:22" % ADDRESS
+
+
+# A private key's PEM block. The markers are put together at run time so that
+# no file in the repository holds one whole: a scanner that looks for them
+# would otherwise stop at this test.
+def marker(which, label):
+    return "-----%s %s-----" % (which, label)
+
+
+KEY_BODY = "q7Wv" * 16 + "\n" + "Zp3k" * 16 + "\n"
+
+
+def key_block(label="RSA PRIVATE KEY", body=KEY_BODY):
+    return marker("BEGIN", label) + "\n" + body + marker("END", label) + "\n"
+
+
+def no_key_body_in(text):
+    return not any(piece in text for piece in ("q7W", "7Wv", "Wvq", "vq7", "Zp3", "p3k", "3kZ", "kZp"))
+
+
+@pytest.mark.parametrize("label", ["RSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY",
+                                   "ENCRYPTED PRIVATE KEY", "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+def test_a_private_key_block_is_hidden_whole_by_its_markers_and_counted_apart(label):
+    tally = Counter()
+    kept = shown("$ cat id\n" + key_block(label) + "$ ls\n", secrets=(), tally=tally)
+    assert kept == "$ cat id\n" + marker("BEGIN", label) + "[REDACTED]" + marker("END", label) + "\n$ ls\n"
+    assert dict(tally) == {(redaction.KEY_BLOCK_CLASS, label): 1}
+
+
+@pytest.mark.parametrize("label", ["CERTIFICATE", "PUBLIC KEY", "RSA PUBLIC KEY", "CERTIFICATE REQUEST"])
+def test_a_certificate_or_a_public_key_is_left_as_written(label):
+    text = key_block(label)
+    assert shown(text, secrets=()) == text
+    # Also beside a private key, which takes the rule past its quick look.
+    beside = shown(text + key_block("RSA PRIVATE KEY"), secrets=())
+    assert beside.startswith(text) and no_key_body_in(beside[len(text):])
+
+
+def test_what_follows_a_long_key_block_is_still_shown_under_a_limit():
+    # The block is removed from the whole text before the cut, so its END line
+    # and what comes after it fit in what is shown.
+    text = "$ cat id\n" + key_block(body=KEY_BODY * 80) + "$ echo done\n"
+    kept = shown(text, secrets=(), limit=200)
+    assert no_key_body_in(kept) and kept.endswith("$ echo done\n")
+
+
+def test_a_key_block_inside_escaped_json_and_two_blocks_apart_are_each_hidden():
+    escaped = '{"key": "%s", "n": 1}' % key_block().replace("\n", "\\n")
+    assert no_key_body_in(shown(escaped, secrets=())) and shown(escaped, secrets=()).endswith('\\n", "n": 1}')
+    two = key_block("EC PRIVATE KEY") + "between the two\n" + key_block("OPENSSH PRIVATE KEY")
+    kept = shown(two, secrets=())
+    assert no_key_body_in(kept) and "between the two" in kept
+
+
+def test_an_end_line_of_another_label_does_not_close_the_block():
+    # Hidden to the end of the text: the safe side of a mismatch.
+    text = marker("BEGIN", "RSA PRIVATE KEY") + "\n" + KEY_BODY + marker("END", "EC PRIVATE KEY") + "\nafter " + KEY_BODY
+    assert no_key_body_in(shown(text, secrets=()))
+
+
+def test_a_text_cut_anywhere_before_the_end_line_shows_none_of_the_key():
+    # The text a reader kept may stop inside the block (an output longer than
+    # is kept); a limit may fall inside it, or before its END line.
+    text = "x" * 20 + " $ cat key\n" + key_block() + "done\n"
+    for at in range(0, len(text) + 1):
+        kept = shown(text[:at], secrets=())
+        assert no_key_body_in(kept), (at, kept)
+        limited = shown(text, secrets=(), limit=at)
+        assert no_key_body_in(limited), (at, limited)

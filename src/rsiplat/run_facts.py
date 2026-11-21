@@ -688,11 +688,12 @@ def command_text(text, limit: int | None = None) -> str:
     uses for the Agent's own commands too, so the two never disagree about
     what may be shown). ``limit`` is how much of it the caller will show: a
     command can be megabytes, and only that much is then read by the name
-    rules.
+    rules. Addresses go too: this machine's site profile's by the name each
+    has there, and any private-range address as ``[ADDRESS]``.
     """
-    from rsiplat.redaction import shown
+    from rsiplat.redaction import machine_site_addresses, shown
 
-    return shown(text, limit=limit)
+    return shown(text, limit=limit, site=machine_site_addresses())
 
 
 #: The fields of :data:`SPENT` that describe a command the platform ran.
