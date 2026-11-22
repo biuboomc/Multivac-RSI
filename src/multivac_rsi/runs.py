@@ -47,8 +47,9 @@ from multivac_rsi.runs_web import DEFAULT_PORT, ssh_session
 from multivac_rsi.run_chart import area, axis, sparkline, step_samples, ticks
 from multivac_rsi.run_facts import (RUNNING, STATE_INK, ZONE, AttemptSummaries, RunFacts, ago, budget,
                                chart, clock, counts, cycle, entry_line, highlights, human, leases,
-                               list_facts, live_runs, narrative, read_facts, receipts, spend,
-                               split_reuse, tail_lines)
+                               fold_requests, list_facts, live_runs, narrative, placement, placement_text,
+                               read_facts, receipts, spend, split_reuse, tail_lines)
+from multivac_rsi.run_facts import window as run_window
 
 #: How many trajectory entries the trail screen reads. Waiting collapses, so
 #: this counts things that happened rather than rows that were written.
@@ -470,13 +471,18 @@ class Palette:
         self.pairs = {}
         #: How the colours were made: none, attributes (bold and dim only), defined, or xterm-256.
         self.mode = "none"
-        if environ.get("NO_COLOR") or environ.get("TERM") == "dumb":
+        if environ.get("TERM") == "dumb":
             return
         try:
             if not curses.has_colors():
                 return
+            # Even with no colour wanted: without these, curses' pair 0 is white on black and every line is
+            # drawn as ESC[37m/ESC[40m (seen through a pty, NO_COLOR=1 on xterm-256color) instead of in the
+            # terminal's own colours.
             curses.start_color()
             curses.use_default_colors()
+            if environ.get("NO_COLOR"):
+                return
             slots = self._slots()
             if slots is None:
                 self.mode = "attributes"
@@ -543,10 +549,23 @@ def ascii_text(text: str) -> str:
 _CONTROL = {code: " " for code in (*range(0, 32), 127)}
 
 
+#: Where a number would be and there is none (a best with no scored attempt).
+NO_VALUE = "\u2014"
+#: The last cell of a line :func:`put` cut short.
+CUT = "\u2026"
+
+
+def cut_mark() -> str:
+    """:data:`CUT`, or ``~`` in ASCII (where the ellipsis would become three cells)."""
+    return "~" if Glyphs.ascii else CUT
+
+
 def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
     """Write clipped to the window; the bottom-right cell would otherwise raise.
 
-    Control characters are drawn as spaces: one line of text stays one line.
+    Control characters are drawn as spaces: one line of text stays one line. A line cut short ends in
+    :data:`CUT` (``~`` in ASCII), so a cut line never reads as a whole one; trailing spaces cut off are
+    padding and get no mark.
     """
     height, width = window.getmaxyx()
     if not 0 <= y < height or x >= width:
@@ -554,8 +573,11 @@ def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
     text = str(text).translate(_CONTROL)
     if Glyphs.ascii:
         text = ascii_text(text)
+    room = max(0, width - x - 1)
+    if 0 < room < len(text.rstrip()):
+        text = text[:room - 1] + cut_mark()
     try:
-        window.addnstr(y, x, text, max(0, width - x - 1), attr)
+        window.addnstr(y, x, text, room, attr)
     except curses.error:
         pass
 
@@ -1736,7 +1758,8 @@ class Console:
                 continue
             state = RUNNING if self.is_live(item) else item.state
             marks = (" P" if item.pinned else "") + (" R" if item.released else "")
-            hours = f"{item.hours:.1f}" if item.hours is not None else "-"
+            span = run_window(item, state == RUNNING)
+            hours = f"{span['hours']:.1f}" if span["hours"] is not None else "-"
             picked = "\u25cf" if item.name in self.picked else " "
             cells = {
                 "run": f"{picked}{item.name[:32]:<33}", "task": f"{item.task[:21]:<22}",
@@ -1778,11 +1801,21 @@ class Console:
         window.noutrefresh()
 
     def pane(self, window, line: int, title: str, right: str = "") -> int:
-        """A titled rule across the screen; returns the next line to write on."""
+        """A titled rule across the window (a column, when split); returns the next line to write on.
+
+        The title is cut to what is left beside the right-hand note, ending in :data:`CUT`, rather than
+        written under it: drawn whole, the note landed in the middle of the title."""
         _height, width = window.getmaxyx()
         room = max(0, width - 1)
-        left = f"\u2500\u2500 {title} " if title else "\u2500" * 3
         tail = f" {right} \u2500\u2500" if right else ""
+        if title and len(title) + 4 + len(tail) > room:
+            # Keep at least a few cells of title; past that the note is what gives way.
+            if room - 4 - len(tail) < 8:
+                right, tail = "", ""
+            fits = max(1, room - 4 - len(tail))
+            if len(title) > fits:
+                title = title[:fits - 1] + cut_mark()
+        left = f"\u2500\u2500 {title} " if title else "\u2500" * 3
         middle = "\u2500" * max(0, room - len(left) - len(tail))
         put(window, line, 0, (left + middle + tail)[:room], self.ink("muted"))
         if title:
@@ -1805,27 +1838,44 @@ class Console:
             reason = curve.get("status") or "no scores yet"
             put(window, line, 2, f"no research curve yet ({reason})", self.ink("muted"))
             return line + 1
-        series = [(float(point.get("stack_tokens") or 0),
-                   float(point["best"] if isinstance(point.get("best"), (int, float)) else point["score"]))
-                  for point in points]
+        def value(point):
+            return float(point["best"] if isinstance(point.get("best"), (int, float)) else point["score"])
+
+        # A reference is the baseline the attempts are measured against, not an attempt: it is drawn as
+        # that line and never counted, so a run whose only point is its reference has no best.
+        references = [point for point in points if point.get("kind") == "reference"]
+        attempted = [point for point in points if point.get("kind") != "reference"]
+        reference = (float(references[-1]["score"]) if isinstance(references[-1].get("score"), (int, float))
+                     else value(references[-1])) if references else None
+        series = [(float(point.get("stack_tokens") or 0), value(point)) for point in attempted]
         metric = str(curve.get("metric") or "score")
         direction = str(curve.get("direction") or "")
-        best = series[-1][1]
-        attempts = len(points)
+        best = series[-1][1] if series else None
+        attempts = len(attempted)
         if summary is not None and summary.get("best") is not None:
             best, attempts = summary["best"], summary["attempts"]
-        line = self.pane(window, line, f"{metric} · best {best:.6g} · against the stack's tokens",
+        shown = NO_VALUE if best is None else format(best, ".6g")
+        line = self.pane(window, line, f"{metric} · best {shown} · against the stack's tokens",
                          f"{attempts} attempts · {direction}" if direction else f"{attempts} attempts")
+        if not series:
+            # Nothing to plot but the baseline: say so in one line rather than draw a curve of it.
+            at = float(references[-1].get("stack_tokens") or 0)
+            put(window, line, 2, f"reference {reference:.6g} at {at / 1e6:.3g}M tok \u00b7 no scored attempt yet",
+                self.ink("muted"))
+            return line + 1
         plot_width = max(10, width - 12)
         samples = step_samples(series, plot_width)
         numbers = [value for value in samples if value is not None]
+        if reference is not None:
+            numbers.append(reference)
         low, high = (min(numbers), max(numbers)) if numbers else (0.0, 1.0)
         # Height means "better", not "larger": a minimised metric is plotted
         # upside down so progress still rises. The labels stay the real numbers.
         falling = direction == "minimize"
         drawn = [None if value is None else -value for value in samples] if falling else samples
         top, bottom = (low, high) if falling else (high, low)
-        rows = area(drawn, width=plot_width, height=height)
+        rows = area(drawn, width=plot_width, height=height,
+                    low=-high if falling else low, high=-low if falling else high)
         upper, lower = tick_labels(top, bottom)
         for index, row in enumerate(rows):
             # Label the top and bottom of the value axis, nothing in between.
@@ -1840,6 +1890,9 @@ class Console:
         line += 1
         put(window, line, 11, axis(left, right, plot_width, unit=lambda value: f"{value / 1e6:.3g}M tok"),
             self.ink("muted"))
+        if reference is not None:
+            line += 1
+            put(window, line, 11, f"reference {reference:.6g} (baseline, not an attempt)", self.ink("muted"))
         return line + 1
 
     def where_line(self, facts) -> tuple | None:
@@ -1879,7 +1932,7 @@ class Console:
             put(window, line, 2,
                 f"{index:>3}  {clock(point.get('submitted_at')):<13}"
                 f"{(format(score, '.6g') if isinstance(score, (int, float)) else '-'):<12}"
-                f"{mark:<3}{label[:max(0, width - 36)]}",
+                f"{mark:<3}{label}",
                 self.ink(ink if kind != "reference" else "muted"))
             line += 1
         for item in curve.get("pending") or ():
@@ -1898,6 +1951,8 @@ class Console:
         stack_tokens = curve.get("total_tokens") if isinstance(curve.get("total_tokens"), (int, float)) else 0
         state = RUNNING if live else facts.state
         state_ink = STATE_INK.get(state, "")
+        span = run_window(facts, live)
+        waiting = placement_text(placement(facts.path)) if live else None
 
         put(window, 0, 0, f" {facts.name} ".ljust(width - 1),
             self.ink("head", curses.A_REVERSE | curses.A_BOLD))
@@ -1912,12 +1967,15 @@ class Console:
         for label, body, ink in (
             ("task", facts.task, "accent"),
             ("driver", f"{facts.harness} / {facts.model}   {marks}", ""),
-            ("state", f"{state}" + (f" ({facts.stop})" if facts.stop else ""), state_ink),
+            ("state", f"{state}" + (f" ({facts.stop})" if facts.stop else "")
+                      + (f"   {waiting}" if waiting else ""), "warn" if waiting else state_ink),
             ("verdict", (facts.verdict or {}).get("line") or "no result yet",
              "good" if (facts.verdict or {}).get("ok") else
              "bad" if (facts.verdict or {}).get("ok") is False else "muted"),
-            ("window", f"{clock(facts.started)} \u2192 {clock(facts.ended)} {ZONE}"
-                       + (f"   {facts.hours:.1f}h" if facts.hours is not None else "")
+            ("window", f"{clock(facts.started)} \u2192 {clock(span['end'])} {ZONE}"
+                       + (" (now)" if span["so_far"] else "")
+                       + (f"   {span['hours']:.1f}h" + (" so far" if span["so_far"] else "")
+                          if span["hours"] is not None else "")
                        + f"   wall {charged['wall_s'] / 3600:.1f}h   gpu {charged['gpu_s'] / 3600:.1f}h", ""),
             ("tokens", f"{charged['tokens']:,.0f} this layer"
                        + (f"   {stack_tokens:,.0f} whole stack" if stack_tokens else ""), ""),
@@ -1953,7 +2011,7 @@ class Console:
         if width >= SIDE_BY_SIDE:
             split = width // 2
             left, right = Region(window, 0, split), Region(window, split + 1, width - split - 1)
-        left_width, right_width = left.getmaxyx()[1], right.getmaxyx()[1]
+        left_width = left.getmaxyx()[1]
 
         if height - line > 12:
             from multivac_rsi.run_facts import attempt_summary
@@ -1979,16 +2037,21 @@ class Console:
         left_end = line
         if right is not window:
             line = top
-        said = self.activity().feed(facts.path).recent(
+        feed = self.activity().feed(facts.path)
+        said = feed.recent(
             max(0, min(8, (height - line) // 3) if right is window else min(16, (height - line - 4) // 2)))
         if said and height - line > 6:
             line = self.pane(right, line, "what it did", "\u2502 recorded  \u2506 inferred")
+            stopped = getattr(feed, "live_stopped", lambda: None)()
+            if stopped:
+                put(right, line, 2, stopped, self.ink("warn"))
+                line += 1
             for item in said:
                 block, known = item["block"], item["how_known"]
                 mark = "\u2506" if known == "inferred" else "\u2502" if block else " "
                 put(right, line, 2, mark, self.ink(block if block in Palette.COLOURS else "muted", curses.A_BOLD))
-                put(right, line, 4, f"{clock(item['at'], '%H:%M:%S'):<9}{block[:10]:<11}"
-                                    f"{item['text'][:max(0, right_width - 25)]}",
+                # Cut by put, which marks the cut.
+                put(right, line, 4, f"{clock(item['at'], '%H:%M:%S'):<9}{block[:10]:<11}{item['text']}",
                     self.ink("muted" if not block else ""))
                 line += 1
             line += 1
@@ -1996,13 +2059,17 @@ class Console:
 
         if height - line > 3:
             line = self.pane(window, line, "recent", ZONE)
-            for row in tail_lines(facts.path / "ledger.jsonl", limit=max(1, height - line - 2)):
+            shown = max(1, height - line - 2)
+            # A model request writes three rows; read three times as many and fold each request to one.
+            rows = fold_requests(tail_lines(facts.path / "ledger.jsonl", limit=3 * shown))[-shown:]
+            for row in rows:
                 # The note, else what the entry's own data says: a command the
                 # platform ran has no note, and this pane showed it as the
                 # bare word session_cmd, a dozen rows at a time.
                 note = entry_line(row)
+                # Cut by put, which marks the cut: a recent row cut silently read as whole.
                 put(window, line, 2, f"{clock(row.get('ts'), '%H:%M:%S'):<10}"
-                                     f"{str(row.get('kind') or ''):<14}{note[:max(0, width - 28)]}",
+                                     f"{str(row.get('kind') or ''):<14}{note}",
                     self.ink("warn" if "error" in note or "FAILED" in note else "muted"))
                 line += 1
                 if line >= height - 1:
@@ -2703,8 +2770,9 @@ def main(argv=None) -> int:
         print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<11}{'started':<13}"
               f"{'h':>6} scored")
         for item in list_facts(runs_root):
-            hours = f"{item.hours:.1f}" if item.hours is not None else "-"
             state = RUNNING if item.path.resolve() in live else item.state
+            span = run_window(item, state == RUNNING)
+            hours = f"{span['hours']:.1f}" if span["hours"] is not None else "-"
             print(f"{item.name[:35]:<36}{item.task[:23]:<24}"
                   f"{(item.harness + '/' + item.model)[:27]:<28}{item.layers:>2} "
                   f"{state:<11}{clock(item.started):<13}{hours:>6} {score_text(item)}")

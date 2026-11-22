@@ -777,6 +777,55 @@ def entry_line(row: dict) -> str:
     return "   ".join(f"{name} {text}" for name, text in about)
 
 
+#: The ledger kinds one model request writes, in order: ``llm_request`` reserved, ``llm_request`` dispatched,
+#: then ``llm`` settled -- three rows a request, all with the same ``data.request_id``.
+LLM_KINDS = ("llm_request", "llm")
+
+
+def fold_requests(rows: list, now: float | None = None) -> list:
+    """``rows`` with each model request's rows folded into one, where the request is: its first row.
+
+    The recent pane showed every request three times (reserved, dispatched, settled) and nothing else fit.
+    A folded row says ``llm call · <how long> · <tokens> tokens`` once settled, ``llm call in progress``
+    before, and ``llm call · <state>`` for any other last state; its ``tokens`` is the sum of the
+    request's rows, so no token is lost. A row of these kinds with no request id is left as it is.
+    """
+    groups: dict = {}
+    out: list = []
+    for row in rows:
+        data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        key = data.get("request_id") if row.get("kind") in LLM_KINDS else None
+        if not isinstance(key, str) or not key:
+            out.append(row)
+            continue
+        if key not in groups:
+            groups[key] = []
+            out.append(key)
+        groups[key].append(row)
+    folded = []
+    for item in out:
+        if not isinstance(item, str):
+            folded.append(item)
+            continue
+        group = groups[item]
+        first, last = group[0], group[-1]
+        state = str((last.get("data") or {}).get("state") or "")
+        tokens = sum(_number(row.get("tokens")) or 0 for row in group)
+        start, end = _number(first.get("ts")), _number(last.get("ts"))
+        if state == "settled":
+            span = max(0.0, end - start) if start is not None and end is not None else None
+            took = "-" if span is None else f"{span:.1f}s" if span < 90 else ago(span)
+            note = f"llm call \u00b7 {took} \u00b7 {tokens:,.0f} tokens"
+        elif state in ("reserved", "dispatched"):
+            note = "llm call in progress" + (f" \u00b7 {ago((time.time() if now is None else now) - start)}"
+                                            if start is not None else "")
+        else:
+            note = f"llm call \u00b7 {state or 'no state'}" + (f" \u00b7 {tokens:,.0f} tokens" if tokens else "")
+        folded.append({"ts": first.get("ts"), "kind": "llm", "tokens": tokens, "note": note,
+                       "data": {"request_id": item, "state": state, "rows": len(group)}})
+    return folded
+
+
 def spend(run: Path, limit: int = 200) -> list:
     """The ledger as entries, newest last, each with what it charged for.
 
@@ -1058,6 +1107,64 @@ def leases(run: Path) -> list:
     """
     return [entry for entry in spend(run, limit=0)
             if entry["kind"] in LEASE_KINDS and entry["ref"].startswith("lease-")]
+
+
+#: Lease states that mean the run is waiting to be given a machine (compute.backend.BackendState): asked for
+#: and not yet given (``None``, before the first state), queued, or coming up.
+PLACEMENT_WAITING = (None, "pending", "starting")
+
+
+def _iso_seconds(value) -> float | None:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def placement(run: Path, now: float | None = None) -> dict | None:
+    """The lease this run is waiting to be given a machine for, or None when it is not waiting on one.
+
+    Read from ``compute_device.jsonl``, where the device runtime writes a ``resource`` line each time a
+    lease's state changes (compute.device_runtime); the newest line of a lease is its state now. A lease
+    not released whose state is still :data:`PLACEMENT_WAITING` is waiting. It waits since it was asked
+    for (``created_at``): the line of the state change carries no time of its own. Only how long is said;
+    what the scheduler said about it is not on disk (iea37-uiverify-202611220530 waited 25 minutes on a
+    node selector no node matched, and nothing but the time showed it).
+    """
+    latest: dict = {}
+    for row in stream_lines(Path(run) / "compute_device.jsonl"):
+        if row.get("type") == "resource" and isinstance(row.get("data"), dict):
+            latest[str(row.get("handle"))] = row["data"]
+    waiting = [data for data in latest.values()
+               if not data.get("released") and data.get("state") in PLACEMENT_WAITING]
+    since = [(_iso_seconds(data.get("created_at")), data) for data in waiting]
+    since = [(at, data) for at, data in since if at is not None]
+    if not since:
+        return None
+    at, data = min(since, key=lambda item: item[0])
+    return {"lease_id": data.get("lease_id"), "role": data.get("role"), "state": data.get("state") or "requested",
+            "since": at, "waiting_s": max(0.0, (time.time() if now is None else now) - at)}
+
+
+def placement_text(waiting: dict | None) -> str | None:
+    """The one sentence both consoles show for a run waiting on a machine."""
+    if not waiting:
+        return None
+    return "waiting for compute: lease %s for %s" % (waiting["state"], ago(waiting["waiting_s"]) if waiting["waiting_s"] else "0s")
+
+
+def window(facts, live: bool, now: float | None = None) -> dict:
+    """Where a run's window ends, and how long it is: ``{"end", "hours", "so_far"}``.
+
+    An ended run's window ends at its last ledger row. A live run's ends now, and says so (``so_far``): its
+    last row is only the last thing it did, and a run idle for half an hour has still been running for that
+    half hour. A run with no ledger row yet has no window (``hours`` None), live or not.
+    """
+    if not live or facts.started is None:
+        return {"end": facts.ended, "hours": facts.hours, "so_far": False}
+    end = max(time.time() if now is None else now, facts.ended or facts.started)
+    return {"end": end, "hours": (end - facts.started) / 3600.0, "so_far": True}
 
 
 #: Trajectory events that each record one atomic operation of a lap.
@@ -1352,7 +1459,7 @@ __all__ = ["AttemptSummaries", "OPERATOR_STOP", "STOP_REQUEST", "ZONE", "attempt
            "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
-           "leases", "LEASE_KINDS", "list_facts", "live_runs", "narrative", "quiet_row", "read_facts",
+           "leases", "LEASE_KINDS", "list_facts", "placement", "placement_text", "window", "fold_requests", "LLM_KINDS", "live_runs", "narrative", "quiet_row", "read_facts",
            "receipts", "split_reuse", "spend", "stream_lines", "tail_lines"]
 
 

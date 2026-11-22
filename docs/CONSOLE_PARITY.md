@@ -155,7 +155,9 @@ journal 和 ledger，本站 226 个运行第一遍大约 45 s。所以列表这�
 - 宽度：≥120 列每个正在跑的运行一行；80–119 列两行，表格去掉 task 和 started 两列；
   <80 列只留运行名、状态、best，正在跑的收成一行计数。
 - 无颜色（`NO_COLOR`、`TERM=dumb`、终端没有颜色）和 8 色终端：不建颜色对，只用粗体和
-  暗色；能改色且 ≥16 色的终端直接定义这八色（有空位时放在 16 号以上，不动主题的前 16 色），
+  暗色。`NO_COLOR` 下仍调用 `start_color()` + `use_default_colors()`（只是不建对），否则
+  0 号对是白字黑底，每一行都发 `ESC[37m`/`ESC[40m`；`tests/test_ui_second_batch.py` 在 pty 上
+  直接读原始字节钉住这一点（不经 tmux，tmux 会重画）。能改色且 ≥16 色的终端直接定义这八色（有空位时放在 16 号以上，不动主题的前 16 色），
   256 色终端用最近的 xterm 色号。
 - 非 UTF-8 的终端整屏退到 ASCII：`│`→`|`，`┆`→`:`，条形用 ` .:-=+*#`，环写成 `( )`
   加环节名。
@@ -163,4 +165,17 @@ journal 和 ledger，本站 226 个运行第一遍大约 45 s。所以列表这�
 - 单个运行屏：环的位置（「where」一行）在上方的运行信息里，全宽。≥100 列时下面分成左右两半：
   左边是阶梯图、各次提交和层激活，右边是「what it did」（最多 16 条）；两半之间空两列，
   左边的字到不了右边。账本（「recent」）在两半中较长的一边下面，占满整宽，命令不被截短。
+  一次模型请求在账本里写三行（`llm_request` reserved、dispatched，`llm` settled，同一个
+  `request_id`），recent 里折成一行：「llm call · 耗时 · token 数」，没 settled 的写
+  「llm call in progress」；token 是这三行之和，一个不丢（`run_facts.fold_requests`）。
+- 一行超出屏幕（或分栏时超出本栏）就在最后一格画 `…`（ASCII 下 `~`），由 `put` 统一画；
+  调用方不再自己先切，先切的行恰好放满，看起来像完整的一行。
+- 正在跑的运行：window 的终点是「现在」，标 `(now)` 和 `so far`，web 列表的 h 列同样标 so far
+  （`run_facts.window`）：最后一条记录只是它最后做的事，闲了半小时也还在跑。租约还在等机器
+  （`compute_device.jsonl` 里最新状态是空、pending 或 starting 且未释放）时，状态行、web 运行
+  面板和总览卡片都写「waiting for compute: lease starting for 25m」（`run_facts.placement`）；
+  调度器说了什么没落盘，所以只给时长。
+- 阶梯图：参考解只是基线，不是点，也不进 best。只有参考解时，终端标题写 `best —`，图的位置
+  只写一行「reference 0 at … · no scored attempt yet」；web 同样只写这一句、不画曲线。所有点的
+  x 都相同时 x 轴只标一个值。分栏时面板标题按本栏宽截断（`…`），不再被右侧的注写在中间。
   <100 列时按阶梯图、提交、层激活、「what it did」（最多 8 条）、账本的顺序上下排。

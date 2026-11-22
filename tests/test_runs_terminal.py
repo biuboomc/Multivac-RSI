@@ -109,7 +109,8 @@ def test_without_colour_there_is_bold_and_dim_and_no_pair(monkeypatch, environ, 
     monkeypatch.setattr(runs, "curses", fake)
     palette = Palette(environ=environ)
     assert palette.mode == mode and not fake.pairs and not fake.defined
-    assert fake.started == (mode == "attributes")
+    # NO_COLOR still starts colour so pair 0 is the terminal's own (see the pty test below); no pair is made.
+    assert fake.started == (mode == "attributes" or "NO_COLOR" in environ)
     # A failure is bold whatever the terminal can do; the rest is the attribute asked for.
     assert palette("bad") == fake.A_BOLD and palette("good", 4) == 4
 

@@ -247,9 +247,25 @@ def infer(rows: list[dict], for_rules: dict | None = None, *, checked: dict | No
     return section
 
 
+def engines_with_calls(rows: list[dict]) -> set[str]:
+    """The engines that made a tool call in these rows."""
+    return {row.get("engine") or NO_ENGINE for row in rows if row.get("kind") == "tool"}
+
+
+def shown(section: dict, rows: list[dict]) -> dict:
+    """``section`` as drawn: its ``engines`` cut to the ones that made a call in this run.
+
+    The section itself keeps every measured engine (the API answers with the whole table); a summary that
+    listed all five as ``on`` for a run that only ever used dsh read as if all five had been at work.
+    """
+    with_calls = engines_with_calls(rows)
+    return {**section, "engines": {engine: state for engine, state in section["engines"].items()
+                                   if engine in with_calls}}
+
+
 def counts(section: dict, rows: list[dict]) -> dict:
     """What a summary says about a section: calls inferred, how many unknown, which engines with calls were off."""
-    with_calls = {row.get("engine") or NO_ENGINE for row in rows if row.get("kind") == "tool"}
+    with_calls = engines_with_calls(rows)
     return {"calls": len(section["calls"]),
             "unknown": sum(1 for call in section["calls"] if call["block"] == UNKNOWN),
             "engines_off": sorted(engine for engine in with_calls if not section["engines"][engine]["on"])}

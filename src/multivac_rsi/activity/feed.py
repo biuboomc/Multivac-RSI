@@ -264,6 +264,12 @@ class Feed:
             return out
 
     # ------------------------------------------------- what a card shows
+    def live_stopped(self) -> str | None:
+        """``live stream stopped (...)`` when a session's live view stopped (activity.live_stopped_text)."""
+        from multivac_rsi.activity import live_stopped_text
+        with self._lock:
+            return live_stopped_text(self._summary)
+
     def last(self) -> dict | None:
         """``{"text", "at"}``: the latest row that is something done or said (:func:`said`), or None."""
         with self._lock:

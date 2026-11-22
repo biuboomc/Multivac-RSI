@@ -285,7 +285,8 @@ def test_the_overview_counts_and_draws_a_card_only_for_what_is_running(overview_
     assert "free_bytes" in answer["volume"] or answer["volume"]["unreadable"]
     card = answer["running"][0]
     assert set(card) == {"run", "task", "driver", "layers", "lap", "best", "direction", "metric", "attempts",
-                         "summarised", "steps", "ring", "tokens", "last"}
+                         "summarised", "steps", "placement", "ring", "tokens", "last"}
+    assert card["placement"] is None, "no lease waiting: nothing on compute_device.jsonl"
     assert card["driver"] == "codex / gpt-6.1" and card["tokens"] == {"spent": 2048.0, "limit": None}
     assert service.catalog.activity().held() == [running]
 

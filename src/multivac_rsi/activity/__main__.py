@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 from multivac_rsi.activity import AGENT_TEXT, KINDS, TOOL, read_run, survey
+from multivac_rsi.activity import inferred
 from multivac_rsi.activity.native import THINKING
 
 
@@ -78,7 +79,9 @@ def main(argv: list[str] | None = None) -> int:
         summary = dict(answer["summary"])
         if "inferred" in answer:
             # What the section says about itself, with the counts in place of the list of calls.
-            summary["inferred"] = {**{key: value for key, value in answer["inferred"].items() if key != "calls"},
+            # Only the engines that made a call are listed (inferred.shown); --inferred and the API keep all.
+            section = inferred.shown(answer["inferred"], answer["rows"])
+            summary["inferred"] = {**{key: value for key, value in section.items() if key != "calls"},
                                    **summary["inferred"]}
         sys.stdout.write(json.dumps({"schema": answer["schema"], "run": answer["run"], **summary},
                                     ensure_ascii=False, indent=2) + "\n")

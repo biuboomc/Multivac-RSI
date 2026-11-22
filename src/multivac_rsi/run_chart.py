@@ -99,10 +99,12 @@ def sparkline(values, width: int | None = None) -> str:
 
 
 def axis(low, high, width: int, *, unit=lambda value: f"{value:.4g}") -> str:
-    """A one-line x axis: the first and last value, spread over ``width``."""
+    """A one-line x axis: the first and last value, spread over ``width``; one value when they are the same."""
     if width < 3:
         return " " * max(0, width)
     left, right = unit(low), unit(high)
+    if high <= low or left == right:
+        return left[:width].ljust(width)
     if len(left) + len(right) + 1 > width:
         return ("…" + right)[-width:]
     return left + " " * (width - len(left) - len(right)) + right

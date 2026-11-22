@@ -515,6 +515,17 @@ def _keyed(rows: list[dict]) -> dict:
     return keyed
 
 
+def live_stopped_text(summary: dict | None) -> str | None:
+    """``live stream stopped (limit)`` when a session's live view stopped before its turn ended, else None.
+
+    Read from ``summary["traces"]`` (each trace's ``live_stopped``: limit, verification or behind; see
+    multivac_rsi.live_pull). The session goes on and its archive still arrives; what stops is seeing it
+    turn by turn, and a console showing the rows as they were would otherwise look merely quiet."""
+    reasons = sorted({str(trace.get("live_stopped")) for trace in (summary or {}).get("traces") or ()
+                      if isinstance(trace, dict) and trace.get("live_stopped")})
+    return "live stream stopped (%s)" % ", ".join(reasons) if reasons else None
+
+
 def compare_live(folder: Path, *, secrets: Iterable[str] | None = None) -> dict | None:
     """A session's live view against its final archive, once both are in ``folder`` (its ``native_trace``).
 

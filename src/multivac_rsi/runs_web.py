@@ -38,7 +38,8 @@ from multivac_rsi import storage
 from multivac_rsi.run_compare import TaskRollup, compare
 from multivac_rsi.run_facts import (ZONE, AttemptSummaries, budget, chart, clock, counts, cycle,
                                human, leases, list_facts, live_runs, highlights, narrative,
-                               read_facts, receipts, spend, split_reuse, stream_lines, structure)
+                               placement, placement_text, read_facts, receipts, spend, split_reuse,
+                               stream_lines, structure, window)
 
 #: A run directory name, as the only thing a request may name.  Anything else
 #: cannot reach the filesystem: no request builds a path from request text.
@@ -82,6 +83,8 @@ def describe(facts, live: set) -> dict:
     summary = facts.attempts or {}
     best = summary.get("best")
     first = summary.get("first")
+    running = facts.path.resolve() in live
+    span = window(facts, running)
     return {
         "name": facts.name,
         "task": facts.task,
@@ -89,12 +92,16 @@ def describe(facts, live: set) -> dict:
         "model": facts.model,
         "driver": f"{facts.harness} / {facts.model}",
         "layers": facts.layers,
-        "state": "running" if facts.path.resolve() in live else facts.state,
+        "state": "running" if running else facts.state,
         "stop": facts.stop,
         "started": facts.started,
-        "ended": facts.ended,
-        "hours": facts.hours,
+        # A live run's window ends now, not at its last row: see run_facts.window.
+        "ended": span["end"],
+        "hours": span["hours"],
+        "so_far": span["so_far"],
         "idle_s": facts.idle_s,
+        # "waiting for compute: lease starting for 25m" while a live run's lease has no machine yet.
+        "placement": placement_text(placement(facts.path)) if running else None,
         "scores": list(facts.scores),
         "rounds": len(facts.rounds),
         "attempts": summary.get("attempts"),
@@ -1259,6 +1266,7 @@ def card(facts, feeds) -> dict:
         "best": summary.get("best"), "direction": summary.get("direction"), "metric": summary.get("metric"),
         "attempts": summary.get("attempts"), "summarised": facts.attempts is not None,
         "steps": summary.get("steps") or [],
+        "placement": placement_text(placement(facts.path)),
         "ring": ring(facts.path, feeds),
         "tokens": {"spent": budget(facts.path).get("tokens"), "limit": token_limit(facts.path)},
         "last": last_step(facts.path, feeds),
@@ -1468,6 +1476,7 @@ ol.traj .field b { color: var(--faint); font-weight: normal; }
 .note { color: var(--soft); white-space: normal; margin: 6px 0; }
 .error { color: var(--bad); white-space: normal; }
 .ok { color: var(--accent); white-space: normal; }
+.warn { color: var(--warn); white-space: normal; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 footer { color: var(--faint); padding: 0 16px 24px; white-space: normal; }
 .card { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin: 12px 0;
@@ -1626,7 +1635,7 @@ const COLUMNS = [
   { key: "layers", label: "L", num: true, low: true, cell: r => r.layers },
   { key: "started", label: "started", zoned: true, low: true, cell: r => stamp(r.started) },
   { key: "hours", label: "h", num: true, low: true,
-    cell: r => r.hours == null ? "-" : r.hours.toFixed(1) },
+    cell: r => r.hours == null ? "-" : r.hours.toFixed(1) + (r.so_far ? " so far" : "") },
   { key: "attempts", label: "scored", num: true,
     cell: r => !r.summarised ? READING : (r.attempts || "") },
   { key: "best", label: "best", num: true, cell: r => !r.summarised ? READING
@@ -1668,10 +1677,26 @@ function bytes(n) {
   return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + units[i];
 }
 
+// A read that has not answered in this long is given up. load() holds state.busy while it waits, so one
+// request that never answered stopped every later refresh, and the overview's cards stayed as they were.
+const READ_TIMEOUT_MS = 30000;
+
 async function api(path, body) {
   const options = body ? { method: "POST", body: JSON.stringify(body),
     headers: { "Content-Type": "application/json", "X-Multivac-Rsi-Console": "1" } } : {};
-  const response = await fetch(BASE + path, options);
+  // Only reads: a write (a launch, a release) is left to finish however long it takes.
+  if (!body && typeof AbortController === "function") {
+    const abort = new AbortController();
+    options.signal = abort.signal;
+    setTimeout(() => abort.abort(), READ_TIMEOUT_MS);
+  }
+  let response;
+  try {
+    response = await fetch(BASE + path, options);
+  } catch (error) {
+    if (error && error.name === "AbortError") throw new Error(`no answer in ${READ_TIMEOUT_MS / 1000}s: ${path}`);
+    throw error;
+  }
   const payload = await response.json().catch(() => ({ error: response.statusText }));
   if (!response.ok) throw new Error(payload.error || response.statusText);
   return payload;
@@ -1836,8 +1861,15 @@ function curve(chart) {
   if (!chart || chart.status !== "ok") {
     return `<p class="note">${esc(chart && chart.reason || "no scored submission yet")}</p>`;
   }
+  // A reference alone is a baseline with nothing measured against it yet: said, not drawn as a curve.
+  const scored = (chart.points || []).filter(p => p.best != null);
+  if (scored.length && scored.every(p => p.kind === "reference")) {
+    const ref = scored[scored.length - 1];
+    return `<p class="note" id="reference-only">reference ${esc(fmt(ref.score != null ? ref.score : ref.best))}
+      at ${esc(big(ref.stack_tokens || 0))} tokens · no scored attempt yet, so no best</p>`;
+  }
   const line = { name: "", colour: "var(--accent)",
-    points: (chart.points || []).filter(p => p.best != null).map(p => ({
+    points: scored.map(p => ({
       tokens: p.stack_tokens, best: p.best, score: p.score, kind: p.kind,
       label: p.label || p.attempt_id })) };
   const svg = plot([line], { metric: chart.metric, direction: chart.direction });
@@ -2020,6 +2052,7 @@ function drawDetail(data) {
     <p class="note"><span class="pill ${f.state}">${f.state}</span>
       ${esc(f.task)} · ${esc(f.driver)} · ${f.layers} layer${f.layers === 1 ? "" : "s"}
       ${f.pinned ? "· pinned" : ""}${f.released ? "· released" : ""}</p>
+    ${f.placement ? `<p class="note warn" id="placement">${esc(f.placement)}</p>` : ""}
     <p class="note" id="verdict"><b>verdict</b> ${f.verdict && f.verdict.line
       ? `<span class="${f.verdict.ok ? "ok" : f.verdict.ok === false ? "error" : ""}">${esc(f.verdict.line)}</span>`
       : '<span class="dim">no result yet</span>'}</p>
@@ -2764,6 +2797,7 @@ function cardHTML(card, i) {
       <span class="dim">${t.spent == null ? "tokens -" : esc(MultivacRsiUI.tokens(t.spent))
         + (t.limit ? " of " + esc(MultivacRsiUI.tokens(t.limit)) : "") + " tokens"}</span>
       ${share == null ? "" : `<div class="tok"><i style="width:${(100 * share).toFixed(1)}%"></i></div>`}</div>
+    ${card.placement ? `<div class="warn">${esc(card.placement)}</div>` : ""}
     <div class="said">${card.last ? `<span class="dim">${esc(isoWhen(card.last.at))}</span> ${esc(card.last.text)}`
       : '<span class="dim">nothing read yet</span>'}</div>
   </div>`;
@@ -2836,7 +2870,8 @@ function drawConversationSide() {
   document.getElementById("conv-stats").innerHTML = `
     <dt>task</dt><dd>${esc(f.task)}</dd>
     <dt>driver</dt><dd>${esc(f.driver)} · ${f.layers} layer${f.layers === 1 ? "" : "s"}</dd>
-    <dt>state</dt><dd><span class="pill ${f.state}">${f.state}</span></dd>
+    <dt>state</dt><dd><span class="pill ${f.state}">${f.state}</span>${f.placement
+      ? ` <span class="warn">${esc(f.placement)}</span>` : ""}</dd>
     <dt>best</dt><dd>${f.best == null ? "-" : `${esc(fmt(f.best))} ${esc(f.metric || "")} (${esc(f.direction)})`}
       · ${f.attempts || 0} scored</dd>
     <dt>tokens</dt><dd>${spent == null ? "-" : esc(big(spent))}${limit ? " of " + esc(big(limit)) : ""}</dd>
@@ -2915,11 +2950,15 @@ async function pollConversation() {
     conv.gen = conv.ui.gen;
     const kinds = (answer.summary && answer.summary.kinds) || {};
     const rows = Object.values(kinds).reduce((a, b) => a + b, 0);
+    // A session whose live view stopped (activity.live_stopped_text): its rows wait for the archive.
+    const stopped = [...new Set(((answer.summary && answer.summary.traces) || [])
+      .map(trace => trace && trace.live_stopped).filter(Boolean))].sort();
     document.getElementById("conv-note").innerHTML = answer.error
       ? `<span class="error">${esc(answer.error)}</span>`
       : answer.pending ? "reading this run…"
       : `${rows} rows · read ${esc(isoWhen(answer.read_at))}. A dashed edge is a place inferred from the
-         kind of tool call; a solid one was recorded by the platform.`;
+         kind of tool call; a solid one was recorded by the platform.`
+        + (stopped.length ? ` <span class="warn">live stream stopped (${esc(stopped.join(", "))})</span>` : "");
     drawConversationSide();
   } catch (error) {
     if (asked === conv.asked) {
@@ -3230,6 +3269,13 @@ setInterval(() => {
   load();
   if (state.selected) openRun(state.selected);
 }, 4000);
+// A hidden tab is not refreshed; coming back to it refreshes at once (under the same holds) rather than
+// showing, for up to one interval, the page as it was when it was left.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || state.view !== "runs" || holding()) return;
+  load();
+  if (state.selected) openRun(state.selected);
+});
 setInterval(pollConversation, 3000);
 setInterval(() => {
   if (!document.hidden && state.view === "run" && conv.name) refreshConversationDetail();

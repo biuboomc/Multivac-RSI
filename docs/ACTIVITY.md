@@ -143,7 +143,7 @@ def my_engine(records, trace):
 |---|---|
 | `calls` | 每次工具调用一条，恰好六个字段：`seq`、`inferred: true`、`block`（`observe` / `change` / `experiment` / `unknown`）、`rule`（作出判断的规则号）、`rule_version`、`engine` |
 | `rule_version` | `action-block/3@<规则文件 sha256 前 8 位>+<取数文件 sha256 前 8 位>` |
-| `engines` | 每个引擎开没开：`{"on": true}`，或 `{"on": false, "why": 原因}` |
+| `engines` | 每个引擎开没开：`{"on": true}`，或 `{"on": false, "why": 原因}`。API（`read_run`、`/api/activity`）给全表；`python -m multivac_rsi.activity` 的摘要只列本次运行有工具调用的引擎（`inferred.shown`），否则只用过 dsh 的运行也会印出五个 on |
 | `labels` | 界面用的话：推断条目和「未知」的标签；有推断时，还有按**这一次读取**的计数写成的整体一句和每引擎一句（「这次运行里 N 次调用中 M 次未推断」） |
 | `reliability` | 核对时的原始计数（测量编号、规则版本、各引擎的抽样框大小、D1、错块数、一致为块的调用数、其中判未知的数）；只给计数，不给算好的比例；只在规则就是核对过的那一版时出现 |
 
@@ -305,7 +305,7 @@ pi 没有错块，但它被判未知的也最多（约三分之一）；codex �
 - **哪些引擎有流。** dsh 和 pi。dsh 读的是事件文件 `.rsi/harness_trajectory.jsonl`：dsh 胶水现在在每条事件到达时就写一行（SDK 的 `on_notification`，过滤条件和 SDK 自己的 `collect()` 一样），turn 结束时把本 turn 的部分和旧写法应写的字节比对，不一样就截回 turn 开始处、按旧写法重写——最终文件和以前逐字节相同，重写的 turn 数和回调吞掉的异常数进会话报告和 `agent_session_end` 的 `harness_events_rewrites`。dsh 自己的 `session.v3.jsonl.zstd` 是压缩流，不能按偏移读，不送。SDK 的事件就是这个文件里的记录本身（iea37-uiverify-202611220610 实测：596 条全部逐字节相同，工具调用次序一致），所以读取 dsh 的流时把每条 `sdk_event` 的 `data` 交给 dsh 的读取器。pi 的会话文件本来就边跑边追加，直接按偏移读。opencode 的轨迹只能整份 `opencode export`，不送；codex、Claude Code 在核实「turn 中间文件在长大」之前不送。
 - **来源变短**（dsh 对账截回了，或文件被换掉）：从头重读，这一块标 `reset`，读取方丢掉这个来源手里的内容重来。每个 runner 进程送的每个来源的第一块也是 `reset`。
 - **主机一侧，一律当不可信数据**——`.rsi/` 在 Agent 的工作目录里，Agent 的工具写得到（这一点对 `.rsi/harness_trajectory.jsonl` 今天就成立，已记为审计的输入）。块名由主机按 `seq` 拼，不取回执里的文字；`seq` 必须严格递增；`lstat` 不是普通文件（例如链接）就拒；校验回执里声明的 sha256；解压按上限分段进行，超了立刻停，不先整块读进内存。每次拉取至多 8 块、解压后 16 MB；每个会话至多 2,000 块、256 MB。每条记录必须是 JSON 对象，不得含已知凭据值。
-- **停下来。** 超限（`limit`）、校验失败（`verification`）、落后太多以至 worker 已删掉还没拉的块（`behind`）：这个会话的流不再拉，会话照常进行，结束时的存档照常取；会话结束时轨迹里记 `activity_stream_stopped`（带 `reason`）。worker 没有写流（旧版本）就是没有流，不算停，什么也不记。
+- **停下来。** 超限（`limit`）、校验失败（`verification`）、落后太多以至 worker 已删掉还没拉的块（`behind`）：这个会话的流不再拉，会话照常进行，结束时的存档照常取；会话结束时轨迹里记 `activity_stream_stopped`（带 `reason`）。停了以后两个控制台都写「live stream stopped (limit)」之类（终端在「what it did」下，web 在对话流的说明行里；`activity.live_stopped_text`），否则停了的流看上去只是安静。worker 没有写流（旧版本）就是没有流，不算停，什么也不记。
 - **拉到的内容放在哪里。** `<native_trace>/session_evidence_live/`：每个来源一个文件，外加一份格式和存档相同的 `manifest.json`，多一段 `live`（拉到第几块、多少字节、为什么停）。`manifest.json` 每次拉取最后换，所以读取方不会看到没有清单的成员。
 - **读哪一份。** 一个会话只读一份，从不合并：有最终存档读存档；没有就读还在拉的流；流停了读最新的快照；都没有才读停了的流。流还在拉时不和快照来回换，因为对 dsh 两者给记录编的行号不同（流读事件文件，快照读运行时自己的会话文件），来回换会让每一行每次都换一个编号。存档到了以后，整体替换流读出来的行。
 - **行从哪里来。** 读自轨迹的行，`source.via` 是 `stream` 或 `archive`。界面上不另加标记。
