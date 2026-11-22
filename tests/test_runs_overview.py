@@ -229,6 +229,19 @@ def test_while_another_process_holds_the_volume_s_lock_nothing_starts(counted):
     assert scan is not None and note == "measuring"
 
 
+def test_a_cache_that_cannot_be_written_is_not_called_another_console(counted, tmp_path, monkeypatch):
+    """Both used to read "another console is measuring this volume", which sent the operator of a deployment
+    whose home cannot be written to look for a console that does not exist."""
+    runs, store = counted
+    blocked = tmp_path / "not-a-directory"
+    blocked.write_text("", encoding="utf-8")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(blocked))
+    scan, note = ScanGuard(runs, store, scan_class=CountedScan).start()
+    assert scan is None and CountedScan.started_scans == []
+    assert note.startswith("not measuring: the scan lock cannot be taken") and "another console" not in note
+    assert "Not a directory" in note
+
+
 def test_the_lock_lives_in_the_console_s_cache_and_never_on_the_volume(counted, tmp_path):
     runs, store = counted
     xdg = tmp_path / "xdg"

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -161,3 +163,88 @@ def test_the_page_reaches_the_conversation_from_a_card_and_from_a_run():
         assert marker in PAGE, marker
     # The tasks view asks again until the worker has a roll-up instead of drawing an empty one.
     assert "if (!data.ready)" in PAGE and "setTimeout(loadTasks" in PAGE
+
+
+# A DOM just large enough for the components: elements with attributes, children, classes and text.
+DOM_SHIM = r"""
+class El {
+  constructor(tag, ns) { this.tagName = tag; this.namespaceURI = ns || "html"; this.attrs = {}; this.children = [];
+    this.parentNode = null; this.className = ""; this.textContent = ""; this.dataset = {}; this.style = {
+      props: {}, setProperty(k, v) { this.props[k] = v; } }; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; }
+  insertBefore(c, ref) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this;
+    const i = ref ? this.children.indexOf(ref) : -1; if (i < 0) this.children.push(c); else this.children.splice(i, 0, c); return c; }
+  removeChild(c) { this.children = this.children.filter(o => o !== c); c.parentNode = null; return c; }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  replaceWith(n) { const p = this.parentNode, i = p.children.indexOf(this); if (n.parentNode) n.parentNode.removeChild(n);
+    p.children[i] = n; n.parentNode = p; this.parentNode = null; }
+  get firstChild() { return this.children[0] || null; }
+  get classList() { const el = this; return {
+    contains: c => el.className.split(" ").includes(c),
+    toggle: (c, on) => { const s = new Set(el.className.split(" ").filter(Boolean)); if (on) s.add(c); else s.delete(c);
+                         el.className = [...s].join(" "); } }; }
+  set innerHTML(v) { this.children = []; if (v === "<svg></svg>") this.appendChild(new El("svg", "svg-namespace")); }
+  addEventListener() {}
+  all() { return [this, ...this.children.flatMap(c => c.all())]; }
+  querySelectorAll(sel) { return this.all().slice(1).filter(e => sel.startsWith(".") && e.classList.contains(sel.slice(1))); }
+}
+globalThis.document = { createElement: t => new El(t), createElementNS: (ns, t) => new El(t, ns) };
+"""
+
+DASH_PROBE = r"""
+const UI = globalThis.MultivacUI, out = {};
+const dot = svg => svg.all().filter(e => e.tagName === "circle").map(e => e.getAttribute("stroke-dasharray"));
+for (const how of ["recorded", "inferred"]) {
+  const place = { block: "change", how_known: how, position: "change" };
+  const big = new El("svg", "svg-namespace"), small = new El("svg", "svg-namespace");
+  UI.ring(big, { ring: place, lap: 2, laps: [] });
+  UI.miniRing(small, place, 2);
+  const stream = new El("div");
+  const where = how === "recorded" ? { position: "change", how_known: "recorded", round: 2 } : {};
+  new UI.Conversation(stream).apply({ gen: 1, full: true, rows_upsert: [{ id: "r1", row: {
+      kind: "agent_text", name: "say", started_at: "2026-11-21T19:00:00Z", where, output: { text: "hello" } } }],
+    removed: [], inferred: how === "inferred" ? { r1: { block: "change", inferred: true } } : {} });
+  const row = stream.children.find(e => e.dataset.id === "r1");
+  out[how] = { ring: dot(big), mini: dot(small),
+               ring_words: big.all().map(e => e.textContent).filter(Boolean),
+               gutter: row.children[0].className,
+               tags: row.all().filter(e => e.className === "tag").map(e => e.textContent),
+               divider: stream.children.filter(e => e.classList.contains("divider")).map(e => e.textContent) };
+}
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="no node on this machine")
+def test_an_inferred_place_is_drawn_dashed_and_named_and_a_recorded_one_is_not(tmp_path):
+    """The manual promises a view draws an inferred place apart from a recorded one. The page does it three
+    ways, and each is checked by drawing it: the ring's dot and the card's mini-ring dot are dashed only when
+    inferred, and a conversation row's gutter is the dashed one (``.gutter.inf``) with the word "inferred"."""
+    script = tmp_path / "probe.js"
+    script.write_text(DOM_SHIM + RING_COMPONENTS + DASH_PROBE, encoding="utf-8")
+    done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    drawn = json.loads(done.stdout)
+    recorded, inferred = drawn["recorded"], drawn["inferred"]
+    assert recorded["ring"] == [None] and recorded["mini"] == [None], recorded
+    assert inferred["ring"] == ["3 3"] and inferred["mini"] == ["2.4 2.4"], inferred
+    assert "inferred from the tool call" in inferred["ring_words"]
+    assert "recorded by the platform" in recorded["ring_words"]
+    assert inferred["gutter"] == "gutter inf" and recorded["gutter"] == "gutter"
+    assert inferred["tags"] == ["inferred change"] and recorded["tags"] == []
+    assert inferred["divider"] == ["change · inferred"] and recorded["divider"] == ["lap 2 · change"]
+    # And the class the row carries is the one the page dashes.
+    assert ".stream .gutter.inf { background: none; border-left: 2px dashed var(--c); }" in PAGE
+
+
+def test_no_manual_wording_reaches_the_new_pictures_or_the_feed():
+    """A decision of the ring plan: nothing in the conversation, the ring or the feed calls a step "manual"
+    (or 人工, or done "by hand"); a place is recorded, matched, inferred or unknown, and that is all it says."""
+    feed = (ROOT / "src/rsiplat/activity/feed.py").read_text(encoding="utf-8")
+    for name, text in (("ring_components.js", RING_COMPONENTS), ("feed.py", feed)):
+        found = re.findall(r"manual|by hand|\u4eba\u5de5", text, flags=re.IGNORECASE)
+        assert found == [], (name, found)
+    # The check reads what it means to: a sample with each word is caught.
+    assert len(re.findall(r"manual|by hand|\u4eba\u5de5", "Manual step, by hand, \u4eba\u5de5", flags=re.IGNORECASE)) == 3

@@ -1237,8 +1237,13 @@ def last_step(run: Path, feeds) -> dict | None:
 
 
 def card(facts, feeds) -> dict:
-    """One running run, as the overview's card draws it. Every word on it comes from the run's facts or from
-    read_run's redacted rows; nothing from its configuration."""
+    """One running run, as the overview's card draws it.
+
+    It reads three things. The run's facts (:mod:`rsiplat.run_facts`), which take only descriptive fields
+    from the run's configuration -- harness, model, the task package's name -- and never a slot that can
+    carry a credential, such as the model gateway or the worker's environment. read_run's redacted rows: the
+    place on the ring and the last thing the run did. And the token budget its ``task_spec.json`` declares.
+    A field added here keeps to that: descriptive fields only, never a credential-bearing slot."""
     summary = facts.attempts or {}
     return {
         "run": facts.name, "task": facts.task, "driver": f"{facts.harness} / {facts.model}",

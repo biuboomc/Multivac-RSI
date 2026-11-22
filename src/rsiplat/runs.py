@@ -198,17 +198,21 @@ def lock_path(runs_root: Path, store: Path) -> Path:
 
 
 def _hold(path: Path):
-    """An open file holding an exclusive lock on ``path``, or None when another process holds it."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle = open(path, "a+", encoding="utf-8")
-    except OSError:
-        return None
+    """An open file holding an exclusive lock on ``path``, or None when another process holds it.
+
+    OSError when the lock cannot be taken for any other reason -- a cache directory that cannot be written,
+    a file system without locks. That is not another console, and :meth:`ScanGuard.start` says which it is.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+", encoding="utf-8")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         handle.close()
         return None
+    except OSError:
+        handle.close()
+        raise
     return handle
 
 
@@ -365,7 +369,12 @@ class ScanGuard:
             note = (f"measured {minutes:.0f} min ago; not measuring again within "
                     f"{self.interval_s / 60.0:.0f} min")
             return (last if last is not None and last.completed_at == max(ended) else None), note
-        hold = _hold(lock_path(self.runs_root, self.store))
+        try:
+            hold = _hold(lock_path(self.runs_root, self.store))
+        except OSError as error:
+            # Not another console: sent to look for one, an operator whose cache cannot be written finds none.
+            return None, ("not measuring: the scan lock cannot be taken in this console's cache directory ("
+                          + (error.strerror or type(error).__name__) + ")")
         if hold is None:
             return None, "another console is measuring this volume"
         scan = self.scan_class(self.runs_root, self.store, cache=self.cache, hold=hold)

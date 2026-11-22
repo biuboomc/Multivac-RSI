@@ -384,7 +384,7 @@ def test_a_rule_source_that_cannot_be_read_turns_every_engine_off(tmp_path, monk
                         (module_at("block_rules", where(tmp_path)), block_inputs, block_canary))
     reached = reaching_the_check(monkeypatch)
     assert inferred.check()["sources"]["block_rules.py"] is None
-    off_everywhere(tmp_path, "inference off for dsh: block_rules.py cannot be read, so its version cannot be checked")
+    off_everywhere(tmp_path, "inference off for dsh: cannot read block_rules.py, so the rules' version cannot be checked")
     assert reached == [1]
     assert inferred.rule_version().endswith("@unreadab+" + inferred.check()["sources"]["block_inputs.py"][:8])
 

@@ -83,7 +83,7 @@ PER_ENGINE = ("{engine}: inferred by rule (action-block v3), checked on a sample
               "run, {unknown} of its {calls} calls were left unknown.")
 CHANGED = "inference off for {engine}: {files} changed after the rules were measured; re-measure before turning it on"
 PIPELINE = "inference off for {engine}: the input pipeline changed after the rules were measured"
-UNREADABLE = "inference off for {engine}: {files} cannot be read, so its version cannot be checked"
+UNREADABLE = "inference off for {engine}: cannot read {files}, so the rules' version cannot be checked"
 NOT_MEASURED = "inference off for {engine}: not measured"
 SWITCHED_OFF = "inference off for {engine}: switched off in the measurement table"
 
