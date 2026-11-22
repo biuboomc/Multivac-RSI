@@ -141,7 +141,7 @@
     node("text", { x: C, y: C + 52, "text-anchor": "middle", fill: COLOURS.mist,
                    style: "font:11px ui-monospace,monospace" }, svg,
          !place ? "no place known" : place.how_known === "inferred" ? "inferred from the tool call"
-           : "recorded by the platform");
+           : place.how_known === "defined" ? "platform operation · by definition" : "recorded by the platform");
     return svg;
   }
 
@@ -257,7 +257,8 @@
   function placeOf(row, call) {
     const where = row.where || {};
     if (where.position && BLOCKS[where.position] && where.how_known !== "unknown") {
-      return { block: where.position, how_known: where.how_known === "recorded" ? "recorded" : "matched" };
+      return { block: where.position, how_known: where.how_known === "recorded" || where.how_known === "defined"
+                                                   ? where.how_known : "matched" };
     }
     if (call && BLOCKS[call.block]) return { block: call.block, how_known: "inferred" };
     return { block: null, how_known: "unknown" };
@@ -329,7 +330,8 @@
     lastPlace() {
       for (let i = this.order.length - 1; i >= 0; i -= 1) {
         const place = placeOf(this.rows.get(this.order[i]), this.calls.get(this.order[i]));
-        if (place.block) return { block: place.block, how_known: place.how_known === "inferred" ? "inferred" : "recorded" };
+        if (place.block) return { block: place.block, how_known: place.how_known === "inferred" || place.how_known === "defined"
+                                                                 ? place.how_known : "recorded" };
       }
       return null;
     }
@@ -340,8 +342,12 @@
       if (kind === "gate" || kind === "platform_cmd") {
         const line = html("div", "host row");
         line.dataset.id = id; line.dataset.block = place.block || "";
+        if (place.how_known === "defined") line.title = "platform operation · by definition";
+        // A refusal is shown with the gate's own words, never as a failure of the operation.
+        const ended = row.status === "denied" ? "refused" + (row.error ? ": " + row.error : "") : outcome(row);
         html("span", null, line, (kind === "gate" ? "gate · " + row.name : "platform ran") + (row.target ? " · " + row.target : "")
-             + (outcome(row) ? " · " + outcome(row) : "") + " · " + clock(row.started_at));
+             + (place.how_known === "defined" ? " · " + place.block + " (by definition)" : "")
+             + (ended ? " · " + ended : "") + " · " + clock(row.started_at));
         return line;
       }
       const line = html("div", "row " + kind);

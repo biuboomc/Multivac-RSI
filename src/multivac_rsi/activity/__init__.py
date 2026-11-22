@@ -24,8 +24,10 @@ Three things a row never does:
   removed secrets by value and by name.
 * **Invent where it happened.** ``where.how_known`` says whether a row's place
   in the loop was ``recorded`` by the platform, matched by ``time_window``
-  against a recorded step, or is ``unknown``. A view may draw a matched place;
-  it must be able to draw it differently from a recorded one.
+  against a recorded step, ``defined`` (a gate operation, whose block follows
+  from what the operation is: :mod:`multivac_rsi.activity.gate_places`), or is
+  ``unknown``. A view may draw a matched place; it must be able to draw it
+  differently from a recorded one.
 * **Hide what it could not read.** A trace whose engine has no reader, a
   manifest of a format this was not written for, a line that is not JSON, a
   record kind a reader has never seen: each is counted in the summary with its
@@ -41,7 +43,7 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-from multivac_rsi.activity import block_inputs, inferred, native
+from multivac_rsi.activity import block_inputs, gate_places, inferred, native
 from multivac_rsi.redaction import (ADDRESS_CLASS, KEY_BLOCK_CLASS, TOKEN_SHAPE_CLASS, SiteAddresses, machine_site_addresses,
                                shown, shown_arguments)
 
@@ -59,7 +61,7 @@ AGENT_TEXT = "agent_text"      # something the Agent wrote: its reply text, or i
 KINDS = (TOOL, GATE, PLATFORM_CMD, MODEL_TURN, LOOP_STEP, AGENT_TEXT)
 
 #: How a row's place in the loop is known.
-RECORDED, TIME_WINDOW, UNKNOWN = "recorded", "time_window", "unknown"
+RECORDED, TIME_WINDOW, DEFINED, UNKNOWN = "recorded", "time_window", "defined", "unknown"
 
 #: How a row ended. ``open`` has not ended in what was read; ``orphan`` is a
 #: tool result nobody is recorded as having asked for.
@@ -409,11 +411,17 @@ def _read_gate(reading: _Reading) -> int:
         about = " ".join("%s=%s" % (name, record[name]) for name in ("kind", "path", "role", "mode", "image", "id")
                          if record.get(name) not in (None, ""))
         failed = record.get("ok") is False
+        op = str(record.get("op") or "")
         error = ": ".join(str(record[name]) for name in ("error_type", "error") if record.get(name)) if failed else None
-        reading.add(GATE, record.get("op"), at=at, started=at, status=FAILED if failed else OK,
+        # A Host-only operation the gate refused did nothing: a refusal, shown with the gate's own words.
+        status = (DENIED if gate_places.refused(op) else FAILED) if failed else OK
+        where = {"attempt_id": record.get("attempt_id") or None}
+        block = gate_places.block(op)
+        if block is not None:
+            where.update({"position": block, "how_known": DEFINED})
+        reading.add(GATE, op, at=at, started=at, status=status,
                     who=str(record.get("requester") or "") or None, target=about, target_kind="details",
-                    error=error, where={"attempt_id": record.get("attempt_id") or None},
-                    source={"file": rel, "line": line})
+                    error=error, where=where, source={"file": rel, "line": line})
         count += 1
     if bad["line"]:
         reading.skipped(rel, "%d lines are not JSON objects" % bad["line"])

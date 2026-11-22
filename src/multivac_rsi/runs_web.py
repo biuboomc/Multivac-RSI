@@ -1219,18 +1219,19 @@ def ring(run: Path, feeds) -> dict | None:
     """Where a running run is in the loop, and how that is known.
 
     A configured loop records its place (``run_facts.cycle``): ``recorded``. A run with none -- an
-    Agent-driven run, a layer above one -- gets the block of its latest tool call that a rule placed:
-    ``inferred``, from the activity feed, and drawn as such. Neither: None.
+    Agent-driven run, a layer above one -- gets the block of its latest row with a place from the activity
+    feed: a gate operation, ``defined``, or a tool call a rule placed, ``inferred``; each is drawn as what it
+    is. Neither: None.
     """
     loop = cycle(Path(run))
     if loop.get("configured") and loop.get("at"):
         block = next((item["block"] for item in loop.get("positions") or () if item["position"] == loop["at"]), "")
         return {"position": loop["at"], "block": block, "how_known": "recorded", "lap": loop.get("at_round"),
                 "step": loop.get("at_step"), "of": loop.get("of"), "at": None}
-    placed = feeds.feed(Path(run)).last_inferred()
+    placed = feeds.feed(Path(run)).last_place()
     if placed is None:
         return None
-    return {"position": placed["block"], "block": placed["block"], "how_known": "inferred", "lap": None,
+    return {"position": placed["block"], "block": placed["block"], "how_known": placed["how_known"], "lap": None,
             "step": None, "of": None, "at": placed["at"]}
 
 
@@ -2749,7 +2750,8 @@ function cardHTML(card, i) {
   const share = t.limit && t.spent != null ? Math.min(1, t.spent / t.limit) : null;
   const arrow = card.direction === "minimize" ? " ↓" : card.direction === "maximize" ? " ↑" : "";
   const where = card.ring
-    ? `${esc(card.ring.block || card.ring.position)} · ${card.ring.how_known === "inferred" ? "inferred" : "recorded"}`
+    ? `${esc(card.ring.block || card.ring.position)} · ${card.ring.how_known === "inferred" ? "inferred"
+        : card.ring.how_known === "defined" ? "by definition" : "recorded"}`
     : "no place known";
   return `<div class="runcard" data-open="${esc(card.run)}" tabindex="0">
     <svg class="mini" data-mini="${i}" role="img" aria-label="${where}"></svg>
@@ -2839,7 +2841,8 @@ function drawConversationSide() {
       · ${f.attempts || 0} scored</dd>
     <dt>tokens</dt><dd>${spent == null ? "-" : esc(big(spent))}${limit ? " of " + esc(big(limit)) : ""}</dd>
     <dt>place</dt><dd>${!place ? "no place known" : esc(place.block) + (place.how_known === "inferred"
-      ? " · inferred from the kind of tool call" : " · recorded by the platform")}</dd>`;
+      ? " · inferred from the kind of tool call" : place.how_known === "defined" ? " · platform operation · by definition"
+      : " · recorded by the platform")}</dd>`;
   MultivacRsiUI.stepChart(document.getElementById("conv-chart"), data.chart, {
     budget: limit, selected: conv.picked,
     onPoint: point => { conv.picked = point.index; drawConversationSide(); } });
@@ -2970,7 +2973,8 @@ function openConversation(name) {
     conv.ui.replay((row, place) => {
       if (!conv.detail) return;
       MultivacRsiUI.ring(document.getElementById("conv-ring"), {
-        ring: place.block ? { block: place.block, how_known: place.how_known === "inferred" ? "inferred" : "recorded" }
+        ring: place.block ? { block: place.block, how_known: place.how_known === "inferred" || place.how_known === "defined"
+                                                         ? place.how_known : "recorded" }
           : null, lap: (row.where || {}).round, filter: conv.filter });
     }, 250);
   });

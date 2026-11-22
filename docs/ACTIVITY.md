@@ -56,7 +56,7 @@ python -m multivac_rsi.activity <运行根目录> --survey           # 把根目
 这只对规则遮得住的密钥成立：一个没被遮的裸密钥可能正好被截成两半，但它本来就整条可见，截断没有多露什么（见下一节）。
 思考只在引擎给出明文时显示：codex 的 `encrypted_content` 从不读；引擎只留了个空壳的思考不出行，只在摘要的 `traces[].thinking_withheld` 里计数，不会出现一个空的「思考」占位。
 
-**不编位置。** `where.how_known` 只有三个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`unknown`。
+**不编位置。** `where.how_known` 只有四个取值：`recorded`（平台记下来的）、`time_window`（按时间落在某个记下来的步里）、`defined`（Gate 操作，按定义归块，见下文[Gate 操作的环节](#gate-操作的环节按定义)）、`unknown`。
 今天只有循环步本身是 `recorded`；工具调用上没有任何地方记位置，所以最多是 `time_window`。界面可以画 `time_window`，但必须画得和 `recorded` 不一样。
 
 **不藏读不了的。** 引擎没有读取函数、存档清单是别的格式、某行不是 JSON、读取函数没见过的记录类型——每一样都在摘要里按文件记数
@@ -219,6 +219,34 @@ pi 没有错块，但它被判未知的也最多（约三分之一）；codex �
 - 命令长于 4000 字被截断的调用，进入第 1 道的只有 3 次：说不出截断对结果有没有影响。
 - **写平台交接文件的调用，规则一律标未知。** 核对样本里这类调用 14 次，两遍标注 14 次全一致；其中 7 次同一条命令里还改了别的文件（笔记和实质文件），标注为改动——约一半其实还做了别的事，界面上却显示未知。这是已知代价：要收窄就是新的规则版本，需要自己的新样本测量。
 - 只核对过这五个引擎、当时那批运行。新引擎、新的任务、新的命令写法，都没有数。
+
+## Gate 操作的环节：按定义
+
+一行 `gate` 记的是 Agent 向平台要了什么（`gate_audit.jsonl`）。这一次调用本身是记录下来的；它属于观察、改动还是实验，不靠猜命令行，而是由操作是什么决定的。
+所以 gate 行的位置是 `how_known: "defined"`：画实线，悬停提示和终端标注写「platform operation · by definition」。它不是 `recorded`：没配置循环的运行，它在环上的位置仍然不是平台记下来的。
+配置了循环、而这一行落在某个记下来的步里时，照旧按时间配成 `time_window`。
+
+三种 `how_known` 各是什么：
+
+| `how_known` | 位置从哪来 | 画法 |
+|---|---|---|
+| `recorded` | 运行配置了循环，平台记下了这一步在哪 | 实线 |
+| `defined` | Gate 操作，按定义归块（`multivac_rsi.activity.gate_places`） | 实线，标「by definition」 |
+| `inferred` | 工具调用，规则按调用形状推断（推断段，不写进行里） | 虚线，标「inferred」 |
+
+**操作的全集只列一处。** Gate 回答的 68 个操作名列在 `multivac_rsi.gate_ops`，Gate 的派发和各个按前缀转发的模块都从这里取名字。
+每个操作在 `gate_places` 里恰好有一种归属：照抄冻结规则表 `block_rules.PLATFORM`（25 个，环节在运行时从那张表读，这里不再写一遍）、单独定义（19 个，逐条写理由）、或者没有环节（24 个，逐条写理由）。拿不准的一律没有环节。
+测试（`tests/test_gate_ops.py`、`tests/test_gate_places.py`）的全集从 Gate 的派发源码和各转发模块枚举，不从映射表自己枚举；照抄的部分用平台命令行自己的解析把 `PLATFORM` 的键换算成它实际发出的操作名，不手写对照表。
+
+**被拒的操作。** `eval.observe`、`eval.score`、`eval.final_submit`、`heval` 和 `heval.*` 只有 Host 能用，Gate 对 Agent 一律拒绝。被拒的调用什么都没做，所以不画块；行的 `status` 是 `denied`，界面显示「refused」加 Gate 写进审计记录的拒绝原文（含 Host-only），不另写一份理由。
+`lease exec` 的环节按它里面跑的命令定，由推断规则在 Agent 的那次工具调用上判断，gate 行本身不画块。
+
+### 已知
+
+- **`PLATFORM` 里四条对不上任何命令：** `train start`、`infer start`（命令行已改用 `submit`）、`lease status`（命令是 `lease state`）、`lease list`（没有这个命令）。冻结文件不改；测试换算时把它们列出来，只报告，不判红。`train.submit`、`infer.submit` 按定义归实验，`lease.state` 按定义归观察，和这几条死条目的本意一致。
+- **规则下次重新测量时一并处理的清单：**
+  1. 上面四条死条目；
+  2. `v3:handoff` 范围过宽：凡写交接文件的调用一律变未知（`notes/infer-round3-report-20261121.md:241`）。
 
 ## 给一直开着的页面：按稳定编号只取变化（`multivac_rsi.activity.feed`）
 

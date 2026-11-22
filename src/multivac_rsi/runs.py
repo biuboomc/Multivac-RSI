@@ -693,7 +693,8 @@ def column_heading(name: str) -> str:
 
 
 #: How a place on the loop is known, as a mark that needs no colour (plan §六.2).
-KNOWN_MARK = {"recorded": "\u2502 recorded", "matched": "\u2502 matched", "inferred": "\u2506 inferred"}
+KNOWN_MARK = {"recorded": "\u2502 recorded", "matched": "\u2502 matched", "defined": "\u2502 by definition",
+              "inferred": "\u2506 inferred"}
 
 
 def ring_text(ring: dict | None) -> tuple:

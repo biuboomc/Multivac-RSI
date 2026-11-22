@@ -304,6 +304,22 @@ class Feed:
                             "at": row.get("ended_at") or row.get("started_at")}
         return None
 
+    def last_place(self) -> dict | None:
+        """``{"block", "how_known", "at"}`` of the latest row with a place that is not recorded: a gate
+        operation placed by definition (``defined``) or a tool call a rule placed (``inferred``), or None.
+
+        For a ring on a run with no configured loop; each place says how it is known."""
+        with self._lock:
+            for ident in reversed(self._order):
+                row, call = self._rows[ident], self._calls.get(ident)
+                at = row.get("ended_at") or row.get("started_at")
+                where = row.get("where") or {}
+                if where.get("how_known") == "defined" and where.get("position"):
+                    return {"block": where["position"], "how_known": "defined", "at": at}
+                if call and call.get("block") not in (None, UNKNOWN):
+                    return {"block": call["block"], "how_known": "inferred", "at": at}
+        return None
+
 
 class Feeds:
     """The feeds of the runs pages are looking at, read by one background thread.

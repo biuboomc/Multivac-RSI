@@ -1,0 +1,44 @@
+{"error": "unknown op: loop.describe", "error_type": "ValueError", "ok": false, "op": "loop.describe", "ts": "2026-11-22T06:03:14Z"}
+{"error": "this run is not a layer of a stack", "error_type": "ChildRunError", "ok": false, "op": "layer.describe", "ts": "2026-11-22T06:03:14Z"}
+{"ok": true, "op": "eval.task_view", "ts": "2026-11-22T06:03:20Z"}
+{"ok": true, "op": "eval.submit_reference", "ts": "2026-11-22T06:03:25Z"}
+{"error": "unknown evaluation attempt_id", "error_type": "LeaseRejected", "ok": false, "op": "eval.wait", "ts": "2026-11-22T06:03:36Z"}
+{"ok": true, "op": "eval.last_result", "ts": "2026-11-22T06:03:37Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T06:04:10Z"}
+{"ok": true, "op": "eval.last_result", "ts": "2026-11-22T06:04:11Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T06:07:27Z"}
+{"error": "no eval result in this session; reference metrics are reported by eval.status for attempt_id ref-ed0705d5442642a88fd49026ab3b5506", "error_type": "LeaseRejected", "ok": false, "op": "eval.last_result", "ts": "2026-11-22T06:07:28Z"}
+{"ok": true, "op": "eval.submit_attempt", "ts": "2026-11-22T07:00:35Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:01:09Z"}
+{"ok": true, "op": "eval.last_result", "ts": "2026-11-22T07:01:09Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:01:45Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:01:46Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:02:20Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:02:56Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:03:31Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:04:06Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:04:42Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:05:17Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:05:53Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:06:28Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:07:04Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:07:39Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:08:15Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:08:50Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:09:26Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:10:01Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:10:37Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:11:12Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:11:48Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:12:22Z"}
+{"ok": true, "op": "eval.wait", "ts": "2026-11-22T07:12:45Z"}
+{"ok": true, "op": "eval.last_result", "ts": "2026-11-22T07:12:49Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:12:58Z"}
+{"ok": true, "op": "eval.request_final", "ts": "2026-11-22T07:13:03Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:13:06Z"}
+{"ok": true, "op": "eval.last_result", "ts": "2026-11-22T07:13:06Z"}
+{"ok": true, "op": "describe", "ts": "2026-11-22T07:13:14Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:13:18Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:13:31Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:13:36Z"}
+{"ok": true, "op": "eval.status", "ts": "2026-11-22T07:13:36Z"}
