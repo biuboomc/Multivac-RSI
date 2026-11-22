@@ -1025,3 +1025,70 @@ def test_a_chunk_the_last_check_catches_is_never_written_at_all(tmp_path, monkey
     assert stream.stats["dropped"] == 1
     assert not any(secret.encode() in data for data in packed)              # never even compressed
     assert sorted(path.name for path in (tmp_path / live_stream.STREAM_DIR_REL).iterdir()) == before
+
+
+# --------------------------------------- a dropped chunk is no gap; a size on any chunk
+def slipping(blob, **_):
+    """A redaction that let a known value through: what the worker's last check is there to catch."""
+    return blob, [json.loads(line) for line in blob.splitlines() if line.strip()], 0
+
+
+def test_a_dropped_chunk_takes_no_number_and_the_host_reads_on(tmp_path, monkeypatch):
+    """Before: the drop had taken a number, the receipt went 1, 3, and the Host stopped the view as
+    `behind` -- a reason that was not the reason. Now the numbers have no gap and the view goes on."""
+    secret = "madeUpGap" + "Secret3"
+    work, host, compute = worker_and_host(tmp_path)
+    monkeypatch.setattr(live_stream, "redact_records", slipping)
+    stream = LiveStream(source_harness(work), session_id=SESSION, workdir=work, spec=SPEC, engine="pi",
+                        secrets=(secret,))
+    pull = puller(work, host, compute)
+    write_rows(work, [{"n": 1}])
+    stream.tick()
+    assert pull.pull() == 1
+    write_rows(work, [{"n": "the key " + secret}])
+    stream.tick()
+    assert stream.stats["dropped"] == 1
+    write_rows(work, [{"n": 3}])
+    stream.tick()
+    assert [entry["seq"] for entry, _ in chunks(work)] == [1, 2]
+    assert pull.pull() == 1 and pull.stopped is None
+    member = host / "native_trace" / live_pull.LIVE_DIR / "native/pi-a.jsonl"
+    assert member.read_bytes() == jsonl([{"n": 1}, {"n": 3}])            # the dropped record, and only it, is missing
+
+
+def test_a_source_whose_first_chunk_was_dropped_still_starts_with_a_reset(tmp_path, monkeypatch):
+    """A Host holds nothing of a source until a reset chunk starts it; spending the reset on a dropped chunk
+    would leave the next one unreadable (`behind` again)."""
+    secret = "madeUpFirst" + "Secret4"
+    work, host, compute = worker_and_host(tmp_path)
+    monkeypatch.setattr(live_stream, "redact_records", slipping)
+    stream = LiveStream(source_harness(work), session_id=SESSION, workdir=work, spec=SPEC, engine="pi",
+                        secrets=(secret,))
+    write_rows(work, [{"n": "the key " + secret}])
+    stream.tick()
+    assert stream.stats["dropped"] == 1
+    write_rows(work, [{"n": 2}])
+    stream.tick()
+    # The reset is not spent on the dropped chunk: it goes out (empty) at once, and the records follow it.
+    assert [(entry["seq"], entry["reset"], payload) for entry, payload in chunks(work)] == [
+        (1, True, b""), (2, False, jsonl([{"n": 2}]))]
+    pull = puller(work, host, compute)
+    assert pull.pull() == 2 and pull.stopped is None
+    assert (host / "native_trace" / live_pull.LIVE_DIR / "native/pi-a.jsonl").read_bytes() == jsonl([{"n": 2}])
+
+
+@pytest.mark.parametrize("declared,stopped", [
+    ("absent", live_pull.VERIFICATION), (-1, live_pull.VERIFICATION), ("12", live_pull.VERIFICATION),
+    (1.5, live_pull.VERIFICATION),
+    (16 * 1024 * 1024, None),                       # a whole number too big for what is left: the next pull
+])
+def test_a_later_chunk_whose_size_is_no_whole_number_stops_the_view_too(tmp_path, declared, stopped):
+    """Not only the first chunk: on any chunk, a size that is not a whole number is a receipt this Host does
+    not read, and the view stops. A whole size too big for what this pull has left only ends this pull."""
+    work, host, compute = worker_and_host(tmp_path)
+    forged_stream(work, [1024, 1024], [None, declared])
+    pull = puller(work, host, compute)
+    taken = pull.pull()
+    assert pull.stopped == stopped and pull.chunks == 1               # the first chunk landed either way
+    assert compute.gets == ["receipt.json", live_stream.chunk_name(1)]  # the second was never fetched
+    assert taken == (0 if stopped else 1)

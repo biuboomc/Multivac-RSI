@@ -140,6 +140,10 @@ class LivePull:
 
         Never raises. A pull that cannot reach the worker takes nothing and is tried again next time; a
         chunk that fails a check or passes a limit stops this session's live view for good.
+
+        The number is not "how many chunks landed": a pull that stops the view returns 0 even when chunks
+        before the one that stopped it were laid out (the manifest it then writes counts them), and so does a
+        pull cut short by the session's end. What landed is in :attr:`chunks` and the manifest.
         """
         if self._closed.is_set():
             return 0

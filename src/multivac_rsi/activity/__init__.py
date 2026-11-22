@@ -541,6 +541,10 @@ def compare_live(folder: Path, *, secrets: Iterable[str] | None = None) -> dict 
     ``rows_archived``. It is shown and never judged: a dsh archive is the runtime's own file, a superset of
     the events file the stream carries, so a gap there is the ordinary case; it is also where a stream that
     left rows out would show.
+
+    Both names hold for tool calls and model turns, which have ids. The Agent's words have none and are
+    matched by their order, so one left out midway shifts every later one: they count as ``mismatched``,
+    not ``not_streamed`` -- still caught, and more strictly, but not what the names say.
     """
     folder = Path(folder)
     live, final = folder / LIVE_DIR, folder / ARCHIVES[0]

@@ -20,8 +20,11 @@ Limits and failures:
 * A record bigger than :data:`CHUNK_LIMIT` is never cut: it is replaced by the line
   ``{"stream_truncated": true, "bytes": N, "sha256": ...}`` so no cut can fall inside a credential; the
   session's export has it whole.
-* A chunk whose records cannot be redacted, or in which a known credential is still found after it is
-  written, is deleted and counted (``dropped``); the stream goes on after it.
+* A chunk whose records cannot be redacted, or in which a known credential is still found once redacted,
+  is never written and is counted (``dropped``); the stream goes on after it. A dropped chunk takes no
+  sequence number, so the receipt still names one chunk per number with no gap -- a Host reads a gap as
+  chunks deleted before it pulled them (``behind``), which a drop is not. And a source whose first chunk
+  was dropped still starts with a reset.
 * A source smaller than the offset already sent (``dsh_live_events`` cut it back, or it was replaced) is
   read again from its start, and that chunk says ``reset``: the reader starts that source over. The first
   chunk of each source in a runner process is a reset too, so a resumed session never adds to a stale view.
@@ -225,8 +228,20 @@ class LiveStream:
         if not rows:
             # Nothing to add, but the reader must still drop what it held of a source that started over.
             payload = b""
+        # Checked once more on exactly the bytes to be written, before a sequence number is taken and before
+        # the source's reset is spent: a credential found now costs this chunk -- never the session, never a
+        # gap in the numbering, never a chunk on disk.
+        if self._carries_secret(payload):
+            self.stats["dropped"] = int(self.stats["dropped"]) + 1
+            return 0
         self._reset_pending.discard(label)
         return self._write_chunk(source, payload, rows, offset, end, reset, truncated)
+
+    def _carries_secret(self, payload: bytes) -> bool:
+        text = payload.decode("utf-8", "replace")
+        written = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
+        values = (text, *_text_values(written))
+        return any(secret and secret in value for secret in self.secrets for value in values)
 
     def _waiting(self, label, identity, offset) -> None:
         self._identity[label], self._offsets[label] = identity, offset
@@ -264,14 +279,6 @@ class LiveStream:
         self._seq += 1
         seq = self._seq
         path = self.folder / chunk_name(seq)
-        # Checked again on exactly the bytes to be written, before they are: a credential found now costs this
-        # chunk, never the session, and no chunk holding one is ever on disk (not even until an unlink).
-        text = payload.decode("utf-8", "replace")
-        written = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
-        values = (text, *_text_values(written))
-        if any(secret and secret in value for secret in self.secrets for value in values):
-            self.stats["dropped"] = int(self.stats["dropped"]) + 1
-            return 0
         staging = path.with_name(path.name + ".partial")
         packed = gzip.compress(payload, mtime=0)
         with staging.open("wb") as stream:
