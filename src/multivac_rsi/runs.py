@@ -2046,6 +2046,11 @@ class Console:
             if stopped:
                 put(right, line, 2, stopped, self.ink("warn"))
                 line += 1
+            # A turn that did not finish, in words (activity.session_end_text), where the session's rows end.
+            ended = getattr(feed, "session_ended", lambda: None)()
+            if ended:
+                put(right, line, 2, ended, self.ink("warn"))
+                line += 1
             for item in said:
                 block, known = item["block"], item["how_known"]
                 mark = "\u2506" if known == "inferred" else "\u2502" if block else " "

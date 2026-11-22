@@ -3048,12 +3048,16 @@ async function pollConversation() {
     // A session whose live view stopped (activity.live_stopped_text): its rows wait for the archive.
     const stopped = [...new Set(((answer.summary && answer.summary.traces) || [])
       .map(trace => trace && trace.live_stopped).filter(Boolean))].sort();
+    // A turn that did not finish, in the host's words (activity.turns_text): "1 turn cut at the session time limit".
+    const ended = ((answer.summary && answer.summary.session_ends) || [])
+      .map(entry => entry && entry.said).filter(Boolean);
     document.getElementById("conv-note").innerHTML = answer.error
       ? `<span class="error">${esc(answer.error)}</span>`
       : answer.pending ? "reading this run…"
       : `${rows} rows · read ${esc(isoWhen(answer.read_at))}. A dashed edge is a place inferred from the
          kind of tool call; a solid one was recorded by the platform.`
-        + (stopped.length ? ` <span class="warn">live stream stopped (${esc(stopped.join(", "))})</span>` : "");
+        + (stopped.length ? ` <span class="warn">live stream stopped (${esc(stopped.join(", "))})</span>` : "")
+        + (ended.length ? ` <span class="warn" data-turns="1">${esc(ended.join("; "))}</span>` : "");
     drawConversationSide();
   } catch (error) {
     if (asked === conv.asked) {

@@ -685,7 +685,7 @@ class DshHarness(CliHarnessGlue):
                 with raise_at_deadline():
                     result = self._sdk.run(prompt, session_id=session_id, **notify)
             except TurnDeadline as error:
-                live.abandon()
+                live.abandon(at_deadline=True)
                 return HarnessTurnResult(messages=(), status="error", error=str(error), error_kind=DEADLINE_KIND)
             except BaseException:
                 live.abandon()

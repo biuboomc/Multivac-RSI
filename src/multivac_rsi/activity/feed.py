@@ -270,6 +270,13 @@ class Feed:
         with self._lock:
             return live_stopped_text(self._summary)
 
+    def session_ended(self) -> str | None:
+        """What the run's session ends say about turns that did not finish (activity.session_end_text), or
+        None: ``1 turn cut at the session time limit``."""
+        from multivac_rsi.activity import session_end_text
+        with self._lock:
+            return session_end_text(self._summary)
+
     def last(self) -> dict | None:
         """``{"text", "at"}``: the latest row that is something done or said (:func:`said`), or None."""
         with self._lock:

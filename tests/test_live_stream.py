@@ -92,7 +92,7 @@ def test_the_new_writer_leaves_the_bytes_the_old_one_did(tmp_path):
     old_writer(old, HEADER, SESSION, EVENTS, KEY)
     counts = live_turn(new, EVENTS)
     assert new.read_bytes() == old.read_bytes()
-    assert counts == {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}
+    assert counts == {"turns_rewritten": 0, "turns_abandoned": 0, "turns_at_deadline": 0, "callback_errors": 0}
     assert KEY not in new.read_text()
 
 
@@ -112,7 +112,7 @@ def test_a_callback_that_fails_at_one_event_still_leaves_the_old_bytes(tmp_path,
     monkeypatch.setattr(TurnEvents, "_write", failing)
     counts = live_turn(new, EVENTS)
     assert new.read_bytes() == old.read_bytes()
-    assert counts == {"turns_rewritten": 1, "turns_abandoned": 0, "callback_errors": 1}
+    assert counts == {"turns_rewritten": 1, "turns_abandoned": 0, "turns_at_deadline": 0, "callback_errors": 1}
 
 
 def test_a_notification_delivered_twice_is_rewritten_away(tmp_path):
@@ -160,7 +160,7 @@ def test_a_turn_that_does_not_return_leaves_what_the_old_writer_left(tmp_path):
     turn.abandon()
     assert later.read_bytes() == before
     # Both cut back, and counted: a session whose turns all hit their deadline does not read as all clear.
-    assert counts == {"turns_rewritten": 0, "turns_abandoned": 2, "callback_errors": 0}
+    assert counts == {"turns_rewritten": 0, "turns_abandoned": 2, "turns_at_deadline": 0, "callback_errors": 0}
 
 
 def fake_sdk(monkeypatch, tmp_path, *, notifies: bool, seen: list):
@@ -210,8 +210,53 @@ def test_the_dsh_glue_writes_each_event_as_it_arrives_and_ends_as_before(tmp_pat
     assert [row["data"] for row in rows if row["event"] == "sdk_event"] == EVENTS * 2
     # With the callback, the file grew one line per event during the turn: header + 1, + 2, ...
     assert seen == ([2, 3, 4, 5, 7, 8, 9, 10] if notifies else [])
-    assert harness.harness_events_rewrites == {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}
+    assert harness.harness_events_rewrites == {"turns_rewritten": 0, "turns_abandoned": 0, "turns_at_deadline": 0, "callback_errors": 0}
     assert harness.live_trace_sources(SESSION)[0].kind == "sdk_events"
+
+
+@pytest.mark.parametrize("stopped_by, at_deadline", [("deadline", 1), ("error", 0)])
+def test_a_turn_the_time_limit_stopped_is_counted_apart_from_one_an_error_stopped(tmp_path, monkeypatch,
+                                                                                    stopped_by, at_deadline):
+    # R1 of the 11-22 verification read turns_abandoned 1: dsh's one turn, cut at agent.timeout_s. The name
+    # alone said "a rewrite given up"; turns_at_deadline says which it was.
+    from multivac_rsi.runner.engines import DshHarness
+    from multivac_rsi.runner.turn_deadline import TurnDeadline
+    fake_sdk(monkeypatch, tmp_path, notifies=True, seen=[])
+    module = sys.modules["deepseek_harness"]
+
+    def stopped(self, prompt, session_id=None, on_notification=None):
+        on_notification(Note(EVENTS[0], session=session_id))
+        if stopped_by == "deadline":
+            raise TurnDeadline("turn was still running at the session deadline")
+        raise RuntimeError("the provider went away")
+
+    monkeypatch.setattr(module.DeepSeekHarness, "run", stopped)
+    harness = DshHarness()
+    harness.start(workdir=tmp_path, config={})
+    try:
+        # Both end the turn as an error; only the deadline is counted as the time limit.
+        assert harness.run_turn("task", session_id=SESSION).status == "error"
+    finally:
+        harness.stop()
+    assert harness.harness_events_rewrites == {"turns_rewritten": 0, "turns_abandoned": 1,
+                                               "turns_at_deadline": at_deadline, "callback_errors": 0}
+
+
+def test_turns_at_the_deadline_are_never_more_than_turns_abandoned(tmp_path):
+    import itertools
+    for ways in itertools.product(("finish", "deadline", "error"), repeat=4):
+        counts = new_counts()
+        for index, way in enumerate(ways):
+            turn = TurnEvents(tmp_path / f"{'-'.join(ways)}.jsonl", header=HEADER, session_id=SESSION,
+                              api_key=KEY, counts=counts)
+            turn.on_notification(Note(EVENTS[index % len(EVENTS)]))
+            if way == "finish":
+                turn.finish(EVENTS[:1])
+            else:
+                turn.abandon(at_deadline=way == "deadline")
+        assert counts["turns_at_deadline"] <= counts["turns_abandoned"]
+        assert counts["turns_at_deadline"] == ways.count("deadline")
+        assert counts["turns_abandoned"] == ways.count("deadline") + ways.count("error")
 
 
 # ------------------------------------------------ the worker's chunks
@@ -621,7 +666,7 @@ def test_the_session_report_carries_the_live_counts_and_the_rewrites():
     harness = SimpleNamespace(harness_events_rewrites=new_counts())
     report = _with_snapshot_counts({"stop": "agent"}, None, live=live, harness=harness)
     assert report == {"stop": "agent", "live_stream": live.stats,
-                      "harness_events_rewrites": {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}}
+                      "harness_events_rewrites": {"turns_rewritten": 0, "turns_abandoned": 0, "turns_at_deadline": 0, "callback_errors": 0}}
     quiet = SimpleNamespace(stats={"requested": False})
     assert _with_snapshot_counts({"stop": "agent"}, None, live=quiet, harness=SimpleNamespace()) == {"stop": "agent"}
 
@@ -653,7 +698,7 @@ def test_the_host_journals_a_changed_stream_and_the_rewrites_where_the_session_e
     run, folder = dsh_live_view(tmp_path, CALLS + [result(5, "c2", "print(1)")])
     member = folder / activity.LIVE_DIR / "harness_events.jsonl"
     member.write_bytes(member.read_bytes().replace(b"3 passed", b"9 passed"))
-    rewrites = {"turns_rewritten": 1, "turns_abandoned": 0, "callback_errors": 0}
+    rewrites = {"turns_rewritten": 1, "turns_abandoned": 0, "turns_at_deadline": 0, "callback_errors": 0}
     journal, report = finished(tmp_path, folder, {"harness_events_rewrites": rewrites})
     assert journal.of("activity_stream_mismatch") == [{"event": "activity_stream_mismatch", "session_id": SESSION,
                                                         "engine": "dsh", "rows_compared": 4, "mismatched": 1}]

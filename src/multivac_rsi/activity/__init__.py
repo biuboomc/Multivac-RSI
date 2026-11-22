@@ -118,6 +118,11 @@ REPLY, COMPACTION = native.REPLY, native.COMPACTION
 #: (:data:`multivac_rsi.run_facts.STEP_EVENTS`): a declared operation announces its
 #: start, the harness's own evaluation is written when it ends.
 STEP_STARTED, FRAMEWORK_EVALUATION = "loop_step_started", "loop_framework_evaluation"
+#: The trajectory row a session ends with (agent_process), and the turn counters it carries from the runner
+#: (``harness_events_rewrites``, runner.dsh_live_events). A counter a row does not carry was not counted by
+#: the runner that wrote it -- a report from before it existed -- and stays absent here: never read as 0.
+SESSION_END = "agent_session_end"
+TURN_COUNTS = ("turns_rewritten", "turns_abandoned", "turns_at_deadline", "callback_errors")
 #: What the step the harness itself performs is called (as the consoles do).
 FRAMEWORK_STEP = "(harness evaluates)"
 #: Rows that begin at the same instant keep this order: the step, then the
@@ -193,6 +198,7 @@ class _Reading:
         self.masked: dict[str, Counter] = {}
         self.unread: list[dict] = []
         self.traces: list[dict] = []
+        self.session_ends: list[dict] = []
         self._order = 0
 
     def text(self, value, limit: int, kind: str, tally: Counter | None = None) -> str | None:
@@ -515,6 +521,48 @@ def _keyed(rows: list[dict]) -> dict:
     return keyed
 
 
+def session_end(counts: dict) -> dict:
+    """A session's turn counters as its end reported them, plus ``said`` (:func:`turns_text`).
+
+    Only the counters the report carries, and only whole numbers: one it does not carry is left out, so that a
+    reader cannot take "not counted" for 0."""
+    kept = {key: counts[key] for key in TURN_COUNTS
+            if isinstance(counts.get(key), int) and not isinstance(counts.get(key), bool)}
+    return {**kept, "said": turns_text(kept)}
+
+
+def _turns(count: int) -> str:
+    return "%d turn%s" % (count, "" if count == 1 else "s")
+
+
+def turns_text(counts: dict) -> str | None:
+    """What a session's end says about turns that did not finish, in words, or None when every turn did.
+
+    ``1 turn cut at the session time limit`` -- a dsh session is usually one turn, and that is what
+    ``turns_abandoned: 1`` meant in the 11-22 verification run, though the name says "given up". A report from
+    before ``turns_at_deadline`` was counted says the turn did not return and that why was not recorded.
+    """
+    abandoned = counts.get("turns_abandoned") or 0
+    if abandoned <= 0:
+        return None
+    deadline = counts.get("turns_at_deadline")
+    if deadline is None:
+        return "%s did not return (whether the session time limit stopped it was not recorded)" % _turns(abandoned)
+    parts = []
+    if deadline > 0:
+        parts.append("%s cut at the session time limit" % _turns(deadline))
+    if abandoned - deadline > 0:
+        parts.append("%s ended without returning" % _turns(abandoned - deadline))
+    return "; ".join(parts) or None
+
+
+def session_end_text(summary: dict | None) -> str | None:
+    """Every session's :func:`turns_text` in a run's summary, joined, or None when none has one."""
+    said = [entry.get("said") for entry in (summary or {}).get("session_ends") or ()
+            if isinstance(entry, dict) and entry.get("said")]
+    return "; ".join(said) if said else None
+
+
 def live_stopped_text(summary: dict | None) -> str | None:
     """``live stream stopped (limit)`` when a session's live view stopped before its turn ended, else None.
 
@@ -658,6 +706,9 @@ def _read_loop(reading: _Reading) -> tuple[int, list]:
     rel, count, spans, bad = "monitor_trajectory.jsonl", 0, [], Counter()
     for line, record in _file_lines(reading.run / rel, lambda: bad.update(["line"])):
         event = record.get("event")
+        if event == SESSION_END and isinstance(record.get("harness_events_rewrites"), dict):
+            reading.session_ends.append(session_end(record["harness_events_rewrites"]))
+            continue
         if event not in (STEP_STARTED, FRAMEWORK_EVALUATION):
             continue
         step = str(record.get("step") or "")
@@ -794,6 +845,8 @@ def read_run(run: Path, *, layer: int | None = None, secrets: Iterable[str] | No
             "how_known": dict(sorted(known.items())), "traces": reading.traces,
             "sources": {"gate_audit.jsonl": gate, "ledger.jsonl": commands, "monitor_trajectory.jsonl": steps},
             "unread": reading.unread, "masked": masked,
+            # One entry per session that reported its turns: the counters it carried, and what they say.
+            "session_ends": reading.session_ends,
         },
     }
     if infer:

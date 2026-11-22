@@ -17,9 +17,15 @@ or wrote twice, or a write that failed -- the file is cut back to where the turn
 bytes written. A turn that does not return (its deadline, or an error) is cut back to where it started,
 since the old writer wrote nothing for it. Every rewrite, every turn cut back so, and every exception the
 callback swallowed is counted (:attr:`TurnEvents.counts`: ``turns_rewritten``, ``turns_abandoned``,
-``callback_errors``, zeros included), and the session report carries the counts as
+``turns_at_deadline``, ``callback_errors``, zeros included), and the session report carries the counts as
 ``harness_events_rewrites``. A session whose turns all ran into their deadline reads as such, not as a
 session with nothing to report.
+
+``turns_abandoned`` counts every turn that did not return, whatever stopped it; ``turns_at_deadline`` counts
+those of them the session's time limit stopped, so it is never more than ``turns_abandoned``. A dsh session
+is usually one turn, so a session cut at ``agent.timeout_s`` reads ``turns_abandoned: 1`` and
+``turns_at_deadline: 1`` -- the 1 is the time limit, not a rewrite given up. A report written before
+``turns_at_deadline`` existed does not carry the key: that is "not counted", never 0.
 
 A reader following the file while a turn runs (:mod:`multivac_rsi.runner.live_stream`) sees it shrink when a
 rewrite cuts it back, and starts the file again from its beginning.
@@ -53,7 +59,7 @@ def takes_notifications(run) -> bool:
 
 
 def new_counts() -> dict[str, int]:
-    return {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}
+    return {"turns_rewritten": 0, "turns_abandoned": 0, "turns_at_deadline": 0, "callback_errors": 0}
 
 
 class TurnEvents:
@@ -123,9 +129,14 @@ class TurnEvents:
             self.counts["turns_rewritten"] += 1
         return self.live
 
-    def abandon(self) -> None:
-        """The turn did not return: the old writer wrote nothing for it, so neither does this."""
+    def abandon(self, *, at_deadline: bool = False) -> None:
+        """The turn did not return: the old writer wrote nothing for it, so neither does this.
+
+        ``at_deadline``: the session's time limit stopped it (``runner.turn_deadline``), counted apart as well.
+        """
         self.counts["turns_abandoned"] = self.counts.get("turns_abandoned", 0) + 1
+        if at_deadline:
+            self.counts["turns_at_deadline"] = self.counts.get("turns_at_deadline", 0) + 1
         self._close()
         if self._created:
             self.path.unlink(missing_ok=True)
