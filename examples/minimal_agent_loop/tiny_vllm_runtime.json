@@ -17,7 +17,7 @@
     "HF_HOME": "/job/hf-cache",
     "VLLM_CACHE_ROOT": "/job/vllm-cache",
     "TRITON_CACHE_DIR": "/job/triton-cache",
-    "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+    "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
     "TORCHINDUCTOR_CACHE_DIR": "/job/torch-cache",
     "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
   }

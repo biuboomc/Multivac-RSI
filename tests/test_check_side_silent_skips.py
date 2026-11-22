@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.run_config import _check_task_evaluation_options, _check_task_evaluation_plugin
+from multivac_rsi.run_config import _check_task_evaluation_options, _check_task_evaluation_plugin
 from test_launch_example import launcher
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +61,6 @@ def test_the_notes_the_report_gives_without_refusing_reach_the_summary():
 def test_every_note_the_controller_writes_is_one_the_launcher_reads():
     """The list is kept by hand, so a renamed report key would drop it silently."""
     module = launcher()
-    text = (ROOT / "src/rsiplat/run_config.py").read_text(encoding="utf-8")
+    text = (ROOT / "src/multivac_rsi/run_config.py").read_text(encoding="utf-8")
     for key in module.CHECK_NOTES:
         assert 'report["%s"]' % key in text, key

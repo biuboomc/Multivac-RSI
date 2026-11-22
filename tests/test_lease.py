@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from rsiplat.compute.lease import (
+from multivac_rsi.compute.lease import (
     IllegalTransition,
     LeaseRecord,
     LeaseSpec,

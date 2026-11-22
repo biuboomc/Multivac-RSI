@@ -11,7 +11,7 @@ rejection rather than a silent downgrade.
 
 完整镜像族规划见 [IMAGE_PLAN.md](IMAGE_PLAN.md)。
 
-镜像名建议：`rsiplat-agent-runner:<tag>`。
+镜像名建议：`multivac-rsi-agent-runner:<tag>`。
 
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
 平台不绑定 DeepSeek Harness 或 Codex；通过环境变量选择适配器。
@@ -31,8 +31,8 @@ rejection rather than a silent downgrade.
 | 输入 | 来源 | 本仓库是否提供 | 外部是否可得 |
 |---|---|---|---|
 | 基础镜像 `python:3.12-slim` | Docker Hub 官方库 | 只在 Dockerfile 里引用 | **可得**（公开） |
-| `rsiplat` wheel | `docker/agent-runner/wheels/rsiplat-0.1.0-py3-none-any.whl` | **提供**（已跟踪） | **可得**（在仓库里，也可 `pip wheel --no-deps .` 重建） |
-| `rsiplat` 的运行时依赖 | 没有（只有 Windows 上的 `tzdata`） | — | **可得**；lean 构建因此能完全离线（`pip --no-index`） |
+| `multivac_rsi` wheel | `docker/agent-runner/wheels/multivac_rsi-0.1.0-py3-none-any.whl` | **提供**（已跟踪） | **可得**（在仓库里，也可 `pip wheel --no-deps .` 重建） |
+| `multivac_rsi` 的运行时依赖 | 没有（只有 Windows 上的 `tzdata`） | — | **可得**；lean 构建因此能完全离线（`pip --no-index`） |
 | DSH：`deepseek-harness-sdk==0.1.5rc1`、`deepseek-harness-runtime-bin==0.1.5rc1` | 公开 PyPI | 否（`vendor/wheels/`，gitignore） | **部分**。2026-11-05 实测 `pip download --index-url https://pypi.org/simple`：`deepseek-harness-sdk==0.1.5rc1` 取得到；`deepseek-harness-runtime-bin` 公开只有 `0.0.0.dev0`，`==0.1.5rc1` 取不到。镜像里装的就是 `0.1.5rc1`，所以 `:full` 的 DSH 这一项外部目前**复不出来**，不是像本表以前写的那样两个版本都公开可得 |
 | Codex CLI `0.154.0`（linux-x64 原生） | 公开 npm `@openai/codex` | 否（`vendor/bin/codex`） | **可得** |
 | Codex 自带的 `bwrap`（musl，529,776 字节） | 同一 npm tarball 的 `package/vendor/x86_64-unknown-linux-musl/codex-resources/bwrap` | **钉死 sha256**：`docker/agent-runner/bwrap.codex-digest` | **可得**，且公开 tarball 里的那个文件正好等于仓库钉的摘要 |
@@ -53,13 +53,13 @@ PyPI / npm 上，版本就是上表这些。
 
 ### lean（`:dev`）：只要 Docker 和 Docker Hub
 
-`rsiplat` 没有运行时依赖，所以 lean 构建不需要 PyPI、不需要 apt、不需要任何 vendor 文件：
+`multivac_rsi` 没有运行时依赖，所以 lean 构建不需要 PyPI、不需要 apt、不需要任何 vendor 文件：
 
 ```bash
 pip wheel --no-deps . -w docker/agent-runner/wheels      # 可选：仓库里已跟踪一个
 docker build -f docker/agent-runner/Dockerfile --target lean \
-  -t YOUR_REGISTRY/rsiplat-agent-runner:dev .
-docker run --rm YOUR_REGISTRY/rsiplat-agent-runner:dev --health
+  -t YOUR_REGISTRY/multivac-rsi-agent-runner:dev .
+docker run --rm YOUR_REGISTRY/multivac-rsi-agent-runner:dev --health
 ```
 
 lean 里**没有任何 harness 引擎**。镜像的 ENV 把 `RSI_HARNESS` 预设成 `dsh`（`Dockerfile`
@@ -114,7 +114,7 @@ pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-versio
 docker build -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
   --build-arg CLAUDE_CODE_VERSION=2.1.306 \
-  -t YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG .
+  -t YOUR_REGISTRY/multivac-rsi-agent-runner:YOUR_TAG .
 ```
 
 `CLAUDE_CODE_VERSION` 没有默认值，必须写：那道断言是
@@ -123,7 +123,7 @@ docker build -f docker/agent-runner/Dockerfile --target full \
 
 两个派生变体同理，`--build-arg BASE=` 填你自己刚构建并推送的镜像（带 `@sha256:`）：
 
-- `Dockerfile.tools`：加 `ssh`、`ssh-keygen`、`rsync`，`rsiplat ssh` / `rsiplat layer ssh` 需要。
+- `Dockerfile.tools`：加 `ssh`、`ssh-keygen`、`rsync`，`multivac-rsi ssh` / `multivac-rsi layer ssh` 需要。
   **要能访问 Debian 镜像源**，是唯一一个构建时联网的变体。
 - `Dockerfile.claude-code`：把 Claude Code 加到**一个还没有它的 base** 上。`:full` 自己已经
   装了 `claude`，所以 agent-runner 不再需要这个变体；需要它的是**任务自己的 solver 镜像**
@@ -137,8 +137,8 @@ docker build -f docker/agent-runner/Dockerfile --target full \
 `@sha256:`。推送后取你自己的摘要：
 
 ```bash
-docker push YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG
-docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/rsiplat-agent-runner:YOUR_TAG
+docker push YOUR_REGISTRY/multivac-rsi-agent-runner:YOUR_TAG
+docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/multivac-rsi-agent-runner:YOUR_TAG
 ```
 
 仓库里的示例运行配置把 `agent.worker.image`（以及 `overrides.lease_images.<role>`）写成
@@ -147,12 +147,12 @@ docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/rsiplat-agent-r
 
 ```json
 "values": {
-  "agent_runner_image": "YOUR_REGISTRY/rsiplat-agent-runner@sha256:<上一步取到的摘要>"
+  "agent_runner_image": "YOUR_REGISTRY/multivac-rsi-agent-runner@sha256:<上一步取到的摘要>"
 }
 ```
 
 `examples/sites/example.json` 带这个字段的模板值（摘要是全 0 的假值），拷成本机的
-`~/.config/rsiplat/site.json`（每台机器一份，在所有 checkout 之外）改掉即可。`load_site` 拒绝不含 `@sha256:` 的值，
+`~/.config/multivac-rsi/site.json`（每台机器一份，在所有 checkout 之外）改掉即可。`load_site` 拒绝不含 `@sha256:` 的值，
 所以 digest pin 仍然是唯一写法。
 
 另一条路是配置里**不写** image：`agent.worker.image` 现在可以缺省，缺省时从
@@ -188,7 +188,7 @@ shell 里留下的旧变量悄悄换掉。
   （`Dockerfile.claude-code` 叠在 `Dockerfile.tools` 叠在 `:full` 上），仓库里没有任何一个
   Dockerfile 能产出它，`--target full` 重建出来的镜像仍然起不了 claude-code。现在 `:full`
   自己就装 `claude`，只有 ssh/rsync 那层还是派生的——因为只有它需要联网 apt。
-- **任务包里一个能拉取的 runner 名字（已知不一致，暂不改）。** 任务包的 `default_image`（部分包还有 `roles.*.lease_images` 的 env/worker）写的是 `rsiplat-agent-runner@sha256:<摘要>`：一个不带 registry 的仓库名加摘要。2026-11-15 起唯一的 runner `@sha256:14705c4c` 推在本部署自己的用户镜像仓库里（原 `rsiplat-agent-runner` 仓库拒绝了推送），所以这个字符串指向一个根本没有这份摘要的仓库；f94bbcf9 时代它也不带 registry，同样拉不下来，只是仓库名碰巧对。运行本身不受影响：Agent 的 worker 镜像来自 `{site:agent_runner_image}`，script lease 自 6140d6c7 起先用运行的 `lease_images.env`/`worker`。但凡退回到包的 `default_image` 的路径（`services.py` 里未指定镜像的 train/infer/env lease、没有 `lease_images` 的 script lease）都会在拉镜像时失败，而且只在 lease 变成 FAILED 时才看得到。可选的修法：任务包也写 `{site:agent_runner_image}` 并让包加载时绑定站点值；或者包里只写摘要、仓库由站点配置给。在决定之前不改这些字符串，只保证摘要与 `THE_RUNNER` 一致。
+- **任务包里一个能拉取的 runner 名字（已知不一致，暂不改）。** 任务包的 `default_image`（部分包还有 `roles.*.lease_images` 的 env/worker）写的是 `multivac-rsi-agent-runner@sha256:<摘要>`：一个不带 registry 的仓库名加摘要。2026-11-15 起唯一的 runner `@sha256:14705c4c` 推在本部署自己的用户镜像仓库里（原 `multivac-rsi-agent-runner` 仓库拒绝了推送），所以这个字符串指向一个根本没有这份摘要的仓库；f94bbcf9 时代它也不带 registry，同样拉不下来，只是仓库名碰巧对。运行本身不受影响：Agent 的 worker 镜像来自 `{site:agent_runner_image}`，script lease 自 6140d6c7 起先用运行的 `lease_images.env`/`worker`。但凡退回到包的 `default_image` 的路径（`services.py` 里未指定镜像的 train/infer/env lease、没有 `lease_images` 的 script lease）都会在拉镜像时失败，而且只在 lease 变成 FAILED 时才看得到。可选的修法：任务包也写 `{site:agent_runner_image}` 并让包加载时绑定站点值；或者包里只写摘要、仓库由站点配置给。在决定之前不改这些字符串，只保证摘要与 `THE_RUNNER` 一致。
 - **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
@@ -205,7 +205,7 @@ Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级�
 默认钉死（Host inspect PASS digest）：
 
 ```text
-registry.example/project-gpu/rsiplat-agent-runner@sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677
+registry.example/project-gpu/multivac-rsi-agent-runner@sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677
 ```
 
 （docker 兼容亦可 `…:root_v2@sha256:a398b660…`；浮动 tag alone 禁止（必须带 @sha256:）。）
@@ -213,7 +213,7 @@ registry.example/project-gpu/rsiplat-agent-runner@sha256:a398b660725806ccd42a6d3
 **必须**在 tip 后重建并推送（tag 仍可用；LeaseSpec 用 digest）：
 
 ```text
-registry.example/project-gpu/rsiplat-agent-runner:root_v2
+registry.example/project-gpu/multivac-rsi-agent-runner:root_v2
 ```
 
 （push tag 后更新 run config 里
@@ -230,37 +230,37 @@ registry.example/project-gpu/rsiplat-agent-runner:root_v2
 
 - `RSI_TURN_TIMEOUT_S<=0` → `CliHarnessGlue.turn_timeout_s()` 返回 `None`（不杀 turn）
 - `RSI_CODEX_COMPUTE_HINT=0`（且 `RSI_AGENT_GATE` 已设）→ `CodexHarness._augment_prompt` **不**追加 env 四步 lease/connect 块；`HINT=1` 时追加
-- Worker 启动写 `.rsi/worker_live_env.json`（TIMEOUT/HINT / resolved_turn_timeout_s / rsiplat.__file__·version / sys.path[0]；无密钥）。验活：拷回 Host 看 `resolved_turn_timeout_s` 是否为 `null`
+- Worker 启动写 `.rsi/worker_live_env.json`（TIMEOUT/HINT / resolved_turn_timeout_s / multivac_rsi.__file__·version / sys.path[0]；无密钥）。验活：拷回 Host 看 `resolved_turn_timeout_s` 是否为 `null`
 - nail=`0` 但 `turn_timeout_s()` 非 `None` → runner **fail-closed**（侦测 stale wheel）
 
 重建步骤（仓库根）：
 
 ```bash
-# 1) 刷新离线 wheel（覆盖 docker/agent-runner/wheels/rsiplat-*.whl）
+# 1) 刷新离线 wheel（覆盖 docker/agent-runner/wheels/multivac_rsi-*.whl）
 #    在仓库里直接 pip wheel 会复用 setuptools 的 build/lib，那个目录保留着已删除
 #    的模块，于是 wheel 里会多出源码里早没有的文件（实测：2026-11-04 的 779c167a
-#    删掉了 src/rsiplat/layers.py，而 build/lib/rsiplat/layers.py 仍在，被打进了
+#    删掉了 src/multivac_rsi/layers.py，而 build/lib/multivac_rsi/layers.py 仍在，被打进了
 #    wheel）。所以从一份只含已跟踪文件的导出里构建：
 export=$(mktemp -d) && git archive HEAD | tar -x -C "$export"
 (cd "$export" && pip wheel . --no-deps -w docker/agent-runner/wheels)
-cp "$export"/docker/agent-runner/wheels/rsiplat-*.whl docker/agent-runner/wheels/
+cp "$export"/docker/agent-runner/wheels/multivac_rsi-*.whl docker/agent-runner/wheels/
 # 不要把 TMPDIR 指到 /mnt/shared-storage-user（fuseblk）：pip 装构建依赖会报
 # OSError(19, 'No such device')。
 # 本地契约：pytest tests/test_agent_runner_wheel_contract.py
 # 两条都要过：第一条验打包的模块是当前源码，第二条验打包集合与已跟踪集合一致。
-# 因此：**任何改动 src/rsiplat 的提交都要在同一轮里重建 wheel**，否则这两条立刻
+# 因此：**任何改动 src/multivac_rsi 的提交都要在同一轮里重建 wheel**，否则这两条立刻
 # 变红。不是可选的收尾动作——wheel 是跟踪文件，它和源码的落差就是这么攒出来的。
 # 2) 在有 Docker 的机器（control-host）build/push；建议 stamp tip sha
 sudo docker build --no-cache -f docker/agent-runner/Dockerfile --target full \
   --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD) \
-  -t registry.example/project-gpu/rsiplat-agent-runner:root_v2 .
+  -t registry.example/project-gpu/multivac-rsi-agent-runner:root_v2 .
 # lean 同理 --target lean
-sudo docker push registry.example/project-gpu/rsiplat-agent-runner:root_v2
+sudo docker push registry.example/project-gpu/multivac-rsi-agent-runner:root_v2
 ```
 
 本仓库提交 wheel + 文档 + 契约测试；**不在助手环境真 docker build/push**。
 
-**硬门（db8fd42-r1）：** 仅验 `LABEL rsi.tip_sha` 不够 — 必须 `docker build --no-cache` 打断 wheels/`pip install` 层，并用 `rsiplat.agent_runner_gate.assert_image_tip_semantics(image)` / `assert_committed_wheel_tip_semantics()` 确认 `TIMEOUT=0→turn_timeout_s() is None`、存在 `dump_worker_live_env`、`HINT=0` 不注入四步。过硬门再请批窗；本 tip 不在助手环境 docker push。
+**硬门（db8fd42-r1）：** 仅验 `LABEL rsi.tip_sha` 不够 — 必须 `docker build --no-cache` 打断 wheels/`pip install` 层，并用 `multivac_rsi.agent_runner_gate.assert_image_tip_semantics(image)` / `assert_committed_wheel_tip_semantics()` 确认 `TIMEOUT=0→turn_timeout_s() is None`、存在 `dump_worker_live_env`、`HINT=0` 不注入四步。过硬门再请批窗；本 tip 不在助手环境 docker push。
 
 ### Codex bwrap digest（BWRAP_DIGEST_MISMATCH）
 
@@ -281,13 +281,13 @@ Codex CLI（如 `@openai/codex@0.154.0`）把期望的 bubblewrap sha256 **编�
 在有 Docker 的机器上（例如 `control-host`），于仓库根目录：
 
 ```bash
-# lean / :dev（仅 rsiplat，不含引擎）
-docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
+# lean / :dev（仅 multivac_rsi，不含引擎）
+docker build -f docker/agent-runner/Dockerfile --target lean -t multivac-rsi-agent-runner:dev .
 # full（+ 五个引擎的二进制：claude / codex / opencode / pi 的 CLI 与 node，+ deepseek-harness-sdk 的 wheel）
-docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
+docker build -f docker/agent-runner/Dockerfile --target full -t multivac-rsi-agent-runner:full .
 ```
 
-`:full` 不在构建机拉网：把 Linux x64 引擎二进制和 DSH wheel 放到 `docker/agent-runner/vendor/`（该目录 gitignore）。`rsiplat` 仍走预构建 wheel。
+`:full` 不在构建机拉网：把 Linux x64 引擎二进制和 DSH wheel 放到 `docker/agent-runner/vendor/`（该目录 gitignore）。`multivac_rsi` 仍走预构建 wheel。
 
 ## 在 control-host 上构建（当前路径）
 
@@ -297,10 +297,10 @@ docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-ru
 2. 经 Mac 跳板拷到 `control-host` 后执行：
 
 ```bash
-sudo docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
-sudo docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
-sudo docker run --rm rsiplat-agent-runner:full --health
-sudo docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --list
+sudo docker build -f docker/agent-runner/Dockerfile --target lean -t multivac-rsi-agent-runner:dev .
+sudo docker build -f docker/agent-runner/Dockerfile --target full -t multivac-rsi-agent-runner:full .
+sudo docker run --rm multivac-rsi-agent-runner:full --health
+sudo docker run --rm -e RSI_HARNESS=codex multivac-rsi-agent-runner:full --list
 ```
 
 镜像留在 **control-host** 的 Docker 里。
@@ -308,9 +308,9 @@ sudo docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --list
 ## 运行（冒烟）
 
 ```bash
-docker run --rm rsiplat-agent-runner:dev --health
-docker run --rm rsiplat-agent-runner:full --health
-docker run --rm -e RSI_HARNESS=dsh rsiplat-agent-runner:full --prompt "hello"
+docker run --rm multivac-rsi-agent-runner:dev --health
+docker run --rm multivac-rsi-agent-runner:full --health
+docker run --rm -e RSI_HARNESS=dsh multivac-rsi-agent-runner:full --prompt "hello"
 ```
 
 镜像 ENV 预设 `RSI_HARNESS=dsh`（平台代码无默认，见下面「配置」一节）。`:full` 里五个引擎
@@ -320,14 +320,14 @@ docker run --rm -e RSI_HARNESS=dsh rsiplat-agent-runner:full --prompt "hello"
 时真实模型调用会失败，但 argv/进程接线已通）。
 
 ```bash
-docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
+docker run --rm -e RSI_HARNESS=codex multivac-rsi-agent-runner:full --prompt "ping"
 ```
 
 ## 配置
 
 | 变量 | 含义 | 默认 |
 |---|---|---|
-| `RSI_HARNESS` | 引擎 id。已注册的五个：`claude-code`/`codex`/`dsh`/`opencode`/`pi`（权威清单：`python -m rsiplat.harness_engine`，只打印名字与要求，不打印值）。`claude-code` **不是开源**，`require_open_source` 会拒绝它，除非 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 用逗号分隔的列表按**精确 id** 点名（读进程环境变量，不是运行配置字段）| 平台代码**无默认**（未设即报错）；本镜像的 ENV 预设 `dsh` |
+| `RSI_HARNESS` | 引擎 id。已注册的五个：`claude-code`/`codex`/`dsh`/`opencode`/`pi`（权威清单：`python -m multivac_rsi.harness_engine`，只打印名字与要求，不打印值）。`claude-code` **不是开源**，`require_open_source` 会拒绝它，除非 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 用逗号分隔的列表按**精确 id** 点名（读进程环境变量，不是运行配置字段）| 平台代码**无默认**（未设即报错）；本镜像的 ENV 预设 `dsh` |
 | `RSI_WORKDIR` | 容器内工作目录 | `/workspace` |
 | `RSI_PROMPT` | 未传 `--prompt` 时的一次性提示 | 无默认；未设即只发 opening brief。（`health-check` 不是默认值，只是 `prepare_turn_prompt` 与空串同等对待的占位串）|
 | `RSI_TURN_TIMEOUT_S` | 单次 `run_turn` 超时秒数 | `600` |
@@ -343,7 +343,7 @@ docker run --rm -e RSI_HARNESS=codex rsiplat-agent-runner:full --prompt "ping"
 
 `docker/agent-runner/vendor/` is **gitignored**. Do not `git add -f` binaries or
 `node_modules`. Sync blobs via tarball / rsync; commit only Dockerfile, docs,
-scripts, and the rsiplat wheel under `docker/agent-runner/wheels/` when needed.
+scripts, and the multivac_rsi wheel under `docker/agent-runner/wheels/` when needed.
 
 ### Prepare on a machine with the artifacts (this box / Mac)
 
@@ -362,7 +362,7 @@ scripts, and the rsiplat wheel under `docker/agent-runner/wheels/` when needed.
 3. **Also required for `:full`** (unchanged): `vendor/bin/{codex,opencode,node,pi,bwrap}`,
    (`bwrap` = **Codex-bundled** `codex-resources/bwrap` matching `bwrap.codex-digest`;
    **never** system `/usr/bin/bwrap` — see § Codex bwrap digest). Sync: `bash scripts/sync-codex-bwrap.sh`.
-   `vendor/wheels/` (DSH SDK + deps), and `docker/agent-runner/wheels/rsiplat-*.whl`.
+   `vendor/wheels/` (DSH SDK + deps), and `docker/agent-runner/wheels/multivac_rsi-*.whl`.
 4. **Dockerfile**: `COPY docker/agent-runner/vendor/pi/` → `/opt/harness/pi/`
    (includes `node_modules/...`). Build verifies the four packages exist.
 5. Pack sync (example):
@@ -382,10 +382,10 @@ scripts, and the rsiplat wheel under `docker/agent-runner/wheels/` when needed.
 ```bash
 # on Mac: scp sync tarball to control-host, extract into build tree
 ssh control-host 'cd ~/rsi-platform-build && bash runs/hdev-rebuild-full.sh .'
-# or: sudo docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
-sudo docker run --rm rsiplat-agent-runner:full --health
+# or: sudo docker build -f docker/agent-runner/Dockerfile --target full -t multivac-rsi-agent-runner:full .
+sudo docker run --rm multivac-rsi-agent-runner:full --health
 # Pi modules + libatomic smoke:
-sudo docker run --rm --entrypoint bash rsiplat-agent-runner:full -c \
+sudo docker run --rm --entrypoint bash multivac-rsi-agent-runner:full -c \
   'ls /opt/harness/pi/node_modules/@earendil-works; test -f /opt/harness/lib/libatomic.so.1'
 ```
 
@@ -417,7 +417,7 @@ Mac 上可从 npm / PyPI 下载后经 SSH 同步到 control-host 再 `docker bui
 # mihomo 需在宿主机运行中；镜像已内置代理地址
 sudo docker run --rm \
   -e RSI_HARNESS=opencode \
-  rsiplat-agent-runner:full --prompt "ping"
+  multivac-rsi-agent-runner:full --prompt "ping"
 ```
 
 换地址：`-e HTTP_PROXY=...` 覆盖（Host `collect_worker_env` / 启动 `-e` 优先于镜像 ENV）。IP 若变更，重建镜像或运行时覆盖环境变量。

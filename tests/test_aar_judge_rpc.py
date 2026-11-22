@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from rsiplat_evals_aar.aar_judge_rpc import (
+from multivac_rsi_evals_aar.aar_judge_rpc import (
     AarJudgeMailbox, AarJudgeProtocolError, HostJudgePump, HostJudgeService, WorkerJudgeClient)
 
 
@@ -109,7 +109,7 @@ def test_budget_survives_host_restart(tmp_path):
     first=HostJudgeService(mailbox,model_map={'gpt-4':'selected-judge'},judge=judge,max_requests=1)
     def submit(identifier):
         (mailbox.requests/(identifier+'.json')).write_text(json.dumps({
-            'schema_version':'rsiplat.aar_judge_rpc.v1','id':identifier,
+            'schema_version':'multivac_rsi.aar_judge_rpc.v1','id':identifier,
             'original_model':'gpt-4','prompt':'Pinned rubric prompt.'}))
     submit('a'*32)
     assert first.drain_once()==1
@@ -126,7 +126,7 @@ def test_unanswered_claim_is_failed_without_replaying_provider_call(tmp_path):
     mailbox=AarJudgeMailbox(tmp_path/'private-eval')
     identifier='c'*32
     (mailbox.requests/(identifier+'.json')).write_text(json.dumps({
-        'schema_version':'rsiplat.aar_judge_rpc.v1','id':identifier,
+        'schema_version':'multivac_rsi.aar_judge_rpc.v1','id':identifier,
         'original_model':'gpt-4','prompt':'Pinned rubric prompt.'}))
     (mailbox.claims/(identifier+'.claim')).write_text(identifier+'\n')
     calls=[]
@@ -142,7 +142,7 @@ def test_claim_is_durable_before_provider_call(tmp_path):
     mailbox=AarJudgeMailbox(tmp_path/'private-eval')
     identifier='d'*32
     (mailbox.requests/(identifier+'.json')).write_text(json.dumps({
-        'schema_version':'rsiplat.aar_judge_rpc.v1','id':identifier,
+        'schema_version':'multivac_rsi.aar_judge_rpc.v1','id':identifier,
         'original_model':'gpt-4','prompt':'Pinned rubric prompt.'}))
     def judge(model,prompt):
         assert (mailbox.claims/(identifier+'.claim')).read_text().strip()==identifier
@@ -167,7 +167,7 @@ def test_single_host_owner_and_private_mailbox_permissions(tmp_path):
 
 def _request(mailbox, identifier):
     (mailbox.requests/(identifier+'.json')).write_text(json.dumps({
-        'schema_version':'rsiplat.aar_judge_rpc.v1','id':identifier,
+        'schema_version':'multivac_rsi.aar_judge_rpc.v1','id':identifier,
         'original_model':'gpt-4','prompt':'Pinned rubric prompt.'}))
 
 
@@ -232,7 +232,7 @@ def test_concurrent_provider_failure_still_fails_the_row(tmp_path):
 
 @pytest.mark.parametrize('concurrency',[0,65,1.5])
 def test_judge_concurrency_is_bounded(tmp_path,concurrency):
-    from rsiplat_evals_aar.aar_judge_provider import AarJudgeProviderSpec
+    from multivac_rsi_evals_aar.aar_judge_provider import AarJudgeProviderSpec
     with pytest.raises(ValueError, match='concurrency'):
         HostJudgeService(AarJudgeMailbox(tmp_path/'private-eval'),model_map={'gpt-4':'j'},
                          judge=lambda *a:True,max_requests=1,concurrency=concurrency)

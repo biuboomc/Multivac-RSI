@@ -1,8 +1,8 @@
 import pytest
 
-from rsiplat.eval_broker import EvalBroker,EvalBrokerError
-from rsiplat.eval_contract import fixture_profile_path
-from rsiplat.monitor import Monitor,MonitorRuleSet,load_monitor_rules
+from multivac_rsi.eval_broker import EvalBroker,EvalBrokerError
+from multivac_rsi.eval_contract import fixture_profile_path
+from multivac_rsi.monitor import Monitor,MonitorRuleSet,load_monitor_rules
 from fakes import IdleEvaluationBackend
 
 

@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.placement import apply_placement
+from multivac_rsi.placement import apply_placement
 
 ROOT = Path(__file__).parents[1]
 CPU_POOL = "{site:cpu_charged_group}"

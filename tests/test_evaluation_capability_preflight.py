@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
-from rsiplat.evaluation_preflight import check_targets, final_target, run_targets
-from rsiplat.run_config import RunConfig
+from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
+from multivac_rsi.evaluation_preflight import check_targets, final_target, run_targets
+from multivac_rsi.run_config import RunConfig
 from site_examples import site_patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,7 @@ def _load(path):
 
 def _preflight(path):
     config = _load(path)
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     return config.evaluation_capability_preflight(load_task_package(config.package))
 
 
@@ -86,8 +86,8 @@ def test_robocasa_package_targets_pass_with_the_backend_it_registers():
 def test_robocasa_old_backend_declaration_is_refused_before_any_lease(monkeypatch):
     # c7-harness-20261116f: evaluation.json says modality "embodied" and the backend
     # declared {"agent", "vision"}; it aborted 13 s after its Agent lease came up.
-    from rsiplat.plugin_reference import resolve
-    entry, = resolve("rsiplat.task_evaluations",
+    from multivac_rsi.plugin_reference import resolve
+    entry, = resolve("multivac_rsi.task_evaluations",
                      ("robocasa365_harness=package:adapters:RoboCasaHarnessEvaluation",),
                      package_root=ROOT / "examples/task_packages/robocasa365_harness")
     module = __import__(entry.load().__module__, fromlist=["*"])
@@ -110,9 +110,9 @@ def test_checked_plan_harness_targets_pass_with_the_harness_modality():
 def test_checked_plan_harness_keeping_the_package_modality_is_refused_before_any_lease(monkeypatch):
     # aisle-color001-smoke-20261116e: the prepared target kept the package's
     # modality "program" and binding refused it after the Driver and Agent leases.
-    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
-    from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation
-    from rsiplat_evals_solvers.plan_harness_backend import CANDIDATE_KIND, NAME
+    from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation
+    from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
+    from multivac_rsi_evals_solvers.plan_harness_backend import CANDIDATE_KIND, NAME
     package_modality = json.loads((ROOT / "examples/task_packages").joinpath(
         _load(PLAN_HARNESS).package.name, "evaluation.json").read_text(encoding="utf-8"))["targets"][0]["modality"]
     assert package_modality == "program"
@@ -123,7 +123,7 @@ def test_checked_plan_harness_keeping_the_package_modality_is_refused_before_any
 
 
 def test_prepare_sets_the_fields_the_check_before_prepare_assumed(tmp_path):
-    from rsiplat.task_evaluation import TaskContext
+    from multivac_rsi.task_evaluation import TaskContext
     from test_plan_harness_evaluation import package, plugin, source
     evaluation = plugin(tmp_path)
     fields = evaluation.prepare(TaskContext(package=package(tmp_path), sources={"toy": source(tmp_path)}))
@@ -133,7 +133,7 @@ def test_prepare_sets_the_fields_the_check_before_prepare_assumed(tmp_path):
 
 
 def test_check_plugins_reports_the_capability_check(tmp_path, capsys):
-    from rsiplat.run_config import main
+    from multivac_rsi.run_config import main
     overlay = tmp_path / "site.json"
     overlay.write_text(json.dumps(site_patch(PLAN_HARNESS)), encoding="utf-8")
     assert main([str(PLAN_HARNESS), "--check-plugins", "--overlay", str(overlay)]) == 0

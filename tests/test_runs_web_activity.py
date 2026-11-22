@@ -1,6 +1,6 @@
 """/api/activity/<run>: what a run did, row by row, for a page that stays open -- read off the request path.
 
-The rows are read_run's (already redacted) under the ids of rsiplat.activity.feed. A request names a run and,
+The rows are read_run's (already redacted) under the ids of multivac_rsi.activity.feed. A request names a run and,
 for a layered run, one of its children; both are matched against what exists and never build a path.
 """
 from __future__ import annotations
@@ -12,9 +12,9 @@ from urllib.parse import quote
 
 import pytest
 
-from rsiplat.activity import feed as feeds
-from rsiplat.activity import read_run
-from rsiplat.runs_web import serve
+from multivac_rsi.activity import feed as feeds
+from multivac_rsi.activity import read_run
+from multivac_rsi.runs_web import serve
 from tests.test_activity import archive, pi_records
 from tests.test_runs_web import a_run, fetch
 

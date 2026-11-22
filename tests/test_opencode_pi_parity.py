@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.runner import load_harness
+from multivac_rsi.runner import load_harness
 
 ENGINES = ("opencode", "pi")
 
@@ -55,7 +55,7 @@ def test_a_harness_profile_installs_for_the_engine_and_every_turn_reads_its_late
     neither engine could be the lower Agent of a layered run, and nothing
     rendered a profile where either CLI reads one.
     """
-    from rsiplat.self_iteration import install_harness, profile_engines
+    from multivac_rsi.self_iteration import install_harness, profile_engines
 
     assert engine in profile_engines()
     _gateway_env(monkeypatch, tmp_path)
@@ -93,8 +93,8 @@ def test_a_harness_profile_installs_for_the_engine_and_every_turn_reads_its_late
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_layered_lower_run_may_select_the_engine_with_a_harness_profile(tmp_path, engine):
     """The static check of a lower run that names the engine and a profile passes."""
-    from rsiplat import child_runs
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi import child_runs
+    from multivac_rsi.run_config import RunConfig
     from test_child_runs import _child_source, _harness
 
     path = _child_source(tmp_path)
@@ -132,7 +132,7 @@ def test_a_terminal_harness_on_rjob_is_refused_without_pty_devices(tmp_path, eng
     boundary denies /dev/ptmx unless compute.options.pseudo_terminal_devices
     grants it. The lower run's config did not, and the check accepted it.
     """
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
 
     with pytest.raises(ValueError, match="pseudo_terminal_devices"):
         RunConfig.load(_rjob_config(tmp_path / "off", engine, {}))
@@ -140,7 +140,7 @@ def test_a_terminal_harness_on_rjob_is_refused_without_pty_devices(tmp_path, eng
 
 
 def test_a_harness_without_a_terminal_needs_no_pty_devices(tmp_path):
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
 
     RunConfig.load(_rjob_config(tmp_path, "dsh", {}))
 
@@ -148,7 +148,7 @@ def test_a_harness_without_a_terminal_needs_no_pty_devices(tmp_path):
 @pytest.mark.parametrize("engine", ENGINES)
 def test_the_layer_check_refuses_a_terminal_lower_run_without_pty_devices(engine):
     """The top-level check never looked at the lower run; the layer ran 10 minutes to find out."""
-    from rsiplat.run_config import _check_layer_lower_runs
+    from multivac_rsi.run_config import _check_layer_lower_runs
 
     base = {"agent": {"harness": "dsh", "transport": "compute_worker"},
             "compute": {"backend": "rjob", "options": {"job_prefix": "x"}}}
@@ -163,7 +163,7 @@ def test_the_layer_check_refuses_a_terminal_lower_run_without_pty_devices(engine
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_self_iteration_generation_may_carry_an_outer_agent_harness_for_the_engine(tmp_path, engine):
-    from rsiplat.self_iteration import validate_harness
+    from multivac_rsi.self_iteration import validate_harness
 
     profile = _profile(tmp_path / "p", "# rules\n", {"check": "Check answers"})
     assert validate_harness(profile, runtime=engine, scope="outer_rsi_agent") == ["AGENTS.md", "skills/check.md"]
@@ -326,7 +326,7 @@ def test_opencode_continuation_can_be_switched_off(tmp_path, monkeypatch):
 # ------------------------------------------------------------ 3. native trace
 def _archive(harness, tmp_path: Path, name: str) -> tuple[dict, dict]:
     import tarfile
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
 
     destination = tmp_path / "evidence" / (name + ".tar.gz")
     receipt = export_native_trace(harness, session_id="agent-s", destination=destination,
@@ -427,7 +427,7 @@ def test_a_pty_command_given_no_prompt_reads_end_of_file(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ 5. options
 def test_an_option_meant_for_another_engine_is_reported_not_silently_ignored(tmp_path, capsys):
     """Each engine reads only its own namespace, so RSI_CODEX_SANDBOX on a Pi run set nothing."""
-    from rsiplat.run_config import RunConfig, main
+    from multivac_rsi.run_config import RunConfig, main
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -454,7 +454,7 @@ def test_an_option_meant_for_another_engine_is_reported_not_silently_ignored(tmp
 
 
 def test_an_engines_own_options_are_not_reported():
-    from rsiplat.harness_engine import foreign_engine_settings
+    from multivac_rsi.harness_engine import foreign_engine_settings
 
     assert foreign_engine_settings("dsh", ["DSH_PERMISSION_MODE", "RSI_DSH_FILE_TOOLS"]) == {}
     assert foreign_engine_settings("codex", ["RSI_CODEX_SANDBOX", "RSI_MAX_TOKENS"]) == {}

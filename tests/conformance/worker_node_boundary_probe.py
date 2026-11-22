@@ -10,11 +10,11 @@ import tempfile
 
 def main():
     sys.path.insert(0, sys.argv[1]+'/src')
-    from rsiplat.compute.execution import ExecutionRequest
-    from rsiplat.compute.worker_identity import ResearchIdentityLauncher
+    from multivac_rsi.compute.execution import ExecutionRequest
+    from multivac_rsi.compute.worker_identity import ResearchIdentityLauncher
     abi = ctypes.CDLL(None, use_errno=True).syscall(444, 0, 0, 1)
     assert abi > 0, 'worker kernel does not support required Landlock'
-    with tempfile.TemporaryDirectory(prefix='rsiplat-node-boundary-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='multivac-rsi-node-boundary-') as temporary:
         root = Path(temporary)
         root.chmod(0o777)
         control = root/'control'

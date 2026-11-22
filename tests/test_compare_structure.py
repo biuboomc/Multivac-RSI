@@ -6,7 +6,7 @@ what changed and the comparison names the runs that changed.
 """
 from __future__ import annotations
 
-from rsiplat.run_compare import compare, series
+from multivac_rsi.run_compare import compare, series
 from tests.test_run_compare import Facts, charts, curve, point  # noqa: F401
 from tests.test_run_structure import _host
 

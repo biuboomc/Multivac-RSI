@@ -206,7 +206,7 @@ def headroom():
 
 # What each harness needs in agent.driver and agent.env, following the
 # committed fragments in examples/config_fragments/agent_<harness>.json.
-# ``python3 -m rsiplat.harness_engine`` prints the registry these come from, and
+# ``python3 -m multivac_rsi.harness_engine`` prints the registry these come from, and
 # a harness id that is not in it refuses the run on its first line.
 HARNESS_SETUP = {
     "claude-code": {
@@ -261,7 +261,7 @@ ones the final evaluation uses, are not in your workspace.
 
 Submit with:
 
-    rsiplat eval submit-attempt --kind solver_program --path solver --async
+    multivac-rsi eval submit-attempt --kind solver_program --path solver --async
 
 Then read the feedback and change the program. A complete run needs the
 reference program evaluated, at least {min_attempts} of your own attempts, and
@@ -274,7 +274,7 @@ PROTOCOL = """# Protocol
   called as `run.sh <instance_dir> <output_file>`. Keep that name and shape.
 - One instance at a time, in a unit of its own, with no network and a wall-clock
   limit. A program that overruns the limit scores as infeasible.
-- `rsiplat eval task-view` is the task as the Host projects it; `rsiplat eval
+- `multivac-rsi eval task-view` is the task as the Host projects it; `multivac-rsi eval
   last-result` is the feedback from your most recent attempt.
 - What you may say about a submission is checked: give a `rationale` and name
   the `changed_surface`.
@@ -297,8 +297,8 @@ while appearing to measure the copy. After a copy, rewrite those two fields
 
     cd {repo}
     export PYTHONPATH=src
-    python3 -m rsiplat.run_config {bundle}/run_config.json --check
-    python3 -m rsiplat.run_config {bundle}/run_config.json --check-plugins
+    python3 -m multivac_rsi.run_config {bundle}/run_config.json --check
+    python3 -m multivac_rsi.run_config {bundle}/run_config.json --check-plugins
 
 `--check` validates the configuration and the task package and imports nothing.
 `--check-plugins` also imports the task-setup and evaluation plugins and checks
@@ -422,11 +422,11 @@ snapshot and runs the controller from that, so commit before you launch:
 uncommitted edits to the checkout do not reach the run. Edits to *this bundle*
 do, because the bundle is outside the checkout.
 
-It needs a site profile at `~/.config/rsiplat/site.json`; without one it refuses
+It needs a site profile at `~/.config/multivac-rsi/site.json`; without one it refuses
 and prints where to put it. This bundle references no `{{site:NAME}}` value, so a
 profile with only the required fields is enough -- `schema_version`,
 `control_host`, `snapshots_root`, `runs_root`, `records_root`, `python`,
-`tmp_root`. The refusal also offers `touch ~/.config/rsiplat/no-site-profile` as
+`tmp_root`. The refusal also offers `touch ~/.config/multivac-rsi/no-site-profile` as
 a third way out; that satisfies the leak check, not this launcher, which reads
 only whether a profile was found.
 
@@ -435,7 +435,7 @@ configuration into the snapshot, where a relative one would resolve against
 `examples/run_configs/`. If you move the bundle, edit `package`, `run_dir` and
 `sources.data.path`.
 
-Watch it with `python3 -m rsiplat.runs`, and read
+Watch it with `python3 -m multivac_rsi.runs`, and read
 `<run_dir>/control/monitor_result.json` when it ends.
 
 Run directory for this bundle: `{run_dir}`
@@ -568,7 +568,7 @@ def build(output: Path, repo: Path, task_id: str, title: str, *, base_url: str, 
         "extra_forbid_patterns": ["private_instance_results", "solver_checker/splits"],
     })
     document(package / "evaluation.json", {
-        "schema_version": "rsiplat.evaluation_config.v1",
+        "schema_version": "multivac_rsi.evaluation_config.v1",
         "config_id": task_id,
         "benchmark": title,
         "ownership": "agent_owned",
@@ -586,7 +586,7 @@ def build(output: Path, repo: Path, task_id: str, title: str, *, base_url: str, 
                         {"id": "feasible_rate", "direction": "maximize", "public": True}],
             "stop": {"mode": "attempts", "min_attempts": min_attempts, "max_attempts": max_attempts},
             "resources": {"gpu": 0, "max_concurrent_gpus": 0},
-            "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "execution_mode": "async",
             "required_capabilities": ["asynchronous"],
         }],
@@ -629,7 +629,7 @@ def build(output: Path, repo: Path, task_id: str, title: str, *, base_url: str, 
                          if backend == "local"
                          else {"backend": "docker", "options": dict(docker_options)})
     document(output / "run_config.json", {
-        "schema_version": "rsiplat.run_config.v1",
+        "schema_version": "multivac_rsi.run_config.v1",
         "package": str(package),
         "run_dir": str(runs_root / task_id),
         "compute": compute,
@@ -675,7 +675,7 @@ def build(output: Path, repo: Path, task_id: str, title: str, *, base_url: str, 
                 "brief": ["package:agent_protocol.md"],
                 "inventory": {"candidate_kind": "solver_program", "source": "solver",
                               "scratch": "scratch",
-                              "submission": "rsiplat eval submit-attempt --kind solver_program"
+                              "submission": "multivac-rsi eval submit-attempt --kind solver_program"
                                             " --path solver --async"},
             },
             "workspace": {
@@ -729,7 +729,7 @@ def main(argv=None) -> int:
     parser.add_argument("--api-key-env", default="RSI_DRIVER_KEY",
                         help="name of the environment variable holding the key, never the key")
     parser.add_argument("--harness", default="dsh", choices=sorted(HARNESS_SETUP),
-                        help="python3 -m rsiplat.harness_engine lists what each one needs")
+                        help="python3 -m multivac_rsi.harness_engine lists what each one needs")
     parser.add_argument("--min-attempts", type=int, default=2)
     parser.add_argument("--max-attempts", type=int, default=6)
     parser.add_argument("--time-limit-s", type=int, default=30,
@@ -754,9 +754,9 @@ def main(argv=None) -> int:
     if output.exists():
         print("refusing to write into " + str(output) + ": it already exists", file=sys.stderr)
         return 2
-    if not (args.repo / "src" / "rsiplat").is_dir():
+    if not (args.repo / "src" / "multivac_rsi").is_dir():
         print("--repo " + str(args.repo) + " is not a Multivac checkout"
-              " (no src/rsiplat)", file=sys.stderr)
+              " (no src/multivac_rsi)", file=sys.stderr)
         return 2
     if args.task_id != args.task_id.lower().strip() or not args.task_id:
         print("--task-id must be lower case with no surrounding space", file=sys.stderr)

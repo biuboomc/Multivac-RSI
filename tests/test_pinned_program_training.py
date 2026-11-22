@@ -3,10 +3,10 @@ from dataclasses import replace
 import hashlib,sys
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.training import TrainingPlan
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.training import TrainingPlan
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 PROGRAM='''import argparse,json,pathlib

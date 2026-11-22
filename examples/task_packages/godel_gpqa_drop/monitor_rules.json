@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.monitor_rules.v1",
+  "schema_version": "multivac_rsi.monitor_rules.v1",
   "required_submission_fields": [
     "rationale",
     "changed_surface"

@@ -12,7 +12,7 @@ then run with PyYAML available, for example:
 Instances vary the site (cs3: Borssele IIIa; cs4: Borssele III and IV), the
 turbine count and a rotation of the wind rose by whole direction bins, so the
 held-out splits are not the published case studies alone. Reference AEPs come
-afterwards from ``python -m rsiplat_evals_solvers.solver_checker references``
+afterwards from ``python -m multivac_rsi_evals_solvers.solver_checker references``
 with the baseline; ``finalize`` then pins the source.
 """
 import argparse

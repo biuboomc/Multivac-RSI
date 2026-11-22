@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.osworld.task-profile.v1",
+  "schema_version": "multivac_rsi.osworld.task-profile.v1",
   "profile_id": "domains_n3_v1",
   "display_name": "OSWorld Ubuntu category-balanced 30-task smoke v1",
   "selection_scope": "fixed",

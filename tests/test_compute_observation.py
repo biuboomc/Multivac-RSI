@@ -6,10 +6,10 @@ import pytest
 
 from conftest import make_task
 from fakes import FakeGpuBackend
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.backend import BackendError, BackendObservationError, BackendState
-from rsiplat.compute.lease import LeaseSpec, LeaseState, Requester, Role, LeaseRejected
-from rsiplat.host import Host
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.backend import BackendError, BackendObservationError, BackendState
+from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Requester, Role, LeaseRejected
+from multivac_rsi.host import Host
 
 
 def spec():
@@ -171,7 +171,7 @@ def test_ready_status_queries_do_not_extend_the_lease_deadline(tmp_path):
 
 
 def test_rjob_status_failure_is_not_a_successful_cached_running_state(monkeypatch):
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend,_Job
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend,_Job
     from rjob_site import rjob_site
     backend=RjobRlaunchBackend(**rjob_site())
     job=_Job('owned-test-handle','lease-test',time.time(),'test-image',0)

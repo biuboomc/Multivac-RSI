@@ -14,17 +14,17 @@ import pytest
 from rjob_site import rjob_site
 from test_scp_compute_profile import _UPSTREAM_DESCRIPTOR, _UPSTREAM_STATE
 
-from rsiplat.compute import scp_profile as profile
-from rsiplat.compute.backend import NetworkMode, Policy, ResolvedLease, TransferCancelled, TransferControl
-from rsiplat.compute.backends.docker import DockerSiblingBackend
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.device_runtime import RuntimeBackend
-from rsiplat.compute.execution import ExecutionHandle, ExecutionObservation
-from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
-from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
-from rsiplat.host import Host
+from multivac_rsi.compute import scp_profile as profile
+from multivac_rsi.compute.backend import NetworkMode, Policy, ResolvedLease, TransferCancelled, TransferControl
+from multivac_rsi.compute.backends.docker import DockerSiblingBackend
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.device_runtime import RuntimeBackend
+from multivac_rsi.compute.execution import ExecutionHandle, ExecutionObservation
+from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.compute.ssh_channel import SshSessionChannel, SshTarget
+from multivac_rsi.host import Host
 
 from conftest import make_task
 
@@ -43,7 +43,7 @@ def _accepted_lease(caps) -> ResolvedLease:
     network = sorted(caps.network_modes, key=lambda mode: mode.value)[0]
     lease = ResolvedLease(id=new_lease_id(), spec=LeaseSpec(role=Role.ENV, image="img", timeout_s=60,
                                                            exclusive=caps.exclusive),
-                          policy=Policy(network=network, env={"RSIPLAT_LEASE_ID": "x"} if caps.env_injection else {}),
+                          policy=Policy(network=network, env={"MULTIVAC_RSI_LEASE_ID": "x"} if caps.env_injection else {}),
                           requester=Requester.HOST, task_id="t", run_id="r")
     assert caps.unsupported(lease) == []
     return lease
@@ -89,13 +89,13 @@ class _ShellChannel:
         return ["sh", "-c"]
 
     def run(self, argv, timeout_s):
-        from rsiplat.compute.lease import ExecResult
+        from multivac_rsi.compute.lease import ExecResult
         self.calls.append(argv)
         return ExecResult(0 if self.located else 1, (self.located or "") + "\n", "", 0.0)
 
 
 def _rjob_unit(backend, channel, monkeypatch):
-    from rsiplat.compute.backends.rjob_rlaunch import _Job
+    from multivac_rsi.compute.backends.rjob_rlaunch import _Job
     backend._jobs["h1"] = _Job("job-1", "lease-1", time.time(), backend._default_image, 0)
     monkeypatch.setattr(backend, "_host_channel", lambda job: channel)
     return "h1"

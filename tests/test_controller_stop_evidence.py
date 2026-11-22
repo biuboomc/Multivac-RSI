@@ -20,8 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.lease import ExecResult
-from rsiplat.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, AgentEvidenceSpec, CONFIG_ENV, validate_native_trace
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.runner.trace_evidence import ARCHIVE_REL, RECEIPT_REL, AgentEvidenceSpec, CONFIG_ENV, validate_native_trace
 
 
 class Stop(BaseException):
@@ -30,7 +30,7 @@ class Stop(BaseException):
 
 @pytest.fixture
 def stop_flag():
-    from rsiplat import controller_stop
+    from multivac_rsi import controller_stop
     controller_stop._STOP.clear()
     yield controller_stop
     controller_stop._STOP.clear()
@@ -39,7 +39,7 @@ def stop_flag():
 def _dsh_session(mount: Path, session_id: str) -> Path:
     # The DSH session file is zstd-compressed, so this fixture needs the
     # library that reads it. Where it is not installed these tests skip rather
-    # than fail: nothing here is about rsiplat's own behaviour without it.
+    # than fail: nothing here is about multivac_rsi's own behaviour without it.
     zstandard = pytest.importorskip("zstandard")
     folder = mount / "harness/dsh/profile/sessions/--workspace--" / session_id
     folder.mkdir(parents=True)
@@ -52,7 +52,7 @@ def _dsh_session(mount: Path, session_id: str) -> Path:
 
 
 def test_the_runner_exports_a_running_sessions_trace_without_starting_it(tmp_path, monkeypatch, capsys):
-    from rsiplat.runner.main import main
+    from multivac_rsi.runner.main import main
     mount, work = tmp_path / "mount", tmp_path / "work"
     work.mkdir()
     _dsh_session(mount, "s1")
@@ -70,7 +70,7 @@ def test_the_runner_exports_a_running_sessions_trace_without_starting_it(tmp_pat
 
 
 def test_the_runner_export_says_so_when_tracing_is_off(tmp_path, monkeypatch, capsys):
-    from rsiplat.runner.main import main
+    from multivac_rsi.runner.main import main
     monkeypatch.setenv(CONFIG_ENV, json.dumps({"native_trace": "disabled"}))
     assert main(["--harness", "dsh", "--workdir", str(tmp_path), "--session-id", "s1", "--export-native-trace"]) == 1
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["stop"] == "not_applicable"
@@ -90,7 +90,7 @@ def _compute(calls, work, *, stop_flag, interruption):
             if "--export-native-trace" in argv:
                 calls.append("export")
                 # What the in-lease runner does: export beside the running session.
-                from rsiplat.runner.main import main
+                from multivac_rsi.runner.main import main
                 code = main(list(argv[3:]))
                 return ExecResult(code, "", "", 1)
             calls.append("session")
@@ -107,10 +107,10 @@ def _compute(calls, work, *, stop_flag, interruption):
 
 
 def _run(tmp_path, monkeypatch, compute, work):
-    from rsiplat.agent_cpu import run_agent_cpu_worker
-    monkeypatch.setattr("rsiplat.agent_cpu.ensure_workspace_git_for_codex_sandbox", lambda *a, **k: None)
-    monkeypatch.setattr("rsiplat.agent_cpu.ensure_workspace_agents_for_codex_sandbox", lambda *a, **k: None)
-    monkeypatch.setattr("rsiplat.agent_cpu._pull_worker_live_env", lambda *a, **k: None)
+    from multivac_rsi.agent_cpu import run_agent_cpu_worker
+    monkeypatch.setattr("multivac_rsi.agent_cpu.ensure_workspace_git_for_codex_sandbox", lambda *a, **k: None)
+    monkeypatch.setattr("multivac_rsi.agent_cpu.ensure_workspace_agents_for_codex_sandbox", lambda *a, **k: None)
+    monkeypatch.setattr("multivac_rsi.agent_cpu._pull_worker_live_env", lambda *a, **k: None)
     return run_agent_cpu_worker(compute, image="registry.example/agent@sha256:" + "a" * 64, prompt="task",
         harness="dsh", workdir=str(work), host_home=tmp_path / "home", evidence_dir=tmp_path / "host",
         native_evidence=AgentEvidenceSpec(native_trace="optional"), session_id="s1",
@@ -150,7 +150,7 @@ def _detached_compute(calls, work, *, stop_flag, cancel_is_terminal=True):
     (compute.gateway.exec), which is what rejected the stop export in
     aisle-pka-smoke-20261117d.
     """
-    from rsiplat.compute.lease import LeaseRejected
+    from multivac_rsi.compute.lease import LeaseRejected
 
     class Compute:
         def __init__(self):
@@ -207,7 +207,7 @@ def _detached_compute(calls, work, *, stop_flag, cancel_is_terminal=True):
             assert "--export-native-trace" in argv, argv
             calls.append("export")
             self.export_timeouts.append(kwargs.get("timeout_s"))
-            from rsiplat.runner.main import main
+            from multivac_rsi.runner.main import main
             return ExecResult(main(list(argv[3:])), "", "", 1)
 
         def get(self, lease, path):
@@ -221,13 +221,13 @@ def _detached_compute(calls, work, *, stop_flag, cancel_is_terminal=True):
 
 def test_a_stop_export_ends_the_detached_execution_so_the_lease_is_still_usable(tmp_path, monkeypatch, stop_flag):
     """aisle-pka-smoke-20261117d: LeaseRejected 0.42 s in, nothing retained."""
-    from rsiplat.agent_cpu import STOP_EXPORT_TIMEOUT_S
+    from multivac_rsi.agent_cpu import STOP_EXPORT_TIMEOUT_S
     mount, work = tmp_path / "mount", tmp_path / "work"
     work.mkdir()
     _dsh_session(mount, "s1")
     monkeypatch.setenv(CONFIG_ENV, json.dumps({"native_trace": "optional"}))
     monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", json.dumps({"mount_root": str(mount)}))
-    monkeypatch.setenv("RSIPLAT_DETACHED_POLL_S", "1")
+    monkeypatch.setenv("MULTIVAC_RSI_DETACHED_POLL_S", "1")
     calls = []
     compute = _detached_compute(calls, work, stop_flag=stop_flag)
     with pytest.raises(Stop):
@@ -249,13 +249,13 @@ def test_a_stop_export_ends_the_detached_execution_so_the_lease_is_still_usable(
 
 def test_a_stop_export_waits_a_bounded_time_for_the_execution_to_end(tmp_path, monkeypatch, stop_flag):
     """Cancel is a request; the gateway still refuses exec until it reads terminal."""
-    import rsiplat.agent_cpu as agent_cpu
+    import multivac_rsi.agent_cpu as agent_cpu
     mount, work = tmp_path / "mount", tmp_path / "work"
     work.mkdir()
     _dsh_session(mount, "s1")
     monkeypatch.setenv(CONFIG_ENV, json.dumps({"native_trace": "optional"}))
     monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", json.dumps({"mount_root": str(mount)}))
-    monkeypatch.setenv("RSIPLAT_DETACHED_POLL_S", "1")
+    monkeypatch.setenv("MULTIVAC_RSI_DETACHED_POLL_S", "1")
     monkeypatch.setattr(agent_cpu, "STOP_CANCEL_POLL_S", 0.0)
     calls = []
     compute = _detached_compute(calls, work, stop_flag=stop_flag, cancel_is_terminal=False)
@@ -267,13 +267,13 @@ def test_a_stop_export_waits_a_bounded_time_for_the_execution_to_end(tmp_path, m
 
 def test_a_stop_export_that_cannot_end_the_execution_still_records_why(tmp_path, monkeypatch, stop_flag):
     """It must never raise: the stop goes on and names what it could not do."""
-    import rsiplat.agent_cpu as agent_cpu
+    import multivac_rsi.agent_cpu as agent_cpu
     mount, work = tmp_path / "mount", tmp_path / "work"
     work.mkdir()
     _dsh_session(mount, "s1")
     monkeypatch.setenv(CONFIG_ENV, json.dumps({"native_trace": "optional"}))
     monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", json.dumps({"mount_root": str(mount)}))
-    monkeypatch.setenv("RSIPLAT_DETACHED_POLL_S", "1")
+    monkeypatch.setenv("MULTIVAC_RSI_DETACHED_POLL_S", "1")
     monkeypatch.setattr(agent_cpu, "STOP_CANCEL_POLL_S", 0.0)
     monkeypatch.setattr(agent_cpu, "STOP_CANCEL_TIMEOUT_S", 0.0)
     calls = []
@@ -296,7 +296,7 @@ def test_an_interruption_that_is_not_a_controller_stop_exports_nothing(tmp_path,
 
 
 def test_a_stopped_session_still_leaves_its_record(tmp_path, stop_flag):
-    from rsiplat.agent_worker import CONTROLLER_STOP, finish_stopped_session
+    from multivac_rsi.agent_worker import CONTROLLER_STOP, finish_stopped_session
     rows = []
     journal = SimpleNamespace(append=lambda kind, **fields: rows.append((kind, fields)))
     spec = SimpleNamespace(session_id="s1", harness="dsh",

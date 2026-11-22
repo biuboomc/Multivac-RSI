@@ -1,11 +1,11 @@
 """A serving lease is a plain vLLM image, so what it needs must travel into it.
 
 The OSWorld serve environment named
-``rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager`` as its
+``multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager`` as its
 Triton cache manager. That spelling is right for an evaluator work unit, which
-runs rsiplat code, and wrong for a serving lease, which is a vLLM image with no
-rsiplat in it. Measured on one H200 on 2026-11-19: vLLM exited 1 fifteen
-seconds in, with ``ModuleNotFoundError: No module named 'rsiplat'`` raised
+runs multivac_rsi code, and wrong for a serving lease, which is a vLLM image with no
+multivac_rsi in it. Measured on one H200 on 2026-11-19: vLLM exited 1 fifteen
+seconds in, with ``ModuleNotFoundError: No module named 'multivac_rsi'`` raised
 inside the subprocess its architecture inspection runs, surfacing as
 ``Model architectures ['Qwen3_5ForConditionalGeneration'] failed to be
 inspected``. ``--check-only`` cannot see this: it starts no server.
@@ -53,9 +53,9 @@ def test_the_serve_command_names_the_cache_manager_that_travels_as_a_file():
     assignments = [part for part in argv if "=" in part and not part.startswith("-")]
     assert "TRITON_CACHE_MANAGER=" + serving.TRITON_CACHE_MANAGER in assignments
     assert "PYTHONPATH=" + serving.TRITON_COMPAT_DIR in assignments
-    # The spelling that needs rsiplat importable must not appear at all.
-    assert not any("rsiplat." in part for part in argv), (
-        "a serving lease has no rsiplat; naming a module inside it exits vLLM at startup")
+    # The spelling that needs multivac_rsi importable must not appear at all.
+    assert not any("multivac_rsi." in part for part in argv), (
+        "a serving lease has no multivac_rsi; naming a module inside it exits vLLM at startup")
     # The configuration's own environment still reaches the server.
     assert "HF_HUB_OFFLINE=1" in assignments
 

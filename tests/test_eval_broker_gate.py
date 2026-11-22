@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.client import ComputeClient
-from rsiplat.compute.lease import Requester
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat.heval import AGENT_VISIBLE_TASK_FIELDS
-from rsiplat.iteration_stop import IterationStop
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.client import ComputeClient
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi.heval import AGENT_VISIBLE_TASK_FIELDS
+from multivac_rsi.iteration_stop import IterationStop
 
 
 def _multi_profile(tmp_path: Path) -> Path:
@@ -70,7 +70,7 @@ def test_profile_only_evaluation_is_rejected(tmp_path):
 
 
 def test_host_requires_a_configured_broker(fake_backend,tmp_path):
-    from rsiplat.host import Host
+    from multivac_rsi.host import Host
     from conftest import make_task
     host=Host.create(make_task(strict=False),fake_backend,tmp_path/'run')
     try:

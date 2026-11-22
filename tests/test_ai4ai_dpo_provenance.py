@@ -8,9 +8,9 @@ import tarfile
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
-from rsiplat_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays, audit_replay, verify_formal_artifacts
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays, audit_replay, verify_formal_artifacts
 from test_ai4ai_dpo_audit import receipt
 
 
@@ -79,7 +79,7 @@ def test_replay_follows_exact_artifact_refs_and_frozen_protocol(tmp_path):
     (root.parent / "control/replay_source/train.py").write_bytes(b"frozen source")
     protocol = {"model_sha256": "fixed-model", "source_files": source_files}
     (root.parent / "control/dpo_protocol.json").write_text(json.dumps(protocol))
-    manifest = {"schema_version": "rsiplat.ai4ai_replay_manifest.v1", "token": token, "phase": "formal",
+    manifest = {"schema_version": "multivac_rsi.ai4ai_replay_manifest.v1", "token": token, "phase": "formal",
                 "purpose": "candidate", "patch_sha256": "chosen-source", "source_archive_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                 "checkpoint_artifact": Ai4aiDpoLeaseRunner._artifact_metadata(train_ref),
                 "fixed_model_sha256": "fixed-model", "source_files": source_files}

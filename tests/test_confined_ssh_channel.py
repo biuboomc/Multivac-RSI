@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
-from rsiplat.compute.ssh_channel import ConfinedSshChannel
-from rsiplat.compute.lease import ExecResult
+from multivac_rsi.compute.ssh_channel import ConfinedSshChannel
+from multivac_rsi.compute.lease import ExecResult
 
 
 def test_commands_and_binary_streams_share_trusted_envelope():

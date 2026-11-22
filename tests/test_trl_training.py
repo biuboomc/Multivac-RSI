@@ -13,13 +13,13 @@ import json
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Role
-from rsiplat.host import Host
-from rsiplat.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Role
+from multivac_rsi.host import Host
+from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                           dev_open_role_table)
-from rsiplat.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 #: A stand-in ``torch``, on the fixture's ``PYTHONPATH`` ahead of site-packages.
@@ -621,7 +621,7 @@ def test_a_recipe_field_that_changes_what_a_sample_measures_is_refused(prepared)
     truncated from the end, which is where the answer being learned sits. Both
     weights configurations target Qwen3.
     """
-    from rsiplat.trainers.trl import _REFUSED, _REFUSED_WHY
+    from multivac_rsi.trainers.trl import _REFUSED, _REFUSED_WHY
 
     host, adapter, refs, _ = prepared
     values = {"chat_template_path": "/tmp/template.jinja", "assistant_only_loss": True,
@@ -648,7 +648,7 @@ def test_the_refusal_says_which_fields_and_why(prepared):
 
 def test_the_refused_set_is_what_capabilities_publishes(prepared):
     """An author reads this list off capabilities, not off the adapter's source."""
-    from rsiplat.trainers.trl import _REFUSED
+    from multivac_rsi.trainers.trl import _REFUSED
 
     _host, adapter, _refs, _ = prepared
     published = adapter.capabilities().input_contract["refused_recipe_fields"]
@@ -665,7 +665,7 @@ def test_no_committed_configuration_sets_one_of_them():
     """
     from pathlib import Path
 
-    from rsiplat.trainers.trl import _REFUSED
+    from multivac_rsi.trainers.trl import _REFUSED
 
     import json
 

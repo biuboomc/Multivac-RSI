@@ -16,8 +16,8 @@ import json
 
 import pytest
 
-from rsiplat.candidate import Candidate, CandidateKind
-from rsiplat.inference_runtime import inference_adapter_from_config
+from multivac_rsi.candidate import Candidate, CandidateKind
+from multivac_rsi.inference_runtime import inference_adapter_from_config
 from test_configured_training import prepared  # noqa: F401  (fixture)
 
 
@@ -100,7 +100,7 @@ def test_batch_uses_target_identity_and_groups_samples_by_item(batch):
     result = adapter.run(candidate, items, service=host.agent_context().infer, artifacts=host.artifacts)
     assert result.ok
     output = adapter.project_outputs(result, artifacts=host.artifacts)
-    assert output['schema_version'] == 'rsiplat.mlx_lm_batch.v1'
+    assert output['schema_version'] == 'multivac_rsi.mlx_lm_batch.v1'
     assert output['model_sha256'] == candidate.artifacts[0].sha256
     assert output['items_sha256'] == items.sha256 and output['protocol_sha256'] == adapter.protocol_sha256
     assert output['dependency_versions'] == {'mlx-lm': '0.32.2'}

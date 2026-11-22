@@ -1,4 +1,4 @@
-"""Step O2: observation channels the Agent defines for itself (``rsiplat.observation.derived``).
+"""Step O2: observation channels the Agent defines for itself (``multivac_rsi.observation.derived``).
 
 An Agent -- or the layer above it -- submits a channel definition: an id, a
 modality, input source ids, a script and a budget. It travels as the one op of
@@ -22,15 +22,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.lease import Role
-from rsiplat.loop_patch import LoopPatchError, apply_patch, is_channel_patch, read_patch
-from rsiplat.observation import OUTER_AGENT, load_declaration, parse_run_section, resolve_plan, sealed_digests
-from rsiplat.observation.derived import (DELIVERED_INDEX, DerivedChannelError, DerivedChannels, ObservationAction,
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.compute.backend import NetworkMode
+from multivac_rsi.compute.lease import Role
+from multivac_rsi.loop_patch import LoopPatchError, apply_patch, is_channel_patch, read_patch
+from multivac_rsi.observation import OUTER_AGENT, load_declaration, parse_run_section, resolve_plan, sealed_digests
+from multivac_rsi.observation.derived import (DELIVERED_INDEX, DerivedChannelError, DerivedChannels, ObservationAction,
                                          brief_line, read_channel_definition)
-from rsiplat.script_lease import ScriptLeases
-from rsiplat.spec import strict_role_table
+from multivac_rsi.script_lease import ScriptLeases
+from multivac_rsi.spec import strict_role_table
 from tests.test_script_ops import FakeCompute, Journal
 
 
@@ -79,7 +79,7 @@ pathlib.Path(a.out).write_text(json.dumps({"items": [{"name": "picked.png", "bas
 
 def declaration():
     return load_declaration({
-        "schema_version": "rsiplat.observations.v1",
+        "schema_version": "multivac_rsi.observations.v1",
         "sources": [{"id": "aux_notes", "modality": "text", "origin": "workspace_files", "paths": ["aux/*.txt"],
                      "visible_to": ["outer_agent"]}],
         "channels": [{"id": "spectra", "modality": "image", "delivery": "workspace_file",
@@ -122,7 +122,7 @@ def channel(**override):
 
 
 def patch(derived, *channels, base=None):
-    return {"schema_version": "rsiplat.loop_patch.v1", "base_version": base or derived.current()["digest"],
+    return {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": base or derived.current()["digest"],
             "ops": [{"op": "define_channel", "channel": item} for item in channels]}
 
 
@@ -264,8 +264,8 @@ def test_the_script_is_reviewed_and_an_inner_model_channel_is_not_defined_here(t
 # ------------------------------------------------------------ model calls
 
 def test_model_calls_go_through_the_metered_driver_and_are_charged_to_the_run(gpu_host, monkeypatch, tmp_path):
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import configured_model_client
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import configured_model_client
     from tests.test_configured_model_client import selected
     selected(monkeypatch)
     sent = []
@@ -306,7 +306,7 @@ def test_model_calls_go_through_the_metered_driver_and_are_charged_to_the_run(gp
 # ------------------------------------------------------------ layers
 
 def held_link(tmp_path, derived, journal):
-    from rsiplat.layer_link import LayerLink
+    from multivac_rsi.layer_link import LayerLink
     host = SimpleNamespace(trajectory_journal=lambda: journal, run_dir=tmp_path / "run")
     link = LayerLink(host, SimpleNamespace(version="v000"), index=0)
     link.attach_observation(derived)
@@ -314,7 +314,7 @@ def held_link(tmp_path, derived, journal):
 
 
 def test_a_layer_defines_a_channel_for_a_strictly_lower_layer_only(tmp_path):
-    from rsiplat.layer_link import LayerError, base_notice
+    from multivac_rsi.layer_link import LayerError, base_notice
     w = world(tmp_path, layer_index=0)
     link = held_link(tmp_path, w.derived, w.journal)
     with pytest.raises(LayerError, match="holds at a boundary"):
@@ -341,8 +341,8 @@ def test_a_layer_defines_a_channel_for_a_strictly_lower_layer_only(tmp_path):
 # ------------------------------------------------------------ the one path
 
 def test_define_channel_is_a_patch_op_the_loop_structure_never_takes():
-    from rsiplat.loop_structure import LoopStructure
-    one = read_patch({"schema_version": "rsiplat.loop_patch.v1", "base_version": "sha256:" + "0" * 64,
+    from multivac_rsi.loop_structure import LoopStructure
+    one = read_patch({"schema_version": "multivac_rsi.loop_patch.v1", "base_version": "sha256:" + "0" * 64,
                       "ops": [{"op": "define_channel", "channel": channel()}]})
     assert is_channel_patch(one)
     mixed = dict(one, ops=one["ops"] + [{"op": "set_options", "at": "change:x", "merge": {"a": 1}}])
@@ -354,7 +354,7 @@ def test_define_channel_is_a_patch_op_the_loop_structure_never_takes():
 
 
 def test_the_gate_carries_status_and_patch_and_says_when_there_is_no_plan(tmp_path):
-    from rsiplat.agent_gate import AgentGateHandler
+    from multivac_rsi.agent_gate import AgentGateHandler
     w = world(tmp_path)
     handler = AgentGateHandler(SimpleNamespace())
     missing = handler.handle({"op": "observation.status"})
@@ -362,7 +362,7 @@ def test_the_gate_carries_status_and_patch_and_says_when_there_is_no_plan(tmp_pa
     handler.set_observation_action(ObservationAction(w.derived, round_source=lambda: 3))
     status = handler.handle({"op": "observation.status"})["result"]
     assert status["digest"] == w.derived.current()["digest"] and status["visible"][0]["id"] == "spectra"
-    assert status["template"]["schema_version"] == "rsiplat.observation_channel.v1" and "model_requests" in status["protocol"]
+    assert status["template"]["schema_version"] == "multivac_rsi.observation_channel.v1" and "model_requests" in status["protocol"]
     done = handler.handle({"op": "observation.patch", "patch": patch(w.derived, channel()), "message": "sizes"})
     assert done["ok"] is True and done["result"]["version"] == "v0001"
     assert w.derived.records()[-1]["round"] == 3 and w.derived.records()[-1]["author"] == "agent"
@@ -371,7 +371,7 @@ def test_the_gate_carries_status_and_patch_and_says_when_there_is_no_plan(tmp_pa
 
 
 def test_the_cli_wraps_one_channel_in_a_patch_against_the_current_digest(tmp_path, monkeypatch):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
     calls = []
 
     def fake_call(op, payload=None, *, timeout_s=120.0):
@@ -392,15 +392,15 @@ def test_the_cli_wraps_one_channel_in_a_patch_against_the_current_digest(tmp_pat
 
 def test_the_brief_names_the_capability_and_no_channel():
     line = brief_line()
-    assert "rsiplat observation define" in line and "rsiplat observation status" in line
+    assert "multivac-rsi observation define" in line and "multivac-rsi observation status" in line
     assert "spectra" not in line and "pka" not in line.lower()
 
 
 # ------------------------------------------------------------ the configured setup
 
 def test_the_configured_setup_briefs_the_agent_and_binds_the_gate_operations(tmp_path, monkeypatch):
-    from rsiplat.observation import load_package_declaration
-    from rsiplat.task_setups import configured
+    from multivac_rsi.observation import load_package_declaration
+    from multivac_rsi.task_setups import configured
     from tests.test_image_observations import ImageStagingEvaluation, _lifecycle, _options
     monkeypatch.setattr(configured, "load_task_evaluation", lambda name, options: ImageStagingEvaluation(**options))
     setup, host, package = _lifecycle(tmp_path, _options(tmp_path))

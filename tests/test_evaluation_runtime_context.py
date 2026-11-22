@@ -5,16 +5,16 @@ import sys
 
 import pytest
 
-from rsiplat.adapters import AdapterRegistry, EvaluationReceipt
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
-from rsiplat.evaluation_runtime import EvaluationRuntimeError, evaluation_backend_from_config
-from rsiplat.host import Host
+from multivac_rsi.adapters import AdapterRegistry, EvaluationReceipt
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+from multivac_rsi.evaluation_runtime import EvaluationRuntimeError, evaluation_backend_from_config
+from multivac_rsi.host import Host
 from test_eval_broker_adapter import _external_package
 
 
-TARGET={'adapter':'leased-evaluator','backend_api_version':'rsiplat.evaluation_backend.v1','execution_mode':'async',
+TARGET={'adapter':'leased-evaluator','backend_api_version':'multivac_rsi.evaluation_backend.v1','execution_mode':'async',
         'modality':'llm','suite':'lease-contract','candidate_kind':'code','feedback':'aggregate',
         'metrics':[{'id':'score','direction':'maximize'}]}
 

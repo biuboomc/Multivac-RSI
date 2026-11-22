@@ -6,9 +6,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from rsiplat.agent_driver import (BILLED, COULD_NOT_BILL, NOT_PROBED, PROBE_TIMEOUT_S,
+from multivac_rsi.agent_driver import (BILLED, COULD_NOT_BILL, NOT_PROBED, PROBE_TIMEOUT_S,
                                   AgentDriverSpec, DriverProbe, OpenAICompatibleDriver, driver_env)
-from rsiplat.runner.engines import PiHarness
+from multivac_rsi.runner.engines import PiHarness
 
 
 class _Response:
@@ -406,7 +406,7 @@ def test_a_negative_balance_keeps_its_sign(monkeypatch):
     so ``\uff04-0.033030`` was read as ``0.033030`` and the reason read "it
     reports 0.033030 remaining".
     """
-    from rsiplat.agent_driver import _BALANCE_IN_TEXT, _BALANCE_FIELDS
+    from multivac_rsi.agent_driver import _BALANCE_IN_TEXT, _BALANCE_FIELDS
 
     message = SPENT_KEY_BODY["error"]["message"]
     found = _BALANCE_IN_TEXT.search(message)

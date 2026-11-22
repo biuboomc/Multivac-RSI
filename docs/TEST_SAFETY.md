@@ -15,7 +15,7 @@ Who may run what, where, and how to avoid touching production pools.
 * **Control plane:** `control-host` (account). Agent box cannot resolve
   `cluster.example` reliably; do not run real rjob from the Cursor box.
 * **Network:** use control-host mihomo / cluster egress as already configured.
-* **Keys:** only under control-plane `~/.ssh/` (or `RSIPLAT_RJOB_SSH_IDENTITY`).
+* **Keys:** only under control-plane `~/.ssh/` (or `MULTIVAC_RSI_RJOB_SSH_IDENTITY`).
   Never copy into `artifacts/`, agent workspace, or git.
 
 ## Authorized red-line (2026-09-18 GPU=1 phase, until re-authorized)
@@ -54,7 +54,7 @@ written auth**.
 
 | Path | Script | What it proves |
 |---|---|---|
-| **Host CLI** | `scripts/e2e-real-rjob-gate-smoke.sh` → `artifacts/real-rjob-gate-smoke/` | Operator/Host calls `rsiplat.agent_cli` → AgentGate → real rjob |
+| **Host CLI** | `scripts/e2e-real-rjob-gate-smoke.sh` → `artifacts/real-rjob-gate-smoke/` | Operator/Host calls `multivac_rsi.agent_cli` → AgentGate → real rjob |
 | **Harness main** (gpu=0) | `scripts/e2e-real-rjob-harness-smoke.sh` → `artifacts/real-rjob-harness-smoke/` | `HarnessExecutor` stepwise CLI → AgentGate → real rjob (gpu=0) |
 | **Harness main** (gpu=1) | `scripts/e2e-real-rjob-harness-smoke-gpu1.sh` → `artifacts/real-rjob-harness-smoke-gpu1/` | Same path with **gpu=1** + NVIDIA visibility probe; still zero mounts |
 | Option A (local) | *(no script in this repository)* | HarnessExecutor + LocalProcess only — **not** real rjob. The `scripts/e2e-option-a-nonstub-smoke.sh` this row used to name is **not present**; `scripts/` ships no Option-A runner, so there is no command here to run. |

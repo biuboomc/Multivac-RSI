@@ -14,8 +14,8 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.lighteval import (DISTRIBUTION, LightevalAdapter, LightevalRuntimeError)
-from rsiplat.evaluation_runtime import default_evaluation_registry
+from multivac_rsi_evals_frameworks.lighteval import (DISTRIBUTION, LightevalAdapter, LightevalRuntimeError)
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
 
 PINNED = {"pytest": version("pytest")}
 
@@ -287,6 +287,6 @@ def test_the_platform_registry_offers_it_as_both_an_evaluation_and_a_backend():
 
 
 def test_a_configuration_selects_it_by_name(stub_site):
-    from rsiplat.evaluation_runtime import evaluation_adapter_from_config
+    from multivac_rsi.evaluation_runtime import evaluation_adapter_from_config
     adapter = evaluation_adapter_from_config(make_target(stub_site))
     assert type(adapter).__name__ == "LightevalAdapter"

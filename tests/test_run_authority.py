@@ -10,11 +10,11 @@ import subprocess
 import pytest
 
 from conftest import make_task
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.budget import LedgerKind
-from rsiplat.run_intent import from_mapping
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.run_intent import from_mapping
 
 
 def _intent(task):

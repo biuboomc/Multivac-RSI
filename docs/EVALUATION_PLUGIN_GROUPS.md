@@ -2,8 +2,8 @@
 
 Every evaluation is a plugin. GPQA, AIME, Harbor, AAR, solver-checker and the
 rest are evaluation plugins, each in its own distribution under `plugins/`
-(`rsiplat-evals-rsibench`, `-posttrain`, `-harbor`, `-aar`, `-ai4ai`, `-solvers`,
-`-frameworks`). None of them is part of the platform: the `rsiplat` distribution
+(`multivac-rsi-evals-rsibench`, `-posttrain`, `-harbor`, `-aar`, `-ai4ai`, `-solvers`,
+`-frameworks`). None of them is part of the platform: the `multivac_rsi` distribution
 registers no scorer, and finds these exactly as it finds a third party's, through
 entry points (section 7).
 
@@ -23,8 +23,8 @@ selected in two ways:
 ```
 
 * **Canonical form.** The group is an ordinary entry point in
-  `rsiplat.task_evaluations`:
-  `lm-eval = "rsiplat_evals_frameworks.lm_eval_group:LmEvalTaskGroup [scorer]"`.
+  `multivac_rsi.task_evaluations`:
+  `lm-eval = "multivac_rsi_evals_frameworks.lm_eval_group:LmEvalTaskGroup [scorer]"`.
   The tasks are passed as an option. Roles, `--check-plugins` and
   `plugin_reference` all work unchanged.
 * **Shorthand.** `GROUP:MEMBER` is short for the canonical form.
@@ -49,7 +49,7 @@ gives the member as a string, and the framework accepts or refuses it.
 
 ## 2. Which tasks exist: the framework decides
 
-A static task list in rsiplat would go stale with every framework release, and
+A static task list in multivac_rsi would go stale with every framework release, and
 it would become a second authority beside the library. So the framework itself
 is asked, inside its own pinned image:
 
@@ -72,9 +72,9 @@ the lighteval task registry, inspect_ai `list_tasks` and opencompass configs.
 A group declares its capabilities once, for all of its members, through the
 hooks `evaluation_preflight` already reads:
 
-* `evaluation_capabilities()` returns `rsiplat_evals_frameworks.lm_eval_harness.capabilities()`.
+* `evaluation_capabilities()` returns `multivac_rsi_evals_frameworks.lm_eval_harness.capabilities()`.
   The distribution's `lm_eval_harness` adapter registration
-  (`rsiplat.evaluation_adapters`) builds the bound backend from that same
+  (`multivac_rsi.evaluation_adapters`) builds the bound backend from that same
   function, so the preflight and the backend cannot drift apart. The values are
   `llm` for modality, and `weights` and `final_model` for candidate kinds.
 * `evaluation_fields()` returns the fields `prepare` sets: `adapter`,
@@ -94,7 +94,7 @@ The group builds the target and does not run the library itself.
 * **Weights** (`execution: "compute"`, the default) use the existing
   `evaluation_execution.ComputeEvaluationAdapter`:
   1. It takes one `heval` lease in the group's digest-pinned `image`.
-  2. It transfers the frozen candidate, the rsiplat runtime and the plugin's
+  2. It transfers the frozen candidate, the multivac_rsi runtime and the plugin's
      own packages (`execution.runtime_packages`) to the lease. The plugin
      computes `runtime_source_sha256` over all of them at `prepare`.
   3. It runs the official CLI with `pretrained=<candidate>`. Every scorer
@@ -166,7 +166,7 @@ journal. No Agent and no driver are involved. See
 
 ## 6. The next framework
 
-A new group subclasses `rsiplat_evals_frameworks.framework_group.FrameworkTaskGroup`
+A new group subclasses `multivac_rsi_evals_frameworks.framework_group.FrameworkTaskGroup`
 (or ships its own distribution that does) and supplies four things:
 
 * `adapter` and `group`;
@@ -180,38 +180,38 @@ handling are shared.
 
 ## 7. Evaluation plugins are distributions
 
-No evaluation is the platform's. The core distribution `rsiplat` registers one
-entry in `rsiplat.task_evaluations`, `layer`, which is the selection role of the
+No evaluation is the platform's. The core distribution `multivac_rsi` registers one
+entry in `multivac_rsi.task_evaluations`, `layer`, which is the selection role of the
 platform's own layering and scores nothing. Everything that scores is a plugin
 distribution, and this repository carries them as source:
 
 | Distribution (`plugins/<dist>/`) | Package | Registers |
 | --- | --- | --- |
-| `rsiplat-evals-frameworks` | `rsiplat_evals_frameworks` | `lm-eval`; 14 evaluation adapters (`lm_eval_harness`, `inspect_ai`, ... ) in `rsiplat.evaluation_adapters` |
-| `rsiplat-evals-rsibench` | `rsiplat_evals_rsibench` | `rsibench-gpqa-weights`, `rsibench-gpqa-harness` |
-| `rsiplat-evals-posttrain` | `rsiplat_evals_posttrain` | `posttrain-aime-official` |
-| `rsiplat-evals-harbor` | `rsiplat_evals_harbor` | `harbor-weights`, `harbor-harness` |
-| `rsiplat-evals-aar` | `rsiplat_evals_aar` | `aar-sycophancy-native` |
-| `rsiplat-evals-ai4ai` | `rsiplat_evals_ai4ai` | `ai4ai-dpo-formal` |
-| `rsiplat-evals-solvers` | `rsiplat_evals_solvers` | `solver-checker`, `checked-plan-harness`, `godel-solver` |
-| `rsiplat-evals-harness-support` | `rsiplat_evals_harness_support` | nothing: the DSH harness worker and session evidence that `-rsibench` and `-solvers` both depend on |
+| `multivac-rsi-evals-frameworks` | `multivac_rsi_evals_frameworks` | `lm-eval`; 14 evaluation adapters (`lm_eval_harness`, `inspect_ai`, ... ) in `multivac_rsi.evaluation_adapters` |
+| `multivac-rsi-evals-rsibench` | `multivac_rsi_evals_rsibench` | `rsibench-gpqa-weights`, `rsibench-gpqa-harness` |
+| `multivac-rsi-evals-posttrain` | `multivac_rsi_evals_posttrain` | `posttrain-aime-official` |
+| `multivac-rsi-evals-harbor` | `multivac_rsi_evals_harbor` | `harbor-weights`, `harbor-harness` |
+| `multivac-rsi-evals-aar` | `multivac_rsi_evals_aar` | `aar-sycophancy-native` |
+| `multivac-rsi-evals-ai4ai` | `multivac_rsi_evals_ai4ai` | `ai4ai-dpo-formal` |
+| `multivac-rsi-evals-solvers` | `multivac_rsi_evals_solvers` | `solver-checker`, `checked-plan-harness`, `godel-solver` |
+| `multivac-rsi-evals-harness-support` | `multivac_rsi_evals_harness_support` | nothing: the DSH harness worker and session evidence that `-rsibench` and `-solvers` both depend on |
 
 Entry-point names did not change, so every committed configuration resolves as
 before (`tests/test_evaluation_plugins_out_of_core.py` resolves each one).
 
 * **Discovery is the extension mechanism and nothing else.** The platform reads
-  `rsiplat.task_evaluations` and `rsiplat.evaluation_adapters` from every
-  installed distribution. No module under `src/rsiplat` imports or names a
+  `multivac_rsi.task_evaluations` and `multivac_rsi.evaluation_adapters` from every
+  installed distribution. No module under `src/multivac_rsi` imports or names a
   plugin module; a static scan holds that. The core's default evaluation
   registry has two adapters of its own, `command` and `evaluation_group`, which
   are transports, not evaluations; every other adapter comes from an installed
-  distribution's `rsiplat.evaluation_adapters` entry, loaded only when a target
+  distribution's `multivac_rsi.evaluation_adapters` entry, loaded only when a target
   selects it.
 * **Source trees.** A launch runs a `git archive HEAD` snapshot on `PYTHONPATH`,
-  which has no distribution metadata. `rsiplat.snapshot_metadata` generates the
+  which has no distribution metadata. `multivac_rsi.snapshot_metadata` generates the
   `*.egg-info` of the core and of every `plugins/*/pyproject.toml` from the
-  committed files, and `verify_snapshot` recomputes them. When `rsiplat` is
-  imported from a source tree's `src/`, `rsiplat.plugin_trees.activate()` puts
+  committed files, and `verify_snapshot` recomputes them. When `multivac_rsi` is
+  imported from a source tree's `src/`, `multivac_rsi.plugin_trees.activate()` puts
   each `plugins/<dist>/src` on `sys.path` directly after it, so a snapshot's
   plugins are that commit's plugins. `plugins/` is a location, like
   `site-packages`, not a list: nothing names the distributions in it, and a
@@ -219,7 +219,7 @@ before (`tests/test_evaluation_plugins_out_of_core.py` resolves each one).
 * **Workers.** A worker has no distribution metadata either. A plugin names the
   top-level packages its worker code imports; the compute transport
   (`ComputeEvaluationAdapter`, `execution.runtime_packages`) copies them to
-  `runtime/<package>/` beside `runtime/rsiplat/`, and `runtime_source_sha256`
+  `runtime/<package>/` beside `runtime/multivac_rsi/`, and `runtime_source_sha256`
   is a digest over all of them, checked on both sides. The worker registers the
   adapter from the `module:attr` the controller resolved, so it never needs an
   entry point. Lease-specific bundles (AIME, GPQA, Godel, AAR, the DSH harness
@@ -230,7 +230,7 @@ before (`tests/test_evaluation_plugins_out_of_core.py` resolves each one).
   digest of the plugin's package.
 * **Wheels.** Each distribution builds its own wheel from a clean
   `git archive HEAD` (`pip wheel --no-deps plugins/<dist>`). The agent-runner
-  image installs only `rsiplat`: the Agent's worker never scores. Images that
+  image installs only `multivac_rsi`: the Agent's worker never scores. Images that
   score in a worker (GPQA, AIME, the framework images) need no plugin wheel,
   because the transports above carry the plugin's code to the lease, pinned by
   digest, the same way they carry the platform's.
@@ -242,7 +242,7 @@ Rejected on the way:
   would have to edit it.
 * A vendored, lock-pinned `site-packages` in each snapshot: it duplicates the
   source the commit already has, and needs a second pin to keep the two equal.
-* Keeping the plugins as `rsiplat.*` subpackages in separate distributions
+* Keeping the plugins as `multivac_rsi.*` subpackages in separate distributions
   (a namespace package): the core's import scan could no longer tell platform
-  from plugin by package name, and a worker copying `rsiplat` would copy
+  from plugin by package name, and a worker copying `multivac_rsi` would copy
   whichever plugins happened to be installed beside it.

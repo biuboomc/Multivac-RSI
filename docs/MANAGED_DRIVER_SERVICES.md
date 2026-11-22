@@ -3,7 +3,7 @@
 A managed model service is a **library registration**: a serving library
 registered to serve an OpenAI-compatible endpoint for the run's Driver. It is
 not a fourth kind of registration beside device, library and algorithm, and it
-goes through the existing `rsiplat.driver_services` entry-point group.
+goes through the existing `multivac_rsi.driver_services` entry-point group.
 
 The contract, in one line: a **weights location** plus a **pinned image** plus
 a **resource declaration** in, an **OpenAI-compatible endpoint** out. It takes
@@ -18,7 +18,7 @@ selection.
 
 ## The contract and its implementations
 
-`rsiplat.driver_services.contract.ManagedModelService` is the contract. It
+`multivac_rsi.driver_services.contract.ManagedModelService` is the contract. It
 holds everything true whichever library serves: the DEPLOY lease, the weights
 transfer, the staged platform runtime, the address observation, the readiness
 wait, the process-identity binding, the request-bound probe, the fixed
@@ -27,8 +27,8 @@ library.
 
 | plugin | library | module |
 | --- | --- | --- |
-| `managed-vllm` | vllm-project/vllm | `rsiplat.driver_services.vllm` |
-| `managed-sglang` | sgl-project/sglang | `rsiplat.driver_services.sglang` |
+| `managed-vllm` | vllm-project/vllm | `multivac_rsi.driver_services.vllm` |
+| `managed-sglang` | sgl-project/sglang | `multivac_rsi.driver_services.sglang` |
 
 An implementation supplies only what is genuinely the library's:
 
@@ -79,7 +79,7 @@ reaching for `bind_training_action` was injected into the contract — a guard
 that cannot fail proves nothing.
 
 **No research policy** — enforced on the result.
-`rsiplat.managed_driver.prepare_managed_driver` requires `prepare` to return
+`multivac_rsi.managed_driver.prepare_managed_driver` requires `prepare` to return
 exactly `base_url`, `service_binding` and `bounds_options`, and applies only
 the endpoint: the selected model, the generation allowance, the timeouts, the
 harness and the task policy are carried over from the spec that existed before
@@ -183,8 +183,8 @@ It is not one. Nothing this plugin checks ever was vLLM's: it reads a receipt
 for a reviewed single-sequence OpenAI-compatible chat endpoint and admits the
 subset of the chat API that receipt covers. What was wrong was the name and the
 module path implying otherwise. So the code moved to
-`rsiplat.driver_services.reviewed_bounds`, where its docstring and its error
-messages say what it really does, and `rsiplat.driver_services.vllm_bounds`
+`multivac_rsi.driver_services.reviewed_bounds`, where its docstring and its error
+messages say what it really does, and `multivac_rsi.driver_services.vllm_bounds`
 remains as the import path the entry point names.
 
 The name itself was left alone. A neutral synonym, `reviewed-context-bound`,
@@ -194,10 +194,10 @@ for an already-selected plugin is exactly that, while renaming outright would
 break every configuration that selects the old name. One bound, one registered
 name, a neutral module, and this paragraph instead of a second entry point.
 
-Two receipt schemas are accepted. `rsiplat.vllm_context_bound.v1` is what
+Two receipt schemas are accepted. `multivac_rsi.vllm_context_bound.v1` is what
 `managed-vllm` has always written and still writes: a receipt is evidence an
 operator may already have reviewed and stored, so its bytes are left alone.
-`rsiplat.reviewed_context_bound.v1` is the neutral name an implementation added
+`multivac_rsi.reviewed_context_bound.v1` is the neutral name an implementation added
 after the split writes, and is what `managed-sglang` writes. So a
 `managed-sglang` run selects `vllm-reviewed-context` and that plugin validates
 a receipt whose schema says nothing about vLLM; the mismatch is in the name
@@ -267,7 +267,7 @@ of the locked 0.5.6 in `adapter-venvs/sglang` rather than out of the record:
 `messages`; the over-context branch is still gated on `allow_auto_truncate` in
 `srt/managers/tokenizer_manager.py` and `srt/entrypoints/openai/serving_base.py`
 still answers `status_code=400`. `managed-sglang` resolves to
-`rsiplat.driver_services.sglang:ManagedSglangService`, constructs, and builds
+`multivac_rsi.driver_services.sglang:ManagedSglangService`, constructs, and builds
 its argv — measured, not read.
 
 One thing the earlier record did not mention, found while re-reading

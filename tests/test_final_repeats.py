@@ -10,8 +10,8 @@ import json
 
 import pytest
 
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import FakeEvaluation, _options, plugin  # noqa: F401  (fixture)
 from test_final_report_targets import _run
 

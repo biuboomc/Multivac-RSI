@@ -8,15 +8,15 @@ from types import SimpleNamespace
 
 import pytest
 from contextlib import contextmanager
-from rsiplat.compute.backend import BackendError
+from multivac_rsi.compute.backend import BackendError
 
-from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.lease import Role
-from rsiplat_evals_aar import aar_native_compute as module
-from rsiplat_evals_aar.aar_judge_provider import AarJudgeProviderSpec
-from rsiplat_evals_aar.aar_judge_rpc import AarJudgeMailbox, WorkerJudgeClient
-from rsiplat_evals_aar.aar_native_composite import BENCHMARKS, SOURCE_SHA256
-from rsiplat_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+from multivac_rsi.compute.backend import NetworkMode
+from multivac_rsi.compute.lease import Role
+from multivac_rsi_evals_aar import aar_native_compute as module
+from multivac_rsi_evals_aar.aar_judge_provider import AarJudgeProviderSpec
+from multivac_rsi_evals_aar.aar_judge_rpc import AarJudgeMailbox, WorkerJudgeClient
+from multivac_rsi_evals_aar.aar_native_composite import BENCHMARKS, SOURCE_SHA256
+from multivac_rsi_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
 
 
 def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch):
@@ -27,7 +27,7 @@ def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch)
         if driver.model=='judge-b':raise ValueError('unsupported bound')
         try:yield SimpleNamespace(request_json=lambda *_a:pytest.fail('no inference during negotiation'))
         finally:closed.append(driver.model)
-    monkeypatch.setattr('rsiplat.driver_transport.configured_model_client',client)
+    monkeypatch.setattr('multivac_rsi.driver_transport.configured_model_client',client)
     provider=AarJudgeProviderSpec('http://judge.example/v1','RSI_TEST_AAR_JUDGE_KEY')
     spec=module.AarNativeComputeSpec(image='registry/test@sha256:'+'a'*64,python='/usr/bin/python3',
         upstream_root=tmp_path,suite_dir=tmp_path,contract_path=tmp_path/'contract.json',platform_source=tmp_path,
@@ -44,7 +44,7 @@ def test_all_judge_models_negotiate_before_heval_execution(tmp_path,monkeypatch)
 def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkeypatch,transient_observations):
     run = tmp_path / 'runs' / 'aar-001'; run.mkdir(parents=True)
     upstream = tmp_path / 'upstream'; upstream.mkdir(); (upstream/'source.py').write_text('pinned')
-    core = tmp_path / 'platform-src/rsiplat'; core.mkdir(parents=True); (core/'__init__.py').write_text('')
+    core = tmp_path / 'platform-src/multivac_rsi'; core.mkdir(parents=True); (core/'__init__.py').write_text('')
     platform = tmp_path / 'plugin-src' / module.PLUGIN_PACKAGE; platform.mkdir(parents=True)
     installed = Path(module.__file__).parent
     for name in module.WORKER_SOURCES:
@@ -86,7 +86,7 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
             self.observed.append(handle)
             if transient_observations and len(self.observed)==1:raise TimeoutError('observation only')
             if transient_observations and len(self.observed)==2:
-                from rsiplat.compute.backend import BackendObservationError
+                from multivac_rsi.compute.backend import BackendObservationError
                 raise BackendObservationError('observation only')
             self.ready=True
             return 'READY'
@@ -191,8 +191,8 @@ def test_native_runner_uses_separate_heval_mount_and_host_judge(tmp_path, monkey
     assert private['exit_code']==1 and private['stderr_tail']=='worker import error'
     assert compute.released
 
-    from rsiplat.compute import readiness
-    from rsiplat.compute.backend import BackendObservationError
+    from multivac_rsi.compute import readiness
+    from multivac_rsi.compute.backend import BackendObservationError
     for index,failure in enumerate(('FAILED',TimeoutError,BackendObservationError)):
         compute=Compute('-queue-failed-'+str(index));host.host_compute=lambda:compute
         clock=[0.0]

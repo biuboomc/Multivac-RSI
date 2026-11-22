@@ -3,12 +3,12 @@ import json
 from dataclasses import asdict
 from types import SimpleNamespace
 import pytest
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.operation_record import OperationRecord
-from rsiplat.services import TrainResult
-from rsiplat.candidate import Candidate,CandidateKind
-from rsiplat.compute.lease import ExecResult
-from rsiplat_evals_aar import aar_reviewed_train as module
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.operation_record import OperationRecord
+from multivac_rsi.services import TrainResult
+from multivac_rsi.candidate import Candidate,CandidateKind
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi_evals_aar import aar_reviewed_train as module
 from test_aar_reviewed_train import spec_for,task_for,journal_for,receipt_for
 
 
@@ -60,7 +60,7 @@ def test_active_recovery_only_collects_original_command_and_publishes(recovery,m
 
 def test_observation_failure_keeps_original_running_record(recovery,monkeypatch):
     r=recovery
-    from rsiplat.compute.backend import BackendObservationError
+    from multivac_rsi.compute.backend import BackendObservationError
     restored=SimpleNamespace(original_execution=lambda **kw:('original-lease','service-command'),
         capture_original=lambda *a:SimpleNamespace(compute=SimpleNamespace()),
         finish=lambda *a,**k:pytest.fail('unobserved execution must remain running'))
@@ -106,7 +106,7 @@ def test_changed_base_or_ambiguous_operation_rejected_before_attachment(recovery
 
 @pytest.mark.parametrize('published',[False,True])
 def test_settled_collection_finalizes_without_reattachment_or_retraining(recovery,monkeypatch,published):
-    from rsiplat.budget import LedgerKind
+    from multivac_rsi.budget import LedgerKind
     r=recovery
     candidate=Candidate.new(CandidateKind.WEIGHTS,[r.output],base_ref=r.trainer.base.sha256,
         meta={'training_plan_sha256':r.plan.sha256})

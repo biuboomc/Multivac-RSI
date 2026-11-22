@@ -14,7 +14,7 @@ host before the move:
   had no values left to look for, so it reported every tracked file clean and
   exited 0 -- a verdict reached by reading nothing.
 
-So: one profile per machine, at ``$XDG_CONFIG_HOME/rsiplat/site.json``, beside
+So: one profile per machine, at ``$XDG_CONFIG_HOME/multivac-rsi/site.json``, beside
 the credential files it names, where nothing a checkout does can reach it. The
 tests below are about *resolution*, not about the file's contents: what matters
 is that two checkouts answer the same, and that "I could not find it" is never
@@ -32,14 +32,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.site_profile import (DECLARED_NONE, FOUND, NO_PROFILE_FILE, PROFILE_ENV,
+from multivac_rsi.site_profile import (DECLARED_NONE, FOUND, NO_PROFILE_FILE, PROFILE_ENV,
                                   PROFILE_FILE, UNKNOWN, bind_values, config_home,
                                   find_profiles, load_site, machine_profile)
 
 ROOT = Path(__file__).resolve().parents[1]
 #: A profile's worth of values, complete enough to load.
 PROFILE = {
-    "schema_version": "rsiplat.site.v1",
+    "schema_version": "multivac_rsi.site.v1",
     "control_host": "control.deployment-seventeen.invalid",
     "snapshots_root": "/srv/deployment-seventeen/snapshots",
     "runs_root": "/srv/deployment-seventeen/runs",
@@ -56,7 +56,7 @@ SAMPLE = json.dumps({"root": "{site:rsi_root}", "gateway": "{site:llm_gateway}"}
 def _check_module():
     """``scripts/site_leak_check.py``, loaded the way its own test loads it."""
     path = ROOT / "scripts/site_leak_check.py"
-    spec = importlib.util.spec_from_file_location("rsiplat_site_leak_check_location", path)
+    spec = importlib.util.spec_from_file_location("multivac_rsi_site_leak_check_location", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -79,7 +79,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.delenv(PROFILE_ENV, raising=False)
 
     def build(profile: dict | None = None, *, empty: bool = False, marker: bool = False) -> Path:
-        directory = home / "rsiplat"
+        directory = home / "multivac-rsi"
         if profile is not None or empty or marker:
             directory.mkdir(parents=True, exist_ok=True)
         if profile is not None:
@@ -124,9 +124,9 @@ def test_the_profile_belongs_outside_every_checkout(machine):
 
 def test_the_location_follows_xdg_config_home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere"))
-    assert machine_profile() == tmp_path / "elsewhere/rsiplat" / PROFILE_FILE
+    assert machine_profile() == tmp_path / "elsewhere/multivac-rsi" / PROFILE_FILE
     monkeypatch.delenv("XDG_CONFIG_HOME")
-    assert machine_profile() == Path("~/.config").expanduser() / "rsiplat" / PROFILE_FILE
+    assert machine_profile() == Path("~/.config").expanduser() / "multivac-rsi" / PROFILE_FILE
 
 
 # ------------------------------------------------- one profile, every checkout
@@ -344,12 +344,12 @@ def test_the_script_and_the_module_look_in_the_same_places(machine, tmp_path, ca
 # ------------------------------------------------------- the console agrees
 
 def test_the_runs_console_reads_the_per_machine_profile(machine, tmp_path):
-    """``rsiplat.runs`` and ``rsiplat.run_control`` resolve the same one.
+    """``multivac_rsi.runs`` and ``multivac_rsi.run_control`` resolve the same one.
 
     Both globbed the checkout independently, which is two more ways for one
     console to act on a different deployment's values than the launcher does.
     """
-    from rsiplat import run_control, runs
+    from multivac_rsi import run_control, runs
     machine(PROFILE)
     # runs.site_profiles() searches this checkout last and takes no root, so only
     # the first entry is asserted: a leftover copy here would be yielded after
@@ -416,7 +416,7 @@ def test_a_named_site_is_used_exactly_as_given(machine, tmp_path):
 
 
 def test_the_console_says_where_to_put_a_profile_when_there_is_none(machine, tmp_path):
-    from rsiplat.run_control import ControlError, site_profile
+    from multivac_rsi.run_control import ControlError, site_profile
     machine(empty=True)
     with pytest.raises(ControlError) as refused:
         site_profile(repo=tmp_path / "no-such-checkout")
@@ -436,6 +436,6 @@ def test_the_resolvers_take_their_legacy_root_as_an_argument():
     """
     import inspect
 
-    from rsiplat import run_control
+    from multivac_rsi import run_control
     assert "repo" in inspect.signature(run_control.site_profile).parameters
     assert "repo" in inspect.signature(launcher().resolve_site).parameters

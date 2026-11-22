@@ -59,7 +59,7 @@ the subject still only sees a work container and lease/release.
 
 ### Plan compilation (Iteration 8)
 
-`rsiplat.plan_compile.compile_cycle_plan` turns a `LogicalCycleIntent` plus the
+`multivac_rsi.plan_compile.compile_cycle_plan` turns a `LogicalCycleIntent` plus the
 available backends into an ordered `ExecutionPlan`.  Each compute step carries
 the chosen `backend_id` (`Capabilities.name`).  A backend that
 declares a medium without implementing it must return

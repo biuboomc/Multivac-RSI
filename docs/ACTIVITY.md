@@ -10,13 +10,13 @@
 | `ledger.jsonl` 里的 `session_cmd` | 平台在租约上代执行的命令 | `platform_cmd` |
 | `monitor_trajectory.jsonl` + `loop/steps.jsonl` | 循环走到了哪一步、每步多久 | `loop_step` |
 
-`rsiplat.activity.read_run(运行目录)` 把四样读出来，按时间排成一条线。它只读已经写下的文件，不启动任何东西，不写任何东西。
+`multivac_rsi.activity.read_run(运行目录)` 把四样读出来，按时间排成一条线。它只读已经写下的文件，不启动任何东西，不写任何东西。
 
 ```bash
-python -m rsiplat.activity <运行目录>                      # 摘要：各类多少行、哪些没读成、遮掉了什么
-python -m rsiplat.activity <运行目录> --rows --kind tool   # 每行一个 JSON；工具输出和思考只给摘要
-python -m rsiplat.activity <运行目录> --rows --show-output --show-thinking   # 连正文一起打印
-python -m rsiplat.activity <运行根目录> --survey           # 把根目录下每个运行都读一遍，只报计数
+python -m multivac_rsi.activity <运行目录>                      # 摘要：各类多少行、哪些没读成、遮掉了什么
+python -m multivac_rsi.activity <运行目录> --rows --kind tool   # 每行一个 JSON；工具输出和思考只给摘要
+python -m multivac_rsi.activity <运行目录> --rows --show-output --show-thinking   # 连正文一起打印
+python -m multivac_rsi.activity <运行根目录> --survey           # 把根目录下每个运行都读一遍，只报计数
 ```
 
 `--survey` 回答的是测试套件答不了的问题：这些读取函数有没有在引擎**真正写下的**记录上跑过，哪些没读懂。
@@ -44,7 +44,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 
 ## 四条不会破的规矩
 
-**不显示凭据。** 命令和参数按原文显示——这正是目的——但先过 `rsiplat.redaction`：
+**不显示凭据。** 命令和参数按原文显示——这正是目的——但先过 `multivac_rsi.redaction`：
 按值去掉本进程手里的每个密钥，按名字去掉「名字说自己是凭据或网络代理」的那个位置上的值
 （赋值、`--flag`、带引号的字段、请求头、URL 里的用户信息）。摘要里的 `masked` 只记「哪个名字、几次」，从不记值。
 地址单列一类：本机站点配置里的地址显示成 `{site:NAME}` / `{site:NAME:host}`，私网、CGNAT、链路本地 IPv4 显示成 `[ADDRESS]`（端口留着），
@@ -90,7 +90,7 @@ python -m rsiplat.activity <运行根目录> --survey           # 把根目录�
 所以：
 
 - **工具输出是最可能整块带出凭据文件的地方**（`cat ~/.netrc`、`env`、`kubectl get secret`）。读它的界面默认只显示摘要——成败、耗时、多少字、截没截——要看正文得显式要。
-  `python -m rsiplat.activity --rows` 默认把工具输出和思考的 `output.text` 换成 `null` 并标 `"folded": true`，加 `--show-output` / `--show-thinking` 才打印正文。
+  `python -m multivac_rsi.activity --rows` 默认把工具输出和思考的 `output.text` 换成 `null` 并标 `"folded": true`，加 `--show-output` / `--show-thinking` 才打印正文。
   失败的调用另有 `error` 字段，是结果的头 300 字，折叠时照样打印：失败的输出头一段仍然在屏上；而这一段可能带着凭据——服务把密钥回显在 401 正文里是一种，shell 把裸 token 当命令名报错是另一种。
 - **Agent 说的话默认显示**：它就是这次运行的对话。但它会复述读到的东西，表 ① 的最后一个例子说的就是这个。
 - **已知会多遮的：元组赋值里带点的凭据名。** `self.base_url, self.api_key = base_url, api_key` 显示成 `self.base_url, self.api_key = [REDACTED], api_key`，`masked` 里 `SELF.API_KEY` 记一次。元组赋值和逗号列表里的「`名字=密钥`」在文本上是同一个东西——`first, cfg.password=<密钥>, last` 连 `ast.parse` 都读成元组赋值——任何只看文本的豁免都会让后者的密钥原样上屏，所以宁可多遮一个变量名。
@@ -107,7 +107,7 @@ class MyHarness(CliHarnessGlue):
     native_activity = "my_package.activity:my_engine"   # module:function
 ```
 
-函数拿到 `(records, trace)`：`records` 逐条给出 `(行号, 记录)`，`trace` 是 `rsiplat.activity.native.Trace`。它只管说自己**看到了什么**：
+函数拿到 `(records, trace)`：`records` 逐条给出 `(行号, 记录)`，`trace` 是 `multivac_rsi.activity.native.Trace`。它只管说自己**看到了什么**：
 
 ```python
 def my_engine(records, trace):
@@ -133,7 +133,7 @@ def my_engine(records, trace):
 ## 推断的环节：按规则判断，和记录分开放
 
 记录只说 Agent 跑了什么，不说那一次工具调用是在**观察**（收集信息）、**改动**（改它在做的东西或工作文件）还是**实验**（运行它、跑测试或评测、提交这样的运行）。
-`read_run` 用一张规则表（action-block 第 3 版，`rsiplat.activity.block_rules`）逐次判断；判不出就写「未知」（`unknown`），不猜，也不退回别的规则。
+`read_run` 用一张规则表（action-block 第 3 版，`multivac_rsi.activity.block_rules`）逐次判断；判不出就写「未知」（`unknown`），不猜，也不退回别的规则。
 规则上线前抽样核对过，核对了什么、数字和它说明不了的，见下一节[推断上线前核对了什么](#推断上线前核对了什么)。
 
 **和记录分开。** 判断不写进任何一行。`read_run` 的回答在 `rows` 旁边多一段 `inferred`，格式名 `multivac_rsi.activity.inferred.v1`：
@@ -154,16 +154,16 @@ def my_engine(records, trace):
 `tool:<工具名>`（调用的工具名，只在它是规则表认得的工具时）、`skipped:<命令词>`（命令的第一个词，只在它是规则表里的简单命令时）、`platform:<两个词>`（平台命令行的子命令，只在规则表里有时）。
 `outrank:` 可以加在另一个规则号前面，还可以叠几层。取自行的那一段来自已经脱敏的文本，而且只在落进规则表的词表时才出现；即便如此，输出时规则号仍转成可打印 ASCII，超过 120 字截断。
 
-**规则读什么。** 工具名、`target`、`input`（按 JSON 读成对象，读不成就当空对象）、`output.text`（只有不带输入的 `write_stdin` 才读）——和核对时读的一样，形状也固定在核对时：命令和参数最多 4000 字，输出留头 3000、尾 1000（`rsiplat.activity.block_inputs`）。
+**规则读什么。** 工具名、`target`、`input`（按 JSON 读成对象，读不成就当空对象）、`output.text`（只有不带输入的 `write_stdin` 才读）——和核对时读的一样，形状也固定在核对时：命令和参数最多 4000 字，输出留头 3000、尾 1000（`multivac_rsi.activity.block_inputs`）。
 显示上限调大调小，规则读到的仍是这个形状：显示上限和它不同时，`read_run` 另按这个形状脱敏一份只给规则看，这份不出现在任何输出里，它遮掉的东西也不计进 `masked`。
 
 **什么时候开。** 核对过的是五个引擎：claude-code、codex、dsh、opencode、pi（它们被核对的程度不一样，见下一节）。认的是行的 `engine` 字段——核对时抽样按的也是这个字段；别的引擎一律关（`not measured`）。
 此外，进程里第一次推断时查一次、记住结果，三样任一不符就五个引擎全关，条目一条也不出：
-- 规则文件 `block_rules.py`、取数文件 `block_inputs.py`、金丝雀文件 `block_canary.py` 各自的字节 sha256，任一与 `rsiplat.activity.inferred.MEASURED` 里记的不同 → 原因里写出改过的是哪个文件、要重新核对。规则文件与核对时冻结的那份只差一处 docstring，测试把它改回去后逐字节比对冻结版的 sha256。
+- 规则文件 `block_rules.py`、取数文件 `block_inputs.py`、金丝雀文件 `block_canary.py` 各自的字节 sha256，任一与 `multivac_rsi.activity.inferred.MEASURED` 里记的不同 → 原因里写出改过的是哪个文件、要重新核对。规则文件与核对时冻结的那份只差一处 docstring，测试把它改回去后逐字节比对冻结版的 sha256。
 - 源文件读不到（只装了 `.pyc`、装在 zip 里）→ 原因是读不到规则源文件、无法核对版本。
 - **输入金丝雀**不符 → 原因是输入管线在规则核对之后改过。金丝雀是 `block_canary.py` 里十一次造出来的调用（里面的密钥都是编的），和它们走完整条链——读成行、脱敏、截断、取数——之后应得的文字。
   其中九次各走到一族脱敏（按值、`NAME=value`、请求头、参数里的字段名、带点号的名字、公开形状的凭据、netrc、一行一条的 YAML、站点值），两次钉住两处截断（命令 4000 字；输出头 3000、尾 1000）。
-  站点值那一次给的是一个编的、不是地址形状的值，守的是站点值在链上怎么被换成 `{site:NAME}`；站点档里哪些值算作地址（`rsiplat.redaction.site_addresses`）不归金丝雀管，由它自己的测试管。
+  站点值那一次给的是一个编的、不是地址形状的值，守的是站点值在链上怎么被换成 `{site:NAME}`；站点档里哪些值算作地址（`multivac_rsi.redaction.site_addresses`）不归金丝雀管，由它自己的测试管。
   改了脱敏、截断或读取函数，只要改到这些写法，测试里就会红，线上推断也会关。
 
 **一条无论怎么实现都在的限制。** sha256 把这三个文件绑在一个**记下来的**测量编号上，不是绑在一次**真的跑过的**测量上。有人改了规则又顺手改了 `MEASURED` 里的 sha，绑定照样通过，没有东西能分出「重新测过」和「手改了 sha」。
@@ -213,14 +213,14 @@ pi 没有错块，但它被判未知的也最多（约三分之一）；codex �
 - **写平台交接文件的调用，规则一律标未知。** 核对样本里这类调用 14 次，两遍标注 14 次全一致；其中 7 次同一条命令里还改了别的文件（笔记和实质文件），标注为改动——约一半其实还做了别的事，界面上却显示未知。这是已知代价：要收窄就是新的规则版本，需要自己的新样本测量。
 - 只核对过这五个引擎、当时那批运行。新引擎、新的任务、新的命令写法，都没有数。
 
-## 给一直开着的页面：按稳定编号只取变化（`rsiplat.activity.feed`）
+## 给一直开着的页面：按稳定编号只取变化（`multivac_rsi.activity.feed`）
 
 `seq` 只在一次读取里有效：新来的行可能排在中间，后面的 `seq` 全都会挪；同一个调用在快照里是 `open`，下一份快照或最终归档里已经结束。所以页面不能按「`seq` 大于 N 的行」去取。
 
 - **稳定编号 `id`。** 由行的来源推出：`(位置, member, 行号, kind, name, call_id)`，取 sha1 的前 16 位。位置就是源文件；会话轨迹取它归档所在的目录，所以快照和最终归档算同一个位置。2026-11-21 在主机上全部已记录的运行（204,675 行）上实测：没有两行共用一个编号。
 - **整读，再按编号做差。** 运行的源文件（各个轨迹目录里的两种归档、`gate_audit.jsonl`、`ledger.jsonl`、`monitor_trajectory.jsonl`、`loop/steps.jsonl`）大小或修改时间一变，就整个重新 `read_run` 一遍，和上一代按编号比较，代数加 1。不另写增量读取器：页面上的内容任何时候都等于对同一批文件的一次 `read_run`，脱敏、截断、推断都只有一份。最大的运行整读一次约 2.9 秒。
 - **只在后台读。** 网页控制台里一个后台线程负责读；请求只拿当前结果，从不在请求里读文件。还没读完第一遍时回答 `pending: true`。10 分钟没人问的运行不再读。
-- **行和 `read_run` 的行只差两处：** 去掉 `seq`（编号代替它）；工具输出和思考折叠成只剩长度，和 `python -m rsiplat.activity` 默认打印的一样。Agent 说的话照常给出。推断段原样给出，只是每条调用的 `seq` 换成了那一行的编号。
+- **行和 `read_run` 的行只差两处：** 去掉 `seq`（编号代替它）；工具输出和思考折叠成只剩长度，和 `python -m multivac_rsi.activity` 默认打印的一样。Agent 说的话照常给出。推断段原样给出，只是每条调用的 `seq` 换成了那一行的编号。
 
 接口是 `GET /api/activity/<运行>?since=<代数>[&child=<子运行 id>]`。`since=0` 给全部，用于第一次打开和回放；这个全量回答可以原样存成文件拿去回放。运行名和子运行 id 只和实际存在的运行、子运行比对，从不拿请求里的文字拼路径。
 

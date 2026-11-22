@@ -16,12 +16,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.plugin_reference import resolve
 
 
 def _wildclaw_module():
     """The WildClaw evaluation plugin's own module, which owns these bounds."""
-    entry, = resolve("rsiplat.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
+    entry, = resolve("multivac_rsi.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
                      package_root=(Path(__file__).resolve().parents[1]
                                    / "examples/task_packages/wildclawbench_openclaw"))
     return importlib.import_module(entry.load().__module__)

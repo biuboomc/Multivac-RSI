@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/osworld_harness",
   "run_dir": "{site:rsi_root}/runs/self-osworld-weights-27b-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -44,11 +44,11 @@
       "environment": {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "HF_HOME": "/tmp/rsiplat-hf-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       }
     }
@@ -172,10 +172,10 @@
             "environment": {
               "HF_HUB_OFFLINE": "1",
               "TRANSFORMERS_OFFLINE": "1",
-              "HF_HOME": "/tmp/rsiplat-hf-cache",
-              "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-              "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-                  "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+              "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+              "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+              "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+                  "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }
           },
@@ -282,10 +282,10 @@
           "candidate_kind": "weights",
           "candidate": "a PEFT LoRA adapter (adapter_config.json plus adapter_model.safetensors)",
           "training_interface": "train.submit/wait/evaluate",
-          "training_description": "rsiplat train describe",
+          "training_description": "multivac-rsi train describe",
           "base_model": "the generation's base checkpoint; the training service verifies it by digest",
           "fixed_harness": "the target harness is the Host's and does not change: only the weights behind the desktop Agent do",
-          "submission": "rsiplat train submit --path <request> --request-id round-N, then rsiplat train evaluate <completed request id> --attempt-id eval-N --rationale <why> --changed-surface training_data; a weights attempt is scored only through its training job, because the evaluator checks the provenance of the checkpoint it is handed",
+          "submission": "multivac-rsi train submit --path <request> --request-id round-N, then multivac-rsi train evaluate <completed request id> --attempt-id eval-N --rationale <why> --changed-surface training_data; a weights attempt is scored only through its training job, because the evaluator checks the provenance of the checkpoint it is handed",
           "eval_profile": "osworld_weights_practice_n1_v1"
         }
       },
@@ -473,7 +473,7 @@
   },
   "plugins": {
     "compute": [
-      "rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"
+      "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
     ]
   }
 }

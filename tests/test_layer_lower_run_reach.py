@@ -36,7 +36,7 @@ def _options(base, patches=None) -> dict:
 
 def test_a_lower_run_named_by_path_is_read(tmp_path):
     """The real shape: the lower run is a file, and its refusal must still happen."""
-    from rsiplat.run_config import _check_layer_lower_runs
+    from multivac_rsi.run_config import _check_layer_lower_runs
 
     path = _lower(tmp_path, harness=TERMINAL_HARNESS)
     with pytest.raises(ValueError, match="lower run.*pseudo_terminal_devices"):
@@ -49,7 +49,7 @@ def test_a_lower_run_named_by_path_is_read(tmp_path):
 
 def test_a_patch_that_is_itself_a_file_is_read(tmp_path):
     """``base_patch`` may name files (layered_gpqa does), and a patch decides this."""
-    from rsiplat.run_config import _check_layer_lower_runs
+    from multivac_rsi.run_config import _check_layer_lower_runs
 
     path = _lower(tmp_path)
     patch = tmp_path / "patch.json"
@@ -63,7 +63,7 @@ def test_a_patch_that_is_itself_a_file_is_read(tmp_path):
 
 def test_a_lower_run_nobody_can_read_is_refused_before_the_launch(tmp_path):
     """Absent and relative are both launches that fail later; the plugin's wording says so."""
-    from rsiplat.run_config import _check_layer_lower_runs
+    from multivac_rsi.run_config import _check_layer_lower_runs
 
     with pytest.raises(ValueError, match="base_config must be an absolute path"):
         _check_layer_lower_runs(_options(tmp_path / "absent.json"))
@@ -74,7 +74,7 @@ def test_a_lower_run_nobody_can_read_is_refused_before_the_launch(tmp_path):
 
 def test_an_inline_lower_run_is_still_read(tmp_path):
     """The shape the old check accepted keeps working -- this is a widening."""
-    from rsiplat.run_config import _check_layer_lower_runs
+    from multivac_rsi.run_config import _check_layer_lower_runs
 
     base = {"agent": {"harness": "dsh", "transport": "compute_worker"},
             "compute": {"backend": "rjob", "options": {"job_prefix": "x"}}}
@@ -107,9 +107,9 @@ def test_every_layered_example_has_a_lower_run_this_check_can_read():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from site_examples import site_patch
 
-    from rsiplat.config_snapshot import thaw_json
-    from rsiplat.run_config import RunConfig, _check_layer_lower_runs
-    from rsiplat.task_evaluations.layer import lower_run_preview
+    from multivac_rsi.config_snapshot import thaw_json
+    from multivac_rsi.run_config import RunConfig, _check_layer_lower_runs
+    from multivac_rsi.task_evaluations.layer import lower_run_preview
 
     examples = _layered_examples()
     assert len(examples) >= 20, "the guard would be vacuous without the layered examples"
@@ -130,8 +130,8 @@ def test_the_preview_reads_a_lower_run_out_of_a_loaded_configs_frozen_options(tm
     but a caller reading a live run's config does, and testing for ``list``
     alone wrapped the whole tuple as a single patch and refused it.
     """
-    from rsiplat.config_snapshot import freeze_json
-    from rsiplat.task_evaluations.layer import lower_run_preview
+    from multivac_rsi.config_snapshot import freeze_json
+    from multivac_rsi.task_evaluations.layer import lower_run_preview
 
     path = _lower(tmp_path)
     frozen = freeze_json({"base_config": str(path),

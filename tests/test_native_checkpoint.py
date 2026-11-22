@@ -7,17 +7,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_cpu import run_agent_cpu_worker
-from rsiplat.compute.lease import ExecResult
-from rsiplat.runner.harness import HarnessCapabilities
-from rsiplat.runner.native_checkpoint import ARCHIVE_REL, RECEIPT_REL, export_native_checkpoint, install_native_checkpoint, validate_native_checkpoint
-from rsiplat.runner import trace_evidence
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError, TraceSource
-from rsiplat.trace_retention import retain_worker_native_checkpoint
+from multivac_rsi.agent_cpu import run_agent_cpu_worker
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.runner.harness import HarnessCapabilities
+from multivac_rsi.runner.native_checkpoint import ARCHIVE_REL, RECEIPT_REL, export_native_checkpoint, install_native_checkpoint, validate_native_checkpoint
+from multivac_rsi.runner import trace_evidence
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError, TraceSource
+from multivac_rsi.trace_retention import retain_worker_native_checkpoint
 
 
 def fixture(root,monkeypatch,case='ok'):
-    monkeypatch.setattr('rsiplat.runner.native_checkpoint._decode',lambda raw,format,limit:raw)
+    monkeypatch.setattr('multivac_rsi.runner.native_checkpoint._decode',lambda raw,format,limit:raw)
     profile=root/'profile';path=profile/'sessions/day/one/session.v3.jsonl.zstd'
     path.parent.mkdir(parents=True)
     rows=[{'type':'session','version':3,'id':'one','cwd':'/workspace','delegationDepth':0},
@@ -74,7 +74,7 @@ def test_native_checkpoint_retained_before_worker_release(tmp_path,monkeypatch,m
             if not Path(path).is_file():raise FileNotFoundError()
             return Path(path)
     for name in ('ensure_workspace_git_for_codex_sandbox','ensure_workspace_agents_for_codex_sandbox','_pull_worker_live_env'):
-        monkeypatch.setattr('rsiplat.agent_cpu.'+name,lambda *args,**kwargs:None)
+        monkeypatch.setattr('multivac_rsi.agent_cpu.'+name,lambda *args,**kwargs:None)
     spec=AgentEvidenceSpec(native_trace='disabled',native_checkpoint='required',max_bytes=65536)
     result=run_agent_cpu_worker(Compute(),image="registry.example/agent@sha256:"+"a"*64,prompt='task',harness='dsh',workdir=str(work),host_home=tmp_path/'other',
         session_id='one',evidence_dir=tmp_path/'host',native_evidence=spec,artifacts_resolve=lambda path:path)

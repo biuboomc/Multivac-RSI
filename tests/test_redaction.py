@@ -6,9 +6,9 @@ from collections import Counter
 
 import pytest
 
-from rsiplat import redaction
-from rsiplat.redaction import masks, name_class, shown, shown_arguments
-from rsiplat.run_facts import command_text
+from multivac_rsi import redaction
+from multivac_rsi.redaction import masks, name_class, shown, shown_arguments
+from multivac_rsi.run_facts import command_text
 
 
 @pytest.mark.parametrize("name,holds", [
@@ -123,7 +123,7 @@ def test_a_limit_bounds_the_work_and_never_shows_the_head_of_a_secret():
         assert "s3cr" not in shown(straddling, secrets=(secret,), limit=limit)
     # Megabytes cost what is shown of them: the name rules never read past the
     # limit and its look-ahead. Said by what they counted, not by a stopwatch.
-    from rsiplat.redaction import LOOKAHEAD
+    from multivac_rsi.redaction import LOOKAHEAD
     inside, beyond = Counter(), Counter()
     slot = " API_KEY=abcdefgh12345 "
     shown("x" * 100 + slot + "y" * 5000, secrets=(), tally=inside, limit=4000)
@@ -529,7 +529,7 @@ def test_a_complete_address_at_the_end_of_a_short_text_is_not_half_a_password():
 # tested is which range a host sits in, never a real network.
 import ipaddress  # noqa: E402
 
-from rsiplat.redaction import (ADDRESS, ADDRESS_CLASS, PRIVATE, SiteAddresses,  # noqa: E402
+from multivac_rsi.redaction import (ADDRESS, ADDRESS_CLASS, PRIVATE, SiteAddresses,  # noqa: E402
                                machine_site_addresses, private_addresses, site_addresses)
 
 PRIVATE_RANGES = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
@@ -649,7 +649,7 @@ def test_without_a_site_profile_only_the_private_ranges_are_hidden():
 
 
 def test_this_machines_profile_is_read_and_its_absence_is_said(monkeypatch, tmp_path):
-    from rsiplat import site_profile
+    from multivac_rsi import site_profile
 
     monkeypatch.setenv(site_profile.PROFILE_ENV, "")
     assert machine_site_addresses().state == "none on this machine"

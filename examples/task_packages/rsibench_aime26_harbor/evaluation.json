@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "rsibench-aime26-harbor",
   "benchmark": "RSIBench-Data AIME 2026 (Harbor terminus-2)",
   "ownership": "agent_owned",

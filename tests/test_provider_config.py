@@ -1,7 +1,7 @@
 """The declared gateway configuration: what it renders and what it refuses."""
 import pytest
 
-from rsiplat.runner.provider_config import (
+from multivac_rsi.runner.provider_config import (
     OMIT, Computed, CredentialRef, Setting, Table, document, resolve, unconfigured,
 )
 

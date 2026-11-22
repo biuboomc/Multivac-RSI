@@ -30,7 +30,7 @@ initialization → execute → test/observe → brainstorm/reflect/improve → r
 There is **no** commander Host chatting to an agent. The registered harness
 engines are only interchangeable **executors** for the execute step via
 `run_turn`. The one place they are named is
-`rsiplat.harness_engine.BUILTIN_ENGINES` -- `claude-code`, `codex`, `dsh`,
+`multivac_rsi.harness_engine.BUILTIN_ENGINES` -- `claude-code`, `codex`, `dsh`,
 `opencode`, `pi` -- and `claude-code` is not open source, so it is refused
 unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it. `opencode` and `pi` are
 adapted and registered and have since been exercised on the main path, each
@@ -91,14 +91,14 @@ capability flags. `WorkplaceInitializer` writes these fields into
 ## Three blocks (actual cycle semantics)
 
 Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
-(`src/rsiplat/runner/loop_exec.py`). One `InnerLoop.step` runs one cycle.
+(`src/multivac_rsi/runner/loop_exec.py`). One `InnerLoop.step` runs one cycle.
 
 ### Execute
 
 > **Product Option A (weld-back, 2026-09-17):** main agent = **model + harness**
 > (no third brain). Execute = persistent/resumable **harness session** on the
 > same workspace (`.rsi/` + `harness/<id>/`). That agent **itself** requests
-> machines via `rsiplat lease|wait|connect|release` through the Host Unix JSON
+> machines via `multivac-rsi lease|wait|connect|release` through the Host Unix JSON
 > **agent gate** (`RSI_AGENT_GATE` injected when the harness starts). The gate
 > holds SSH/session keys; the model never receives private keys. See
 > `docs/AGENT_CLI.md`. Host gates budget/policy and maps to backends; never
@@ -107,7 +107,7 @@ Wiring lives in `ThreeBlockKernel` + `KernelCycleImprover`
 `build_executor` / `KernelCycleImprover` **default** to `HarnessExecutor`
 (`RSI_HARNESS`, default `stub`). Unset `RSI_EXECUTE_MODE` means harness.
 `legacy-prompt` raises (no silent Host prompt-feed resurrection). Platform
-skill `rsiplat-compute` is seeded into stub / opencode surfaces.
+skill `multivac-rsi-compute` is seeded into stub / opencode surfaces.
 
 Product default is **free exploration** inside the harness session (budget /
 lease / hidden HEVAL as the outer shell). Host does **not** stage InnerLoop
@@ -118,12 +118,12 @@ main path — see `docs/MIGRATION_NEUTRAL_DEFAULTS.md`.
 Product smoke (harness-side lease→connect→release, not Host ConnectCli):
 `bash scripts/e2e-harness-gate-smoke.sh` (local or `RSI_E2E_BACKEND=mock-rjob`).
 
-Interactive CLI attach (`rsiplat connect <id>`) is Session-mediated inside the
+Interactive CLI attach (`multivac-rsi connect <id>`) is Session-mediated inside the
 lease (not Host `bash -i`); see `docs/AGENT_CLI.md`.
 
 Timeout override: `RSI_EXEC_TIMEOUT_S` (default from work spec / 300s).
 Container workdir: `RSI_CONTAINER_WORKDIR` (default `/workspace`).
-Harness may run in-process or via `work.exec(python -m rsiplat.runner.main --prompt …)`
+Harness may run in-process or via `work.exec(python -m multivac_rsi.runner.main --prompt …)`
 with gate env injected (no host secret dump).
 
 ### Execute (ConnectCliExecutor — scaffold / smoke only)
@@ -152,8 +152,8 @@ Default: `WorkspaceObserver`.
 ### Reflect / Improve
 
 **Product default:** free exploration inside the harness session. The agent
-uses optional skills (`rsiplat-compute`, `rsiplat-eval`, `rsiplat-observe`,
-`rsiplat-iterate`) under a fixed outer shell (budget / lease / hidden HEVAL).
+uses optional skills (`multivac-rsi-compute`, `multivac-rsi-eval`, `multivac-rsi-observe`,
+`multivac-rsi-iterate`) under a fixed outer shell (budget / lease / hidden HEVAL).
 Host does **not** rewrite the next execute prompt or stage InnerLoop beats as
 the product story.
 
@@ -161,10 +161,10 @@ the product story.
 
 * `KeepGoalImprover` — retained in code; marked deprecated; do not teach as main path.
 * `KernelCycleImprover` + `InnerLoop` — transitional / tests / recursive wrap.
-* `TemplatePlanImprover` — moved to `rsiplat.runner.legacy_improve`; not in
-  `rsiplat.runner` `__all__`. Host-written next `ImprovementPlan` only for
+* `TemplatePlanImprover` — moved to `multivac_rsi.runner.legacy_improve`; not in
+  `multivac_rsi.runner` `__all__`. Host-written next `ImprovementPlan` only for
   legacy tests.
-* `python -m rsiplat.runner.main --own-loop` — flag retained; help marks deprecated.
+* `python -m multivac_rsi.runner.main --own-loop` — flag retained; help marks deprecated.
 
 Env `RSI_AGENT_OWNED_LOOP` only affects that Host scaffolding (unset /
 truthy → deprecated KeepGoal wiring). `0`/`false` / `agent_owned=False` does
@@ -195,7 +195,7 @@ After each completed `KernelCycleImprover.step`, a light record is appended to
 * Fields: cycle index, ok, summary, execution status/error, check name/ok/exit,
   plan prompt/rationale — no host secrets, no HEVAL payloads.
 * Library API: `read_cycles(workspace) -> list[CycleRecord]` (also
-  `persist_cycle`, `format_history_for_prompt` in `rsiplat.runner.cycle_history`).
+  `persist_cycle`, `format_history_for_prompt` in `multivac_rsi.runner.cycle_history`).
 * Deprecated `legacy_improve.TemplatePlanImprover` (tests only) may read recent
   lines to mention prior pass/fail (`use_history=True` by default).
 
@@ -210,8 +210,8 @@ It runs on the **host** and drives sibling containers via `docker` /
 `LocalProcessBackend`:
 
 ```python
-from rsiplat.compute.backends.docker import DockerSiblingBackend, default_runner_image
-from rsiplat.workcontainer import WorkContainerSpec
+from multivac_rsi.compute.backends.docker import DockerSiblingBackend, default_runner_image
+from multivac_rsi.workcontainer import WorkContainerSpec
 
 host = Host.create(task, DockerSiblingBackend(), run_dir)
 host.initialize_agent(
@@ -243,8 +243,8 @@ bash scripts/e2e-option-a-nonstub-smoke.sh
 HARNESS=codex STEPS=2 bash scripts/e2e-option-a-nonstub-smoke.sh
 ```
 
-**Delivered (2026-09-17):** Model-side `rsiplat` CLI connect proof on
-control-host (`rsiplat-agent-runner:full`). Earlier credible run used
+**Delivered (2026-09-17):** Model-side `multivac-rsi` CLI connect proof on
+control-host (`multivac-rsi-agent-runner:full`). Earlier credible run used
 `danger-full-access` + `do_connect.sh` helper
 (`artifacts/option-a-codex-model-connect/`). Follow-up targets
 `workspace-write` + `sandbox_workspace_write.network_access=true` (not
@@ -278,12 +278,12 @@ agent-controlled write surface.
 
 ### RecursiveSubject (Iteration 7)
 
-`rsiplat.recursive.RecursiveSubject` is the thin composition wrapper:
+`multivac_rsi.recursive.RecursiveSubject` is the thin composition wrapper:
 
 ```python
-from rsiplat.recursive import RecursiveSubject
-from rsiplat.runner import HarnessExecutor, KernelCycleImprover
-from rsiplat.loop import InnerLoop
+from multivac_rsi.recursive import RecursiveSubject
+from multivac_rsi.runner import HarnessExecutor, KernelCycleImprover
+from multivac_rsi.loop import InnerLoop
 
 l0 = KernelCycleImprover(executor=HarnessExecutor("stub"))  # product path
 subject = RecursiveSubject(l0, level=1, max_depth=2, child_cycles=2, target_id="rsi-l1")
@@ -332,7 +332,7 @@ They are **host-owned optional** helpers — not required RSI-core semantics:
   solid; **old import paths are not deleted in Iteration 9**.
 * HEVAL and host secrets stay outside the agent-visible surface regardless.
 
-See also `docs/ADAPTER_EXAMPLES.md` and `rsiplat.conformance.assert_platform_conformance`.
+See also `docs/ADAPTER_EXAMPLES.md` and `multivac_rsi.conformance.assert_platform_conformance`.
 
 ## Configured worker-resident continuation
 

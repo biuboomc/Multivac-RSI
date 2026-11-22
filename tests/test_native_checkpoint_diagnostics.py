@@ -2,15 +2,15 @@
 import json
 import pytest
 
-from rsiplat.runner.native_checkpoint import NativeCheckpointCredentialError, _session
-from rsiplat.runner.trace_evidence import TraceEvidenceError, _redact
+from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError, _session
+from multivac_rsi.runner.trace_evidence import TraceEvidenceError, _redact
 
 
 @pytest.fixture(autouse=True)
 def decoded_session_fixture(monkeypatch):
     # These tests exercise credential rejection after decoding. Compression
     # and exact checkpoint round trips belong to test_native_checkpoint.
-    monkeypatch.setattr('rsiplat.runner.native_checkpoint._decode',
+    monkeypatch.setattr('multivac_rsi.runner.native_checkpoint._decode',
         lambda raw, _format, _limit: raw)
 
 

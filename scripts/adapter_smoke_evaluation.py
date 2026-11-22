@@ -38,8 +38,8 @@ import time
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from rsiplat.evaluation_runtime import evaluation_adapter_from_config  # noqa: E402
-from rsiplat.monitor import payload_digest  # noqa: E402
+from multivac_rsi.evaluation_runtime import evaluation_adapter_from_config  # noqa: E402
+from multivac_rsi.monitor import payload_digest  # noqa: E402
 
 
 def main() -> int:

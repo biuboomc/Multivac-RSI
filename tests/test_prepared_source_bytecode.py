@@ -20,8 +20,8 @@ import types
 
 import pytest
 
-from rsiplat.artifacts import path_identity
-from rsiplat_evals_solvers.solver_checker import (
+from multivac_rsi.artifacts import path_identity
+from multivac_rsi_evals_solvers.solver_checker import (
     IGNORE_BYTECODE,
     SolverCheckerEvaluation,
     is_bytecode,
@@ -130,8 +130,8 @@ def test_a_pin_taken_after_a_read_covers_content_only(tmp_path):
 def test_every_copy_of_a_prepared_source_declares_what_it_leaves_behind():
     """A new ``copytree`` of a source tree without ``ignore`` reopens all three holes."""
     unguarded = []
-    for relative in ("plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/solver_checker.py",
-                     "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/plan_weights.py"):
+    for relative in ("plugins/multivac-rsi-evals-solvers/src/multivac_rsi_evals_solvers/solver_checker.py",
+                     "plugins/multivac-rsi-evals-solvers/src/multivac_rsi_evals_solvers/plan_weights.py"):
         tree = ast.parse((ROOT / relative).read_text(encoding="utf-8"))
         calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                  and isinstance(node.func, ast.Attribute) and node.func.attr == "copytree"]

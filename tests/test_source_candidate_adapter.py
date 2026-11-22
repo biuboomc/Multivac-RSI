@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat.source_candidate import SourceCandidateAdapter, SourceCandidatePolicy
+from multivac_rsi.source_candidate import SourceCandidateAdapter, SourceCandidatePolicy
 
 
 def test_source_candidate_adapter_validates_and_freezes_source(tmp_path: Path):

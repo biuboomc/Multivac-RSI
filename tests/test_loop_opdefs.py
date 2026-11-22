@@ -16,22 +16,22 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.layer_link import LayerError
-from rsiplat.loop_patch import (LoopPatchError, PluginAllowlist, StructureChain, apply_patch,
+from multivac_rsi.layer_link import LayerError
+from multivac_rsi.loop_patch import (LoopPatchError, PluginAllowlist, StructureChain, apply_patch,
                                 check_committed, digest, walk_operations)
-from rsiplat.loop_structure import parse_declared_loop
-from rsiplat.op_definitions import (OpDefError, OpDefStore, definer, definition_digest,
+from multivac_rsi.loop_structure import parse_declared_loop
+from multivac_rsi.op_definitions import (OpDefError, OpDefStore, definer, definition_digest,
                                     read_definition, reference)
 from tests.test_adapted_algorithms import HELPER, RUN_SH, Model, services, world  # noqa: F401
 from tests.test_loop_patch import Journal, patch, structure
 
-REFINE = {"schema_version": "rsiplat.opdef.v1", "name": "refine_v1", "kind": "prompt_edit",
+REFINE = {"schema_version": "multivac_rsi.opdef.v1", "name": "refine_v1", "kind": "prompt_edit",
           "template": "Rewrite {{file_name}} so it maps to fewer LUTs.\n\n{{file_text}}\n\n"
                       "Earlier candidate: {{input:candidate}}",
           "inputs": ["candidate"], "outputs": ["candidate", "edit"], "max_tokens": 2000,
           "note": "one more pass over evolve's best"}
 
-JUDGE = {"schema_version": "rsiplat.opdef.v1", "name": "judge", "kind": "prompt",
+JUDGE = {"schema_version": "multivac_rsi.opdef.v1", "name": "judge", "kind": "prompt",
          "template": "Round {{round}}: is this worth keeping? {{input:candidate}}",
          "inputs": ["candidate"], "outputs": ["keep", "why"],
          "output_schema": {"type": "object", "required": ["keep", "why"],
@@ -60,7 +60,7 @@ def allowlist():
 
 
 @pytest.mark.parametrize("selection", ["evolve = os:system", "evolve = subprocess:run",
-                                       "evolve = rsiplat.loop_operations.flashrsi:_private",
+                                       "evolve = multivac_rsi.loop_operations.flashrsi:_private",
                                        "not_a_registered_name"])
 def test_a_selection_nobody_registered_or_declared_is_refused(selection):
     out = apply_patch(structure(), patch({"op": "swap_plugin", "at": "change:evolve",
@@ -71,7 +71,7 @@ def test_a_selection_nobody_registered_or_declared_is_refused(selection):
     assert "change:evolve" in str(caught.value)
 
 
-@pytest.mark.parametrize("selection", ["evolve = rsiplat.loop_operations.flashrsi:evolve",
+@pytest.mark.parametrize("selection", ["evolve = multivac_rsi.loop_operations.flashrsi:evolve",
                                        "flashrsi.evolve", "prompt_edit",
                                        "other = package:ops.py:mutate",
                                        # declared by this run's launch, under any name
@@ -84,7 +84,7 @@ def test_registered_package_and_launch_declared_selections_are_allowed(selection
 
 def test_a_nested_selection_is_checked_too():
     def cycle(change):
-        return {"schema_version": "rsiplat.loop_structure.v1", "positions": {
+        return {"schema_version": "multivac_rsi.loop_structure.v1", "positions": {
             "observe": {"nobody": "x"}, "observe->change": {"nobody": "x"}, "change": change,
             "change->experiment": {"nobody": "x"}, "experiment": {"framework": "x"},
             "experiment->observe": {"nobody": "x"}}}
@@ -97,7 +97,7 @@ def test_a_nested_selection_is_checked_too():
 
 def _loops(value):
     if isinstance(value, dict):
-        if value.get("schema_version") == "rsiplat.loop_structure.v1" and "positions" in value:
+        if value.get("schema_version") == "multivac_rsi.loop_structure.v1" and "positions" in value:
             yield value
         for item in value.values():
             yield from _loops(item)
@@ -162,9 +162,9 @@ def test_the_allow_list_is_the_launch_one_and_a_commit_cannot_widen_it(tmp_path)
 
 
 def test_bare_registered_names_resolve_without_distribution_metadata(monkeypatch):
-    from rsiplat import plugin_reference
-    from rsiplat.loop_operations import declared
-    from rsiplat.loop_runner import resolve_operations
+    from multivac_rsi import plugin_reference
+    from multivac_rsi.loop_operations import declared
+    from multivac_rsi.loop_runner import resolve_operations
     monkeypatch.setattr(plugin_reference, "installed", lambda group: [])
     out = apply_patch(structure(), patch({"op": "swap_plugin", "at": "change:evolve",
                                           "plugin": "prompt_edit"}))
@@ -269,7 +269,7 @@ def _call(world, tmp_path, ref, *, model, inputs=None):  # noqa: F811
 def test_prompt_edit_rewrites_one_file_and_stages_the_whole_part(world, tmp_path):  # noqa: F811
     ref, _ = OpDefStore(tmp_path / "loop/opdefs").put(REFINE, author="L1", round_=2)
     model = Model()
-    from rsiplat.loop_operations.declared import prompt_edit
+    from multivac_rsi.loop_operations.declared import prompt_edit
     out = prompt_edit(_call(world, tmp_path, ref, model=model))
     staged = Path(world["workspace"]) / out["candidate"]["path"]
     assert staged.is_dir() and staged.name.startswith("prompt_edit-refine_v1-r2")
@@ -281,7 +281,7 @@ def test_prompt_edit_rewrites_one_file_and_stages_the_whole_part(world, tmp_path
 
 
 def test_prompt_edit_refines_the_candidate_it_was_given(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import prompt_edit
+    from multivac_rsi.loop_operations.declared import prompt_edit
     ref, _ = OpDefStore(tmp_path / "loop/opdefs").put(REFINE, author="L1", round_=2)
     earlier = Path(world["workspace"]) / "evolved"
     (earlier).mkdir()
@@ -295,7 +295,7 @@ def test_prompt_edit_refines_the_candidate_it_was_given(world, tmp_path):  # noq
 
 
 def test_an_interpreter_refuses_a_tampered_or_missing_definition(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, prompt_edit
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, prompt_edit
     store = OpDefStore(tmp_path / "loop/opdefs")
     ref, _ = store.put(REFINE, author="L1", round_=2)
     os.chmod(store.path(ref), 0o644)
@@ -309,7 +309,7 @@ def test_an_interpreter_refuses_a_tampered_or_missing_definition(world, tmp_path
 
 
 def test_prompt_returns_schema_checked_fields_and_refuses_the_rest(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, prompt
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, prompt
     ref, _ = OpDefStore(tmp_path / "loop/opdefs").put(JUDGE, author="L1", round_=2)
     good = Model(answer='```json\n{"keep": true, "why": "fewer LUTs"}\n```')
     out = prompt(_call(world, tmp_path, ref, model=good, inputs={"candidate": {"path": "x"}}))
@@ -323,7 +323,7 @@ def test_prompt_returns_schema_checked_fields_and_refuses_the_rest(world, tmp_pa
 
 def test_a_defined_op_spends_through_the_runs_model_handle_and_nothing_else(world, tmp_path):  # noqa: F811
     """The interpreters' only inference is ``call['model']``, which loop_host wraps on the budget."""
-    from rsiplat.loop_operations import declared
+    from multivac_rsi.loop_operations import declared
     ref, _ = OpDefStore(tmp_path / "loop/opdefs").put(JUDGE, author="L1", round_=2)
     spent = []
 
@@ -355,7 +355,7 @@ def test_a_defined_op_is_stored_journaled_and_named_in_steps(tmp_path, monkeypat
           "options": {"definition": "tidy"}}
     # A package op stands in for the interpreter so the test needs no declared
     # object; what is under test is the store, the event and the step row.
-    result = apply_patch(v0, {"schema_version": "rsiplat.loop_patch.v1", "base_version": digest(v0),
+    result = apply_patch(v0, {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": digest(v0),
                               "ops": [{"op": "define_op", "name": "tidy", "definition": definition},
                                       {"op": "replace_op", "at": "change:mutate", "operation": op}]},
                          define=definer(None))
@@ -365,7 +365,7 @@ def test_a_defined_op_is_stored_journaled_and_named_in_steps(tmp_path, monkeypat
     loop["positions"]["change"][0]["options"]["definition"] = ref
     handed = {"version": "", "kind": "patch", "author": "L1", "note": "t", "loop": loop,
               "ops": result.ops, "patch": {"ops": []}, "definitions": dict(result.definitions)}
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above",
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above",
                         lambda host, journal, round_: {"loop": handed})
     run(config)
     events = [json.loads(line) for line in
@@ -383,7 +383,7 @@ def test_a_defined_op_is_stored_journaled_and_named_in_steps(tmp_path, monkeypat
 
 
 def test_the_operator_can_define_an_op_and_is_held_to_the_allow_list(tmp_path, monkeypatch):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
 
     def operator(host):
         chain = StructureChain(Path(host.run_dir) / "loop/structures")

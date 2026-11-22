@@ -2,9 +2,9 @@
 import json,os,subprocess,sys,threading,time
 from pathlib import Path
 import pytest
-from rsiplat.adapters import AdapterRegistry
-from rsiplat_evals_harbor.harbor_evaluation import register_harbor_evaluation
-from rsiplat_evals_harbor.harbor_weights import bypass_proxy_for,read_credentials,stage_runtime
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi_evals_harbor.harbor_evaluation import register_harbor_evaluation
+from multivac_rsi_evals_harbor.harbor_weights import bypass_proxy_for,read_credentials,stage_runtime
 
 PROTOCOL={"dataset":{"path":"/d","sha256":"0"*64},"n_attempts":4}
 
@@ -83,7 +83,7 @@ def test_each_declared_split_is_scored_on_its_own_dataset_and_against_its_own_ba
 
 
 def test_the_job_for_a_split_names_that_splits_dataset(tmp_path):
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     scorer=hw.HarborWeightsScorer(None,tmp_path,protocol={**SPLIT_PROTOCOL,"served_model":"candidate",
                                                           "proxy":{},"environment":{"type":"brainbox","kwargs":{}},
                                                           "agent":{"name":"terminus-2"}},
@@ -103,7 +103,7 @@ def test_the_job_for_a_split_names_that_splits_dataset(tmp_path):
 def test_two_datasets_are_declared_by_split_and_checked_each(tmp_path):
     """The options take one dataset or a map of them, never both, and the package's
     own split must be among them -- that is the one the gate scores."""
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     options=dict(agent={"name":"terminus-2","model_name":"openai/candidate"},environment={"type":"brainbox"},
                  proxy={"codec":"/c.py","codec_sha256":"0"*64},serve={"image":"img@sha256:"+"0"*64},
                  harbor_python=sys.executable)
@@ -121,7 +121,7 @@ def test_two_datasets_are_declared_by_split_and_checked_each(tmp_path):
 
 
 def test_a_job_whose_every_trial_errored_is_an_infrastructure_failure_not_a_zero(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationExecutionError
+    from multivac_rsi.evaluation_backend import EvaluationExecutionError
     registry=AdapterRegistry()
     scorer=Scorer([{"harbor_score":0.0,"n_total":120,"n_errored_trials":120,
                     "errors_by_type":{"ModuleNotFoundError":120}}])
@@ -163,14 +163,14 @@ def test_the_job_runner_reaches_a_lease_placed_proxy_directly():
 
 def test_staged_runtime_imports_without_the_platform_package(tmp_path):
     root=stage_runtime(tmp_path/"rt")
-    assert (root/"rsiplat/__init__.py").read_text()==""
-    code="import rsiplat.harbor_runtime.token_sampling_proxy,rsiplat.sandboxes.brainbox,rsiplat.harbor_environments as e;print(e.available())"
+    assert (root/"multivac_rsi/__init__.py").read_text()==""
+    code="import multivac_rsi.harbor_runtime.token_sampling_proxy,multivac_rsi.sandboxes.brainbox,multivac_rsi.harbor_environments as e;print(e.available())"
     result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
                           capture_output=True,text=True)
     assert result.returncode==0 and "brainbox" in result.stdout
     # v02gpu-c2-aime26-20261115a: every trial died on the keep-alive import that a template
     # without an entrypoint makes lazily, so build one the way the Harbor environment does.
-    code=("from rsiplat.sandboxes.brainbox import environment_spec\n"
+    code=("from multivac_rsi.sandboxes.brainbox import environment_spec\n"
           "spec=environment_spec('img@sha256:'+'0'*64,cpu='1',memory='2Gi',lifecycle_minutes=120)\n"
           "print(spec['entrypoint'])")
     result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
@@ -180,7 +180,7 @@ def test_staged_runtime_imports_without_the_platform_package(tmp_path):
 
 def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkeypatch):
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     calls={}
     class Compute:
         def put(self,lease,src,dst):calls["put"]=(src.name,dst)
@@ -202,7 +202,7 @@ def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkey
 def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     """The proxy's own code, codec and parameters travel to the lease unchanged."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     puts,execs={},[]
     class Compute:
         def put(self,lease,src,dst):puts[dst]=Path(src)
@@ -220,7 +220,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
                                   credential_files={},proxy_placement="serving_lease",
                                   proxy_lease={"port":8123})
     healthy=[]
-    import rsiplat_evals_harbor.harbor_weights as module
+    import multivac_rsi_evals_harbor.harbor_weights as module
     original=module.wait_serve_healthy
     module.wait_serve_healthy=lambda url,**k:healthy.append(url)
     try:
@@ -231,7 +231,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
         module.wait_serve_healthy=original
     assert api_base=="http://10.0.0.2:8123/v1" and healthy==["http://10.0.0.2:8123"]
     # The proxy runs the staged platform runtime and the pinned codec, from the lease.
-    assert puts["/job/proxy/rsiplat"].name=="rsiplat"
+    assert puts["/job/proxy/multivac_rsi"].name=="multivac_rsi"
     assert puts["/job/proxy/codec.py"].read_text()=="# codec\n"
     config=json.loads((tmp_path/"proxy.json").read_text())
     # The proxy's own address is the worker's, reachable from the Host; its
@@ -256,7 +256,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
 
 
 def _adapter(root, rank=8):
-    """A PEFT LoRA adapter directory, the shape rsiplat.self_iteration accepts."""
+    """A PEFT LoRA adapter directory, the shape multivac_rsi.self_iteration accepts."""
     root.mkdir(parents=True)
     (root/"adapter_config.json").write_text(json.dumps({"r":rank,"peft_type":"LORA","lora_alpha":16}))
     (root/"adapter_model.safetensors").write_bytes(b"\0")
@@ -274,7 +274,7 @@ def _checkpoint(root):
 def test_an_adapter_candidate_is_scoreable_only_over_a_configured_base(tmp_path):
     """Its number belongs to the pair, so without the base the submission is refused."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     # rsi_root is the Agent's workspace mount: candidates live there, the base does not.
     workspace=tmp_path/"workspace";workspace.mkdir()
     adapter=_adapter(workspace/"cand")
@@ -314,7 +314,7 @@ def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monk
     """The argv proved in docs/evidence/2026-11-16-vllm-0-32-0-image.json: no merge, no copy."""
     from pathlib import PurePosixPath
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     calls={"puts":[]}
     class Compute:
         def put(self,lease,src,dst):calls["puts"].append((Path(src).name,dst))
@@ -356,7 +356,7 @@ def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monk
 
 def test_the_configured_base_is_part_of_the_evaluation_identity(tmp_path):
     """Scoring an adapter over a base is not the same measurement as scoring a checkpoint."""
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     base=_checkpoint(tmp_path/"base")
     options=dict(dataset={"path":"/d","sha256":"0"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
                  environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},
@@ -370,7 +370,7 @@ def test_the_configured_base_is_part_of_the_evaluation_identity(tmp_path):
 
 
 def test_placement_and_its_lease_options_are_validated(tmp_path):
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     common=dict(protocol={"served_model":"m","proxy":{}},harbor_python=sys.executable,
                 serve={"image":"img@sha256:"+"0"*64},credential_files={})
     for bad in ({"proxy_placement":"anywhere"},{"proxy_lease":{"cpu":2}},{"proxy_lease":{"port":0}},
@@ -383,8 +383,8 @@ def test_placement_and_its_lease_options_are_validated(tmp_path):
 
 def test_placement_stays_out_of_the_evaluation_identity(tmp_path):
     """Where the proxy runs cannot change a candidate's score, so it is not pinned."""
-    from rsiplat_evals_harbor.harbor_evaluation import evaluator_fingerprint
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor_evaluation import evaluator_fingerprint
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     options=dict(dataset={"path":"/d","sha256":"0"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
                  environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},
                  serve={"image":"img@sha256:"+"0"*64},harbor_python=sys.executable,n_concurrent=32)
@@ -395,7 +395,7 @@ def test_placement_stays_out_of_the_evaluation_identity(tmp_path):
 
 
 def test_retry_policy_is_explicit_and_never_retries_the_candidates_own_failures():
-    from rsiplat_evals_harbor.harbor import retry_policy
+    from multivac_rsi_evals_harbor.harbor import retry_policy
     policy=retry_policy({"max_retries":4,"include_exceptions":["SandboxInternalException","EnvironmentStartTimeoutError"]})
     assert policy["include_exceptions"]==["EnvironmentStartTimeoutError","SandboxInternalException"]
     for bad in ({"max_retries":4},{"max_retries":0,"include_exceptions":["X"]},
@@ -435,7 +435,7 @@ def test_configured_parallel_evaluations_run_at_once_and_the_rest_queue(tmp_path
 
 @pytest.mark.parametrize("parallel",[1,2])
 def test_harbor_scorer_admits_the_configured_evaluations_at_once(tmp_path,parallel):
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     scorer=hw.HarborWeightsScorer(None,tmp_path,protocol={},harbor_python=sys.executable,
                                   serve={"image":"img@sha256:"+"0"*64},credential_files={},max_parallel=parallel)
     blocking=Blocking();scorer._candidate=lambda path,**kwargs:path;scorer._score=blocking
@@ -448,8 +448,8 @@ def test_harbor_scorer_admits_the_configured_evaluations_at_once(tmp_path,parall
 
 
 def test_parallel_evaluations_must_be_a_positive_integer(tmp_path):
-    import rsiplat_evals_harbor.harbor_weights as hw
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    import multivac_rsi_evals_harbor.harbor_weights as hw
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     options=dict(dataset={},agent={},environment={},proxy={},serve={},harbor_python=sys.executable)
     assert HarborWeightsEvaluation(**options).max_parallel_evaluations==1
     assert HarborWeightsEvaluation(**options,n_concurrent=32).runtime_threads==64
@@ -468,7 +468,7 @@ def test_parallel_evaluations_must_be_a_positive_integer(tmp_path):
 
 
 def test_the_job_runner_protocol_carries_the_configured_runtime_threads(tmp_path):
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     protocol={"dataset":{"path":"d"},"agent":{"name":"terminus-2"},"environment":{"kwargs":{"network":"none"}},
               "n_attempts":4,"n_concurrent":32,"proxy":{},"served_model":"m"}
     scorer=hw.HarborWeightsScorer(None,tmp_path,protocol=protocol,harbor_python=sys.executable,
@@ -481,10 +481,10 @@ def test_the_job_runner_protocol_carries_the_configured_runtime_threads(tmp_path
 def test_harbor_weights_fingerprints_the_candidate_with_the_payload_digest(tmp_path):
     """v02gpu-c2-aime26-20261115d: the final protocol recorded the ArtifactStore digest of the
     selected checkpoint and the run result recomputed payload_digest, so digest_verified was false."""
-    from rsiplat.artifacts import path_identity
-    from rsiplat.monitor import payload_digest
-    from rsiplat.run_result import derive_result
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi.artifacts import path_identity
+    from multivac_rsi.monitor import payload_digest
+    from multivac_rsi.run_result import derive_result
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     run=tmp_path/"run"
     checkpoint=run/"heval/frozen_candidates/eval-r3/output";checkpoint.mkdir(parents=True)
     (checkpoint/"config.json").write_text("{}");(checkpoint/"model.safetensors").write_bytes(b"\0w")
@@ -520,7 +520,7 @@ def test_the_receipt_says_how_many_prompts_the_proxy_cut(tmp_path):
 def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_released(tmp_path,monkeypatch):
     """The serving-lease proxy's records reach the scores; they used to be fetched only at release."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     # The rows the proxy really writes: an answered call carries how it ended
     # and how long it ran, which is how a cap that stopped it is visible later.
     rows=[{"truncated":True,"system_tokens":90,"prompt_tokens":61439,"completion_tokens":4096,
@@ -580,7 +580,7 @@ def test_a_lease_placed_proxys_prompt_counts_are_read_before_its_lease_is_releas
 def test_the_scrub_reports_a_directory_it_cannot_enter_instead_of_skipping_it(tmp_path):
     """rglob swallowed an unlistable directory; a searchless one ended the whole pass."""
     import os
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     if os.geteuid()==0:
         pytest.skip("root enters a mode-000 directory")
     key="Tk9UX0FfUkVBTF9LRVlfanVzdF9hX3Rlc3Rfc3RyaW5n"
@@ -605,7 +605,7 @@ def test_the_scrub_reports_a_directory_it_cannot_enter_instead_of_skipping_it(tm
 def test_the_runner_is_told_which_process_is_its_controller(tmp_path,monkeypatch):
     """Its own session leaves it nothing to recognise the controller by."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     seen={}
     class Compute:
         def put(self,lease,src,dst):pass
@@ -643,7 +643,7 @@ def test_the_runner_is_told_which_process_is_its_controller(tmp_path,monkeypatch
 
 def test_the_summary_says_how_many_calls_ended_at_the_output_cap(tmp_path):
     """The question a larger per-call limit exists to answer, readable from the run directory."""
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     log=tmp_path/"proxy_requests.jsonl"
     log.write_text("".join(json.dumps(row)+"\n" for row in [
         {"finish_reason":"length","completion_tokens":32768,"prompt_tokens":900},
@@ -662,7 +662,7 @@ def test_the_summary_says_how_many_calls_ended_at_the_output_cap(tmp_path):
 def test_the_card_comes_back_even_when_the_scrub_cannot_finish(tmp_path,monkeypatch):
     """A scrub that raises used to skip the release and hold a GPU until the execution wall."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     released=[]
     class Compute:
         def put(self,lease,src,dst):pass
@@ -700,7 +700,7 @@ def test_the_card_comes_back_even_when_the_scrub_cannot_finish(tmp_path,monkeypa
 def _placement_serve(tmp_path,monkeypatch,placement):
     """``_serve``'s argv and the upstream it returns, for one proxy placement."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     calls={}
     class Compute:
         def put(self,lease,src,dst):pass
@@ -722,7 +722,7 @@ def _placement_serve(tmp_path,monkeypatch,placement):
 
 def test_a_worker_placed_proxy_keeps_the_candidate_on_the_workers_loopback(tmp_path,monkeypatch):
     """vLLM takes no credential, so the proxy's key is only worth something if nothing else can reach it."""
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     calls,upstream,public=_placement_serve(tmp_path,monkeypatch,"serving_lease")
     argv=calls["argv"]
     assert argv[argv.index("--host")+1]=="127.0.0.1"
@@ -744,7 +744,7 @@ def test_a_host_placed_proxy_still_needs_the_candidate_on_a_reachable_address(tm
 def test_the_in_lease_probe_reports_what_the_worker_saw(tmp_path):
     """And an unanswered or unrunnable probe is 'not yet', not a verdict."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     class Compute:
         def __init__(self,exit_code,stdout):self.exit_code,self.stdout=exit_code,stdout
         def connect_exec(self,lease,argv,timeout_s):
@@ -760,7 +760,7 @@ def test_the_in_lease_probe_reports_what_the_worker_saw(tmp_path):
 def test_a_backend_that_publishes_its_exec_environment_cannot_hold_the_key(tmp_path):
     """A docker backend writes -e NAME=value into the argv it runs; the key would be public."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     class Compute:
         def put(self,lease,src,dst):raise AssertionError("refused before anything is staged")
         def env_out_of_band(self):return False
@@ -778,7 +778,7 @@ def test_a_backend_that_publishes_its_exec_environment_cannot_hold_the_key(tmp_p
 def test_the_scrub_does_every_file_it_can_and_then_reports_the_rest(tmp_path):
     """One unreadable file used to end the pass and leave the rest holding the key."""
     import os
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     if os.geteuid()==0:
         pytest.skip("root reads a mode-000 file")
     key="Tk9UX0FfUkVBTF9LRVlfanVzdF9hX3Rlc3Rfc3RyaW5n"
@@ -799,7 +799,7 @@ def test_the_scrub_does_every_file_it_can_and_then_reports_the_rest(tmp_path):
 def _serve_argv(tmp_path,monkeypatch,serve):
     """The argv ``_serve`` hands the Host for this ``serve`` configuration."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     calls={}
     class Compute:
         def put(self,lease,src,dst):pass
@@ -830,7 +830,7 @@ def test_without_a_text_only_declaration_the_server_starts_as_before(tmp_path,mo
 
 @pytest.mark.parametrize("declared",[[],["image"],["text","text"],["text","speech"],"text",{"text":1}])
 def test_input_modalities_are_distinct_known_names_with_text_among_them(declared):
-    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    from multivac_rsi_evals_harbor.harbor_weights import input_modality_args
     with pytest.raises(ValueError,match="input_modalities"):
         input_modality_args({"input_modalities":declared})
 
@@ -841,7 +841,7 @@ def test_input_modalities_are_distinct_known_names_with_text_among_them(declared
                                 "--language_model_only","--no_language_model_only","--limit_mm_per_prompt",
                                 "--limit_mm_per_prompt={\"image\":0}","--limit-mm_per-prompt"])
 def test_a_declaration_and_a_modality_flag_in_server_args_are_not_combined(arg):
-    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    from multivac_rsi_evals_harbor.harbor_weights import input_modality_args
     with pytest.raises(ValueError,match="declare one of them"):
         input_modality_args({"input_modalities":["text"],"server_args":[arg]})
     # Undeclared, server_args reach vLLM untouched, as they always have.
@@ -849,7 +849,7 @@ def test_a_declaration_and_a_modality_flag_in_server_args_are_not_combined(arg):
 
 
 def test_an_underscore_in_an_unrelated_flag_or_a_value_is_not_a_modality_flag():
-    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    from multivac_rsi_evals_harbor.harbor_weights import input_modality_args
     serve={"input_modalities":["text"],"server_args":["--gpu_memory_utilization","0.9","--served-model-name",
                                                      "language_model_only"]}
     assert input_modality_args(serve)==["--language-model-only"]
@@ -857,7 +857,7 @@ def test_an_underscore_in_an_unrelated_flag_or_a_value_is_not_a_modality_flag():
 
 @pytest.mark.parametrize("name",["rsibench_aime26_configured.json","rsibench_aime26_harness_configured.json"])
 def test_the_aime26_evaluations_serve_text_only(name):
-    from rsiplat_evals_harbor.harbor_weights import input_modality_args
+    from multivac_rsi_evals_harbor.harbor_weights import input_modality_args
     root=Path(__file__).resolve().parents[1]
     config=json.loads((root/"examples"/"run_configs"/name).read_text())
     serve=config["task_setup"]["options"]["evaluation"]["options"]["serve"]
@@ -869,7 +869,7 @@ def test_the_aime26_evaluations_serve_text_only(name):
                                "--hos","--po","--uds","--ud","--uds=/tmp/s.sock","--hos=0.0.0.0"])
 def test_serve_args_may_not_move_where_the_server_listens(tmp_path,arg):
     """vLLM takes the last value, and server_args comes after: a configured --host would undo the binding."""
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     if arg=="--host_":
         # Not a listener flag, and vLLM reads an underscore as a dash only in an
         # option's own name -- this one is not that option.
@@ -880,14 +880,14 @@ def test_serve_args_may_not_move_where_the_server_listens(tmp_path,arg):
 
 
 def test_an_unrelated_serve_arg_is_left_alone(tmp_path):
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     hw.check_server_args({"server_args":["--gpu-memory-utilization","0.9","--max-num-seqs","8"]})
     hw.check_server_args({})
 
 
 def test_the_configuration_refuses_a_listener_argument_before_anything_runs():
     """Checked where the evaluation is built, so --check-only catches it."""
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     options=dict(agent={"name":"terminus-2","model_name":"openai/candidate"},environment={"type":"brainbox"},
                  proxy={"codec":"/c.py","codec_sha256":"0"*64},harbor_python=sys.executable,
                  dataset={"path":"/p","sha256":"1"*64})
@@ -935,7 +935,7 @@ def test_ending_a_group_takes_the_grandchildren(tmp_path):
     """The runner's own session puts its trials outside any kill aimed at the runner."""
     import os
     import signal
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     process,leader,child=_leader_with_a_child(tmp_path,"leader")
     try:
         sent=hw.end_process_group(os.getpgid(process.pid),grace_s=0.5)
@@ -951,7 +951,7 @@ def test_a_runner_that_times_out_does_not_leave_its_trials_running(tmp_path):
     import os
     import subprocess
     import sys
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     script,pids=tmp_path/"slow.py",tmp_path/"slow.pid"
     script.write_text("import os,subprocess,sys,time\n"
                       "child=subprocess.Popen(['sleep','120'])\n"
@@ -969,7 +969,7 @@ def test_a_runner_that_times_out_does_not_leave_its_trials_running(tmp_path):
 def test_a_probe_that_cannot_run_fails_rather_than_holding_the_card(tmp_path):
     """Waited out, an unrunnable probe costs the whole readiness deadline to learn nothing."""
     from types import SimpleNamespace
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     class Compute:
         answer=SimpleNamespace(exit_code=1,stdout="")
         def connect_exec(self,lease,argv,timeout_s):return self.answer
@@ -1002,8 +1002,8 @@ def test_the_serving_command_owns_the_variables_its_cache_manager_needs(tmp_path
     """A serving image carries no platform package, so the manager it is told to
     import has to be the file the launch stages beside it. A configuration that
     names either variable is refused here rather than overridden at launch."""
-    import rsiplat_evals_harbor.harbor_weights as hw
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
+    import multivac_rsi_evals_harbor.harbor_weights as hw
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
     assert hw.SERVE_ENVIRONMENT_RESERVED==("PYTHONPATH","TRITON_CACHE_MANAGER")
     options=dict(dataset={"path":"/p","sha256":"1"*64},agent={"name":"terminus-2","model_name":"openai/candidate"},
                  environment={"type":"brainbox"},proxy={"codec":"/c.py","codec_sha256":"0"*64},

@@ -12,8 +12,8 @@ import sys
 
 import pytest
 
-from rsiplat.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
-from rsiplat_evals_frameworks.swebench import (
+from multivac_rsi.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
+from multivac_rsi_evals_frameworks.swebench import (
     REPORTED,
     SwebenchAdapter,
     SwebenchConfigurationError,
@@ -234,7 +234,7 @@ def test_the_worker_names_an_unregistered_log_parser(tmp_path):
 
     bare KeyError from inside the library. Found by driving it: the obvious
     'pytest' is not a key; the registered name is 'parse_log_pytest'."""
-    from rsiplat_evals_frameworks.swebench import _WORKER
+    from multivac_rsi_evals_frameworks.swebench import _WORKER
     assert "PARSER_REGISTRY" in _WORKER
     assert "parse_log_pytest" in _WORKER
 

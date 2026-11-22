@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.run_control import (ControlError, clone, controller, launch_inputs,
+from multivac_rsi.run_control import (ControlError, clone, controller, launch_inputs,
                                  plan_launch, stop)
 
 
@@ -40,7 +40,7 @@ def test_a_launch_is_refused_for_a_run_config_that_does_not_exist(site):
 
 
 def test_a_launch_is_refused_where_a_run_already_is(site, monkeypatch):
-    monkeypatch.setattr("rsiplat.run_control.examples", lambda repo=None: ["demo"])
+    monkeypatch.setattr("multivac_rsi.run_control.examples", lambda repo=None: ["demo"])
     (Path(site["runs_root"]) / "taken").mkdir()
     with pytest.raises(ControlError, match="already exists"):
         plan_launch(site, "demo", "taken")
@@ -48,15 +48,15 @@ def test_a_launch_is_refused_where_a_run_already_is(site, monkeypatch):
 
 def test_a_launch_is_refused_where_a_launch_record_already_is(site, monkeypatch):
     """The record outlives a deleted run, and reusing its id would write into it."""
-    monkeypatch.setattr("rsiplat.run_control.examples", lambda repo=None: ["demo"])
+    monkeypatch.setattr("multivac_rsi.run_control.examples", lambda repo=None: ["demo"])
     record(site, "recorded", {"pid": 1})
     with pytest.raises(ControlError, match="launch record"):
         plan_launch(site, "demo", "recorded")
 
 
 def test_a_launch_is_refused_below_the_sites_free_space_floor(site, monkeypatch):
-    monkeypatch.setattr("rsiplat.run_control.examples", lambda repo=None: ["demo"])
-    monkeypatch.setattr("rsiplat.storage.free_bytes", lambda path: 10)
+    monkeypatch.setattr("multivac_rsi.run_control.examples", lambda repo=None: ["demo"])
+    monkeypatch.setattr("multivac_rsi.storage.free_bytes", lambda path: 10)
     site["storage"] = {"min_free_bytes": 1_000_000_000}
     with pytest.raises(ControlError, match="free-space floor"):
         plan_launch(site, "demo", "fresh-run")
@@ -111,7 +111,7 @@ def test_a_run_that_predates_recorded_inputs_cannot_be_repeated(site):
 
 
 def test_recorded_inputs_are_what_a_repeat_launches(site, monkeypatch):
-    record(site, "has-inputs", {"schema_version": "rsiplat.launch_inputs.v1",
+    record(site, "has-inputs", {"schema_version": "multivac_rsi.launch_inputs.v1",
                                 "example": "layered_demo", "patches": ["agent_codex"],
                                 "parent_run": None, "from_node": None}, "launch_inputs.json")
     seen = {}
@@ -120,7 +120,7 @@ def test_recorded_inputs_are_what_a_repeat_launches(site, monkeypatch):
         seen.update({"example": example, "run_id": run_id, **kwargs})
         return {"ok": True}
 
-    monkeypatch.setattr("rsiplat.run_control.launch", fake_launch)
+    monkeypatch.setattr("multivac_rsi.run_control.launch", fake_launch)
     clone(Path("site.json"), site, "has-inputs", "a-repeat", check_only=True)
     assert seen["example"] == "layered_demo" and seen["run_id"] == "a-repeat"
     assert seen["patches"] == ("agent_codex",) and seen["check_only"] is True
@@ -136,7 +136,7 @@ def test_the_launch_script_records_what_it_was_given():
 
 
 def test_the_examples_and_fragments_offered_are_the_ones_on_disk():
-    from rsiplat.run_control import examples, fragments
+    from multivac_rsi.run_control import examples, fragments
     root = Path(__file__).parents[1] / "examples"
     assert set(examples()) == {p.stem for p in (root / "run_configs").glob("*.json")}
     assert set(fragments()) == {p.stem for p in (root / "config_fragments").glob("*.json")}

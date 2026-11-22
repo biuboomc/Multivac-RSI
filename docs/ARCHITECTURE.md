@@ -28,7 +28,7 @@
 | 执行 | `LeaseSpec` 数据类 | 没有 network / mounts / env / privileged 字段，agent 无法表达这些请求 |
 | 执行 | `PolicyGateway.request` | requester=AGENT 时 role 必须在 `agent_requestable`；GPU ≤ role 上限；并发/次数配额；密钥由 `SecretStore` 注入 |
 | 执行 | `Capabilities.unsupported` | 后端声明不满足策略 → `REJECTED(code=capability)`，不降级 |
-| 执行 | `PolicyGateway._merge_env` | agent env 不能覆盖策略 env；`RSIPLAT_* / OPENAI_* / AWS_* / SSH_*` 等前缀直接丢弃 |
+| 执行 | `PolicyGateway._merge_env` | agent env 不能覆盖策略 env；`MULTIVAC_RSI_* / OPENAI_* / AWS_* / SSH_*` 等前缀直接丢弃 |
 | 执行 | `Session._check` | worker 会话命令黑名单，整行 + 每个 token + 每个分段都查；先记账再执行 |
 | 执行 | `ArtifactClient` | agent 只拿 `ArtifactRef`，`resolve()` 不暴露；`add_path` 限于 workspace |
 | 信息 | `TaskSpec.agent_view` | 去掉 `hidden`、`roles`、审计配置 |
@@ -52,7 +52,7 @@ REQUESTED ─► QUEUED ─► PROVISIONING ─► READY ⇄ RUNNING ─► COLL
 
 ## 4. 兼容层契约
 
-见 `src/rsiplat/compute/backend.py` 模块 docstring。要点：
+见 `src/multivac_rsi/compute/backend.py` 模块 docstring。要点：
 
 1. `capabilities()` 必须诚实；网关拒绝而非适配。
 2. `provision(ResolvedLease)` 收到的是 spec + policy 合并后的结果；适配器必须应用它声明支持的全部策略字段，不得自行增加挂载/网络/环境变量。

@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from loopback_ports import spawn_listening_on_a_port_it_owns
-from rsiplat import driver_file_bridge as bridge_module
+from multivac_rsi import driver_file_bridge as bridge_module
 
 
 def _start_relay(config, *, python_flags=()):
@@ -405,7 +405,7 @@ def test_provider_error_facts_keep_only_short_plain_identifiers():
     import io
     from urllib.error import HTTPError
 
-    from rsiplat.agent_driver import upstream_error_facts
+    from multivac_rsi.agent_driver import upstream_error_facts
 
     def refusal(body: bytes):
         return HTTPError("http://provider/v1", 403, "Forbidden", {}, io.BytesIO(body))

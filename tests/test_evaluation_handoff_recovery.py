@@ -1,10 +1,10 @@
 """Recover accepted and lost-ack submissions by observing the original Broker."""
 import pytest
-from rsiplat.host import Host
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.training_action import TrainingAction
-from rsiplat.evaluation_runtime import CommandEvaluationAdapter
-from rsiplat.task_actions import TaskActionError
+from multivac_rsi.host import Host
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter
+from multivac_rsi.task_actions import TaskActionError
 from test_training_evaluation_handoff import connected,evaluate
 from test_training_agent_entry import entry
 from test_configured_training import prepared

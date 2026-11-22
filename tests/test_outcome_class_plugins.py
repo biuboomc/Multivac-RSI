@@ -1,7 +1,7 @@
 """The first evaluation plugins that classify their items: solver checker, checked-plan harness, WildClaw.
 
 Each receipt keeps exactly the metrics it had; beside them, ``metadata["outcomes"]``
-(``rsiplat.outcome_classes``) says which items were measured and which timed
+(``multivac_rsi.outcome_classes``) says which items were measured and which timed
 out, wrote nothing, were rejected or failed, and the mean over the measured ones.
 """
 
@@ -13,10 +13,10 @@ import os
 
 import pytest
 
-from rsiplat import outcome_classes
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat_evals_solvers import plan_harness_backend as plan_module
-from rsiplat_evals_solvers.solver_checker_backend import instance_outcome, instance_score
+from multivac_rsi import outcome_classes
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi_evals_solvers import plan_harness_backend as plan_module
+from multivac_rsi_evals_solvers.solver_checker_backend import instance_outcome, instance_score
 
 import test_plan_harness_evaluation as plan_tests
 import test_solver_checker_evaluation as solver_tests

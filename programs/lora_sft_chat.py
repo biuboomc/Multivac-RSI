@@ -237,7 +237,7 @@ def main():
     for source in model_dir.iterdir():
         if source.is_file() and not source.name.endswith(WEIGHT_SUFFIXES) and not (output / source.name).exists():
             shutil.copy2(source, output / source.name)
-    metadata = {"schema": "rsiplat.lora_sft_chat.v1", "recipe": recipe, "records": len(records),
+    metadata = {"schema": "multivac_rsi.lora_sft_chat.v1", "recipe": recipe, "records": len(records),
                 "examples": len(examples), "skipped": len(skipped), "skipped_reasons": skipped[:50],
                 "lora_target_modules": len(targets), "steps": steps, "wall_s": time.time() - started,
                 "data_sha256": hashlib.sha256(data_path.read_bytes()).hexdigest(),

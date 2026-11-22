@@ -1,4 +1,4 @@
-"""The held-out fingerprint check at train.submit (rsiplat.heldout_guard).
+"""The held-out fingerprint check at train.submit (multivac_rsi.heldout_guard).
 
 A guard that cannot fail proves nothing, so each check is shown to refuse a
 planted held-out row: through a real TrainingAction, before any lease.
@@ -8,8 +8,8 @@ import json
 
 import pytest
 
-from rsiplat.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak, file_fingerprint, record_fingerprints
-from rsiplat.task_actions import TaskActionError
+from multivac_rsi.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak, file_fingerprint, record_fingerprints
+from multivac_rsi.task_actions import TaskActionError
 from test_permitted_libraries import _action, two_libraries  # noqa: F401  (fixture)
 
 IMAGE = bytes(range(256)) * 8  # 2 KiB of distinct-looking bytes standing in for a held-out spectrum
@@ -88,9 +88,9 @@ def test_malformed_records_are_refused(tmp_path, instances, message):
 
 
 def _guarded_action(host, model, launch, tmp_path):
-    from rsiplat.training_runtime import default_training_registry
-    from rsiplat.training_action import TrainingAction
-    from rsiplat.training_launch import configured_training_adapters, configured_training_policies
+    from multivac_rsi.training_runtime import default_training_registry
+    from multivac_rsi.training_action import TrainingAction
+    from multivac_rsi.training_launch import configured_training_adapters, configured_training_policies
     _record(host.run_dir, tmp_path)
     registry = default_training_registry()
     adapters = configured_training_adapters(launch, registry)

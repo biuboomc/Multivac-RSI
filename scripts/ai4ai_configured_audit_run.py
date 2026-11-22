@@ -10,13 +10,13 @@ import sys
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from rsiplat.iteration_stop import IterationStop, budget_mapping
-from rsiplat.run_authority import RunAuthority, SCHEMA_VERSION
-from rsiplat.runner.trace_evidence import validate_native_trace
-from rsiplat.runner.trace_evidence import _decode
-from rsiplat.runner.native_checkpoint import validate_native_checkpoint
-from rsiplat_evals_ai4ai.ai4ai_dpo import validate_receipt, validate_source_patch
-from rsiplat_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays
+from multivac_rsi.iteration_stop import IterationStop, budget_mapping
+from multivac_rsi.run_authority import RunAuthority, SCHEMA_VERSION
+from multivac_rsi.runner.trace_evidence import validate_native_trace
+from multivac_rsi.runner.trace_evidence import _decode
+from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
+from multivac_rsi_evals_ai4ai.ai4ai_dpo import validate_receipt, validate_source_patch
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays
 
 
 def read(path):
@@ -52,7 +52,7 @@ def recovered_agent_root(run, episode, config):
         raise ValueError('recovery episode traverses a symlink')
     request = read(episode / 'request.json')
     agent = config['agent']
-    if (request.get('schema_version') != 'rsiplat.run_resume.v1'
+    if (request.get('schema_version') != 'multivac_rsi.run_resume.v1'
             or request.get('mode') != 'native_checkpoint_new_worker'
             or request.get('input_source') != 'repeat_last_submitted_native_input'
             or request.get('session_id') != agent['session_id']

@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 
 from fakes import TEST_RUNNER_IMAGE
-from rsiplat.agent_cpu import agent_cpu_lease_spec, agent_cpu_argv
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec
-from rsiplat.agent_worker import run_configured_worker
-from rsiplat.compute.lease import ExecResult, Role
+from multivac_rsi.agent_cpu import agent_cpu_lease_spec, agent_cpu_argv
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec
+from multivac_rsi.agent_worker import run_configured_worker
+from multivac_rsi.compute.lease import ExecResult, Role
 
 
 def test_worker_resource_and_interpreter_selection():
@@ -23,7 +23,7 @@ def test_worker_resource_and_interpreter_selection():
 @pytest.mark.parametrize('code,timed_out,stop,ok',[(0,False,'agent',True),(1,False,'turn_error',False),(0,True,'process_timeout',False)])
 def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path,monkeypatch,code,timed_out,stop,ok):
     from dataclasses import replace
-    from rsiplat.compute.backend import NetworkMode
+    from multivac_rsi.compute.backend import NetworkMode
     roles=dict(gpu_host.gateway.task.roles)
     roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
     gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
@@ -50,7 +50,7 @@ def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path
         assert kwargs['session_id']=='run-agent'
         return ExecResult(code,json.dumps({'ok':code==0,'stop':stop})+'\nselected-test-key '+kwargs['gate_token'],
                           'selected-test-key '+kwargs['gate_token'],1,timed_out=timed_out)
-    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_agent_cpu_worker',launch)
     try:
         report=run_configured_worker(gpu_host,spec,worker,stage_dir=tmp_path)
         assert report['ok']==ok and report['stop']==stop
@@ -66,7 +66,7 @@ def test_worker_uses_selected_driver_once_and_redacts_evidence(gpu_host,tmp_path
 
 def test_missing_selected_credential_fails_before_worker_or_gate(gpu_host,tmp_path,monkeypatch):
     from dataclasses import replace
-    from rsiplat.compute.backend import NetworkMode
+    from multivac_rsi.compute.backend import NetworkMode
     roles=dict(gpu_host.gateway.task.roles)
     roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
     gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
@@ -80,7 +80,7 @@ def test_missing_selected_credential_fails_before_worker_or_gate(gpu_host,tmp_pa
 
 def test_configured_driver_cannot_inherit_offline_research_worker(gpu_host,tmp_path):
     from dataclasses import replace
-    from rsiplat.compute.backend import NetworkMode
+    from multivac_rsi.compute.backend import NetworkMode
     # Other research roles keep their original policies; only the selected
     # runtime role is checked. This is an early refusal, never a network fallback.
     roles = dict(gpu_host.gateway.task.roles)
@@ -101,7 +101,7 @@ def test_runtime_agent_role_retains_sealed_compute_ownership():
 
 
 def test_explicit_tcp_only_gate_authentication_and_cleanup(gpu_host,monkeypatch):
-    from rsiplat.agent_gate import call_gate
+    from multivac_rsi.agent_gate import call_gate
     monkeypatch.setenv('RSI_AGENT_GATE_TOKEN','ambient-unused-token')
     gpu_host.start_agent_gate(listen_tcp='tcp://127.0.0.1:0',token='explicit-token',unix_socket=False)
     gate=gpu_host._agent_gate
@@ -114,7 +114,7 @@ def test_explicit_tcp_only_gate_authentication_and_cleanup(gpu_host,monkeypatch)
 
 
 def test_worker_failure_dump_redacts_before_persistence(tmp_path):
-    from rsiplat.agent_cpu import _dump_exec_evidence
+    from multivac_rsi.agent_cpu import _dump_exec_evidence
     result=ExecResult(1,'selected-key gate-token','gate-token selected-key',1)
     _dump_exec_evidence(tmp_path,result,redact_values=('selected-key','gate-token'))
     assert (tmp_path/'exec_stdout.txt').read_text()=='[REDACTED] [REDACTED]'
@@ -122,12 +122,12 @@ def test_worker_failure_dump_redacts_before_persistence(tmp_path):
 
 
 def test_live_evidence_failure_releases_worker_and_redacts_dump(gpu_host,tmp_path,monkeypatch):
-    from rsiplat.agent_cpu import run_agent_cpu_worker
-    from rsiplat.compute.backend import BackendState
+    from multivac_rsi.agent_cpu import run_agent_cpu_worker
+    from multivac_rsi.compute.backend import BackendState
     compute=gpu_host.host_compute()
     monkeypatch.setattr(compute,'exec',lambda *args,**kwargs:ExecResult(0,'custom-key gate-token','custom-key',1))
     def fail(*args,**kwargs): raise RuntimeError('missing live evidence')
-    monkeypatch.setattr('rsiplat.agent_cpu._pull_worker_live_env',fail)
+    monkeypatch.setattr('multivac_rsi.agent_cpu._pull_worker_live_env',fail)
     with pytest.raises(RuntimeError,match='missing live evidence'):
         run_agent_cpu_worker(compute,harness='dsh', prompt='task',image=TEST_RUNNER_IMAGE,evidence_dir=tmp_path,
                              env={'MY_CREDENTIAL':'custom-key','RSI_AGENT_API_KEY_ENV':'MY_CREDENTIAL',
@@ -139,19 +139,19 @@ def test_live_evidence_failure_releases_worker_and_redacts_dump(gpu_host,tmp_pat
 
 def test_relay_requires_worker_unix_socket_capability(monkeypatch):
     import socket
-    from rsiplat.gate_relay import WorkerGateRelay
+    from multivac_rsi.gate_relay import WorkerGateRelay
     monkeypatch.delattr(socket,'AF_UNIX',raising=False)
     with pytest.raises(RuntimeError,match='Unix socket support'):
         WorkerGateRelay('tcp://127.0.0.1:1','test-only-placeholder')
 
 
 def test_runner_classifies_missing_relay_identity_before_harness(tmp_path,monkeypatch,capsys):
-    from rsiplat.runner.main import main
+    from multivac_rsi.runner.main import main
     monkeypatch.setenv('RSI_AGENT_GATE','tcp://127.0.0.1:1')
     monkeypatch.delenv('RSI_AGENT_GATE_TOKEN',raising=False)
     monkeypatch.setenv('RSI_AGENT_TOOL_GATE_TRANSPORT','unix_relay')
     def unexpected(*args):raise AssertionError('Harness must not start without Gate transport')
-    monkeypatch.setattr('rsiplat.runner.main.load_harness',unexpected)
+    monkeypatch.setattr('multivac_rsi.runner.main.load_harness',unexpected)
     assert main(['--harness','dsh','--workdir',str(tmp_path),'--prompt','unused'])==2
     report=json.loads(capsys.readouterr().out.splitlines()[-1])
     assert report['ok'] is False and report['stop']=='gate_transport_error'
@@ -161,8 +161,8 @@ def test_runner_classifies_missing_relay_identity_before_harness(tmp_path,monkey
 def _required_trace_worker(gpu_host, monkeypatch):
     """The setup both snapshot cases share: a required trace and an open role."""
     from dataclasses import replace
-    from rsiplat.compute.backend import NetworkMode
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.compute.backend import NetworkMode
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
     roles = dict(gpu_host.gateway.task.roles)
     roles[Role.AGENT] = replace(roles[Role.AGENT], network=NetworkMode.OPEN)
     gpu_host.gateway.task = replace(gpu_host.gateway.task, roles=roles)
@@ -189,7 +189,7 @@ def _launch_with_lost_trace(*, snapshot):
             # What pull_native_trace_snapshot leaves behind mid-session.
             (native / 'session_evidence_snapshot.tar.gz').write_bytes(b'archive')
             (native / 'snapshot.json').write_text(json.dumps(
-                {'schema_version': 'rsiplat.native_trace_snapshot.v1', 'engine': 'dsh',
+                {'schema_version': 'multivac_rsi.native_trace_snapshot.v1', 'engine': 'dsh',
                  'session_id': kwargs['session_id'], 'archive_sha256': 'f' * 64,
                  'pulled_at': 1700.5, 'archive': 'session_evidence_snapshot.tar.gz',
                  'is_prefix_of_session': True}))
@@ -206,7 +206,7 @@ def test_an_accepted_snapshot_keeps_a_required_session_from_failing(gpu_host, tm
     decision one call later.
     """
     spec, worker = _required_trace_worker(gpu_host, monkeypatch)
-    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_agent_cpu_worker',
                         _launch_with_lost_trace(snapshot=True))
     try:
         report = run_configured_worker(gpu_host, spec, worker, stage_dir=tmp_path)
@@ -230,7 +230,7 @@ def test_an_accepted_snapshot_keeps_a_required_session_from_failing(gpu_host, tm
 def test_without_a_snapshot_a_required_session_still_fails(gpu_host, tmp_path, monkeypatch):
     """The acceptance is not a way out of the requirement."""
     spec, worker = _required_trace_worker(gpu_host, monkeypatch)
-    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_agent_cpu_worker',
                         _launch_with_lost_trace(snapshot=False))
     try:
         report = run_configured_worker(gpu_host, spec, worker, stage_dir=tmp_path)
@@ -253,11 +253,11 @@ def test_the_recorded_report_keeps_the_stop_under_an_evidence_failure(gpu_host,t
     with "evidence_capture_error". The second wrap must keep an agent_stop the
     first one already established, or the real stop is lost again one line later.
     """
-    from rsiplat.agent_cpu import _evidence_marker
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.agent_cpu import _evidence_marker
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
     from dataclasses import replace
-    from rsiplat.compute.backend import NetworkMode
+    from multivac_rsi.compute.backend import NetworkMode
     roles=dict(gpu_host.gateway.task.roles)
     roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
     gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
@@ -276,7 +276,7 @@ def test_the_recorded_report_keeps_the_stop_under_an_evidence_failure(gpu_host,t
         marker=_evidence_marker(died,stop='evidence_capture_error',harness='dsh',
             error='required native trace was not retained',session_id=kwargs['session_id'])
         return ExecResult(1,died.stdout+marker+'\n','',1.0)
-    monkeypatch.setattr('rsiplat.agent_worker.run_agent_cpu_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_agent_cpu_worker',launch)
     try:
         report=run_configured_worker(gpu_host,spec,worker,stage_dir=tmp_path)
         assert report['ok'] is False and report['stop']=='evidence_capture_error'
@@ -291,7 +291,7 @@ def test_the_recorded_report_keeps_the_stop_under_an_evidence_failure(gpu_host,t
 def test_codex_on_a_compute_worker_runs_without_the_bwrap_sandbox_unless_told():
     """v02bfix-b3-20261112a: workspace-write failed every command with
     "bwrap: setting up uid map: Operation not permitted" inside the worker lease."""
-    from rsiplat.agent_worker import compute_worker_engine_env
+    from multivac_rsi.agent_worker import compute_worker_engine_env
     assert compute_worker_engine_env("codex", {"A": "1"}) == {"RSI_CODEX_SANDBOX": "danger-full-access", "A": "1"}
     assert compute_worker_engine_env("codex", {"RSI_CODEX_SANDBOX": "workspace-write"})["RSI_CODEX_SANDBOX"] == "workspace-write"
     assert compute_worker_engine_env("dsh", {"A": "1"}) == {"A": "1"}
@@ -299,9 +299,9 @@ def test_codex_on_a_compute_worker_runs_without_the_bwrap_sandbox_unless_told():
 
 def test_compute_worker_defaults_are_the_engines_declaration_not_a_core_table():
     """The core reads the default off the engine class; an unknown engine adds nothing."""
-    from rsiplat.harness_engine import compute_worker_env
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.harness_engine import compute_worker_env
+    from multivac_rsi.runner.engines import CodexHarness
     assert compute_worker_env("codex") == dict(CodexHarness.compute_worker_env)
     assert compute_worker_env("no-such-engine") == {}
-    import rsiplat.agent_worker as agent_worker
+    import multivac_rsi.agent_worker as agent_worker
     assert not hasattr(agent_worker, "COMPUTE_WORKER_ENGINE_DEFAULTS")

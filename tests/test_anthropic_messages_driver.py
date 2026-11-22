@@ -7,11 +7,11 @@ from urllib.request import Request, urlopen
 import pytest
 from test_driver_stream_budget import frame, gateway
 
-from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
-from rsiplat.declared_driver_bounds import create
-from rsiplat.driver_proxy import DriverStreamProxy
-from rsiplat.driver_requests import DriverUsageUnavailable, openai_usage_tokens
-from rsiplat.runner.engines import ENGINE_CLASSES, ClaudeCodeHarness
+from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+from multivac_rsi.declared_driver_bounds import create
+from multivac_rsi.driver_proxy import DriverStreamProxy
+from multivac_rsi.driver_requests import DriverUsageUnavailable, openai_usage_tokens
+from multivac_rsi.runner.engines import ENGINE_CLASSES, ClaudeCodeHarness
 
 USAGE = {"input_tokens": 20, "cache_creation_input_tokens": 7, "cache_read_input_tokens": 3, "output_tokens": 1}
 
@@ -171,7 +171,7 @@ def test_claude_code_refuses_a_non_messages_driver(tmp_path, monkeypatch):
 
 
 def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_path, monkeypatch):
-    from rsiplat.runner.engines import ClaudeCodeHarness, routes_driver_proxy
+    from multivac_rsi.runner.engines import ClaudeCodeHarness, routes_driver_proxy
     caps = ClaudeCodeHarness().capabilities()
     assert caps.native_trace_export and not caps.open_source
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "codex")
@@ -187,7 +187,7 @@ def test_claude_code_declares_its_licence_trace_export_and_proxy_routing(tmp_pat
 
 
 def test_claude_code_turn_ending_on_a_scoped_proxy_failure_is_retryable(tmp_path, monkeypatch):
-    from rsiplat.runner.driver_errors import proxy_error_kind_from_text
+    from multivac_rsi.runner.driver_errors import proxy_error_kind_from_text
     scope = "ab" * 16
     monkeypatch.setenv("RSI_DRIVER_KEY", "scoped")
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")

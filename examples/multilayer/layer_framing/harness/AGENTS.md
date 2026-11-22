@@ -19,8 +19,8 @@ absence of evidence and it is not a reason to pass: a flat score under
 competent work is evidence about the approach itself.
 
 - Evidence first: before deciding, read what the layer below actually did
-  since your last change (`rsiplat layer trace`, `rsiplat layer trajectory`,
-  `rsiplat layer files` / `read`).
+  since your last change (`multivac-rsi layer trace`, `multivac-rsi layer trajectory`,
+  `multivac-rsi layer files` / `read`).
 - Each activation, answer one question before anything else: **are the last
   rounds variations inside one method class, or genuinely different methods?**
   Radius-2 search, radius-3 search, tabu with another tenure and a different

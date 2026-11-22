@@ -172,7 +172,7 @@ def layout(profile):
 
 
 def run_mode(base, mode, port):
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     workdir = base / mode / "work"
     (workdir / "spectra").mkdir(parents=True)
     (workdir / "spectra/B0.png").write_bytes(png())
@@ -219,8 +219,8 @@ def openable(directory):
 
 
 def run_agent_like(base, mount_root, port, turns=3, escalation_fields="disabled"):
-    from rsiplat.runner.engines import DshHarness
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
+    from multivac_rsi.runner.engines import DshHarness
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
     workdir = base / "work"
     (workdir / "spectra").mkdir(parents=True)
     for turn in range(turns):
@@ -251,7 +251,7 @@ def run_agent_like(base, mount_root, port, turns=3, escalation_fields="disabled"
                 "requests": len(requests), "tools": requests[0]["tools"] if requests else None,
                 "image_parts": sum(len(r["image_parts"]) for r in requests),
                 "tool_results": [t[:160] for r in requests[-1:] for t in r["tool_results"][-2:]],
-                "profile": owner_and_mode(profile), "store_home": owner_and_mode(profile / "rsiplat-attachments"),
+                "profile": owner_and_mode(profile), "store_home": owner_and_mode(profile / "multivac-rsi-attachments"),
                 "sessions_openable": openable(profile / "sessions")})
     finally:
         harness.stop()
@@ -277,9 +277,9 @@ def main():
                "cap_eff": next((l.split()[1] for l in status.splitlines() if l.startswith("CapEff")), None),
                "uid": os.getuid(),
                "links": link_checks(out / "links")}
-    import deepseek_harness, rsiplat
-    from rsiplat.runner.engines import _dsh_runtime_version
-    receipt["dsh_runtime"] = _dsh_runtime_version(); receipt["rsiplat_from"] = str(Path(rsiplat.__file__).parent)
+    import deepseek_harness, multivac_rsi
+    from multivac_rsi.runner.engines import _dsh_runtime_version
+    receipt["dsh_runtime"] = _dsh_runtime_version(); receipt["multivac_rsi_from"] = str(Path(multivac_rsi.__file__).parent)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     receipt["modes"] = []

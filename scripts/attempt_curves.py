@@ -1,6 +1,6 @@
 """Attempt-score and token-score curves of a run or a layer stack, from its own records.
 
-The table comes from ``rsiplat.monitoring.curves`` (the Monitor draws the same
+The table comes from ``multivac_rsi.monitoring.curves`` (the Monitor draws the same
 data as a step chart). Works on a run that is still going.
 
 Usage: python scripts/attempt_curves.py RUN_DIR [--csv OUT.csv] [--plot OUT.png] [--target 0.6]
@@ -13,9 +13,9 @@ from pathlib import Path
 import sys
 
 SOURCE = Path(__file__).resolve().parents[1] / "src"
-if (SOURCE / "rsiplat/monitoring/curves.py").is_file():
+if (SOURCE / "multivac_rsi/monitoring/curves.py").is_file():
     sys.path.insert(0, str(SOURCE))  # the script's own checkout or run snapshot, not another installed copy
-from rsiplat.monitoring.curves import COLUMNS, curves  # noqa: E402
+from multivac_rsi.monitoring.curves import COLUMNS, curves  # noqa: E402
 
 
 def plot(rows: list[dict], path: Path, *, title: str, target: float | None) -> None:

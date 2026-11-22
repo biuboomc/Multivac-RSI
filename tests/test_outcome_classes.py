@@ -3,7 +3,7 @@
 An averaged score hides which of its items were measured: the pKa smoke
 reported 7.20 for two 14.0 penalties (sessions that ran out the hour) and two
 real errors of 0.044 and 0.756. An evaluation plugin records each item's class
-in its receipt (``rsiplat.outcome_classes``); the run's result and both
+in its receipt (``multivac_rsi.outcome_classes``); the run's result and both
 consoles show the counts and the mean over the measured items next to the
 unchanged score, and say ``unclassified`` when a plugin does not report them.
 """
@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import outcome_classes
-from rsiplat.run_facts import read_facts, receipts
-from rsiplat.run_result import _Paths, _receipt
-from rsiplat.runs import Console
+from multivac_rsi import outcome_classes
+from multivac_rsi.run_facts import read_facts, receipts
+from multivac_rsi.run_result import _Paths, _receipt
+from multivac_rsi.runs import Console
 
 from test_runs_console import loop_run, whole_lap, write
 
@@ -118,5 +118,5 @@ def test_both_consoles_print_the_classes_line_and_say_unclassified_when_absent(t
     assert "max_abs_pka_error over the 2 scored: 0.4" in text and "7.2" in text
     assert "not reported by this evaluation (unclassified)" in text
     assert any(ink == "warn" and "2 timeout" in line for line, ink in lines)
-    page = (Path(__file__).resolve().parents[1] / "src/rsiplat/runs_web.py").read_text(encoding="utf-8")
+    page = (Path(__file__).resolve().parents[1] / "src/multivac_rsi/runs_web.py").read_text(encoding="utf-8")
     assert "r.outcome_line" in page

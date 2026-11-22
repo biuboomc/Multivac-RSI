@@ -12,18 +12,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute import scp_profile
-from rsiplat.compute.backend import BackendError
-from rsiplat.compute.containers import (ContainerCommandError, LeaseContainers, NestedContainerOps,
+from multivac_rsi.compute import scp_profile
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.compute.containers import (ContainerCommandError, LeaseContainers, NestedContainerOps,
                                         container_capabilities, redact)
-from rsiplat.compute.lease import ExecResult
-from rsiplat.compute.resolver import ComputeBackendResolver
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.compute.resolver import ComputeBackendResolver
+from multivac_rsi.plugin_reference import resolve
 
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport, _req
 
-REFERENCE = "rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"
+REFERENCE = "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
 
 
 def _ops(results=None):
@@ -106,7 +106,7 @@ def test_lease_containers_redact_real_secrets_and_remove_on_failure():
 
 
 def test_on_lease_refuses_a_device_without_the_container_capabilities():
-    from rsiplat.compute.devices import DeviceRequirementError
+    from multivac_rsi.compute.devices import DeviceRequirementError
     compute = SimpleNamespace(device_capabilities=lambda: frozenset())
     with pytest.raises(DeviceRequirementError, match="compute.container.run"):
         LeaseContainers.on_lease(compute, "lease-1")
@@ -120,7 +120,7 @@ def identity(tmp_path: Path) -> Path:
 
 
 def _device(identity, tmp_path, **options):
-    entry, = resolve("rsiplat.backends", (REFERENCE,))
+    entry, = resolve("multivac_rsi.backends", (REFERENCE,))
     transport = FakeTransport()
     backend = ComputeBackendResolver({entry.name: entry.load()}).create({"backend": "rjob-container", "options": {
         **rjob_site(transport=transport, identity_file=identity, ready_timeout_s=5, poll_interval_s=0.05,
@@ -163,9 +163,9 @@ def test_only_the_host_calls_a_declared_capability_and_only_on_its_lease(tmp_pat
     from dataclasses import replace
 
     from conftest import make_task
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.compute.lease import LeaseSpec, Requester, Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.lease import LeaseSpec, Requester, Role
+    from multivac_rsi.host import Host
 
     seen = []
 
@@ -219,7 +219,7 @@ def test_a_registry_credential_reaches_the_unit_only_on_stdin_and_is_fenced(iden
 
 
 def test_every_daemon_endpoint_lives_in_one_fenced_root_outside_research_writes(identity, tmp_path):
-    from rsiplat.compute.backends import rjob_container
+    from multivac_rsi.compute.backends import rjob_container
 
     backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")
     assert list(backend._containers.docker_bin) == ["docker", "--config", "/var/lib/rsi-docker/client",
@@ -278,7 +278,7 @@ def test_staging_retries_a_dead_transport_but_not_a_unit_failure(identity, tmp_p
     """A transport that dies mid-stream is retried; the unit's own failure is reported at once."""
     import tarfile
 
-    from rsiplat.compute.backends import rjob_container
+    from multivac_rsi.compute.backends import rjob_container
 
     monkeypatch.setattr(rjob_container, "STAGING_BACKOFF_S", (0.0,))
     backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")
@@ -529,7 +529,7 @@ def test_the_device_refuses_bad_hardening_without_the_gateway(change, message):
 
 
 def test_lease_containers_pass_hardening_and_refuse_before_starting():
-    from rsiplat.compute.containers import Tmpfs
+    from multivac_rsi.compute.containers import Tmpfs
     calls = []
 
     def call(capability_id, **arguments):

@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "fewshots-p009-job-shop-ta41",
   "benchmark": "Few Shots p009: Job-shop scheduling, Taillard ta41",
   "ownership": "agent_owned",
@@ -39,7 +39,7 @@
         "gpu": 0,
         "max_concurrent_gpus": 0
       },
-      "backend_api_version": "rsiplat.evaluation_backend.v1",
+      "backend_api_version": "multivac_rsi.evaluation_backend.v1",
       "execution_mode": "async",
       "required_capabilities": [
         "asynchronous"

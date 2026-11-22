@@ -43,7 +43,7 @@
   "primary_object": "epfl6.solver",
   "objects": [
     {
-      "schema_version": "rsiplat.improvement_object.v1",
+      "schema_version": "multivac_rsi.improvement_object.v1",
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
@@ -187,7 +187,7 @@
     }
   ],
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "note": "an upper cycle of one lap per round. Both cycles declare all six positions; the lower one is hill_climb's declaration unchanged. Its change fill holds one operation whose newloop is the entire hill_climb cycle, and that operation covers the upper change and experiment fills because the lower loop is what changes and what experiments one level up. The upper observe fill reads what the lower loop left in the archive. depth is 2; two nestings would be three layers.",
     "positions": {
       "observe": [
@@ -205,7 +205,7 @@
         {
           "name": "lower_loop",
           "newloop": {
-            "schema_version": "rsiplat.loop_structure.v1",
+            "schema_version": "multivac_rsi.loop_structure.v1",
             "note": "the whole rsihub.hill_climb cycle, unchanged, as the newloop of one operation above it.",
             "positions": {
               "observe": [

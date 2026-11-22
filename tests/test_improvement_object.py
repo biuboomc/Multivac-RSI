@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.improvement_object import (
+from multivac_rsi.improvement_object import (
     UNDECLARED_PART,
     LARGE_PART_BYTES,
     DigestMode,
@@ -135,8 +135,8 @@ def test_a_record_written_under_a_retired_role_name_is_refused_not_relabelled():
 
 def test_the_vocabulary_the_monitor_advertises_is_the_role_set():
     """An agent is told which words name a role, so the two cannot drift."""
-    from rsiplat.monitor import Monitor, SubmitRecord
-    from rsiplat.runner import native_gate_tools
+    from multivac_rsi.monitor import Monitor, SubmitRecord
+    from multivac_rsi.runner import native_gate_tools
 
     names = [r.value for r in PartRole]
 
@@ -326,7 +326,7 @@ def test_a_candidate_always_executes_whole(harness_root):
 # holds fixed. Without a caller the whole feature is an empty ledger.
 
 def epfl6_package():
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     return load_task_package(Path(__file__).parents[1] / "examples/task_packages/epfl_lut6_synthesis")
 
 
@@ -359,7 +359,7 @@ def test_the_tasr26_package_declares_its_solver_mutable_and_its_data_and_checker
     a round may change; the instances, splits, baseline references, the
     official checker binary and the checksums are what a score means.
     """
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     package = load_task_package(Path(__file__).parents[1]
                                 / "examples/task_packages/roadef2026_segment_routing")
     declared = {item.object_id: item for item in package.host.improvement_objects}
@@ -374,7 +374,7 @@ def test_the_tasr26_package_declares_its_solver_mutable_and_its_data_and_checker
 
 
 def _declared_object_ids(config_path: Path, config: dict) -> set:
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     package = load_task_package((config_path.parent / config["package"]).resolve())
     return {item.object_id for item in package.host.improvement_objects}
 
@@ -408,8 +408,8 @@ def test_a_config_running_an_adapted_algorithm_binds_an_object_for_it_to_edit():
     seen = []
     for path in sorted(root.glob("*.json")):
         text = path.read_text(encoding="utf-8")
-        if ("rsiplat.loop_operations.rsihub:" not in text
-                and "rsiplat.loop_operations.flashrsi:" not in text):
+        if ("multivac_rsi.loop_operations.rsihub:" not in text
+                and "multivac_rsi.loop_operations.flashrsi:" not in text):
             continue
         config = json.loads(text)
         if not isinstance(config.get("package"), str):
@@ -420,7 +420,7 @@ def test_a_config_running_an_adapted_algorithm_binds_an_object_for_it_to_edit():
 
 
 def test_declared_by_is_stamped_by_the_loader_and_never_read_from_the_file():
-    from rsiplat.improvement_object import load_declarations
+    from multivac_rsi.improvement_object import load_declarations
     row = {"object_id": "o", "kind": "harness",
            "parts": [{"name": "p", "role": "solver", "location": "p", "mutable": True}]}
     assert load_declarations([row], declared_by="algorithm")[0].declared_by == "algorithm"
@@ -445,8 +445,8 @@ def solver_objects(workroot, data_root, *, closed_data=False):
 
 
 def solver_broker(tmp_path, metric="mean_lut_ratio", *, closed_data=False):
-    from rsiplat.adapters import EvaluationReceipt
-    from rsiplat.eval_broker import EvalBroker
+    from multivac_rsi.adapters import EvaluationReceipt
+    from multivac_rsi.eval_broker import EvalBroker
 
     workroot = tmp_path / "work"
     (workroot / "solver").mkdir(parents=True)
@@ -530,7 +530,7 @@ def test_the_round_that_accepts_an_evaluation_records_a_version_of_every_object(
 
 
 def test_a_candidate_that_changed_fixed_data_is_refused_before_it_is_scored(tmp_path):
-    from rsiplat.eval_broker import EvalBrokerError
+    from multivac_rsi.eval_broker import EvalBrokerError
 
     broker, ledger, workroot, data, scored = solver_broker(tmp_path)
     (workroot / "solver/run.sh").write_text("echo first\n", encoding="utf-8")
@@ -632,7 +632,7 @@ def test_the_epfl6_data_object_closes_its_root_and_the_harness_cannot():
 
 def test_a_candidate_that_wrote_where_nothing_is_declared_is_refused_by_the_run(tmp_path):
     """End to end through the Broker, with the path named in the refusal."""
-    from rsiplat.eval_broker import EvalBrokerError
+    from multivac_rsi.eval_broker import EvalBrokerError
 
     broker, ledger, workroot, data, scored = solver_broker(tmp_path, closed_data=True)
     (workroot / "solver/run.sh").write_text("echo first\n", encoding="utf-8")
@@ -649,7 +649,7 @@ def test_a_candidate_that_wrote_where_nothing_is_declared_is_refused_by_the_run(
 
 
 def test_a_declared_object_with_no_bound_root_is_refused_rather_than_left_unversioned(tmp_path):
-    from rsiplat.eval_broker import EvalBroker
+    from multivac_rsi.eval_broker import EvalBroker
 
     package = epfl6_package()
     with pytest.raises(ValueError, match="no root is bound for epfl6-benchmark-data"):
@@ -675,7 +675,7 @@ def _ledger(tmp_path):
 
 
 def _decision(**over):
-    from rsiplat.improvement_object import Decision
+    from multivac_rsi.improvement_object import Decision
     fields = dict(decision_id="L1:a001", object_id="L1:lower_harness",
                   step="L1 activation a001 after round 1", outcome="selected",
                   considered=("v000", "v001"), selected="v001",
@@ -697,7 +697,7 @@ def test_a_decision_records_the_set_the_member_the_grounds_and_its_versions():
     A result says "v001 scored 1.19". It has no room for "v001 was chosen over
     v000, on these grounds", which is the question a trajectory review asks.
     """
-    from rsiplat.improvement_object import Decision
+    from multivac_rsi.improvement_object import Decision
     decision = _decision()
     assert decision.is_decision() is True
     raw = decision.to_dict()
@@ -722,7 +722,7 @@ def test_a_decision_without_grounds_is_refused():
 
 def test_a_pass_with_grounds_is_a_decision_and_a_stall_is_not():
     """Declining, having looked, is a decision; never answering is not."""
-    from rsiplat.improvement_object import DecisionOutcome
+    from multivac_rsi.improvement_object import DecisionOutcome
     declined = _decision(outcome="declined", selected=None,
                          grounds="round 1 is still the best harness; nothing to change")
     assert declined.is_decision() is True and declined.outcome is DecisionOutcome.DECLINED

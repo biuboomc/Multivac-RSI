@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from rsiplat.evidence_kind import EvidenceKind
-from rsiplat.human_step import OutsideDesk, request_from_operation
-from rsiplat.instruction_breakdown import (
+from multivac_rsi.evidence_kind import EvidenceKind
+from multivac_rsi.human_step import OutsideDesk, request_from_operation
+from multivac_rsi.instruction_breakdown import (
     BREAKDOWN_PATH,
     FAITHFULNESS_COMPARISONS,
     FAITHFULNESS_UNCHECKED,
@@ -20,8 +20,8 @@ from rsiplat.instruction_breakdown import (
     read_breakdown,
     write_breakdown,
 )
-from rsiplat.loop_structure import LoopStructure, Performer, Position
-from rsiplat.write_back import WriteBackMode, WriteBackTarget
+from multivac_rsi.loop_structure import LoopStructure, Performer, Position
+from multivac_rsi.write_back import WriteBackMode, WriteBackTarget
 
 INSTRUCTION = ("Get the LUT-6 mapper under the baseline on the held-out instances. "
                "Four CPUs at a time, and finish this evening.")
@@ -166,7 +166,7 @@ def test_an_unknown_direction_is_refused_wherever_it_appears():
 # ----------------------------------------------------------------- rendering
 def test_rendering_touches_only_fields_the_loader_already_accepts():
     base = json.loads(json.dumps({
-        "schema_version": "rsiplat.run_config.v1",
+        "schema_version": "multivac_rsi.run_config.v1",
         "package": "../task_packages/placeholder",
         "run_dir": "/runs/x",
         "compute": {"backend": "rjob", "options": {}},
@@ -192,7 +192,7 @@ def test_rendering_touches_only_fields_the_loader_already_accepts():
 
 def test_the_rendered_configuration_says_nothing_about_where_it_came_from():
     """There is no mode. A run driven this way is an ordinary run."""
-    base = {"schema_version": "rsiplat.run_config.v1", "package": "p", "run_dir": "/r",
+    base = {"schema_version": "multivac_rsi.run_config.v1", "package": "p", "run_dir": "/r",
             "compute": {"backend": "rjob", "options": {}},
             "agent": {"transport": "compute_worker"}}
     rendered = json.dumps(deployed().render(base))
@@ -201,7 +201,7 @@ def test_the_rendered_configuration_says_nothing_about_where_it_came_from():
 
 
 def test_rendering_does_not_mutate_the_base_configuration():
-    base = {"schema_version": "rsiplat.run_config.v1", "package": "p", "run_dir": "/r",
+    base = {"schema_version": "multivac_rsi.run_config.v1", "package": "p", "run_dir": "/r",
             "compute": {"backend": "rjob", "options": {}},
             "agent": {"transport": "compute_worker"}}
     before = json.dumps(base, sort_keys=True)

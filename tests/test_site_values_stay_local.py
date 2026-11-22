@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.site_profile import PROFILE_VALUE_FIELDS, VALUE_PLACEHOLDER
+from multivac_rsi.site_profile import PROFILE_VALUE_FIELDS, VALUE_PLACEHOLDER
 from site_examples import example
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +46,7 @@ HOOK = ROOT / "scripts/hooks/pre-push"
 
 def _check_module():
     path = ROOT / "scripts/site_leak_check.py"
-    spec = importlib.util.spec_from_file_location("rsiplat_site_leak_check", path)
+    spec = importlib.util.spec_from_file_location("multivac_rsi_site_leak_check", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -125,7 +125,7 @@ def _push(repo: Path, remote: Path, *extra: str, config_home: Path | None = None
 
     Pinned because the check reads it: left inherited, every one of these
     assertions would depend on whether the machine running the suite happens to
-    be a deployment. ``<tmp_path>/xdg/rsiplat`` does not exist unless a test
+    be a deployment. ``<tmp_path>/xdg/multivac-rsi`` does not exist unless a test
     makes it, which is the "this machine has no site values" state.
     """
     home = repo.parent / "xdg" if config_home is None else config_home
@@ -156,7 +156,7 @@ def guarded(tmp_path):
 
 
 def test_the_hook_refuses_a_push_that_would_publish_a_site_value(guarded):
-    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
                                     "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
     refused = _push(repo, remote)
@@ -171,7 +171,7 @@ def test_the_hook_refuses_a_push_that_would_publish_a_site_value(guarded):
 
 
 def test_the_hook_lets_a_clean_push_through(guarded):
-    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
                                     "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
                            tracked={"docs/notes.md": "the runs live under {site:rsi_root}\n"})
     done = _push(repo, remote)
@@ -187,13 +187,13 @@ def test_the_hook_lets_through_a_machine_that_records_no_site_values(guarded):
     """
     repo, remote = guarded(profile=None,
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
-    assert not (repo.parent / "xdg/rsiplat").exists(), "the fixture's premise"
+    assert not (repo.parent / "xdg/multivac-rsi").exists(), "the fixture's premise"
     done = _push(repo, remote)
     assert done.returncode == 0, done.stderr + done.stdout
     assert "records no site values" in done.stderr + done.stdout
     # Named explicitly, the same checkout is refused.
     profile = repo.parent / "elsewhere.json"
-    profile.write_text(json.dumps({"schema_version": "rsiplat.site.v1",
+    profile.write_text(json.dumps({"schema_version": "multivac_rsi.site.v1",
                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}}),
                        encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "config", check.PROFILE_CONFIG, str(profile)], check=True)
@@ -214,7 +214,7 @@ def test_the_hook_refuses_when_a_deployments_profile_cannot_be_found(guarded):
     """
     repo, remote = guarded(profile=None,
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
-    (repo.parent / "xdg/rsiplat").mkdir(parents=True)
+    (repo.parent / "xdg/multivac-rsi").mkdir(parents=True)
     refused = _push(repo, remote)
     output = refused.stderr + refused.stdout
     assert refused.returncode != 0, output
@@ -224,7 +224,7 @@ def test_the_hook_refuses_when_a_deployments_profile_cannot_be_found(guarded):
     assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
                           capture_output=True).returncode != 0, "the push went through anyway"
     # Saying so is the way out, and it is the same directory that was the signal.
-    (repo.parent / "xdg/rsiplat" / check.NO_PROFILE_FILE).touch()
+    (repo.parent / "xdg/multivac-rsi" / check.NO_PROFILE_FILE).touch()
     assert _push(repo, remote).returncode == 0
 
 
@@ -234,10 +234,10 @@ def test_a_profile_outside_the_checkout_survives_cleaning_the_checkout(guarded):
     Exactly the sequence that used to disarm the check: put the values where the
     machine keeps them, take ``examples/sites`` away, and push.
     """
-    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
                                     "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
-    home = repo.parent / "xdg/rsiplat"
+    home = repo.parent / "xdg/multivac-rsi"
     home.mkdir(parents=True)
     (home / check.PROFILE_FILE).write_text(
         (repo / "examples/sites/local.json").read_text(encoding="utf-8"), encoding="utf-8")
@@ -292,7 +292,7 @@ def test_the_hook_refuses_a_push_whose_history_carries_a_value_under_a_clean_tip
     A value added and then taken out again leaves a clean checkout and a commit
     that still names the site, and that commit is what travels.
     """
-    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
                                     "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
                            tracked={"docs/notes.md": "placeholder\n"})
     notes = repo / "docs/notes.md"
@@ -312,7 +312,7 @@ def test_the_hook_refuses_a_push_whose_history_carries_a_value_under_a_clean_tip
 
 def test_history_scan_ignores_what_the_remote_already_has(guarded):
     """Only this push's own commits are its responsibility."""
-    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
                                     "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
                            tracked={"docs/notes.md": "the runs live under /srv/deployment-seventeen/rsi\n"})
     assert _push(repo, remote, "--no-verify").returncode == 0
@@ -353,7 +353,7 @@ def test_vendoring_the_hook_survives_a_branch_that_does_not_carry_it(tmp_path):
                           capture_output=True, text=True).stdout.strip()
     assert Path(hook).is_file(), hook
     profile = tmp_path / "elsewhere.json"
-    profile.write_text(json.dumps({"schema_version": "rsiplat.site.v1",
+    profile.write_text(json.dumps({"schema_version": "multivac_rsi.site.v1",
                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}}),
                        encoding="utf-8")
     subprocess.run(["git", "-C", str(other), "config", check.PROFILE_CONFIG, str(profile)], check=True)
@@ -379,7 +379,7 @@ def test_the_hook_refuses_rather_than_run_a_check_that_cannot_see_history(guarde
     the working tree instead and reported it clean -- so a leaking commit under
     a clean tip was let through.
     """
-    repo, remote = guarded(profile={"schema_version": "rsiplat.site.v1",
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
                                     "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
                            tracked={"docs/notes.md": "the runs live under {site:rsi_root}\n"})
     (repo / "scripts/site_leak_check.py").write_text(
@@ -590,7 +590,7 @@ def test_the_shape_scan_reports_with_no_site_profile_at_all(tmp_path):
     repo = _repo(tmp_path / "repo", profile=None,
                  tracked={"docs/note.md": "the worker answers on 10.102.3.4:8060\n"})
     environment = dict(os.environ, XDG_CONFIG_HOME=str(tmp_path / "xdg"),
-                       RSIPLAT_SITE_PROFILE="")
+                       MULTIVAC_RSI_SITE_PROFILE="")
     done = subprocess.run([sys.executable, str(ROOT / "scripts/site_leak_check.py"), str(repo)],
                           capture_output=True, text=True, env=environment)
     assert done.returncode == 1, done.stdout

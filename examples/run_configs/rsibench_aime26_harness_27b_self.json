@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsibench_aime_self27b",
   "run_dir": "{site:rsi_root}/runs/aime26-h27b-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -111,8 +111,8 @@
               "cpu": "1",
               "memory": "2Gi",
               "lifecycle_minutes": 120,
-              "template_prefix": "rsiplat-harbor",
-              "sandbox_prefix": "rsiplat-aime26",
+              "template_prefix": "multivac-rsi-harbor",
+              "sandbox_prefix": "multivac-rsi-aime26",
               "network": "none",
               "api_base_env": "RSI_BRAINBOX_API_BASE"
             }
@@ -142,9 +142,9 @@
             "port": 8000,
             "ready_timeout_s": 5400,
             "environment": {
-              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
-              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
-              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+              "TRITON_CACHE_DIR": "/tmp/multivac-rsi-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/multivac-rsi-cache",
+              "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-cache/vllm"
             },
             "triton_cache_manager": "same_directory"
           },
@@ -257,7 +257,7 @@
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "reference id generation_harness (the gen0 harness this run was seeded with)",
-          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async",
           "sampling_bounds": {
             "temperature": [
               0.0,
@@ -397,11 +397,11 @@
       "environment": {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "HF_HOME": "/tmp/rsiplat-hf-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       }
     }

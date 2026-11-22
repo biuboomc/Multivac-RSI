@@ -36,8 +36,8 @@ import time
 from typing import Iterator, Mapping, Sequence
 import uuid
 
-from rsiplat.compute.containers import ContainerCommandError
-from rsiplat.declared_driver_bounds import MAX_INLINE_IMAGE_BYTES
+from multivac_rsi.compute.containers import ContainerCommandError
+from multivac_rsi.declared_driver_bounds import MAX_INLINE_IMAGE_BYTES
 
 from .unit_loop import (
     RESULT_MARKER,
@@ -47,7 +47,7 @@ from .unit_loop import (
 
 
 TARGET_RUNTIME = "osworld"
-TASK_PROFILE_SCHEMA = "rsiplat.osworld.task-profile.v1"
+TASK_PROFILE_SCHEMA = "multivac_rsi.osworld.task-profile.v1"
 UPSTREAM_REPOSITORY = "https://github.com/xlang-ai/OSWorld.git"
 UPSTREAM_COMMIT = "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
 _PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json",
@@ -68,7 +68,7 @@ _RELAY_LOG_PATH = _WORK_ROOT + "/relay.log"
 _VM_DISK = "/System.qcow2"
 _NETWORKS = frozenset({"default", "none"})
 #: One record per task, in the round's own evaluation directory.
-TASK_RECORD_SCHEMA = "rsiplat.osworld.task-record.v1"
+TASK_RECORD_SCHEMA = "multivac_rsi.osworld.task-record.v1"
 
 #: What a trajectory directory may contain once it is out of the unit. The unit
 #: writes ``step-000.png`` and ``step-000.json``; anything else in there did not
@@ -200,11 +200,11 @@ class RunnerSettings:
     #: evaluator gold files) and the VM guest (a task may install packages in
     #: it, as upstream's own VMs, which have the internet, allow). ``None``, the
     #: default, is no egress. ``{"proxy": URL, "no_proxy": [...]}`` from the
-    #: run config, normally ``{site:...}``; see :mod:`rsiplat.compute.egress`.
+    #: run config, normally ``{site:...}``; see :mod:`multivac_rsi.compute.egress`.
     egress: object = None
 
     def __post_init__(self) -> None:
-        from rsiplat.compute.egress import EgressProxy
+        from multivac_rsi.compute.egress import EgressProxy
 
         if not isinstance(self.egress, EgressProxy):
             object.__setattr__(self, "egress", EgressProxy.from_config(self.egress))
@@ -449,7 +449,7 @@ EGRESS_SETUP_TYPE = "download"
 
 def host_of(url_or_host: str) -> str:
     """The host part of a URL, read the way the proxy environment reads it."""
-    from rsiplat.compute.egress import host_of as _host_of
+    from multivac_rsi.compute.egress import host_of as _host_of
 
     return _host_of(url_or_host)
 
@@ -854,7 +854,7 @@ def write_task_record(directory: str | Path, record: Mapping[str, object]) -> bo
 class OsWorldUnitRunner:
     """One candidate's tasks on one container-device lease: a loop container and a fresh VM per task.
 
-    ``containers`` is the lease's :class:`rsiplat.compute.containers.LeaseContainers`;
+    ``containers`` is the lease's :class:`multivac_rsi.compute.containers.LeaseContainers`;
     the device, its daemon, output redaction and container cleanup are the
     platform's. This runner only says which images, files and commands one
     OSWorld task needs.
@@ -889,7 +889,7 @@ class OsWorldUnitRunner:
 
     def _start_relay(self, loop: str, endpoint: DriverEndpoint) -> None:
         """The platform's shared-file relay on the loop container's loopback."""
-        from rsiplat.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
+        from multivac_rsi.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
 
         secrets = _secrets(endpoint)
         config = relay_config(root=_BRIDGE_PATH, api_key=endpoint.api_key, operation=endpoint.operation,

@@ -7,9 +7,9 @@
 在能够访问运行目录的机器安装当前平台，然后：
 
 ```bash
-rsiplat-monitor --config examples/monitor_config.json --port 8765
+multivac-rsi-monitor --config examples/monitor_config.json --port 8765
 # 或直接选择一个或多个运行目录的父目录
-python -m rsiplat.monitoring.server --runs-root /path/to/runs --port 8765
+python -m multivac_rsi.monitoring.server --runs-root /path/to/runs --port 8765
 ```
 
 仅绑定127.0.0.1，远端使用SSH隧道：
@@ -25,7 +25,7 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 - 汇总指定roots中的运行，按任务/运行名称查找，筛选在线或需关注；每3秒刷新，暂停只影响画面。
 - 最近动作流与单运行摘要，关联attempt、角色、租约及原事件文件位置。
 - 外部评测曲线与逐个回执详情：按evaluator指纹、split、phase、metric分组。零分保留；没有分数不伪造；缺轮次不连线；缺协议/split时仅画独立点。指标单位、方向通过配置选择。
-- 改进阶梯图：选中一个运行时，对它所在的整个层级栈（单层运行就是它自己）画“当前最佳分 vs 提交时全栈累计Token”。每次刷新最佳的点标注Agent提交评测时自己写的`rationale`第一句，未刷新的候选画成×，已提交未出分的画成空心点（评测失败单独着色），上层每次激活的决定（提交修改/看过不改）按层画在底部，悬停或下方列表可读全文和`changed_surface`。数据与`scripts/attempt_curves.py`同源（`rsiplat.monitoring.curves`）：分数取最底层运行的评测，Token取栈内所有`ledger.jsonl`中提交时刻已结算的量，上层决定取各层`control/layer/activations.jsonl`。优劣方向优先用配置`metrics.<id>.direction`，否则用运行task spec里`run_intent.evaluation`声明的方向；都没有时只画分数点、不画阶梯。标注不调用LLM。
+- 改进阶梯图：选中一个运行时，对它所在的整个层级栈（单层运行就是它自己）画“当前最佳分 vs 提交时全栈累计Token”。每次刷新最佳的点标注Agent提交评测时自己写的`rationale`第一句，未刷新的候选画成×，已提交未出分的画成空心点（评测失败单独着色），上层每次激活的决定（提交修改/看过不改）按层画在底部，悬停或下方列表可读全文和`changed_surface`。数据与`scripts/attempt_curves.py`同源（`multivac_rsi.monitoring.curves`）：分数取最底层运行的评测，Token取栈内所有`ledger.jsonl`中提交时刻已结算的量，上层决定取各层`control/layer/activations.jsonl`。优劣方向优先用配置`metrics.<id>.direction`，否则用运行task spec里`run_intent.evaluation`声明的方向；都没有时只画分数点、不画阶梯。标注不调用LLM。
 - 分页读取平台事件或原生归档，使用原事件字段；归档成员进行摘要核验。历史脱敏归档明确标注，不能还原成无损原件。
 - 新配置运行自动写控制进程心跳、缓存资源状态及总流程结果。Agent会话结束不等于终评结束。心跳过期是未知，不推断进程停止。
 - 资源页显示缓存租约状态和申请形状，未测量的GPU利用率/显存显示未知。没有额外GPU探测、API请求或调度器操作。
@@ -52,14 +52,14 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 
 ## 命令原文与脱敏：屏幕上的内容不能当作可以外传的
 
-运行控制台（`python3 -m rsiplat.runs` 和它的网页版）显示平台在租约会话里执行的命令原文，`rsiplat.activity` 的时间线还显示 Agent 调用工具时给的参数原文。
-这两处显示之前都先经过 `rsiplat.redaction`，但**这层脱敏是部分的**：它挡住的是常见写法，挡不住所有写法。
-**本页这个 Monitor 的原始记录页不经过这一层**：分页读取的平台事件和原生会话存档按存下来的原样显示。原生存档在留存时怎么处理，看运行配置 `agent.evidence.trace_content`（存档清单的 `sanitized` 字段记着是哪一种）：默认 `original` 保留会话记录的原字节，只按值替换运行传入的已知凭据（次数记在 `redacted_credentials`）；显式选 `sanitized` 时（`rsiplat.runner.trace_evidence`），另外把形如 `sk-…` 的串和 `Bearer …` 换掉，并把键名含 `api_key`、`authorization`、`password`、`secret` 或以独立一段 `token` 结尾的 JSON 字段整值换掉——这也是一条按名字的规则，但只看 JSON 字段的键，不看命令行里的赋值、选项和请求头，比下面这一层窄。
+运行控制台（`python3 -m multivac_rsi.runs` 和它的网页版）显示平台在租约会话里执行的命令原文，`multivac_rsi.activity` 的时间线还显示 Agent 调用工具时给的参数原文。
+这两处显示之前都先经过 `multivac_rsi.redaction`，但**这层脱敏是部分的**：它挡住的是常见写法，挡不住所有写法。
+**本页这个 Monitor 的原始记录页不经过这一层**：分页读取的平台事件和原生会话存档按存下来的原样显示。原生存档在留存时怎么处理，看运行配置 `agent.evidence.trace_content`（存档清单的 `sanitized` 字段记着是哪一种）：默认 `original` 保留会话记录的原字节，只按值替换运行传入的已知凭据（次数记在 `redacted_credentials`）；显式选 `sanitized` 时（`multivac_rsi.runner.trace_evidence`），另外把形如 `sk-…` 的串和 `Bearer …` 换掉，并把键名含 `api_key`、`authorization`、`password`、`secret` 或以独立一段 `token` 结尾的 JSON 字段整值换掉——这也是一条按名字的规则，但只看 JSON 字段的键，不看命令行里的赋值、选项和请求头，比下面这一层窄。
 所以这些屏幕上的命令、参数、时间线和原始记录**都不应该被当作可以截图、复制给别人的内容**；要外传，先自己看一遍。
 
 脱敏有两条规则管凭据，另有一条管地址（见下面「地址」）。
 
-**按值。** 去掉渲染进程**自己**持有的每一个密钥值（`rsiplat.failure_text.secret_values()`：读的是控制台这个进程的环境），出现在哪里都去掉。
+**按值。** 去掉渲染进程**自己**持有的每一个密钥值（`multivac_rsi.failure_text.secret_values()`：读的是控制台这个进程的环境），出现在哪里都去掉。
 控制台不是控制器，通常不持有运行自己的密钥，所以这一条对运行的密钥往往什么都不做。
 
 **按名字。** 一个位置的名字说它装的是凭据或网络代理，就把那个位置上的值换成 `[REDACTED]`。
@@ -68,7 +68,7 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 `curl -u` / `curl --user` 的密码部分，和 URL 里 `user:密码@` 的密码部分。一个值里面的位置（`RUN="API_KEY=..."`、`--build-arg HF_TOKEN=...`）也读。
 名字怎么判：按 `_`、`-`、`.` 和大小写交界拆成几段，
 - 最后一段是 `key`、`token`、`secret`、`password`、`passwd`、`credential(s)`、`auth`、`authorization`、`bearer`、`apikey`，或者以 `password`、`passwd`、`token`、`secret`、`apikey`、`credential` 结尾（`PGPASSWORD`）——是凭据；
-  但 `key` / `token` 前面那一段若在**已知无害名单**里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在 `rsiplat.redaction.BENIGN_BEFORE`），不算；单独一个小写的 `key` 也不算。
+  但 `key` / `token` 前面那一段若在**已知无害名单**里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在 `multivac_rsi.redaction.BENIGN_BEFORE`），不算；单独一个小写的 `key` 也不算。
   名字里别的哪一段说了秘密（`secret`、`private`、`password`、`api`、`access` ……，如 `secret_cache_key`），无害名单不放行。
   最后一段是 `key` / `token`、而前一段不在名单里的，一律算：`RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY`、一个没人见过的 `FOO_KEY` 都会被遮（复数 `keys` / `tokens` 不在此列，见下）；
 - 最后一段以 `pwd` 结尾、前面还有别的段（`MYSQL_PWD`、`DB_PWD`、`DB_OLD_PWD`）是密码；只有整个名字就是「目录词 + `pwd`」（`OLD_PWD`、`PREV_PWD`，目录词 12 个，在 `PWD_PLACES`）或单独的 `PWD`、`OLDPWD` 时才当目录，不算；
@@ -93,13 +93,13 @@ ssh -N -L 8765:127.0.0.1:8765 control-host
 每族的例子和读它的界面默认折叠什么，写在 [活动时间线 · 送上屏的输出和文字里，什么仍然可见](ACTIVITY.md#送上屏的输出和文字里什么仍然可见)。
 
 **地址。** 和凭据分开的一类，计数也分开（时间线摘要 `masked.addresses`，按「显示成了什么」计）。命令、参数、错误文字都过这一条：
-- **站点自己的地址按值换名字。** 控制台读本机的站点配置（`rsiplat.site_profile.find_profiles`，git 忽略的那份），里面每个是地址的值——URL、`[user@]host[:port]`、逗号分隔列表里的每一项、镜像引用的仓库主机——在屏幕上显示成仓库里写它的那个占位：整个值显示成 `{site:NAME}`，值里面的主机显示成 `{site:NAME:host}`。路径、文件名不算地址。只按完整的词替换（`ctl.example.test.other` 不动）。一个只装着 `{site:…}` 的代理位置不再被遮成 `[REDACTED]`：看的人能知道是哪一个配置项。
+- **站点自己的地址按值换名字。** 控制台读本机的站点配置（`multivac_rsi.site_profile.find_profiles`，git 忽略的那份），里面每个是地址的值——URL、`[user@]host[:port]`、逗号分隔列表里的每一项、镜像引用的仓库主机——在屏幕上显示成仓库里写它的那个占位：整个值显示成 `{site:NAME}`，值里面的主机显示成 `{site:NAME:host}`。路径、文件名不算地址。只按完整的词替换（`ctl.example.test.other` 不动）。一个只装着 `{site:…}` 的代理位置不再被遮成 `[REDACTED]`：看的人能知道是哪一个配置项。
 - **私网、共享（CGNAT）、链路本地的 IPv4 一律遮。** 10/8、172.16/12、192.168/16、100.64/10、169.254/16 里的地址显示成 `[ADDRESS]`，**端口留着**（`[ADDRESS]:22` 仍然看得出是 ssh）。回环、`0.0.0.0` 不遮；前后紧挨着数字或点的不当地址（`1.10.0.0.1` 这种版本号整个不动）。
 - **站点没声明的公网地址原样显示。** 平台分不出「本站自己的公网地址」和任何别的公网地址，遮所有 IPv4 又会误伤版本号和测试数据；要遮它，把它写进站点配置。
 - **IPv6 地址和内部主机名不按形状遮。** 形状规则只认 IPv4；`*.svc`、`*.cluster.local` 和各家的内部域名没有可靠的形状，按形状遮会误伤代码里的普通名字。它们只有写进站点配置才按值遮。
 - **站点配置的键名会显示在屏幕上**（`{site:NAME}` 的 `NAME`）。仓库里的配置用的键名本来就是公开的（在 `examples/sites/example.json` 里），但 `values` 可以起任意键名：别把主机名、人名或别的部署信息写进键名。
 - 找不到站点配置时只做形状那一条，并在摘要里写明（`masked.site_addresses`：`loaded`、`none on this machine`、`profile missing`、`unreadable (…)`），不默默少遮。
-- Monitor 本页的原始记录页不经过这一条（同上，Monitor 不用 `rsiplat.redaction`）。
+- Monitor 本页的原始记录页不经过这一条（同上，Monitor 不用 `multivac_rsi.redaction`）。
 
 ## API
 

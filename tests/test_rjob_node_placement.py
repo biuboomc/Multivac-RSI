@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.lease import ExecResult
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.lease import ExecResult
 
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport, _req

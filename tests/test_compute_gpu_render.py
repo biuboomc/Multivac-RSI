@@ -11,21 +11,21 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import make_task
-from rsiplat.compute import scp_profile
-from rsiplat.compute.backend import BackendError, BackendState, Handle
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backends.rjob_gpu_render import (EGL_PROBE, RENDER_ENV, RjobGpuRenderBackend,
+from multivac_rsi.compute import scp_profile
+from multivac_rsi.compute.backend import BackendError, BackendState, Handle
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backends.rjob_gpu_render import (EGL_PROBE, RENDER_ENV, RjobGpuRenderBackend,
                                                      parse_power_sample)
-from rsiplat.compute.devices import DeviceRequirementError, validate_devices
-from rsiplat.compute.lease import ExecResult, Role
-from rsiplat.compute.resolver import ComputeBackendResolver
-from rsiplat.host import Host
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.compute.devices import DeviceRequirementError, validate_devices
+from multivac_rsi.compute.lease import ExecResult, Role
+from multivac_rsi.compute.resolver import ComputeBackendResolver
+from multivac_rsi.host import Host
+from multivac_rsi.plugin_reference import resolve
 
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport, _req
 
-REFERENCE = "rjob-gpu-render = rsiplat.compute.backends.rjob_gpu_render:RjobGpuRenderBackend"
+REFERENCE = "rjob-gpu-render = multivac_rsi.compute.backends.rjob_gpu_render:RjobGpuRenderBackend"
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def identity(tmp_path: Path) -> Path:
 
 
 def _device(identity, tmp_path, **options):
-    entry, = resolve("rsiplat.backends", (REFERENCE,))
+    entry, = resolve("multivac_rsi.backends", (REFERENCE,))
     transport = FakeTransport()
     backend = ComputeBackendResolver({entry.name: entry.load()}).create({"backend": "rjob-gpu-render", "options": {
         **rjob_site(transport=transport, identity_file=identity, ready_timeout_s=5, poll_interval_s=0.05,
@@ -85,7 +85,7 @@ def test_the_device_refuses_unsafe_declarations(identity, tmp_path):
 
 
 def test_preflight_refuses_a_role_needing_egl_on_a_backend_without_it(tmp_path, monkeypatch):
-    monkeypatch.setattr("rsiplat.compute.backends.local.detect_host_devices", lambda: frozenset())
+    monkeypatch.setattr("multivac_rsi.compute.backends.local.detect_host_devices", lambda: frozenset())
     task = make_task(strict=False, train_gpu=0)
     roles = dict(task.roles)
     roles[Role.WORKER] = replace(roles[Role.WORKER], devices=("egl",))
@@ -184,8 +184,8 @@ def test_host_data_dirs_are_mounted_at_their_host_paths(identity, tmp_path):
 
 def test_every_command_carries_the_render_environment(identity, tmp_path, monkeypatch):
     """ssh sessions do not inherit the pod environment, so the device adds it to each command."""
-    from rsiplat.compute.backends import rjob_rlaunch
-    from rsiplat.compute.backends.rjob_gpu_render import with_render_env
+    from multivac_rsi.compute.backends import rjob_rlaunch
+    from multivac_rsi.compute.backends.rjob_gpu_render import with_render_env
     backend, _ = _device(identity, tmp_path)
     seen = {}
     monkeypatch.setattr(rjob_rlaunch.RjobRlaunchBackend, "run_trusted",

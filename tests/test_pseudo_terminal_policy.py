@@ -1,6 +1,6 @@
 import pytest
 
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
 
 
@@ -30,7 +30,7 @@ def test_pseudo_terminal_devices_are_explicit_and_do_not_expand_filesystem_roots
 
 def test_granting_a_terminal_leaves_the_default_policy_alone():
     """The option edits this backend's copy, not the module-level default."""
-    from rsiplat.compute.backends import rjob_rlaunch
+    from multivac_rsi.compute.backends import rjob_rlaunch
 
     default = list(rjob_rlaunch._DEFAULT_PROCESS_BOUNDARY['writable_devices'])
     RjobRlaunchBackend(**rjob_site(pseudo_terminal_devices=True))

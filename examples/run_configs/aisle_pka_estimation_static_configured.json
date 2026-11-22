@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/aisle_pka_estimation_static",
   "run_dir": "{site:rsi_root}/runs/aisle-pka-static-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -161,7 +161,7 @@
           "candidate_kind": "solver_program",
           "source": "/workspace/mount_space/solver",
           "scratch": "/workspace/mount_space/scratch",
-          "submission": "rsiplat eval submit-attempt --kind solver_program --path solver --async"
+          "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
         },
         "observations": {
           "sealed": [

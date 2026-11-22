@@ -17,20 +17,20 @@ args=parser.parse_args()
 if args.sdk_path:sys.path.insert(0,str(args.sdk_path.resolve()))
 
 from deepseek_harness import DeepSeekHarness
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseSpec,Role
-from rsiplat.driver_service import register_driver_service
-from rsiplat.driver_transport import configured_driver_transport,SCOPE_ENV
-from rsiplat.host import Host
-from rsiplat.runner.driver_errors import proxy_error_kind
-from rsiplat.runner.engines import _dsh_compatible_provider_patch
-from rsiplat.runner.harness import HarnessCapabilities
-from rsiplat.runner.native_checkpoint import export_native_checkpoint,validate_native_checkpoint
-from rsiplat.runner.trace_evidence import TraceSource
-from rsiplat.spec import TaskSpec,BudgetSpec,ComputeMode,FeedbackGranularity,dev_open_role_table
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseSpec,Role
+from multivac_rsi.driver_service import register_driver_service
+from multivac_rsi.driver_transport import configured_driver_transport,SCOPE_ENV
+from multivac_rsi.host import Host
+from multivac_rsi.runner.driver_errors import proxy_error_kind
+from multivac_rsi.runner.engines import _dsh_compatible_provider_patch
+from multivac_rsi.runner.harness import HarnessCapabilities
+from multivac_rsi.runner.native_checkpoint import export_native_checkpoint,validate_native_checkpoint
+from multivac_rsi.runner.trace_evidence import TraceSource
+from multivac_rsi.spec import TaskSpec,BudgetSpec,ComputeMode,FeedbackGranularity,dev_open_role_table
 
 run=args.output_root.resolve()/('managed-driver-stop-'+uuid.uuid4().hex[:10]);run.mkdir()
 task=TaskSpec('managed-driver-stop',run.name,'Fixed service-stop infrastructure diagnostic','infrastructure',
@@ -42,13 +42,13 @@ try:
     plugins=run/'diagnostic_plugin';plugins.mkdir()
     (plugins/'stop_diagnostic_bounds.py').write_text('''class Bound:
     def capabilities(self):
-        return {'version':'rsiplat.driver_bound.v1','enforced_total_tokens':True,'protocols':['chat_completions']}
+        return {'version':'multivac_rsi.driver_bound.v1','enforced_total_tokens':True,'protocols':['chat_completions']}
     def bound_request(self,*args): raise AssertionError('stopped service must refuse before admission')
 def create(**kwargs): return Bound()
 ''')
     dist=plugins/'stop_diagnostic_bounds-0.0.0.dist-info';dist.mkdir()
     (dist/'METADATA').write_text('Metadata-Version: 2.1\nName: stop-diagnostic-bounds\nVersion: 0.0.0\n')
-    (dist/'entry_points.txt').write_text('[rsiplat.driver_bounds]\nstop-diagnostic = stop_diagnostic_bounds:create\n')
+    (dist/'entry_points.txt').write_text('[multivac_rsi.driver_bounds]\nstop-diagnostic = stop_diagnostic_bounds:create\n')
     sys.path.insert(0,str(plugins))
     compute=host.host_compute();lease=compute.request(LeaseSpec(Role.DEPLOY,'local-unused-model',120,gpu=0))
     compute.wait(lease,'READY',timeout_s=10)
@@ -62,7 +62,7 @@ def create(**kwargs): return Bound()
         patch=_dsh_compatible_provider_patch(profile,base_url=binding.spec.driver.base_url,model=driver.model,
             max_tokens=128000,timeout_s=60,output_limit_parameter='max_tokens')
         with DeepSeekHarness(cwd=str(run),dsh_home=str(profile),base_url=binding.spec.driver.base_url,
-            api_key=binding.credential,provider='rsiplat-compatible',model=driver.model,max_tokens=128000,
+            api_key=binding.credential,provider='multivac-rsi-compatible',model=driver.model,max_tokens=128000,
             request_timeout_seconds=60,patches=(str(patch),),
             env={'NO_PROXY':'localhost,127.0.0.1','no_proxy':'localhost,127.0.0.1',
                 'DSH_PERMISSION_MODE':'danger-full-access','DSH_APPROVAL_POLICY':'never'}) as sdk:

@@ -3,8 +3,8 @@ import json
 from pathlib import Path
 import pytest
 
-from rsiplat.candidate import Candidate,CandidateKind
-from rsiplat.inference_runtime import inference_adapter_from_config
+from multivac_rsi.candidate import Candidate,CandidateKind
+from multivac_rsi.inference_runtime import inference_adapter_from_config
 from test_configured_training import prepared
 
 
@@ -86,7 +86,7 @@ def test_undeclared_items_format_never_allocates(batch,payload):
 
 
 def test_plugin_input_contract_detaches_from_caller():
-    from rsiplat.inference import InferenceCapabilities
+    from multivac_rsi.inference import InferenceCapabilities
     contract={'format':'json','schema':{'required':['items']}}
     caps=InferenceCapabilities('custom',frozenset({'custom'}),input_contract=contract)
     contract['schema']['required'].append('secret')

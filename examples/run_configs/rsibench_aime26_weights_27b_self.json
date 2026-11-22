@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsibench_aime_self27b",
   "run_dir": "{site:rsi_root}/runs/aime26-w27b-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -121,10 +121,10 @@
       "env": {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "HF_HOME": "/tmp/rsiplat-hf-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache"
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache"
       },
       "triton_cache_manager": "same_directory"
     },
@@ -154,7 +154,7 @@
             "agent.kwargs.model_info.max_input_tokens": 98304,
             "agent.kwargs.max_turns": 200
           },
-          "note": "the prompt one packed AIME26 episode hands the candidate. WHAT DOES THE WORK: 16384 covers the projected p99 of 15324 by 6.9% and deliberately does not cover the projected maximum of 36069, which it is 2.2x below; a record past the floor is refused loudly rather than dropped, because max_dropped_fraction is 0.0. It is also 3.3x the measured maximum, but that multiple is not the operative number and reading it first overstates the margin. MEASURED: the 15 training datasets the Agents of five finished AIME26 weights runs actually submitted -- v02gpu-c2-aime26-20261113c, -20261115a, -20261115c, -20261115d, -20261117a -- 18314 records, each one a whole episode: the problem, then alternating terminal observations and replies, ending on the reply being learned, 7 messages at the median and 13 at most. Measured with this run's own target checkpoint and chat template through the platform's own filter code, the Measure class of rsiplat.training.LENGTH_FILTER_SOURCE: prompt p50 689, p90 1128, p99 2237, max 4898; whole record max 4995. PROJECTED, AND IT IS AN ENVELOPE RATHER THAN A PREDICTION: those runs allowed 4096 completion tokens and this run allows 32768, and a prior reply inside a record is a completion, so the part of a prompt that is prior replies (p99 1865, max 4453) could grow with the allowance. Scaling only that part by the 8x the allowance grew gives p50 2851, p99 15324, max 36069. Those replies were not written at the old allowance, though: over all 50383 assistant messages in the same datasets, none at all falls in 3900-4096, 0.23% are above half the allowance, p50 is 136 tokens and p99 is 1472, and the one message above 4096 carries its closing tag and parses. So the replies are content-determined and the 8x is a pessimistic envelope; the tail it projects has not been observed, which is why it buys margin for the headroom and buys nothing for the drop threshold. WHAT THE SAMPLE DOES NOT COVER: all five runs ran at proxy.fixed.max_tokens 4096, on the evaluation path and on the Agent's own generation path alike, so the sample is homogeneous in exactly the dimension the extrapolation to 32768 turns on. 18314 is volume, not coverage of that dimension. A record's length is also a function of how the driver model writes, and the driver is not a field of this evaluation, so assumes cannot hold it: under a different driver this measurement describes a different population of Agents. The distribution under the new allowance has been seen by nobody, and the first run's data_length_filter count is what measures it. The completion cap is not declared here: the platform reads proxy.fixed.max_tokens, the field harbor's token sampling proxy enforces."
+          "note": "the prompt one packed AIME26 episode hands the candidate. WHAT DOES THE WORK: 16384 covers the projected p99 of 15324 by 6.9% and deliberately does not cover the projected maximum of 36069, which it is 2.2x below; a record past the floor is refused loudly rather than dropped, because max_dropped_fraction is 0.0. It is also 3.3x the measured maximum, but that multiple is not the operative number and reading it first overstates the margin. MEASURED: the 15 training datasets the Agents of five finished AIME26 weights runs actually submitted -- v02gpu-c2-aime26-20261113c, -20261115a, -20261115c, -20261115d, -20261117a -- 18314 records, each one a whole episode: the problem, then alternating terminal observations and replies, ending on the reply being learned, 7 messages at the median and 13 at most. Measured with this run's own target checkpoint and chat template through the platform's own filter code, the Measure class of multivac_rsi.training.LENGTH_FILTER_SOURCE: prompt p50 689, p90 1128, p99 2237, max 4898; whole record max 4995. PROJECTED, AND IT IS AN ENVELOPE RATHER THAN A PREDICTION: those runs allowed 4096 completion tokens and this run allows 32768, and a prior reply inside a record is a completion, so the part of a prompt that is prior replies (p99 1865, max 4453) could grow with the allowance. Scaling only that part by the 8x the allowance grew gives p50 2851, p99 15324, max 36069. Those replies were not written at the old allowance, though: over all 50383 assistant messages in the same datasets, none at all falls in 3900-4096, 0.23% are above half the allowance, p50 is 136 tokens and p99 is 1472, and the one message above 4096 carries its closing tag and parses. So the replies are content-determined and the 8x is a pessimistic envelope; the tail it projects has not been observed, which is why it buys margin for the headroom and buys nothing for the drop threshold. WHAT THE SAMPLE DOES NOT COVER: all five runs ran at proxy.fixed.max_tokens 4096, on the evaluation path and on the Agent's own generation path alike, so the sample is homogeneous in exactly the dimension the extrapolation to 32768 turns on. 18314 is volume, not coverage of that dimension. A record's length is also a function of how the driver model writes, and the driver is not a field of this evaluation, so assumes cannot hold it: under a different driver this measurement describes a different population of Agents. The distribution under the new allowance has been seen by nobody, and the first run's data_length_filter count is what measures it. The completion cap is not declared here: the platform reads proxy.fixed.max_tokens, the field harbor's token sampling proxy enforces."
         },
         "options": {
           "agent": {
@@ -190,8 +190,8 @@
               "cpu": "1",
               "memory": "2Gi",
               "lifecycle_minutes": 120,
-              "template_prefix": "rsiplat-harbor",
-              "sandbox_prefix": "rsiplat-aime26",
+              "template_prefix": "multivac-rsi-harbor",
+              "sandbox_prefix": "multivac-rsi-aime26",
               "network": "none",
               "api_base_env": "RSI_BRAINBOX_API_BASE"
             }
@@ -221,9 +221,9 @@
             "port": 8000,
             "ready_timeout_s": 5400,
             "environment": {
-              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
-              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
-              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+              "TRITON_CACHE_DIR": "/tmp/multivac-rsi-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/multivac-rsi-cache",
+              "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-cache/vllm"
             },
             "triton_cache_manager": "same_directory"
           },
@@ -292,7 +292,7 @@
           "candidate_kind": "weights",
           "candidate": "a PEFT LoRA adapter (adapter_config.json plus adapter_model.safetensors)",
           "training_interface": "train.submit/wait/evaluate",
-          "training_description": "rsiplat train describe",
+          "training_description": "multivac-rsi train describe",
           "base_model": "/workspace/mount_space/self/base",
           "practice_problems": "/workspace/mount_space/data/aime2025/problems.jsonl (AIME 2025, with answers)",
           "eval_profile": "harbor_weights",
@@ -451,11 +451,11 @@
       "environment": {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "HF_HOME": "/tmp/rsiplat-hf-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       },
       "adapter_source": "{self_adapter}",

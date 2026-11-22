@@ -25,12 +25,12 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.tau_bench import (BASE_VARIABLES, DISTRIBUTION, DRIVER_SHA256,
+from multivac_rsi_evals_frameworks.tau_bench import (BASE_VARIABLES, DISTRIBUTION, DRIVER_SHA256,
                                            DRIVER_TEMPLATE, ENVIRONMENTS, KEY_VARIABLE,
                                            STRATEGIES, TauBenchAdapter,
                                            TauBenchConfigurationError, TauBenchRuntimeError,
                                            _reward_metrics)
-from rsiplat.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
 
 PINNED = {"pytest": version("pytest")}
 
@@ -58,7 +58,7 @@ class _Result:
 
 
 def run(config):
-    mode = os.environ.get("RSIPLAT_STUB_MODE", "score")
+    mode = os.environ.get("MULTIVAC_RSI_STUB_MODE", "score")
     Path(config.log_dir).mkdir(parents=True, exist_ok=True)
     Path(config.log_dir, "seen.json").write_text(json.dumps({
         "kwargs": config.kwargs,
@@ -105,7 +105,7 @@ def body(**extra):
            "dependencies": dict(PINNED),
            "fingerprint": "tau-bench@sha256:" + "a" * 64,
            "api_base": "https://endpoint.example/v1",
-           "api_key_env": "RSIPLAT_TEST_TAUBENCH_KEY",
+           "api_key_env": "MULTIVAC_RSI_TEST_TAUBENCH_KEY",
            "model": "a-served-model",
            "model_provider": "openai",
            "user_model": "a-served-model",
@@ -279,7 +279,7 @@ def test_a_task_with_no_finite_reward_is_not_a_score():
 
 # --------------------------------------------------------------- end to end
 def test_one_reward_through_the_stub_library(stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
     document = unpinned(env={"PYTHONPATH": str(stub_site)})
     built = TauBenchAdapter.from_target(document)
     run = tmp_path / "run"
@@ -301,7 +301,7 @@ def test_one_reward_through_the_stub_library(stub_site, tmp_path, monkeypatch):
 
 def test_the_key_and_the_endpoint_reach_the_child_environment_only(
         stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
     document = unpinned(env={"PYTHONPATH": str(stub_site)})
     built = TauBenchAdapter.from_target(document)
     run = tmp_path / "run"
@@ -318,7 +318,7 @@ def test_the_key_and_the_endpoint_reach_the_child_environment_only(
 
 
 def test_the_spec_names_the_log_dir_the_bridge_chose(stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
     document = unpinned(env={"PYTHONPATH": str(stub_site)})
     built = TauBenchAdapter.from_target(document)
     run = tmp_path / "run"
@@ -330,7 +330,7 @@ def test_the_spec_names_the_log_dir_the_bridge_chose(stub_site, tmp_path, monkey
 
 
 def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(tmp_path, monkeypatch):
-    monkeypatch.delenv("RSIPLAT_TEST_TAUBENCH_KEY", raising=False)
+    monkeypatch.delenv("MULTIVAC_RSI_TEST_TAUBENCH_KEY", raising=False)
     run = tmp_path / "run"
     run.mkdir()
     document = unpinned()
@@ -341,8 +341,8 @@ def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(tmp_path, 
 @pytest.mark.parametrize("mode,match", [("no_results", "no results"),
                                         ("no_reward", "no finite reward")])
 def test_the_outcomes_that_are_not_a_score(stub_site, tmp_path, monkeypatch, mode, match):
-    monkeypatch.setenv("RSIPLAT_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
-    monkeypatch.setenv("RSIPLAT_STUB_MODE", mode)
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_STUB_MODE", mode)
     document = unpinned(env={"PYTHONPATH": str(stub_site)})
     built = TauBenchAdapter.from_target(document)
     run = tmp_path / "run"
@@ -352,7 +352,7 @@ def test_the_outcomes_that_are_not_a_score(stub_site, tmp_path, monkeypatch, mod
 
 
 def test_feedback_is_filtered_by_the_policy(stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_TAUBENCH_KEY", "sekrit-not-a-real-key")
     document = unpinned(env={"PYTHONPATH": str(stub_site)})
     built = TauBenchAdapter.from_target(document)
     run = tmp_path / "run"

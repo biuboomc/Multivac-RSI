@@ -7,7 +7,7 @@ it finds a third party's: through entry points of installed distributions.
 These tests hold that from four sides:
 
 * the core's own metadata registers no scorer and no evaluation adapter;
-* no module under ``src/rsiplat`` imports, or names as an importable reference,
+* no module under ``src/multivac_rsi`` imports, or names as an importable reference,
   any plugin package (a static scan, so an import hidden in a function counts);
 * every evaluation name a committed configuration selects still resolves;
 * a plugin distribution outside this repository is discovered, loaded, recorded
@@ -26,12 +26,12 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import plugin_reference
-from rsiplat.snapshot_metadata import package_roots, parse_tables, plugin_trees
-from rsiplat.task_evaluation import ENTRY_POINT_GROUP, SELECTION, registered_roles, resolve_task_evaluation
+from multivac_rsi import plugin_reference
+from multivac_rsi.snapshot_metadata import package_roots, parse_tables, plugin_trees
+from multivac_rsi.task_evaluation import ENTRY_POINT_GROUP, SELECTION, registered_roles, resolve_task_evaluation
 
 ROOT = Path(__file__).resolve().parents[1]
-CORE = ROOT / "src" / "rsiplat"
+CORE = ROOT / "src" / "multivac_rsi"
 
 
 def _plugin_packages() -> set[str]:
@@ -44,10 +44,10 @@ def _plugin_packages() -> set[str]:
             if folder.is_dir():
                 packages.update(entry.name for entry in folder.iterdir()
                                 if entry.is_dir() and (entry / "__init__.py").is_file())
-    for group in (ENTRY_POINT_GROUP, "rsiplat.evaluation_adapters"):
+    for group in (ENTRY_POINT_GROUP, "multivac_rsi.evaluation_adapters"):
         for entry in plugin_reference.installed(group):
             packages.add(str(entry.value).partition(":")[0].partition(".")[0].strip())
-    packages.discard("rsiplat")
+    packages.discard("multivac_rsi")
     return packages
 
 
@@ -64,7 +64,7 @@ def test_the_core_distribution_registers_no_scorer_and_no_evaluation_adapter():
     evaluations = tables.get(("project", "entry-points", ENTRY_POINT_GROUP), {})
     assert set(evaluations) == {"layer"}, sorted(evaluations)
     assert evaluations["layer"].endswith("[" + SELECTION + "]")
-    assert ("project", "entry-points", "rsiplat.evaluation_adapters") not in tables
+    assert ("project", "entry-points", "multivac_rsi.evaluation_adapters") not in tables
     roles = registered_roles()
     assert roles["layer"] == SELECTION
     assert len(roles) > 1, "no plugin distribution registers an evaluation; is the metadata generated?"
@@ -156,14 +156,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "acme-rsiplat-evals"
+name = "acme-multivac-rsi-evals"
 version = "1.2.3"
-dependencies = ["rsiplat"]
+dependencies = ["multivac-rsi"]
 
-[project.entry-points."rsiplat.task_evaluations"]
+[project.entry-points."multivac_rsi.task_evaluations"]
 acme-exact-match = "acme_evals.plugin:AcmeExactMatch [scorer]"
 
-[project.entry-points."rsiplat.evaluation_adapters"]
+[project.entry-points."multivac_rsi.evaluation_adapters"]
 acme_exact = "acme_evals.plugin:registration"
 
 [tool.setuptools.packages.find]
@@ -212,11 +212,11 @@ registration = SimpleNamespace(adapter=lambda target, runtime_context=None: _Ada
 THIRD_PARTY_CHECK = '''\
 import io, json, tarfile
 from pathlib import Path
-from rsiplat import plugin_reference
-from rsiplat.agent_cpu import stage_platform_runtime
-from rsiplat.evaluation_execution import runtime_source_identity
-from rsiplat.evaluation_runtime import adapter_package, adapter_reference, default_evaluation_registry
-from rsiplat.task_evaluation import evaluation_provenance, load_task_evaluation, registered_roles
+from multivac_rsi import plugin_reference
+from multivac_rsi.agent_cpu import stage_platform_runtime
+from multivac_rsi.evaluation_execution import runtime_source_identity
+from multivac_rsi.evaluation_runtime import adapter_package, adapter_reference, default_evaluation_registry
+from multivac_rsi.task_evaluation import evaluation_provenance, load_task_evaluation, registered_roles
 
 out = {}
 roles = registered_roles()
@@ -240,11 +240,11 @@ class Compute:
         return SimpleNamespace(exit_code=0)
 
 compute = Compute()
-runtime = stage_platform_runtime(compute, "lease", Path(__import__("rsiplat").__file__).parents[2], ["acme_evals"])
+runtime = stage_platform_runtime(compute, "lease", Path(__import__("multivac_rsi").__file__).parents[2], ["acme_evals"])
 with tarfile.open(fileobj=io.BytesIO(compute.archive)) as packed:
     names = packed.getnames()
-out["staged"] = sorted(name for name in names if not name.startswith("src/rsiplat/"))
-out["staged_core"] = "src/rsiplat/__init__.py" in names
+out["staged"] = sorted(name for name in names if not name.startswith("src/multivac_rsi/"))
+out["staged_core"] = "src/multivac_rsi/__init__.py" in names
 out["pythonpath"] = runtime["PYTHONPATH"].endswith("/src")
 print(json.dumps(out))
 '''
@@ -256,9 +256,9 @@ def test_a_third_party_plugin_outside_this_repository_is_found_like_any_other(tm
     evaluation and an evaluation adapter, and every reader -- role audit,
     loader, adapter registry, provenance, worker runtime staging -- treats it
     exactly as it treats the ones under ``plugins/``."""
-    from rsiplat import snapshot_metadata
+    from multivac_rsi import snapshot_metadata
 
-    dist = tmp_path / "elsewhere" / "acme-rsiplat-evals"
+    dist = tmp_path / "elsewhere" / "acme-multivac-rsi-evals"
     package = dist / "src" / "acme_evals"
     package.mkdir(parents=True)
     (dist / "pyproject.toml").write_text(THIRD_PARTY_PYPROJECT, encoding="utf-8")
@@ -280,17 +280,17 @@ def test_a_third_party_plugin_outside_this_repository_is_found_like_any_other(tm
     assert out["reference"] == "acme_evals.plugin:registration" and out["package"] == "acme_evals"
     assert out["identity_differs"] is True
     provenance = out["provenance"]
-    assert provenance["resolved"] is True and provenance["distribution"] == "acme-rsiplat-evals"
+    assert provenance["resolved"] is True and provenance["distribution"] == "acme-multivac-rsi-evals"
     assert provenance["version"] == "1.2.3" and provenance["package"] == "acme_evals"
     assert re.fullmatch(r"[0-9a-f]{64}", provenance["package_sha256"])
     assert out["staged"] == ["src/acme_evals/__init__.py", "src/acme_evals/plugin.py"]
     assert out["staged_core"] is True and out["pythonpath"] is True
 
 
-@pytest.mark.parametrize("name", ["rsiplat_evals_x", "x"])
-def test_a_runtime_package_list_never_names_rsiplat_or_repeats(name):
-    from rsiplat.plugin_trees import runtime_packages
+@pytest.mark.parametrize("name", ["multivac_rsi_evals_x", "x"])
+def test_a_runtime_package_list_never_names_multivac_rsi_or_repeats(name):
+    from multivac_rsi.plugin_trees import runtime_packages
     assert runtime_packages([name]) == (name,)
-    for bad in (["rsiplat"], [name, name], ["a.b"], "rsiplat_evals_x"):
+    for bad in (["multivac_rsi"], [name, name], ["a.b"], "multivac_rsi_evals_x"):
         with pytest.raises(ValueError):
             runtime_packages(bad)

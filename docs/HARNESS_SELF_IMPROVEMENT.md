@@ -11,7 +11,7 @@
 ┌──────────────────────────────────────────────────────────┐
 │ Host / 策略 / HEVAL / 密钥 / 预算     ← 不可被 agent 改写 │
 ├──────────────────────────────────────────────────────────┤
-│ rsiplat 契约（AgentHarness Protocol、租约、信息边界）      │
+│ multivac_rsi 契约（AgentHarness Protocol、租约、信息边界）      │
 │     ← 平台版本演进；agent 不可直接改 Host 代码             │
 ├──────────────────────────────────────────────────────────┤
 │ 运行时底座镜像层（OS、Python、可选预装 CLI）               │
@@ -43,7 +43,7 @@
 ### B. 适配器胶水（可选；先搞懂再决定要不要让 agent 改）
 
 **「适配器胶水」是什么：**  
-开源 harness（dsh / codex）各自有自己的 CLI 或 SDK；rsiplat 只认统一的
+开源 harness（dsh / codex）各自有自己的 CLI 或 SDK；multivac_rsi 只认统一的
 `AgentHarness` 接口（`start` / `stop` / `run_turn` / `capabilities`）。  
 中间那一层「把统一接口翻译成 dsh 或 codex 的具体调用」的薄代码，就叫适配器胶水。
 
@@ -128,7 +128,7 @@ RSI / Host  ──▶  AgentHarness 契约  ──▶  胶水(dsh|codex)  ──
 
 ## 9. 主路径：run config 的 `self_iteration`
 
-自我迭代由 run config 的顶层 `self_iteration` 段选择，走 `rsiplat.run_config` 主路径，
+自我迭代由 run config 的顶层 `self_iteration` 段选择，走 `multivac_rsi.run_config` 主路径，
 没有单独的 smoke 或 stub 通道。迭代对象二选一：
 
 | `subject` | 迭代对象 | 生成方式 |
@@ -274,6 +274,6 @@ OpenClaw 设成独立的 RSI 维度。
 
 `build_executor` / `KernelCycleImprover` 默认使用 `HarnessExecutor`，且必须指定 harness
 （参数或 `RSI_HARNESS`）。`RSI_AGENT_GATE` 注入 harness 会话，由 Agent 自己执行
-`rsiplat lease|wait|connect|release`；平台 skill 种入 dsh / codex / opencode / pi 的
+`multivac-rsi lease|wait|connect|release`；平台 skill 种入 dsh / codex / opencode / pi 的
 surface。`ConnectCliExecutor` 仅在 `RSI_EXECUTE_MODE=connect-cli` 时使用。见
 `docs/RSI_CORE.md` §Execute 与 `docs/AGENT_CLI.md`。

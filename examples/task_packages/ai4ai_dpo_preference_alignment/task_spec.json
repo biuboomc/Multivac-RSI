@@ -152,7 +152,7 @@
     "worker"
   ],
   "fixed_recipe_cmd": [],
-  "default_image": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
+  "default_image": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
   "isolation_label": "strict",
   "hidden": {
     "heval_ref": "vault://ai4ai-dpo-ifeval-formal413",
@@ -165,9 +165,9 @@
   },
   "extra": {
     "lease_images": {
-      "env": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
-      "train": "rsiplat-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
-      "worker": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+      "env": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
+      "train": "multivac-rsi-task-runtime@sha256:b020d14e02f9088aca1c0015eeefb4a78758a4e18516114a0a2c8f2f3d9be820",
+      "worker": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
     },
     "formal_rows": 413,
     "proxy_rows": 128,

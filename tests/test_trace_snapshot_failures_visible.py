@@ -2,21 +2,21 @@
 
 ``snapshot_writer`` answers whether it wrote one, and its only caller wraps it
 in ``session_liveness.at_rest``, which discards every hook's return value
-(``runner.main._at_rest_hooks``, the call at ``src/rsiplat/runner/main.py:208``
+(``runner.main._at_rest_hooks``, the call at ``src/multivac_rsi/runner/main.py:208``
 before this change). So a snapshot failing every interval for two hours and one
 never asked to run were the same thing: no snapshot, and no record of trying.
 """
 
 import json
 
-from rsiplat.monitor import TrajectoryJournal
+from multivac_rsi.monitor import TrajectoryJournal
 
 
 def _finish(tmp_path, *, policy, checkpoint, trace=None, report=None):
     """One ended session, the way every transport ends one."""
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.agent_process import AgentProcessSpec, finish_session
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec, finish_session
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
     journal = TrajectoryJournal(tmp_path / 'monitor_trajectory.jsonl')
     evidence = tmp_path / 'agent_process'
     evidence.mkdir(parents=True, exist_ok=True)
@@ -34,8 +34,8 @@ def _finish(tmp_path, *, policy, checkpoint, trace=None, report=None):
 
 
 def test_a_failing_periodic_snapshot_does_not_look_like_one_never_asked_to_run(tmp_path, monkeypatch):
-    from rsiplat.runner import trace_evidence
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
+    from multivac_rsi.runner import trace_evidence
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
 
     clock = [0.0]
     calls = []
@@ -80,7 +80,7 @@ def test_the_snapshot_counts_reach_the_journal_and_the_host_record(tmp_path):
 
 def test_a_run_result_reports_the_snapshot_failures_and_the_checkpoint(tmp_path):
     """What a reader who has only ``result.json`` can see."""
-    from rsiplat.run_result import derive_result
+    from multivac_rsi.run_result import derive_result
     run = tmp_path / 'run-1'
     (run / 'control').mkdir(parents=True)
     (run / 'agent_process').mkdir(parents=True)

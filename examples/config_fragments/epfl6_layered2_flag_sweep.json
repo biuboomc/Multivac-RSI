@@ -3,14 +3,14 @@
     "options": {
       "agent": {
         "inventory": {
-          "replacement_loop_note": "This run accepts script operations. At your FIRST activation (after round 1), do this and nothing else: read the loop's current structure digest with `rsiplat layer status`, then end the activation with `rsiplat layer commit-patch -m \"insert flag_sweep: a script op that measures two ABC-script variants of run.sh at the unbilled probe level and keeps the better\" --patch-from-inventory flag_sweep_patch --base-version <that digest>`. flag_sweep_patch below defines the script op flag_sweep (kind script; the platform runs it in its own CPU-only, offline lease) and inserts it at change right after evolve, taking evolve's candidate. If the patch is refused, read the reason, fix only what it names, and commit again. From your second activation on, decide from the evidence: pass, a patch, or replacement_loop below (GEPA in place of FlashRSI's evolve).",
+          "replacement_loop_note": "This run accepts script operations. At your FIRST activation (after round 1), do this and nothing else: read the loop's current structure digest with `multivac-rsi layer status`, then end the activation with `multivac-rsi layer commit-patch -m \"insert flag_sweep: a script op that measures two ABC-script variants of run.sh at the unbilled probe level and keeps the better\" --patch-from-inventory flag_sweep_patch --base-version <that digest>`. flag_sweep_patch below defines the script op flag_sweep (kind script; the platform runs it in its own CPU-only, offline lease) and inserts it at change right after evolve, taking evolve's candidate. If the patch is refused, read the reason, fix only what it names, and commit again. From your second activation on, decide from the evidence: pass, a patch, or replacement_loop below (GEPA in place of FlashRSI's evolve).",
           "flag_sweep_patch": {
             "ops": [
               {
                 "op": "define_op",
                 "name": "flag_sweep",
                 "definition": {
-                  "schema_version": "rsiplat.opdef.v1",
+                  "schema_version": "multivac_rsi.opdef.v1",
                   "name": "flag_sweep",
                   "kind": "script",
                   "files": {

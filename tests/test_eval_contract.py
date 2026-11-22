@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_contract import BOUNDARY, BOUNDARY_NOTE, default_profile_path, load_eval_profile, profile_to_target, register_eval_profile, score_exact
-from rsiplat.targets import TargetCatalog, TargetMode, TargetScope, select_viable_targets
+from multivac_rsi.eval_contract import BOUNDARY, BOUNDARY_NOTE, default_profile_path, load_eval_profile, profile_to_target, register_eval_profile, score_exact
+from multivac_rsi.targets import TargetCatalog, TargetMode, TargetScope, select_viable_targets
 
 
 def test_default_profile_loads_and_has_two_items():

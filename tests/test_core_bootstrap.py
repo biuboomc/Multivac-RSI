@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from rsiplat.initialization import InitializationResult
-from rsiplat.image import DockerRuntime, ImageBuildRequest
-from rsiplat.kernel import ThreeBlockKernel
-from rsiplat.targets import TargetDescriptor, TargetMode, TargetScope
+from multivac_rsi.initialization import InitializationResult
+from multivac_rsi.image import DockerRuntime, ImageBuildRequest
+from multivac_rsi.kernel import ThreeBlockKernel
+from multivac_rsi.targets import TargetDescriptor, TargetMode, TargetScope
 
 
 def test_target_scope_open_and_fixed():

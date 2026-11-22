@@ -1,7 +1,7 @@
 """Regenerate the tables in the two library documents from the catalog.
 
 ``docs/LIBRARY_SUPPORT.md`` and ``docs/DELIVERY_STATE.md`` both restate what
-``src/rsiplat/library_catalog.py`` holds, and both are checked row by row and
+``src/multivac_rsi/library_catalog.py`` holds, and both are checked row by row and
 number by number by ``tests/test_library_catalog.py`` and
 ``tests/test_delivery_state.py``. Editing them by hand means adjusting counts
 by a delta, which is how a count goes wrong while every id still looks right --
@@ -39,7 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from rsiplat import library_catalog  # noqa: E402
+from multivac_rsi import library_catalog  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
 SUPPORT = ROOT / "docs/LIBRARY_SUPPORT.md"

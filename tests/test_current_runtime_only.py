@@ -2,9 +2,9 @@
 import json
 from pathlib import Path
 import pytest
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.run_resume import RunResume
-from rsiplat.runner.main import select_loop_mode
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.run_resume import RunResume
+from multivac_rsi.runner.main import select_loop_mode
 from fakes import IdleEvaluationBackend
 
 
@@ -16,8 +16,8 @@ def test_runner_defaults_to_agent_and_rejects_host_control():
 
 
 @pytest.mark.parametrize('schema,extra', [
-    ('rsiplat.run_resume.v1', {}),
-    ('rsiplat.run_resume.v2', {'legacy_workspace_evidence': 'old-collector.json'}),
+    ('multivac_rsi.run_resume.v1', {}),
+    ('multivac_rsi.run_resume.v2', {'legacy_workspace_evidence': 'old-collector.json'}),
 ])
 def test_old_resume_manifest_refused_before_loading_artifacts(tmp_path, schema, extra):
     manifest=tmp_path/'resume.json'
@@ -33,7 +33,7 @@ def test_old_broker_state_is_rejected_without_rewriting_it(tmp_path):
     broker=open_broker()
     broker._persist_state()
     path=tmp_path/'eval/broker_state.json'
-    payload=json.loads(path.read_text());payload['schema']='rsiplat.eval_broker_state.v1'
+    payload=json.loads(path.read_text());payload['schema']='multivac_rsi.eval_broker_state.v1'
     path.write_text(json.dumps(payload));before=path.read_bytes()
     with pytest.raises(EvalBrokerError):open_broker(resume=True)
     assert path.read_bytes()==before

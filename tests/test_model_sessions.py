@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.agent import AgentContext
-from rsiplat.budget import Budget, Ledger, LedgerKind
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.agent import AgentContext
+from multivac_rsi.budget import Budget, Ledger, LedgerKind
+from multivac_rsi.spec import BudgetSpec
 
 
 class Echo:

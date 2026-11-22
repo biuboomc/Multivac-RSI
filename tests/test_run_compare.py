@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.run_compare import compare, reference, rollup, series
+from multivac_rsi.run_compare import compare, reference, rollup, series
 
 
 class Facts:
@@ -32,7 +32,7 @@ def point(index, kind, score, best, tokens, improved=None, label=""):
 def charts(monkeypatch):
     """Answer chart() from a dict keyed by run name."""
     store: dict = {}
-    monkeypatch.setattr("rsiplat.run_compare.chart", lambda path: store.get(Path(path).name,
+    monkeypatch.setattr("multivac_rsi.run_compare.chart", lambda path: store.get(Path(path).name,
                                                                            {"status": "no_scores"}))
     return store
 

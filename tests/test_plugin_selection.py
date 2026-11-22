@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import plugin_reference
+from multivac_rsi import plugin_reference
 
 ROOT = Path(__file__).parents[1]
 
 
 def _benchmark_report():
     spec = importlib.util.spec_from_file_location(
-        "rsiplat_benchmark_code_report", ROOT / "scripts/report_benchmark_code.py")
+        "multivac_rsi_benchmark_code_report", ROOT / "scripts/report_benchmark_code.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -25,7 +25,7 @@ def _benchmark_report():
 
 def _report():
     spec = importlib.util.spec_from_file_location(
-        "rsiplat_plugin_selection_report", ROOT / "scripts/report_plugin_selection.py")
+        "multivac_rsi_plugin_selection_report", ROOT / "scripts/report_plugin_selection.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -78,7 +78,7 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
     every task specific in the package and the configuration."""
     shared, single = set(), set()
     for group, name, packages, configurations, _chose in report.report():
-        if group != "rsiplat.task_evaluations":
+        if group != "multivac_rsi.task_evaluations":
             continue
         (shared if max(packages, configurations) > 1 else single).add(name)
     assert shared == SHARED_EVALUATIONS, sorted(shared ^ SHARED_EVALUATIONS)
@@ -88,26 +88,26 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
 def test_every_evaluation_entry_point_resolves():
     """A name that resolves is the whole promise of the registry -- for every
     installed distribution, not only the core's, which registers no scorer."""
-    entries = plugin_reference.installed("rsiplat.task_evaluations")
+    entries = plugin_reference.installed("multivac_rsi.task_evaluations")
     distributions = {getattr(entry.dist, "name", None) for entry in entries}
     assert len(distributions) > 1, distributions
     for entry in entries:
         assert entry.load() is not None, entry.name
-    for entry in plugin_reference.installed("rsiplat.evaluation_adapters"):
+    for entry in plugin_reference.installed("multivac_rsi.evaluation_adapters"):
         assert callable(getattr(entry.load(), "adapter", None)), entry.name
 
 
 def _example_selections(raw):
     """``(what, resolve)`` for every plugin a run configuration selects by name, by position."""
-    from rsiplat.driver_transport import selected_bound_entry
-    from rsiplat.task_evaluation import resolve_task_evaluation
-    from rsiplat.training_runtime import default_training_registry
+    from multivac_rsi.driver_transport import selected_bound_entry
+    from multivac_rsi.task_evaluation import resolve_task_evaluation
+    from multivac_rsi.training_runtime import default_training_registry
     package = raw.get("package")
     root = (CONFIGS / package).resolve() if isinstance(package, str) and "{" not in package else None
     setup = raw.get("task_setup") or {}
     if setup.get("plugin"):
         yield ("task_setup " + setup["plugin"],
-               lambda: plugin_reference.resolve("rsiplat.task_setups", (setup["plugin"],), package_root=root))
+               lambda: plugin_reference.resolve("multivac_rsi.task_setups", (setup["plugin"],), package_root=root))
     evaluation = ((setup.get("options") or {}).get("evaluation") or {})
     if evaluation.get("plugin"):
         yield ("evaluation " + evaluation["plugin"],
@@ -115,8 +115,8 @@ def _example_selections(raw):
     service = raw.get("driver_service") or {}
     if service.get("plugin"):
         yield ("driver_service " + service["plugin"],
-               lambda: plugin_reference.resolve("rsiplat.driver_services", (service["plugin"],), package_root=root))
-    for group, key in (("rsiplat.backends", "compute"), ("rsiplat.adapters", "adapters")):
+               lambda: plugin_reference.resolve("multivac_rsi.driver_services", (service["plugin"],), package_root=root))
+    for group, key in (("multivac_rsi.backends", "compute"), ("multivac_rsi.adapters", "adapters")):
         names = tuple((raw.get("plugins") or {}).get(key) or ())
         if names:
             yield (key + " plugins", lambda group=group, names=names:
@@ -177,7 +177,7 @@ def test_the_example_check_names_a_missing_evaluation():
         "evaluation": {"plugin": "checked-plan-nothing", "options": {}}}}}))
     selections["task_setup configured"]()
     with pytest.raises(ValueError, match="task evaluation plugin is not registered: checked-plan-nothing "
-                                         r"\(nothing installed in rsiplat.task_evaluations has that name\)"):
+                                         r"\(nothing installed in multivac_rsi.task_evaluations has that name\)"):
         selections["evaluation checked-plan-nothing"]()
 
 
@@ -201,7 +201,7 @@ def test_a_selection_carrying_a_location_is_counted_by_name(tmp_path):
     """`name = package:...` selects `name`; the scanner must not read the whole
     string as the name."""
     path = tmp_path / "config.json"
-    path.write_text('{"plugins": {"rsiplat.task_evaluations": ["mine = package:a.py:X"]}}',
+    path.write_text('{"plugins": {"multivac_rsi.task_evaluations": ["mine = package:a.py:X"]}}',
                     encoding="utf-8")
     assert report.selected_names(path) == {"mine"}
 

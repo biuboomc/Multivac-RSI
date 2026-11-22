@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.child_runs import ChildControlClient, ChildControlServer, ChildRunError, ChildRunService
-from rsiplat.layer_link import AgentProfile, BaseLayerAction, LayerError, LayerLink
-from rsiplat.loop_operations.layer import LayerCoordinator, load_activation
+from multivac_rsi.child_runs import ChildControlClient, ChildControlServer, ChildRunError, ChildRunService
+from multivac_rsi.layer_link import AgentProfile, BaseLayerAction, LayerError, LayerLink
+from multivac_rsi.loop_operations.layer import LayerCoordinator, load_activation
 
 from test_child_runs import _running, _service, parent, recorded_parent, socket_folder  # noqa: F401
 from test_layers import _Broker, _Control, _harness, _Host, _Service, _declare, _one_round
@@ -260,7 +260,7 @@ def test_the_owner_records_the_end_before_it_reads_the_run_directory_back(parent
     """
     import threading
 
-    import rsiplat.child_runs as child_runs
+    import multivac_rsi.child_runs as child_runs
 
     release, reading = threading.Event(), threading.Event()
     real_usage = child_runs._child_usage
@@ -353,7 +353,7 @@ class _LeaseService(_Service):
 def test_a_layer_lends_its_lower_run_to_a_relay_and_takes_it_back(tmp_path):
     """The step-4 fixture on the fake stack: L1 drives round 1's decision,
     the relay releases round 1, hands back at round 2, and L1 drives again."""
-    from rsiplat.loop_operations.relay import RelayStack
+    from multivac_rsi.loop_operations.relay import RelayStack
 
     broker = _Broker()
     base = _Host(tmp_path / "L0", broker=broker)

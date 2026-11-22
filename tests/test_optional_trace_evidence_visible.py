@@ -22,10 +22,10 @@ import json
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec, finish_session
-from rsiplat.run_result import derive_result
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec, finish_session
+from multivac_rsi.run_result import derive_result
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
 
 
 class Journal:
@@ -177,11 +177,11 @@ def test_an_unstated_policy_follows_the_engine_capability_declaration():
     A platform whose product is evidence should not finish a run quietly
     without the Agent's own trajectory when the engine could have exported
     one. But ``required`` on an engine that declares no export is refused
-    before the research session starts (``rsiplat.runner.main``), so a blanket
+    before the research session starts (``multivac_rsi.runner.main``), so a blanket
     ``required`` default would refuse to run such an engine at all. The
     unstated default therefore follows ``native_trace_export``.
     """
-    from rsiplat.harness_engine import exports_native_trace
+    from multivac_rsi.harness_engine import exports_native_trace
 
     assert exports_native_trace("dsh") is True
     assert AgentProcessSpec.from_mapping(_agent_config("dsh")).evidence.native_trace == "required"
@@ -199,7 +199,7 @@ def test_every_shipped_engine_declares_the_trace_export_so_every_one_gets_requir
     not: all five shipped engines export a native trace, so none of them is a
     reason to keep a weaker default.
     """
-    from rsiplat.harness_engine import BUILTIN_ENGINES, exports_native_trace
+    from multivac_rsi.harness_engine import BUILTIN_ENGINES, exports_native_trace
 
     assert set(BUILTIN_ENGINES) == {"dsh", "codex", "opencode", "pi", "claude-code"}
     assert all(exports_native_trace(name) for name in BUILTIN_ENGINES)
@@ -227,7 +227,7 @@ def test_a_resumed_runs_episodes_are_reported_beside_the_runs_own_session(tmp_pa
     """A run that was recreated from a checkpoint has one session per episode.
 
     Each episode writes its own ``agent_process/report.json`` under
-    ``control/resumes/`` (``rsiplat.run_resume``), and a trajectory lost in one
+    ``control/resumes/`` (``multivac_rsi.run_resume``), and a trajectory lost in one
     of them is a trajectory lost: the run is only as evidenced as its weakest
     session.
     """
@@ -261,7 +261,7 @@ def test_a_layer_stack_reports_the_session_of_every_layer(tmp_path):
     lower = top / "children" / "l0"
     lower.mkdir(parents=True)
     (lower / "child.json").write_text(json.dumps(
-        {"purpose": "layer", "started_at": 1.0, "schema_version": "rsiplat.child_run.v1"}))
+        {"purpose": "layer", "started_at": 1.0, "schema_version": "multivac_rsi.child_run.v1"}))
     _run_dir(lower, LOST, name="run")
     trace = derive_result(top)["evidence"]["native_trace"]
     assert [item["session"] for item in trace["sessions"]] == [

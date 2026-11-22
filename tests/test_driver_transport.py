@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec,configured_agent_env,DRIVER_CREDENTIAL_ENV
-from rsiplat.driver_transport import configured_driver_transport,BOUND_VERSION,SCOPE_ENV
-from rsiplat.runner.driver_errors import proxy_error_kind
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec,configured_agent_env,DRIVER_CREDENTIAL_ENV
+from multivac_rsi.driver_transport import configured_driver_transport,BOUND_VERSION,SCOPE_ENV
+from multivac_rsi.runner.driver_errors import proxy_error_kind
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def selected(monkeypatch,*,enforced=True):
         def bound_request(self,path,payload):return 100
         def close(self):closed.append(True)
     entry=SimpleNamespace(load=lambda:lambda **kwargs:Bound())
-    monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',lambda name:entry)
+    monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',lambda name:entry)
     return closed
 
 
@@ -58,7 +58,7 @@ def test_host_binding_transforms_only_runtime_driver_and_never_forwards_upstream
 def test_capability_refusal_closes_plugin_before_opening_proxy(local_driver_host,monkeypatch):
     gpu_host=local_driver_host
     closed=selected(monkeypatch,enforced=False)
-    monkeypatch.setattr('rsiplat.driver_transport.DriverStreamProxy',lambda *args,**kwargs:pytest.fail('must not open'))
+    monkeypatch.setattr('multivac_rsi.driver_transport.DriverStreamProxy',lambda *args,**kwargs:pytest.fail('must not open'))
     try:
         with pytest.raises(ValueError,match='enforced'):
             with configured_driver_transport(gpu_host,spec()):pass
@@ -67,7 +67,7 @@ def test_capability_refusal_closes_plugin_before_opening_proxy(local_driver_host
 
 
 def test_compute_proxy_requires_explicit_address_before_plugin_load(gpu_host,monkeypatch):
-    monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',lambda name:pytest.fail('not yet'))
+    monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',lambda name:pytest.fail('not yet'))
     try:
         with pytest.raises(ValueError,match='advertise_host'):
             with configured_driver_transport(gpu_host,spec(),worker={}):pass
@@ -75,8 +75,8 @@ def test_compute_proxy_requires_explicit_address_before_plugin_load(gpu_host,mon
 
 
 def test_compute_proxy_bypasses_image_egress_proxy_for_advertised_host(gpu_host,monkeypatch):
-    from rsiplat.compute.backend import NetworkMode
-    from rsiplat.compute.lease import Role
+    from multivac_rsi.compute.backend import NetworkMode
+    from multivac_rsi.compute.lease import Role
     roles=dict(gpu_host.gateway.task.roles)
     roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
     gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
@@ -94,7 +94,7 @@ def test_compute_proxy_bypasses_image_egress_proxy_for_advertised_host(gpu_host,
 
 def test_local_launch_strips_original_credential_environment(local_driver_host,monkeypatch):
     gpu_host=local_driver_host
-    from rsiplat.agent_process import run_agent_process
+    from multivac_rsi.agent_process import run_agent_process
     selected(monkeypatch);monkeypatch.setenv('UPSTREAM_KEY','upstream-secret')
     observed=[]
     def launch(host,transient,**kwargs):
@@ -102,7 +102,7 @@ def test_local_launch_strips_original_credential_environment(local_driver_host,m
         assert kwargs['upstream_key_env']=='UPSTREAM_KEY'
         assert kwargs['credential_override']!='upstream-secret'
         return {'ok':True,'stop':'agent'}
-    monkeypatch.setattr('rsiplat.agent_process._run_agent_process',launch)
+    monkeypatch.setattr('multivac_rsi.agent_process._run_agent_process',launch)
     try:
         assert run_agent_process(gpu_host,spec())['ok']
         assert len(observed)==1 and not observed[0][0].driver_transport
@@ -134,12 +134,12 @@ def test_ambiguous_error_receipt_does_not_set_stop_kind():
 
 def test_missing_or_stopped_service_refuses_before_plugin_load(local_driver_host,monkeypatch):
     from dataclasses import replace
-    from rsiplat.compute.lease import LeaseSpec,Role
-    from rsiplat.driver_service import register_driver_service,DriverServiceUnavailable
+    from multivac_rsi.compute.lease import LeaseSpec,Role
+    from multivac_rsi.driver_service import register_driver_service,DriverServiceUnavailable
     host=local_driver_host
     original=spec()
     configured=replace(original,driver_transport={**dict(original.driver_transport),'service_binding':'driver-v1'})
-    monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',lambda name:pytest.fail('must not load plugin'))
+    monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',lambda name:pytest.fail('must not load plugin'))
     with pytest.raises(ValueError,match='not bound'):
         with configured_driver_transport(host,configured):pass
     compute=host.host_compute();lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0))
@@ -154,9 +154,9 @@ def test_live_proxy_returns_scoped_service_stop_without_upstream_admission(local
     from dataclasses import replace
     from urllib.request import Request,build_opener,ProxyHandler
     from urllib.error import HTTPError
-    from rsiplat.compute.lease import LeaseSpec,Role
-    from rsiplat.driver_service import register_driver_service
-    from rsiplat.budget import LedgerKind
+    from multivac_rsi.compute.lease import LeaseSpec,Role
+    from multivac_rsi.driver_service import register_driver_service
+    from multivac_rsi.budget import LedgerKind
     host=local_driver_host;original=spec();closed=selected(monkeypatch)
     monkeypatch.setenv('UPSTREAM_KEY','unused-original-key')
     compute=host.host_compute();lease=compute.request(LeaseSpec(Role.DEPLOY,'image',60,gpu=0))

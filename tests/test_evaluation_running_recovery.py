@@ -3,9 +3,9 @@ import json
 from dataclasses import replace
 from types import SimpleNamespace
 import pytest
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.config_snapshot import thaw_json
-from rsiplat.evaluation_backend import (EvaluationCapabilities,ThreadedEvaluationBackend,
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi.evaluation_backend import (EvaluationCapabilities,ThreadedEvaluationBackend,
     EvaluationObservationError,EvaluationBackendError,EvaluationCapabilityError,_digest)
 
 

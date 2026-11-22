@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.runner import load_harness
-from rsiplat.runner.harness import require_open_source
-from rsiplat.runner.main import main
+from multivac_rsi.runner import load_harness
+from multivac_rsi.runner.harness import require_open_source
+from multivac_rsi.runner.main import main
 
 
 def test_harness_adapter_roundtrip(tmp_path: Path):
@@ -44,7 +44,7 @@ def test_engine_without_binary_reports_not_installed(tmp_path: Path, monkeypatch
 
 
 def test_codex_argv_shape(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
     monkeypatch.delenv("RSI_CODEX_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("RSI_CODEX_MODEL", raising=False)
@@ -78,7 +78,7 @@ def test_codex_argv_shape(tmp_path: Path, monkeypatch):
 
 
 def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import OpenCodeHarness, PiHarness
+    from multivac_rsi.runner.engines import OpenCodeHarness, PiHarness
 
     for cls, needle in ((OpenCodeHarness, "run"), (PiHarness, "-p")):
         calls = []
@@ -101,7 +101,7 @@ def test_opencode_and_pi_argv(tmp_path: Path, monkeypatch):
 
 
 def test_opencode_model_flag(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import OpenCodeHarness
+    from multivac_rsi.runner.engines import OpenCodeHarness
 
     monkeypatch.setenv("RSI_OPENCODE_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("RSI_OPENCODE_PROVIDER", "newapi")
@@ -125,7 +125,7 @@ def test_opencode_model_flag(tmp_path: Path, monkeypatch):
     assert "newapi/gemini-3.8-flash" in calls[0]
 
 def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.setenv("RSI_CODEX_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://example.test/v1")
@@ -173,7 +173,7 @@ def test_codex_model_and_base_url_writes_provider_config(tmp_path: Path, monkeyp
 
 
 def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.delenv("RSI_CODEX_MODEL", raising=False)
     monkeypatch.delenv("RSI_CODEX_BASE_URL", raising=False)
@@ -205,7 +205,7 @@ def test_codex_falls_back_to_openai_env(tmp_path: Path, monkeypatch):
 
 
 def test_codex_resume_keeps_worker_cwd_without_unsupported_dash_c(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.setenv("RSI_CODEX_RESUME", "1")
     monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
@@ -234,7 +234,7 @@ def test_codex_resume_keeps_worker_cwd_without_unsupported_dash_c(tmp_path: Path
 
 
 def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.setenv("RSI_CODEX_MODEL", "m1")
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://p.test/v1")
@@ -266,7 +266,7 @@ def test_codex_custom_provider_id(tmp_path: Path, monkeypatch):
 def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, parameter, reasoning_effort):
     import sys
     import types
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
 
     captured = {}
 
@@ -322,9 +322,9 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
                                    "config": {"streamIdleTimeoutMs": 7200000}}]
         assert "example.test" not in body
     else:
-        assert captured["provider"] == "rsiplat-compatible"
+        assert captured["provider"] == "multivac-rsi-compatible"
         assert json.loads(body)[0]["id"] == "llm-pi-ai"
-        route = json.loads(body)[0]["config"]["providers"]["rsiplat-compatible"]
+        route = json.loads(body)[0]["config"]["providers"]["multivac-rsi-compatible"]
         assert route["baseURL"] == "http://example.test/v1"
         if parameter == "max_output_tokens":
             assert route["api"] == "openai-responses"
@@ -344,7 +344,7 @@ def test_dsh_passes_base_url_and_max_tokens(tmp_path: Path, monkeypatch, paramet
 def test_dsh_keyless_local_serve_sends_a_placeholder_bearer(tmp_path: Path, monkeypatch, api_key_env):
     import sys
     import types
-    from rsiplat.runner.engines import DshHarness, KEYLESS_LOCAL_SERVE_KEY
+    from multivac_rsi.runner.engines import DshHarness, KEYLESS_LOCAL_SERVE_KEY
 
     captured = {}
 
@@ -375,12 +375,12 @@ def test_dsh_keyless_local_serve_sends_a_placeholder_bearer(tmp_path: Path, monk
     h = DshHarness()
     h.start(workdir=tmp_path, config={"agent_driver": driver})
     assert h.run_turn("hi").status == "ok"
-    assert captured["provider"] == "rsiplat-compatible"
+    assert captured["provider"] == "multivac-rsi-compatible"
     assert captured["api_key"] == ("sk-test-real" if api_key_env else KEYLESS_LOCAL_SERVE_KEY)
 
 
 def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     monkeypatch.setenv("DSH_PROVIDER", "openai")
     h = DshHarness()
     h.start(workdir=tmp_path, config={})
@@ -392,7 +392,7 @@ def test_dsh_rejects_openai_provider_name(tmp_path: Path, monkeypatch):
 @pytest.mark.parametrize("levels", [{"off":"none"}, {"off":"none","high":42},
     {"off":"none","invalid":"high"}, None])
 def test_dsh_reasoning_map_refuses_unsupported_selection(tmp_path, levels):
-    from rsiplat.runner.engines import _dsh_compatible_provider_patch
+    from multivac_rsi.runner.engines import _dsh_compatible_provider_patch
     with pytest.raises(ValueError):
         _dsh_compatible_provider_patch(tmp_path,base_url="http://example.test/v1",model="configured",
             max_tokens=128000,timeout_s=7200,output_limit_parameter="max_completion_tokens",
@@ -402,10 +402,10 @@ def test_dsh_reasoning_map_refuses_unsupported_selection(tmp_path, levels):
 
 def test_dsh_context_window_sets_the_compaction_capacity(tmp_path):
     import json
-    from rsiplat.runner.engines import _dsh_compatible_provider_patch
+    from multivac_rsi.runner.engines import _dsh_compatible_provider_patch
     patch = _dsh_compatible_provider_patch(tmp_path, base_url="http://example.test/v1", model="glm-5.3-flash",
         max_tokens=65536, timeout_s=7200, output_limit_parameter="max_tokens", context_window=262144)
-    route = json.loads(patch.read_text())[0]["config"]["providers"]["rsiplat-compatible"]
+    route = json.loads(patch.read_text())[0]["config"]["providers"]["multivac-rsi-compatible"]
     # Input capacity: the window less the output allowance every request reserves.
     assert route["models"] == [{"id": "glm-5.3-flash", "maxTokens": 65536, "contextWindow": 196608}]
     for invalid in (65536, 1000, "262144", True):
@@ -416,7 +416,7 @@ def test_dsh_context_window_sets_the_compaction_capacity(tmp_path):
 
 def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
     import json
-    from rsiplat.runner.engines import PiHarness
+    from multivac_rsi.runner.engines import PiHarness
 
     calls = []
 
@@ -446,7 +446,7 @@ def test_pi_writes_models_json_and_flags(tmp_path: Path, monkeypatch):
 
 
 def test_resolve_max_tokens_preserves_configured_allowances(monkeypatch):
-    from rsiplat.runner.engines import resolve_max_tokens, DEFAULT_MAX_TOKENS
+    from multivac_rsi.runner.engines import resolve_max_tokens, DEFAULT_MAX_TOKENS
     monkeypatch.delenv("RSI_MAX_TOKENS", raising=False)
     monkeypatch.delenv("DSH_MAX_TOKENS", raising=False)
     monkeypatch.delenv("RSI_PI_MAX_TOKENS", raising=False)
@@ -467,8 +467,8 @@ def test_resolve_max_tokens_preserves_configured_allowances(monkeypatch):
 def test_worker_entrypoint_preserves_complete_driver_protocol(tmp_path, monkeypatch, configured):
     import json
     from types import SimpleNamespace
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.runner.main import _run_harness
     from harness_double import DoubleHarness
 
     selected = AgentDriverSpec(kind="openai_compatible", base_url="http://controller/v1",
@@ -481,7 +481,7 @@ def test_worker_entrypoint_preserves_complete_driver_protocol(tmp_path, monkeypa
             seen.update(config)
             raise CapturedStartup()
 
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: CaptureHarness())
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", lambda name: CaptureHarness())
     monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://controller/v1")
     monkeypatch.setenv("RSI_AGENT_DRIVER", "openai_compatible")
     monkeypatch.setenv("RSI_AGENT_MODEL", "reasoning-driver")
@@ -503,7 +503,7 @@ def test_worker_entrypoint_preserves_complete_driver_protocol(tmp_path, monkeypa
 def test_codex_model_turn_end_degrades_when_done(tmp_path: Path, monkeypatch):
     """Post-DONE NewAPI model-turn 400 → ok + residual (not fake lease success)."""
     from subprocess import CompletedProcess
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.setenv("RSI_CODEX_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://example.test/v1")
@@ -530,7 +530,7 @@ def test_codex_model_turn_end_degrades_when_done(tmp_path: Path, monkeypatch):
 
 def test_codex_model_turn_end_stays_error_without_done(tmp_path: Path, monkeypatch):
     from subprocess import CompletedProcess
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.setenv("RSI_CODEX_MODEL", "gemini-3.8-flash")
     monkeypatch.setenv("RSI_CODEX_BASE_URL", "http://example.test/v1")
@@ -549,7 +549,7 @@ def test_codex_model_turn_end_stays_error_without_done(tmp_path: Path, monkeypat
 
 @pytest.mark.parametrize("engine", ["opencode", "pi"])
 def test_gateway_engine_requires_a_configured_model(tmp_path: Path, monkeypatch, engine):
-    from rsiplat.runner.engines import OpenCodeHarness, PiHarness
+    from multivac_rsi.runner.engines import OpenCodeHarness, PiHarness
     cls = OpenCodeHarness if engine == "opencode" else PiHarness
     for name in ("RSI_OPENCODE_MODEL", "RSI_PI_MODEL", "OPENAI_MODEL"):
         monkeypatch.delenv(name, raising=False)
@@ -566,7 +566,7 @@ def test_gateway_engine_requires_a_configured_model(tmp_path: Path, monkeypatch,
 
 def test_runner_admits_a_proprietary_harness_only_when_the_run_accepts_it(tmp_path: Path, monkeypatch, capsys):
     import argparse
-    from rsiplat.runner import main as runner_main
+    from multivac_rsi.runner import main as runner_main
 
     class Accepted(Exception):
         pass
@@ -750,8 +750,8 @@ def test_an_engine_keeps_the_prompt_off_the_command_line():
     OpenCode and Pi kept theirs there because invoke() could not allocate a PTY
     and feed stdin at once; it can now, so no shipped engine has an excuse.
     """
-    from rsiplat.runner import engines
-    from rsiplat.runner.cli_glue import CliHarnessGlue
+    from multivac_rsi.runner import engines
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
 
     classes = [value for value in vars(engines).values()
                if isinstance(value, type) and issubclass(value, CliHarnessGlue)
@@ -771,7 +771,7 @@ HARNESSES = ("codex", "opencode", "pi", "dsh", "claude-code")
 
 
 def harness(name):
-    from rsiplat.runner.engines import ENGINE_CLASSES
+    from multivac_rsi.runner.engines import ENGINE_CLASSES
     return ENGINE_CLASSES[name]()
 
 
@@ -780,8 +780,8 @@ def test_the_declaration_covers_every_engine_the_platform_adapts():
 
     Read off the module rather than the registry, which a test double joins.
     """
-    from rsiplat.runner import engines
-    from rsiplat.runner.cli_glue import CliHarnessGlue
+    from multivac_rsi.runner import engines
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
     adapted = {value.engine_id for value in vars(engines).values()
                if isinstance(value, type) and issubclass(value, CliHarnessGlue)
                and value is not CliHarnessGlue and getattr(value, "engine_id", "")}
@@ -874,7 +874,7 @@ def test_a_harness_with_no_configured_endpoint_requires_nothing_of_a_run(tmp_pat
     """
     import sys
     import types
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
 
     captured = {}
 
@@ -938,7 +938,7 @@ def test_opencode_asks_for_the_model_its_own_document_configures(tmp_path: Path,
     answers with an unknown-model error naming a model the run never chose.
     """
     import json
-    from rsiplat.runner.engines import OpenCodeHarness
+    from multivac_rsi.runner.engines import OpenCodeHarness
 
     calls = []
 
@@ -971,7 +971,7 @@ def test_opencode_asks_for_the_model_its_own_document_configures(tmp_path: Path,
 
 def _opencode_gateway(monkeypatch, tmp_path, **env):
     """A started OpenCode adapter with a configured gateway, and nothing running."""
-    from rsiplat.runner.engines import OpenCodeHarness
+    from multivac_rsi.runner.engines import OpenCodeHarness
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("RSI_OPENCODE_BASE_URL", "http://gateway.test/v1")
@@ -1005,7 +1005,7 @@ def test_opencode_asks_for_the_allowance_the_run_configured(tmp_path: Path, monk
 
 
 def test_opencode_takes_the_platform_allowance_when_a_run_names_none(tmp_path: Path, monkeypatch):
-    from rsiplat.generation_limits import DEFAULT_MAX_TOKENS
+    from multivac_rsi.generation_limits import DEFAULT_MAX_TOKENS
 
     engine = _opencode_gateway(monkeypatch, tmp_path)
     # Larger than OpenCode's own ceiling, which is the whole reason the
@@ -1016,8 +1016,8 @@ def test_opencode_takes_the_platform_allowance_when_a_run_names_none(tmp_path: P
 
 def test_opencode_names_the_same_allowance_the_metered_driver_counts(tmp_path: Path, monkeypatch):
     """The two halves agree: what OpenCode asks for, and what the bound admits."""
-    from rsiplat.declared_driver_bounds import _CHAT_FIELDS
-    from rsiplat.runner.engines import OUTPUT_LIMIT_FIELD
+    from multivac_rsi.declared_driver_bounds import _CHAT_FIELDS
+    from multivac_rsi.runner.engines import OUTPUT_LIMIT_FIELD
 
     engine = _opencode_gateway(monkeypatch, tmp_path, RSI_MAX_TOKENS="4096")
     assert OUTPUT_LIMIT_FIELD in _CHAT_FIELDS
@@ -1036,7 +1036,7 @@ def test_opencode_refuses_an_allowance_field_it_cannot_send(tmp_path: Path, monk
     that cannot satisfy its own metered driver, and this says so instead of
     writing a document OpenCode would ignore.
     """
-    from rsiplat.runner.engines import OUTPUT_LIMIT_FIELD
+    from multivac_rsi.runner.engines import OUTPUT_LIMIT_FIELD
 
     assert OUTPUT_LIMIT_FIELD == "max_tokens"
     engine = _opencode_gateway(monkeypatch, tmp_path,
@@ -1096,7 +1096,7 @@ def test_dsh_takes_the_shared_gateway_names_like_the_other_four(tmp_path: Path, 
     """
     import sys
     import types
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
 
     captured = {}
 
@@ -1134,7 +1134,7 @@ def test_claude_code_points_every_model_alias_at_the_configured_model(tmp_path: 
     """The CLI picks a model per role -- main, background, subagents -- and the
     Host proxy accepts only the one the run configured, so every alias is that
     model.  A declared list of names, so adding one is not a new code path."""
-    from rsiplat.runner.engines import ClaudeCodeHarness
+    from multivac_rsi.runner.engines import ClaudeCodeHarness
 
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
     monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://gateway.test/v1")
@@ -1156,7 +1156,7 @@ def test_claude_code_refuses_a_driver_that_does_not_speak_its_protocol(tmp_path:
     read it as messages when unset, Pi and DSH as chat completions.  Declared
     per engine now, so the difference is visible instead of being three
     ``.get`` calls apart."""
-    from rsiplat.runner.engines import ClaudeCodeHarness
+    from multivac_rsi.runner.engines import ClaudeCodeHarness
 
     monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
     monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://gateway.test/v1")
@@ -1180,7 +1180,7 @@ def test_a_malformed_harness_settings_value_is_reported_as_a_configuration_error
     """
     import os
     import pytest
-    from rsiplat.runner.engines import ClaudeCodeHarness
+    from multivac_rsi.runner.engines import ClaudeCodeHarness
     previous = os.environ.get("RSI_HARNESS_SETTINGS")
     os.environ["RSI_HARNESS_SETTINGS"] = "{skipWebFetchPreflight:true}"
     try:
@@ -1196,7 +1196,7 @@ def test_a_malformed_harness_settings_value_is_reported_as_a_configuration_error
 def test_codex_continues_one_session_across_turns_by_default(tmp_path: Path, monkeypatch):
     """v02acc-b3-20261111a: without RSI_CODEX_RESUME every turn was --ephemeral, so the
     continuation retry reached a model with no memory of the task (continuation_missing)."""
-    from rsiplat.runner.engines import CodexHarness
+    from multivac_rsi.runner.engines import CodexHarness
 
     monkeypatch.delenv("RSI_CODEX_RESUME", raising=False)
     monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")

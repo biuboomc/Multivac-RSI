@@ -11,14 +11,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.runner import (
+from multivac_rsi.runner import (
     ConnectCliExecutor,
     HarnessExecutor,
     build_executor,
     load_harness,
 )
-from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV, resolve_execute_mode
-from rsiplat.runner.workspace import HarnessSurface, ensure_all_surfaces
+from multivac_rsi.runner.loop_exec import EXECUTE_MODE_ENV, resolve_execute_mode
+from multivac_rsi.runner.workspace import HarnessSurface, ensure_all_surfaces
 
 
 def test_same_session_surface_edit_picked_up_next_turn(tmp_path: Path):

@@ -14,13 +14,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from rsiplat.agent_gate import AgentGateHandler  # noqa: E402
-from rsiplat.compute.backends.local import LocalProcessBackend  # noqa: E402
-from rsiplat.compute.client import ComputeClient  # noqa: E402
-from rsiplat.compute.lease import Requester  # noqa: E402
-from rsiplat.eval_contract import load_eval_profile  # noqa: E402
-from rsiplat.host import Host  # noqa: E402
-from rsiplat.spec import (  # noqa: E402
+from multivac_rsi.agent_gate import AgentGateHandler  # noqa: E402
+from multivac_rsi.compute.backends.local import LocalProcessBackend  # noqa: E402
+from multivac_rsi.compute.client import ComputeClient  # noqa: E402
+from multivac_rsi.compute.lease import Requester  # noqa: E402
+from multivac_rsi.eval_contract import load_eval_profile  # noqa: E402
+from multivac_rsi.host import Host  # noqa: E402
+from multivac_rsi.spec import (  # noqa: E402
     BudgetSpec,
     ComputeMode,
     FeedbackGranularity,
@@ -33,7 +33,7 @@ def main() -> int:
     run_dir = ROOT / "runs" / "eval-monitor-control" / "control-path"
     run_dir.mkdir(parents=True, exist_ok=True)
     profile = load_eval_profile(
-        ROOT / "src" / "rsiplat" / "eval_profiles" / "stub_multi_control.json"
+        ROOT / "src" / "multivac_rsi" / "eval_profiles" / "stub_multi_control.json"
     )
     task = TaskSpec(
         task_id="ctrl-multi",

@@ -6,14 +6,14 @@ import sys
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.candidate import ArtifactRef
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.spec import TaskSpec, ComputeMode, dev_open_role_table, BudgetSpec, FeedbackGranularity
-from rsiplat.training import TrainingPlan
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.candidate import ArtifactRef
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.spec import TaskSpec, ComputeMode, dev_open_role_table, BudgetSpec, FeedbackGranularity
+from multivac_rsi.training import TrainingPlan
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 @pytest.fixture
@@ -68,8 +68,8 @@ def plan_for(host,adapter,refs,stage='sft',direct=False):
 
 
 def test_collection_observer_runs_after_artifact_collection_before_release(prepared):
-    from rsiplat.services import TrainService
-    from rsiplat.budget import LedgerKind
+    from multivac_rsi.services import TrainService
+    from multivac_rsi.budget import LedgerKind
     host,adapter,refs,_=prepared
     plan=plan_for(host,adapter,refs)
     observed=[]

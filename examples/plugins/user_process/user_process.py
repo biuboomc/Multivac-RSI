@@ -6,7 +6,7 @@ Replace this adapter with a native scheduler implementation for your environment
 from dataclasses import replace
 from pathlib import Path
 
-from rsiplat.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backends.local import LocalProcessBackend
 
 
 class UserProcessBackend(LocalProcessBackend):

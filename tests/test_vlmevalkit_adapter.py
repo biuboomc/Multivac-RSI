@@ -18,11 +18,11 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.vlmevalkit import (DATA_VARIABLE, DISTRIBUTION, JUDGE_FELL_BACK,
+from multivac_rsi_evals_frameworks.vlmevalkit import (DATA_VARIABLE, DISTRIBUTION, JUDGE_FELL_BACK,
                                            KEY_VARIABLE, RULE_BASED, VlmevalkitAdapter,
                                            VlmevalkitConfigurationError, VlmevalkitRuntimeError,
                                            protocol_fingerprint)
-from rsiplat.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
 
 #: A stub standing where run.py stands: a plain file, because setup.py declares
 #: no console_scripts and packages only vlmeval*. It writes the accuracy table
@@ -55,7 +55,7 @@ if args.judge_key is not None:
 if args.judge == "exact_matching":
     raise SystemExit("the bridge should never configure the rule-based judge")
 
-mode = os.environ.get("RSIPLAT_STUB_MODE", "score")
+mode = os.environ.get("MULTIVAC_RSI_STUB_MODE", "score")
 work = Path(args.work_dir) / args.model[0]
 work.mkdir(parents=True, exist_ok=True)
 seen = {"data": args.data, "model": args.model, "mode": args.mode, "judge": args.judge,
@@ -107,7 +107,7 @@ def body(script_path, **extra):
            "models": ["Qwen2.5-VL-3B-Instruct"],
            "judge": "a-reachable-judge",
            "judge_base_url": "https://endpoint.example/v1",
-           "api_key_env": "RSIPLAT_TEST_VLMEVALKIT_KEY",
+           "api_key_env": "MULTIVAC_RSI_TEST_VLMEVALKIT_KEY",
            "timeout_s": 300}
     out.update(extra)
     return out
@@ -152,7 +152,7 @@ def test_a_target_whose_fingerprint_does_not_match_is_refused(script):
 
 
 def test_the_protocol_is_rechecked_at_score_time(script, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
     built = adapter(script)
     moved = target(script, judge="a-different-judge")
     run = tmp_path / "run"
@@ -279,7 +279,7 @@ def test_a_flag_that_is_not_boolean_is_refused(script):
 
 # --------------------------------------------------------------- end to end
 def test_one_score_through_the_stub_library(script, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
     built = adapter(script, lmudata="/data/LMUData")
     run = tmp_path / "run"
     run.mkdir()
@@ -296,7 +296,7 @@ def test_one_score_through_the_stub_library(script, tmp_path, monkeypatch):
 
 def test_the_key_reaches_the_child_environment_and_never_the_command_line(
         script, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
     built = adapter(script, lmudata="/data/LMUData")
     run = tmp_path / "run"
     run.mkdir()
@@ -310,7 +310,7 @@ def test_the_key_reaches_the_child_environment_and_never_the_command_line(
 
 def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(
         script, tmp_path, monkeypatch):
-    monkeypatch.delenv("RSIPLAT_TEST_VLMEVALKIT_KEY", raising=False)
+    monkeypatch.delenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", raising=False)
     run = tmp_path / "run"
     run.mkdir()
     with pytest.raises(VlmevalkitRuntimeError, match="is not set on the Host"):
@@ -320,8 +320,8 @@ def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(
 def test_the_judge_falling_back_is_refused_although_the_run_exited_zero(
         script, tmp_path, monkeypatch):
     """The library warns, sets model=None and carries on. exit 0, no judged score."""
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
-    monkeypatch.setenv("RSIPLAT_STUB_MODE", "judge_unreachable")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_STUB_MODE", "judge_unreachable")
     run = tmp_path / "run"
     run.mkdir()
     with pytest.raises(VlmevalkitRuntimeError, match="fell back to " + RULE_BASED):
@@ -331,8 +331,8 @@ def test_the_judge_falling_back_is_refused_although_the_run_exited_zero(
 def test_an_accuracy_table_with_a_header_and_no_rows_is_refused(
         script, tmp_path, monkeypatch):
     """The documented 18-byte acc.csv: nothing was scored."""
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
-    monkeypatch.setenv("RSIPLAT_STUB_MODE", "empty_table")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_STUB_MODE", "empty_table")
     run = tmp_path / "run"
     run.mkdir()
     with pytest.raises(VlmevalkitRuntimeError, match="header and no rows"):
@@ -340,8 +340,8 @@ def test_an_accuracy_table_with_a_header_and_no_rows_is_refused(
 
 
 def test_no_accuracy_table_at_all_is_refused(script, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
-    monkeypatch.setenv("RSIPLAT_STUB_MODE", "no_table")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_STUB_MODE", "no_table")
     run = tmp_path / "run"
     run.mkdir()
     with pytest.raises(VlmevalkitRuntimeError, match="wrote no accuracy table"):
@@ -349,8 +349,8 @@ def test_no_accuracy_table_at_all_is_refused(script, tmp_path, monkeypatch):
 
 
 def test_a_table_with_several_splits_keys_each_one(script, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
-    monkeypatch.setenv("RSIPLAT_STUB_MODE", "two_splits")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_STUB_MODE", "two_splits")
     run = tmp_path / "run"
     run.mkdir()
     receipt = adapter(script).score(None, target(script), run_dir=run)
@@ -359,7 +359,7 @@ def test_a_table_with_several_splits_keys_each_one(script, tmp_path, monkeypatch
 
 
 def test_feedback_is_filtered_by_the_policy(script, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_VLMEVALKIT_KEY", "sekrit-not-a-real-key")
     built = adapter(script)
     run = tmp_path / "run"
     run.mkdir()

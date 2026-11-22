@@ -20,11 +20,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import self_iteration
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.artifacts import path_identity
-from rsiplat.driver_services.vllm import ManagedVllmService, lora_rank
-from rsiplat.generation import GenerationRegistry
+from multivac_rsi import self_iteration
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.artifacts import path_identity
+from multivac_rsi.driver_services.vllm import ManagedVllmService, lora_rank
+from multivac_rsi.generation import GenerationRegistry
 
 IMAGE = 'registry.example/project@sha256:' + '1' * 64
 

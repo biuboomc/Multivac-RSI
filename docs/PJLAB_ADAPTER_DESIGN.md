@@ -1,7 +1,7 @@
 # PJLab 兼容层适配设计
 
 本文把本地 `pjlab-rjob` 和 `pjlab-sandbox-ops` 工作流映射到
-`rsiplat.compute.backend.ComputeBackend`。目标是让 RSI 核心只看到统一的
+`multivac_rsi.compute.backend.ComputeBackend`。目标是让 RSI 核心只看到统一的
 工作容器和执行结果；rjob、Brainbox/OpenSandbox 的命令、生命周期和文件传输
 细节全部留在适配器内。
 

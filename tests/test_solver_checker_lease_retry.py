@@ -10,9 +10,9 @@ import os
 
 import pytest
 
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import BackendError
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
 from test_solver_checker_evaluation import GREEDY, bound, plugin, solver
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")

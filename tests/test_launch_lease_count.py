@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import launch_readiness as readiness
-from rsiplat.launch_readiness import LaunchRefusal
-from rsiplat.spec import BudgetSpec
+from multivac_rsi import launch_readiness as readiness
+from multivac_rsi.launch_readiness import LaunchRefusal
+from multivac_rsi.spec import BudgetSpec
 from test_launch_readiness import PLAN_HARNESS, _check, _driver_key
 
 HELD = [{"label": "the Agent's worker lease (agent.worker)", "gpu": 0, "role": "agent"},

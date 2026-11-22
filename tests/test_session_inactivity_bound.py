@@ -6,7 +6,7 @@ after its channel went quiet, inside a wall that had not expired. The missing
 signal is progress, observed above the transport as bytes arriving from the
 command -- and it only became usable once a session started writing a
 heartbeat line at every point where it waits rather than works
-(``rsiplat.runner.session_liveness``), because before that a healthy session
+(``multivac_rsi.runner.session_liveness``), because before that a healthy session
 waiting on a child run looked exactly like a stuck one.
 
 So the deadline is per execution, not per lease and not per backend: a
@@ -14,11 +14,11 @@ training step on the same unit may legitimately be silent for an hour.
 """
 import pytest
 
-from rsiplat.agent_cpu import run_agent_cpu_worker
-from rsiplat.agent_process import AgentDriverSpec, AgentProcessSpec
-from rsiplat.compute.backend import Capabilities
-from rsiplat.compute.lease import LeaseRejected
-from rsiplat.host import Host
+from multivac_rsi.agent_cpu import run_agent_cpu_worker
+from multivac_rsi.agent_process import AgentDriverSpec, AgentProcessSpec
+from multivac_rsi.compute.backend import Capabilities
+from multivac_rsi.compute.lease import LeaseRejected
+from multivac_rsi.host import Host
 from tests.fakes import TEST_RUNNER_IMAGE, FakeGpuBackend
 
 
@@ -49,7 +49,7 @@ def test_a_bound_outside_the_wall_or_not_an_integer_is_refused(bad):
 
 
 def test_a_run_configuration_may_set_it():
-    from rsiplat.run_config import _fields
+    from multivac_rsi.run_config import _fields
     _fields({"inactivity_timeout_s": 600}, ("inactivity_timeout_s",), "agent")
     with pytest.raises(ValueError, match="unknown fields"):
         _fields({"inactivity_timeout_sec": 600}, ("inactivity_timeout_s",), "agent")
@@ -119,7 +119,7 @@ def test_only_the_session_execution_carries_the_bound(tmp_path):
 
 def test_the_channel_target_receives_the_number():
     """The deadline lands where the bytes are read, not on the lease."""
-    from rsiplat.compute.ssh_channel import SshTarget
+    from multivac_rsi.compute.ssh_channel import SshTarget
     assert SshTarget(host="h", user="root").inactivity_timeout_s == 0
     assert SshTarget(host="h", user="root", inactivity_timeout_s=600).inactivity_timeout_s == 600
 
@@ -134,9 +134,9 @@ def test_the_bound_reaches_the_target_through_the_confinement_wrapper(monkeypatc
     be set on the channel that owns the target, not on the one returned.
     """
     from rjob_site import rjob_site
-    from rsiplat.compute.backend import ExecResult
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-    from rsiplat.compute.ssh_channel import ConfinedSshChannel, SshSessionChannel, SshTarget
+    from multivac_rsi.compute.backend import ExecResult
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.ssh_channel import ConfinedSshChannel, SshSessionChannel, SshTarget
 
     inner = SshSessionChannel(SshTarget(host="h", user="root"))
     ran = []
@@ -161,7 +161,7 @@ def test_rjob_declares_the_capability_only_with_a_session_channel():
     """Without sshd there is no channel whose bytes could be observed, so the
     capability must follow enable_sshd rather than being asserted flatly."""
     from rjob_site import rjob_site
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     with_sshd = RjobRlaunchBackend(**rjob_site(enable_sshd=True))
     without = RjobRlaunchBackend(**rjob_site(enable_sshd=False))
     assert with_sshd.capabilities().exec_inactivity_bound is True
@@ -171,8 +171,8 @@ def test_rjob_declares_the_capability_only_with_a_session_channel():
 def test_rjob_refuses_a_bound_it_has_no_channel_for():
     """A backend that declared False must raise rather than drop the deadline."""
     from rjob_site import rjob_site
-    from rsiplat.compute.backend import BackendError
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     backend = RjobRlaunchBackend(**rjob_site(enable_sshd=False))
     with pytest.raises(BackendError, match="session channel"):
         backend.exec("rjob-nonexistent", ["true"], {}, 10, inactivity_timeout_s=30)
@@ -183,9 +183,9 @@ def test_an_interactive_channel_refuses_a_deadline_it_would_drop(tmp_path):
     already carries the deadline, so accepting one here would report a bound
     that nothing applies -- and the refusal comes before the channel lookup, so
     an unknown channel cannot mask it."""
-    from rsiplat.compute.backend import BackendError
-    from rsiplat.compute.device_runtime import ComputeDeviceRuntime
-    from rsiplat.compute.backend import ExecResult
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.device_runtime import ComputeDeviceRuntime
+    from multivac_rsi.compute.backend import ExecResult
 
     class _Channel:
         def __init__(self):

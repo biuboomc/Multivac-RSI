@@ -5,10 +5,10 @@ import time
 import pytest
 
 from fakes import IdleEvaluationBackend
-from rsiplat.adapters import EvaluationReceipt, ArtifactStoreAdapter
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.evaluation_backend import (
+from multivac_rsi.adapters import EvaluationReceipt, ArtifactStoreAdapter
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.evaluation_backend import (
     EvaluationCapabilities, EvaluationHandle, EvaluationStatus, EvaluationObservationError,
     validate_evaluation_usage,
 )

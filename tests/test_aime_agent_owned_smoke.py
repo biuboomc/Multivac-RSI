@@ -7,15 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.agent_gate import call_gate
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.host import Host
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.ownership import audit_agent_owned_run
-from rsiplat.runner.own_loop import run_owned_session
-from rsiplat.task_package import load_task_package
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.agent_gate import call_gate
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.host import Host
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.ownership import audit_agent_owned_run
+from multivac_rsi.runner.own_loop import run_owned_session
+from multivac_rsi.task_package import load_task_package
 
 
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/posttrainbench_aime2025"

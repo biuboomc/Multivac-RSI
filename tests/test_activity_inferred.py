@@ -1,8 +1,8 @@
 """Inferred blocks: the measured rules, fed what they were measured on, beside the rows and never in them.
 
-The rules (rsiplat.activity.block_rules) and what they read (rsiplat.activity.block_inputs) were measured
+The rules (multivac_rsi.activity.block_rules) and what they read (multivac_rsi.activity.block_inputs) were measured
 on 2026-11-21 (round 3). These tests pin the two things that measurement depends on -- the rule table's
-bytes and the shape of what it reads -- the input canary (rsiplat.activity.block_canary) that guards the
+bytes and the shape of what it reads -- the input canary (multivac_rsi.activity.block_canary) that guards the
 chain in front of them, and the switches that turn inference off when any of it moves.
 No test here holds a recorded command: every input is made up.
 """
@@ -19,9 +19,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import activity
-from rsiplat.activity import block_canary, block_inputs, block_rules, inferred, read_run
-from rsiplat.activity.__main__ import main
+from multivac_rsi import activity
+from multivac_rsi.activity import block_canary, block_inputs, block_rules, inferred, read_run
+from multivac_rsi.activity.__main__ import main
 
 T0 = 1794738827.0  # 2026-11-15T10:33:47Z
 
@@ -125,7 +125,7 @@ def dsh_run(tmp_path: Path, commands, name="run") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     members = {"native/session.jsonl": "".join(json.dumps(r) + "\n" for r in records).encode()}
     members["manifest.json"] = json.dumps({
-        "schema_version": "rsiplat.native_trace.v1", "engine": "dsh", "session_id": "s", "sanitized": False,
+        "schema_version": "multivac_rsi.native_trace.v1", "engine": "dsh", "session_id": "s", "sanitized": False,
         "files": [{"path": "native/session.jsonl", "kind": "native_jsonl", "rows": len(records)}]}).encode()
     with tarfile.open(path, "w:gz") as tar:
         for member, data in members.items():
@@ -269,14 +269,14 @@ def test_the_canary_lives_apart_from_what_the_rules_read():
     assert text.count(CANARY_REFERENCE) == 1
     assert set(inferred.MEASURED["sources"]) == {"block_rules.py", "block_inputs.py", "block_canary.py"}
     assert [module.__name__ for module in inferred.SOURCE_MODULES] == [
-        "rsiplat.activity.block_rules", "rsiplat.activity.block_inputs", "rsiplat.activity.block_canary"]
+        "multivac_rsi.activity.block_rules", "multivac_rsi.activity.block_inputs", "multivac_rsi.activity.block_canary"]
 
 
 def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_terms():
     """Written without the expected strings: pasting new expected values cannot satisfy these."""
     from collections import Counter
 
-    from rsiplat.redaction import SiteAddresses
+    from multivac_rsi.redaction import SiteAddresses
 
     renders = inferred.canary_renders()
     for label, _tool, arguments, _output in block_canary.CANARY:
@@ -318,7 +318,7 @@ def test_with_the_measured_sources_and_canary_every_measured_engine_is_on(tmp_pa
 
 
 def module_at(name: str, path: Path):
-    return types.SimpleNamespace(__name__="rsiplat.activity." + name, __file__=str(path))
+    return types.SimpleNamespace(__name__="multivac_rsi.activity." + name, __file__=str(path))
 
 
 def off_everywhere(tmp_path, why_for_dsh):

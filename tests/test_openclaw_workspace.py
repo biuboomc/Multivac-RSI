@@ -5,10 +5,10 @@ import pytest
 import importlib
 from pathlib import Path
 
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.plugin_reference import resolve
 
 # The OpenClaw harness layout is WildClawBench package code, not a platform module.
-_entry, = resolve("rsiplat.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
+_entry, = resolve("multivac_rsi.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
                   package_root=Path(__file__).resolve().parents[1] / "examples/task_packages/wildclawbench_openclaw")
 _harness = importlib.import_module(_entry.load().__module__.rpartition(".")[0] + ".openclaw_harness")
 openclaw_harness_manifest, validate_openclaw_harness = (_harness.openclaw_harness_manifest,

@@ -1,6 +1,6 @@
 """The chart primitives draw the shape the numbers have."""
 
-from rsiplat.run_chart import EIGHTHS, area, axis, sparkline, step_samples, ticks
+from multivac_rsi.run_chart import EIGHTHS, area, axis, sparkline, step_samples, ticks
 
 
 def test_a_step_function_holds_its_value_until_the_next_point():

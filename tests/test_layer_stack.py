@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.loop_operations import REGISTERED_OPERATIONS
-from rsiplat.loop_operations.layer import declare, layer_operations, nested_cycle
-from rsiplat.loop_operations.stack import (ACTIVATION, AGENT_ACTIVATION, STACK_OPERATIONS, accept,
+from multivac_rsi.loop_operations import REGISTERED_OPERATIONS
+from multivac_rsi.loop_operations.layer import declare, layer_operations, nested_cycle
+from multivac_rsi.loop_operations.stack import (ACTIVATION, AGENT_ACTIVATION, STACK_OPERATIONS, accept,
                                            check_stack_patch, compile_stack, is_stack,
                                            process_newloop, validate_decision)
-from rsiplat.loop_patch import (LoopPatchError, StructureChain, apply_patch, digest,
+from multivac_rsi.loop_patch import (LoopPatchError, StructureChain, apply_patch, digest,
                                 queue_operator_patch)
-from rsiplat.loop_structure import LoopStructure, Placement, Position
+from multivac_rsi.loop_structure import LoopStructure, Placement, Position
 
 from tests.test_layers import _one_round, _stack_of_one
 
@@ -92,7 +92,7 @@ def test_every_shipped_layered_config_compiles_and_keeps_its_declaration():
 
 def test_the_layer_operations_are_registered_and_kept_out_of_a_lower_loop():
     for name in STACK_OPERATIONS:
-        assert REGISTERED_OPERATIONS[name] == "rsiplat.loop_operations.stack:" + name.split(".", 1)[1]
+        assert REGISTERED_OPERATIONS[name] == "multivac_rsi.loop_operations.stack:" + name.split(".", 1)[1]
     executed = compile_stack(declare([{}]), index=1, propagate_up=True)
     # A configured loop below may not select them: they need a stack to drive.
     assert len(layer_operations(executed)) == 7
@@ -128,7 +128,7 @@ def _executed():
 
 
 def _patch(base, *ops):
-    return {"schema_version": "rsiplat.loop_patch.v1", "base_version": digest(base), "ops": list(ops)}
+    return {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": digest(base), "ops": list(ops)}
 
 
 def test_the_operator_may_set_the_activation_settings_of_a_layer():
@@ -167,13 +167,13 @@ def test_an_operator_patch_takes_effect_at_the_next_boundary(tmp_path):
     coordinator.start()
     chain = StructureChain(host.run_dir / "loop/structures")
     v0 = chain.current()
-    good = {"schema_version": "rsiplat.loop_patch.v1", "base_version": v0["digest"],
+    good = {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": v0["digest"],
             "ops": [{"op": "set_options", "at": f"change:{AGENT_ACTIVATION}",
                      "merge": {"max_turns_per_activation": 25}}]}
     # Written against the version the good patch makes: refused for what it
     # asks, not for being stale.
     after = digest(apply_patch(chain.structure(v0["version"]), good).structure)
-    bad = {"schema_version": "rsiplat.loop_patch.v1", "base_version": after,
+    bad = {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": after,
            "ops": [{"op": "swap_plugin", "at": f"change:{AGENT_ACTIVATION}", "plugin": "os:system"}]}
     queue_operator_patch(host.run_dir / "loop", good, note="one more turn")
     time.sleep(1.1)  # the inbox is ordered by its timestamped names
@@ -213,7 +213,7 @@ def test_a_lap_that_fails_still_releases_the_run_below(tmp_path, monkeypatch):
 
 
 def test_the_cli_queues_a_layer_patch_and_refuses_what_a_layer_may_not_take(tmp_path, capsys):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
 
     run_dir = tmp_path / "run"
     chain = StructureChain(run_dir / "loop/structures")

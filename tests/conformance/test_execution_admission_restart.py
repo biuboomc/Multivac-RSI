@@ -10,8 +10,8 @@ def test_admitted_cpu_command_is_not_redispatched_after_controller_exit(tmp_path
     script=r'''
 import os,sys,subprocess,time
 from pathlib import Path
-from rsiplat.compute.execution_admission import DurableExecutionAdmission
-from rsiplat.compute.execution import ExecutionRequest
+from multivac_rsi.compute.execution_admission import DurableExecutionAdmission
+from multivac_rsi.compute.execution import ExecutionRequest
 root=Path(sys.argv[1]);phase=sys.argv[2]
 store=DurableExecutionAdmission(root,authority_sha256='a'*64)
 counter=root/'counter.txt';release=root/'release.txt'

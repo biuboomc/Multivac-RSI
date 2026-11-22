@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.child_runs import merge_overlay
-from rsiplat.run_config import RunConfig, main
+from multivac_rsi.child_runs import merge_overlay
+from multivac_rsi.run_config import RunConfig, main
 from test_portable_agent_runner_image import can_run, engine_binaries
 from test_run_config import setup_config
 
@@ -35,7 +35,7 @@ DIMENSIONS = ("agent", "task_setup", "inference", "training", "framework_images"
 #: rjob_* fragments that used to be here repeated one placement in every compute
 #: section (run, evaluator, OSWorld container, a layer stack's base run) because
 #: none inherited the run's; the run-level ``placement`` section reaches all of
-#: them now (rsiplat.placement), so each is one section.
+#: them now (multivac_rsi.placement), so each is one section.
 COUPLED = {
     "research_service_routes": "a service scope is what makes a role service-only",
     "startup_node": "a startup node is recorded from the baseline that runs before the Agent",
@@ -71,7 +71,7 @@ def test_no_two_fragments_are_the_same_file_under_two_names():
 
 def test_every_replacement_names_fragments_that_are_there():
     raw = json.loads(REPLACEMENTS.read_text(encoding="utf-8"))
-    assert raw["schema_version"] == "rsiplat.config_fragment_replacements.v1"
+    assert raw["schema_version"] == "multivac_rsi.config_fragment_replacements.v1"
     names = {p.name for p in fragments()}
     for old, new in raw["replacements"].items():
         assert old + ".json" not in names, f"{old} was not actually split"
@@ -145,7 +145,7 @@ def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
 
     epfl6_layer_opus55 set harness: claude-code and no image, so the
     layer agents of epfl6-layered-20261102b kept the run config's default
-    rsiplat-agent-runner@sha256:e3b81a22 pin, whose /opt/harness/bin
+    multivac-rsi-agent-runner@sha256:e3b81a22 pin, whose /opt/harness/bin
     holds bwrap, codex, node, opencode and pi and no claude. Every turn
     returned "claude-code engine is not installed", so the run spent 120 empty
     turns and three stalled activations and contained no layering at all, while

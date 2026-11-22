@@ -1,7 +1,7 @@
 # 自有算力、评测器和任务的首跑示例
 
-这个包通过 `rsiplat.backends:user-process` 注册用户的 CPU 执行环境，
-通过 `rsiplat.adapters:evaluation_backend.source_solver_accuracy` 注册源码
+这个包通过 `multivac_rsi.backends:user-process` 注册用户的 CPU 执行环境，
+通过 `multivac_rsi.adapters:evaluation_backend.source_solver_accuracy` 注册源码
 评测后端。既有 json_accuracy 仍提供独立的答案 JSON 评测示例。
 生成器创建自己的 Task Package 和统一启动配置，
 无需修改平台核心。研究候选、solver 和反馈后的修改留给真实 Agent。
@@ -15,9 +15,9 @@
 
 ```sh
 python -m pip install ./examples/plugins/json_accuracy ./examples/plugins/user_process
-rsiplat-example-user-init --output ./my-first-task \
+multivac-rsi-example-user-init --output ./my-first-task \
   --base-url http://127.0.0.1:8000/v1 --model YOUR_CONTROLLER_MODEL --max-tokens 128000
-rsiplat-run ./my-first-task/launch.json --check
+multivac-rsi-run ./my-first-task/launch.json --check
 ```
 
 输出目录必须不存在。生成器只写固定任务输入与评分资产，没有初始候选，
@@ -28,7 +28,7 @@ rsiplat-run ./my-first-task/launch.json --check
 的占位值。配置只记录环境变量名，不保存密钥值。
 
 ```sh
-rsiplat-run ./my-first-task/launch.json
+multivac-rsi-run ./my-first-task/launch.json
 ```
 
 Agent 创建自己的 triangular-number solver，提交 `--kind code` 的源码候选、
@@ -36,7 +36,7 @@ Agent 创建自己的 triangular-number solver，提交 `--kind code` 的源码�
 完成的评测，超时两小时。评测插件通过 Host 注入的 EvaluationRuntimeContext
 申请 HEVAL CPU lease；同一个用户 Compute 后端执行冻结程序，读取固定公开
 输入并产生真实答案文件。程序接口是 `python solver.py inputs.json answers.json`。
-Agent 也可以申请 env lease 自测，使用 `rsiplat lease`，无需接触物理环境管理接口。
+Agent 也可以申请 env lease 自测，使用 `multivac-rsi lease`，无需接触物理环境管理接口。
 
 固定评测执行是对 Agent 提交的响应。Host 不生成候选程序，不替 Agent 决定
 第二轮方法。相同输出可以来自不同源码版本，但重复源码仍由 Monitor 拒绝。

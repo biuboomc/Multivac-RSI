@@ -8,12 +8,12 @@ import sys
 
 import pytest
 
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.candidate import ArtifactRef
-from rsiplat.compute.backend import BackendError
-from rsiplat.evaluation_backend import EvaluationExecutionError
-from rsiplat.host import Host
-from rsiplat.task_package import load_task_package
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.candidate import ArtifactRef
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.evaluation_backend import EvaluationExecutionError
+from multivac_rsi.host import Host
+from multivac_rsi.task_package import load_task_package
 
 SOLVER = """import json,sys
 from pathlib import Path

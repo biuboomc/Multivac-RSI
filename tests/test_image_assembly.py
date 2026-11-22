@@ -17,8 +17,8 @@ import pytest
 
 from collections.abc import Mapping
 
-from rsiplat.framework_images import SOURCE_LOCAL_BUILD, verify_run_images
-from rsiplat.image_assembly import (
+from multivac_rsi.framework_images import SOURCE_LOCAL_BUILD, verify_run_images
+from multivac_rsi.image_assembly import (
     ASSEMBLY_DIR,
     PYPI_SOURCES,
     PushSpec,
@@ -40,7 +40,7 @@ from rsiplat.image_assembly import (
     pending_section,
     verify_unpushed_daemon,
 )
-from rsiplat.launch_readiness import LaunchRefusal
+from multivac_rsi.launch_readiness import LaunchRefusal
 
 BASE = "registry.example/base@sha256:" + "a" * 64
 BUILT = "sha256:" + "b" * 64
@@ -144,7 +144,7 @@ class ScriptedDaemon:
             reference = argv[3]
             if "RepoDigests" in text:
                 return self._ok(json.dumps(self.repo_digests))
-            if "rsiplat.assembly.key" in text:
+            if "multivac-rsi.assembly.key" in text:
                 return self._ok(self.remote_key or "<no value>")
             if reference in self.present or reference == self.build_id:
                 return self._ok(self.build_id if reference != BASE else "sha256:" + "f" * 64)
@@ -431,7 +431,7 @@ def test_the_build_is_offline_and_labelled(tmp_path):
     assert "--network=none" in build and "--pull=false" in build
     context = Path(build[-1])
     # The context is removed with the temporary directory; the tag carries the key.
-    assert any(token.startswith("rsiplat-assembled:train-trl-") for token in build)
+    assert any(token.startswith("multivac-rsi-assembled:train-trl-") for token in build)
 
 
 def test_an_image_for_the_same_lock_is_reused_and_still_probed(tmp_path):
@@ -547,13 +547,13 @@ def _launch_with_fake_assembly(tmp_path, monkeypatch, *, fail=False):
     assembly writes into, which is what makes "the loser assembled nothing"
     an observable fact rather than a hope.
     """
-    from rsiplat import image_assembly, run_takeover
-    from rsiplat.run_config import RunConfig, run_from_config
+    from multivac_rsi import image_assembly, run_takeover
+    from multivac_rsi.run_config import RunConfig, run_from_config
     from test_run_config import setup_config
 
     order: list[str] = []
     path, _raw = setup_config(tmp_path)
-    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {})
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
     config = RunConfig.load(path)
 
     def assemble(given, **_kw):
@@ -588,10 +588,10 @@ def test_the_setup_is_handed_the_resolved_configuration_and_not_the_placeholder(
     created at all.
     """
     from dataclasses import replace
-    from rsiplat import image_assembly
-    from rsiplat.config_snapshot import thaw_json
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi import image_assembly
+    from multivac_rsi.config_snapshot import thaw_json
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi.task_setup import DefaultTaskSetup
     from test_run_config import setup_config
 
     seen = []
@@ -609,8 +609,8 @@ def test_the_setup_is_handed_the_resolved_configuration_and_not_the_placeholder(
         def load(self):
             return Setup
 
-    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points",
-                        lambda: {"rsiplat.task_setups": [Entry()]})
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points",
+                        lambda: {"multivac_rsi.task_setups": [Entry()]})
     config = RunConfig.load(path)
 
     def assemble(given, **_kw):
@@ -625,7 +625,7 @@ def test_the_setup_is_handed_the_resolved_configuration_and_not_the_placeholder(
 
     monkeypatch.setattr(image_assembly, "has_image_assembly", lambda given: True)
     monkeypatch.setattr(image_assembly, "assemble_run_images", assemble)
-    monkeypatch.setattr("rsiplat.compute.resolver.ComputeBackendResolver.create", stop)
+    monkeypatch.setattr("multivac_rsi.compute.resolver.ComputeBackendResolver.create", stop)
     with pytest.raises(RuntimeError, match="stopped before the backend"):
         run_from_config(config)
     assert len(seen) == 2, "validated once before the claim and once after assembling"
@@ -665,7 +665,7 @@ def test_a_failed_assembly_gives_the_directory_back(tmp_path, monkeypatch):
     branch's and widening it belongs with the teardown work; it is recorded
     here so the next reader does not take its absence for a regression.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
 
     config, order, run_from_config = _launch_with_fake_assembly(tmp_path, monkeypatch, fail=True)
     with pytest.raises(ValueError, match="this assembly refused"):
@@ -682,7 +682,7 @@ def test_a_failed_assembly_gives_the_directory_back(tmp_path, monkeypatch):
 
 def test_the_controller_that_loses_the_claim_assembles_nothing(tmp_path, monkeypatch):
     """Two launches on one directory: the loser must leave no trace at all."""
-    from rsiplat.run_takeover import OwnershipRefused, claim_ownership
+    from multivac_rsi.run_takeover import OwnershipRefused, claim_ownership
 
     config, order, run_from_config = _launch_with_fake_assembly(tmp_path, monkeypatch)
     (config.run_dir / "control").mkdir(parents=True, exist_ok=True)
@@ -717,7 +717,7 @@ def test_a_changed_request_refuses_rather_than_resolving_again(tmp_path):
 
 
 def test_a_chain_generation_shares_the_chain_s_directory(tmp_path):
-    from rsiplat.self_iteration import GENERATIONS_DIR
+    from multivac_rsi.self_iteration import GENERATIONS_DIR
     generation = tmp_path / "run" / GENERATIONS_DIR / "gen3"
     generation.mkdir(parents=True)
     config = FakeConfig(run_dir=generation, source_path=tmp_path / "run.json")
@@ -793,11 +793,11 @@ def test_the_inventory_lists_and_removes_nothing(tmp_path):
             return subprocess.CompletedProcess([], 0, "%s|%s|26.1.3\n" % (DAEMON, tmp_path), "")
         if argv[1:3] == ["image", "ls"]:
             return subprocess.CompletedProcess([], 0, json.dumps(
-                {"ID": BUILT, "Repository": "rsiplat-assembled", "Tag": "train-trl-abc",
+                {"ID": BUILT, "Repository": "multivac-rsi-assembled", "Tag": "train-trl-abc",
                  "Size": "2.1GB", "CreatedAt": "2026-11-19 10:00:00 +0800"}) + "\n", "")
         if argv[1:3] == ["image", "inspect"]:
             return subprocess.CompletedProcess([], 0, json.dumps(
-                {"rsiplat.assembly.key": "abc", "rsiplat.assembly.lock": "def"}) + "\n", "")
+                {"multivac-rsi.assembly.key": "abc", "multivac-rsi.assembly.lock": "def"}) + "\n", "")
         if argv[1] == "ps":
             return subprocess.CompletedProcess([], 0, "\n", "")
         raise AssertionError("unscripted: " + text)
@@ -855,7 +855,7 @@ def test_the_tag_carries_the_assembly_key_and_the_day(tmp_path):
     resolved, _ = assemble_run_images(config, assembler=assembler_for(daemon), environ={})
     item, = resolved.framework_images["images"]
     tag = item["pushed"]["tag"]
-    assert tag.startswith("rsiplat-train-trl-" + time.strftime("%Y%m%d", time.gmtime()))
+    assert tag.startswith("multivac-rsi-train-trl-" + time.strftime("%Y%m%d", time.gmtime()))
     assert tag.endswith(item["assembly_key"][:12])
     assert daemon.pushed == [REPOSITORY + ":" + tag]
 
@@ -1006,11 +1006,11 @@ def test_the_inventory_marks_a_local_copy_whose_bytes_are_in_a_registry(tmp_path
             return subprocess.CompletedProcess([], 0, "%s|%s|26.1.3\n" % (DAEMON, tmp_path), "")
         if argv[1:3] == ["image", "ls"]:
             return subprocess.CompletedProcess([], 0, json.dumps(
-                {"ID": BUILT, "Repository": "rsiplat-assembled", "Tag": "train-trl-abc",
+                {"ID": BUILT, "Repository": "multivac-rsi-assembled", "Tag": "train-trl-abc",
                  "Size": "2.1GB", "CreatedAt": "2026-11-19 10:00:00 +0800"}) + "\n", "")
         if argv[1:3] == ["image", "inspect"]:
             return subprocess.CompletedProcess([], 0, json.dumps(
-                {"rsiplat.assembly.key": "abc"}) + "\n", "")
+                {"multivac-rsi.assembly.key": "abc"}) + "\n", "")
         if argv[1] == "ps":
             return subprocess.CompletedProcess([], 0, "\n", "")
         raise AssertionError("unscripted: " + " ".join(argv))
@@ -1083,7 +1083,7 @@ def test_the_address_arrives_through_the_ordinary_site_value_binding(tmp_path):
     reaches the assembling code -- so the site profile needs no field for it and
     a run holding older code is not refused by its presence.
     """
-    from rsiplat.site_profile import bind_values
+    from multivac_rsi.site_profile import bind_values
 
     site = {"values": {"pypi_index_url": INDEX,
                        "pypi_extra_index_urls": "http://a.example/s http://b.example/s",
@@ -1099,7 +1099,7 @@ def test_the_address_arrives_through_the_ordinary_site_value_binding(tmp_path):
 
 
 def test_a_missing_site_value_is_refused_by_the_binding_and_names_it():
-    from rsiplat.site_profile import bind_values
+    from multivac_rsi.site_profile import bind_values
 
     with pytest.raises(ValueError, match=r"values.pypi_index_url"):
         bind_values(json.dumps({"index_url": "{site:pypi_index_url}"}), {"values": {}})
@@ -1168,7 +1168,7 @@ def test_a_shipped_assemble_fragment_survives_the_launcher_s_own_path(tmp_path, 
     staging.mkdir(parents=True)
     (staging / "launch.json").write_text(json.dumps(derived, indent=2) + "\n", encoding="utf-8")
 
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
 
     config = RunConfig.load(staging / "launch.json")
     specs = extract_image_assembly(config)
@@ -1192,7 +1192,7 @@ def test_the_launcher_hands_the_controller_the_profile_it_was_given(tmp_path):
     A run launched with --site against another deployment's profile would
     resolve framework packages through that other deployment's egress proxy.
     """
-    from rsiplat.site_profile import PROFILE_ENV
+    from multivac_rsi.site_profile import PROFILE_ENV
 
     launcher = _launcher()
     root = Path(__file__).resolve().parents[1]
@@ -1252,7 +1252,7 @@ def test_the_push_records_the_tag_it_actually_pushed(tmp_path, monkeypatch):
     The day was computed afresh on every call, so a push started at 23:59:50
     and recorded after midnight named a tag the registry does not hold.
     """
-    import rsiplat.image_assembly as module
+    import multivac_rsi.image_assembly as module
 
     days = iter(["20261119", "20261120", "20261120", "20261120"])
     monkeypatch.setattr(module, "utc_day", lambda: next(days))
@@ -1322,19 +1322,19 @@ def test_an_assembler_handed_no_index_says_so(tmp_path):
 
 
 def test_the_profile_named_in_the_environment_is_the_one_read(tmp_path):
-    """RSIPLAT_SITE_PROFILE is how a --site launch reaches the controller.
+    """MULTIVAC_RSI_SITE_PROFILE is how a --site launch reaches the controller.
 
     Without it the controller re-discovered its own machine's default profile,
     so a run launched against another deployment's profile could resolve
     through that other deployment's proxy.
     """
-    from rsiplat.image_assembly import _load_site
-    from rsiplat.site_profile import PROFILE_ENV
+    from multivac_rsi.image_assembly import _load_site
+    from multivac_rsi.site_profile import PROFILE_ENV
 
     profile = tmp_path / "named" / "site.json"
     profile.parent.mkdir()
     profile.write_text(json.dumps({
-        "schema_version": "rsiplat.site.v1", "control_host": "controller.invalid",
+        "schema_version": "multivac_rsi.site.v1", "control_host": "controller.invalid",
         "snapshots_root": "/srv/s", "runs_root": "/srv/r", "records_root": "/srv/rec",
         "python": "/usr/bin/python3", "tmp_root": "/tmp",
         "egress_proxy": "http://proxy.invalid:3128", "no_proxy": ["10.0.0.2"]}),
@@ -1346,11 +1346,11 @@ def test_the_profile_named_in_the_environment_is_the_one_read(tmp_path):
 
 def test_a_profile_that_will_not_load_is_refused_not_skipped(tmp_path):
     """Skipping it made the proxy quietly "none" and resolved direct."""
-    from rsiplat.image_assembly import _load_site
-    from rsiplat.site_profile import PROFILE_ENV
+    from multivac_rsi.image_assembly import _load_site
+    from multivac_rsi.site_profile import PROFILE_ENV
 
     broken = tmp_path / "broken.json"
-    broken.write_text('{"schema_version": "rsiplat.site.v1", "surprise": 1}', encoding="utf-8")
+    broken.write_text('{"schema_version": "multivac_rsi.site.v1", "surprise": 1}', encoding="utf-8")
     with pytest.raises(ValueError, match="could not be read"):
         _load_site(None, None, {PROFILE_ENV: str(broken)})
 
@@ -1362,7 +1362,7 @@ def test_no_site_profile_is_needed_for_a_configured_index(tmp_path):
     has one keeps it; a machine without one resolves directly instead of being
     refused, which is what the old site mode did.
     """
-    from rsiplat.image_assembly import _load_site
+    from multivac_rsi.image_assembly import _load_site
 
     spec = AssembleImageSpec.from_config(assemble_block(), role="train", adapter="trl",
                                          root=tmp_path)

@@ -6,12 +6,12 @@ import sys
 from types import MappingProxyType
 
 import pytest
-from rsiplat_evals_frameworks.inspect_ai import InspectAiAdapter, native_receipt, protocol_fingerprint
-from rsiplat.monitor import payload_digest
-from rsiplat.evaluation_runtime import default_evaluation_registry
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
-from rsiplat.evaluation_backend import EvaluationExecutionError
+from multivac_rsi_evals_frameworks.inspect_ai import InspectAiAdapter, native_receipt, protocol_fingerprint
+from multivac_rsi.monitor import payload_digest
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from multivac_rsi.evaluation_backend import EvaluationExecutionError
 
 
 def target_for(tmp_path,version='0.3.278'):

@@ -9,7 +9,7 @@ https://github.com/MasterAI-EAM/ai-scientists-last-exam (Apache-2.0) first, then
     python3 -I prepare_source.py --repo <clone> --out <new empty folder>
 
 Reference objectives come afterwards from
-``python -m rsiplat_evals_solvers.solver_checker references`` with
+``python -m multivac_rsi_evals_solvers.solver_checker references`` with
 ``baseline/``, and ``finalize`` then pins the source, as for every
 solver-checker task.
 

@@ -1,7 +1,7 @@
 """OSWorld, Harbor and GPQA class each evaluated item; AISLE sessions keep their own time.
 
 Every receipt keeps exactly the metrics it had. Beside them, ``outcomes``
-records each item's class (``rsiplat.outcome_classes``) and the primary metric
+records each item's class (``multivac_rsi.outcome_classes``) and the primary metric
 over the scored items only; AISLE's checked-plan receipts also record each
 session's wall-clock seconds. Neither reaches a score, a gate or the Agent.
 """
@@ -15,16 +15,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import outcome_classes
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat_evals_harbor.harbor_evaluation import (register_harbor_evaluation, trial_outcome, trial_outcomes,
+from multivac_rsi import outcome_classes
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi_evals_harbor.harbor_evaluation import (register_harbor_evaluation, trial_outcome, trial_outcomes,
                                                     trial_results)
-from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import (SESSION_STATUS, GpqaEvaluationAdapter, item_outcome,
+from multivac_rsi_evals_rsibench.rsibench_gpqa_evaluation import (SESSION_STATUS, GpqaEvaluationAdapter, item_outcome,
                                                              item_outcomes)
-from rsiplat_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
-from rsiplat_evals_solvers import plan_harness_backend as plan_module
+from multivac_rsi_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
+from multivac_rsi_evals_solvers import plan_harness_backend as plan_module
 
 import test_gpqa_harness_evaluation as gpqa_tests
 import test_plan_harness_evaluation as plan_tests
@@ -185,10 +185,10 @@ def test_a_gpqa_harness_session_that_timed_out_is_a_timeout(tmp_path, monkeypatc
             return SimpleNamespace(exit_code=0, timed_out=False, stdout="", stderr="")
 
     import contextlib
-    import rsiplat.agent_cpu as agent_cpu
-    import rsiplat.compute.readiness as readiness
-    import rsiplat.driver_proxy as driver_proxy
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.agent_cpu as agent_cpu
+    import multivac_rsi.compute.readiness as readiness
+    import multivac_rsi.driver_proxy as driver_proxy
+    import multivac_rsi.driver_transport as driver_transport
     monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root, packages=(): {"PYTHONPATH": "/opt/rt/src"})
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
 

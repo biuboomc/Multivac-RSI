@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsibench_aime26_harbor",
   "run_dir": "{site:rsi_root}/runs/rsibench-aime26-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -120,9 +120,9 @@
       },
       "env": {
         "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
-        "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-cache/triton",
+        "XDG_CACHE_HOME": "/tmp/multivac-rsi-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-cache/vllm"
       },
       "triton_cache_manager": "same_directory"
     },
@@ -183,8 +183,8 @@
               "cpu": "1",
               "memory": "2Gi",
               "lifecycle_minutes": 120,
-              "template_prefix": "rsiplat-harbor",
-              "sandbox_prefix": "rsiplat-aime26",
+              "template_prefix": "multivac-rsi-harbor",
+              "sandbox_prefix": "multivac-rsi-aime26",
               "network": "none",
               "api_base_env": "RSI_BRAINBOX_API_BASE"
             }
@@ -211,9 +211,9 @@
             "port": 8000,
             "ready_timeout_s": 3600,
             "environment": {
-              "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
-              "XDG_CACHE_HOME": "/tmp/rsiplat-cache",
-              "VLLM_CACHE_ROOT": "/tmp/rsiplat-cache/vllm"
+              "TRITON_CACHE_DIR": "/tmp/multivac-rsi-cache/triton",
+              "XDG_CACHE_HOME": "/tmp/multivac-rsi-cache",
+              "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-cache/vllm"
             },
             "triton_cache_manager": "same_directory",
             "input_modalities": ["text"]
@@ -256,7 +256,7 @@
         "inventory": {
           "goal": "Improve Qwen3.5-4B-Base as a terminus-2 terminal agent with independent synthetic trajectories, train it with the pinned LoRA SFT program, then evaluate the merged weights on Harbor AIME 2026.",
           "training_interface": "train.submit/wait/evaluate",
-          "training_description": "rsiplat train describe",
+          "training_description": "multivac-rsi train describe",
           "base_model": "/workspace/mount_space/self/base",
           "eval_profile": "harbor_weights"
         }
@@ -326,8 +326,8 @@
       ],
       "documentation": "LoRA SFT on chat records as RSIBench-Data train_lora_sft; merged full model output.",
       "env": {
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-cache/triton",
-        "XDG_CACHE_HOME": "/tmp/rsiplat-cache"
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-cache/triton",
+        "XDG_CACHE_HOME": "/tmp/multivac-rsi-cache"
       },
       "triton_cache_manager": "same_directory"
     },

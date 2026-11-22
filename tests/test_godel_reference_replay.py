@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat_evals_solvers.godel_eval import GodelProtocolError
-from rsiplat_evals_solvers.godel_reference_replay import reconstruct_reference_prefix
+from multivac_rsi_evals_solvers.godel_eval import GodelProtocolError
+from multivac_rsi_evals_solvers.godel_reference_replay import reconstruct_reference_prefix
 
 
 def fixture(tmp_path):

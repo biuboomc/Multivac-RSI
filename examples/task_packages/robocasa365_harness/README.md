@@ -59,7 +59,7 @@ The reference (`generation_harness`) is `baseline/harness`. It executes each
 | Frozen policy (smolvla) | 3 RGB images at 256x256, 16-dim state, instruction | image tensors, vector, text | inside the policy process, batched per GPU forward | the simulator, through the harness |
 | Candidate harness | the same three images, the 16-dim state, the step index, the instruction; its own memory | numpy arrays, text | a Unix socket from the simulator worker to the policy process; frames never leave the unit | the simulator worker (evaluator code) |
 | Simulator worker (evaluator) | simulator state, `_check_success` every step | internal state | — | RoboCasa / MuJoCo, rendered on the GPU through EGL |
-| Outer RSI Agent | the brief, the harness, per-task dev success rates, episode counts and mean episode seconds | text, scalars | `rsiplat eval` feedback (`per_task`) | the evaluator's receipt; validation and test results never reach it |
+| Outer RSI Agent | the brief, the harness, per-task dev success rates, episode counts and mean episode seconds | text, scalars | `multivac-rsi eval` feedback (`per_task`) | the evaluator's receipt; validation and test results never reach it |
 
 ## Where it runs
 

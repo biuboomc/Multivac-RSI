@@ -19,9 +19,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.driver_services import contract as contract_module
-from rsiplat.driver_services.contract import (ADAPTER_TARGET, MERGED_TARGET, MERGE_SCRIPT,
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.driver_services import contract as contract_module
+from multivac_rsi.driver_services.contract import (ADAPTER_TARGET, MERGED_TARGET, MERGE_SCRIPT,
                                               ManagedModelService, WEIGHTS_TARGET,
                                               environment_argv)
 
@@ -50,7 +50,7 @@ def adapter_dir(root, **overrides):
 class Library(ManagedModelService):
     """A serving library with no LoRA at all, which merged weights do not need."""
 
-    receipt_schema_version = 'rsiplat.reviewed_context_bound.v1'
+    receipt_schema_version = 'multivac_rsi.reviewed_context_bound.v1'
     evidence_kind = 'merge-on-serve-test-only'
 
     def server_argv(self, *, driver, weights, adapter, environment, runtime):
@@ -173,15 +173,15 @@ def doubles(monkeypatch, tmp_path, service, driver, *, merge_report):
         return 'http://10.0.0.7:' + str(port)
 
     host.launch_model_service = launch
-    monkeypatch.setattr('rsiplat.agent_cpu.stage_platform_runtime',
+    monkeypatch.setattr('multivac_rsi.agent_cpu.stage_platform_runtime',
                         lambda *args, **kwargs: {'PYTHONPATH': '/opt/runtime'})
-    monkeypatch.setattr('rsiplat.compute.readiness.wait_compute_ready', lambda *a, **k: None)
-    monkeypatch.setattr('rsiplat.driver_service.register_driver_service',
+    monkeypatch.setattr('multivac_rsi.compute.readiness.wait_compute_ready', lambda *a, **k: None)
+    monkeypatch.setattr('multivac_rsi.driver_service.register_driver_service',
                         lambda host, **kwargs: SimpleNamespace(process_identity='identity'))
-    monkeypatch.setattr('rsiplat.driver_service.DriverServiceGuard',
+    monkeypatch.setattr('multivac_rsi.driver_service.DriverServiceGuard',
                         lambda *a, **k: SimpleNamespace(request=lambda: __import__(
                             'contextlib').nullcontext()))
-    monkeypatch.setattr('rsiplat.driver_services.contract.LinuxProcessIdentityObserver',
+    monkeypatch.setattr('multivac_rsi.driver_services.contract.LinuxProcessIdentityObserver',
                         lambda *a, **k: (lambda: 'identity'))
 
     class Opener:
@@ -203,7 +203,7 @@ def doubles(monkeypatch, tmp_path, service, driver, *, merge_report):
         def usage(self):
             return dict(self._usage)
 
-    monkeypatch.setattr('rsiplat.agent_driver.OpenAICompatibleDriver', Driver)
+    monkeypatch.setattr('multivac_rsi.agent_driver.OpenAICompatibleDriver', Driver)
     return host, calls
 
 
@@ -301,7 +301,7 @@ def test_the_contract_never_reads_the_merged_tree_out_of_the_lease():
 
 
 def test_the_vllm_service_passes_no_lora_flags_for_merged_weights(tmp_path):
-    from rsiplat.driver_services.vllm import ManagedVllmService
+    from multivac_rsi.driver_services.vllm import ManagedVllmService
 
     base = base_dir(tmp_path / 'base', model_type='qwen3_5')
     adapter = adapter_dir(tmp_path / 'adapter')
@@ -399,7 +399,7 @@ def merge_module(tmp_path, monkeypatch):
     for name in ('transformers', 'peft', 'torch'):
         sys.modules.pop(name, None)
     path = Path(contract_module.__file__).parent.parent / 'runtime_adapters/merge_lora_adapter.py'
-    spec = importlib.util.spec_from_file_location('rsiplat_merge_lora_under_test', path)
+    spec = importlib.util.spec_from_file_location('multivac_rsi_merge_lora_under_test', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -420,7 +420,7 @@ def test_the_merge_writes_one_tree_and_digests_what_it_wrote(tmp_path, monkeypat
     assert report['companions'] == ['AutoTokenizer']
     assert sorted(path.name for path in output.iterdir()) == \
         ['config.json', 'model.safetensors', 'tokenizer.json']
-    from rsiplat.artifacts import path_identity
+    from multivac_rsi.artifacts import path_identity
     assert report['sha256'] == path_identity(output)['sha256']
     assert report['bytes'] == path_identity(output)['size_bytes']
 

@@ -217,7 +217,7 @@ def test_pka_practice_is_dev_spectra_in_buffer_subsets_with_the_shared_reference
 
 
 def test_pka_declares_an_optional_session_channel_for_evaluated_sessions():
-    from rsiplat.observation import load_declaration
+    from multivac_rsi.observation import load_declaration
     declaration = load_declaration(json.loads((PACKAGES / PKA / "observations.json").read_text()))
     session = [c for c in declaration["channels"] if c["id"] == "session_spectra"][0]
     assert session["delivery"] == "session_inline" and session["role"] == "inner_model"

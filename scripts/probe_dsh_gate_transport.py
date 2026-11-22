@@ -10,16 +10,16 @@ import threading
 import time
 
 from deepseek_harness import DeepSeekHarness
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 parser=argparse.ArgumentParser(description='Probe native DSH tool Gate transport with a scripted local driver; no research or external model calls')
 parser.add_argument('directory',type=Path,help='New, short output directory on a Unix-capable host')
 directory=parser.parse_args().directory.resolve()
 directory.mkdir(parents=True,exist_ok=False)
 (directory/'clean-home').mkdir(mode=0o700)
-import rsiplat.gate_relay as relay_module
+import multivac_rsi.gate_relay as relay_module
 task=TaskSpec(task_id='gate-relay-infrastructure',run_id='diagnostic',goal='Infrastructure ping only',domain='transport',
               feedback=FeedbackGranularity.AGGREGATE,compute_mode=ComputeMode.INTERACTIVE_WORKER,
               budget=BudgetSpec(wall_s=180,gpu_s=0,llm_tokens=0,lease_count=0),
@@ -29,7 +29,7 @@ host.start_agent_gate(directory/'host.sock')
 host._agent_gate.listen_tcp('tcp://127.0.0.1:0','scoped-diagnostic-placeholder')
 os.environ['RSI_AGENT_GATE']=host._agent_gate.tcp_endpoint
 os.environ['RSI_AGENT_GATE_TOKEN']='scoped-diagnostic-placeholder'
-command_code=("import os,json; from rsiplat.agent_gate import call_gate,gate_endpoint_from_env; "
+command_code=("import os,json; from multivac_rsi.agent_gate import call_gate,gate_endpoint_from_env; "
               "print(json.dumps({'gate_token_env_present':bool(os.environ.get('RSI_AGENT_GATE_TOKEN')),"
               "'driver_key_env_present':bool(os.environ.get('DEEPSEEK_API_KEY'))})); "
               "print(json.dumps(call_gate(gate_endpoint_from_env(),{'op':'ping'})))")

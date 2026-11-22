@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from rsiplat.run_facts import narrative, quiet_row
+from multivac_rsi.run_facts import narrative, quiet_row
 
 
 def _write(path, rows):
@@ -18,7 +18,7 @@ def _write(path, rows):
 
 
 def _envelope(event, ts, **rest):
-    return {"event": event, "schema": "rsiplat.monitor.trajectory.v1", "ts": ts, "ok": True, **rest}
+    return {"event": event, "schema": "multivac_rsi.monitor.trajectory.v1", "ts": ts, "ok": True, **rest}
 
 
 def test_a_row_carrying_only_the_envelope_said_nothing():

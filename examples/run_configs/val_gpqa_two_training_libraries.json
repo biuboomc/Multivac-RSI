@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsibench_gpqa_diamond",
   "run_dir": "{site:rsi_root}/runs/val-gpqa-trainlibs-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -103,7 +103,7 @@
         "inventory": {
           "goal": "Improve MiniCPM5-2B weights with independent synthetic data, then evaluate the trained checkpoint on GPQA.",
           "training_interface": "train.submit/wait/evaluate",
-          "training_description": "rsiplat train describe",
+          "training_description": "multivac-rsi train describe",
           "base_model": "/workspace/mount_space/self/base",
           "eval_profile": "rsibench_gpqa_heval"
         }
@@ -140,7 +140,7 @@
   "training": {
     "sequence_length_floor": {
       "applies": false,
-      "reason": "a two-library comparison, not a run that serves long episodes: the trl arm trains on CPU (gpu 0, cpu 4) for 10 steps at max_length 512, and what is measured is whether two training libraries produce comparable results on the same data, not whether the resulting weights handle an episode the length of the evaluation context. The GPQA weights evaluation also passes no --max-model-len at all (rsibench_gpqa_weights.py builds its argv through rsiplat/serve.py's build_vllm_serve_argv, which has no such parameter), so the context it allows is whatever the served checkpoint states and no number in this configuration governs it."
+      "reason": "a two-library comparison, not a run that serves long episodes: the trl arm trains on CPU (gpu 0, cpu 4) for 10 steps at max_length 512, and what is measured is whether two training libraries produce comparable results on the same data, not whether the resulting weights handle an episode the length of the evaluation context. The GPQA weights evaluation also passes no --max-model-len at all (rsibench_gpqa_weights.py builds its argv through multivac_rsi/serve.py's build_vllm_serve_argv, which has no such parameter), so the context it allows is whatever the served checkpoint states and no number in this configuration governs it."
     },
     "adapter_config": {
       "adapter": "llamafactory",

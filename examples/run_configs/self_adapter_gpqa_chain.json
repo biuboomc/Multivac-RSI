@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsibench_gpqa_diamond",
   "run_dir": "{site:rsi_root}/runs/self-adapter-chain-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -100,7 +100,7 @@
         "inventory": {
           "goal": "Check the adapter self-iteration chain: train a LoRA adapter over MiniCPM5-2B, the model that drives this Agent, on the prepared round, evaluate it and select it; the selected adapter is served over the same base to drive the next generation.",
           "training_interface": "train.submit/wait/evaluate",
-          "training_description": "rsiplat train describe",
+          "training_description": "multivac-rsi train describe",
           "base_model": "/workspace/mount_space/self/base",
           "eval_profile": "rsibench_gpqa_heval",
           "prepared_round": {
@@ -249,11 +249,11 @@
       "environment": {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "HF_HOME": "/tmp/rsiplat-hf-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       },
       "adapter_source": "{self_adapter}",

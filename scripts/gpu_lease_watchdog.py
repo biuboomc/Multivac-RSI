@@ -311,7 +311,7 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="report but never delete")
     args = parser.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from rsiplat.site_profile import load_site
+    from multivac_rsi.site_profile import load_site
     site = load_site(args.site)
     if not args.run and not args.match:
         parser.error("name at least one --run or --match; a watchdog with no target does nothing")

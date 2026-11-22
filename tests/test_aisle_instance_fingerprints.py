@@ -9,8 +9,8 @@ import sys
 
 import pytest
 
-from rsiplat.practice_carryover import load_instance_fingerprints, record_instance_fingerprints, scan_candidate
-from rsiplat_evals_solvers.solver_checker import (FINGERPRINT_DECLARATION, fingerprint_declaration,
+from multivac_rsi.practice_carryover import load_instance_fingerprints, record_instance_fingerprints, scan_candidate
+from multivac_rsi_evals_solvers.solver_checker import (FINGERPRINT_DECLARATION, fingerprint_declaration,
                                                   instance_fingerprints)
 from test_aisle_practice_splits import BUFFERS, COLOUR, PACKAGES, PKA, _add, _linear, _module, _old_source
 from test_image_observations import png

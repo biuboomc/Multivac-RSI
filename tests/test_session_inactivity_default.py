@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_cpu import exec_inactivity_s
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import (DEFAULT_INACTIVITY_TIMEOUT_S, AgentProcessSpec,
+from multivac_rsi.agent_cpu import exec_inactivity_s
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import (DEFAULT_INACTIVITY_TIMEOUT_S, AgentProcessSpec,
                                    check_session_waits, configured_agent_env)
-from rsiplat.runner.turn_watch import ENV, turn_bound_for
+from multivac_rsi.runner.turn_watch import ENV, turn_bound_for
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "run_configs"
 DRIVER = AgentDriverSpec(kind="openai_compatible", base_url="http://127.0.0.1:1/v1", model="m")
@@ -66,7 +66,7 @@ def test_the_static_check_reports_a_bound_that_cannot_fire_before_the_wall():
 
 
 def test_the_static_check_runs_it_for_a_run_config(tmp_path):
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     # Site values are bound by a launch; any value will do for the check.
     source = re.sub(r"\{site:([a-z_]+)\}", lambda m: "/site/" + m.group(1),
                     (EXAMPLES / "val_epfl6_single_pi.json").read_text())

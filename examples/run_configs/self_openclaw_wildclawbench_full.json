@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/wildclawbench_openclaw",
   "run_dir": "{site:rsi_root}/runs/self-openclaw-wildclawbench-all-tasks-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -177,7 +177,7 @@
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "reference id generation_harness",
-          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async",
           "eval_profile": "wildclawbench_openclaw_all_tasks_v1"
         }
       },
@@ -242,5 +242,5 @@
     },
     "generations": 1
   },
-  "plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
+  "plugins": {"compute": ["rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"]}
 }

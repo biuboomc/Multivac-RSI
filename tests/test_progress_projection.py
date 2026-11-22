@@ -1,7 +1,7 @@
 import json
 import os
 import pytest
-from rsiplat.progress_projection import publish_progress, PROGRESS_NAME
+from multivac_rsi.progress_projection import publish_progress, PROGRESS_NAME
 
 
 

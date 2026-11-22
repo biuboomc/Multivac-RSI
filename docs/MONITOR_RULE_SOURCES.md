@@ -1,11 +1,11 @@
 # Monitor rules: plural sources, and behavioural review
 
-`src/rsiplat/monitor.py`. Tests: `tests/test_monitor_layered_rules.py`.
+`src/multivac_rsi/monitor.py`. Tests: `tests/test_monitor_layered_rules.py`.
 
 ## What the rule interface actually was
 
-There is no `src/rsiplat/monitor_rules.py`. Everything lives in
-`src/rsiplat/monitor.py`, and `src/rsiplat/monitoring/` is unrelated — it is the
+There is no `src/multivac_rsi/monitor_rules.py`. Everything lives in
+`src/multivac_rsi/monitor.py`, and `src/multivac_rsi/monitoring/` is unrelated — it is the
 web console (`curves.py`, `server.py`, `store.py`, `usage.py`), not the rule
 engine.
 
@@ -42,7 +42,7 @@ rules, ledger = layered_monitor_rules([
 ```
 
 Each source is labelled with the party that supplied it and resolved through
-`rsiplat.declarations`. Every monitor subject merges `TIGHTEN_ONLY`:
+`multivac_rsi.declarations`. Every monitor subject merges `TIGHTEN_ONLY`:
 `monitor.forbid_patterns`, `monitor.distill_patterns`,
 `monitor.required_submission_fields`, `monitor.reviews` and
 `monitor.checks_enabled`. So an algorithm can add a red line, a required field
@@ -66,7 +66,7 @@ defect above.
 ```
 
 A `ReviewRule` names a judge, resolved through the plugin group
-`rsiplat.monitor_reviews` (or injected, which is how the tests drive it). The
+`multivac_rsi.monitor_reviews` (or injected, which is how the tests drive it). The
 judge receives a `ReviewRequest` — attempt id, kind, declared text, rationale,
 changed surface, the trajectory rows, and the scores — and returns a
 `ReviewVerdict`, a bool, or a mapping. `Monitor.review_behavior()` runs them

@@ -22,8 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.loop_host import reference_evaluated
-from rsiplat.loop_runner import StopLap
+from multivac_rsi.loop_host import reference_evaluated
+from multivac_rsi.loop_runner import StopLap
 
 
 class Journal:
@@ -95,7 +95,7 @@ def test_a_pending_reference_is_waited_for_until_it_completes():
 
 def test_the_reference_is_requested_as_the_host_not_the_agent():
     """The framework owns this submission; an Agent requester would be a lie."""
-    from rsiplat.compute.lease import Requester
+    from multivac_rsi.compute.lease import Requester
 
     broker = Broker(REQUIRED, [{"attempt_id": "ref-1", "status": "completed"}])
     reference_evaluated(broker, Journal(), timeout_s=10)
@@ -136,7 +136,7 @@ def test_the_timeout_is_configuration_with_a_default(tmp_path, monkeypatch):
     for name in ("stated", "unstated"):
         (tmp_path / name).mkdir()
     stated = launch_config(tmp_path / "stated", monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "reference_timeout_s": 7200,
         "positions": {"change": [dict(noop)]}}})
     assert stated.loop_reference_timeout_s() == 7200.0
@@ -144,7 +144,7 @@ def test_the_timeout_is_configuration_with_a_default(tmp_path, monkeypatch):
     assert "reference_timeout_s" not in stated.loop_structure().to_dict()
 
     unstated = launch_config(tmp_path / "unstated", monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "positions": {"change": [dict(noop)]}}})
     assert unstated.loop_reference_timeout_s() == 3600.0
 
@@ -155,7 +155,7 @@ def test_a_bad_timeout_is_refused_when_the_config_loads(tmp_path, monkeypatch, b
 
     with pytest.raises(ValueError, match="loop.reference_timeout_s"):
         launch_config(tmp_path, monkeypatch, {"loop": {
-            "schema_version": "rsiplat.loop_structure.v1",
+            "schema_version": "multivac_rsi.loop_structure.v1",
             "reference_timeout_s": bad,
             "positions": {"change": [{"name": "noop",
                                       "plugin": "noop = package:ops.py:noop"}]}}})

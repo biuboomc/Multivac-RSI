@@ -5,14 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.run_intent import RunIntent, RunIntentError, from_mapping
-from rsiplat.task_package import load_task_package
-from rsiplat.initialization import build_inventory, build_opening_brief, write_run_intent
+from multivac_rsi.run_intent import RunIntent, RunIntentError, from_mapping
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.initialization import build_inventory, build_opening_brief, write_run_intent
 
 
 def _raw() -> dict[str, object]:
     return {
-        "schema_version": "rsiplat.run_intent.v1",
+        "schema_version": "multivac_rsi.run_intent.v1",
         "run_id": "run-1",
         "task_id": "external-task",
         "ownership": "agent_owned",
@@ -67,7 +67,7 @@ def test_run_intent_rejects_missing_required_sections():
 
 def test_run_intent_rejects_unknown_schema():
     raw = _raw()
-    raw["schema_version"] = "rsiplat.run_intent.v0"
+    raw["schema_version"] = "multivac_rsi.run_intent.v0"
     with pytest.raises(RunIntentError, match="schema"):
         RunIntent.from_mapping(raw)
 

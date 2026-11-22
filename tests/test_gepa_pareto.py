@@ -26,16 +26,16 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.improvement_object import (
+from multivac_rsi.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
     PartRole,
     VersionLedger,
 )
-from rsiplat.loop_operations import gepa
-from rsiplat.loop_operations.part_edit import PartEditRefused, TEXT_WINDOW
-from rsiplat.loop_structure import Position, parse_declared_loop
+from multivac_rsi.loop_operations import gepa
+from multivac_rsi.loop_operations.part_edit import PartEditRefused, TEXT_WINDOW
+from multivac_rsi.loop_structure import Position, parse_declared_loop
 
 REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / "examples" / "run_configs" / "val_epfl6_gepa.json"

@@ -3,7 +3,7 @@
 The layout follows RSIHub's ``library/<stage>/<name>.py``: one file per stage,
 the recipe (here an ``algorithm.json``) selecting operators by name and passing
 each its own nested options. Nothing here is imported by the platform; every
-operator is reached through ``rsiplat.plugin_reference``'s ``package:`` form, so
+operator is reached through ``multivac_rsi.plugin_reference``'s ``package:`` form, so
 the configuration says where the code lives.
 
 The call contract is in ``PROTOCOL.md`` next to this package, because the

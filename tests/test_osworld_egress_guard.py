@@ -37,7 +37,7 @@ PROXY = {"proxy": "http://proxy.invalid:3128"}
 
 
 def egress(value=PROXY):
-    from rsiplat.compute.egress import EgressProxy
+    from multivac_rsi.compute.egress import EgressProxy
 
     return EgressProxy.from_config(value)
 

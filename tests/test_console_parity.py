@@ -18,33 +18,33 @@ DOC = ROOT / "docs/CONSOLE_PARITY.md"
 #: (what it is, the command line, a token proving the terminal reaches it,
 #:  a token proving the page does). None means "not a console action".
 ROWS = [
-    ("list runs", "python -m rsiplat.runs", "list_facts(", '"/api/runs"'),
-    ("storage status", "rsiplat.storage status", "shutil.disk_usage(", '"/api/storage"'),
-    ("release one run", "rsiplat.storage release", "storage.release(", '"/api/release"'),
+    ("list runs", "python -m multivac_rsi.runs", "list_facts(", '"/api/runs"'),
+    ("storage status", "multivac_rsi.storage status", "shutil.disk_usage(", '"/api/storage"'),
+    ("release one run", "multivac_rsi.storage release", "storage.release(", '"/api/release"'),
     ("release a group", "(no command line)", "release_group(", '"/api/release-group"'),
-    ("reclaim a whole root", "rsiplat.storage reclaim", "reclaim_all(", '"/api/reclaim"'),
-    ("collect the store", "rsiplat.storage gc", "storage.gc(", '"/api/collect"'),
-    ("restore from trash", "rsiplat.storage gc --restore", "storage.restore(", '"/api/restore"'),
-    ("pin / unpin a run", "rsiplat.storage pin / unpin", "storage.pin(", '"/api/pin"'),
-    ("start a run", "rsiplat-run CONFIG", "start_run(", '"/api/launch"'),
+    ("reclaim a whole root", "multivac_rsi.storage reclaim", "reclaim_all(", '"/api/reclaim"'),
+    ("collect the store", "multivac_rsi.storage gc", "storage.gc(", '"/api/collect"'),
+    ("restore from trash", "multivac_rsi.storage gc --restore", "storage.restore(", '"/api/restore"'),
+    ("pin / unpin a run", "multivac_rsi.storage pin / unpin", "storage.pin(", '"/api/pin"'),
+    ("start a run", "multivac-rsi-run CONFIG", "start_run(", '"/api/launch"'),
     ("stop a run", "(signal the controller)", "stop_run(", '"/api/stop"'),
     ("repeat a run", "(re-run the config)", "clone_run(", '"/api/clone"'),
     ("read a run's journal", "(read the files)", "narrative(", '"/api/journal/"'),
     ("compare runs", "(read the files)", "compare_screen(", '"/api/compare"'),
-    ("list outside steps", "rsiplat.human_step list", "pending_for_run(", '"/api/desk"'),
-    ("answer an outside step", "rsiplat.human_step report",
+    ("list outside steps", "multivac_rsi.human_step list", "pending_for_run(", '"/api/desk"'),
+    ("answer an outside step", "multivac_rsi.human_step report",
      "human_step.report(", "human_step.report("),
     # Building and pushing images wants docker, registry credentials and
     # minutes to tens of minutes. That is a deployment action, not a console's.
-    ("build framework images", "rsiplat-images prepare", None, None),
-    ("resolve a wheelhouse", "rsiplat-images resolve", None, None),
+    ("build framework images", "multivac-rsi-images prepare", None, None),
+    ("resolve a wheelhouse", "multivac-rsi-images resolve", None, None),
 ]
 
 
 @pytest.fixture(scope="module")
 def sources():
-    return ((ROOT / "src/rsiplat/runs.py").read_text(encoding="utf-8"),
-            (ROOT / "src/rsiplat/runs_web.py").read_text(encoding="utf-8"))
+    return ((ROOT / "src/multivac_rsi/runs.py").read_text(encoding="utf-8"),
+            (ROOT / "src/multivac_rsi/runs_web.py").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("what, _cli, terminal, page", ROWS,

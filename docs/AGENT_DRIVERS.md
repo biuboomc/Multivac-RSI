@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `AgentContext` / `AgentGate` | 给 Agent 提供任务视图、租约、训练、推理、内部检查和受限反馈 | 是（投影后的接口） |
 | `ThreeBlockKernel` / `InnerLoop` | `Execute → Test/Observe → Reflect/Improve` 的循环骨架 | 由 Agent 决定内容 |
-| `AgentHarness` / `HarnessExecutor` | 持久会话、工作区、工具和多轮状态；当前有 `claude-code/codex/dsh/opencode/pi` 五个适配器（harness id 必须显式指定；唯一的声明处是 `harness_engine.BUILTIN_ENGINES`，`python -m rsiplat.harness_engine` 打印它） | Agent 运行时 |
+| `AgentHarness` / `HarnessExecutor` | 持久会话、工作区、工具和多轮状态；当前有 `claude-code/codex/dsh/opencode/pi` 五个适配器（harness id 必须显式指定；唯一的声明处是 `harness_engine.BUILTIN_ENGINES`，`python -m multivac_rsi.harness_engine` 打印它） | Agent 运行时 |
 | `AgentDriver` | 主 Agent 使用的模型推理接口，计量 token、健康状态和模型指纹 | 只通过调用结果 |
 | `Host` / `PolicyGateway` | 预算、租约、秘密、审计、恢复和信息边界 | 否 |
 | `Monitor` / `TrajectoryJournal` | 方法准入、反作弊、证据完整性、轨迹审计和 gate/cycle 状态监控 | 否 |
@@ -21,10 +21,10 @@
 
 ## 驱动方式
 
-`src/rsiplat/agent_driver.py` 提供统一的 `OpenAICompatibleDriver`。vLLM、SGLang、LiteLLM、NewAPI 等只要提供 `/v1/chat/completions` 和 `/v1/models`，都可以接入：
+`src/multivac_rsi/agent_driver.py` 提供统一的 `OpenAICompatibleDriver`。vLLM、SGLang、LiteLLM、NewAPI 等只要提供 `/v1/chat/completions` 和 `/v1/models`，都可以接入：
 
 ```python
-from rsiplat import OpenAICompatibleDriver, Host
+from multivac_rsi import OpenAICompatibleDriver, Host
 
 driver = OpenAICompatibleDriver.local_serve(
     "http://127.0.0.1:8000/v1", model="my-agent-model"

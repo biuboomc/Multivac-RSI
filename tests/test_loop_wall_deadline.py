@@ -4,7 +4,7 @@ Three facts are verified here, and the third is what makes test-time scaling
 expressible at all:
 
 * The loop consults the run's **remaining wall budget at a round boundary**.
-  Nothing did before -- ``grep budget src/rsiplat/loop_host.py`` found only the
+  Nothing did before -- ``grep budget src/multivac_rsi/loop_host.py`` found only the
   model-call metering, and the one ``remaining().wall_s <= 0`` check on the main
   path is in the baseline phase, where it raises. A boundary is the honest unit:
   a half-finished operation has nothing to hand over, and killing one mid-flight
@@ -24,8 +24,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.budget import Budget
-from rsiplat.run_config import RunConfig, run_from_config
+from multivac_rsi.budget import Budget
+from multivac_rsi.run_config import RunConfig, run_from_config
 from test_loop_host import launch_config
 
 
@@ -51,7 +51,7 @@ def _deadline_run(tmp_path, monkeypatch, **loop):
 
 def _one_operation_loop(**extra):
     """A loop that stages a candidate at CHANGE, which the framework then bills."""
-    return {'schema_version': 'rsiplat.loop_structure.v1',
+    return {'schema_version': 'multivac_rsi.loop_structure.v1',
             'positions': {'change': [
                 {'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
                  'outputs': ['candidate']}]},
@@ -165,7 +165,7 @@ def test_no_declared_deadline_consults_nothing(tmp_path, monkeypatch):
 
 def test_an_armed_deadline_with_no_budget_to_read_is_refused_by_name(tmp_path):
     """Silently never firing is the failure the deadline exists to remove."""
-    from rsiplat.loop_host import wall_deadline_passed
+    from multivac_rsi.loop_host import wall_deadline_passed
     assert wall_deadline_passed(SimpleNamespace(budget=None), None) is None
     with pytest.raises(ValueError, match='needs a budget to read'):
         wall_deadline_passed(SimpleNamespace(budget=None), 60.0)
@@ -188,7 +188,7 @@ def test_a_deadline_the_loop_cannot_read_is_refused_at_load(tmp_path, monkeypatc
 
 def _setup(*, final_config, best, overrides=None, selected=None, designate=None):
     """A ConfiguredTaskSetup with only the attributes finalization reads."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
     def designate_unselected(attempt_id):
         if designate is not None:

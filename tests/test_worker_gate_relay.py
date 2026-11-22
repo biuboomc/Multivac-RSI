@@ -7,8 +7,8 @@ import threading
 
 import pytest
 
-from rsiplat.agent_gate import call_gate, gate_endpoint_from_env
-from rsiplat.gate_relay import WorkerGateRelay, worker_tool_gate_transport
+from multivac_rsi.agent_gate import call_gate, gate_endpoint_from_env
+from multivac_rsi.gate_relay import WorkerGateRelay, worker_tool_gate_transport
 
 pytestmark = pytest.mark.skipif(not hasattr(socket, 'AF_UNIX'), reason='worker relay requires Unix socket support')
 
@@ -77,7 +77,7 @@ def test_relay_preserves_bidirectional_interactive_stream():
 
 
 def test_invalid_and_oversized_requests_do_not_reach_upstream(monkeypatch):
-    monkeypatch.setattr('rsiplat.gate_relay.MAX_REQUEST_BYTES',1024)
+    monkeypatch.setattr('multivac_rsi.gate_relay.MAX_REQUEST_BYTES',1024)
     upstream=socket.socket()
     upstream.bind(('127.0.0.1',0));upstream.listen();upstream.settimeout(.1)
     relay=WorkerGateRelay('tcp://127.0.0.1:'+str(upstream.getsockname()[1]),'never-disclosed-test-token')
@@ -97,14 +97,14 @@ def test_invalid_and_oversized_requests_do_not_reach_upstream(monkeypatch):
 
 
 def test_runner_uses_relay_before_harness_start_and_closes_on_stop(gpu_host,tmp_path,monkeypatch,capsys):
-    from rsiplat.runner.harness import HarnessCapabilities,HarnessTurnResult
-    from rsiplat.runner.main import main
+    from multivac_rsi.runner.harness import HarnessCapabilities,HarnessTurnResult
+    from multivac_rsi.runner.main import main
     gpu_host.start_agent_gate(listen_tcp='tcp://127.0.0.1:0',token='runner-test-token',unix_socket=False)
     endpoint=gpu_host._agent_gate.tcp_endpoint
     monkeypatch.setenv('RSI_AGENT_GATE',endpoint)
     monkeypatch.setenv('RSI_AGENT_GATE_TOKEN','runner-test-token')
     monkeypatch.setenv('RSI_AGENT_TOOL_GATE_TRANSPORT','unix_relay')
-    monkeypatch.setattr('rsiplat.runner.main.PLATFORM_MOUNT_ROOT',tmp_path/'missing-mount')
+    monkeypatch.setattr('multivac_rsi.runner.main.PLATFORM_MOUNT_ROOT',tmp_path/'missing-mount')
     calls=[]
     class Harness:
         def capabilities(self):return HarnessCapabilities('diagnostic',True,False,True,False)
@@ -117,7 +117,7 @@ def test_runner_uses_relay_before_harness_start_and_closes_on_stop(gpu_host,tmp_
             assert call_gate(gate_endpoint_from_env(),{'op':'ping'})['ok']
             return HarnessTurnResult(messages=(),status='ok')
         def stop(self):calls.append('stop')
-    monkeypatch.setattr('rsiplat.runner.main.load_harness',lambda name:Harness())
+    monkeypatch.setattr('multivac_rsi.runner.main.load_harness',lambda name:Harness())
     try:
         assert main(['--harness','diagnostic','--workdir',str(tmp_path),'--prompt','infra ping'])==0
         assert calls==['start','turn','stop']

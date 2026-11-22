@@ -56,7 +56,7 @@ def test_other_stops_keep_their_meaning():
 
 
 def test_the_run_verdict_of_a_completed_budget_handover_is_ok_with_its_own_stop():
-    from rsiplat.run_config import _budget_ended_after_selection, _budget_handover_completed
+    from multivac_rsi.run_config import _budget_ended_after_selection, _budget_handover_completed
     handed = {"ok": True, "selected_attempt_id": "a", "fallback": {"trigger": "budget_exhausted"}}
     assert _budget_handover_completed(BUDGET_REPORT, handed) is True
     assert _budget_handover_completed({"stop": "session_time"}, handed) is False
@@ -67,7 +67,7 @@ def test_the_run_verdict_of_a_completed_budget_handover_is_ok_with_its_own_stop(
 
 
 def _authority_host(*, wall_s, reserve=None, started=1000.0):
-    from rsiplat.budget import Budget  # noqa: F401  (the attribute names below are Budget's)
+    from multivac_rsi.budget import Budget  # noqa: F401  (the attribute names below are Budget's)
     budget = SimpleNamespace(spec=SimpleNamespace(wall_s=wall_s), started_at_wall=started,
                              deadline_at_wall=started + wall_s)
     extra = {} if reserve is None else {"final_reserve_s": reserve}
@@ -79,7 +79,7 @@ def _authority_host(*, wall_s, reserve=None, started=1000.0):
 @pytest.mark.parametrize("reserve,expected", [(None, 8200.0), (1800, 6400.0), (99999, 4600.0)])
 def test_the_session_budget_deadline_leaves_the_final_reserve(reserve, expected):
     """At most half the run's wall is kept back, so the Agent always gets the rest."""
-    from rsiplat.agent_process import bind_agent_runtime_authority
+    from multivac_rsi.agent_process import bind_agent_runtime_authority
     environment = {"RSI_AGENT_RUNTIME_CONFIG": "{}"}
     bind_agent_runtime_authority(_authority_host(wall_s=7200, reserve=reserve), environment)
     assert json.loads(environment["RSI_AGENT_RUNTIME_CONFIG"])["run_deadline_at"] == expected
@@ -87,7 +87,7 @@ def test_the_session_budget_deadline_leaves_the_final_reserve(reserve, expected)
 
 @pytest.mark.parametrize("value", [-1, "1800", True])
 def test_a_final_reserve_the_run_cannot_mean_is_refused(value):
-    from rsiplat.task_setups.configured import _check_limits
+    from multivac_rsi.task_setups.configured import _check_limits
     with pytest.raises(ValueError, match="final_reserve_s"):
         _check_limits({"final_reserve_s": value})
     _check_limits({"final_reserve_s": 1800})
@@ -95,7 +95,7 @@ def test_a_final_reserve_the_run_cannot_mean_is_refused(value):
 
 def test_the_result_file_says_a_handover_was_not_the_agents_choice(tmp_path):
     from test_inbound import flat_run
-    from rsiplat.run_result import derive_result
+    from multivac_rsi.run_result import derive_result
     run = flat_run(tmp_path)
     path = run / "control/monitor_result.json"
     monitor = json.loads(path.read_text(encoding="utf-8"))
@@ -131,7 +131,7 @@ def _failed_final_after_handover(tmp_path):
 
 def test_a_handover_whose_final_failed_is_still_reported_as_a_handover(tmp_path):
     from test_inbound import _jsonl
-    from rsiplat.run_result import derive_result
+    from multivac_rsi.run_result import derive_result
     run, rows = _failed_final_after_handover(tmp_path)
     _jsonl(run / "monitor_trajectory.jsonl", rows + [
         {"event": "budget_handover_designated", "attempt_id": "att-1", "select": "best_scored",
@@ -147,7 +147,7 @@ def test_a_handover_whose_final_failed_is_still_reported_as_a_handover(tmp_path)
 
 def test_a_host_selection_without_its_event_is_still_not_the_agents(tmp_path):
     from test_inbound import _jsonl
-    from rsiplat.run_result import derive_result
+    from multivac_rsi.run_result import derive_result
     run, rows = _failed_final_after_handover(tmp_path)
     _jsonl(run / "monitor_trajectory.jsonl", rows)
     acceptance = derive_result(run)["acceptance"]

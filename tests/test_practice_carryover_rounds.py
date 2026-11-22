@@ -24,15 +24,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import practice_carryover as carryover
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.host import Host
-from rsiplat.monitor import TrajectoryJournal
-from rsiplat.run_config import RunConfig
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi import practice_carryover as carryover
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.host import Host
+from multivac_rsi.monitor import TrajectoryJournal
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import FakeEvaluation, _options
 from test_run_config import setup_config
 
@@ -321,8 +321,8 @@ def test_a_validity_only_target_is_told_nothing_of_measured_results(tmp_path, ga
 
 def test_a_plugins_own_final_is_held_out_only_when_it_says_so():
     """AAR's final re-reads the gate receipt; ai4ai's retrains and scores on the formal split."""
-    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
-    from rsiplat_evals_ai4ai.ai4ai import Ai4aiDpoEvaluation
+    from multivac_rsi_evals_aar.aar import AarSycophancyEvaluation
+    from multivac_rsi_evals_ai4ai.ai4ai import Ai4aiDpoEvaluation
     assert getattr(AarSycophancyEvaluation, "final_on_held_out", False) is False
     assert Ai4aiDpoEvaluation.final_on_held_out is True
 
@@ -342,7 +342,7 @@ def test_a_run_without_a_final_protocol_is_promised_nothing_about_promotion(tmp_
 
 
 def test_an_upper_layer_reading_the_trajectory_learns_nothing_held_out(tmp_path, gate):
-    """``rsiplat layer trajectory`` hands an upper layer each row of ``monitor_trajectory.jsonl``."""
+    """``multivac-rsi layer trajectory`` hands an upper layer each row of ``monitor_trajectory.jsonl``."""
     run = tmp_path / "run"
     (run / "control").mkdir(parents=True)
     record = {"schema_version": carryover.SCHEMA, "declared_by": "fixture",
@@ -493,7 +493,7 @@ def test_a_round_that_fails_records_no_scan(tmp_path, plain):
         broker.candidate_scan = watched
         (tmp_path / "evaluate.py").write_text("import sys\nsys.exit(3)\n")
         (mount / "solver.txt").write_text("D = [5.956583908822699, 8.289440285795692]\n")
-        from rsiplat.eval_broker import EvalBrokerError
+        from multivac_rsi.eval_broker import EvalBrokerError
         with pytest.raises(EvalBrokerError, match="evaluation failed"):
             broker.submit_attempt({"kind": "code", "path": "solver.txt"}, requester=Requester.AGENT)
         assert computed.wait(10)  # it was scanned ...

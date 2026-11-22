@@ -2,12 +2,12 @@
 from pathlib import Path
 import json
 import pytest
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.operation_startup import startup_sources
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.operation_startup import startup_sources
 
 
 def test_startup_binding_survives_removed_live_source_and_preserves_model_identity(tmp_path):
-    from rsiplat.candidate import Candidate,CandidateKind
+    from multivac_rsi.candidate import Candidate,CandidateKind
     live=tmp_path/'model';live.mkdir();(live/'weights').write_bytes(b'original')
     store=ArtifactStore(tmp_path/'artifacts');original=store.add_path(live)
     sources={'model':{'path':str(live),'sha256':original.sha256}}

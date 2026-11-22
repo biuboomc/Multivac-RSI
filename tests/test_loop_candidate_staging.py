@@ -20,12 +20,12 @@ import time
 
 import pytest
 
-from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat.loop_operations.part_edit import stage_candidate
-from rsiplat.monitor import payload_digest
+from multivac_rsi.adapters import ArtifactStoreAdapter
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi.loop_operations.part_edit import stage_candidate
+from multivac_rsi.monitor import payload_digest
 from tests.test_solver_checker_evaluation import FIRST, GREEDY, bound, plugin
 
 posix = pytest.mark.skipif(os.name != "posix", reason="the solver entrypoint is a POSIX shell script")

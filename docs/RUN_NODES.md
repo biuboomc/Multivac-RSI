@@ -1,6 +1,6 @@
 # 运行节点（run nodes）：从已跑过的运行的节点开始
 
-日期：2026-10-22。代码：`src/rsiplat/run_nodes.py`。
+日期：2026-10-22。代码：`src/multivac_rsi/run_nodes.py`。
 
 ## 目标
 
@@ -73,7 +73,7 @@ fork 自身也记录 `startup` 节点（`parent` 指向源节点，用量与阶�
 - `examples/config_fragments/startup_node.json` 打开 `baseline_before_agent` 并
   记录启动节点。源运行与 fork 都要使用这个 fragment（配置必须相同）。
 - `nodes.keep`：保留启动节点和最近 `latest` 个其他节点；被 pin 的节点不会被清理
-  （`python -m rsiplat.storage pin RUN --node startup`）。
+  （`python -m multivac_rsi.storage pin RUN --node startup`）。
 
 启动命令：
 

@@ -13,7 +13,7 @@ Task Package 的 evaluation target 决定 evaluator。`Host.from_task_package()`
   "id": "main",
   "modality": "llm",
   "adapter": "lm_eval_harness",
-  "backend_api_version": "rsiplat.evaluation_backend.v1",
+  "backend_api_version": "multivac_rsi.evaluation_backend.v1",
   "execution_mode": "async",
   "required_capabilities": ["asynchronous"],
   "suite": "arc_easy",
@@ -67,12 +67,12 @@ lm-evaluation-harness HF评分。该smoke未经过同一个Agent配置运行，�
 ## 生命周期与 Agent 操作
 
 ```bash
-rsiplat eval submit-attempt --kind final_model --path artifacts/model-001 --async \
+multivac-rsi eval submit-attempt --kind final_model --path artifacts/model-001 --async \
   --rationale "Agent chosen change" --changed-surface weights
-rsiplat eval attempt-status <attempt-id>
-rsiplat eval wait <attempt-id> --timeout 30
-rsiplat eval last-result
-rsiplat eval request-final --attempt-id <attempt-id>
+multivac-rsi eval attempt-status <attempt-id>
+multivac-rsi eval wait <attempt-id> --timeout 30
+multivac-rsi eval last-result
+multivac-rsi eval request-final --attempt-id <attempt-id>
 ```
 
 `wait` 超时仅结束本次观察，保持原句柄和正在运行的评测；不取消、不重跑。读取 status/wait 不代替 Agent 读取反馈。`--timeout` 是观察超时；evaluator runtime 的 `timeout_s` 默认 7200，任务总时间限制单独配置。
@@ -140,7 +140,7 @@ evaluator fingerprint、冻结候选digest、全部声明指标、有限数值�
 同步库适配器通过共有异常显式声明语义，线程桥会将它持久化到原句柄：
 
 ```python
-from rsiplat.evaluation_backend import EvaluationExecutionError
+from multivac_rsi.evaluation_backend import EvaluationExecutionError
 
 raise EvaluationExecutionError(
     private_diagnostic,
@@ -158,7 +158,7 @@ raise EvaluationExecutionError(
 后它们看起来像测量值——pKa 冒烟里 7.20 是两个 14.0 罚分加两个真实误差 0.044 与
 0.756。
 
-插件可以逐项说明发生了什么：把 `rsiplat.outcome_classes.summarize(classes,
+插件可以逐项说明发生了什么：把 `multivac_rsi.outcome_classes.summarize(classes,
 scores, metric=...)` 的记录放进回执的 `metadata["outcomes"]`。类别只有五个：
 
 | 类别 | 含义 |
@@ -172,7 +172,7 @@ scores, metric=...)` 的记录放进回执的 `metadata["outcomes"]`。类别只
 记录含每类计数、每项类别，以及只在 `scored` 项上的主指标均值
 （`scored_mean`）。类别由插件判断，平台不猜。它**只是旁注**：回执 metrics、
 主指标、gate、promotion、relative gap 照旧计算且不读它，Agent 的反馈投影也不
-带它。`control/result.json` 的每个回执与 `rsiplat runs`/网页控制台的回执行显示
+带它。`control/result.json` 的每个回执与 `multivac-rsi runs`/网页控制台的回执行显示
 它；没有记录的评测显示 `unclassified`，记录不自洽显示 `malformed`。多运行对比
 （终端 `C`、网页 compare）在曲线下列出每个运行的计数：留出回执合计、全部回执合
 计，各说明有几个回执没有记录；计数不做跨回执平均。同一次测量只算一次：复用另一
@@ -243,7 +243,7 @@ harness、Harbor 的权重与 harness 两种（`harbor_evaluation.py`、`harbor_
   （`declared`、`rationale`）更长时，全文（单条至多 16000 字、整个文件至多 4 MiB，
   同一进程里同一理由只存一次）写在旁边的 `monitor_trajectory_texts.jsonl`，该行的
   `full_text` 字段给出文件名、sha256 和字数；超出上限或写失败时写明没保存，写行本
-  身从不因此失败。这两个字段按控制器持有的真实密钥值打码（`rsiplat.failure_text`，
+  身从不因此失败。这两个字段按控制器持有的真实密钥值打码（`multivac_rsi.failure_text`，
   与失败文本同一规则），不再按 `sk-` 等前缀截断——旧规则会把 `task-07`、
   `risk-averse` 截成半句。其余字段仍按原来的前缀规则。
 
@@ -251,15 +251,15 @@ harness、Harbor 的权重与 harness 两种（`harbor_evaluation.py`、`harbor_
 
 需要同协议基线的任务可声明 `baseline: {"required": true, "reference_id": "public-base", "comparison": "matched_base_model", "metric": "accuracy"}`。基线配置由 Task Package 传入 RunIntent；Host 在初始化时调用 `broker.bind_reference("public-base", pristine_model_path)`，只冻结参考对象，不执行评分。该 API 当前针对单个主 target 的参考对象，不能据此声称多 target 的 baseline 已完整装配。
 
-Agent 通过 `rsiplat eval submit-reference public-base` 发起异步评分，随后使用相同的 `eval wait/attempt-status` 接口读取公开聚合指标。请求只接受配置声明的 ID 和可选的 `--retry-failed`，不能传 Host 路径、候选或协议。重复请求保持原句柄；只在明确失败/取消后，Agent 显式请求重试才产生新句柄。基线完成前依赖它的训练后候选提交会被拒绝。参考评测消耗算力与时间，但不占训练后候选尝试次数，也不能被选作最终训练产物。
+Agent 通过 `multivac-rsi eval submit-reference public-base` 发起异步评分，随后使用相同的 `eval wait/attempt-status` 接口读取公开聚合指标。请求只接受配置声明的 ID 和可选的 `--retry-failed`，不能传 Host 路径、候选或协议。重复请求保持原句柄；只在明确失败/取消后，Agent 显式请求重试才产生新句柄。基线完成前依赖它的训练后候选提交会被拒绝。参考评测消耗算力与时间，但不占训练后候选尝试次数，也不能被选作最终训练产物。
 
 后端收到 Host 构造的 `execution_context.purpose=reference`、参考 ID、冻结摘要和可信调用方；插件负责同协议基线评分及指标比较。GPQA 插件保存完整基线回执，并校验后续比较的协议和参考摘要。已完成参考可恢复原句柄；线程桥明确拒绝运行中恢复，不会悄悄重跑。此能力的组件测试包含权重冻结、失败重试、观察超时和五次训练后评测计数，不能代替真实模型/真实 GPU 的复现证据。
 
 旧同步插件使用 `evaluation` 类别，factory 接收 Host-only `target`，返回 `prepare/score/receipt/project_feedback`。原生异步插件使用 `evaluation_backend` 类别，实现上述生命周期并返回 `EvaluationCapabilities`。配置 `backend_api_version`、异步模式或 required capabilities 会选择生命周期路径。
 
 ```python
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.eval_broker import EvalBroker
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.eval_broker import EvalBroker
 
 registry = AdapterRegistry()
 registry.register("evaluation", "my-evaluator", my_evaluator_factory)
@@ -279,9 +279,9 @@ broker = EvalBroker.open_from_package(
 ## Agent 自主进程参考入口
 
 ```python
-from rsiplat.host import Host
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.agent_process import AgentProcessSpec, run_agent_process
+from multivac_rsi.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.agent_process import AgentProcessSpec, run_agent_process
 
 host = Host.from_task_package("/task_package", LocalProcessBackend("/run/units"), "/run/session")
 try:

@@ -10,13 +10,13 @@ been, and the wrong reading is the alarming one.
 
 import json
 
-from rsiplat.monitor import (IMPROVEMENT_KEY, IMPROVEMENT_KEY_LEGACY, Monitor, TrajectoryJournal,
+from multivac_rsi.monitor import (IMPROVEMENT_KEY, IMPROVEMENT_KEY_LEGACY, Monitor, TrajectoryJournal,
                              improvement_ok)
 
 
 def test_the_improvement_check_is_not_called_trajectory_evidence(tmp_path):
     """A first submit's benign ``false`` no longer wears the alarming name."""
-    from rsiplat.monitor import SubmitRecord
+    from multivac_rsi.monitor import SubmitRecord
     journal = TrajectoryJournal(tmp_path / 'monitor_trajectory.jsonl')
     board = Monitor(journal=journal)
     one = SubmitRecord(attempt_id='att-one', kind='candidate', payload_sha256='0' * 64,
@@ -44,7 +44,7 @@ def test_a_historical_row_still_renders_and_renders_under_the_clear_name(tmp_pat
     """The monitor reads old runs' files; theirs say ``evidence_ok``."""
     path = tmp_path / 'monitor_trajectory.jsonl'
     path.write_text(json.dumps({'ts': '2026-11-18T00:00:00Z', 'event': 'evidence',
-                                'schema': 'rsiplat.monitor.trajectory.v1', 'ok': True,
+                                'schema': 'multivac_rsi.monitor.trajectory.v1', 'ok': True,
                                 'attempt_id': 'att-old', IMPROVEMENT_KEY_LEGACY: False,
                                 'reasons': ['a first submit has no earlier result to improve on']}) + '\n',
                     encoding='utf-8')

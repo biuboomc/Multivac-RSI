@@ -8,12 +8,12 @@ run, and there is no Agent binding/approval operation or global action registry.
 The current `ReviewedMethodAction` bridge supports:
 
 ```text
-rsiplat action list
-rsiplat action submit reviewed_training --path proposal --request-id method-v1
-rsiplat action wait reviewed_training method-v1 --timeout 120
-rsiplat action execute reviewed_training method-v1
-rsiplat action status reviewed_training method-v1
-rsiplat action wait reviewed_training method-v1 --timeout 120
+multivac-rsi action list
+multivac-rsi action submit reviewed_training --path proposal --request-id method-v1
+multivac-rsi action wait reviewed_training method-v1 --timeout 120
+multivac-rsi action execute reviewed_training method-v1
+multivac-rsi action status reviewed_training method-v1
+multivac-rsi action wait reviewed_training method-v1 --timeout 120
 ```
 
 `submit` detaches the full closure through ArtifactStore before invoking the

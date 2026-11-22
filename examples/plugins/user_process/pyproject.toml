@@ -3,19 +3,19 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rsiplat-example-user-process"
+name = "multivac-rsi-example-user-process"
 version = "0.2.0"
 requires-python = ">=3.10"
-dependencies = ["rsiplat>=0.1.0", "rsiplat-example-json-accuracy==0.1.0"]
+dependencies = ["multivac-rsi>=0.1.0", "multivac-rsi-example-json-accuracy==0.1.0"]
 
-[project.entry-points."rsiplat.backends"]
+[project.entry-points."multivac_rsi.backends"]
 user-process = "user_process:backend_factory"
 
-[project.entry-points."rsiplat.adapters"]
+[project.entry-points."multivac_rsi.adapters"]
 "evaluation_backend.source_solver_accuracy" = "source_solver_accuracy:backend_factory"
 
 [project.scripts]
-rsiplat-example-user-init = "user_task_init:main"
+multivac-rsi-example-user-init = "user_task_init:main"
 
 [tool.setuptools]
 py-modules = ["user_process", "user_task_init", "source_solver_accuracy"]

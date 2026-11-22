@@ -15,12 +15,12 @@ import time
 
 import pytest
 
-from rsiplat.child_runs import ChildControlClient, ChildControlServer, ChildRunError, ChildRunService
-from rsiplat.layer_link import AgentProfile, LayerError, LayerLink
-from rsiplat.loop_operations.layer import LayerCoordinator
-from rsiplat.loop_operations.stack import StackTree
-from rsiplat.loop_patch import LoopPatchError, StructureChain, queue_operator_patch
-from rsiplat.stack_host import FlatOwnership, StackEditor, check_stack
+from multivac_rsi.child_runs import ChildControlClient, ChildControlServer, ChildRunError, ChildRunService
+from multivac_rsi.layer_link import AgentProfile, LayerError, LayerLink
+from multivac_rsi.loop_operations.layer import LayerCoordinator
+from multivac_rsi.loop_operations.stack import StackTree
+from multivac_rsi.loop_patch import LoopPatchError, StructureChain, queue_operator_patch
+from multivac_rsi.stack_host import FlatOwnership, StackEditor, check_stack
 
 from test_child_runs import _running, _service, parent, recorded_parent, socket_folder  # noqa: F401
 from test_driver_lease import OTHER, OWNER, _LeaseControl, _LeaseService, _events, _link
@@ -323,7 +323,7 @@ def test_insert_then_remove_on_a_running_coordinator(tmp_path):
     coordinator.start()
     coordinator.stack_editor.tree.rows[0] = (coordinator.lower_id, {}, True)
     chain = StructureChain(host.run_dir / "loop/structures")
-    insert = {"schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
+    insert = {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": chain.current()["digest"],
               "ops": [{"op": "insert_layer", "above": "L0", "layer": "template", "settings": S2}]}
     queue_operator_patch(host.run_dir / "loop", insert)
     _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
@@ -349,7 +349,7 @@ def test_insert_then_remove_on_a_running_coordinator(tmp_path):
     assert "layer added: L1 (l002-new)" in brief
     # The new layer comes up and holds at round 1 (it saw the base held): the
     # root claims it, and this time an operator removal is waiting.
-    remove = {"schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
+    remove = {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": chain.current()["digest"],
               "ops": [{"op": "remove_layer", "at": "L1"}]}
     queue_operator_patch(host.run_dir / "loop", remove)
     template.held = 1
@@ -379,7 +379,7 @@ def test_a_stack_patch_on_a_run_without_a_stack_is_refused(tmp_path):
     coordinator.start()
     chain = StructureChain(host.run_dir / "loop/structures")
     queue_operator_patch(host.run_dir / "loop", {
-        "schema_version": "rsiplat.loop_patch.v1", "base_version": chain.current()["digest"],
+        "schema_version": "multivac_rsi.loop_patch.v1", "base_version": chain.current()["digest"],
         "ops": [{"op": "insert_layer", "above": "L0", "layer": "template", "settings": S2}]})
     _one_round(base, broker, base.run_dir / "monitor_trajectory.jsonl")
     assert _wait(lambda: coordinator.handled_round == 1)
@@ -389,10 +389,10 @@ def test_a_stack_patch_on_a_run_without_a_stack_is_refused(tmp_path):
 
 
 def test_the_cli_queues_a_stack_edit_for_a_layer_run_only(tmp_path, capsys):
-    from rsiplat import agent_cli
-    from rsiplat.loop_operations.layer import declare
-    from rsiplat.loop_operations.stack import compile_stack
-    from rsiplat.loop_structure import LoopStructure
+    from multivac_rsi import agent_cli
+    from multivac_rsi.loop_operations.layer import declare
+    from multivac_rsi.loop_operations.stack import compile_stack
+    from multivac_rsi.loop_structure import LoopStructure
 
     path = tmp_path / "p.json"
     for name, structure, ok in (("layer", compile_stack(declare([S1]), index=1, propagate_up=False), True),
@@ -408,7 +408,7 @@ def test_the_cli_queues_a_stack_edit_for_a_layer_run_only(tmp_path, capsys):
 
 # ------------------------------------------------------------- the stack host (5c)
 def _host_evaluation(tmp_path, **kw):
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     base = tmp_path / "base.json"
     base.write_text("{}")
     stack = {"host": "platform", "max_height": 2, "layer_template": {"harness": str(tmp_path / "tpl")}}
@@ -416,9 +416,9 @@ def _host_evaluation(tmp_path, **kw):
 
 
 def test_a_stack_host_is_a_root_without_an_agent_above_the_top(tmp_path):
-    from rsiplat.loop_operations.layer import declare
-    from rsiplat.loop_patch import digest
-    from rsiplat.task_evaluations.layer import HOST_SETTINGS
+    from multivac_rsi.loop_operations.layer import declare
+    from multivac_rsi.loop_patch import digest
+    from multivac_rsi.task_evaluations.layer import HOST_SETTINGS
     ev = _host_evaluation(tmp_path)
     assert ev.agentless and (ev.index, ev.level, ev.origin) == (2, 2, 0)
     assert ev.final_review is False and ev.propagate_up is False
@@ -429,13 +429,13 @@ def test_a_stack_host_is_a_root_without_an_agent_above_the_top(tmp_path):
                 {"driver_relay": {"take_round": 1, "return_round": 2}}):
         with pytest.raises(ValueError):
             _host_evaluation(tmp_path, **bad)
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     assert getattr(LayerEvaluation(base_config=str(tmp_path / "base.json"), layers=[S1]), "agentless") is False
 
 
 def test_the_shipped_stack_host_config_starts_one_high_from_its_template(tmp_path):
     from types import SimpleNamespace
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     config = (__import__("pathlib").Path(__file__).parents[1]
               / "examples/run_configs/stack_host_loop_epfl_lut6_synthesis.json")
     raw = json.loads(config.read_text().replace("{config_dir}", str(config.parent)))
@@ -482,7 +482,7 @@ def test_run_host_returns_when_the_top_layer_has_ended(tmp_path):
 
 def test_run_agentless_binds_on_the_host_workspace_and_runs_the_plugin(tmp_path):
     from types import SimpleNamespace
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     bound = []
     setup = SimpleNamespace(writable=[("layer", 0o777)], context="ctx",
                             plugin=SimpleNamespace(run_host=lambda context: {"ok": True, "ctx": context}),
@@ -495,7 +495,7 @@ def test_run_agentless_binds_on_the_host_workspace_and_runs_the_plugin(tmp_path)
 
 def test_the_main_path_runs_an_agentless_plugin_instead_of_a_session():
     import inspect
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     source = inspect.getsource(run_config)
     hook = source.index('agentless = getattr(getattr(setup, "plugin", None), "agentless", False) is True')
     assert source.index("setup.run_agentless(host, package)") > hook
@@ -515,11 +515,11 @@ def test_a_stack_host_drives_as_host(tmp_path):
 TEMPLATE_INVENTORY = {"package_id": "rsi_layer", "iteration_stop": {"mode": "attempts"},
                       "goal": "The run below you (L0) is not an Agent session: it is a configured loop",
                       "lower_cycle": "configured_loop", "lower_object": "epfl6-solver-harness",
-                      "replacement_loop": {"positions": {}}, "commit_loop_recipe": "rsiplat layer commit-loop"}
+                      "replacement_loop": {"positions": {}}, "commit_loop_recipe": "multivac-rsi layer commit-loop"}
 
 
 def _inserted(tmp_path):
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     ref = tmp_path / "lent.json"
     ref.write_text(json.dumps({"ref": {"child_id": "l001-top", "root": str(tmp_path)}, "token": "t" * 32,
                                "label": "L2", "stack": {
@@ -546,7 +546,7 @@ def test_an_inserted_layer_is_told_what_is_below_it_not_the_templates_text(tmp_p
 
 
 def test_a_layer_that_was_not_inserted_keeps_its_configured_brief(tmp_path):
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     (tmp_path / "base.json").write_text("{}")
     ev = LayerEvaluation(base_config=str(tmp_path / "base.json"), layers=[S1])
     assert ev.inventory(None, dict(TEMPLATE_INVENTORY)) == TEMPLATE_INVENTORY
@@ -556,7 +556,7 @@ def test_a_layer_that_was_not_inserted_keeps_its_configured_brief(tmp_path):
 def test_the_configured_setup_gives_the_plugin_the_last_word(tmp_path):
     import inspect
     from types import SimpleNamespace
-    from rsiplat.task_setups import configured
+    from multivac_rsi.task_setups import configured
     plugin = SimpleNamespace(inventory=lambda c, inv: {**inv, "derived": c},
                              opening_brief=lambda c, pkg, parts: [pkg, *parts, c])
     assert configured.plugin_inventory(plugin, "ctx", {"a": 1}) == {"a": 1, "derived": "ctx"}

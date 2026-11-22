@@ -10,17 +10,17 @@ import time
 
 import pytest
 
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.compute.execution import ExecutionRequest
-from rsiplat.compute.execution_admission import DurableExecutionAdmission
-from rsiplat.compute.worker_control import WorkerControlClient, WorkerControlServer, _send, _receive, SCHEMA
-from rsiplat.compute.worker_supervisor import WorkerExecutionSupervisor
-from rsiplat.compute.worker_control_ssh import SshWorkerControlClient
-from rsiplat.compute.lease import ExecResult
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.compute.execution import ExecutionRequest
+from multivac_rsi.compute.execution_admission import DurableExecutionAdmission
+from multivac_rsi.compute.worker_control import WorkerControlClient, WorkerControlServer, _send, _receive, SCHEMA
+from multivac_rsi.compute.worker_supervisor import WorkerExecutionSupervisor
+from multivac_rsi.compute.worker_control_ssh import SshWorkerControlClient
+from multivac_rsi.compute.lease import ExecResult
 
 
 def _with_src_on_path(env):
-    """Child interpreters import this checkout's src/, not whatever rsiplat the host may have installed.
+    """Child interpreters import this checkout's src/, not whatever multivac_rsi the host may have installed.
 
     pyproject's ``pythonpath = ["src"]`` only reaches the pytest process itself.
     """
@@ -83,8 +83,8 @@ def test_new_controller_collects_original_command_after_abrupt_controller_exit(w
     client, root, process = worker
     command = "from pathlib import Path; import time; p=Path(%r)\nwhile not p.exists(): time.sleep(.02)\nprint('original result')" % str(root / 'release')
     script = '''import os,sys
-from rsiplat.compute.worker_control import WorkerControlClient
-from rsiplat.compute.execution import ExecutionRequest
+from multivac_rsi.compute.worker_control import WorkerControlClient
+from multivac_rsi.compute.execution import ExecutionRequest
 c=WorkerControlClient(sys.argv[1],resource='original-worker',authority_sha256='a'*64)
 c.begin(ExecutionRequest('original',(sys.executable,'-c',sys.argv[2]),{'SECRET_SENTINEL':'memory-only'},10))
 os._exit(23)

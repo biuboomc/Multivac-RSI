@@ -56,13 +56,13 @@
 
 ### 统一入口与服务启动诊断
 
-- `08940c1` 增加 `rsiplat-run <config.json>`，装配 Task Package、Compute、Evaluation、Monitor 和已有 Agent process runner；启动配置留存、路径相对于配置文件、显式插件 entry point 选择、凭据环境变量引用、旧目录拒绝覆盖。当前仅支持 `local_process`/`dev-open`；远端准备和统一容器装配尚未完成。[接入说明](CONFIGURED_RUN_ENTRY.md)及本地 ARC CPU 示例已提供。相关 **33 passed**，其中新入口使用脚本 transport 替身和真实 command evaluator，不能作为模型自主证据；样例 `--check` 通过，没有把历史真实 ARC 记录冒充该配置实跑。
+- `08940c1` 增加 `multivac-rsi-run <config.json>`，装配 Task Package、Compute、Evaluation、Monitor 和已有 Agent process runner；启动配置留存、路径相对于配置文件、显式插件 entry point 选择、凭据环境变量引用、旧目录拒绝覆盖。当前仅支持 `local_process`/`dev-open`；远端准备和统一容器装配尚未完成。[接入说明](CONFIGURED_RUN_ENTRY.md)及本地 ARC CPU 示例已提供。相关 **33 passed**，其中新入口使用脚本 transport 替身和真实 command evaluator，不能作为模型自主证据；样例 `--check` 通过，没有把历史真实 ARC 记录冒充该配置实跑。
 - `run-20261008-194238` 中 Agent 自行请求参考并重试；真实 H200 GPU 预检成功，但 vLLM 健康检查失败。读到的服务日志确认 Triton 原子缓存的跨目录 rename 被 Landlock ABI1 拒绝（EXDEV），并非仅启动慢。开发者中断控制进程保留故障证据，未开始任何训练后候选评测。
 - 新的可选 Triton cache manager 在目标文件同目录创建临时文件，保留原子替换与文件系统边界；策略留在评测运行配置，兼容模块仅在已安装 Triton 的环境加载，其源码和运行参数进入 GPQA evaluator fingerprint。真实 ROLL、0 GPU 检查复现原生 EXDEV，并验证 binary/metadata 写入、覆盖与临时文件回收：[缓存证据](evidence/2026-10-08-real-triton-cache-contract.json)。尚待完整 vLLM 推理验证。
 - 公共服务就绪检查新增显式 deadline，替代旧短 attempt 上限；实际进程退出可提前失败，观察失败不冒充退出。GPQA 默认两小时，失败日志在 lease 释放前保存到 Host 私有目录。权重 archive 传输新增 `transfer_temp_root`，避免并发 5GB 权重占满控制机 7GB tmpfs；每次传输仍独立暂存并清理。
 
 
-- 新增 `rsiplat.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
+- 新增 `multivac_rsi.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
 - `Host.from_task_package()` 装配权威配置、评测后端、Monitor 与 Agent 安全目标投影。版本化外部 evaluator 无需借用旧 QA profile 或虚构 gold item。
 - **真实 lm-eval 已通过：**`library-arc-cpu-20261008-073756`，ROLL_0722、0 GPU，tiny-gpt2，ARC Easy test 两题，seed23。score=0.0；该分数不用于论文效果结论。查询超时保持同一 handle，随后 completed，并选定冻结模型。
 - 实际版本：lm-eval 0.4.9.2、Torch 2.10.0+cu130、Transformers 4.57.6、datasets 3.1.0、accelerate 1.7.0、HF Hub 0.36.2。ROLL 原 Transformers 5.2 缺少此 lm-eval 引用的接口，因此只在独立 evaluation_env 固定兼容依赖。

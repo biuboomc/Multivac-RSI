@@ -3,12 +3,12 @@ import time
 from types import SimpleNamespace
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.operation_evidence import OperationEvidence
-from rsiplat.operation_record import OperationRecord
-from rsiplat.service_receipts import ReceiptCapture
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.compute.lease import Role,LeaseSpec
+from multivac_rsi.host import Host
+from multivac_rsi.operation_evidence import OperationEvidence
+from multivac_rsi.operation_record import OperationRecord
+from multivac_rsi.service_receipts import ReceiptCapture
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.compute.lease import Role,LeaseSpec
 from conformance.test_tracked_execution_conformance import TrackingBackend
 
 

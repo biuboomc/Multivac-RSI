@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.heval import sanitize_task_view
-from rsiplat.monitor import Monitor, MethodSubmission, MonitorDecision, load_monitor_rules
-from rsiplat.task_package import (
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.heval import sanitize_task_view
+from multivac_rsi.monitor import Monitor, MethodSubmission, MonitorDecision, load_monitor_rules
+from multivac_rsi.task_package import (
     HOST_ONLY_FIELD_KEYS,
     TaskPackageError,
     assert_no_host_leak,

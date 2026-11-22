@@ -7,29 +7,29 @@ v0.2 的要求是「从网页、tui 能做所有命令行能做的事（查看�
 
 | 能做什么 | 命令行 | 终端控制台 | 网页控制台 |
 |---|---|---|---|
-| list runs | `python -m rsiplat.runs` | 是 | 是 |
-| storage status | `rsiplat.storage status` | 是 | 是 |
-| release one run | `rsiplat.storage release` | 是 | 是 |
+| list runs | `python -m multivac_rsi.runs` | 是 | 是 |
+| storage status | `multivac_rsi.storage status` | 是 | 是 |
+| release one run | `multivac_rsi.storage release` | 是 | 是 |
 | release a group | `(no command line)` | 是 | 是 |
-| reclaim a whole root | `rsiplat.storage reclaim` | 是 | 是 |
-| collect the store | `rsiplat.storage gc` | 是 | 是 |
-| restore from trash | `rsiplat.storage gc --restore` | 是 | 是 |
-| pin / unpin a run | `rsiplat.storage pin / unpin` | 是 | 是 |
-| start a run | `rsiplat-run CONFIG` | 是 | 是 |
+| reclaim a whole root | `multivac_rsi.storage reclaim` | 是 | 是 |
+| collect the store | `multivac_rsi.storage gc` | 是 | 是 |
+| restore from trash | `multivac_rsi.storage gc --restore` | 是 | 是 |
+| pin / unpin a run | `multivac_rsi.storage pin / unpin` | 是 | 是 |
+| start a run | `multivac-rsi-run CONFIG` | 是 | 是 |
 | stop a run | `(signal the controller)` | 是 | 是 |
 | repeat a run | `(re-run the config)` | 是 | 是 |
 | read a run's journal | `(read the files)` | 是 | 是 |
 | compare runs | `(read the files)` | 是 | 是 |
-| list outside steps | `rsiplat.human_step list` | 是 | 是 |
-| answer an outside step | `rsiplat.human_step report` | 是 | 是 |
-| build framework images | `rsiplat-images prepare` | — | — |
-| resolve a wheelhouse | `rsiplat-images resolve` | — | — |
+| list outside steps | `multivac_rsi.human_step list` | 是 | 是 |
+| answer an outside step | `multivac_rsi.human_step report` | 是 | 是 |
+| build framework images | `multivac-rsi-images prepare` | — | — |
+| resolve a wheelhouse | `multivac-rsi-images resolve` | — | — |
 
-两个 `—` 是故意的：`rsiplat-images` 构建和推送镜像，要 docker、registry 凭据和
+两个 `—` 是故意的：`multivac-rsi-images` 构建和推送镜像，要 docker、registry 凭据和
 几分钟到几十分钟，那是部署动作不是控制台动作。
 
 「storage status」两边画的是同一块面板，但各有各的实现：网页是 `storage_report()`，
-终端是自己的 `Volume`。两者都刻意避开 `rsiplat.storage.status`——那个把每个字节
+终端是自己的 `Volume`。两者都刻意避开 `multivac_rsi.storage.status`——那个把每个字节
 归属到运行，要走遍整个 runs root，在站点的卷上是分钟级。
 
 ## 读和写不是同一个权限
@@ -45,7 +45,7 @@ v0.2 的要求是「从网页、tui 能做所有命令行能做的事（查看�
 
 权限检查之前还剩两个接口，都**不写运行根目录**：`/api/compare`（比较几个运行，只读）和
 `/api/sizes`（开始或停止量体积）。后者不是「只读盘」：扫描结束时会把结果存进操作者自己的
-缓存目录（`~/.cache/rsiplat/sizes-<hash>.json`），而且任何能打开只读控制台的人都能让它把
+缓存目录（`~/.cache/multivac-rsi/sizes-<hash>.json`），而且任何能打开只读控制台的人都能让它把
 整个运行根目录读一遍。那是读盘的负担，不是对运行的改动，所以没有放到开关后面；
 它该不该限流，记在接口与性能那一步里。
 
@@ -53,7 +53,7 @@ v0.2 的要求是「从网页、tui 能做所有命令行能做的事（查看�
 
 一个声明了平台不执行的位置的循环，会在运行目录下 `loop/desk` 开一张请求单然后等人
 （路径写在 `human_step.RUN_DESK`，`loop_host` 和两个控制台读的是同一个常量）。
-在此之前回答它只有 `python -m rsiplat.human_step report` 一条路，于是控制台能眼看着
+在此之前回答它只有 `python -m multivac_rsi.human_step report` 一条路，于是控制台能眼看着
 一个运行停下来提问而没有任何办法回答——这是「控制台能做命令行能做的事」里最清楚的一个洞。
 
 **2026-11-11 的更正。** 上面那行「answer an outside step … 是 / 是」在 11-10 当天是
@@ -135,11 +135,11 @@ journal 和 ledger，本站 226 个运行第一遍大约 45 s。所以列表这�
 就写「no place」，不猜。
 
 **组件只吃 JSON。** 环、对话流、阶梯图、小折线和标志在
-`src/rsiplat/monitoring/static/ring_components.js` 一个文件里，挂在
+`src/multivac_rsi/monitoring/static/ring_components.js` 一个文件里，挂在
 `window.MultivacUI` 上，不发请求、不含任何网址；控制台把它原样写进页面（页面的 CSP 只
 允许写在页面里的脚本）。别的页面——项目主页、一份存下来的回放——加载同一个文件，
 喂给它同样的 JSON 即可：`/api/activity/<run>?since=0` 的整份回答可以存成静态文件，
-`Conversation.apply()` 再按 `rsiplat.activity.feed` 的约定逐份应用。行里的文字一律
+`Conversation.apply()` 再按 `multivac_rsi.activity.feed` 的约定逐份应用。行里的文字一律
 按文本放进页面，不经 HTML 解析。
 
 **图上的字在服务端脱敏。** `/api/run/<name>` 的 `chart` 里有 Agent 写的话（每次尝试的

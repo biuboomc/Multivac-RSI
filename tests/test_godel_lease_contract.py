@@ -9,9 +9,9 @@ import threading
 
 import pytest
 
-from rsiplat.tool_rpc import FileToolRpcHost
-from rsiplat_evals_solvers.godel_lease import provider_model_call
-from rsiplat.evaluation_backend import EvaluationExecutionError
+from multivac_rsi.tool_rpc import FileToolRpcHost
+from multivac_rsi_evals_solvers.godel_lease import provider_model_call
+from multivac_rsi.evaluation_backend import EvaluationExecutionError
 
 
 def test_solver_actor_receives_prompts_only_and_uses_rpc(tmp_path):
@@ -32,7 +32,7 @@ def test_solver_actor_receives_prompts_only_and_uses_rpc(tmp_path):
     thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
     thread.start()
     try:
-        program = Path(__file__).parents[1] / "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/godel_solver_worker.py"
+        program = Path(__file__).parents[1] / "plugins/multivac-rsi-evals-solvers/src/multivac_rsi_evals_solvers/godel_solver_worker.py"
         output = tmp_path / "predictions.jsonl"
         run = subprocess.run([sys.executable, "-I", str(program), "--solver", str(solver),
             "--inputs", str(inputs), "--queue", str(tmp_path / "queue"), "--output", str(output),
@@ -107,7 +107,7 @@ def test_concurrent_solver_rows_overlap_and_keep_prediction_order(tmp_path):
     thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
     thread.start()
     try:
-        program = Path(__file__).parents[1] / "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/godel_solver_worker.py"
+        program = Path(__file__).parents[1] / "plugins/multivac-rsi-evals-solvers/src/multivac_rsi_evals_solvers/godel_solver_worker.py"
         output = tmp_path / "predictions.jsonl"
         run = subprocess.run([sys.executable, "-I", str(program), "--solver", str(solver), "--inputs", str(inputs),
             "--queue", str(tmp_path / "queue"), "--output", str(output), "--concurrency", "3",
@@ -141,7 +141,7 @@ def test_a_failed_concurrent_row_fails_the_worker(tmp_path):
     thread = threading.Thread(target=rpc.serve, args=(stop,), daemon=True)
     thread.start()
     try:
-        program = Path(__file__).parents[1] / "plugins/rsiplat-evals-solvers/src/rsiplat_evals_solvers/godel_solver_worker.py"
+        program = Path(__file__).parents[1] / "plugins/multivac-rsi-evals-solvers/src/multivac_rsi_evals_solvers/godel_solver_worker.py"
         output = tmp_path / "predictions.jsonl"
         run = subprocess.run([sys.executable, "-I", str(program), "--solver", str(solver), "--inputs", str(inputs),
             "--queue", str(tmp_path / "queue"), "--output", str(output), "--concurrency", "2",

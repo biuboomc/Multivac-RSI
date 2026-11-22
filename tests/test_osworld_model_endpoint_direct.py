@@ -21,7 +21,7 @@ import inspect
 
 import pytest
 
-from rsiplat.compute.egress import EgressProxy
+from multivac_rsi.compute.egress import EgressProxy
 
 
 def _module(name):

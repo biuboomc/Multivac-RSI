@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from rsiplat.runner.dsh_restore import native_restore_patch
+from multivac_rsi.runner.dsh_restore import native_restore_patch
 
 
 def checkpoint(tmp_path):
@@ -38,7 +38,7 @@ def test_checkpoint_validation_before_sdk_start(tmp_path,damage):
         rows=json.loads(patch.read_text())
         assert rows[0]=={'id':'sdk-jsonrpc-server','disabled':True}
         assert rows[1]['insert'][0]['config']['sessionId']=='owned'
-        assert Path(rows[1]['insert'][0]['name']).read_bytes()==Path(__file__).parents[1].joinpath('src/rsiplat/runner/dsh_restore_server.mjs').read_bytes()
+        assert Path(rows[1]['insert'][0]['name']).read_bytes()==Path(__file__).parents[1].joinpath('src/multivac_rsi/runner/dsh_restore_server.mjs').read_bytes()
     else:
         with pytest.raises(ValueError):native_restore_patch(profile,work,spec)
 
@@ -49,7 +49,7 @@ def test_node_protocol_restores_existing_history_without_create(tmp_path,case):
     if not node:pytest.skip('Node is required to execute the actual JavaScript transport')
     profile,work,spec,path=checkpoint(tmp_path)
     native_restore_patch(profile,work,spec)
-    module=Path(__file__).parents[1]/'src/rsiplat/runner/dsh_restore_server.mjs'
+    module=Path(__file__).parents[1]/'src/multivac_rsi/runner/dsh_restore_server.mjs'
     fixture=tmp_path/'runtime.mjs'
     fixture.write_text('''import {apply} from MODULE;
 import {writeFileSync} from 'node:fs';

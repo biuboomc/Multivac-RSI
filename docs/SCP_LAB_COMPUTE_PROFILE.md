@@ -12,22 +12,22 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 - 采用 SCP-Lab 的对象与状态机：`DeviceConfig`、`DeviceDescriptor`、`DeviceState`、
   `ExecutionRequest`、`ExecutionRecord`、错误码。
 - SCP-Lab v0.1 运行时不满足算力后端的需求（单执行占用、仅内存记录、仅 stdio），
-  因此 rsiplat 自带一个按本 profile 实现的运行时，并以第 7 节的扩展补齐协议。
+  因此 multivac_rsi 自带一个按本 profile 实现的运行时，并以第 7 节的扩展补齐协议。
 - 网关（`PolicyGateway`）仍是唯一的策略决策点。设备的调用方是网关和 Host 服务，
   不是 Agent；Agent 继续只经过网关和 AgentGate。
 - 不在本稿范围：对外 MCP/HTTP 暴露（见 7.8）。交互会话见第 8 节，Agent 直连 ssh 见 7.11。
 
 ## 2. 对象映射
 
-| SCP-Lab | rsiplat 现状 | 说明 |
+| SCP-Lab | multivac_rsi 现状 | 说明 |
 |---|---|---|
 | `DeviceConfig.device_id` | 无（后端无实例名） | 新增；site profile / run config 给出，如 `rjob-project` |
-| `DeviceConfig.backend`（`module:function`） | run config `compute.backend`（注册名，如 `rjob`） | 注册名继续可用，解析为 `rsiplat.compute.backends:<factory>` |
+| `DeviceConfig.backend`（`module:function`） | run config `compute.backend`（注册名，如 `rjob`） | 注册名继续可用，解析为 `multivac_rsi.compute.backends:<factory>` |
 | `DeviceConfig.options` | run config `compute.options` + site profile `rjob_*` | 已在 `55be904` 做成必填、无平台默认值 |
 | `DeviceConfig.connection` | 后端选项中的 `ssh_gateway`、`identity_file` 等 | 可逐步迁入；凭据仍只在适配器内 |
 | `DeviceDescriptor.device_class` | — | 固定为 `compute_backend` |
 | `DeviceDescriptor.model_id` | `Capabilities.name` | 如 `rjob-rlaunch`、`local-process` |
-| `DeviceDescriptor.backend_id` | 后端类 | 如 `rsiplat.compute.backends.rjob_rlaunch:RjobRlaunchBackend` |
+| `DeviceDescriptor.backend_id` | 后端类 | 如 `multivac_rsi.compute.backends.rjob_rlaunch:RjobRlaunchBackend` |
 | `DeviceDescriptor.descriptor_revision` | — | 解析后选项（去除凭据）+ 适配器源码摘要的 sha256；构造后固定 |
 | `DeviceDescriptor.capabilities[]` | `ComputeBackend` 方法 | 见第 3 节 |
 | `Capabilities`（GPU 上限、网络模式、挂载……） | `Capabilities` | 一部分编码为 `input_schema` 约束，其余进扩展字段 `compute`（7.3） |
@@ -38,7 +38,7 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 ## 3. 能力集合
 
 所有能力的 `capability_id` 以 `compute.` 开头；`access_level` 按调用方的控制范围划分。
-标 *可选* 的能力只有声明了对应 rsiplat 能力的后端才出现在描述中。
+标 *可选* 的能力只有声明了对应 multivac_rsi 能力的后端才出现在描述中。
 
 | capability_id | 对应方法 | 级别 | 输入（`input_schema` 要点） | 结果（`result_schema` 要点） |
 |---|---|---|---|---|
@@ -103,7 +103,7 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 ## 5. 执行状态与错误码
 
-| rsiplat 情况 | `ExecutionRecord.status` | `error.code` |
+| multivac_rsi 情况 | `ExecutionRecord.status` | `error.code` |
 |---|---|---|
 | 正常返回（含非零退出码、`timed_out`） | `succeeded` | — |
 | `BackendError`（基础设施失败） | `failed` | `backend_error` |
@@ -142,11 +142,11 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 - `TrackedExecutions`（`docs/TRACKED_COMPUTE_EXECUTIONS.md`）与 retention
   （`ResourceRetentionBackend`）成为本 profile 的持久化与幂等实现，不再是并行的另一套契约。
 
-## 7. 协议扩展（rsiplat 实现，并提交给 SCP-Lab 上游）
+## 7. 协议扩展（multivac_rsi 实现，并提交给 SCP-Lab 上游）
 
 描述、状态与记录上的扩展用正式字段名（准备提给上游），`input_schema` 内的标注用
 `x-scp-*` 关键字（上游的 `input_schema` 本就允许任意键）。扩展后的 schema 版本标为
-`rsiplat.scp-lab-compute.v0.1`；去掉扩展字段后，记录必须仍能通过上游 v0.1 schema 校验
+`multivac_rsi.scp-lab-compute.v0.1`；去掉扩展字段后，记录必须仍能通过上游 v0.1 schema 校验
 （用作一致性测试）。
 
 扩展分两类，一致性测试的处理不同：
@@ -208,7 +208,7 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
     删除公钥并取回单元侧记录。详见 `docs/DIRECT_SSH.md`。
 
 12. **设备与后端声明的能力**：`Capabilities.devices` 声明单元里可用的设备（封闭词表
-    `rsiplat.compute.devices.KNOWN_DEVICES`：`kvm`、`container`），描述中为
+    `multivac_rsi.compute.devices.KNOWN_DEVICES`：`kvm`、`container`），描述中为
     `compute.devices`。角色策略 `devices` 要求设备；网关构建时（Host.create）发现
     后端不提供即拒绝（`DeviceRequirementError`），`Capabilities.unsupported` 在 provision
     前再查一次。后端还可以用 `device_capabilities()` 声明本 profile 之外的能力
@@ -236,13 +236,13 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 ## 9. 实施步骤
 
-状态：第 1–4 步已实现。代码：`rsiplat.compute.scp_profile`、
-`rsiplat.compute.device_runtime`、`rsiplat.compute.direct_ssh`；测试：
+状态：第 1–4 步已实现。代码：`multivac_rsi.compute.scp_profile`、
+`multivac_rsi.compute.device_runtime`、`multivac_rsi.compute.direct_ssh`；测试：
 `tests/test_scp_compute_profile.py`（运行时）、`tests/test_scp_conformance.py`（每个适配器
 的描述与上游一致性、网关记录、tracked、会话、rjob 传输控制）、`tests/test_direct_ssh.py`
 （含真实 sshd 端到端）。上游 v0.1 的必需字段在测试中转录，未 vendor 完整 schema。
 
-1. 模型与 schema：`rsiplat.compute.scp_profile`，含描述构建（由 `Capabilities` 与解析后
+1. 模型与 schema：`multivac_rsi.compute.scp_profile`，含描述构建（由 `Capabilities` 与解析后
    选项生成）、能力 schema、`ExecutionRecord`/`DeviceState` 数据类；vendored 上游 v0.1
    schema 用于一致性测试。不引入 `scp-lab` 包与 pydantic 依赖。
 2. 运行时：`ComputeDeviceRuntime` 包装任意 `ComputeBackend`，提供
@@ -254,22 +254,22 @@ lease/handle 是设备内部创建和管理的资源，不是设备。
 
 ## 10. 接入一台新设备
 
-以 `rjob-container`（`rsiplat.compute.backends.rjob_container`）为例：特权 rjob 单元，
+以 `rjob-container`（`multivac_rsi.compute.backends.rjob_container`）为例：特权 rjob 单元，
 单元内可用 `/dev/kvm` 和 Docker，评测器在一个 lease 里启动嵌套容器。
 
 **写后端**。一个类实现 `ComputeBackend`；本例继承 rjob 适配器（只读复用，`rjob_rlaunch.py`
 未改），`capabilities()` 返回自己的 `name`（即描述的 `model_id`）与 `devices`，
 `device_capabilities()` 返回 `compute.container.run/exec/copy_in/copy_out/stop/remove`
-（`rsiplat.compute.containers`），`call_device_capability` 在单元里执行 docker CLI
+（`multivac_rsi.compute.containers`），`call_device_capability` 在单元里执行 docker CLI
 （argv 由 `docker.py` 的构造函数生成）。容器守护进程按需启动：先 `dockerd`，失败再用
 站点给的 `dockerd_fallback_args`（如 `--iptables=false --bridge=none`）。docker 命令以
 Host 可信命令运行（与 `install_platform_runtime` 相同，绕过研究进程边界）；普通
 `compute.exec` 仍在边界内，嵌套容器是其中代码的边界。
 
-**注册**。不改 rsiplat：运行配置用插件引用加载，与第三方设备相同：
+**注册**。不改 multivac_rsi：运行配置用插件引用加载，与第三方设备相同：
 
 ```json
-"plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
+"plugins": {"compute": ["rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"]}
 ```
 
 然后在 `compute.backend` 或评测器自己的 `container_compute: {backend, options}` 里写

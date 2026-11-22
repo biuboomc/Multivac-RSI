@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat_evals_solvers import plan_harness_backend as backend_module
-from rsiplat_evals_solvers.plan_harness_backend import reached_model
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi_evals_solvers import plan_harness_backend as backend_module
+from multivac_rsi_evals_solvers.plan_harness_backend import reached_model
 from test_plan_harness_evaluation import bound, harness, plugin
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")

@@ -129,7 +129,7 @@ flowchart LR
   做不到就**拒绝**，从不静默降级。
 - **EvalBroker** 在 Host 侧持有私有评测数据，按任务声明的粒度把结果投影给 Agent：
   `aggregate`（整体一个数）、`per_task`（每个实例一行）、`none`
-  （`rsiplat.eval_config.FEEDBACKS`）。
+  （`multivac_rsi.eval_config.FEEDBACKS`）。
 - **Monitor 与轨迹**读整个控制面上发生的事，只读，不把 hidden gold 或逐题答案写进
   Agent 的工作区。
 - **Budget / Ledger** 强制预算与截止时间，并支撑从检查点续跑和从记录节点分叉。
@@ -138,7 +138,7 @@ flowchart LR
 
 一个算力后端就是一台设备，每个后端都被包成一台 SCP-Lab 设备（统一的设备描述、
 状态机、执行记录、错误码），执行记录落在 `<run_dir>/compute_device.jsonl`。
-**今天只有一个设备类**（`compute_backend`，`src/rsiplat/compute/scp_profile.py`）；
+**今天只有一个设备类**（`compute_backend`，`src/multivac_rsi/compute/scp_profile.py`）；
 设备这层在设计上也能描述仪器、机械臂、仿真器，但第二种设备从未接入过，
 这条通用性没有被任何运行验证。
 
@@ -158,20 +158,20 @@ Agent 的；六个位置全空就是今天的默认行为，不是一个要打�
 
 ### 分层不是平台的一层
 
-分层是 `rsiplat.loop_operations` 里的一个注册算法对象，不是架构里的一个组件；
+分层是 `multivac_rsi.loop_operations` 里的一个注册算法对象，不是架构里的一个组件；
 `layers.py` 已退役。架构里真正为它存在的只有
-`src/rsiplat/layer_link.py`，理由是**一个层栈每层是一个操作系统进程**：声明会递归，
+`src/multivac_rsi/layer_link.py`，理由是**一个层栈每层是一个操作系统进程**：声明会递归，
 执行不会压扁成一次，总得有东西做这个跨进程的跨越。见[多层 RSI](MULTILAYER_RSI.md)。
 
 ### Driver、Harness、target model 是三样东西
 
 - **Driver** 只负责生成 Agent 的行动。可以是任何说 Chat Completions、Responses 或
   Anthropic Messages 协议的服务，也可以是平台托管部署的一个本地模型——后者的契约
-  （`src/rsiplat/driver_services/contract.py`）与任何 serving 库无关，再接一个库是
-  `rsiplat.driver_services` 里多一行。Driver 请求走控制端的计量代理，token 计入预算。
+  （`src/multivac_rsi/driver_services/contract.py`）与任何 serving 库无关，再接一个库是
+  `multivac_rsi.driver_services` 里多一行。Driver 请求走控制端的计量代理，token 计入预算。
 - **Harness 引擎**负责会话、工具、工作区和多轮上下文；它不是被训练的模型。引擎名字的
-  唯一声明处是 `src/rsiplat/harness_engine.py` 的 `BUILTIN_ENGINES`，
-  entry point 组 `rsiplat.harness_engines` 只能往上叠加——理由见
+  唯一声明处是 `src/multivac_rsi/harness_engine.py` 的 `BUILTIN_ENGINES`，
+  entry point 组 `multivac_rsi.harness_engines` 只能往上叠加——理由见
   [三类注册](REGISTRATIONS.md#为什么-harness-引擎在代码里声明而那个组只能往上加)。
 - **target model** 走 `TRAIN → 候选冻结 → DEPLOY → 评测`，它的 `serve_url` 不会自动
   变成 Agent 的 Driver。
@@ -180,7 +180,7 @@ Agent 的；六个位置全空就是今天的默认行为，不是一个要打�
 
 循环里的一个位置可以由**人**执行：平台把请求写成一个 JSON 文件放在人或外部系统能
 读到的目录里，等到一个可配置的截止时间，再把结果记成 `returned`、`declined` 或
-`unreturned`（`src/rsiplat/human_step.py`）。一个在真实世界里部署出去的实验就是这种
+`unreturned`（`src/multivac_rsi/human_step.py`）。一个在真实世界里部署出去的实验就是这种
 位置——平台既不决定它什么时候回来，也不决定它报回来的是不是真的，它的代价付在世界里
 而不是 GPU 秒里。回来的数带来源标记，所以它永远不会和平台自己封存的测量混在一起。
 整条"一个人把平台当自己的 harness 来用"的路径见

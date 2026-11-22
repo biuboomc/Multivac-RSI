@@ -20,13 +20,13 @@
 任务差异由两部分表达：
 
 - **配置**：`task_setup.options` 中的 sources、agent、workspace、references、final；
-- **注册的评测插件**：`rsiplat.task_evaluations` entry-point 组中按名称选择，
+- **注册的评测插件**：`multivac_rsi.task_evaluations` entry-point 组中按名称选择，
   只负责该benchmark的科学协议（固定评测输入、指纹、Adapter注册、可选的
   自定义final）。训练与推理继续使用已有的顶层 `training` / `inference`
   配置及其注册Adapter。
 
 组内每个 entry 都在注册行上用 entry-point extra 声明自己的 **role**
-（词表见 `rsiplat.task_evaluation.ROLES`），所以读 `pyproject.toml`
+（词表见 `multivac_rsi.task_evaluation.ROLES`），所以读 `pyproject.toml`
 就知道一个名字是什么，不必先打开模块：
 
 - `[scorer]`：真正打分。注册该 benchmark 的评测 Adapter 与评测后端，
@@ -34,7 +34,7 @@
 - `[selection]`：不打分。只有 `layer` 一个，而且是有意保留的——每个分层配置
   一直写的就是 `evaluation.plugin = "layer"`，这个名字必须继续解析；它不含
   任何分层逻辑，只把栈的声明交给注册的算法对象
-  （`rsiplat.loop_operations.layer`），并注册一个拒绝一切打分请求的评测目标，
+  （`multivac_rsi.loop_operations.layer`），并注册一个拒绝一切打分请求的评测目标，
   因为栈唯一的评测是底层基础任务的那些轮次。
 
 `load_task_evaluation` 会拒绝与插件实际行为不符的 role，判据是平台已有的
@@ -49,7 +49,7 @@ Agent说明文字从Python字符串移入各task package的 `agent_protocol.md`�
 
 ```json
 "task_setup": {"plugin": "configured", "options": {
-  "evaluation": {"plugin": "<rsiplat.task_evaluations 名称>", "options": {...}},
+  "evaluation": {"plugin": "<multivac_rsi.task_evaluations 名称>", "options": {...}},
   "sources": {"<名称>": {"path": "...", "git_commit": "...", "files": {"相对路径": "sha256"}}},
   "research_services": ["training"],
   "agent": {"brief": ["package:agent_protocol.md"],
@@ -87,20 +87,20 @@ Agent说明文字从Python字符串移入各task package的 `agent_protocol.md`�
 ### 评测相关的时间余量
 
 两个原先按 epfl6 校准、写死在代码里的数，现在是默认值，可按 run 或按任务包改
-（`src/rsiplat/evaluation_timing.py`）。读取顺序：run 配置的
+（`src/multivac_rsi/evaluation_timing.py`）。读取顺序：run 配置的
 `task_setup.options.overrides.<名称>`（configured 任务准备把它放进 `TaskSpec.extra`）、
 任务包 task spec 的 `extra.<名称>`、默认值。都必须是正的秒数，否则检查时拒绝。
 
 | 名称 | 默认 | 用在哪里 | 默认值的来历 |
 | --- | --- | --- | --- |
-| `script_evaluation_allowance_s` | 3600 | `script` 操作的 env 租约为脚本可请求的每次评测（`max_evaluations`）多保留的时间（`rsiplat.script_lease`） | v02lay-s67 中一次 EPFL 探针评测约 22 分钟 |
-| `evaluation_overhead_s` | 120 | inbound 估算最终评测所需墙钟时，每次评测在求解时间之外的租约与 checker 时间（`rsiplat.inbound.final_evaluation_need_s`） | epfl6 每个租约约 35 秒、每个 shard 两个租约、checker 不到一分钟 |
+| `script_evaluation_allowance_s` | 3600 | `script` 操作的 env 租约为脚本可请求的每次评测（`max_evaluations`）多保留的时间（`multivac_rsi.script_lease`） | v02lay-s67 中一次 EPFL 探针评测约 22 分钟 |
+| `evaluation_overhead_s` | 120 | inbound 估算最终评测所需墙钟时，每次评测在求解时间之外的租约与 checker 时间（`multivac_rsi.inbound.final_evaluation_need_s`） | epfl6 每个租约约 35 秒、每个 shard 两个租约、checker 不到一分钟 |
 
 评测比 epfl6 慢的任务应在任务包里声明更大的值；单次 run 需要不同的值时用 overrides。
 
 ## 评测插件接口
 
-见 `src/rsiplat/task_evaluation.py`。必须实现 `prepare(context)`（返回合并进
+见 `src/multivac_rsi/task_evaluation.py`。必须实现 `prepare(context)`（返回合并进
 run_intent.evaluation 的字段）与 `bind(context, registry, workspace)`。可选：
 `configure_compute`、`validate_backend`、`adapt_package`、`freeze`、`stage`、
 `restore`、`reference_bound`、`candidate_digest`、`final`、`close`。

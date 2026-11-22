@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.engines import DshHarness
-from rsiplat.runner.harness import HarnessTurnResult
-from rsiplat.runner.own_loop import run_owned_session
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.runner.engines import DshHarness
+from multivac_rsi.runner.harness import HarnessTurnResult
+from multivac_rsi.runner.own_loop import run_owned_session
 
 
 @pytest.mark.parametrize('finish,failure',[
@@ -112,7 +112,7 @@ def test_driver_retries_do_not_cover_other_turn_errors(tmp_path):
 
 
 def test_driver_retry_backoff_is_configured(tmp_path,monkeypatch):
-    from rsiplat.runner.main import _seconds
+    from multivac_rsi.runner.main import _seconds
     waits=[]
     class Harness:
         def run_turn(self,prompt,session_id=None):

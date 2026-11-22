@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from rsiplat.declarations import Declarer, RunMode
-from rsiplat.monitor import (
+from multivac_rsi.declarations import Declarer, RunMode
+from multivac_rsi.monitor import (
     DEFAULT_FORBIDDEN_PATTERNS,
     MONITOR_REVIEW_GROUP,
     MethodSubmission,
@@ -238,7 +238,7 @@ def test_no_review_rules_means_no_review_event(tmp_path):
 
 
 def test_a_review_judge_resolves_through_the_plugin_group():
-    assert MONITOR_REVIEW_GROUP == "rsiplat.monitor_reviews"
+    assert MONITOR_REVIEW_GROUP == "multivac_rsi.monitor_reviews"
     rules = MonitorRuleSet(reviews=(
         ReviewRule(name="host", plugin="nobody.registered", declared_by="task"),))
     report = Monitor(rules=rules).review_behavior(request())

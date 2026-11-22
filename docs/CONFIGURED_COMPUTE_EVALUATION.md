@@ -62,7 +62,7 @@ worker环境中的路径，不能填写Host虚拟环境路径。若省略runtime
 bytecode缓存。配置前在实际使用的Host安装中读取：
 
 ```python
-from rsiplat.evaluation_execution import runtime_source_identity
+from multivac_rsi.evaluation_execution import runtime_source_identity
 print(runtime_source_identity())
 ```
 
@@ -95,7 +95,7 @@ sha256使用`payload_digest(kind="code", answers={}, path=Path(source))`计算�
 前后都核验。资产源码、原始数据和具体评测协议的绑定分别由用户配置提供。
 
 外部评分插件须预先安装在镜像中，plugins显式列出其
-`rsiplat.adapters`入口名，如`evaluation/my-scorer`。不允许任意模块路径，
+`multivac_rsi.adapters`入口名，如`evaluation/my-scorer`。不允许任意模块路径，
 不会自动安装或加载未选择的entry points。插件代码/依赖的身份仍应由镜像digest
 及固定协议绑定。worker插件没有Host runtime_context；它应完成所申请环境内
 的评分，不自行调用集群管理接口。

@@ -22,8 +22,8 @@ import json
 
 import pytest
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.eval_broker import EvalBrokerError
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.eval_broker import EvalBrokerError
 from test_configured_training import prepared  # noqa: F401  (fixture)
 from test_training_agent_entry import entry  # noqa: F401  (fixture)
 from test_training_evaluation_handoff import connected, evaluate  # noqa: F401  (fixture)

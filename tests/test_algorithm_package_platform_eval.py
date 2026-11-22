@@ -23,7 +23,7 @@ bypass made unprovable:
 * the billed gate score is an attempt with a receipt, counted once;
 * the per-instance rows ``analyze`` reads come from the platform, each one the
   instance's own measured figure, and the whole ``rollout`` -> ``analyze``
-  chain runs on them through the real :class:`~rsiplat.loop_runner.LoopRunner`.
+  chain runs on them through the real :class:`~multivac_rsi.loop_runner.LoopRunner`.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ HARNESS = ROOT / "examples/algorithm_packages"
 if str(HARNESS) not in sys.path:
     sys.path.insert(0, str(HARNESS))
 
-from rsiplat.eval_levels import (  # noqa: E402
+from multivac_rsi.eval_levels import (  # noqa: E402
     AccessVolume,
     InvocationLevel,
     Openness,
@@ -92,7 +92,7 @@ def sealed_level() -> InvocationLevel:
 
 
 def source(tmp_path: Path) -> Path:
-    from rsiplat_evals_solvers.solver_checker import write_checksums
+    from multivac_rsi_evals_solvers.solver_checker import write_checksums
     root = tmp_path / "source"
     for name, body in INSTANCES.items():
         (root / "instances" / name).mkdir(parents=True)
@@ -275,7 +275,7 @@ def test_a_required_submission_field_the_host_cannot_fill_is_refused(tmp_path):
     """The layered monitor rules are enforced on every submission now; the old
     harness resolved them into a file and nothing read it at submit time."""
     from epfl6_objective import Epfl6EvalError
-    from rsiplat.monitor import MonitorRuleSet
+    from multivac_rsi.monitor import MonitorRuleSet
     rules = MonitorRuleSet(required_submission_fields=("rationale", "changed_surface",
                                                        "provenance"))
     made = bench(tmp_path, monitor_rules=rules)
@@ -346,11 +346,11 @@ def test_the_analyze_channel_carries_the_platforms_rows(harness, tmp_path):
     observed, which is the failure mode ``loop_runner``'s docstring records.
 
     This runs the two real operators at the real positions through the real
-    :class:`~rsiplat.loop_runner.LoopRunner`, on rows that came back from
+    :class:`~multivac_rsi.loop_runner.LoopRunner`, on rows that came back from
     ``submit_attempt``, and writes the lap's observation out as an artefact.
     """
-    from rsiplat.loop_runner import LoopRunner
-    from rsiplat.loop_structure import parse_declared_loop
+    from multivac_rsi.loop_runner import LoopRunner
+    from multivac_rsi.loop_structure import parse_declared_loop
 
     solver = solver_tree(harness.workroot, "parent", keep=3)
     parent = {"version_id": "v1", "solver_dir": solver, "pipeline": ["strash"]}
@@ -362,7 +362,7 @@ def test_the_analyze_channel_carries_the_platforms_rows(harness, tmp_path):
         "experiment": {"framework": "the harness evaluates the candidate"},
         "experiment->observe": {"nobody": "this test runs the observe fill alone"}}
     structure = parse_declared_loop({
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "positions": {**only_observe, "observe": [
             {"name": "rollout",
              "plugin": "rollout_parent = package:library:rollout.parent_evaluation",
@@ -488,7 +488,7 @@ def test_the_group_evaluation_demo_submits_through_a_broker(tmp_path, monkeypatc
     import run_group_demo
 
     def registry():
-        from rsiplat.evaluation_runtime import default_evaluation_registry
+        from multivac_rsi.evaluation_runtime import default_evaluation_registry
         made = default_evaluation_registry()
         made.register("evaluation_backend", "json_accuracy", json_accuracy.backend_factory)
         return made

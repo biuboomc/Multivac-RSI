@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.agent_gate import AGENT_GATE_ENV
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.runner import PLATFORM_COMPUTE_SKILL, PLATFORM_SKILLS, HarnessExecutor, build_executor, harness_session_env, load_harness, load_platform_compute_skill, seed_platform_skills, seed_workspace_skill_docs, skill_loaded
-from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV
-from rsiplat.runner.workspace import HarnessSurface
+from multivac_rsi.agent_gate import AGENT_GATE_ENV
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.runner import PLATFORM_COMPUTE_SKILL, PLATFORM_SKILLS, HarnessExecutor, build_executor, harness_session_env, load_harness, load_platform_compute_skill, seed_platform_skills, seed_workspace_skill_docs, skill_loaded
+from multivac_rsi.runner.loop_exec import EXECUTE_MODE_ENV
+from multivac_rsi.runner.workspace import HarnessSurface
 
 from conftest import make_task
 
@@ -27,7 +27,7 @@ def test_harness_session_env_injects_gate(monkeypatch, tmp_path):
 
 def test_seed_platform_skills_double_and_opencode(tmp_path: Path):
     body = load_platform_compute_skill()
-    assert "rsiplat lease" in body
+    assert "multivac-rsi lease" in body
     assert "connect" in body
     assert "release" in body
 
@@ -46,8 +46,8 @@ def test_seed_platform_skills_double_and_opencode(tmp_path: Path):
         assert skill_loaded(codex, name)
     docs = seed_workspace_skill_docs(tmp_path)
     assert len(docs) == len(PLATFORM_SKILLS)
-    assert (tmp_path / "docs" / "skill" / "rsiplat-eval.md").is_file()
-    assert "submit-attempt" in (tmp_path / "docs" / "skill" / "rsiplat-eval.md").read_text(
+    assert (tmp_path / "docs" / "skill" / "multivac-rsi-eval.md").is_file()
+    assert "submit-attempt" in (tmp_path / "docs" / "skill" / "multivac-rsi-eval.md").read_text(
         encoding="utf-8"
     )
 

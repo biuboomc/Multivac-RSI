@@ -5,11 +5,11 @@ import time
 
 import pytest
 
-from rsiplat.budget import LedgerKind
-from rsiplat.compute import gateway as gateway_module
-from rsiplat.compute import lease as lease_module
-from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
-from rsiplat.host import Host
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute import gateway as gateway_module
+from multivac_rsi.compute import lease as lease_module
+from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
+from multivac_rsi.host import Host
 
 from fakes import FakeGpuBackend
 from conftest import make_task
@@ -166,7 +166,7 @@ def test_preemption_is_infra_failure_not_charged(tmp_path):
 
 
 def test_provision_error_is_infra_failure(tmp_path):
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     be = FakeGpuBackend()
     be.fail_next_provision = True
     h = _gpu_host(tmp_path, be)

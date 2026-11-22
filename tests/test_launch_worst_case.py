@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat import launch_readiness as readiness
-from rsiplat.spec import BudgetSpec
+from multivac_rsi import launch_readiness as readiness
+from multivac_rsi.spec import BudgetSpec
 from test_launch_readiness import CONFIGS, TWO_INFERENCE, _check, _driver_key
 
 DRIVER = [("the managed Driver service 'managed-vllm'", 1, "deploy")]

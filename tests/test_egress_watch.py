@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.egress_watch import (CLOSED_PROXY, Watch, advisory_environment, main, outbound_violations,
+from multivac_rsi.egress_watch import (CLOSED_PROXY, Watch, advisory_environment, main, outbound_violations,
                                   parse_table)
 
 HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
@@ -81,10 +81,10 @@ def test_the_wrapper_runs_the_command_and_writes_its_report(tmp_path):
 
 
 def test_driver_only_sessions_are_wrapped_routed_and_recorded(tmp_path, monkeypatch):
-    import rsiplat.agent_cpu as agent_cpu
-    import rsiplat.compute.readiness as readiness
-    from rsiplat.compute.backend import BackendError
-    from rsiplat_evals_solvers.plan_harness_backend import PlanHarnessScorer
+    import multivac_rsi.agent_cpu as agent_cpu
+    import multivac_rsi.compute.readiness as readiness
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi_evals_solvers.plan_harness_backend import PlanHarnessScorer
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda *a, **k: None)
     monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda *a, **k: {"PYTHONPATH": "/rt"})
     (tmp_path / "splits/test/a").mkdir(parents=True)
@@ -131,9 +131,9 @@ def test_driver_only_sessions_are_wrapped_routed_and_recorded(tmp_path, monkeypa
     argv = calls["argv"]
     assert "HTTPS_PROXY=" + CLOSED_PROXY in argv and "RSI_DSH_WEB_TOOLS=disabled" in argv
     assert "NO_PROXY=localhost,127.0.0.1,::1,203.0.113.3" in argv
-    wrapped = argv[argv.index("rsiplat.egress_watch") - 2:]
-    assert wrapped[:6] == ["python3", "-m", "rsiplat.egress_watch", "--allow", "203.0.113.3:41211", "--out"]
-    assert wrapped[-2:] == ["rsiplat_evals_harness_support.dsh_harness_worker", "/job/config.json"]
+    wrapped = argv[argv.index("multivac_rsi.egress_watch") - 2:]
+    assert wrapped[:6] == ["python3", "-m", "multivac_rsi.egress_watch", "--allow", "203.0.113.3:41211", "--out"]
+    assert wrapped[-2:] == ["multivac_rsi_evals_harness_support.dsh_harness_worker", "/job/config.json"]
     assert json.loads((run_dir / "egress.json").read_text()) == egress
     assert journal[-1][0] == "evaluated_session_egress" and journal[-1][1]["non_driver_endpoints"] == 1
     scorer.session["egress_violation"] = "fail"

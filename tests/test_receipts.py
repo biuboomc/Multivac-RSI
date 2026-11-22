@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import json
 
-from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS
-from rsiplat.run_facts import RECEIPT_ROOTS, SCALE, receipts
+from multivac_rsi.eval_levels import OFFICIAL_RECEIPT_ROOTS
+from multivac_rsi.run_facts import RECEIPT_ROOTS, SCALE, receipts
 
 
 def receipt(run, where, payload):
@@ -101,7 +101,7 @@ def test_the_scale_covers_both_vocabularies_adapters_use(tmp_path):
     collection, and the whole file's behavioural assertions would then never
     run to say what actually broke.
     """
-    from rsiplat.run_facts import MEASURED
+    from multivac_rsi.run_facts import MEASURED
 
     assert {"split", "instances", "score"} <= set(SCALE)      # solver_checker
     assert {"phase", "samples"} <= set(SCALE)                 # ai4ai

@@ -18,12 +18,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.monitoring.runtime import (AGENT_STOP_ENDINGS, AGENT_STOPPED_NO_ATTEMPT_COMPLETED,
+from multivac_rsi.monitoring.runtime import (AGENT_STOP_ENDINGS, AGENT_STOPPED_NO_ATTEMPT_COMPLETED,
                                         AGENT_STOPPED_WITHOUT_CANDIDATE, AGENT_STOPPED_WITHOUT_SELECTING,
                                         recorded_ending)
-from rsiplat.run_config import _finalized_report
-from rsiplat.run_facts import verdict
-from rsiplat.run_result import derive_result
+from multivac_rsi.run_config import _finalized_report
+from multivac_rsi.run_facts import verdict
+from multivac_rsi.run_result import derive_result
 from test_session_time_handover import _setup, final_session  # noqa: F401 -- fixture
 
 #: The session report that run's runner wrote.
@@ -153,7 +153,7 @@ def test_a_run_recorded_before_the_endings_is_not_relabelled(tmp_path):
 @pytest.fixture
 def gate_session(tmp_path, monkeypatch):
     from test_practice_carryover_rounds import _session
-    from rsiplat.task_setups import configured
+    from multivac_rsi.task_setups import configured
     from test_configured_task_setup import FakeEvaluation
     monkeypatch.setattr(configured, "load_task_evaluation", lambda name, options: FakeEvaluation(**options))
     setup, host, mount = _session(tmp_path)
@@ -163,8 +163,8 @@ def gate_session(tmp_path, monkeypatch):
 
 
 def _submit(broker, mount, text):
-    from rsiplat.compute.lease import Requester
-    from rsiplat.eval_broker import EvalBrokerError
+    from multivac_rsi.compute.lease import Requester
+    from multivac_rsi.eval_broker import EvalBrokerError
     (mount / "solver.txt").write_text(text)
     with pytest.raises(EvalBrokerError):
         broker.submit_attempt({"kind": "code", "path": "solver.txt"}, requester=Requester.AGENT)

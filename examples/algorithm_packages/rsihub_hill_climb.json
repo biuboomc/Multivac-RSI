@@ -34,7 +34,7 @@
   "primary_object": "epfl6.solver",
   "objects": [
     {
-      "schema_version": "rsiplat.improvement_object.v1",
+      "schema_version": "multivac_rsi.improvement_object.v1",
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
@@ -96,7 +96,7 @@
      "note": "tighten-only: the algorithm adds two red lines and one required field, and can remove none"}
   ],
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "note": "RSIHub's hill_climb. rollout is placed in the OBSERVE fill, not where RSIHUB_STAGE_POSITIONS puts it; see gap F2-1 for why the table's placement cannot run. All six positions are declared: three hold operations, experiment is the framework's, and the two connections hill_climb does nothing at are nobody's with the reason. The Agent is declared nowhere, which is what makes this the control condition.",
     "positions": {
       "observe": [

@@ -4,16 +4,16 @@
 ``solver/__pycache__/*.pyc`` inside it -- written by the Agent running its own
 solver before submitting. Those bytes were in the candidate's digest, so the
 same source could be two candidates depending on which interpreter had run it.
-:data:`rsiplat.artifacts.CANDIDATE_SNAPSHOT_EXCLUDES` is the rule; it applies
+:data:`multivac_rsi.artifacts.CANDIDATE_SNAPSHOT_EXCLUDES` is the rule; it applies
 to the snapshot, never to the Agent's tree, and what it dropped is recorded.
 """
 import json
 import os
 import shutil
 
-from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.artifacts import ArtifactStore, CANDIDATE_SNAPSHOT_EXCLUDES, snapshot_droppings
-from rsiplat.monitor import payload_digest
+from multivac_rsi.adapters import ArtifactStoreAdapter
+from multivac_rsi.artifacts import ArtifactStore, CANDIDATE_SNAPSHOT_EXCLUDES, snapshot_droppings
+from multivac_rsi.monitor import payload_digest
 
 
 def part(root):

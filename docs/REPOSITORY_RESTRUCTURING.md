@@ -33,7 +33,7 @@
 
 ## 唯一正式路径
 
-`rsiplat-run` → 配置检查/冻结 → 插件准备公共环境并绑定评测 →
+`multivac-rsi-run` → 配置检查/冻结 → 插件准备公共环境并绑定评测 →
 Agent Runtime/Harness → Agent公共工具 → Compute/Evaluation/Monitor →
 Agent读取反馈并续轮/选择 → 声明的固定final协议 → 回收资源。
 
@@ -101,7 +101,7 @@ Unix socket支持；主动排除的两个用例分别需要Windows symlink特权
 | `extra.train_image`与`lease_images.train`并存 | 是，任务适配器仍读取旧字段 | 在装配边界规范化并查冲突，适配器读取同一公开角色配置 |
 | TaskSetup访问Host/Broker私有字段 | 是 | 补公开状态/服务接口，再迁移插件调用，不给每个任务增加新Host入口 |
 | 旧workspace/native checkpoint/snapshot恢复 | 仅显式恢复时进入，但代码仍在包内 | 保留旧证据，隔离迁移读取和当前runtime恢复；不承诺旧运行已通过新代码恢复验收 |
-| 老launcher、Host close-loop脚本 | 非`rsiplat-run`默认入口，但仍可直接执行 | 列清调用者和保留用途，标记legacy，逐步退出发行入口 |
+| 老launcher、Host close-loop脚本 | 非`multivac-rsi-run`默认入口，但仍可直接执行 | 列清调用者和保留用途，标记legacy，逐步退出发行入口 |
 | 多任务分支cherry-pick公共代码 | 开发/发布负担，非Agent研究环节 | 平台只在公共分支整合，旧任务分支保留证据；不继续盲目同步旧迁移代码 |
 
 已经删除的镜像常量和CLI替换helper没有新增兼容alias。第一批将任务policy移到

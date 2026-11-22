@@ -11,7 +11,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from rsiplat.runner.engines import (COMPACTION_MAX_TOKENS_ENV, DshHarness, _dsh_compaction_patch,
+from multivac_rsi.runner.engines import (COMPACTION_MAX_TOKENS_ENV, DshHarness, _dsh_compaction_patch,
                                     dsh_compaction_max_tokens)
 
 

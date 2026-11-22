@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.plugin_reference import resolve
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +19,7 @@ PACKAGE = ROOT / "examples/task_packages/wildclawbench_openclaw"
 
 
 def _adapter_module():
-    entry, = resolve("rsiplat.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
+    entry, = resolve("multivac_rsi.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
                      package_root=PACKAGE)
     factory = entry.load()
     return __import__(factory.__module__, fromlist=["*"])
@@ -31,12 +31,12 @@ def _runner_module():
 
 
 def _bridge_module():
-    return importlib.import_module("rsiplat.driver_file_bridge")
+    return importlib.import_module("multivac_rsi.driver_file_bridge")
 
 
 def _containers(stdout=""):
     """Nested containers backed by a recorder instead of a device lease."""
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     calls = []
 
@@ -136,7 +136,7 @@ class _ContainerDevice:
         self.devices = devices
 
     def capabilities(self):
-        from rsiplat.compute.backend import Capabilities
+        from multivac_rsi.compute.backend import Capabilities
 
         return Capabilities(name="containers-test", devices=self.devices)
 
@@ -376,7 +376,7 @@ def test_adapter_writes_baseline_then_candidate_gain_without_task_level_feedback
 
 def test_openclaw_harness_digest_matches_the_broker_identity(tmp_path):
     """Baseline receipts and the configured broker name the same harness kind."""
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.monitor import payload_digest
 
     module = _adapter_module()
     workspace = _workspace(tmp_path / "workspace")
@@ -427,7 +427,7 @@ def test_package_local_plugin_prepares_a_pinned_smoke_protocol(tmp_path):
 
 
 def test_plugin_refuses_a_container_device_that_offers_no_containers_before_preparing(tmp_path):
-    from rsiplat.compute.devices import DeviceRequirementError
+    from multivac_rsi.compute.devices import DeviceRequirementError
 
     module = _adapter_module()
     plugin = module.WildClawBenchEvaluation(
@@ -800,7 +800,7 @@ def test_outer_builder_returns_only_a_valid_target_harness_manifest(tmp_path, mo
         def stop(self):
             pass
 
-    import rsiplat.runner.engines as engines
+    import multivac_rsi.runner.engines as engines
 
     monkeypatch.setattr(engines, "DshHarness", FakeHarness)
     config = {
@@ -827,8 +827,8 @@ def test_outer_builder_returns_only_a_valid_target_harness_manifest(tmp_path, mo
 
 
 def test_target_agent_openclaw_harness_is_a_promotable_harness_subject(tmp_path):
-    from rsiplat import self_iteration
-    from rsiplat.generation import GenerationRegistry
+    from multivac_rsi import self_iteration
+    from multivac_rsi.generation import GenerationRegistry
 
     initial = _workspace(tmp_path / "initial")
     section = self_iteration.parse_section({
@@ -1110,7 +1110,7 @@ def test_judge_transport_is_declared_validated_and_part_of_the_fingerprint(tmp_p
 def test_the_checker_judges_with_its_own_driver_behind_its_own_transport(tmp_path, monkeypatch):
     from contextlib import contextmanager
 
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.driver_transport as driver_transport
 
     module = _adapter_module()
     opened = []
@@ -1206,7 +1206,7 @@ def test_a_task_that_runs_out_of_its_own_deadline_is_graded_as_upstream_grades_i
 
 def test_the_shared_verdict_is_what_decides_whose_deadline_it_was(tmp_path):
     """One function answers it, so the runner and the outer harness cannot disagree."""
-    from rsiplat import deadline
+    from multivac_rsi import deadline
 
     assert deadline.deadline_verdict(timed_out=False, failed=False, declared_s=60, effective_s=60) == "ok"
     assert deadline.deadline_verdict(timed_out=True, failed=False, declared_s=60, effective_s=60) == "deadline"
@@ -1574,7 +1574,7 @@ def test_the_lane_ceilings_are_in_the_code_and_not_only_in_a_pinned_config():
 
 def test_a_four_unit_round_needs_a_run_budget_that_can_hold_four_units(tmp_path):
     """The evaluation declares its units, so launch readiness counts them."""
-    from rsiplat import launch_readiness
+    from multivac_rsi import launch_readiness
 
     module = _adapter_module()
     plugin = module.WildClawBenchEvaluation(
@@ -1608,14 +1608,14 @@ def test_the_container_host_budget_follows_the_rounds_concurrency(tmp_path):
             captured["budget"] = task.budget
             return "container-host"
 
-    import rsiplat.host
+    import multivac_rsi.host
 
-    original = rsiplat.host.Host
-    rsiplat.host.Host = FakeHost
+    original = multivac_rsi.host.Host
+    multivac_rsi.host.Host = FakeHost
     try:
         from dataclasses import replace
 
-        from rsiplat.compute.lease import Role
+        from multivac_rsi.compute.lease import Role
 
         from conftest import make_task
 
@@ -1634,7 +1634,7 @@ def test_the_container_host_budget_follows_the_rounds_concurrency(tmp_path):
         assert captured["budget"].max_concurrent_leases == 2
         assert Role.WORKER in dict(spec.roles)
     finally:
-        rsiplat.host.Host = original
+        multivac_rsi.host.Host = original
 
 
 def test_a_tasks_wall_cost_counts_every_bound_the_runner_applies():

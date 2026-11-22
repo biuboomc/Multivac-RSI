@@ -3,8 +3,8 @@ from urllib.request import Request,urlopen
 from urllib.error import HTTPError
 import pytest
 from test_driver_stream_budget import gateway,response_stream
-from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
-from rsiplat.driver_proxy import DriverStreamProxy,validate_request_identity
+from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+from multivac_rsi.driver_proxy import DriverStreamProxy,validate_request_identity
 
 
 def test_proxy_retry_and_restart_never_redispatch_same_identity(tmp_path,monkeypatch):

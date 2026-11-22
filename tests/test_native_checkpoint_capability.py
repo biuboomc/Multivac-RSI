@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.harness_engine import (BUILTIN_ENGINES, exports_native_checkpoint, harness_engine_class,
+from multivac_rsi.harness_engine import (BUILTIN_ENGINES, exports_native_checkpoint, harness_engine_class,
                                     harness_engine_classes, harness_engines, register_harness_engine)
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec
-from rsiplat.trace_retention import pull_native_checkpoint_snapshot, retain_worker_native_checkpoint
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
+from multivac_rsi.trace_retention import pull_native_checkpoint_snapshot, retain_worker_native_checkpoint
 
 #: What the platform did before this was a declaration: DSH alone.
 BEFORE = {name: name == "dsh" for name in BUILTIN_ENGINES}
@@ -50,7 +50,7 @@ class Files:
 
 
 def worker(tmp_path, engine):
-    from rsiplat.runner.native_checkpoint import RECEIPT_REL, STREAM_RECEIPT_REL
+    from multivac_rsi.runner.native_checkpoint import RECEIPT_REL, STREAM_RECEIPT_REL
     root = tmp_path / engine / "worker"
     for rel in (RECEIPT_REL, STREAM_RECEIPT_REL):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -98,8 +98,8 @@ def test_an_outside_engine_that_declares_checkpoints_is_retained_like_dsh(tmp_pa
 
 
 def test_the_runner_refuses_a_required_checkpoint_by_the_declaration(tmp_path):
-    from rsiplat.runner.native_checkpoint import export_native_checkpoint
-    from rsiplat.runner.trace_evidence import TraceEvidenceError
+    from multivac_rsi.runner.native_checkpoint import export_native_checkpoint
+    from multivac_rsi.runner.trace_evidence import TraceEvidenceError
     codex = harness_engine_class("codex")()
     with pytest.raises(TraceEvidenceError, match="unsupported by this harness"):
         export_native_checkpoint(codex, session_id="s", destination=tmp_path / "x.tar.gz", max_bytes=1)
@@ -110,9 +110,9 @@ def test_the_runner_refuses_a_required_checkpoint_by_the_declaration(tmp_path):
 @pytest.mark.parametrize("engine", ["pi", "opencode", "claude-code"])
 def test_optional_retention_on_an_engine_without_checkpoints_is_not_applicable(tmp_path, engine):
     """Layered runs with a pi or opencode lower engine recorded native_checkpoint_retained: FAIL."""
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.agent_process import AgentProcessSpec, finish_session
-    from rsiplat.monitor import TrajectoryJournal
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec, finish_session
+    from multivac_rsi.monitor import TrajectoryJournal
     spec = AgentEvidenceSpec(native_trace="disabled", native_checkpoint="optional")
     result = retain_worker_native_checkpoint(worker(tmp_path, engine), None, workdir="/w",
                                              destination=tmp_path / "out", engine=engine, session_id="s",
@@ -139,15 +139,15 @@ def test_optional_retention_on_an_engine_without_checkpoints_is_not_applicable(t
 
 def test_the_runner_records_not_applicable_without_attempting_an_export(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
-    from rsiplat.runner.harness import HarnessCapabilities
-    from rsiplat.runner.main import _run_harness
-    from rsiplat.runner.native_checkpoint import RECEIPT_REL
+    from multivac_rsi.runner.harness import HarnessCapabilities
+    from multivac_rsi.runner.main import _run_harness
+    from multivac_rsi.runner.native_checkpoint import RECEIPT_REL
     turn = SimpleNamespace(status="ok", error=None, error_kind=None, messages=[])
     fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("pi", True),
                            start=lambda **kwargs: None, stop=lambda: None,
                            run_turn=lambda prompt, session_id=None: turn, trace_sources=lambda session_id: ())
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: fake)
-    monkeypatch.setattr("rsiplat.runner.native_checkpoint.export_native_checkpoint",
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", lambda name: fake)
+    monkeypatch.setattr("multivac_rsi.runner.native_checkpoint.export_native_checkpoint",
                         lambda *a, **k: pytest.fail("an engine without checkpoints was asked for one"))
     monkeypatch.delenv("RSI_AGENT_RUNTIME_CONFIG", raising=False)
     monkeypatch.delenv("RSI_AGENT_BASE_URL", raising=False)
@@ -167,8 +167,8 @@ def required_config(tmp_path, harness):
 
 @pytest.mark.parametrize("harness", ["pi", "opencode", "claude-code"])
 def test_preflight_refuses_a_required_checkpoint_the_engine_cannot_export(tmp_path, harness):
-    from rsiplat.harness_engine import native_checkpoint_refusal
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.harness_engine import native_checkpoint_refusal
+    from multivac_rsi.run_config import RunConfig
     assert native_checkpoint_refusal(harness, {"native_checkpoint": "optional"}) is None
     assert native_checkpoint_refusal("dsh", {"native_checkpoint": "required"}) is None
     assert "codex" in native_checkpoint_refusal("codex", {"native_checkpoint": "required"})
@@ -177,7 +177,7 @@ def test_preflight_refuses_a_required_checkpoint_the_engine_cannot_export(tmp_pa
 
 
 def test_preflight_refuses_it_in_a_layers_lower_run_too():
-    from rsiplat.run_config import _check_layer_lower_runs
+    from multivac_rsi.run_config import _check_layer_lower_runs
     options = {"evaluation": {"plugin": "layer", "options": {"base_config": {
         "agent": {"harness": "pi", "transport": "compute_worker", "evidence": {"native_checkpoint": "required"}},
         "compute": {"backend": "local"}}}}}

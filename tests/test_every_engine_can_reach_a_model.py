@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.harness_engine import harness_engine_classes
+from multivac_rsi.harness_engine import harness_engine_classes
 
 ROOT = Path(__file__).parents[1]
 DOUBLE = "double"

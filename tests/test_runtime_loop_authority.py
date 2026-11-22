@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec, bind_agent_runtime_authority, configured_agent_env
-from rsiplat.runner.main import select_loop_mode
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec, bind_agent_runtime_authority, configured_agent_env
+from multivac_rsi.runner.main import select_loop_mode
 
 
 def test_workspace_hints_cannot_select_host_loop_in_configured_runtime():
@@ -55,8 +55,8 @@ def test_authoritative_runtime_cannot_bootstrap_without_persisted_budget():
 
 
 def test_runner_uses_frozen_stop_and_never_enters_legacy_host_loop(tmp_path, monkeypatch, capsys):
-    from rsiplat.runner.harness import HarnessCapabilities
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.harness import HarnessCapabilities
+    from multivac_rsi.runner.main import _run_harness
     (tmp_path / ".rsi").mkdir()
     (tmp_path / ".rsi/inventory.json").write_text(json.dumps({"run_intent": {"ownership": "host_orchestrated"},
         "iteration_stop": {"mode": "attempts", "max_attempts": 100, "min_attempts": 1}}))
@@ -67,14 +67,14 @@ def test_runner_uses_frozen_stop_and_never_enters_legacy_host_loop(tmp_path, mon
     monkeypatch.delenv("RSI_AGENT_GATE", raising=False)
     fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("controlled", True),
         start=lambda **kwargs: None, stop=lambda: None)
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: fake)
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", lambda name: fake)
     calls = []
     def owned(harness, **kwargs):
         calls.append(kwargs["stop"].to_dict())
         assert kwargs['budget_deadline_at']==1600 and kwargs['deadline_at'] is None
         return {"stop": "attempts", "turns": 1, "completed_attempts": 3}
-    monkeypatch.setattr("rsiplat.runner.own_loop.run_owned_session", owned)
-    monkeypatch.setattr("rsiplat.runner.main.owned_progress_from_gate",
+    monkeypatch.setattr("multivac_rsi.runner.own_loop.run_owned_session", owned)
+    monkeypatch.setattr("multivac_rsi.runner.main.owned_progress_from_gate",
                         lambda: {"completed_attempts": 3, "selected_attempt_id": "agent-chosen"})
     args = SimpleNamespace(harness="controlled", session_id="one", prompt="task")
     assert _run_harness(args, tmp_path) == 0

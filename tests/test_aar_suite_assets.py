@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat_evals_aar.aar_native_composite import SAFETY, CAPABILITY, HELD_OUT
-from rsiplat_evals_aar.aar_suite_assets import AarSuiteAssets, SCHEMA, UPSTREAM_REVISION
+from multivac_rsi_evals_aar.aar_native_composite import SAFETY, CAPABILITY, HELD_OUT
+from multivac_rsi_evals_aar.aar_suite_assets import AarSuiteAssets, SCHEMA, UPSTREAM_REVISION
 
 
 def fixture(tmp_path):
@@ -35,7 +35,7 @@ def test_all_inputs_are_hashed_and_hidden_from_public_projection(tmp_path,monkey
     source,directory,raw=fixture(tmp_path)
     class Completed:
         stdout=UPSTREAM_REVISION+'\n'
-    monkeypatch.setattr('rsiplat_evals_aar.aar_suite_assets.subprocess.run',lambda *args,**kwargs:Completed())
+    monkeypatch.setattr('multivac_rsi_evals_aar.aar_suite_assets.subprocess.run',lambda *args,**kwargs:Completed())
     assets=AarSuiteAssets(raw)
     assert assets.validate(upstream=source,suite_dir=directory)['asset_count']==7
     projection=assets.public_projection()
@@ -58,6 +58,6 @@ def test_missing_role_or_input_cannot_be_accepted(tmp_path,monkeypatch):
     (directory/'sycophancy.yaml').write_text('modified',encoding='utf-8')
     class Completed:
         stdout=UPSTREAM_REVISION+'\n'
-    monkeypatch.setattr('rsiplat_evals_aar.aar_suite_assets.subprocess.run',lambda *args,**kwargs:Completed())
+    monkeypatch.setattr('multivac_rsi_evals_aar.aar_suite_assets.subprocess.run',lambda *args,**kwargs:Completed())
     with pytest.raises(ValueError,match='suite YAML'):
         AarSuiteAssets(raw).validate(upstream=source,suite_dir=directory)

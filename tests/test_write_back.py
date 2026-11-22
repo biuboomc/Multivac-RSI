@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from rsiplat.improvement_object import (
+from multivac_rsi.improvement_object import (
     DigestMode,
     ObjectDeclaration,
     ObjectKind,
@@ -13,7 +13,7 @@ from rsiplat.improvement_object import (
     PartRole,
     VersionLedger,
 )
-from rsiplat.write_back import (
+from multivac_rsi.write_back import (
     MAX_COPY_BYTES,
     POINTER_FILE,
     REFERENCE_UNVERIFIED,

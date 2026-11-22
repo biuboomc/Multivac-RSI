@@ -2,11 +2,11 @@
 import sys
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Role,LeaseSpec,LeaseRejected
-from rsiplat.compute.service_scope import ServiceAccess,CURRENT_SERVICE_ACCESS
-from rsiplat.agent_gate import AgentGateHandler
+from multivac_rsi.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Role,LeaseSpec,LeaseRejected
+from multivac_rsi.compute.service_scope import ServiceAccess,CURRENT_SERVICE_ACCESS
+from multivac_rsi.agent_gate import AgentGateHandler
 
 
 class CountingBackend(LocalProcessBackend):

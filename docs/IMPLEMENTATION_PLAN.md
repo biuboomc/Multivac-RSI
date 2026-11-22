@@ -101,12 +101,12 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
 
 **Iteration 1（observe/improve 实语义，已接线）：**
 - 默认 `WorkspaceObserver`：工作区内 `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` 跑内部检查，产出 typed `Observation`；不请求 HEVAL。
-- **产品默认 = 自由探索**（harness 会话内；外圈预算/lease/隐藏 HEVAL）。Host 不把 InnerLoop 当产品主路径。`KeepGoalImprover` / `--own-loop` 标 deprecated；`TemplatePlanImprover` 已迁至 `rsiplat.runner.legacy_improve`（主包不导出）。
+- **产品默认 = 自由探索**（harness 会话内；外圈预算/lease/隐藏 HEVAL）。Host 不把 InnerLoop 当产品主路径。`KeepGoalImprover` / `--own-loop` 标 deprecated；`TemplatePlanImprover` 已迁至 `multivac_rsi.runner.legacy_improve`（主包不导出）。
 - `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
 
 **Iteration 2（work-container execute，已接线；control-host `:full` smoke PASSED）：**
 - `ctx.work` 就绪时，`HarnessExecutor` 经 `WorkContainer.exec` 调用
-  `python -m rsiplat.runner.main`，解析 JSON 为 `HarnessTurnResult`；无容器则回退 in-process。
+  `python -m multivac_rsi.runner.main`，解析 JSON 为 `HarnessTurnResult`；无容器则回退 in-process。
 - 可选：`WorkspaceObserver` 在容器内跑 checks；超时 / exec 失败映射为 `status=error` 并由 loop 安全停止。
 - 不请求 HEVAL、不向 exec 转发 host secrets。LocalProcessBackend 单测覆盖；control-host `:full` 镜像 smoke 已通过（image `7cdc9d222a98`）。
 
@@ -116,7 +116,7 @@ agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用�
   `.rsi/last_cycle.json`；这是 agent 可见的 workplace 状态，不是 host `ledger.jsonl`。
 - 废弃的 `legacy_improve.TemplatePlanImprover`（仅测试/过渡）可读近期 cycle 摘要做确定性 enrichment；产品路径不依赖它。
 - 库 API：`read_cycles(workspace) -> list[CycleRecord]`、`persist_cycle`、
-  `format_history_for_prompt`（`rsiplat.runner.cycle_history`）。
+  `format_history_for_prompt`（`multivac_rsi.runner.cycle_history`）。
 - 不写入 host secrets、不请求 HEVAL；`PassThroughObserver` / `NextPlanImprover` 仍可用。
 
 ### Phase 2：Agent-Owned Workplace
@@ -149,7 +149,7 @@ Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）
   agent 容器；无 `--privileged` / 无 host network；`--cap-drop ALL` +
   `no-new-privileges`。
 - 镜像：`LeaseSpec.image`，否则环境变量 `RSI_RUNNER_IMAGE`（默认
-  `rsiplat-agent-runner:full`）。长驻单元用有限的 `--entrypoint sleep <N>`（N = 租约时长+600s，可由可选的 `placeholder_max_s` 进一步压低，见 `rsiplat.compute.placeholder`），
+  `multivac-rsi-agent-runner:full`）。长驻单元用有限的 `--entrypoint sleep <N>`（N = 租约时长+600s，可由可选的 `placeholder_max_s` 进一步压低，见 `multivac_rsi.compute.placeholder`），
   随后 `exec` / `docker cp` / `rm -f`。
 - 与现有 `WorkContainer` / `CompatibilityLayer.open_work_container` /
   `KernelCycleImprover` 路径兼容：Host 换 backend 即可在真实 Docker 工作容器内
@@ -221,7 +221,7 @@ Level n：改进 Level n-1 的 RSI 过程
 由高层 agent 自己决定；平台只提供可选的访问通道。
 
 **Iteration 7（RecursiveSubject，已接线）：**
-- `rsiplat.recursive.RecursiveSubject`：把下层 `Improver`（通常是
+- `multivac_rsi.recursive.RecursiveSubject`：把下层 `Improver`（通常是
   `KernelCycleImprover`）包装成可改进目标 + 同构 Executor；**不**另起第二套
   loop 语义。
 - 高层 Execute = 最多 `child_cycles` 次 child `step`；可选通道
@@ -257,7 +257,7 @@ Level n：改进 Level n-1 的 RSI 过程
 融合或拆分。适配器必须诚实声明能力，不满足时明确拒绝，不静默降级。
 
 **Iteration 8（plan compile，已接线）：**
-- `rsiplat.plan_compile`：`LogicalCycleIntent` → `ExecutionPlan` /
+- `multivac_rsi.plan_compile`：`LogicalCycleIntent` → `ExecutionPlan` /
   `PlanStep` via `compile_cycle_plan(...)`；步骤形如
   open_work → execute_harness → observe_checks → reflect_improve →
   persist_cycle（可选 human_confirm / cross-medium transfer）。
@@ -282,7 +282,7 @@ Level n：改进 Level n-1 的 RSI 过程
 - 完成 agent process 在工作容器中的端到端运行后，再考虑删除旧路径。
 
 **Iteration 9（conformance + adapter examples，已接线）：**
-- `rsiplat.conformance.assert_platform_conformance(host_factory)`：checklist 覆盖
+- `multivac_rsi.conformance.assert_platform_conformance(host_factory)`：checklist 覆盖
   WorkContainer、WorkplaceInitializer、TargetCatalog/TargetDescriptor、
   ThreeBlockKernel / KernelCycleImprover，以及经典 `Improver.step`（无
   KernelCycleImprover）。Pytest 入口：`tests/test_conformance_platform.py`。
@@ -295,23 +295,23 @@ Level n：改进 Level n-1 的 RSI 过程
 **Iteration 10（control-host `:full` 非 stub Option A，收口进展 2026-09-17）：**
 - **模型侧可信 connect（已证）**：`artifacts/option-a-codex-model-connect/` —
   `model_initiated_gate_ops=true`，`last_connect_credible=true`，
-  `lease_id=lease-c40629aa8214`，`initiated_from=model-via-rsiplat-cli`；
+  `lease_id=lease-c40629aa8214`，`initiated_from=model-via-multivac-rsi-cli`；
   gate_audit 含 request→wait→connect→release。复现：
   `RSI_CODEX_SANDBOX=danger-full-access STEPS=1 bash scripts/e2e-option-a-nonstub-smoke.sh`。
 - **沙箱残留**：`workspace-write` 对 `agent.gate.sock` AF_UNIX connect → EPERM；
   验收暂用 `danger-full-access`（仍是模型 CLI，非 ConnectCli）。
-- 通道：Mac → `control-host` → `sudo docker` 跑 `rsiplat-agent-runner:full`。
+- 通道：Mac → `control-host` → `sudo docker` 跑 `multivac-rsi-agent-runner:full`。
 - 脚本：`scripts/e2e-option-a-nonstub-smoke.sh` + `e2e_option_a_nonstub_smoke.py`
   （**默认 `HARNESS=codex`**；`RSI_PROMPT` 可注入；codex 超时默认抬到 ≥600s）。
 - **bwrap 进镜像**：`vendor/bin/bwrap` → `/opt/harness/bin/bwrap`；烟测对 codex 加
   `--cap-add=SYS_ADMIN --security-opt seccomp=unconfined`。独立 ping：Codex
-  `workspace-write` 可写文件（hello.txt）。手测：bwrap 内 `rsiplat lease request`
+  `workspace-write` 可写文件（hello.txt）。手测：bwrap 内 `multivac-rsi lease request`
   可打到 workspace 内 gate socket 并写入 `gate_audit.jsonl`。
 - **可观测性**：Host `gate_audit.jsonl`；`last_connect` 抄到 artifacts；summary
   字段 `model_initiated_gate_ops` / `last_connect_credible`（空 `lease_id` 不算证成）。
-- **skill/prompt**：`rsiplat-compute` 种子到 stub/opencode/codex；Codex `AGENTS.md`
+- **skill/prompt**：`multivac-rsi-compute` 种子到 stub/opencode/codex；Codex `AGENTS.md`
   + prompt 提醒；gate socket 放到 `workspace/.rsi/agent.gate.sock`（沙箱可见）。
-- **Codex UDS**：根因是 `workspace-write` 默认 `network_access=false` 时 seccomp 拒绝 `connect(2)`（EPERM）。最小放宽：保持 `workspace-write` + `sandbox_workspace_write.network_access=true`（见 `docs/CODEX_SANDBOX_GATE.md`）；不再默认 `danger-full-access`。Smoke 去掉 `do_connect.sh` 脚手架，改为逐步 `rsiplat` CLI。
+- **Codex UDS**：根因是 `workspace-write` 默认 `network_access=false` 时 seccomp 拒绝 `connect(2)`（EPERM）。最小放宽：保持 `workspace-write` + `sandbox_workspace_write.network_access=true`（见 `docs/CODEX_SANDBOX_GATE.md`）；不再默认 `danger-full-access`。Smoke 去掉 `do_connect.sh` 脚手架，改为逐步 `multivac-rsi` CLI。
 - **强化中（模型侧）：workspace `.rsi/do_connect.sh` + 更强 AGENTS/prompt；
   禁止空 `lease_id` 伪证；codex turn timeout ≥900s；summary 含 reproduce。
 - **诚实缺口**：若 artifacts 仍 `last_connect_credible=false`，写明原因与下一步；
@@ -371,7 +371,7 @@ agent 能完成初始化
 
 ## Real rjob via AgentGate (authorized 2026-09-17)
 
-- Adapter: `rsiplat.compute.backends.rjob_rlaunch.RjobRlaunchBackend` (registry `rjob`)
+- Adapter: `multivac_rsi.compute.backends.rjob_rlaunch.RjobRlaunchBackend` (registry `rjob`)
 - Contract: `docs/ADAPTER_CONTRACT.md`; safety: `docs/TEST_SAFETY.md`
 - Red-line: `project_gpu` / gpu≤1 / zero mounts / ROLL_0722 / enable-sshd / destroy after smoke
 - Host CLI smoke: `bash scripts/e2e-real-rjob-gate-smoke.sh` → `artifacts/real-rjob-gate-smoke/` (passed 2026-09-17)

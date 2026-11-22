@@ -4,9 +4,9 @@
 1. Branch from `main`, and run `python -m pytest` before committing (do not add `-q` again: the
    `addopts` in the configuration no longer carries it, and adding one yourself makes it `-qq`, at which
    point pytest does not even print that final `N passed in Xs` line). In a new worktree, generate
-   `src/rsiplat.egg-info` first; see
-   [the section below](#the-first-failure-in-a-fresh-checkout-no-srcrsiplategg-info).
-2. When you change code in `src/rsiplat` that the worker uses, rebuild the wheels under `docker/agent-runner/wheels/`
+   `src/multivac_rsi.egg-info` first; see
+   [the section below](#the-first-failure-in-a-fresh-checkout-no-srcmultivac_rsiegg-info).
+2. When you change code in `src/multivac_rsi` that the worker uses, rebuild the wheels under `docker/agent-runner/wheels/`
    in step, as a separate commit. The rebuild has to build from a clean `git archive` export directory, not in place: an
    in-place build gets polluted by the gitignored `build/lib/`, which has already put a deleted module back into a wheel.
 3. Open a pull request, stating the behaviour change and how it was verified.
@@ -42,18 +42,18 @@ until 2026-11-21; the short version is still there.
 ### Installation and local checks
 
 ```bash
-pip install 'pytest>=8'          # test dependencies only; do not install rsiplat into site-packages
+pip install 'pytest>=8'          # test dependencies only; do not install multivac-rsi into site-packages
 python -m pytest                 # pyproject sets pythonpath = ["src"], so import works without installing
-python -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check
+python -m multivac_rsi.run_config examples/run_configs/library_arc_cpu.json --check
 ```
 
-**Do not run `pip install -e .` or `pip install .`**, not even just to get commands like `rsiplat-run`.
-The reason is in the next section: a copy of rsiplat installed into `site-packages` shadows the checkout at `import` time.
+**Do not run `pip install -e .` or `pip install .`**, not even just to get commands like `multivac-rsi-run`.
+The reason is in the next section: a copy of multivac_rsi installed into `site-packages` shadows the checkout at `import` time.
 The tests do not need it — `pythonpath = ["src"]` under `[tool.pytest.ini_options]` in `pyproject.toml` makes
 pytest put the checkout's `src/` at the front of `sys.path`. When running scripts directly inside the checkout, use
 `PYTHONPATH=src python3 scripts/...`; on that path there is no pytest doing it for you.
-The `console_scripts` entry points can be replaced by `python -m`: `rsiplat-run` is
-`python -m rsiplat.run_config`, and `rsiplat-monitor` is `python -m rsiplat.monitoring.server`.
+The `console_scripts` entry points can be replaced by `python -m`: `multivac-rsi-run` is
+`python -m multivac_rsi.run_config`, and `multivac-rsi-monitor` is `python -m multivac_rsi.monitoring.server`.
 
 `--check` only checks the configuration, the task package and plugin names; it requests no compute and calls no model.
 `--check-plugins` additionally imports the selected plugins and checks their parameters. When running `pytest`, **do not
@@ -61,9 +61,9 @@ add `-q`**: `addopts = ""`, so the one `-q` you add yourself is just
 `-q` (not `-qq`); the final `N passed in Xs` line is still there, but progress and failure detail get suppressed.
 What really swallows the summary line whole is `-qq`, and the comment in `pyproject.toml` records where that came from.
 
-### The first failure in a fresh checkout: no `src/rsiplat.egg-info`
+### The first failure in a fresh checkout: no `src/multivac_rsi.egg-info`
 
-**A workspace that has just been cloned or just created with `git worktree add` has no `src/rsiplat.egg-info`, and then
+**A workspace that has just been cloned or just created with `git worktree add` has no `src/multivac_rsi.egg-info`, and then
 the whole test suite breaks off during collection and not one test runs** — and the break looks as if the code were
 broken. It is a by-product of building a
 wheel, and it is in `.gitignore`, so it does not come along with the repository; without it, the platform resolves not a
@@ -74,7 +74,7 @@ Measured on this release line (commit `c00377ea`, a workspace with no egg-info):
 - `python -m pytest` → `Interrupted: 1 error during collection`,
   `2 skipped, 1 error in 18.95s`, **0 tests executed**. The break happens in
   `tests/test_model_service_contract.py`: at import time it already asserts that
-  `rsiplat.driver_services` must have something registered.
+  `multivac_rsi.driver_services` must have something registered.
 - Adding `--ignore=tests/test_model_service_contract.py` to let it run on →
   **107 failed, 3971 passed, 23 skipped**.
 - On a workspace that has egg-info, the measurement at release-line tip `a4d591de` is
@@ -84,9 +84,9 @@ Measured on this release line (commit `c00377ea`, a workspace with no egg-info):
 Generate it once and it is there — it reads only `pyproject.toml` and does not go through setuptools:
 
 ```bash
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # generate
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # report differences only, write nothing
-ls src/rsiplat.egg-info      # entry_points.txt should appear
+PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata          # generate
+PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata --check   # report differences only, write nothing
+ls src/multivac_rsi.egg-info      # entry_points.txt should appear
 ```
 
 Two things not to get wrong:
@@ -95,16 +95,16 @@ Two things not to get wrong:
   "the editable installation shadows the checkout" — an editable install produces a forwarder pointing back at `src/`,
   and what it points at is this very checkout. What really does shadow it is **the non-editable one**: a
   `pip install .` (or installing a wheel) copies the source into `site-packages`, that copy belongs to
-  whichever checkout it came from, and from then on `import rsiplat` in **any** directory hits it first. As this was
+  whichever checkout it came from, and from then on `import multivac_rsi` in **any** directory hits it first. As this was
   written, `~/.local/lib/python3.10/site-packages/rsiplat/` on this control machine held exactly such a copy,
   dated 2026-09-18; `python -m pytest` is unaffected (`pythonpath = ["src"]`), while
   `python3 -c "import rsiplat"` hits that September copy. So: generate the egg-info with
-  `python -m rsiplat.snapshot_metadata`, and install not one copy of rsiplat itself.
+  `python -m multivac_rsi.snapshot_metadata`, and install not one copy of multivac_rsi itself.
 - **Do not generate egg-info with `pip wheel` any more** (which is what used to be written here). Adding
   `--no-build-isolation` fails **silently**: this machine's system `setuptools` is 59.6.0, which
   cannot read the `[project]` section of `pyproject.toml`, so it builds an `UNKNOWN-0.0.0`
   wheel, **generates no egg-info**, and still exits 0. **Without** that flag it does work — measured on 2026-11-05
-  it produced `rsiplat-0.1.0`, because the internal index offers a newer setuptools — but that needs the network, takes
+  it produced `multivac_rsi-0.1.0`, because the internal index offers a newer setuptools — but that needs the network, takes
   minutes, and leaves a `build/` behind, whereas what `verify_snapshot` needs is the same bytes recomputed on a read-only
   snapshot without the network, and one build cannot give that. Rebuilding the wheels under
   `docker/agent-runner/wheels/` still uses `pip wheel`, and still has to build from a clean `git archive` export directory.
@@ -119,9 +119,9 @@ tree. See [three kinds of registration](docs/REGISTRATIONS.md#快照里的发行
 One site configuration per machine, outside every checkout:
 
 ```bash
-mkdir -p ~/.config/rsiplat
-cp examples/sites/example.json ~/.config/rsiplat/site.json   # fill in this site's values
-chmod 600 ~/.config/rsiplat/site.json
+mkdir -p ~/.config/multivac-rsi
+cp examples/sites/example.json ~/.config/multivac-rsi/site.json   # fill in this site's values
+chmod 600 ~/.config/multivac-rsi/site.json
 ```
 
 The launcher uses the local one by default and does not need `--site` (use it only to point at another one):
@@ -132,7 +132,7 @@ python scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 ```
 
 If this machine really has no site values (an external user who has just cloned it to run the tests, say), say so
-outright with `touch ~/.config/rsiplat/no-site-profile` — the leak check fails closed, and it needs the machine to say
+outright with `touch ~/.config/multivac-rsi/no-site-profile` — the leak check fails closed, and it needs the machine to say
 "there are none" rather than inferring it itself.
 
 Switching Agents or adding layers is only a matter of stacking configuration fragments:
@@ -145,9 +145,9 @@ python scripts/launch_example.py layered_epfl_lut6_synthesis my-stack-run \
 ### Watching a run
 
 ```bash
-rsiplat-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765   # listens on 127.0.0.1 only
+multivac-rsi-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765   # listens on 127.0.0.1 only
 ssh -L 8765:127.0.0.1:8765 CONTROL_HOST                                                 # on your own computer
-python -m rsiplat.runs                                                                   # the run console in the terminal
+python -m multivac_rsi.runs                                                                   # the run console in the terminal
 python scripts/attempt_curves.py RUNS_ROOT/my-stack-run --csv curve.csv                   # attempt-score and token-score curves
 ```
 
@@ -160,7 +160,7 @@ devices) are in
 
 ```bash
 pip wheel --no-deps . -w docker/agent-runner/wheels
-docker build -f docker/agent-runner/Dockerfile --target full -t REGISTRY/rsiplat-agent-runner:TAG .
+docker build -f docker/agent-runner/Dockerfile --target full -t REGISTRY/multivac-rsi-agent-runner:TAG .
 ```
 
 **One agent-runner image, named once by the site configuration.** Example configurations write

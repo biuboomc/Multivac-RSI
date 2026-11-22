@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backend import BackendError
-from rsiplat.placement import (CARDED_FALLBACK, ZERO_CARD_ONLY, apply_placement, carded_fallback,
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.placement import (CARDED_FALLBACK, ZERO_CARD_ONLY, apply_placement, carded_fallback,
                                device_defaults, lower_patch, parse_placement)
-from rsiplat.run_config import RunConfig
+from multivac_rsi.run_config import RunConfig
 from test_launch_example import ROOT, launcher, site
 from test_run_config import setup_config
 
@@ -23,7 +23,7 @@ def unit(backend="rjob", **options):
 
 def config_with_units(**placement):
     raw = {
-        "schema_version": "rsiplat.run_config.v1",
+        "schema_version": "multivac_rsi.run_config.v1",
         "compute": unit(job_prefix="agent"),
         "task_setup": {"plugin": "configured", "options": {"evaluation": {"plugin": "x", "options": {
             "evaluator_compute": unit(job_prefix="eval", charged_group="unit-pool"),
@@ -77,7 +77,7 @@ def test_applying_twice_changes_nothing_and_no_placement_changes_nothing():
 
 
 def test_an_inline_lower_run_inherits_under_its_own_placement():
-    lower = {"schema_version": "rsiplat.run_config.v1", "placement": {"namespace": "lower-ns"},
+    lower = {"schema_version": "multivac_rsi.run_config.v1", "placement": {"namespace": "lower-ns"},
              "compute": unit(), "task_setup": {"options": {"evaluation": {"options": {
                  "evaluator_compute": unit()}}}}}
     raw = config_with_units(charged_group="run-pool", namespace="top-ns")
@@ -101,7 +101,7 @@ def test_a_lower_run_named_by_path_gets_the_placement_as_a_patch():
 
 
 def test_the_layer_hands_its_placement_to_a_base_run_named_by_path(tmp_path):
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     base = tmp_path / "base.json"
     base.write_text(json.dumps({"placement": {"namespace": "own"}}), encoding="utf-8")
     layer = LayerEvaluation.__new__(LayerEvaluation)
@@ -194,7 +194,7 @@ def find_unit(value, name):
 
 def quota_target(options, gpu, tmp_path):
     """Where the rjob device itself would bill a lease of ``gpu`` cards for this unit."""
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rjob_site import rjob_site
     keep = {key: value for key, value in options.items()
             if key in ("charged_group", "namespace", "ssh_namespace", "private_machine", "gpu_charged_group",
@@ -227,7 +227,7 @@ def test_a_run_level_cpu_pool_keeps_ai4ais_gpu_unit_on_its_gpu_pool(tmp_path):
 
 
 def device(tmp_path, options, transport=None):
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from rjob_site import rjob_site
     keep = {key: value for key, value in options.items()
             if key in ("charged_group", "namespace", "ssh_namespace", "private_machine", "gpu_charged_group",

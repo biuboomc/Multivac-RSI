@@ -2,12 +2,12 @@
 # Reproduce HEVAL/Host path for real RSIBench-Data task gpqa_001.
 #
 # BOUNDARY: Input = RSIBench-Data task entry (stem/gold/solve.sh+test.sh);
-# execution + scoring = our platform HEVAL Host boundary (rsiplat.heval).
+# execution + scoring = our platform HEVAL Host boundary (multivac_rsi.heval).
 # This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner
 # reimplementation. Official E2B is NOT required.
 # Same path as gpqa_004 — see docs/RSIBENCH_TASK_REPRO.md.
 #
-# Proven path only: rsiplat.heval (Host) + local Harbor verifier contrast.
+# Proven path only: multivac_rsi.heval (Host) + local Harbor verifier contrast.
 # Does NOT call E2B / Tinker / Harbor cloud / any paid API.
 # Does NOT run stub_gpqa_mini. Does not invent sandbox model scores.
 #
@@ -66,7 +66,7 @@ export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
 mkdir -p "${OUT_DIR}"
 
 echo "==> HEVAL/Host reproduce: gpqa_001"
-echo "    BOUNDARY: task-contract repro via rsiplat.heval Host (NOT E2B/Tinker runner)"
+echo "    BOUNDARY: task-contract repro via multivac_rsi.heval Host (NOT E2B/Tinker runner)"
 echo "    RSIBench-Data: ${RSIBENCH_DATA}"
 echo "    task:          ${TASK_DIR}"
 echo "    out:           ${OUT_DIR}"
@@ -84,8 +84,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from rsiplat.compute.lease import Requester
-from rsiplat.heval import HevalAccessDenied, HevalService
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.heval import HevalAccessDenied, HevalService
 
 ROOT, RSIBENCH_DATA, TASK_DIR_S, EVIDENCE_DIR_S, OUT_DIR_S = map(Path, sys.argv[1:6])
 TASK_DIR = TASK_DIR_S
@@ -178,7 +178,7 @@ profile = {
         "agent_scaffold": "rsibench-data-gpqa-terminal-agent",
         "checker": (
             "Harbor GPQA Diamond exact answer-file verifier (letter A-D) "
-            "+ rsiplat.heval exact-match projection"
+            "+ multivac_rsi.heval exact-match projection"
         ),
         "max_steps": 200,
         "timeout_sec": 3600,
@@ -275,13 +275,13 @@ keys = {
 started = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S %z %Z (Asia/Shanghai)")
 boundary = (
     "BOUNDARY: Input = RSIBench-Data task entry (stem/gold/solve.sh+test.sh); "
-    "execution + scoring = our platform HEVAL Host boundary (rsiplat.heval). "
+    "execution + scoring = our platform HEVAL Host boundary (multivac_rsi.heval). "
     "This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner "
     "reimplementation. Official E2B is NOT required."
 )
 
 summary = {
-    "schema": "rsiplat.eval_contract.smoke.v1",
+    "schema": "multivac_rsi.eval_contract.smoke.v1",
     "boundary": boundary,
     "BOUNDARY": (
         "heval ⊥ agent main path; Host-only observe/score; "
@@ -315,7 +315,7 @@ summary = {
         "repo": "https://github.com/evolvent-ai/RSIBench-Data",
         "NOT": "stub_gpqa_mini synthetic",
     },
-    "path_used": "rsiplat.heval (Host) — NOT Harbor/E2B runner",
+    "path_used": "multivac_rsi.heval (Host) — NOT Harbor/E2B runner",
     "same_heval_path_as": "artifacts/rsibench-real-gpqa004-heval",
     "keys_checked": keys,
     "observe_contrast": {
@@ -336,7 +336,7 @@ summary = {
         "missing": v_missing,
     },
     "isolation": {
-        "module": "rsiplat.heval",
+        "module": "multivac_rsi.heval",
         "agent_open_denied": agent_denied,
         "agent_result": agent_result,
         "agent_task_view_stem_ids": [s.get("id") for s in task_view.get("stems", [])],
@@ -362,7 +362,7 @@ summary = {
 
 commands = f"""# Commands / reproduction (Asia/Shanghai)
 
-BOUNDARY: Input = RSIBench-Data task entry; execution+scoring = rsiplat.heval Host.
+BOUNDARY: Input = RSIBench-Data task entry; execution+scoring = multivac_rsi.heval Host.
 Task-contract reproduction — NOT upstream E2B/Tinker runner. Official E2B NOT required.
 
 1. git clone --depth 1 https://github.com/evolvent-ai/RSIBench-Data /workspace/RSIBench-Data
@@ -390,7 +390,7 @@ Time: {started}
 
 ## BOUNDARY
 
-**BOUNDARY: Input = RSIBench-Data task entry (stem/gold/solve.sh+test.sh); execution + scoring = our platform HEVAL Host boundary (`rsiplat.heval`). This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner reimplementation. Official E2B is NOT required.**
+**BOUNDARY: Input = RSIBench-Data task entry (stem/gold/solve.sh+test.sh); execution + scoring = our platform HEVAL Host boundary (`multivac_rsi.heval`). This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner reimplementation. Official E2B is NOT required.**
 
 ## Conclusion
 - **Done**: same HEVAL/Host path as `gpqa_004`, on real RSIBench-Data task `gpqa_001` (not stub_gpqa_mini).
@@ -403,7 +403,7 @@ Time: {started}
 | dataset | `{TASK_REL}` |
 | benchmark | `gpqa-diamond@1.0` |
 | gold (Harbor solve.sh / test.sh) | `{gold}` |
-| path | `rsiplat.heval` Host (same as gpqa_004) |
+| path | `multivac_rsi.heval` Host (same as gpqa_004) |
 
 ## Scores (auditable)
 - HEVAL `att-correct`: aggregate **1.0** (predict {gold})
@@ -430,7 +430,7 @@ Timezone: Asia/Shanghai (CST, UTC+8).
 
 ## BOUNDARY
 
-**BOUNDARY: Input = RSIBench-Data task entry (stem / gold / Harbor `solve.sh`+`test.sh`); execution + scoring = our platform HEVAL Host boundary (`rsiplat.heval`, Host-only). This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner reimplementation. Official E2B is NOT required.**
+**BOUNDARY: Input = RSIBench-Data task entry (stem / gold / Harbor `solve.sh`+`test.sh`); execution + scoring = our platform HEVAL Host boundary (`multivac_rsi.heval`, Host-only). This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner reimplementation. Official E2B is NOT required.**
 
 Same HEVAL path as `artifacts/rsibench-real-gpqa004-heval`. See `docs/RSIBENCH_TASK_REPRO.md`.
 
@@ -442,7 +442,7 @@ Same HEVAL path as `artifacts/rsibench-real-gpqa004-heval`. See `docs/RSIBENCH_T
 | dataset | `{TASK_REL}` |
 | benchmark | `gpqa-diamond@1.0` |
 | gold (Harbor `solve.sh` / `test.sh`) | `{gold}` |
-| path under test | **`rsiplat.heval` Host** (not RSIBench `backend.e2b_eval`) |
+| path under test | **`multivac_rsi.heval` Host** (not RSIBench `backend.e2b_eval`) |
 | data repo | https://github.com/evolvent-ai/RSIBench-Data |
 
 ## What was proven

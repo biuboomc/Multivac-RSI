@@ -179,7 +179,7 @@ shell 文件工具配置，准备新的不可变快照和独立运行；不把�
 `b895feb` Linux568项通过；第三轮基线37/100完成且Driver确认Stopped。
 新独立运行 `gpqa-local-driver-20261011-53cd1f3529`（PID1933810）已提交，暂无训练候选。
 详见 `progress/2026-10-11-native-submission-and-host-clients.md`。这些改动不增加复现完成数。
-第四轮Agent调用虚构的`rsiplat`函数名后主动停止；实际SDK已广告九项native评测工具，
+第四轮Agent调用虚构的`multivac_rsi`函数名后主动停止；实际SDK已广告九项native评测工具，
 并未缺工具。0候选、未请求基线，Driver确认Stopped。已在临时本地Driver范围内切换
 同为4B的Thinking变体（固定HF提交、经mihomo下载/校验），Target和评测不变。
 公共raw推理响应及初始工具接口说明已准备；`baaa3d6` Linux570项通过。

@@ -3,10 +3,10 @@ from dataclasses import replace
 import copy
 import time
 import pytest
-from rsiplat.host import Host
-from rsiplat.compute.lease import LeaseRejected
-from rsiplat.compute.retention import ResourceAttachment,resolved_fingerprint,retained_record
-from rsiplat.compute.backend import BackendObservationError
+from multivac_rsi.host import Host
+from multivac_rsi.compute.lease import LeaseRejected
+from multivac_rsi.compute.retention import ResourceAttachment,resolved_fingerprint,retained_record
+from multivac_rsi.compute.backend import BackendObservationError
 from test_tracked_execution_conformance import TrackingBackend,tracked,wait_counter
 
 

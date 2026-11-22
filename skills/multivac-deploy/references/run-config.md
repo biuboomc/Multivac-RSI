@@ -5,13 +5,13 @@ which plugins, how much it may spend, and what the Agent is allowed to do. The
 task package holds defaults; the run configuration decides this time, without
 touching code and without touching the package.
 
-Schema `rsiplat.run_config.v1`. Unknown top-level keys are refused.
+Schema `multivac_rsi.run_config.v1`. Unknown top-level keys are refused.
 
 ## Shape
 
 ```json
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "/abs/path/to/task_package",
   "run_dir": "/abs/path/to/runs/my-run",
   "artifact_object_store": "/abs/path/to/artifact_objects",
@@ -50,7 +50,7 @@ Path and placeholder rules, each of which has cost someone a launch:
 - `{run_dir}` and `{config_dir}` expand inside `compute.options` and
   `task_setup.options`.
 - `{site:NAME}` is bound **by `scripts/launch_example.py`**, from the site
-  profile's `values`. `python3 -m rsiplat.run_config` does not bind it, so a
+  profile's `values`. `python3 -m multivac_rsi.run_config` does not bind it, so a
   configuration using `{site:…}` cannot be checked with the module form.
 - `REPLACE_WITH_CONTROL_HOST` and `REPLACE_WITH_EGRESS_PROXY` are bound by
   `launch_example.py` too. They are not bound inside a layered run's
@@ -160,7 +160,7 @@ python3 scripts/launch_example.py <example> <run_id> --patch agent_claude_code -
 
 This is how a harness or a model is swapped without touching the task: see
 `agent_claude_code`, `agent_codex`, `agent_web_access`, and the per-task access
-presets. `python3 -m rsiplat.run_config` takes `--overlay <file>` for the same
+presets. `python3 -m multivac_rsi.run_config` takes `--overlay <file>` for the same
 purpose, applied in order.
 
 Every committed example and what it is for:

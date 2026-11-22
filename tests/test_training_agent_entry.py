@@ -6,21 +6,21 @@ import subprocess
 import sys
 import pytest
 
-from rsiplat.training import TrainingRecipePolicy
-from rsiplat.training_action import TrainingAction
-from rsiplat.training_launch import parse_training_launch
-from rsiplat.run_config import RunConfig, run_from_config
+from multivac_rsi.training import TrainingRecipePolicy
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi.training_launch import parse_training_launch
+from multivac_rsi.run_config import RunConfig, run_from_config
 from test_run_config import setup_config
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.client import ComputeClient
-from rsiplat.compute.lease import Requester
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.client import ComputeClient
+from multivac_rsi.compute.lease import Requester
 from test_configured_training import prepared
-from rsiplat.task_actions import TaskActionError
+from multivac_rsi.task_actions import TaskActionError
 
 
 @pytest.mark.parametrize('namespace',['train','infer'])
 def test_submit_does_not_treat_invented_request_flag_as_request_id(namespace):
-    from rsiplat.agent_cli import build_parser
+    from multivac_rsi.agent_cli import build_parser
     parser=build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args([namespace,'submit','--path','request.json','--request','{"data_path":"data"}'])
@@ -45,7 +45,7 @@ def entry(prepared):
     env={**os.environ,'RSI_AGENT_GATE':gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'training-test-token',
          'PYTHONPATH':str(Path(__file__).parents[1]/'src'),'PYTHONIOENCODING':'utf-8'}
     def cli(*args,ok=True):
-        result=subprocess.run([sys.executable,'-m','rsiplat.agent_cli','--raw','train',*args],cwd=host.workspace,
+        result=subprocess.run([sys.executable,'-m','multivac_rsi.agent_cli','--raw','train',*args],cwd=host.workspace,
                               env=env,capture_output=True,text=True,encoding='utf-8',timeout=40)
         if ok:assert result.returncode==0,result.stderr
         else:assert result.returncode!=0
@@ -201,7 +201,7 @@ def test_formal_launch_binds_training_before_agent_execution(tmp_path,prepared,m
         assert host._training_action.describe()['data_roots']==['datasets']
         assert not host.gateway._live  # Binding itself does not train.
         return {'ok':True}
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',agent)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',agent)
     assert run_from_config(config)['ok']
 
 
@@ -307,7 +307,7 @@ def test_failed_training_retains_private_command_text_outside_agent_result(entry
     assert result['state']=='failed'
     assert 'fixture-private-stderr' not in json.dumps(result)
     private=json.loads((action.root/'exits/private_failure.json').read_text())
-    assert private['schema_version']=='rsiplat.training_failure.v1'
+    assert private['schema_version']=='multivac_rsi.training_failure.v1'
     assert private['exit_code']==7 and private['timed_out'] is False
     assert 'fixture-private-stderr' in private['stderr_tail']
 
@@ -343,7 +343,7 @@ def test_compute_refusal_tells_the_agent_why_its_training_failed(entry,prepared)
 
 
 def test_lease_refusal_finds_the_rejection_through_wrapping_errors():
-    from rsiplat.compute.lease import LeaseRejected, lease_refusal
+    from multivac_rsi.compute.lease import LeaseRejected, lease_refusal
     try:
         try:
             raise LeaseRejected("max_concurrent_gpus=1 exceeded (held=1 + asked=1)", "resource_limit", retryable=True)
@@ -356,7 +356,7 @@ def test_lease_refusal_finds_the_rejection_through_wrapping_errors():
     assert lease_refusal(ValueError('unrelated')) is None
 
 def test_failure_feedback_is_a_validated_training_launch_field(tmp_path):
-    from rsiplat.training_launch import parse_training_launch
+    from multivac_rsi.training_launch import parse_training_launch
     base={'adapter_config':{'adapter':'python_method'},'recipe':{},'mutable_fields':[],
           'model':{'path':'model','sha256':'0'*64}}
     assert 'failure_feedback' not in parse_training_launch(base,tmp_path)
@@ -406,7 +406,7 @@ def _reporting_the_note(monkeypatch):
     puts the plumbing under test without pretending this fixture tokenizes
     anything.
     """
-    from rsiplat.services import TrainService
+    from multivac_rsi.services import TrainService
     monkeypatch.setattr(TrainService,'_length_filter_note',
                         lambda self,plan,lease:dict(DROP_NOTE))
 

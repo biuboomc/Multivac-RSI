@@ -5,8 +5,8 @@ import pytest
 
 from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.agent_cli import cmd_lease_request
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.agent_cli import cmd_lease_request
 
 
 def handler(host):
@@ -51,7 +51,7 @@ def test_cli_translates_memory_and_keeps_opaque_id_output(gpu_host,monkeypatch,c
     def call(operation,payload,**kwargs):
         seen.append(payload)
         return gateway_handler.handle({'op':operation,**payload})
-    monkeypatch.setattr('rsiplat.agent_cli._call',call)
+    monkeypatch.setattr('multivac_rsi.agent_cli._call',call)
     args=Namespace(role='train',image=request()['image'],timeout=7200,gpu=1,cpu=8,mem=128,
                    disk=20,shared=False,label='',gpu_mem=None,raw=False,json=False)
     assert cmd_lease_request(args)==0

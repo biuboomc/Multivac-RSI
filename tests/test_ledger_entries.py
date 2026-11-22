@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from rsiplat.run_facts import LEASE_KINDS, SPENT, leases, spend
+from multivac_rsi.run_facts import LEASE_KINDS, SPENT, leases, spend
 
 
 def ledger(run, rows):

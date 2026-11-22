@@ -167,10 +167,10 @@
   "extra": {
     "budget_ceilings": ["wall_s", "llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
     "lease_images": {
-      "train": "rsiplat-task-runtime@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-      "infer": "rsiplat-task-runtime@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
-      "env": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
-      "worker": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+      "train": "multivac-rsi-task-runtime@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "infer": "multivac-rsi-task-runtime@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+      "env": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
+      "worker": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
     },
     "metric": "gpqa_diamond_accuracy_gain",
     "scope": "package_dual_profile",

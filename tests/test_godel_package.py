@@ -1,8 +1,8 @@
 from pathlib import Path
 import pytest
 
-from rsiplat_evals_solvers.godel_eval import GodelProtocolError
-from rsiplat.task_package import load_task_package
+from multivac_rsi_evals_solvers.godel_eval import GodelProtocolError
+from multivac_rsi.task_package import load_task_package
 
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/godel_gpqa_drop"
 

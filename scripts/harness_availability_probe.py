@@ -28,7 +28,7 @@ not have.  ``tests/test_harness_availability_doc.py`` runs that check against
 the generated document and against the output this replaced.
 
 The set of engines comes from the one place that declares it,
-:mod:`rsiplat.harness_engine`; no engine name is written down here.  What each
+:mod:`multivac_rsi.harness_engine`; no engine name is written down here.  What each
 engine requires is read off its class the same way (``requirements()``), so
 this document cannot drift from the code either.
 
@@ -53,8 +53,8 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from rsiplat.harness_engine import ENTRY_POINT_GROUP, harness_engines
-from rsiplat.runner.harness import ACCEPTED_PROPRIETARY_ENV
+from multivac_rsi.harness_engine import ENTRY_POINT_GROUP, harness_engines
+from multivac_rsi.runner.harness import ACCEPTED_PROPRIETARY_ENV
 
 #: The repository this script belongs to.  Citations are checked against it
 #: rather than against the working directory, so where the generator is run
@@ -153,10 +153,10 @@ def check_citations(text: str, repo: Path = REPO) -> tuple[str, ...]:
 # --------------------------------------------------------------------------
 
 def git_config_profiles(repo: Path) -> list[Path]:
-    """Site profiles this checkout names with ``git config rsiplat.siteprofile``."""
+    """Site profiles this checkout names with ``git config multivac-rsi.siteprofile``."""
     try:
         done = subprocess.run(["git", "-C", str(repo), "config", "--get-all",
-                               "rsiplat.siteprofile"], capture_output=True, text=True)
+                               "multivac-rsi.siteprofile"], capture_output=True, text=True)
     except OSError:
         return []
     if done.returncode:
@@ -175,7 +175,7 @@ def runs_root(repo: Path = REPO) -> Path | None:
     if override:
         return Path(override)
     try:
-        from rsiplat.runs import site_roots
+        from multivac_rsi.runs import site_roots
         found, _store = site_roots()
     except Exception:  # noqa: BLE001 - a missing profile must not end generation
         found = None
@@ -413,7 +413,7 @@ def collect(repo: Path = REPO, *, live: bool | None = None) -> dict:
     return {
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "generator": "scripts/harness_availability_probe.py",
-        "registry_module": "src/rsiplat/harness_engine.py",
+        "registry_module": "src/multivac_rsi/harness_engine.py",
         "entry_point_group": ENTRY_POINT_GROUP,
         "engines": list(engines),
         "live_model": "1" if live else "0",
@@ -473,7 +473,7 @@ def render(payload: dict, repo: Path = REPO) -> str:
     proprietary = [row for row in payload["rows"] if not row["open_source"]]
     generator = payload["generator"]
     registry = payload["registry_module"]
-    gate_module = "src/rsiplat/runner/harness.py"
+    gate_module = "src/multivac_rsi/runner/harness.py"
 
     lines = [
         "# Harness availability matrix",
@@ -485,7 +485,7 @@ def render(payload: dict, repo: Path = REPO) -> str:
         "  (`BUILTIN_ENGINES`, plus whatever the additive entry-point group",
         f"  `{payload['entry_point_group']}` installs). No engine name is written down in the",
         "  generator, so this list cannot fall behind the registry. `python -m",
-        "  rsiplat.harness_engine` prints the same registry, with what each engine requires.",
+        "  multivac_rsi.harness_engine` prints the same registry, with what each engine requires.",
         f"- Live model calls: `{payload['live_model']}` (default 0 = start and surface only;",
         "  `RSI_HAVAIL_LIVE=1` lets each engine take one real turn).",
     ]

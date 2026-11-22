@@ -16,7 +16,7 @@ STOP_REQUIRED = {"mode", "min_attempts", "max_attempts"}
 def validate(path: Path) -> list[str]:
     errors: list[str] = []
     raw = json.loads(path.read_text(encoding="utf-8"))
-    if raw.get("schema_version") != "rsiplat.platform_task_registry.v1":
+    if raw.get("schema_version") != "multivac_rsi.platform_task_registry.v1":
         errors.append("unexpected schema_version")
     tasks = raw.get("tasks")
     if not isinstance(tasks, list) or not tasks:

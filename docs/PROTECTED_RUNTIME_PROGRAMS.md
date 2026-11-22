@@ -3,10 +3,10 @@
 `build_protected_runtime` 将可信插件的固定程序字节打包为确定性的 gzip/tar，文件顺序和打包时间不影响摘要。文件限定在平台程序命名空间，拒绝路径逃逸和超限；同一字节对应相同的 `sha256` 和保护目录。
 
 ```python
-from rsiplat.protected_runtime import build_protected_runtime
+from multivac_rsi.protected_runtime import build_protected_runtime
 
 bundle = build_protected_runtime({
-    "src/rsiplat/task_protocol/grader.py": frozen_grader_bytes,
+    "src/multivac_rsi/task_protocol/grader.py": frozen_grader_bytes,
 })
 root = bundle.stage(host_compute, host_owned_lease, directory=control_directory)
 ```

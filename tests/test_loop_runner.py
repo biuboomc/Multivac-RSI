@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.loop_runner import (
+from multivac_rsi.loop_runner import (
     OPERATION_GROUP,
     PositionCredit,
     StopLap,
@@ -19,7 +19,7 @@ from rsiplat.loop_runner import (
     resolve_operations,
     selection_name,
 )
-from rsiplat.loop_structure import (
+from multivac_rsi.loop_structure import (
     CYCLE_ORDER,
     LoopStructure,
     LoopStructureError,
@@ -235,7 +235,7 @@ def test_fanout_above_one_is_refused_rather_than_quietly_run_once():
 
 def test_the_other_run_location_is_refused_rather_than_run_inline():
     """A process newloop runs only through a cycle the run registered for it."""
-    from rsiplat.loop_structure import LoopStructureError, newloop_operation
+    from multivac_rsi.loop_structure import LoopStructureError, newloop_operation
 
     with pytest.raises(LoopStructureError, match="only a newloop can have"):
         op("mutate", placement="process")
@@ -249,8 +249,8 @@ def test_the_other_run_location_is_refused_rather_than_run_inline():
 def test_a_process_newloop_is_one_lap_of_the_cycle_registered_for_it():
     """The other process's round is the step: its cycle is handed the call and
     returns the declared outputs, which are checked and credited like a plugin's."""
-    from rsiplat.loop_runner import PROCESS_CYCLES, ProcessCycle
-    from rsiplat.loop_structure import newloop_operation
+    from multivac_rsi.loop_runner import PROCESS_CYCLES, ProcessCycle
+    from multivac_rsi.loop_structure import newloop_operation
 
     class Lower(ProcessCycle):
         def __init__(self):
@@ -304,7 +304,7 @@ def test_a_position_the_agent_performs_is_also_not_the_runners_to_run():
 
 
 def test_an_outside_position_is_executed_through_the_desk_when_one_is_given(tmp_path):
-    from rsiplat.human_step import OutsideDesk, report
+    from multivac_rsi.human_step import OutsideDesk, report
 
     desk = OutsideDesk(tmp_path / "desk")
     operation = human_operation("deploy", outputs=["measured"],
@@ -629,7 +629,7 @@ def test_the_algorithm_package_reaches_the_loop_through_the_platform():
     back to walking the positions itself, the contract has stopped carrying
     something it needs and this test is where that shows."""
     source = HARNESS.read_text(encoding="utf-8")
-    assert "from rsiplat import loop_runner as lr" in source
+    assert "from multivac_rsi import loop_runner as lr" in source
     assert "lr.LoopRunner(" in source
     assert "lr.StopLap(" in source
     # No walk of its own, and no second resolver.

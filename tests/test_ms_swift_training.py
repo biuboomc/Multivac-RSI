@@ -12,13 +12,13 @@ import json
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Role
-from rsiplat.host import Host
-from rsiplat.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Role
+from multivac_rsi.host import Host
+from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                           dev_open_role_table)
-from rsiplat.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 CLI = '''import json,pathlib,sys

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from rsiplat.driver_services import process_identity as module
+from multivac_rsi.driver_services import process_identity as module
 
 
 @pytest.mark.skipif(not Path('/proc/self/stat').is_file(),reason='actual Linux procfs required')

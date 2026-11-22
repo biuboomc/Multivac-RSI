@@ -1,6 +1,6 @@
 """Typed loop patches: the ops, atomicity, the base version, and the chain.
 
-``commit_loop`` resends a whole structure; a patch (``rsiplat.loop_patch.v1``)
+``commit_loop`` resends a whole structure; a patch (``multivac_rsi.loop_patch.v1``)
 edits one operation, one plugin, one position, against a named version. These
 tests ask the questions that make it an edit rather than a guess: does each op
 do exactly its change, is a half-applied patch impossible, is a patch written
@@ -16,16 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.layer_link import LayerAction, LayerError, LayerLink
-from rsiplat.loop_patch import (LoopPatchError, StructureChain, apply_patch, check_committed,
+from multivac_rsi.layer_link import LayerAction, LayerError, LayerLink
+from multivac_rsi.loop_patch import (LoopPatchError, StructureChain, apply_patch, check_committed,
                                 digest, queue_operator_patch, read_patch)
-from rsiplat.loop_structure import LoopStructure, parse_declared_loop
+from multivac_rsi.loop_structure import LoopStructure, parse_declared_loop
 
 
 def structure() -> LoopStructure:
     """FlashRSI's coarse evolve, as the epfl6 L0 configuration declares it."""
     return parse_declared_loop({
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "positions": {
             "observe->change": {"nobody": "inside evolve"},
             "change": [{"name": "evolve", "plugin": "evolve = package:ops.py:mutate",
@@ -38,7 +38,7 @@ def structure() -> LoopStructure:
 
 
 def patch(*ops, base=None, of=None):
-    return {"schema_version": "rsiplat.loop_patch.v1",
+    return {"schema_version": "multivac_rsi.loop_patch.v1",
             "base_version": base or digest(of or structure()), "ops": list(ops)}
 
 
@@ -86,7 +86,7 @@ def test_replace_insert_remove_and_set_position():
 
 
 def test_replace_structure_is_a_whole_structure_through_the_same_parse():
-    other = parse_declared_loop({"schema_version": "rsiplat.loop_structure.v1", "positions": {
+    other = parse_declared_loop({"schema_version": "multivac_rsi.loop_structure.v1", "positions": {
         "observe": {"nobody": "x"}, "observe->change": {"nobody": "x"},
         "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
                     "outputs": ["candidate"]}],
@@ -102,13 +102,13 @@ def test_replace_structure_is_a_whole_structure_through_the_same_parse():
 
 
 def test_a_nested_address_walks_into_an_in_process_newloop():
-    inner = {"schema_version": "rsiplat.loop_structure.v1", "positions": {
+    inner = {"schema_version": "multivac_rsi.loop_structure.v1", "positions": {
         "observe": {"nobody": "x"}, "observe->change": {"nobody": "x"},
         "change": [{"name": "inner", "plugin": "inner = package:ops.py:mutate",
                     "outputs": ["candidate"], "options": {"k": 1}}],
         "change->experiment": {"nobody": "x"}, "experiment": {"framework": "x"},
         "experiment->observe": {"nobody": "x"}}}
-    outer = parse_declared_loop({"schema_version": "rsiplat.loop_structure.v1", "positions": {
+    outer = parse_declared_loop({"schema_version": "multivac_rsi.loop_structure.v1", "positions": {
         "observe": {"nobody": "x"}, "observe->change": {"nobody": "x"},
         "change": [{"name": "nest", "newloop": inner, "outputs": ["candidate"]}],
         "change->experiment": {"nobody": "x"}, "experiment": {"framework": "x"},
@@ -164,7 +164,7 @@ def test_a_committed_layer_operation_is_refused_by_the_result_check():
 
 def test_read_patch_requires_a_base_version_and_known_ops():
     with pytest.raises(LoopPatchError, match="base_version"):
-        read_patch({"schema_version": "rsiplat.loop_patch.v1", "ops": [{"op": "set_options"}]})
+        read_patch({"schema_version": "multivac_rsi.loop_patch.v1", "ops": [{"op": "set_options"}]})
     with pytest.raises(LoopPatchError, match="unknown patch op"):
         read_patch(patch({"op": "rewrite_everything"}))
     with pytest.raises(LoopPatchError, match="nothing reads"):
@@ -257,15 +257,15 @@ def test_commit_loop_reaches_the_link_as_a_replace_structure(tmp_path):
 def run_with_releases(tmp_path, monkeypatch, releases, *, rounds=3, queue=None):
     """A configured loop run whose boundaries hand down ``releases[round]``."""
     from tests.test_loop_host import launch_config
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.run_config import run_from_config
 
     def released(host, journal, round_):
         if queue is not None and round_ in queue:
             queue[round_](host)
         return releases.get(round_, {})
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above", released)
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above", released)
     config = launch_config(tmp_path, monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1", "rounds": rounds,
+        "schema_version": "multivac_rsi.loop_structure.v1", "rounds": rounds,
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:vary",
                         "outputs": ["candidate"], "options": {"population": 2}}],
@@ -290,7 +290,7 @@ def vary(call):
 
 
 def handed_patch(config, ops, *, base_structure, author="L1"):
-    result = apply_patch(base_structure, {"schema_version": "rsiplat.loop_patch.v1",
+    result = apply_patch(base_structure, {"schema_version": "multivac_rsi.loop_patch.v1",
                                           "base_version": digest(base_structure), "ops": ops})
     return {"version": "", "kind": "patch", "author": author, "note": "test",
             "loop": result.structure.to_dict(), "ops": result.ops,
@@ -304,7 +304,7 @@ def test_patches_leave_a_version_chain_and_steps_name_their_version(tmp_path, mo
                                      "merge": {"population": 3}}], base_structure=v0)
     two, _s2 = handed_patch(config, [{"op": "set_options", "at": "change:mutate",
                                       "merge": {"population": 4}}], base_structure=s1)
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above",
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above",
                         lambda host, journal, round_: {"loop": {1: one, 2: two}[round_]})
     report = run(config)
     chain = StructureChain(config.run_dir / "loop/structures")
@@ -336,7 +336,7 @@ def test_a_replacement_still_journals_loop_structure_replaced_and_is_a_version(t
     config, run = run_with_releases(tmp_path, monkeypatch, {}, rounds=2)
     record = handed({"change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
                                  "outputs": ["candidate"]}]}, version="L1-lower-loop@v0000")
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above",
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above",
                         lambda host, journal, round_: {"loop": record})
     run(config)
     events = [json.loads(line) for line in
@@ -349,8 +349,8 @@ def test_a_replacement_still_journals_loop_structure_replaced_and_is_a_version(t
 
 
 def test_an_operator_patch_applies_at_the_boundary_and_a_stale_one_is_refused(tmp_path, monkeypatch):
-    """``rsiplat run patch-loop`` queues; the run applies or refuses, and goes on."""
-    from rsiplat import agent_cli
+    """``multivac-rsi run patch-loop`` queues; the run applies or refuses, and goes on."""
+    from multivac_rsi import agent_cli
 
     def operator(host):
         chain = StructureChain(Path(host.run_dir) / "loop/structures")
@@ -361,7 +361,7 @@ def test_an_operator_patch_applies_at_the_boundary_and_a_stale_one_is_refused(tm
                                "--base-version", chain.current()["digest"], "-m", "wider"]) == 0
         # Queued directly, so the controller is the one that refuses it.
         queue_operator_patch(Path(host.run_dir) / "loop", {
-            "schema_version": "rsiplat.loop_patch.v1", "base_version": "sha256:" + "f" * 64,
+            "schema_version": "multivac_rsi.loop_patch.v1", "base_version": "sha256:" + "f" * 64,
             "ops": [{"op": "set_options", "at": "change:mutate", "merge": {"population": 9}}]})
 
     config, run = run_with_releases(tmp_path, monkeypatch, {}, rounds=2, queue={1: operator})
@@ -380,7 +380,7 @@ def test_an_operator_patch_applies_at_the_boundary_and_a_stale_one_is_refused(tm
 
 
 def test_the_operator_command_refuses_a_stale_patch_before_queueing(tmp_path, capsys):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
     run_dir = tmp_path / "run"
     StructureChain(run_dir / "loop/structures").ensure_initial(structure())
     stale = tmp_path / "stale.json"
@@ -442,14 +442,14 @@ def test_a_layer_commits_a_patch_and_a_stale_one_leaves_its_activation_open(tmp_
 
 def test_the_brief_names_every_kind_of_definition_a_patch_may_carry(tmp_path, monkeypatch):
     """A layer is told about script ops too: code run in its own CPU-only, offline lease."""
-    from rsiplat.op_definitions import KINDS
+    from multivac_rsi.op_definitions import KINDS
     _base, coordinator, _chain = committer(tmp_path, monkeypatch)
     brief = coordinator._brief(coordinator.current, [])
     assert all(kind in brief for kind in KINDS) and "plugin script" in brief
     assert "evaluate_level" in brief and "unbilled" in brief
 
 def test_the_cli_sends_a_patch_with_the_base_version_it_was_given(tmp_path, monkeypatch):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
     sent = []
     monkeypatch.setattr(agent_cli, "_call",
                         lambda op, payload=None, timeout_s=120.0: sent.append((op, payload))
@@ -464,13 +464,13 @@ def test_the_cli_sends_a_patch_with_the_base_version_it_was_given(tmp_path, monk
     op, payload = sent[0]
     assert op == "layer.commit_patch"
     assert payload["patch"]["base_version"] == "sha256:abc"
-    assert payload["patch"]["schema_version"] == "rsiplat.loop_patch.v1"
+    assert payload["patch"]["schema_version"] == "multivac_rsi.loop_patch.v1"
 
 
 # ------------------------------------------------------- what reads the record
 
 def test_the_layered_result_and_the_run_facts_count_the_patches(tmp_path):
-    from rsiplat.run_facts import cycle
+    from multivac_rsi.run_facts import cycle
     from tests.test_layer_structure_replacements import _sealed
 
     run = tmp_path / "child/run"

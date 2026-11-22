@@ -6,13 +6,13 @@ import json
 
 import pytest
 
-from rsiplat.agent_gate import (
+from multivac_rsi.agent_gate import (
     AGENT_GATE_ENV,
     call_gate,
     gate_endpoint_from_env,
 )
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
 
 from conftest import make_task
 

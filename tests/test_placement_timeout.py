@@ -21,16 +21,16 @@ from fakes import FakeGpuBackend
 from rjob_site import rjob_site
 from test_rjob_rlaunch import CmdResult, FakeTransport, _req
 
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import BackendState
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.gateway import (DEFAULT_PLACEMENT_TIMEOUT_S, GPU_ROLE_PLACEMENT_TIMEOUT_S, GPU_ROLES,
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.gateway import (DEFAULT_PLACEMENT_TIMEOUT_S, GPU_ROLE_PLACEMENT_TIMEOUT_S, GPU_ROLES,
                                     PLACEMENT_TIMEOUT_STOP)
-from rsiplat.compute.lease import LeaseSpec, LeaseState, PlacementTimeout, Role
-from rsiplat.compute.resolver import ComputeBackendResolver
-from rsiplat.evaluation_backend import classify_failure
-from rsiplat.host import Host
-from rsiplat.placement import apply_placement, parse_placement, parse_placement_timeout, unit_options
+from multivac_rsi.compute.lease import LeaseSpec, LeaseState, PlacementTimeout, Role
+from multivac_rsi.compute.resolver import ComputeBackendResolver
+from multivac_rsi.evaluation_backend import classify_failure
+from multivac_rsi.host import Host
+from multivac_rsi.placement import apply_placement, parse_placement, parse_placement_timeout, unit_options
 
 IMAGE = "registry.example/test@sha256:" + "a" * 64
 REASON = "0/1936 nodes are available: insufficient quota for charged group"
@@ -95,8 +95,8 @@ def test_a_lease_never_placed_is_stopped_released_and_named(tmp_path, role, gpu)
 def test_an_unconfirmed_release_is_said_so(tmp_path):
     class Stuck(QueuedBackend):
         def destroy(self, h):
-            from rsiplat.compute.backend import DestroyReport
-            from rsiplat.compute.lease import Usage
+            from multivac_rsi.compute.backend import DestroyReport
+            from multivac_rsi.compute.lease import Usage
             self.destroyed.append(str(h))
             return DestroyReport(h, Usage(), BackendState.PENDING)
 
@@ -205,7 +205,7 @@ def test_the_resolver_hands_the_bound_to_the_gateway_not_the_backend(tmp_path):
 
 
 def test_the_site_profile_names_it():
-    from rsiplat.site_profile import OPTIONAL_RJOB_FIELDS
+    from multivac_rsi.site_profile import OPTIONAL_RJOB_FIELDS
     assert OPTIONAL_RJOB_FIELDS["placement_timeout_s"] == "site_placement_timeout_s"
 
 
@@ -225,7 +225,7 @@ def test_an_evaluation_that_hit_it_is_infrastructure_and_not_retried():
 # --------------------------------------------------------------- the run's end
 
 def test_the_run_ends_with_stop_placement_timeout(tmp_path):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     host = open_host(tmp_path)
     try:
         detail = {"lease_id": "lease-1", "role": "agent", "scheduler_reason": REASON,
@@ -250,8 +250,8 @@ def test_the_run_ends_with_stop_placement_timeout(tmp_path):
 
 
 def test_an_evaluation_infrastructure_failure_on_it_ends_the_run_the_same_way():
-    from rsiplat import run_config
-    from rsiplat.eval_broker import EvaluationInfrastructureError
+    from multivac_rsi import run_config
+    from multivac_rsi.eval_broker import EvaluationInfrastructureError
     detail = {"lease_id": "lease-2", "role": "heval"}
     error = EvaluationInfrastructureError("x", detail={"stage": "evaluation", "placement_timeout": detail})
     assert run_config._placement_timeout_of(error) == detail
@@ -293,7 +293,7 @@ def test_the_rjob_device_reads_the_last_scheduler_event(tmp_path):
 
 
 def test_the_monitor_result_names_it(tmp_path):
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     host = open_host(tmp_path)
     try:
         detail = {"lease_id": "lease-3", "role": "agent", "scheduler_reason": REASON}

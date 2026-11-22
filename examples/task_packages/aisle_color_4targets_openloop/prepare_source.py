@@ -16,7 +16,7 @@ on a clone whose commit you checked)::
     <venv>/bin/python -I prepare_source.py --repo <clone> --out <new source folder>
 
 Reference objectives come afterwards from
-``python -m rsiplat_evals_solvers.solver_checker references`` with
+``python -m multivac_rsi_evals_solvers.solver_checker references`` with
 ``baseline/``, and ``finalize`` then pins the source.
 
 HOW THE CONVERSION AND THE GRADING ARE CHECKED, before anything is written:

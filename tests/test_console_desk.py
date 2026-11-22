@@ -1,7 +1,7 @@
 """Both consoles can answer an outside step; before this, only a shell could.
 
 A loop with a position the platform does not perform posts a request under the
-run and waits for someone. ``python -m rsiplat.human_step report`` was the only
+run and waits for someone. ``python -m multivac_rsi.human_step report`` was the only
 way to answer one, so a console could watch a run stop to ask a question and
 have no way to reply -- the clearest hole in "the consoles do what the command
 line does".
@@ -12,15 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import human_step
-from rsiplat.human_step import (
+from multivac_rsi import human_step
+from multivac_rsi.human_step import (
     EvidenceKind,
     OutsideRequest,
     RUN_DESK,
     desk_for_run,
     pending_for_run,
 )
-from rsiplat.loop_structure import Performer
+from multivac_rsi.loop_structure import Performer
 
 
 def an_asking_run(root: Path, name: str, step: str = "deploy-and-measure") -> Path:
@@ -88,9 +88,9 @@ def test_the_page_answers_a_step_a_loop_is_actually_blocked_on(tmp_path):
     import threading
     import urllib.request
 
-    from rsiplat.human_step import Outcome, execute_outside_step
-    from rsiplat.loop_structure import Operation, Step
-    from rsiplat.runs_web import serve
+    from multivac_rsi.human_step import Outcome, execute_outside_step
+    from multivac_rsi.loop_structure import Operation, Step
+    from multivac_rsi.runs_web import serve
 
     run = tmp_path / "runs" / "blocked"
     (run / "control").mkdir(parents=True)
@@ -130,7 +130,7 @@ def test_the_page_answers_a_step_a_loop_is_actually_blocked_on(tmp_path):
             data=_json.dumps({"run": "blocked", "step": seen["step"], "value": 182.5,
                               "by": "an operator at the page"}).encode(),
             # The console's own header; a page on another site cannot set it.
-            headers={"content-type": "application/json", "X-Rsiplat-Console": "1"},
+            headers={"content-type": "application/json", "X-Multivac-Rsi-Console": "1"},
             method="POST")
         with urllib.request.urlopen(ask, timeout=20) as response:
             assert _json.load(response)["ok"] is True

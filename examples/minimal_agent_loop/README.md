@@ -17,7 +17,7 @@ Pass `--inference-settings tiny_vllm_runtime.json` to select eager float16
 inference and cache locations inside the worker's writable directory. These are
 example environment choices; the platform adapter consumes the configuration
 without changing its model source or adding benchmark-specific behavior.
-The selected image must also contain `rsiplat.runtime_adapters.triton_atomic`:
+The selected image must also contain `multivac_rsi.runtime_adapters.triton_atomic`:
 the example opts into Triton's cache-manager hook for same-directory atomic
 publication under Landlock ABI1. Prepare a derived, pinned inference image with
 the platform wheel installed through the ordinary image requirements lock. The
@@ -39,9 +39,9 @@ that require reasoning disabled with tools, select `off`; output allowance
 remains a separate setting. DSH requires at least one thinking level in a
 declared reasoning model; the sample map declares `off` and `high` without
 automatically selecting `high`.
-Validate the generated `launch.json` with `rsiplat-run launch.json --check-plugins`, then
+Validate the generated `launch.json` with `multivac-rsi-run launch.json --check-plugins`, then
 supply the Driver credential in the control process's `RSI_DRIVER_KEY`
-environment and run `rsiplat-run launch.json`. Scheduler credentials stay with
+environment and run `multivac-rsi-run launch.json`. Scheduler credentials stay with
 the compute backend. The Agent sees the platform's train, infer, and eval tools.
 
 After completion, `collect_evidence.py RUN_DIR OUTPUT_JSON` extracts a compact

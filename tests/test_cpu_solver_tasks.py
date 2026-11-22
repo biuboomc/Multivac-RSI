@@ -12,15 +12,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.config_snapshot import thaw_json
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
-from rsiplat_evals_solvers.solver_checker_backend import instance_score
-from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation, finalize_source, reference_values
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi_evals_solvers.solver_checker_backend import instance_score
+from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation, finalize_source, reference_values
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from site_examples import example, site_patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,7 +212,7 @@ def test_segment_routing_run_config_runs_reference_attempt_and_final_test(tmp_pa
         stage = setup.prepare_agent(host, package)
         inventory = json.loads((stage / ".rsi/inventory.json").read_text())
         assert inventory["split_sizes"] == {"dev": 2, "validation": 2, "test": 2}
-        assert inventory["submission"].startswith("rsiplat eval submit-attempt --kind solver_program")
+        assert inventory["submission"].startswith("multivac-rsi eval submit-attempt --kind solver_program")
         assert sorted(p.name for p in (stage / "dev/instances").iterdir()) == ["setA-01", "setA-02"]
         assert (stage / "dev/checker/checker").is_file()
         mount = host.run_dir / "agent-child"

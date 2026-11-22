@@ -11,7 +11,7 @@ counts of the published best LUT-6 size implementations
 (``best_results/size/*.blif``) counted by this task's checker, so the checker
 and the references use one counting rule; the published table is printed next
 to them as a cross-check. ``hyp`` and the MtM circuits are left out by default.
-Afterwards ``python -m rsiplat_evals_solvers.solver_checker finalize <out>``
+Afterwards ``python -m multivac_rsi_evals_solvers.solver_checker finalize <out>``
 pins the source.
 """
 import argparse

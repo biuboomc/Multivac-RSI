@@ -4,11 +4,11 @@ from pathlib import Path
 import pytest
 
 from conftest import make_task
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
-from rsiplat.compute.client import ComputeClient
-from rsiplat.compute.lease import Requester,Role,LeaseRejected
-from rsiplat.host import Host
+from multivac_rsi.compute.client import ComputeClient
+from multivac_rsi.compute.lease import Requester,Role,LeaseRejected
+from multivac_rsi.host import Host
 
 
 def test_rjob_runtime_restore_is_one_shot_and_does_not_overwrite_workspace(tmp_path):

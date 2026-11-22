@@ -1,10 +1,10 @@
-# Agent runner plus the clients `rsiplat ssh` / `rsiplat layer ssh` exec:
+# Agent runner plus the clients `multivac-rsi ssh` / `multivac-rsi layer ssh` exec:
 # ssh, ssh-keygen (openssh-client) and rsync. Derived from a pinned runner image:
 #
 #   sudo docker build -f docker/agent-runner/Dockerfile.tools \
-#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
+#     --build-arg BASE=<registry>/multivac-rsi-agent-runner@sha256:<digest> \
 #     --build-arg http_proxy=<proxy> --build-arg https_proxy=<proxy> \
-#     -t <registry>/rsiplat-agent-runner:<tag> docker/agent-runner
+#     -t <registry>/multivac-rsi-agent-runner:<tag> docker/agent-runner
 #
 # apt needs a reachable Debian mirror (on control-host, through the site proxy).
 ARG BASE

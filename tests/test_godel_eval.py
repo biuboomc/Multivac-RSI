@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat_evals_solvers.godel_eval import GodelProtocolError, evaluate_solver, evaluate_solver_incremental, validate_solver_source
+from multivac_rsi_evals_solvers.godel_eval import GodelProtocolError, evaluate_solver, evaluate_solver_incremental, validate_solver_source
 
 
 def solver_file(tmp_path, text):

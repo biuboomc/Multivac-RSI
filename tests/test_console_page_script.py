@@ -18,7 +18,7 @@ import subprocess
 
 import pytest
 
-from rsiplat import runs_web
+from multivac_rsi import runs_web
 
 PAGE = next(getattr(runs_web, name) for name in dir(runs_web)
             if isinstance(getattr(runs_web, name), str)

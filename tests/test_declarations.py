@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.declarations import (
+from multivac_rsi.declarations import (
     DEFAULT_REGISTRY,
     HOST_SIDE,
     PLATFORM_SUBJECTS,

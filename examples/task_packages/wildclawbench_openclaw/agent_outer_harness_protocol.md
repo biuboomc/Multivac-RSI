@@ -20,7 +20,7 @@ flat profile contract, verify that the candidate differs from its seed, and
 submit the frozen candidate immediately with:
 
 ```text
-rsiplat eval submit-attempt --kind agent_harness --path self/harness --async
+multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async
 ```
 
 Wait for aggregate feedback, record the changed outer behavior and rationale,

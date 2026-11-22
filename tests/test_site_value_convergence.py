@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.site_profile import PROFILE_VALUE_FIELDS, bind_values, load_site
+from multivac_rsi.site_profile import PROFILE_VALUE_FIELDS, bind_values, load_site
 
 ROOT = Path(__file__).resolve().parents[1]
 

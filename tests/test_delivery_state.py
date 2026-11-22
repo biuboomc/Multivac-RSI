@@ -8,7 +8,7 @@ import collections
 import re
 from pathlib import Path
 
-from rsiplat import library_catalog
+from multivac_rsi import library_catalog
 
 DOC = Path(__file__).parents[1] / "docs/DELIVERY_STATE.md"
 #: What the report counts. Neither `perf` nor `base` is a contract, but one

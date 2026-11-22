@@ -19,8 +19,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.layer_link import LayerLink
-from rsiplat.loop_host import await_the_layer_above
+from multivac_rsi.layer_link import LayerLink
+from multivac_rsi.loop_host import await_the_layer_above
 
 
 class Journal:
@@ -96,7 +96,7 @@ def test_a_controller_stop_ends_the_hold_instead_of_waiting(tmp_path, monkeypatc
     the bound, and it must end the run rather than start an unreviewed round."""
     journal = Journal()
     host, link = linked(tmp_path, journal)
-    monkeypatch.setattr("rsiplat.controller_stop.stop_requested", lambda: True)
+    monkeypatch.setattr("multivac_rsi.controller_stop.stop_requested", lambda: True)
     assert await_the_layer_above(host, journal, 2) is None
     assert journal.events() == ["layer_boundary_held", "loop_boundary_held",
                                 "loop_boundary_abandoned"]
@@ -116,13 +116,13 @@ def test_the_round_loop_holds_the_round_just_finished_and_not_the_last(
     and the layer's own ``final_review`` is what asks for that one.
     """
     from tests.test_loop_host import launch_config
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.run_config import run_from_config
 
     held = []
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above",
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above",
                         lambda host, journal, round_: held.append(round_) or {})
     config = launch_config(tmp_path, monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "rounds": 2,
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
@@ -140,12 +140,12 @@ def test_the_round_loop_ends_when_the_hold_is_abandoned(tmp_path, monkeypatch):
     """A stop during the hold ends the run; it does not fall through into a
     round the layer above has not seen."""
     from tests.test_loop_host import launch_config
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.run_config import run_from_config
 
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above",
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above",
                         lambda host, journal, round_: None)
     config = launch_config(tmp_path, monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "rounds": 3,
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
@@ -163,10 +163,10 @@ def test_the_round_loop_ends_when_the_hold_is_abandoned(tmp_path, monkeypatch):
 
 def handed(positions, version="v001", note=""):
     """A loop record shaped the way ``LayerLink.apply_loop`` stores one."""
-    from rsiplat.loop_structure import parse_declared_loop, require_total
+    from multivac_rsi.loop_structure import parse_declared_loop, require_total
     from tests.test_loop_host import total
     structure = require_total(parse_declared_loop(
-        {"schema_version": "rsiplat.loop_structure.v1", "positions": total(positions)}))
+        {"schema_version": "multivac_rsi.loop_structure.v1", "positions": total(positions)}))
     return {"version": version, "note": note, "loop": structure.to_dict()}
 
 
@@ -179,8 +179,8 @@ def test_the_loop_runner_declares_the_cycle_before_it_walks_the_rounds(tmp_path)
     a layer polling the status must not see the default once a configured loop
     is what is running.
     """
-    from rsiplat.loop_host import run_configured_loop
-    from rsiplat.loop_structure import LoopStructure, parse_declared_loop, require_total
+    from multivac_rsi.loop_host import run_configured_loop
+    from multivac_rsi.loop_structure import LoopStructure, parse_declared_loop, require_total
 
     journal = Journal()
     host, link = linked(tmp_path, journal)
@@ -188,7 +188,7 @@ def test_the_loop_runner_declares_the_cycle_before_it_walks_the_rounds(tmp_path)
     # Declared here rather than through ``handed``, which reaches for
     # ``tests.test_loop_host``: nothing in this test needs the round loop.
     structure = require_total(parse_declared_loop({
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
                         "outputs": ["candidate"]}],
@@ -243,7 +243,7 @@ def test_a_handed_loop_is_checked_the_way_a_configured_one_is(tmp_path):
     _host, link = linked(tmp_path, journal)
     link.open_boundary(1)
     with pytest.raises(Exception, match="loop rejected"):
-        link.apply_loop({"schema_version": "rsiplat.loop_structure.v1",
+        link.apply_loop({"schema_version": "multivac_rsi.loop_structure.v1",
                          "positions": {"change": []}}, "v001", "")
     with pytest.raises(Exception, match="loop rejected"):
         link.apply_loop({}, "v001", "")
@@ -258,15 +258,15 @@ def test_the_round_loop_runs_the_loop_the_layer_handed_it(tmp_path, monkeypatch)
     the replacement rather than the declaration.
     """
     from tests.test_loop_host import launch_config
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.run_config import run_from_config
 
     record = handed({"change": [{"name": "mutate",
                                  "plugin": "mutate = package:ops.py:mutate",
                                  "outputs": ["candidate"]}]}, version="v007", note="drop record")
-    monkeypatch.setattr("rsiplat.loop_host.await_the_layer_above",
+    monkeypatch.setattr("multivac_rsi.loop_host.await_the_layer_above",
                         lambda host, journal, round_: {"loop": record})
     config = launch_config(tmp_path, monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "rounds": 2,
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
@@ -286,10 +286,10 @@ def test_the_round_loop_runs_the_loop_the_layer_handed_it(tmp_path, monkeypatch)
 def test_no_replacement_leaves_the_record_empty(tmp_path, monkeypatch):
     """A run with no layer above says nothing happened rather than nothing."""
     from tests.test_loop_host import launch_config
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.run_config import run_from_config
 
     config = launch_config(tmp_path, monkeypatch, {"loop": {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "rounds": 2,
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",

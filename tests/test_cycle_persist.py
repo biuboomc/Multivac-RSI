@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.runner import CYCLES_REL, LAST_CYCLE_REL, CheckSpec, CycleRecord, HarnessExecutor, ImprovementPlan, Observation, read_cycles
-from rsiplat.runner.cycle_history import format_history_for_prompt, persist_cycle
-from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
-from rsiplat.runner.loop_exec import WorkspaceObserver
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.runner import CYCLES_REL, LAST_CYCLE_REL, CheckSpec, CycleRecord, HarnessExecutor, ImprovementPlan, Observation, read_cycles
+from multivac_rsi.runner.cycle_history import format_history_for_prompt, persist_cycle
+from multivac_rsi.runner.harness import HarnessMessage, HarnessTurnResult
+from multivac_rsi.runner.loop_exec import WorkspaceObserver
 
 from conftest import make_task
 

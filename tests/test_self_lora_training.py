@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Role
-from rsiplat.host import Host
-from rsiplat.spec import TaskSpec, ComputeMode, dev_open_role_table, BudgetSpec, FeedbackGranularity
-from rsiplat.training import TrainingInputError
-from rsiplat.training_launch import parse_training_launch
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Role
+from multivac_rsi.host import Host
+from multivac_rsi.spec import TaskSpec, ComputeMode, dev_open_role_table, BudgetSpec, FeedbackGranularity
+from multivac_rsi.training import TrainingInputError
+from multivac_rsi.training_launch import parse_training_launch
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 #: What the stand-in writes, and what the adapter contract then requires.
 ADAPTER_CONFIG = {'peft_type': 'LORA', 'r': 8, 'lora_alpha': 16, 'target_modules': ['q_proj']}
@@ -119,7 +119,7 @@ def test_a_lora_run_produces_an_adapter_and_no_checkpoint(prepared):
     assert sorted(path.name for path in output.iterdir()) == \
         ['adapter_config.json', 'adapter_model.safetensors']
     # And the promotion contract accepts exactly this directory.
-    from rsiplat.self_iteration import validate_adapter
+    from multivac_rsi.self_iteration import validate_adapter
     assert validate_adapter(output)['rank'] == 8
 
 
@@ -183,7 +183,7 @@ def test_a_lora_output_that_holds_full_weights_is_refused(prepared, tmp_path):
     (output / 'adapter_model.safetensors').write_bytes(b'x')
     (output / 'model-00001-of-00002.safetensors').write_bytes(b'y')
     ref = host.artifacts.add_path(output)
-    from rsiplat.candidate import Candidate
+    from multivac_rsi.candidate import Candidate
     result = type('Result', (), {'ok': True, 'candidate': Candidate(
         id='c1', kind='weights', artifacts=(ref,), meta={}, base_ref=refs['model'].sha256)})()
     with pytest.raises(ValueError, match='also holds full weights'):
@@ -211,7 +211,7 @@ def test_an_empty_training_asset_is_absent(tmp_path):
 
 def test_a_released_run_keeps_its_promoted_adapter(tmp_path):
     """Storage may drop a run's payloads, but not what drives a later generation."""
-    from rsiplat import storage
+    from multivac_rsi import storage
     run = tmp_path / 'runs/r1'
     (run / 'control').mkdir(parents=True)
     promoted = run / 'self_iteration/generation/adapter'

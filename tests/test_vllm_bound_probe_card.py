@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
-import rsiplat.driver_services as services
+import multivac_rsi.driver_services as services
 
 SPEC = importlib.util.spec_from_file_location(
-    'rsiplat_vllm_bound_probe_under_test',
+    'multivac_rsi_vllm_bound_probe_under_test',
     Path(services.__file__).with_name('vllm_bound_probe.py'))
 probe_module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe_module)

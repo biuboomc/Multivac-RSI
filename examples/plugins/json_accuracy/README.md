@@ -23,7 +23,7 @@ python -m pip install ./examples/plugins/json_accuracy
 {
   "id": "custom",
   "adapter": "json_accuracy",
-  "backend_api_version": "rsiplat.evaluation_backend.v1",
+  "backend_api_version": "multivac_rsi.evaluation_backend.v1",
   "execution_mode": "async",
   "modality": "llm",
   "suite": "my-classification-task",

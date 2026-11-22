@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.evaluation_backend import EvaluationCapabilityError
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.evaluation_backend import EvaluationCapabilityError
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
 
 
 def test_external_evaluator_entry_point_and_bound_receipt(tmp_path, monkeypatch):
@@ -27,7 +27,7 @@ def test_external_evaluator_entry_point_and_bound_receipt(tmp_path, monkeypatch)
         'execution_context': {'candidate_sha256': digest}}
     registry = AdapterRegistry()
     entry = EntryPoint(name='evaluation_backend.json_accuracy',
-        value='json_accuracy:backend_factory', group='rsiplat.adapters')
+        value='json_accuracy:backend_factory', group='multivac_rsi.adapters')
     registry.load_entry_points(entries=[entry])
     from json_accuracy import JsonAccuracyEvaluator
     backend = evaluation_backend_from_config(target, registry=registry)

@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import inbound, run_control
-from rsiplat.monitor import payload_digest
-from rsiplat.run_result import RESULT_FILE, SCHEMA_VERSION, derive_result, read_result, write_result
+from multivac_rsi import inbound, run_control
+from multivac_rsi.monitor import payload_digest
+from multivac_rsi.run_result import RESULT_FILE, SCHEMA_VERSION, derive_result, read_result, write_result
 from tests.test_launch_example import ROOT, SITE, _staged_launch, launcher, site as bound_site
 
 EPFL6 = "epfl_lut6_synthesis_configured"
@@ -105,7 +105,7 @@ def flat_run(root: Path, *, tamper: bool = False) -> Path:
     if tamper:
         _write(solver / "run.sh", "echo something else\n")
     _write(run / "control/monitor_result.json", {
-        "schema_version": "rsiplat.monitor.result.v1", "ok": True, "stop": "selected",
+        "schema_version": "multivac_rsi.monitor.result.v1", "ok": True, "stop": "selected",
         "task_finalization": {"ok": True, "selected_attempt_id": "att-1",
                               "metrics": {"baseline-solver": {"ratio": 2.0}, "selected": {"ratio": 1.5}},
                               "scope": "held-out"}})
@@ -172,7 +172,7 @@ def layered_run(root: Path) -> Path:
         {"version_id": "L0-loop@v0001", "manifest": {"kind": "loop", "root": str(loop_root),
                                                      "manifest_digest": "c" * 64}}])
     child = top / "children/l001-x"
-    _write(child / "child.json", {"schema_version": "rsiplat.child_run.v1", "purpose": "layer",
+    _write(child / "child.json", {"schema_version": "multivac_rsi.child_run.v1", "purpose": "layer",
                                   "state": "failed", "started_at": 1.0, "run_dir": str(child / "run")})
     _write(child / "run/control/monitor_result.json", {"ok": False, "stop": None, "task_finalization": None})
     _write(child / "run/control/runtime_failure.json", {"error_type": "LeaseRejected", "message": "secret-ish"})
@@ -211,7 +211,7 @@ def test_a_runs_own_summary_is_written_before_it_lets_its_directory_go(tmp_path,
     on the error paths, where it had been writing into a live run it had just
     been refused.
     """
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     run = flat_run(tmp_path)
 
     class Config:
@@ -236,7 +236,7 @@ def test_a_runs_own_summary_is_written_before_it_lets_its_directory_go(tmp_path,
         # What the run's own ``finally`` does, in the state it does it in: the
         # directory claimed. The summary goes in under the ownership lock and
         # only while the record on disk is still this process's.
-        from rsiplat.run_takeover import claim_ownership, release_ownership
+        from multivac_rsi.run_takeover import claim_ownership, release_ownership
         claim_ownership(config.run_dir)
         try:
             run_config._record_run_result(config)

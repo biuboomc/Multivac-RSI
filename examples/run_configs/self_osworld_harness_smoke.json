@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/osworld_harness",
   "run_dir": "{site:rsi_root}/runs/self-osworld-harness-domains-n3-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -149,7 +149,7 @@
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "reference id generation_harness",
-          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async",
           "eval_profile": "osworld_harness_domains_n3_v1"
         }
       },
@@ -179,5 +179,5 @@
                   "min_delta": 0.0834, "require": [{"metric": "scored_task_rate", "min": 0.75}]},
     "generations": 1
   },
-  "plugins": {"compute": ["rjob-container = rsiplat.compute.backends.rjob_container:RjobContainerBackend"]}
+  "plugins": {"compute": ["rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"]}
 }

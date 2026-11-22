@@ -173,10 +173,10 @@
       "max_concurrent_gpus"
     ],
     "lease_images": {
-      "train": "rsiplat-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
-      "infer": "rsiplat-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
-      "env": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
-      "worker": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+      "train": "multivac-rsi-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+      "infer": "multivac-rsi-task-runtime@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
+      "env": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
+      "worker": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
     },
     "metric": "aime26_accuracy_gain",
     "scope": "rsibench_aime26_harbor",

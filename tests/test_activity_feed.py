@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import activity
-from rsiplat.activity import feed as feeds
-from rsiplat.activity import read_run
-from rsiplat.activity.__main__ import folded
+from multivac_rsi import activity
+from multivac_rsi.activity import feed as feeds
+from multivac_rsi.activity import read_run
+from multivac_rsi.activity.__main__ import folded
 from tests.test_activity import T0, archive, dsh_records, full_run, journal, pi_records
 
 TRACE = "agent_process/native_trace"

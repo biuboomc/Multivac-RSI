@@ -1,7 +1,7 @@
 # RSIBench GPQA Diamond
 
 通过独立合成训练数据改进配置中的MiniCPM目标模型；Driver独立驱动研究Agent。
-读取`.rsi/inventory.json`、`rsiplat eval task-view`和`rsiplat train describe`，
+读取`.rsi/inventory.json`、`multivac-rsi eval task-view`和`multivac-rsi train describe`，
 按Adapter的input_contract准备数据，按已冻结recipe及mutable_fields提交训练。
 
 首先显式请求baseline并等待其返回。每轮根据允许的聚合反馈创建新训练数据，

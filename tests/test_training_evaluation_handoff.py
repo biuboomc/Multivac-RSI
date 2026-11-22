@@ -4,9 +4,9 @@ from pathlib import Path
 import sys
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.compute.lease import Requester
-from rsiplat.candidate import CandidateArtifactBinding
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.candidate import CandidateArtifactBinding
 from test_eval_broker_adapter import _external_package
 from test_configured_training import prepared
 from test_training_agent_entry import entry
@@ -25,7 +25,7 @@ value=float((model/'model.safetensors').read_text())
 out.write_text(json.dumps({'metrics':{'score':value}}))
 ''')
     target={'adapter':'command','candidate_kind':'final_model','modality':'llm','suite':'protocol','feedback':'aggregate',
-        'backend_api_version':'rsiplat.evaluation_backend.v1','execution_mode':'async','metrics':[{'id':'score','direction':'maximize'}],
+        'backend_api_version':'multivac_rsi.evaluation_backend.v1','execution_mode':'async','metrics':[{'id':'score','direction':'maximize'}],
         'evaluator_runtime':{'fingerprint':'fixed-cpu-protocol','command':[sys.executable,str(evaluator),'{candidate}','{receipt}']}}
     # The Broker intentionally owns a different ArtifactStore from training.
     broker=EvalBroker.open_from_package(_external_package(target),workroot=host.workspace,
@@ -67,7 +67,7 @@ def test_only_trusted_handoff_projects_training_source_into_execution(connected)
 def test_cli_training_feedback_second_submission_and_explicit_final_selection(connected):
     host,action,cli,write,broker=connected
     if host.task.extra.get('service_only_roles'):
-        from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
+        from multivac_rsi.compute.lease import LeaseSpec,Role,LeaseRejected
         with pytest.raises(LeaseRejected):host.agent_context().compute.request(LeaseSpec(Role.TRAIN,'cpu-label',30,gpu=0))
         assert not host.gateway._live
     assert cli('describe')['result']['evaluation_handoff']['enabled']

@@ -3,7 +3,7 @@
 Registered as engine ``double`` by the autouse fixture in ``conftest.py`` so
 kernel, executor and surface plumbing can be exercised without a model.  It
 is not part of the product: production harnesses are the real engines in
-``rsiplat.runner.engines``.
+``multivac_rsi.runner.engines``.
 
 ``[[WRITE:skills/x.md]]body[[/WRITE]]`` in a prompt plays the role of an
 agent editing its own surface with a tool: the file is written after this
@@ -17,9 +17,9 @@ import re
 from pathlib import Path
 from typing import Mapping
 
-from rsiplat.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult, require_open_source
-from rsiplat.runner.skills import PLATFORM_COMPUTE_SKILL, seed_platform_skills, skill_loaded
-from rsiplat.runner.workspace import HarnessSurface
+from multivac_rsi.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult, require_open_source
+from multivac_rsi.runner.skills import PLATFORM_COMPUTE_SKILL, seed_platform_skills, skill_loaded
+from multivac_rsi.runner.workspace import HarnessSurface
 
 ENGINE = "double"
 _WRITE = re.compile(r"\[\[WRITE:(?P<rel>[^\]]+)\]\](?P<body>.*?)\[\[/WRITE\]\]", re.DOTALL)
@@ -42,7 +42,7 @@ class _NeedsPtyOfWhatItDoubles:
     boundary.
 
     A descriptor rather than a ``property`` because the registry reads
-    declarations off the *class* (:meth:`rsiplat.harness_engine.HarnessEngine.
+    declarations off the *class* (:meth:`multivac_rsi.harness_engine.HarnessEngine.
     describe` does ``getattr(engine_class, "needs_pty", False)``), and a
     ``property`` object reached that way is truthy, so every double would
     claim to need a terminal.
@@ -54,7 +54,7 @@ class _NeedsPtyOfWhatItDoubles:
             # The plain double runs no engine: it answers in-process and
             # starts no subprocess at all, so it needs no terminal.
             return False
-        from rsiplat.harness_engine import harness_engine_classes
+        from multivac_rsi.harness_engine import harness_engine_classes
 
         return bool(getattr(harness_engine_classes().get(name), "needs_pty", False))
 

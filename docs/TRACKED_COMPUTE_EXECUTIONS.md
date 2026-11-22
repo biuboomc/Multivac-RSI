@@ -41,7 +41,7 @@ Host专用execution_checkpoint返回资源、backend、执行请求/handle摘要
 可选 `Capabilities.retained_resources=true` 要求实现
 `ResourceRetentionBackend.attach_resource(handle, resolved_sha256)`。
 **状态（2026-11-19）：未支持——只有 conformance stub 实现了这个接口，没有生产 backend 声明这个能力。**
-控制器丢失后由 `rsiplat.run_takeover.reclaim_open_leases` **释放**前任持有的租约，successor 重新租；
+控制器丢失后由 `multivac_rsi.run_takeover.reclaim_open_leases` **释放**前任持有的租约，successor 重新租；
 见 `docs/CONTROLLER_TAKEOVER.md`。
 插件须独立保存原申请身份、核对资源归属和权限、阻断旧控制器继续操作，
 并保证当前控制器重复 attach 幂等；不得 provision 替代资源。凭据由插件保管。

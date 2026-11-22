@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsi_layer",
   "run_dir": "{site:rsi_root}/runs/stackhost-epfl6-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -144,17 +144,17 @@
           "goal": "The run below you (L0) is not an Agent session: it is a configured loop on EPFL combinational benchmark LUT-6 mapping, walking its rounds on the platform's loop runner. Your improvement object is that loop itself -- its structure, which operation stands at which of the six positions. At each activation you may hand it a different structure, which it runs from its next round.",
           "lower_cycle": "configured_loop",
           "lower_object": "epfl6-solver-harness",
-          "layer_commands": "rsiplat layer describe|status|history|trajectory|trace|files|read|ssh to observe; rsiplat layer pass|commit|revert to end an activation on the harness; rsiplat layer commit-loop to end an activation on the loop below",
-          "commit_loop_recipe": "rsiplat layer commit-loop -m \"<what you changed and why>\" --loop-from-inventory replacement_loop (reads replacement_loop below out of this file; --loop <file.json> hands down one you wrote yourself)",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh to observe; multivac-rsi layer pass|commit|revert to end an activation on the harness; multivac-rsi layer commit-loop to end an activation on the loop below",
+          "commit_loop_recipe": "multivac-rsi layer commit-loop -m \"<what you changed and why>\" --loop-from-inventory replacement_loop (reads replacement_loop below out of this file; --loop <file.json> hands down one you wrote yourself)",
           "replacement_loop_note": "replacement_loop below is a ready, valid structure: GEPA's four operations in place of FlashRSI's single coarse evolve. It is what to hand down at your first activation unless the evidence from round 1 argues otherwise. A structure you write yourself is accepted too, but it must declare all six positions, must not declare the Agent at experiment, and must carry no rounds or driver key -- those stay the lower run's.",
           "replacement_loop": {
-            "schema_version": "rsiplat.loop_structure.v1",
+            "schema_version": "multivac_rsi.loop_structure.v1",
             "note": "GEPA's genetic-Pareto reflective evolution, handed down to L0 to replace FlashRSI's single coarse evolve. Pareto parent selection and the parent rollout at observe, the reflective rewrite at change, GEPA's pre-promotion filter on the change->experiment guard in front of the framework's billed gate, the archive write at experiment->observe. experiment stays the framework's and observe->change stays deliberately empty.",
             "positions": {
               "observe": [
                 {
                   "name": "pareto_select",
-                  "plugin": "pareto_select = rsiplat.loop_operations.gepa:pareto_select",
+                  "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select",
                   "outputs": [
                     "parent",
                     "frontier"
@@ -168,7 +168,7 @@
                 },
                 {
                   "name": "rollout",
-                  "plugin": "rollout = rsiplat.loop_operations.gepa:rollout",
+                  "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout",
                   "inputs": [
                     "parent"
                   ],
@@ -189,7 +189,7 @@
               "change": [
                 {
                   "name": "reflect_mutate",
-                  "plugin": "reflect_mutate = rsiplat.loop_operations.gepa:reflect_mutate",
+                  "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate",
                   "inputs": [
                     "parent",
                     "evidence"
@@ -209,7 +209,7 @@
               "change->experiment": [
                 {
                   "name": "accept_child",
-                  "plugin": "accept_child = rsiplat.loop_operations.gepa:accept_child",
+                  "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child",
                   "inputs": [
                     "candidate",
                     "evidence"
@@ -233,7 +233,7 @@
               "experiment->observe": [
                 {
                   "name": "pool_update",
-                  "plugin": "pool_update = rsiplat.loop_operations.gepa:pool_update",
+                  "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update",
                   "inputs": [
                     "gate",
                     "candidate",

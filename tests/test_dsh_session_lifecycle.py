@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.engines import DshHarness
-from rsiplat.runner.own_loop import run_owned_session
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.runner.engines import DshHarness
+from multivac_rsi.runner.own_loop import run_owned_session
 
 
 def sdk(monkeypatch, tmp_path, *, refusal=False):

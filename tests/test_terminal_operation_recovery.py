@@ -5,11 +5,11 @@ from pathlib import Path
 import subprocess
 import sys
 import pytest
-from rsiplat.host import Host
-from rsiplat.training_action import TrainingAction
-from rsiplat.inference_action import InferenceAction
-from rsiplat.candidate_catalog import CandidateCatalog
-from rsiplat.budget import LedgerKind
+from multivac_rsi.host import Host
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi.inference_action import InferenceAction
+from multivac_rsi.candidate_catalog import CandidateCatalog
+from multivac_rsi.budget import LedgerKind
 from test_training_agent_entry import entry
 from test_inference_agent_entry import inference_entry
 from test_vllm_batch_adapter import batch
@@ -21,7 +21,7 @@ def cli_for(host,namespace):
     env={**os.environ,'RSI_AGENT_GATE':host._agent_gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'restore-fixture',
         'PYTHONPATH':str(Path(__file__).parents[1]/'src'),'PYTHONIOENCODING':'utf-8'}
     def cli(*args):
-        result=subprocess.run([sys.executable,'-m','rsiplat.agent_cli','--raw',namespace,*args],cwd=host.workspace,
+        result=subprocess.run([sys.executable,'-m','multivac_rsi.agent_cli','--raw',namespace,*args],cwd=host.workspace,
             env=env,capture_output=True,text=True,encoding='utf-8',timeout=40)
         assert result.returncode==0,result.stderr
         return json.loads(result.stdout)['result']
@@ -52,7 +52,7 @@ def test_training_cold_host_restores_original_candidate_and_budget(entry,prepare
         assert native('wait','one')==original
         assert native('submit','--path','request.json','--request-id','one')==original
         if failed:
-            from rsiplat.task_actions import TaskActionError
+            from multivac_rsi.task_actions import TaskActionError
             with pytest.raises(TaskActionError):restored.candidate_for_job('one')
         else:assert json.loads(restored.candidate_for_job('one').to_json())==original['candidate']
         assert not resumed.gateway._live and resumed.agent_driver is None
@@ -84,7 +84,7 @@ def test_inference_cold_host_restores_success_or_failure_without_redispatch(infe
 
 @pytest.mark.parametrize('change',['state','result','output','ledger','running'])
 def test_inference_recovery_refuses_conflicting_evidence_before_dispatch(inference_entry,batch,change,tmp_path):
-    from rsiplat.budget import Ledger
+    from multivac_rsi.budget import Ledger
     old,action,cli,write=inference_entry
     _,candidate,_,configuration,_=batch
     write();cli('submit','--path','request.json','--request-id','one')
@@ -97,7 +97,7 @@ def test_inference_recovery_refuses_conflicting_evidence_before_dispatch(inferen
         path=folder/'terminal.json';body=json.loads(path.read_text());body['terminal']['result']['model_id']='other'
         path.write_text(json.dumps(body))
     elif change=='output':
-        from rsiplat.candidate import ArtifactRef
+        from multivac_rsi.candidate import ArtifactRef
         (old.artifacts.resolve(ArtifactRef(**result['outputs']))/'predictions.json').write_text('{}')
     else:ledger=Ledger(tmp_path/'empty-ledger')
     before=len(old.gateway._live)
@@ -122,7 +122,7 @@ def test_terminal_publication_failure_never_reports_success_or_redispatches(infe
 
 
 def test_infrastructure_failure_restores_the_original_settlement(inference_entry,batch,monkeypatch):
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     old,action,cli,write=inference_entry
     _,candidate,_,configuration,_=batch
     def fail(*args,**kwargs):raise BackendError('private infrastructure diagnostic')
@@ -132,7 +132,7 @@ def test_infrastructure_failure_restores_the_original_settlement(inference_entry
     assert result['state']=='failed' and result['resource_receipts'][0]['infra_failure'] is True
     receipt=next(iter(old.gateway._live.values())).final_receipt
     before=len(old.ledger)
-    from rsiplat.compute.lease import LeaseRejected
+    from multivac_rsi.compute.lease import LeaseRejected
     with pytest.raises(LeaseRejected):old.agent_context().compute.release(receipt.lease)
     assert old.host_compute().release(receipt.lease)==receipt
     assert len(old.ledger)==before

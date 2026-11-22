@@ -27,7 +27,7 @@ names, kitchen-specific constants, links or binaries.
 Submit a frozen candidate with:
 
 ```text
-rsiplat eval submit-attempt --kind agent_harness --path self/harness --async
+multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async
 ```
 
 Feedback is per-task success rates on six development tasks, 20 episodes each

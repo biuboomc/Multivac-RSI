@@ -1,6 +1,6 @@
 {
-  "schema_version": "rsiplat.config_fragment_replacements.v1",
-  "note": "Each fragment on the left bundled two or more independent dimensions, so it could not be reused for either one alone. Pass the fragments on the right instead, in the order given: `--overlay` repeats. Two fragments held the same configuration under two task names; they are one fragment now, so a replacement set may also be a single rename. The rjob_*_layer and rjob_*_osworld fragments repeated one placement in every compute section a run of that shape has; a run-level placement section reaches all of them (rsiplat.placement), so each is the plain fragment now.",
+  "schema_version": "multivac_rsi.config_fragment_replacements.v1",
+  "note": "Each fragment on the left bundled two or more independent dimensions, so it could not be reused for either one alone. Pass the fragments on the right instead, in the order given: `--overlay` repeats. Two fragments held the same configuration under two task names; they are one fragment now, so a replacement set may also be a single rename. The rjob_*_layer and rjob_*_osworld fragments repeated one placement in every compute section a run of that shape has; a run-level placement section reaches all of them (multivac_rsi.placement), so each is the plain fragment now.",
   "replacements": {
     "ai4ai_arm_layered": [
       "agent_ai4ai_layer_opus5.json",

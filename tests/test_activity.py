@@ -15,10 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import activity
-from rsiplat.activity import native, read_run
-from rsiplat.activity.__main__ import main
-from rsiplat.harness_engine import (exports_native_trace, harness_engine_class, harness_engine_names,
+from multivac_rsi import activity
+from multivac_rsi.activity import native, read_run
+from multivac_rsi.activity.__main__ import main
+from multivac_rsi.harness_engine import (exports_native_trace, harness_engine_class, harness_engine_names,
                                     native_activity_reader)
 
 T0 = 1794738827.0  # 2026-11-15T10:33:47Z
@@ -189,7 +189,7 @@ SHAPES = {"dsh": dsh_records, "codex": codex_records, "claude-code": claude_code
 
 
 # ----------------------------------------------------------------- runs
-def archive(path: Path, engine: str, records, *, member="native/session.jsonl", schema="rsiplat.native_trace.v1",
+def archive(path: Path, engine: str, records, *, member="native/session.jsonl", schema="multivac_rsi.native_trace.v1",
             extra=()) -> None:
     """A session trace archive laid out as ``runner.trace_evidence`` writes one."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -481,7 +481,7 @@ def test_every_engine_that_exports_a_trace_has_a_reader_and_every_reader_a_fixtu
 def test_a_reader_is_named_by_the_engine_class_and_a_bad_name_is_an_error(monkeypatch):
     assert native_activity_reader("dsh") is native.dsh
     assert native_activity_reader("no-such-engine") is None
-    monkeypatch.setattr(harness_engine_class("dsh"), "native_activity", "rsiplat.activity.native:no_such_reader")
+    monkeypatch.setattr(harness_engine_class("dsh"), "native_activity", "multivac_rsi.activity.native:no_such_reader")
     with pytest.raises(AttributeError):
         native_activity_reader("dsh")
     monkeypatch.setattr(harness_engine_class("dsh"), "native_activity", "not-a-reference")
@@ -501,12 +501,12 @@ def test_a_trace_nobody_can_read_is_reported_with_its_file_and_reason(tmp_path, 
     unread, = answer["summary"]["unread"]
     assert unread["file"] == where and "no-such-engine" in unread["reason"]
 
-    archive(run / where, "dsh", dsh_records(), schema="rsiplat.native_trace.v9")
+    archive(run / where, "dsh", dsh_records(), schema="multivac_rsi.native_trace.v9")
     unread, = read_run(run)["summary"]["unread"]
     assert "native_trace.v9" in unread["reason"]
 
     archive(run / where, "dsh", dsh_records())
-    monkeypatch.setattr(harness_engine_class("dsh"), "native_activity", "rsiplat.activity.native:no_such_reader")
+    monkeypatch.setattr(harness_engine_class("dsh"), "native_activity", "multivac_rsi.activity.native:no_such_reader")
     unread, = read_run(run)["summary"]["unread"]
     assert "cannot be loaded" in unread["reason"]
 
@@ -516,11 +516,11 @@ def test_a_trace_nobody_can_read_is_reported_with_its_file_and_reason(tmp_path, 
 
 
 def test_a_trace_recorded_under_either_product_name_is_the_same_format(tmp_path):
-    for schema in ("rsiplat.native_trace.v1", "multivac_rsi.native_trace.v1"):
+    for schema in ("multivac_rsi.native_trace.v1", "multivac_rsi.native_trace.v1"):
         run = run_with(tmp_path / schema, "pi", schema=schema)
         assert len(rows_of(read_run(run), activity.TOOL)) == 2, schema
-    assert activity.same_format("rsiplat.native_trace.v1", activity.TRACE_FORMAT)
-    assert not activity.same_format("rsiplat.native_trace.v10", activity.TRACE_FORMAT)
+    assert activity.same_format("multivac_rsi.native_trace.v1", activity.TRACE_FORMAT)
+    assert not activity.same_format("multivac_rsi.native_trace.v10", activity.TRACE_FORMAT)
     assert not activity.same_format("native_trace.v1.extra", activity.TRACE_FORMAT)
 
 
@@ -539,7 +539,7 @@ def test_a_reader_that_stops_part_way_keeps_what_it_had_found(tmp_path, monkeypa
             native.pi([(line, record)], trace)
 
     monkeypatch.setattr(native, "half", half, raising=False)
-    monkeypatch.setattr(harness_engine_class("pi"), "native_activity", "rsiplat.activity.native:half")
+    monkeypatch.setattr(harness_engine_class("pi"), "native_activity", "multivac_rsi.activity.native:half")
     answer = read_run(run_with(tmp_path, "pi"))
     assert [row["source"]["call_id"] for row in rows_of(answer, activity.TOOL)] == ["call_1"]
     unread, = answer["summary"]["unread"]
@@ -747,7 +747,7 @@ def test_what_a_row_shows_has_lost_every_credential_by_value_and_by_name(tmp_pat
 
 
 def test_addresses_are_hidden_everywhere_a_row_shows_text_and_counted_apart(tmp_path):
-    from rsiplat.redaction import site_addresses
+    from multivac_rsi.redaction import site_addresses
 
     site = site_addresses({"egress_proxy": "http://198.51.100.7:3128", "control_host": "ctl.example.test"})
     near = "10.0.0.9"
@@ -775,7 +775,7 @@ def test_addresses_are_hidden_everywhere_a_row_shows_text_and_counted_apart(tmp_
                                    "site:control_host": 1}
     assert masked["site_addresses"] == "loaded"
     # Read with no profile, it says so instead of hiding fewer addresses quietly.
-    from rsiplat.redaction import SiteAddresses
+    from multivac_rsi.redaction import SiteAddresses
     bare = read_run(run, site=SiteAddresses({}, "profile missing"), secrets=())
     assert bare["summary"]["masked"]["site_addresses"] == "profile missing"
     assert near not in json.dumps(bare)

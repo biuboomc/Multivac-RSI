@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-rsibench"
+version = "0.1.0"
+description = "RSIBench GPQA evaluation plugins for multivac_rsi: weights and agent-harness candidates."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi", "multivac-rsi-evals-harness-support"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+rsibench-gpqa-weights = "multivac_rsi_evals_rsibench.gpqa:GpqaWeightsEvaluation [scorer]"
+rsibench-gpqa-harness = "multivac_rsi_evals_rsibench.gpqa_harness:GpqaHarnessEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

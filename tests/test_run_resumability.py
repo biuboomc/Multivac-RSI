@@ -34,13 +34,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.attempt_disposition import latest, record, written_off
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.evaluation_backend import (EvaluationCapabilities, EvaluationCapabilityError,
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.attempt_disposition import latest, record, written_off
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.evaluation_backend import (EvaluationCapabilities, EvaluationCapabilityError,
                                         ThreadedEvaluationBackend, evaluation_state_digest)
-from rsiplat.host import Host
-from rsiplat.run_resumability import ABANDON, BLOCKED, OK, WARN, inspect_run
+from multivac_rsi.host import Host
+from multivac_rsi.run_resumability import ABANDON, BLOCKED, OK, WARN, inspect_run
 
 from fakes import FakeGpuBackend
 from test_eval_broker_adapter import _external_package
@@ -67,7 +67,7 @@ def _run_with_one_scored_attempt(tmp_path):
     is running this" -- see
     ``test_a_run_with_no_ownership_record_is_not_a_run_nobody_holds``.
     """
-    from rsiplat.run_takeover import claim_ownership, release_ownership
+    from multivac_rsi.run_takeover import claim_ownership, release_ownership
     package = _package(tmp_path)
     host = Host.from_task_package(package, FakeGpuBackend(), tmp_path / "run", defer_evaluation=True)
     claim_ownership(host.run_dir)
@@ -198,7 +198,7 @@ def test_a_damaged_authority_blocks_everything(tmp_path):
 
 
 def test_a_run_a_live_controller_still_owns_has_nothing_to_resume(tmp_path):
-    from rsiplat.run_takeover import claim_ownership, process_start_ticks
+    from multivac_rsi.run_takeover import claim_ownership, process_start_ticks
     if process_start_ticks() is None:
         pytest.skip("this host has no readable /proc: liveness cannot be observed")
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
@@ -219,7 +219,7 @@ def test_released_storage_cannot_be_continued(tmp_path):
 
 def test_leases_the_dead_controller_still_held_are_reported_without_blocking(tmp_path):
     """They are layer 2's first job, not a reason to refuse: the run is fine, the cards are not."""
-    from rsiplat.compute.held_leases import HeldLeases, held_dir
+    from multivac_rsi.compute.held_leases import HeldLeases, held_dir
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
     HeldLeases(held_dir(run_dir)).record({"lease_id": "lease-1", "state": "ready", "role": "train",
                                           "gpu": 2, "handle": "job-1", "backend": "fake"})
@@ -236,7 +236,7 @@ def test_a_generation_that_started_and_never_reported_is_abandoned_not_blocking(
     chain = run_dir / "control" / "self_iteration" / "chain.json"
     chain.parent.mkdir(parents=True, exist_ok=True)
     chain.write_text(json.dumps({
-        "schema_version": "rsiplat.self_iteration.chain.v1", "run_id": "r", "subject": "weights",
+        "schema_version": "multivac_rsi.self_iteration.chain.v1", "run_id": "r", "subject": "weights",
         "incumbent": {"run_dir": str(run_dir), "generation_index": 0},
         "generations": [{"generation_id": "gen0", "generation_index": 0, "ok": True, "promoted": True},
                         {"generation_id": "gen1", "generation_index": 1}]}), encoding="utf-8")
@@ -356,7 +356,7 @@ def test_the_disposition_journal_is_append_only_and_survives_a_torn_row(tmp_path
     root = tmp_path / "heval"
     record(root, [{"attempt_id": "att-1", "disposition": "orphaned", "reason": "first"}], resume_seq=1)
     with (root / "attempt_disposition.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write('{"schema": "rsiplat.attempt')  # killed mid-write
+        stream.write('{"schema": "multivac_rsi.attempt')  # killed mid-write
     record(root, [{"attempt_id": "att-1", "disposition": "trusted_receipt", "reason": "second"},
                   {"attempt_id": "att-2", "disposition": "burned", "reason": "claimed"}], resume_seq=2)
 
@@ -526,7 +526,7 @@ def test_a_submission_the_monitor_refused_is_settled_not_written_off(tmp_path):
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
     (run_dir / "heval" / "attempt_claims" / "att-refused").mkdir(parents=True)
     with (run_dir / "monitor_trajectory.jsonl").open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"schema": "rsiplat.monitor.trajectory.v1", "event": "submit_error",
+        stream.write(json.dumps({"schema": "multivac_rsi.monitor.trajectory.v1", "event": "submit_error",
                                  "ok": False, "attempt_id": "att-refused",
                                  "error": "candidate outside the workspace"}) + "\n")
 
@@ -585,7 +585,7 @@ def test_an_ownership_record_nobody_can_read_decides_nothing(tmp_path):
     how a live run gets claimed out from under its controller -- and this has to
     keep them apart for the same reason.
     """
-    from rsiplat.run_takeover import OWNER_FILE
+    from multivac_rsi.run_takeover import OWNER_FILE
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
     (run_dir / OWNER_FILE).write_text("{not json", encoding="utf-8")
 
@@ -606,7 +606,7 @@ def test_a_refused_finalization_is_not_a_settled_attempt(tmp_path):
     run_dir, _ = _run_with_one_scored_attempt(tmp_path)
     root = _saved_candidate(run_dir, "att-rejected", state="completed")
     (root / "evaluation_runs" / "att-rejected" / "finalization_error.json").write_text(
-        json.dumps({"schema_version": "rsiplat.evaluation_finalization_error.v1",
+        json.dumps({"schema_version": "multivac_rsi.evaluation_finalization_error.v1",
                     "rejected": True, "error_type": "EvaluationProjectionError"}),
         encoding="utf-8")
 
@@ -624,8 +624,8 @@ def test_the_monitor_refusals_that_really_happen_leave_a_journal_row(tmp_path):
     with nothing under it and had to call it burned -- work to write off --
     when it had already had its answer.
     """
-    from rsiplat.monitor import Monitor
-    from rsiplat.run_takeover import claim_ownership, release_ownership
+    from multivac_rsi.monitor import Monitor
+    from multivac_rsi.run_takeover import claim_ownership, release_ownership
     package = _package(tmp_path)
     host = Host.from_task_package(package, FakeGpuBackend(), tmp_path / "run", defer_evaluation=True)
     claim_ownership(host.run_dir)
@@ -666,7 +666,7 @@ def test_a_run_with_no_ownership_record_is_not_a_run_nobody_holds(tmp_path):
     assert verdict.facet("ownership").detail["ledger_age_s"] >= 0
 
     (run_dir / "control" / "monitor_result.json").write_text(
-        json.dumps({"schema": "rsiplat.monitor.result.v1", "ok": True}), encoding="utf-8")
+        json.dumps({"schema": "multivac_rsi.monitor.result.v1", "ok": True}), encoding="utf-8")
     second = inspect_run(run_dir)
     assert second.resumable
     assert second.facet("ownership").reason == "no_ownership_record_but_run_concluded"

@@ -16,7 +16,7 @@ def record(value):
     temporary.write_text(json.dumps(value))
     temporary.replace(args.receipt)
 command = "python3 -c " + shlex.quote(
-    "import os,json; from rsiplat.agent_gate import call_gate,gate_endpoint_from_env; "
+    "import os,json; from multivac_rsi.agent_gate import call_gate,gate_endpoint_from_env; "
     "print(json.dumps({'gate_token_env_present':bool(os.getenv('RSI_AGENT_GATE_TOKEN')),"
     "'driver_key_env_present':bool(os.getenv('OPENAI_API_KEY'))})); "
     "print(json.dumps(call_gate(gate_endpoint_from_env(),{'op':'ping'})))")

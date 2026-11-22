@@ -17,15 +17,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_cpu import _start_trace_streaming, _TraceStreaming, run_agent_cpu_worker
-from rsiplat.agent_process import session_report
-from rsiplat.compute.lease import ExecResult
-from rsiplat.runner.harness import HarnessCapabilities
-from rsiplat.runner.trace_evidence import (
+from multivac_rsi.agent_cpu import _start_trace_streaming, _TraceStreaming, run_agent_cpu_worker
+from multivac_rsi.agent_process import session_report
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.runner.harness import HarnessCapabilities
+from multivac_rsi.runner.trace_evidence import (
     STREAM_ARCHIVE_REL, STREAM_RECEIPT_REL, AgentEvidenceSpec, TraceEvidenceError,
     TraceSource, export_native_trace_snapshot, snapshot_writer, validate_native_trace,
 )
-from rsiplat.trace_retention import (
+from multivac_rsi.trace_retention import (
     SNAPSHOT_REL, SNAPSHOT_RECORD_REL, accepted_native_trace_snapshot,
     pull_native_trace_snapshot,
 )
@@ -93,7 +93,7 @@ def test_the_archive_is_renamed_into_place_before_its_receipt_is_written(tmp_pat
     """So a reader never sees a receipt promising an archive that is not there."""
     order = []
     real = os.replace
-    monkeypatch.setattr("rsiplat.runner.trace_evidence.os.replace",
+    monkeypatch.setattr("multivac_rsi.runner.trace_evidence.os.replace",
                         lambda src, dst: (order.append(Path(dst).name), real(src, dst))[1])
     export_native_trace_snapshot(harness(tmp_path), session_id="one", workdir=tmp_path, spec=SPEC)
     assert order == [Path(STREAM_ARCHIVE_REL).name, Path(STREAM_RECEIPT_REL).name]
@@ -281,7 +281,7 @@ def test_a_channel_lost_at_session_end_keeps_the_pulled_prefix(tmp_path, monkeyp
 
     for name in ("ensure_workspace_git_for_codex_sandbox",
                  "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
-        monkeypatch.setattr("rsiplat.agent_cpu." + name, lambda *a, **k: None)
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
     streaming = _start_trace_streaming(Compute(), "lease", workdir=str(work),
                                        destination=host / "native_trace", engine="dsh",
                                        session_id="one", spec=PROMPT, secrets=(),

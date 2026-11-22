@@ -28,9 +28,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.evaluation_backend import EvaluationExecutionError, validate_evaluation_receipt
-from rsiplat.evaluation_preflight import final_target, run_targets
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.evaluation_backend import EvaluationExecutionError, validate_evaluation_receipt
+from multivac_rsi.evaluation_preflight import final_target, run_targets
 
 ROOT = Path(__file__).resolve().parents[1]
 GAIN = "overall_score_gain"

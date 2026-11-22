@@ -3,12 +3,12 @@ import json
 
 import pytest
 
-from rsiplat.agent_process import session_report
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.compute.detached_exec import INACTIVITY_ENV
-from rsiplat.compute.execution import ExecutionHandle, ExecutionObservation
-from rsiplat.compute.lease import ExecResult, LeaseRejected
-from rsiplat.detached_session import RECORD_NAME, detached_supported, run_detached_session
+from multivac_rsi.agent_process import session_report
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.compute.detached_exec import INACTIVITY_ENV
+from multivac_rsi.compute.execution import ExecutionHandle, ExecutionObservation
+from multivac_rsi.compute.lease import ExecResult, LeaseRejected
+from multivac_rsi.detached_session import RECORD_NAME, detached_supported, run_detached_session
 
 HANDLE = ExecutionHandle("x", "0" * 64)
 REPORT = json.dumps({"ok": True, "stop": "completed"})
@@ -130,5 +130,5 @@ def test_support_requires_the_whole_contract_and_honours_the_switch(monkeypatch)
             raise LeaseRejected("no", "capability")
     assert not detached_supported(Refusing([]))
     assert not detached_supported(object())
-    monkeypatch.setenv("RSIPLAT_DETACHED_SESSIONS", "0")
+    monkeypatch.setenv("MULTIVAC_RSI_DETACHED_SESSIONS", "0")
     assert not detached_supported(FakeCompute([]))

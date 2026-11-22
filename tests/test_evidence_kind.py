@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.evidence_kind import (
+from multivac_rsi.evidence_kind import (
     DETAIL_KEY,
     EvidenceKind,
     EvidenceKindError,
@@ -14,7 +14,7 @@ from rsiplat.evidence_kind import (
     one_kind,
     pooled_mean,
 )
-from rsiplat.improvement_object import (
+from multivac_rsi.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,

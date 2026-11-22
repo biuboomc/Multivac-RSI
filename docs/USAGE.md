@@ -1,11 +1,11 @@
 # 使用文档
 
 这一页是**怎么用**：装、自检、启动一次运行、看它、读分数、回收空间。
-外部使用者（自己的算力、自己的任务）从 [用户手册](USER_MANUAL.md) 开始：那一页按要做的事排，给的是不安装也能用的 `python3 -m rsiplat.…` 形式；本页给的是安装后的 `rsiplat-run` 等名字，两者是同一个入口，对照表在手册附录 A。
+外部使用者（自己的算力、自己的任务）从 [用户手册](USER_MANUAL.md) 开始：那一页按要做的事排，给的是不安装也能用的 `python3 -m multivac_rsi.…` 形式；本页给的是安装后的 `multivac-rsi-run` 等名字，两者是同一个入口，对照表在手册附录 A。
 读之前先知道两件事：
 
-1. **有两个命令行，给两种人用。** `rsiplat` 是**Agent 侧**的——它只跟 Host 的
-   agent gate 说话（`RSI_AGENT_GATE`），从不直接调度器。`python -m rsiplat.runs`
+1. **有两个命令行，给两种人用。** `multivac_rsi` 是**Agent 侧**的——它只跟 Host 的
+   agent gate 说话（`RSI_AGENT_GATE`），从不直接调度器。`python -m multivac_rsi.runs`
    和 `scripts/launch_example.py` 是**操作者侧**的。把两者混起来是最常见的误用。
 2. **发布说明和已知问题要先读。** 这一页只讲怎么操作，不讲哪些结论被证明了。
    未被证明的部分在 [发布说明](RELEASE_NOTES.md)（9 条披露），
@@ -15,11 +15,11 @@
 
 ```bash
 pip install -e .[dev]
-python3 -m rsiplat.snapshot_metadata     # 生成 src/rsiplat.egg-info，不能省
+python3 -m multivac_rsi.snapshot_metadata     # 生成 src/multivac_rsi.egg-info，不能省
 python -m pytest
 ```
 
-`src/rsiplat.egg-info` 是 **gitignored** 的，所以一个新 checkout 或一份
+`src/multivac_rsi.egg-info` 是 **gitignored** 的，所以一个新 checkout 或一份
 `git archive` 快照里都没有它。少了它，套件在收集阶段就中断，看起来像代码坏了
 ——这是[已知问题](KNOWN_ISSUES.md)第 3 条。**不要**用 `pip install -e .` 去绕，
 用上面那条 `snapshot_metadata`。
@@ -27,15 +27,15 @@ python -m pytest
 ## 2. 站点配置
 
 站点值（集群名、网关、存储根、镜像仓库、凭据文件路径）**不进仓库**。
-它们住在这台机器自己的一份 profile 里：`$XDG_CONFIG_HOME/rsiplat/site.json`
-（默认 `~/.config/rsiplat/site.json`，建议 0600）。
+它们住在这台机器自己的一份 profile 里：`$XDG_CONFIG_HOME/multivac-rsi/site.json`
+（默认 `~/.config/multivac-rsi/site.json`，建议 0600）。
 配置文件里写的是占位符 `{site:NAME}`，启动时才绑定。
 模板是 `examples/sites/example.json`。
 
 不给站点配置就预检，拒绝文本会点出缺的字段名：
 
 ```bash
-rsiplat-run examples/run_configs/<名字>.json --check
+multivac-rsi-run examples/run_configs/<名字>.json --check
 ```
 
 `--check` 只验配置与任务包，不导入插件；`--check-plugins` 还会导入被选中的
@@ -52,7 +52,7 @@ task/service 工厂并校验参数，但不构造服务。
 python3 scripts/launch_example.py <示例名> <运行号>
 
 # 直接从一份配置启动（不做快照、不记 launch 输入）
-rsiplat-run <配置路径>
+multivac-rsi-run <配置路径>
 ```
 
 `launch_example.py` 做的事值得知道：它用 `git archive HEAD` 把当前提交导出成一份
@@ -68,7 +68,7 @@ rsiplat-run <配置路径>
 | `--parent-run` | 这次运行续的是哪一代已完成的运行 |
 | `--from-node` | 从某次运行记录的某个节点开始：`来源运行号[:节点]` |
 
-`rsiplat-run` 自己的参数：`--check`、`--check-plugins`、
+`multivac-rsi-run` 自己的参数：`--check`、`--check-plugins`、
 `--resume <清单>`（按原生检查点续跑，会重建一个 worker）、
 `--overlay <文件>`（JSON merge patch，可重复，按顺序合成一维片段）。
 
@@ -77,9 +77,9 @@ rsiplat-run <配置路径>
 ### 运行控制台（终端与网页是同一个）
 
 ```bash
-python -m rsiplat.runs                 # 终端控制台（curses）
-python -m rsiplat.runs --list          # 只打一次表就退出
-python -m rsiplat.runs --web           # 同一批事实的网页形态
+python -m multivac_rsi.runs                 # 终端控制台（curses）
+python -m multivac_rsi.runs --list          # 只打一次表就退出
+python -m multivac_rsi.runs --web           # 同一批事实的网页形态
 ```
 
 网页上有四屏：`runs`（列表与某个运行的详情）、`tasks`（任务汇总）、
@@ -123,7 +123,7 @@ v 发生了什么 · J 原始轨迹 · b 花了什么 · l 环的位置 · m 测
 ### Monitor 控制台
 
 ```bash
-rsiplat-monitor --runs-root <运行根> --port <端口>
+multivac-rsi-monitor --runs-root <运行根> --port <端口>
 ```
 
 **只读**。运行概览、最近动作、评测曲线与回执、改进阶梯图、预算与租约观测。
@@ -178,7 +178,7 @@ ai4ai 留出 413 个样本，单次准确率的标准误约 **0.024**。
 
 | 现象 | 真正的原因 |
 |---|---|
-| 套件在收集阶段中断，像代码坏了 | 新 checkout / 快照里没有 `src/rsiplat.egg-info`（已知问题 3）。跑 `python3 -m rsiplat.snapshot_metadata` |
+| 套件在收集阶段中断，像代码坏了 | 新 checkout / 快照里没有 `src/multivac_rsi.egg-info`（已知问题 3）。跑 `python3 -m multivac_rsi.snapshot_metadata` |
 | `--check-only` 过了但运行起不来 | 预检不导入引擎，引擎会当场拒的配置它放得过（已知问题 9） |
 | 运行以 `transport_lost` 结束 | 会话一直在写心跳但传输被远端切断。**原因仍不明**，已排除配置超时和通道空闲（已知问题 12）。这和 `missing_session_report`（会话从没说过话）是两件事 |
 | 运行以 `missing_session_report` 结束 | 会话没有写出任何报告，连心跳也没有 |
@@ -189,7 +189,7 @@ ai4ai 留出 413 个样本，单次准确率的标准误约 **0.024**。
 
 ## 8. 分层运行的 Agent 侧命令
 
-一个上层 Agent 看自己和下层，用的是 `rsiplat layer`：
+一个上层 Agent 看自己和下层，用的是 `multivac-rsi layer`：
 
 ```
 describe    自己的层号和开放给自己的操作
@@ -211,11 +211,11 @@ ssh         ssh 进下层的某个单元
 
 | 命令 | 用途 |
 |---|---|
-| `rsiplat lease {request,wait,state,exec,put,get,logs,entry,release}` | 算力租约的生命周期（Agent 侧，镜像 `ComputeClient`） |
-| `rsiplat eval {task-view,submit-reference,submit-attempt,last-result,attempt-status,wait,cancel,status,request-final}` | 经 Host 的评测工具，不给 gold |
-| `rsiplat action {list,submit,execute,status,wait}` | 启动前就被选定的任务动作 |
-| `rsiplat {describe,connect,ssh}` | 兼容性视图、经 gate 附着、带自己密钥的直接 ssh |
-| `rsiplat-images {lock,report,resolve,prepare}` | 离线准备被配置的框架镜像 |
+| `multivac-rsi lease {request,wait,state,exec,put,get,logs,entry,release}` | 算力租约的生命周期（Agent 侧，镜像 `ComputeClient`） |
+| `multivac-rsi eval {task-view,submit-reference,submit-attempt,last-result,attempt-status,wait,cancel,status,request-final}` | 经 Host 的评测工具，不给 gold |
+| `multivac-rsi action {list,submit,execute,status,wait}` | 启动前就被选定的任务动作 |
+| `multivac-rsi {describe,connect,ssh}` | 兼容性视图、经 gate 附着、带自己密钥的直接 ssh |
+| `multivac-rsi-images {lock,report,resolve,prepare}` | 离线准备被配置的框架镜像 |
 
 更深的入口与插件接口见 [启动入口与插件接口](CONFIGURED_RUN_ENTRY.md)，
 部署见 [部署指南](DEPLOYMENT_GUIDE.md)。

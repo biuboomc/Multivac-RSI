@@ -104,27 +104,27 @@ The numbers behind each cell, and every other task the platform carries, are in
 git clone <this repository> && cd <it>
 pip install 'pytest>=8'                      # test dependency only — do not `pip install .`
 export PYTHONPATH=src                        # the package is run from the checkout, never installed
-python3 -m rsiplat.snapshot_metadata         # once per fresh checkout: generates the entry-point metadata
+python3 -m multivac_rsi.snapshot_metadata         # once per fresh checkout: generates the entry-point metadata
 python3 -m pytest                            # the full suite
-python3 -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check   # check a configuration; nothing is launched
+python3 -m multivac_rsi.run_config examples/run_configs/library_arc_cpu.json --check   # check a configuration; nothing is launched
 ```
 
 Point the platform at your site — one file per machine, outside every checkout — and launch. That file is the only
 copy of your site's real values, so the copy below refuses to replace one that exists:
 
 ```bash
-mkdir -p ~/.config/rsiplat
-cp -n examples/sites/example.json ~/.config/rsiplat/site.json   # -n: never overwrites a site file you already have; then fill in your values
+mkdir -p ~/.config/multivac-rsi
+cp -n examples/sites/example.json ~/.config/multivac-rsi/site.json   # -n: never overwrites a site file you already have; then fill in your values
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only   # checks everything, starts nothing
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 ```
 
-Watch it (in a new shell, set `PYTHONPATH=src` again — every `python3 -m rsiplat…` command on this page needs it):
+Watch it (in a new shell, set `PYTHONPATH=src` again — every `python3 -m multivac_rsi…` command on this page needs it):
 
 ```bash
 export PYTHONPATH=src
-python3 -m rsiplat.runs                                                                                     # the run console, in the terminal
-python3 -m rsiplat.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765    # read-only web console, 127.0.0.1 only
+python3 -m multivac_rsi.runs                                                                                     # the run console, in the terminal
+python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765    # read-only web console, 127.0.0.1 only
 ```
 
 Switching the Agent or stacking layers is a matter of adding configuration fragments (`--patch agent_claude_code`).
@@ -135,7 +135,7 @@ The full path — your own compute, your own task, your own evaluation — is in
 
 | | Shipped | Bring your own |
 |---|---|---|
-| **Agent harness** | `claude-code`, `codex`, `dsh`, `opencode`, `pi` — one image carries all five | an engine through `rsiplat.harness_engines` |
+| **Agent harness** | `claude-code`, `codex`, `dsh`, `opencode`, `pi` — one image carries all five | an engine through `multivac_rsi.harness_engines` |
 | **Agent model** | any service speaking Chat Completions, Responses or Anthropic Messages, or a model the platform deploys; metered against the run's budget | — |
 | **Compute** | `local`, `docker`, `rjob` cluster, and mocks for tests | a backend: lease, exec, copy, logs, usage, destroy — [contract](docs/ADAPTER_CONTRACT.md) |
 | **Evaluation** | plugins for RSIBench (GPQA, AIME), PostTrainBench, Harbor, AAR, AI4AI, checked solvers, and framework adapters (lm-evaluation-harness, Inspect AI) | an evaluation plugin — [how](docs/EVALUATION_ADAPTERS.md) |
@@ -197,4 +197,4 @@ lm-evaluation-harness, Inspect AI, vLLM, SGLang and LlamaFactory for evaluation,
 MIT, see [LICENSE](LICENSE). The external datasets and checkers a task package references follow their own licences;
 see each task package's README.
 
-<sub>The product is <b>Multivac</b>; releases are numbered AC001, AC002, … while a wheel still reports version <code>0.1.0</code>; the Python package is <code>rsiplat</code>.</sub>
+<sub>The product is <b>Multivac</b>; releases are numbered AC001, AC002, … while a wheel still reports version <code>0.1.0</code>; the Python package is <code>multivac_rsi</code>.</sub>

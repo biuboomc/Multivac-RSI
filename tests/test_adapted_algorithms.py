@@ -1,9 +1,9 @@
 """The two adapted algorithms, executed through the platform's own runner.
 
 RSIHub's nine stages and FlashRSI's one coarse ``evolve`` are run here on a
-real :class:`~rsiplat.loop_runner.LoopRunner`, with the run's handles stood in
+real :class:`~multivac_rsi.loop_runner.LoopRunner`, with the run's handles stood in
 for: a model that answers, an ``evaluate`` that scores, a real
-:class:`~rsiplat.improvement_object.VersionLedger`, and a part that is a
+:class:`~multivac_rsi.improvement_object.VersionLedger`, and a part that is a
 **directory** -- which is what the EPFL solver part actually is, and what an
 operation writing one text file as its candidate would get wrong.
 
@@ -25,17 +25,17 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.improvement_object import (
+from multivac_rsi.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
     PartRole,
     VersionLedger,
 )
-from rsiplat.loop_operations import flashrsi, rsihub
-from rsiplat.loop_operations.part_edit import PartEditRefused
-from rsiplat.loop_runner import LoopRunner, LoopRunError
-from rsiplat.loop_structure import (
+from multivac_rsi.loop_operations import flashrsi, rsihub
+from multivac_rsi.loop_operations.part_edit import PartEditRefused
+from multivac_rsi.loop_runner import LoopRunner, LoopRunError
+from multivac_rsi.loop_structure import (
     FRAMEWORK_OWNED_OUTPUT,
     FRAMEWORK_OWNED_POSITION,
     LoopStructure,
@@ -116,7 +116,7 @@ def services(world, *, model=None, evaluate=None, levels=("gate", "probe")):
 def _rsihub_structure() -> LoopStructure:
     def op(name, **kw):
         return {"name": name,
-                "plugin": "%s = rsiplat.loop_operations.rsihub:%s" % (name, name),
+                "plugin": "%s = multivac_rsi.loop_operations.rsihub:%s" % (name, name),
                 "options": {"file": "run.sh"}, **kw}
     return parse_declared_loop({"stages": {
         "select": [op("select", outputs=["parent"])],
@@ -433,7 +433,7 @@ def test_mutate_is_shown_each_instances_own_figure(world, tmp_path):
 
 def test_the_renderer_says_what_it_left_out(world, tmp_path):
     """A silent cut is what the trajectory journal already does wrong."""
-    from rsiplat.loop_operations.part_edit import PER_TASK_SHOWN, per_task_lines
+    from multivac_rsi.loop_operations.part_edit import PER_TASK_SHOWN, per_task_lines
     many = {"i%03d" % i: {"measured_value": float(i)} for i in range(PER_TASK_SHOWN + 5)}
     lines = per_task_lines(many, metric="mean_lut_ratio")
     assert "mean_lut_ratio" in lines[1]
@@ -443,7 +443,7 @@ def test_the_renderer_says_what_it_left_out(world, tmp_path):
 
 def test_no_instance_rows_renders_nothing_at_all(world, tmp_path):
     """A task that declares no per_task feedback must read exactly as before."""
-    from rsiplat.loop_operations.part_edit import per_task_lines
+    from multivac_rsi.loop_operations.part_edit import per_task_lines
     assert per_task_lines(None) == []
     assert per_task_lines({}) == []
     model = Model()
@@ -625,7 +625,7 @@ def _flashrsi_structure(options) -> LoopStructure:
     names = ["population", "candidate", "probes", "selection"]
     return LoopStructure.from_dict({"positions": {"change": [{
         "name": "evolve",
-        "plugin": "evolve = rsiplat.loop_operations.flashrsi:evolve",
+        "plugin": "evolve = multivac_rsi.loop_operations.flashrsi:evolve",
         "outputs": names,
         "covers": {"observe": ["population"],
                    "change": ["candidate", "selection"],
@@ -944,7 +944,7 @@ def test_evolve_refuses_an_empty_variant(world, tmp_path):
 
 
 def test_whitespace_only_counts_as_empty(world, tmp_path):
-    from rsiplat.loop_operations.part_edit import require_text
+    from multivac_rsi.loop_operations.part_edit import require_text
 
     assert require_text("x", "a thing") == "x"
     with pytest.raises(PartEditRefused, match="no text for a thing"):
@@ -979,7 +979,7 @@ def test_rollout_stages_the_whole_parent_even_when_it_is_longer_than_a_prompt(wo
     bytes, so this never fired on any run on record -- it was waiting for a
     longer target.
     """
-    from rsiplat.loop_operations import part_edit
+    from multivac_rsi.loop_operations import part_edit
 
     long_text = RUN_SH + "\n" + "\n".join(
         "# padding line %d" % i for i in range(part_edit.TEXT_WINDOW // 10))

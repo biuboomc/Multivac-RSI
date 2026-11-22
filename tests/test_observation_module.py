@@ -1,7 +1,7 @@
 """The observation module (O1): roles, the run's observation section, the capability preflight, records.
 
 The golden index at tests/fixtures/observation/pka_dev_index.json was written
-by the single-module ``rsiplat/observations.py`` at 59fabb00, from the stage
+by the single-module ``multivac_rsi/observations.py`` at 59fabb00, from the stage
 :func:`pka_dev_stage` builds; the module package must write the same bytes.
 """
 import importlib.util
@@ -13,14 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.observation import (INDEX_PATH, INNER_MODEL, OUTER_AGENT, CapabilityRefusal, EngineCapability,
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.observation import (INDEX_PATH, INNER_MODEL, OUTER_AGENT, CapabilityRefusal, EngineCapability,
                                  ModelCapability, ObservationError, RoleBinding, check_binding, index_observations,
                                  load_declaration, load_package_declaration, parse_driver_models,
                                  parse_run_section, preflight, refuse_sealed_stage, resolve_plan, sealed_digests)
-from rsiplat.observation.channels import apply_run_overrides
-from rsiplat.run_config import RunConfig, main as run_config_main
-from rsiplat.task_package import load_task_package
+from multivac_rsi.observation.channels import apply_run_overrides
+from multivac_rsi.run_config import RunConfig, main as run_config_main
+from multivac_rsi.task_package import load_task_package
 from test_run_config import setup_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,7 @@ def test_the_pka_dev_stage_index_is_byte_for_byte_the_one_the_old_module_wrote(t
 
 
 def test_the_compatibility_name_still_indexes_the_same_stage(tmp_path):
-    from rsiplat import observations as legacy
+    from multivac_rsi import observations as legacy
     stage, held = pka_dev_stage(tmp_path)
     declared = legacy.apply_run_overrides(legacy.load_package_declaration(PKA, load_task_package(PKA).host.manifest),
                                           {})
@@ -142,7 +142,7 @@ def test_the_osworld_adapter_still_sends_one_png_per_step_as_its_declaration_say
 # -- declaration shapes ------------------------------------------------------------
 
 def _inner(**override):
-    raw = {"schema_version": "rsiplat.observations.v1",
+    raw = {"schema_version": "multivac_rsi.observations.v1",
            "sources": [{"id": "shot", "modality": "image", "origin": "environment_step",
                         "visible_to": ["inner_model"]}],
            "channels": [{"id": "screen", "role": "inner_model", "modality": "image", "delivery": "step_request",
@@ -192,7 +192,7 @@ def test_a_text_source_may_be_declared_but_no_channel_delivers_it_yet():
 # -- the run's observation section --------------------------------------------------
 
 def _two_outer():
-    return load_declaration({"schema_version": "rsiplat.observations.v1", "channels": [
+    return load_declaration({"schema_version": "multivac_rsi.observations.v1", "channels": [
         {"id": "spectra", "modality": "image", "delivery": "workspace_file", "media_types": ["image/png"],
          "paths": ["dev/*.png"], "max_images": 4, "max_bytes_per_image": 4096},
         {"id": "screen", "modality": "image", "delivery": "workspace_file", "media_types": ["image/png"],
@@ -335,7 +335,7 @@ def test_sealed_bytes_are_refused_in_a_stage_no_channel_indexes(tmp_path):
 
 def _no_channel_setup(sealed_dir, plan=None):
     """A ConfiguredTaskSetup stub whose Agent has no channel and whose run sealed one directory."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     if plan is None:
         plan = resolve_plan(pka_declaration(),
                             parse_run_section({"roles": {"outer_agent": {"declines": ["dev_spectra"]}}}))
@@ -376,8 +376,8 @@ def test_an_agent_with_no_channel_is_not_told_it_may_derive_observations(tmp_pat
     back". That put the line in front of the one Agent shape the branch exists
     for: the pKa harness run, which declines its only channel.
     """
-    from rsiplat.observation.derived import brief_line
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.observation.derived import brief_line
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     index, setup = _no_channel_setup(tmp_path / "held")
     (tmp_path / "held/instances/h1/spectra").mkdir(parents=True)
     (tmp_path / "held/instances/h1/spectra/B2.png").write_bytes(png(seed=99))
@@ -462,7 +462,7 @@ def test_the_inner_role_is_recorded_unchecked_until_its_plugin_binds_a_model():
 
 
 def test_engines_declare_their_modalities_from_their_image_tool():
-    from rsiplat.harness_engine import harness_engines
+    from multivac_rsi.harness_engine import harness_engines
     engines = harness_engines()
     for name in ("claude-code", "codex", "dsh", "opencode", "pi"):
         assert engines[name].observation_modalities == ("text", "image"), name
@@ -478,7 +478,7 @@ def _declared_run(tmp_path, *, observation=None, image_input=False, declaration=
     manifest["observations"] = "observations.json"
     (package / "manifest.json").write_text(json.dumps(manifest))
     (package / "observations.json").write_text(json.dumps(declaration or {
-        "schema_version": "rsiplat.observations.v1", "channels": [
+        "schema_version": "multivac_rsi.observations.v1", "channels": [
             {"id": "spectra", "modality": "image", "delivery": "workspace_file", "media_types": ["image/png"],
              "paths": ["dev/*.png"], "max_images": 4, "max_bytes_per_image": 4096}]}))
     if image_input:
@@ -570,7 +570,7 @@ def test_the_examples_whose_packages_declare_observations_pass_the_preflight(tmp
     section = {key: value for key, value in (config.get("observation") or {}).items() if key == "roles"}
     plan = resolve_plan(declared, parse_run_section(section) if section else None, legacy=legacy,
                         sealed=legacy.get("sealed", ()))
-    from rsiplat.observation import outer_agent_binding
+    from multivac_rsi.observation import outer_agent_binding
     report = preflight(plan, {OUTER_AGENT: outer_agent_binding(SimpleNamespace(harness=config["agent"]["harness"],
                                                                                 driver=spec), {})})
     assert report[OUTER_AGENT]["checked"] is True
@@ -582,7 +582,7 @@ def test_the_examples_whose_packages_declare_observations_pass_the_preflight(tmp
 # -- records -------------------------------------------------------------------------------
 
 def test_a_broker_stamps_the_digest_beside_a_receipt_only_when_a_channel_feeds_the_scored_thing(tmp_path):
-    from rsiplat.eval_broker import EvalBroker
+    from multivac_rsi.eval_broker import EvalBroker
     plan = resolve_plan(osworld_declaration())
     run_dir = tmp_path / "evaluation_runs/a1"
     run_dir.mkdir(parents=True)
@@ -596,7 +596,7 @@ def test_a_broker_stamps_the_digest_beside_a_receipt_only_when_a_channel_feeds_t
 
 
 def test_the_configured_setup_stamps_only_an_evaluation_a_channel_feeds():
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     outer_only = parse_run_section(PKA_SOLVER_OBSERVATION)
     setup = SimpleNamespace(observation_plan=resolve_plan(pka_declaration(), outer_only))
     broker = SimpleNamespace(observation={})
@@ -613,8 +613,8 @@ def test_the_configured_setup_stamps_only_an_evaluation_a_channel_feeds():
 
 
 def test_the_run_result_reports_the_digest_when_the_run_recorded_one(tmp_path):
-    from rsiplat.observation import RECORD_PATH, run_record
-    from rsiplat.run_result import _Paths, _receipt, derive_result
+    from multivac_rsi.observation import RECORD_PATH, run_record
+    from multivac_rsi.run_result import _Paths, _receipt, derive_result
     run = tmp_path / "run-x"
     (run / "control").mkdir(parents=True)
     plain = derive_result(run)
@@ -633,15 +633,15 @@ def test_the_run_result_reports_the_digest_when_the_run_recorded_one(tmp_path):
 
 
 def test_a_run_records_its_resolved_observation_beside_its_configuration(tmp_path, monkeypatch):
-    from rsiplat.run_config import ControllerStop, run_from_config
+    from multivac_rsi.run_config import ControllerStop, run_from_config
     path = _declared_run(tmp_path, image_input=True)
     config = RunConfig.load(path)
 
     def stopped(host, spec):
         raise ControllerStop("SIGTERM")
 
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process", stopped)
-    monkeypatch.setattr("rsiplat.controller_stop._STOP", __import__("threading").Event())
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", stopped)
+    monkeypatch.setattr("multivac_rsi.controller_stop._STOP", __import__("threading").Event())
     with pytest.raises(ControllerStop):
         run_from_config(config)
     record = json.loads((config.run_dir / "control/observation.json").read_text())

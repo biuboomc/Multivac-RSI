@@ -11,9 +11,9 @@ import time
 import uuid
 from typing import Mapping
 
-from rsiplat.deadline import DEADLINE as DEADLINE_OWN
-from rsiplat.deadline import OK as DEADLINE_OK
-from rsiplat.deadline import deadline_verdict
+from multivac_rsi.deadline import DEADLINE as DEADLINE_OWN
+from multivac_rsi.deadline import OK as DEADLINE_OK
+from multivac_rsi.deadline import deadline_verdict
 
 from .evaluation import (
     PAIRED_GAIN,
@@ -51,7 +51,7 @@ from .runner import (
 ADAPTER = "osworld_outer_harness"
 CANDIDATE_KIND = "agent_harness"
 OUTER_RUNTIME = "dsh"
-_WORKER_SCHEMA = "rsiplat.osworld.outer-builder.v1"
+_WORKER_SCHEMA = "multivac_rsi.osworld.outer-builder.v1"
 _RESERVED_ENV = frozenset({"PYTHONPATH", "NO_PROXY", "no_proxy", "RSI_DRIVER_PROXY_SCOPE_ID", "RSI_AGENT_DRIVER_API_KEY", "OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY"})
 
 
@@ -68,8 +68,8 @@ def _transport_protocol(transport: Mapping[str, object]) -> dict[str, object]:
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
-    from rsiplat import self_iteration
-    from rsiplat.runner import engines
+    from multivac_rsi import self_iteration
+    from multivac_rsi.runner import engines
 
     sources = {
         "outer_harness_evaluation.py": _sha256(Path(__file__)),
@@ -117,7 +117,7 @@ class OuterWorkerSettings:
         return {"image": self.image, "python": self.python, "session_timeout_s": self.session_timeout_s,
                 "execution_timeout_s": self.execution_timeout_s, "queue_timeout_s": self.queue_timeout_s,
                 "cpu": self.cpu, "mem_gb": self.mem_gb, "environment": dict(self.environment or {}),
-                "runtime": "staged-rsiplat-source"}
+                "runtime": "staged-multivac-rsi-source"}
 
 
 @dataclass(frozen=True)
@@ -181,18 +181,18 @@ class OsWorldOuterHarnessScorer:
         )
 
     def candidate_digest(self, path: str | Path) -> str:
-        from rsiplat.monitor import payload_digest
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.monitor import payload_digest
+        from multivac_rsi.self_iteration import validate_harness
 
         validate_harness(path, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 
     @contextmanager
     def _outer_session_driver(self):
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
-        from rsiplat.driver_proxy import DriverStreamProxy
-        from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.agent_process import DRIVER_CREDENTIAL_ENV
+        from multivac_rsi.driver_proxy import DriverStreamProxy
+        from multivac_rsi.driver_transport import SCOPE_ENV, configured_model_client
 
         spec = AgentDriverSpec(**self.outer_driver)
         transport = self.outer_driver_transport
@@ -221,10 +221,10 @@ class OsWorldOuterHarnessScorer:
                 raise RuntimeError("outer builder attempted to place a scoped credential in the target harness")
 
     def _build_inner_harness(self, candidate: Path, *, run_dir: Path) -> tuple[Path, Mapping[str, object]]:
-        from rsiplat.agent_cpu import stage_platform_runtime
-        from rsiplat.compute.lease import LeaseSpec, Role
-        from rsiplat.compute.readiness import wait_compute_ready
-        from rsiplat.evaluation_backend import EvaluationExecutionError
+        from multivac_rsi.agent_cpu import stage_platform_runtime
+        from multivac_rsi.compute.lease import LeaseSpec, Role
+        from multivac_rsi.compute.readiness import wait_compute_ready
+        from multivac_rsi.evaluation_backend import EvaluationExecutionError
 
         compute = self.host.host_compute()
         lease = compute.request(LeaseSpec(Role.WORKER, self.worker.image, self.worker.execution_timeout_s + 900,
@@ -267,7 +267,7 @@ class OsWorldOuterHarnessScorer:
                     "exit_code": result.exit_code, "timed_out": result.timed_out,
                     "elapsed_s": round(time.monotonic() - started, 3), "lease_id": str(lease)}, indent=2) + "\n",
                     encoding="utf-8")
-                # Whose deadline ended the builder session (``rsiplat.deadline``),
+                # Whose deadline ended the builder session (``multivac_rsi.deadline``),
                 # by the same rule the target runner uses: a session that used
                 # all the time the outer profile declares for itself is that
                 # profile's own result, not evaluator infrastructure failing.
@@ -297,7 +297,7 @@ class OsWorldOuterHarnessScorer:
             compute.release(lease)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> OuterHarnessScore:
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.self_iteration import validate_harness
 
         candidate = Path(candidate).resolve()
         validate_harness(candidate, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
@@ -348,7 +348,7 @@ class OsWorldOuterHarnessAdapter:
             raise ValueError("outer OSWorld baseline receipt has no overall_score") from error
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
 
         if target.get("split") != self.split:
             raise ValueError("configured outer OSWorld split differs from the bound task set")
@@ -426,7 +426,7 @@ class OsWorldOuterHarnessAdapter:
 
 def register_osworld_outer_evaluation(registry, *, scorer: OsWorldOuterHarnessScorer, fingerprint: str, split: str,
                                       baseline_receipt_path: Path) -> str:
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
     def adapter(target):
@@ -485,8 +485,8 @@ class OsWorldOuterHarnessEvaluation:
             raise ValueError("outer OSWorld split is required")
         if target_runtime != TARGET_RUNTIME or outer_runtime != OUTER_RUNTIME:
             raise ValueError("outer OSWorld evaluator supports target_runtime=osworld and outer_runtime=dsh")
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_transport import validate_transport
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.driver_transport import validate_transport
 
         outer_spec = AgentDriverSpec(**dict(outer_driver))
         if outer_spec.kind != "openai_compatible" or outer_spec.api_protocol != "chat_completions":
@@ -541,14 +541,14 @@ class OsWorldOuterHarnessEvaluation:
         return "agent"
 
     def prepare(self, context):
-        from rsiplat.agent_cpu import assert_image_digest_pinned
+        from multivac_rsi.agent_cpu import assert_image_digest_pinned
 
         # Refused here, before any source, proxy or lease exists.
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
         self.target_settings = pin_runner_images(self.target_settings)
         self.worker = OuterWorkerSettings(**{**self.worker.__dict__, "image": assert_image_digest_pinned(self.worker.image)})
-        if not (self.worker.runtime_source_root / "src" / "rsiplat").is_dir():
-            raise ValueError("outer OSWorld runtime_source_root must contain src/rsiplat")
+        if not (self.worker.runtime_source_root / "src" / "multivac_rsi").is_dir():
+            raise ValueError("outer OSWorld runtime_source_root must contain src/multivac_rsi")
         source, inner_seed = Path(context.sources[self.source_name]).resolve(), Path(context.sources[self.inner_seed_source]).resolve()
         if not (source / "evaluation_examples" / "examples").is_dir():
             raise ValueError("OSWorld source lacks evaluation_examples/examples/")
@@ -580,7 +580,7 @@ class OsWorldOuterHarnessEvaluation:
         if not any(metric.get("id") == "overall_score_gain" for metric in metrics):
             metrics.append({"id": "overall_score_gain", "direction": "maximize", "public": True})
         return {"adapter": ADAPTER, "split": self.split, "candidate_kind": CANDIDATE_KIND,
-                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "backend_api_version": "multivac_rsi.evaluation_backend.v1", "execution_mode": "async",
                 "required_capabilities": ["asynchronous"], "metrics": metrics,
                 "evaluator_runtime": {"fingerprint": self.fingerprint, "target_runtime": self.target_runtime,
                     "outer_runtime": self.outer_runtime, "task_profile": self.task_profile["id"],
@@ -616,15 +616,15 @@ class OsWorldOuterHarnessEvaluation:
     def reference_bound(self, reference_id, path):
         if reference_id != "generation_harness" or self.scorer is None:
             raise ValueError("unexpected outer OSWorld reference binding")
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.self_iteration import validate_harness
         validate_harness(path, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
         self.scorer.baseline_reference = Path(path)
 
     def candidate_digest(self, path):
         if self.scorer is not None:
             return self.scorer.candidate_digest(path)
-        from rsiplat.monitor import payload_digest
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.monitor import payload_digest
+        from multivac_rsi.self_iteration import validate_harness
         validate_harness(path, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 

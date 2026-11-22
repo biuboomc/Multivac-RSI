@@ -16,7 +16,7 @@
 | 路 | 配置 | 谁来做 | 镜像身份 |
 | --- | --- | --- | --- |
 | A「现成镜像」 | `kind: "prebuilt"` + `image: "repo@sha256:…"` | 人事先准备好，平台只 `verify_existing`（探版本 + 冒烟） | registry 摘要 |
-| B「手工构建」 | `FrameworkImageSpec`（base + 已解析好的 wheelhouse + `requirements.lock`） | 人手跑 `python -m rsiplat.framework_images resolve` 再 `prepare`，`prepare` 里有 `docker push` | push 后的 RepoDigest |
+| B「手工构建」 | `FrameworkImageSpec`（base + 已解析好的 wheelhouse + `requirements.lock`） | 人手跑 `python -m multivac_rsi.framework_images resolve` 再 `prepare`，`prepare` 里有 `docker push` | push 后的 RepoDigest |
 
 | C「运行时组装，不推送」 | `lease.image` 是一个组装说明，没有 `push` | 平台在开跑前自己做 | 本地 image ID（`sha256:<64hex>`） |
 | D「运行时组装，推送」 | 组装说明里有 `push: {repository: "{site:…}"}` | 平台在开跑前自己做，构建 → 探版本 → 冒烟 → 推 → 读回摘要再探 | 仓库给回来的摘要 `repo@sha256:…` |
@@ -150,7 +150,7 @@ A 和 B 两条路一行不改。新增的是 C 和 D，它们只差一个 `push`
 
 地址本身是部署值，所以 git 跟踪的配置里只写 `{site:NAME}`，由**既有的** `site_profile.bind_values` 填上——和 `{site:gpu_base}`、`{site:user_images}` 完全同一条路：没有新的读取函数，站点档案也没有新的顶层字段（为什么不能有，见 §2.4.1）。两个复数键是空格分隔的**单个字符串**，因为 `values` 只收字符串，而空格分隔恰好就是 pip 命令行的吃法，不必再发明一种格式。
 
-站点值缺失时的拒绝来自 `bind_values` 自己，它会说出缺的名字：`{site:pypi_index_url} needs the site profile's values.pypi_index_url`。代理仍然来自站点档案的 `egress_proxy` + `no_proxy`——而且是**这次启动用的那一份**：`scripts/launch_example.py` 现在把自己的 `--site` 通过 `RSIPLAT_SITE_PROFILE` 传给控制器（`find_profiles` 第一个就读它）。以前控制器会自己重新去找本机默认档案，于是一个用 `--site` 指定了别的部署档案启动的运行，解析时可能走**另一个部署**的出口代理。另外：档案在那里却读不出来（比如带着已经被删掉的顶层字段）时现在**拒绝**，不再跳过——跳过的结果是代理悄悄变成「无」、直连出网，正是这条设计里不该有的那种回退。
+站点值缺失时的拒绝来自 `bind_values` 自己，它会说出缺的名字：`{site:pypi_index_url} needs the site profile's values.pypi_index_url`。代理仍然来自站点档案的 `egress_proxy` + `no_proxy`——而且是**这次启动用的那一份**：`scripts/launch_example.py` 现在把自己的 `--site` 通过 `MULTIVAC_RSI_SITE_PROFILE` 传给控制器（`find_profiles` 第一个就读它）。以前控制器会自己重新去找本机默认档案，于是一个用 `--site` 指定了别的部署档案启动的运行，解析时可能走**另一个部署**的出口代理。另外：档案在那里却读不出来（比如带着已经被删掉的顶层字段）时现在**拒绝**，不再跳过——跳过的结果是代理悄悄变成「无」、直连出网，正是这条设计里不该有的那种回退。
 
 **两个可选键只在需要时才写。** `values` 的条目必须是非空字符串（见 §2.4.1），所以一个没有 extra index 的部署**不能**写 `"extra_index_urls": ""`——那会让整份档案被拒。被跟踪的示例片段（`examples/config_fragments/training_trl_assembled.json`）因此只引用 `{site:pypi_index_url}` 一个值，这样一份只填了必需值的部署就能直接跑它；要用 extra index 或 trusted host 的部署，自己在片段里加上那两行。
 
@@ -208,7 +208,7 @@ A 和 B 两条路一行不改。新增的是 C 和 D，它们只差一个 `push`
 
 在控制机上实测（`docker 26.1.3`，API 1.45）：
 
-* 本地构建、没推过的镜像：`RepoDigests` 是 `[]`（例：`rsiplat-promptfoo:0.125.1` → `[]`），只有 `Id`；
+* 本地构建、没推过的镜像：`RepoDigests` 是 `[]`（例：`multivac-rsi-promptfoo:0.125.1` → `[]`），只有 `Id`；
 * `Id` 形如 `sha256:a78a33049bf2…`（64 位 hex，镜像 config 的摘要）；
 * **`docker run <那个 sha256:…>` 可以直接跑**（实测 rc=0）。所以它能当 `lease.image` 用，不需要 tag。
 
@@ -247,10 +247,10 @@ A 和 B 两条路一行不改。新增的是 C 和 D，它们只差一个 `push`
 
 落地方式（实测本地构建的镜像现在都没有 labels，这个命名空间是空的）：
 
-* 本地 tag：`rsiplat-assembled:<role>-<adapter>-<key 前 12 位>`
-* labels：`rsiplat.assembly.key` / `rsiplat.assembly.lock` / `rsiplat.assembly.base` / `rsiplat.assembly.run`（第一次构建它的 run id，仅供人看）
+* 本地 tag：`multivac-rsi-assembled:<role>-<adapter>-<key 前 12 位>`
+* labels：`multivac-rsi.assembly.key` / `multivac-rsi.assembly.lock` / `multivac-rsi.assembly.base` / `multivac-rsi.assembly.run`（第一次构建它的 run id，仅供人看）
 
-**复用规则**：目标 daemon 上存在带同一个 `rsiplat.assembly.key` label 的镜像 → 跳过构建，直接拿它的 Id。但：
+**复用规则**：目标 daemon 上存在带同一个 `multivac-rsi.assembly.key` label 的镜像 → 跳过构建，直接拿它的 Id。但：
 
 * `_probe`（读回每个版本）**每次都跑**，只要几秒；
 * `_smoke` 按 `smoke.on_cache_hit` 决定（默认 `always`；配置可以写 `once`，收据里记下这次是哪种）。
@@ -351,8 +351,8 @@ A 和 B 两条路一行不改。新增的是 C 和 D，它们只差一个 `push`
 
 ```json
 "smoke": {
-  "command": ["/usr/local/bin/python", "/opt/rsiplat/smoke/one_step.py"],
-  "files": { "/opt/rsiplat/smoke/one_step.py": "smoke/trl_one_step.py" },
+  "command": ["/usr/local/bin/python", "/opt/multivac-rsi/smoke/one_step.py"],
+  "files": { "/opt/multivac-rsi/smoke/one_step.py": "smoke/trl_one_step.py" },
   "mounts": [ { "source": "{site:…}/tiny-model", "target": "/models/tiny", "read_only": true } ],
   "env": { "HF_HUB_OFFLINE": "1" },
   "gpu": 1,
@@ -363,7 +363,7 @@ A 和 B 两条路一行不改。新增的是 C 和 D，它们只差一个 `push`
 ```
 
 * `command`：沿用今天的校验（必须走配置的解释器，或者绝对程序路径）。
-* `files`：`{文件名: 配置目录内的相对路径}`。平台把它们拷进运行目录下的暂存目录，只读挂到容器的 `/opt/rsiplat/smoke/<文件名>`，**不进镜像**：镜像里装的是库，冒烟脚本是任务的东西，不该留在镜像层里。挂载点 `/opt/rsiplat/smoke` 不许被别的 `mounts` 盖住。
+* `files`：`{文件名: 配置目录内的相对路径}`。平台把它们拷进运行目录下的暂存目录，只读挂到容器的 `/opt/multivac-rsi/smoke/<文件名>`，**不进镜像**：镜像里装的是库，冒烟脚本是任务的东西，不该留在镜像层里。挂载点 `/opt/multivac-rsi/smoke` 不许被别的 `mounts` 盖住。
 * `mounts`：只读、绝对路径；给一个极小的模型/数据。
 * `gpu`：`> 0` 时构建后的冒烟加 `--gpus <n>`。
 * `network`：默认 `none`。要 `none` 以外的值必须显式写，并且只能是后端 capabilities 里有的模式。
@@ -421,10 +421,10 @@ A 和 B 两条路一行不改。新增的是 C 和 D，它们只差一个 `push`
 新增 CLI：
 
 ```
-python -m rsiplat.framework_images cache --list [--json]
+python -m multivac_rsi.framework_images cache --list [--json]
 ```
 
-对每个带 `rsiplat.assembly.key` label 的镜像列出：
+对每个带 `multivac-rsi.assembly.key` label 的镜像列出：
 
 * tag、image Id、大小、创建时间
 * `assembly_key`、`lock_sha256`、`base_image`
@@ -481,11 +481,11 @@ python -m rsiplat.framework_images cache --list [--json]
 
 ### 7.5.4 tag：一个组装键一天一个，绝不覆盖
 
-**同一个组装键、同一天的第二次推送会复用那个 tag，而不是被拒。** 原来是直接拒绝，于是一个分层运行、或者同一分钟内起的几个子运行，从第二个起全部起不来——而这个平台是按「运行能不能跑完」被评判的，这比它避免的那次重复推送更糟。现在的做法是：tag 已存在就把它 `pull` 下来，从镜像上读回 `rsiplat.assembly.key` 标签，和本次的组装键比对，再像新推送一样 probe 一遍；一致就复用那个摘要并在收据里记 `reused_existing_tag: true`，不一致就拒绝（组装键只取前 12 位进 tag，会碰撞，而仓库是共享的）。**任何情况下都不移动已有的 tag。**
+**同一个组装键、同一天的第二次推送会复用那个 tag，而不是被拒。** 原来是直接拒绝，于是一个分层运行、或者同一分钟内起的几个子运行，从第二个起全部起不来——而这个平台是按「运行能不能跑完」被评判的，这比它避免的那次重复推送更糟。现在的做法是：tag 已存在就把它 `pull` 下来，从镜像上读回 `multivac-rsi.assembly.key` 标签，和本次的组装键比对，再像新推送一样 probe 一遍；一致就复用那个摘要并在收据里记 `reused_existing_tag: true`，不一致就拒绝（组装键只取前 12 位进 tag，会碰撞，而仓库是共享的）。**任何情况下都不移动已有的 tag。**
 
 一次推送**只算一次日期**：原来每次调用都重算 UTC 当天，于是 23:59:50 UTC 开始推、过了午夜才记录，收据会写第二天的 tag，而仓库里是前一天的那个——摘要仍然正确所以租约能用，但收据的 `tag` / `reference` 指向一个不存在的名字。现在检查、打标、推送、记录用的是同一个字符串。
 
-tag = `rsiplat-<role>-<adapter>-<UTC 日期>-<组装键前 12 位>`。
+tag = `multivac-rsi-<role>-<adapter>-<UTC 日期>-<组装键前 12 位>`。
 
 * 组装键是内容（基础镜像 + 解释器 + 解析出来的锁 + Dockerfile 模板版本 + 冒烟），所以解析出同一个锁的两次运行想要同一个 tag；日期在那里是为了翻仓库的人能看出它什么时候来的。
 * **推之前先查仓库里有没有这个 tag**（`docker manifest inspect`，只读，不拉）。有就**拒绝**，并说出那是同一个组装键已经推过了：要么在配置里直接写那个摘要（走路 A），要么明天的日期会给这次构建一个自己的 tag。
@@ -551,16 +551,16 @@ tag = `rsiplat-<role>-<adapter>-<UTC 日期>-<组装键前 12 位>`。
 
 | 文件 | 是什么 |
 | --- | --- |
-| `src/rsiplat/image_assembly.py`（**新**） | `SmokeSpec` / `PushSpec` / `PypiSource` / `AssembleImageSpec`（配置形状 + 校验）、`extract_image_assembly` / `pending_section`、`check_image_endpoints` + `declared_image_endpoints` 钩子、`verify_unpushed_daemon`、`LocalImageAssembler`（解析 → 锁 → 磁盘闸门 → 离线构建 → probe → smoke → 可选 push → 读回摘要再 probe）、`assemble_run_images`、`cache_inventory` |
-| `src/rsiplat/framework_images.py` | 公开 `DIGEST_IMAGE` / `PACKAGE_NAME` / `CONSTRAINT_LINE` / `sha256_file` / `smoke_argv` 给组装路复用；`SOURCE_*` 常量；`prepare` 补 `source: built_and_pushed`；`verify_run_images` 对 `source == local_build_unpushed` 的条目按 `sha256:<64hex>` 校验 `image`，其余仍按 `repo@sha256:…`；`cache` 子命令（`--list` / `--removal-script`） |
-| `scripts/launch_example.py` | 把自己的 `--site` 通过 `RSIPLAT_SITE_PROFILE` 传给控制器（`controller_env`） |
-| `src/rsiplat/run_config.py` | `_training_adapters` 用 `pending_section` 读未解析的段；`launch_readiness` 新增 `framework_images` 检查项；`_run_from_config` 在 `_launch_factories` 之前调 `assemble_run_images`；`verify_run_images` 调用点之后补 daemon id 比对 |
-| `src/rsiplat/site_profile.py` | 只改了一处：`load_site` 拒绝未知顶层字段时，说出未知的是哪几个，并指向 `values`（加法配置的去处）。索引不从这里读，见 §2.4.1 |
+| `src/multivac_rsi/image_assembly.py`（**新**） | `SmokeSpec` / `PushSpec` / `PypiSource` / `AssembleImageSpec`（配置形状 + 校验）、`extract_image_assembly` / `pending_section`、`check_image_endpoints` + `declared_image_endpoints` 钩子、`verify_unpushed_daemon`、`LocalImageAssembler`（解析 → 锁 → 磁盘闸门 → 离线构建 → probe → smoke → 可选 push → 读回摘要再 probe）、`assemble_run_images`、`cache_inventory` |
+| `src/multivac_rsi/framework_images.py` | 公开 `DIGEST_IMAGE` / `PACKAGE_NAME` / `CONSTRAINT_LINE` / `sha256_file` / `smoke_argv` 给组装路复用；`SOURCE_*` 常量；`prepare` 补 `source: built_and_pushed`；`verify_run_images` 对 `source == local_build_unpushed` 的条目按 `sha256:<64hex>` 校验 `image`，其余仍按 `repo@sha256:…`；`cache` 子命令（`--list` / `--removal-script`） |
+| `scripts/launch_example.py` | 把自己的 `--site` 通过 `MULTIVAC_RSI_SITE_PROFILE` 传给控制器（`controller_env`） |
+| `src/multivac_rsi/run_config.py` | `_training_adapters` 用 `pending_section` 读未解析的段；`launch_readiness` 新增 `framework_images` 检查项；`_run_from_config` 在 `_launch_factories` 之前调 `assemble_run_images`；`verify_run_images` 调用点之后补 daemon id 比对 |
+| `src/multivac_rsi/site_profile.py` | 只改了一处：`load_site` 拒绝未知顶层字段时，说出未知的是哪几个，并指向 `values`（加法配置的去处）。索引不从这里读，见 §2.4.1 |
 | `examples/sites/example.json` | 三个假值 `pypi_index_url` / `pypi_extra_index_urls` / `pypi_trusted_hosts`，让跟踪的配置片段能被模板绑定（`tests/test_site_values_stay_local.py`） |
 | `examples/config_fragments/` | `training_trl_assembled.json`（不推）、`training_trl_assembled_pushed.json`（推） |
 | `examples/run_configs/` | `assemble_trl_one_step.py`（训一步的冒烟例子）、`assemble_trl_constraints.txt` |
 | `tests/test_image_assembly.py` | 88 个。`pypi_source` 两种形状与缺字段的拒绝、空格分隔的复数键、`{site:NAME}` 经 `bind_values` 走完整条配置路径、发出去的片段经启动器自己的路径（`derive_launch` + staging）能加载、启动用的那份站点档案被传下来且读不出来就拒绝、同键同日的 tag 复用与冒名拒绝、环境变量优先于配置文件且来源记不下来就拒绝、发出去的片段能用模板绑定并解析通过、推送只算一次 UTC 日期、拒不了的磁盘闸门被拒；组装发生在 claim 与第一拍之后（用假 claim 记顺序）、输掉 claim 的那个控制器不留 `framework_assembly/`、组装抛错之后目录能被别人正常认领且这一步不写 `runtime_failure.json`、研究绑定校验在 claim 之前和组装之后各做一次且后一次看到的是解析后的镜像；配置校验、request key 跟文件内容、未解析段的 pending 视图、端点与后端拒绝、插件钩子、keep 变约束、基础镜像不拉、离线构建与 label、缓存命中仍 probe、冒烟失败拒绝启动、冒烟挂载不存在就报错、同目录二次启动不重新解析、请求变了就拒绝、第二个库失败后重开只解析它、链共享目录、磁盘闸门、daemon 身份、清单只列不删；推送那一组见第 7.5 节 |
-| wheel | 改了 `src/rsiplat` → 从干净的 `git archive HEAD` 导出重建 agent-runner wheel，单独一个提交 |
+| wheel | 改了 `src/multivac_rsi` → 从干净的 `git archive HEAD` 导出重建 agent-runner wheel，单独一个提交 |
 
 为什么新开一个模块而不是堆进 `framework_images.py`：那个文件已经 657 行，而且它的两条路（prebuilt / resolve+prepare+push）是一个闭合的东西。组装路要复用它的校验和探针，但它自己的 `FrameworkImageSpec` 要求 tag 带 registry（因为它要 push），`prepare` 的最后三步也是围着 push 写的。把第三、第四条路放在旁边，复用公开出来的那几件，比在里面加 `if not push` 分支要诚实。
 
@@ -574,7 +574,7 @@ tag = `rsiplat-<role>-<adapter>-<UTC 日期>-<组装键前 12 位>`。
 
 ### 10.2 静态检查怎么处理还没解析的配置
 
-`launch_readiness` 要把配置声明的租约加起来，而训练适配器要 `version`、租约要 `image` 字符串。它读的是 `pending_section()` 给的一份副本：`lease.image` = `rsiplat-pending-assembly`，`version` = `pending-assembly`。两个值都**不是任何地方的合法值**——镜像名在任何 daemon 上都不存在，版本号对不上任何发布——所以一条绕过了组装的路会响亮地失败，而不是悄悄跑基础镜像。副本不落盘。
+`launch_readiness` 要把配置声明的租约加起来，而训练适配器要 `version`、租约要 `image` 字符串。它读的是 `pending_section()` 给的一份副本：`lease.image` = `multivac-rsi-pending-assembly`，`version` = `pending-assembly`。两个值都**不是任何地方的合法值**——镜像名在任何 daemon 上都不存在，版本号对不上任何发布——所以一条绕过了组装的路会响亮地失败，而不是悄悄跑基础镜像。副本不落盘。
 
 ### 10.3 范围：训练和推理，不含评测器自己的镜像
 

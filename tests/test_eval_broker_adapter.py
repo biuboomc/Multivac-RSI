@@ -6,19 +6,19 @@ import sys
 from dataclasses import replace
 import pytest
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
-from rsiplat.task_package import load_task_package
-from rsiplat.run_intent import from_mapping
-from rsiplat.adapters import AdapterRegistry
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.adapters import ArtifactStoreAdapter
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter, EvaluationRuntimeError
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.run_intent import from_mapping
+from multivac_rsi.adapters import AdapterRegistry
 
 
 def test_eval_broker_can_score_through_generic_evaluation_adapter(tmp_path: Path):
-    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/multivac_rsi/eval_profiles/stub_multi_control.json")
     candidate = tmp_path / "candidate.bin"
     candidate.write_bytes(b"candidate")
     calls: list[tuple[str, object]] = []
@@ -67,7 +67,7 @@ def test_eval_broker_can_score_through_generic_evaluation_adapter(tmp_path: Path
 
 
 def test_generic_adapter_freezes_directory_candidates_before_scoring(tmp_path: Path):
-    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/multivac_rsi/eval_profiles/stub_multi_control.json")
     candidate = tmp_path / "final_model"
     candidate.mkdir()
     (candidate / "config.json").write_text('{"architectures":["Demo"]}\n', encoding="utf-8")
@@ -189,7 +189,7 @@ def test_package_loads_user_evaluator_from_the_same_plugin_registry(tmp_path):
 
 
 def test_configured_metrics_preserve_direction_and_exclude_private_scores(tmp_path):
-    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/multivac_rsi/eval_profiles/stub_multi_control.json")
     candidate = tmp_path / "candidate.bin"
     candidate.write_bytes(b"one")
     calls = []
@@ -227,7 +227,7 @@ def test_configured_metrics_preserve_direction_and_exclude_private_scores(tmp_pa
 
 
 def test_none_feedback_does_not_leak_adapter_metric(tmp_path):
-    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/multivac_rsi/eval_profiles/stub_multi_control.json")
     candidate = tmp_path / "candidate.bin"
     candidate.write_bytes(b"candidate")
     class Adapter:
@@ -319,10 +319,10 @@ def test_configured_evaluation_rejects_missing_or_invalid_metric_receipts(tmp_pa
 
 
 def test_agent_cli_can_submit_the_configured_final_model_kind(tmp_path, monkeypatch, capsys):
-    from rsiplat.agent_cli import main
-    from rsiplat.agent_gate import AgentGateHandler
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.host import Host
+    from multivac_rsi.agent_cli import main
+    from multivac_rsi.agent_gate import AgentGateHandler
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.host import Host
     from conftest import make_task
     script = tmp_path / "eval.py"
     script.write_text("import json,sys; json.dump({'metrics': {'score': 0.8}}, open(sys.argv[1], 'w'))", encoding="utf-8")
@@ -336,7 +336,7 @@ def test_agent_cli_can_submit_the_configured_final_model_kind(tmp_path, monkeypa
     host = Host.create(make_task(strict=False, train_gpu=0), LocalProcessBackend(tmp_path / "units"), tmp_path / "host")
     try:
         handler = AgentGateHandler(host.agent_context().compute, eval_broker=broker, gateway=host.gateway)
-        monkeypatch.setattr("rsiplat.agent_cli._call", lambda op, payload, **kwargs: handler.handle({"op": op, **payload}))
+        monkeypatch.setattr("multivac_rsi.agent_cli._call", lambda op, payload, **kwargs: handler.handle({"op": op, **payload}))
         assert main(["eval", "submit-attempt", "--kind", "final_model", "--path", "final_model", "--rationale", "candidate", "--changed-surface", "weights"]) == 0
         assert json.loads(capsys.readouterr().out)["accepted"] is True
         assert broker.iteration_status()["completed_attempts"] == 1
@@ -356,8 +356,8 @@ def test_configured_evaluator_rejects_the_wrong_candidate_kind_before_execution(
 
 
 def test_score_stop_refuses_new_candidates_once_one_reaches_the_target(tmp_path):
-    from rsiplat.iteration_stop import IterationStop
-    profile = load_eval_profile(Path(__file__).parents[1] / "src/rsiplat/eval_profiles/stub_multi_control.json")
+    from multivac_rsi.iteration_stop import IterationStop
+    profile = load_eval_profile(Path(__file__).parents[1] / "src/multivac_rsi/eval_profiles/stub_multi_control.json")
     candidate = tmp_path / "candidate.bin"
     losses = {b"one": 0.4, b"two": 0.2, b"three": 0.1}
 

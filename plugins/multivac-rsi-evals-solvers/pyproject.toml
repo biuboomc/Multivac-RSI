@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-solvers"
+version = "0.1.0"
+description = "Solver evaluation plugins for multivac_rsi: a task's own checker over solver programs and checked plans, and the Godel solver protocol."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi", "multivac-rsi-evals-harness-support"]
+
+[project.optional-dependencies]
+godel = ["numpy>=1.24", "scipy>=1.10", "pandas>=2"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+solver-checker = "multivac_rsi_evals_solvers.solver_checker:SolverCheckerEvaluation [scorer]"
+checked-plan-harness = "multivac_rsi_evals_solvers.plan_harness:PlanHarnessEvaluation [scorer]"
+checked-plan-weights = "multivac_rsi_evals_solvers.plan_weights:PlanWeightsEvaluation [scorer]"
+godel-solver = "multivac_rsi_evals_solvers.godel:GodelSolverEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

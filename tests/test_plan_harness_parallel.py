@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat_evals_solvers import plan_harness_backend as backend_module
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi_evals_solvers import plan_harness_backend as backend_module
 from test_plan_harness_evaluation import bound, harness, plugin
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="the packed plan program is a POSIX shell script")
@@ -140,7 +140,7 @@ def test_the_default_runs_one_evaluation_after_another_as_before(tmp_path, monke
 
 
 def test_one_evaluation_declares_its_session_lease_and_the_plugin_how_many_run_at_once(tmp_path):
-    from rsiplat import launch_readiness
+    from multivac_rsi import launch_readiness
     for parallel in (1, 3):
         evaluation = plugin(tmp_path, max_parallel_evaluations=parallel)
         lease, = evaluation.required_gpu_leases()

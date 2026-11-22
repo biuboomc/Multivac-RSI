@@ -13,13 +13,13 @@ reader agrees with it, that what each engine requires is declared, and that a
 name the registry does not have is refused rather than quietly replaced by a
 default.
 
-That one statement is :data:`rsiplat.harness_engine.BUILTIN_ENGINES`, in code,
-and not the ``rsiplat.harness_engines`` entry-point group: the group is only
+That one statement is :data:`multivac_rsi.harness_engine.BUILTIN_ENGINES`, in code,
+and not the ``multivac_rsi.harness_engines`` entry-point group: the group is only
 additive, for an engine another distribution installs.  It had been the group
 alone, which broke every run on the release line, because the platform runs
 from source trees that carry no distribution metadata -- a ``git archive``
-snapshot has no git-ignored ``src/rsiplat.egg-info``, and the protected runtime
-bundle is scoped to ``src/rsiplat/`` and so cannot carry one either.  The
+snapshot has no git-ignored ``src/multivac_rsi.egg-info``, and the protected runtime
+bundle is scoped to ``src/multivac_rsi/`` and so cannot carry one either.  The
 checks below that fix the ambient metadata rather than reading it
 (``no_entry_point_group``) are the ones that would have caught that; every
 earlier check happened to run in a tree with a current egg-info and could not.
@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.harness_engine import (
+from multivac_rsi.harness_engine import (
     BUILTIN_ENGINES,
     ENTRY_POINT_GROUP,
     HarnessEngine,
@@ -43,8 +43,8 @@ from rsiplat.harness_engine import (
     main as harness_engine_main,
     register_harness_engine,
 )
-from rsiplat.plugin_reference import installed
-from rsiplat.runner import list_harnesses, load_harness
+from multivac_rsi.plugin_reference import installed
+from multivac_rsi.runner import list_harnesses, load_harness
 
 from harness_double import DoubleHarness
 
@@ -63,7 +63,7 @@ ROOT = Path(__file__).parents[1]
 #: See tests/test_every_engine_can_reach_a_model.py.
 SHIPPED = {
     "dsh": {
-        "entry_point": "rsiplat.runner.engines:DshHarness",
+        "entry_point": "multivac_rsi.runner.engines:DshHarness",
         "binaries": ["dsh"],
         "install_env": "RSI_DSH_HOME",
         "credentials": ["DSH_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"],
@@ -77,7 +77,7 @@ SHIPPED = {
         "open_source": True,
     },
     "codex": {
-        "entry_point": "rsiplat.runner.engines:CodexHarness",
+        "entry_point": "multivac_rsi.runner.engines:CodexHarness",
         "binaries": ["codex"],
         "install_env": "RSI_CODEX_HOME",
         "credentials": ["OPENAI_API_KEY"],
@@ -91,7 +91,7 @@ SHIPPED = {
         "open_source": True,
     },
     "opencode": {
-        "entry_point": "rsiplat.runner.engines:OpenCodeHarness",
+        "entry_point": "multivac_rsi.runner.engines:OpenCodeHarness",
         "binaries": ["opencode", "opencode-ai"],
         "install_env": "RSI_OPENCODE_HOME",
         "credentials": ["OPENAI_API_KEY"],
@@ -105,7 +105,7 @@ SHIPPED = {
         "open_source": True,
     },
     "pi": {
-        "entry_point": "rsiplat.runner.engines:PiHarness",
+        "entry_point": "multivac_rsi.runner.engines:PiHarness",
         "binaries": ["pi"],
         "install_env": "RSI_PI_HOME",
         "credentials": ["OPENAI_API_KEY"],
@@ -119,7 +119,7 @@ SHIPPED = {
         "open_source": True,
     },
     "claude-code": {
-        "entry_point": "rsiplat.runner.engines:ClaudeCodeHarness",
+        "entry_point": "multivac_rsi.runner.engines:ClaudeCodeHarness",
         "binaries": ["claude"],
         "install_env": "RSI_CLAUDE_CODE_HOME",
         "credentials": ["OPENAI_API_KEY"],
@@ -158,14 +158,14 @@ def registry_from(monkeypatch):
 
     The ambient environment's metadata is replaced, not read.  Every check
     before this one ran in a tree that happened to carry a current
-    ``src/rsiplat.egg-info``, so none of them could see what the controller and
-    the worker see -- no ``rsiplat.harness_engines`` group at all.
+    ``src/multivac_rsi.egg-info``, so none of them could see what the controller and
+    the worker see -- no ``multivac_rsi.harness_engines`` group at all.
     """
     def build(entry_points=()):
-        monkeypatch.setattr("rsiplat.plugin_reference.installed",
+        monkeypatch.setattr("multivac_rsi.plugin_reference.installed",
                             lambda group: list(entry_points) if group == ENTRY_POINT_GROUP else [])
-        monkeypatch.setattr("rsiplat.harness_engine._CLASSES", None)
-        monkeypatch.setattr("rsiplat.harness_engine._ENTRY_POINTS", {})
+        monkeypatch.setattr("multivac_rsi.harness_engine._CLASSES", None)
+        monkeypatch.setattr("multivac_rsi.harness_engine._ENTRY_POINTS", {})
         return harness_engine_classes()
 
     return build
@@ -199,7 +199,7 @@ def test_the_builtin_table_is_the_one_declaration_of_which_engines_exist():
         name: entry["entry_point"] for name, entry in SHIPPED.items()}
     assert set(harness_engine_names()) == set(SHIPPED) | {DOUBLE}
     # A second statement in pyproject.toml would be refused by the collision
-    # check below -- rsiplat would refuse its own installed metadata -- so the
+    # check below -- multivac_rsi would refuse its own installed metadata -- so the
     # group must declare none of the engines this distribution ships.
     assert pyproject_group(ENTRY_POINT_GROUP) == []
     assert not {str(entry.name).strip().lower() for entry in installed(ENTRY_POINT_GROUP)} & set(SHIPPED)
@@ -240,11 +240,11 @@ def test_the_engine_table_travels_inside_the_protected_runtime_bundle_scope():
     The bundle's path scope is a boundary and it stays where it is; this holds
     that the declaration is on the side of it that reaches the worker.
     """
-    import rsiplat.harness_engine as module
-    from rsiplat.protected_runtime import build_protected_runtime
+    import multivac_rsi.harness_engine as module
+    from multivac_rsi.protected_runtime import build_protected_runtime
 
     source = Path(module.__file__)
-    member = "src/rsiplat/" + source.name
+    member = "src/multivac_rsi/" + source.name
     bundle = build_protected_runtime({member: source.read_bytes()})
     assert bundle.payload and bundle.sha256
     # The table is in the bytes that travel, not in a sibling file.
@@ -253,7 +253,7 @@ def test_the_engine_table_travels_inside_the_protected_runtime_bundle_scope():
         assert name.encode() in source.read_bytes()
     # Distribution metadata lives outside the scope and always will.
     with pytest.raises(ValueError, match="scoped and canonical"):
-        build_protected_runtime({"src/rsiplat.egg-info/entry_points.txt": b"[x]\n"})
+        build_protected_runtime({"src/multivac_rsi.egg-info/entry_points.txt": b"[x]\n"})
 
 
 def test_the_group_adds_an_engine_the_platform_does_not_ship(registry_from):
@@ -281,7 +281,7 @@ def test_an_entry_point_that_shadows_a_builtin_is_refused_by_name(registry_from)
     winner for quietly.  The message has to name the colliding name, because
     it is the only thing that says which install has to be corrected.
     """
-    import rsiplat.harness_engine
+    import multivac_rsi.harness_engine
 
     class Impostor:
         engine_id = "dsh"
@@ -295,7 +295,7 @@ def test_an_entry_point_that_shadows_a_builtin_is_refused_by_name(registry_from)
         assert "impostor:Impostor" in message
         # Refused before the registry is cached, so a refusal leaves no
         # half-built table behind for the next reader to resolve against.
-        assert rsiplat.harness_engine._CLASSES is None
+        assert multivac_rsi.harness_engine._CLASSES is None
     # Once the colliding registration is gone, the built-ins resolve again.
     registry_from()
     assert harness_engine_class("dsh").__name__ == "DshHarness"
@@ -319,8 +319,8 @@ def test_the_registry_enumerates_every_engine_the_module_actually_adapts():
     written and never registered -- which is the failure the single
     registration point exists to make impossible.
     """
-    from rsiplat.runner import engines
-    from rsiplat.runner.cli_glue import CliHarnessGlue
+    from multivac_rsi.runner import engines
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
 
     adapted = {value.engine_id for value in vars(engines).values()
                if isinstance(value, type) and issubclass(value, CliHarnessGlue)
@@ -378,10 +378,10 @@ def test_the_registry_reports_names_not_secrets():
 
 # ------------------------------------------------- every reader reads that place
 def test_the_readers_that_used_to_restate_the_engine_set_now_read_it():
-    import rsiplat
-    from rsiplat import self_iteration
-    from rsiplat.runner import engines, skills
-    import rsiplat.runner as runner
+    import multivac_rsi
+    from multivac_rsi import self_iteration
+    from multivac_rsi.runner import engines, skills
+    import multivac_rsi.runner as runner
 
     registry = harness_engine_classes()
     # Not equal copies: the same object, so a registration cannot reach one
@@ -390,7 +390,7 @@ def test_the_readers_that_used_to_restate_the_engine_set_now_read_it():
     assert runner.HARNESS_REGISTRY is registry
     assert engines.KNOWN_ENGINES == harness_engine_names()
     assert runner.KNOWN_ENGINES == harness_engine_names()
-    assert rsiplat.KNOWN_ENGINES == harness_engine_names()
+    assert multivac_rsi.KNOWN_ENGINES == harness_engine_names()
     assert list_harnesses() == list(harness_engine_names())
 
     declared = harness_engines()
@@ -406,12 +406,12 @@ def test_the_readers_that_used_to_restate_the_engine_set_now_read_it():
 def test_one_registration_reaches_every_reader():
     """What the copies could not do: the double is registered once, in conftest.
 
-    ``dict(ENGINE_CLASSES)`` in ``rsiplat.runner`` snapshotted the table at
+    ``dict(ENGINE_CLASSES)`` in ``multivac_rsi.runner`` snapshotted the table at
     import, so an engine registered afterwards was visible to the executor and
     unknown to ``load_harness`` at the same time.
     """
-    from rsiplat.runner import engines
-    import rsiplat.runner as runner
+    from multivac_rsi.runner import engines
+    import multivac_rsi.runner as runner
 
     assert DOUBLE in harness_engine_classes()
     assert DOUBLE in engines.ENGINE_CLASSES
@@ -491,7 +491,7 @@ def test_an_empty_harness_name_is_refused():
 
 
 def test_the_executor_refuses_an_unknown_harness_in_both_of_its_paths(tmp_path, monkeypatch):
-    from rsiplat.runner.loop_exec import HarnessExecutor
+    from multivac_rsi.runner.loop_exec import HarnessExecutor
 
     monkeypatch.delenv("RSI_HARNESS", raising=False)
     with pytest.raises(ValueError, match="a harness adapter id is required"):
@@ -519,7 +519,7 @@ def test_a_run_configuration_naming_an_unknown_harness_is_refused_at_launch(tmp_
     told it needed "a harness that routes all model traffic through it" --
     about an engine the platform does not have at all.
     """
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -542,8 +542,8 @@ def test_an_engine_that_reads_no_harness_profile_is_refused_one(tmp_path, monkey
     Every shipped engine reads a profile since OpenCode and Pi gained one, so
     the refused engine is a registered double that declares none.
     """
-    from rsiplat.harness_engine import harness_engine_classes
-    from rsiplat.self_iteration import install_harness, profile_engines
+    from multivac_rsi.harness_engine import harness_engine_classes
+    from multivac_rsi.self_iteration import install_harness, profile_engines
 
     class NoProfile:
         engine_id = "no-profile-double"
@@ -560,7 +560,7 @@ def test_an_engine_that_reads_no_harness_profile_is_refused_one(tmp_path, monkey
 
 def test_the_empty_registry_says_so_rather_than_naming_nothing(monkeypatch):
     """An unbuildable registry is a different fault from a misspelt name."""
-    monkeypatch.setattr("rsiplat.harness_engine._CLASSES", {})
+    monkeypatch.setattr("multivac_rsi.harness_engine._CLASSES", {})
     assert "none registered" in known_harness_engines()
     assert ENTRY_POINT_GROUP in known_harness_engines()
     with pytest.raises(ValueError, match="none registered"):

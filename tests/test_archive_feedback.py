@@ -2,11 +2,11 @@ import random
 
 import pytest
 
-from rsiplat.archive import Archive, ArchiveClient, NodeState, Verdict, greedy, score_children, uniform
-from rsiplat.budget import Ledger, LedgerKind
-from rsiplat.candidate import ArtifactRef, Candidate, CandidateKind
-from rsiplat.feedback import FeedbackChannel
-from rsiplat.spec import FeedbackGranularity
+from multivac_rsi.archive import Archive, ArchiveClient, NodeState, Verdict, greedy, score_children, uniform
+from multivac_rsi.budget import Ledger, LedgerKind
+from multivac_rsi.candidate import ArtifactRef, Candidate, CandidateKind
+from multivac_rsi.feedback import FeedbackChannel
+from multivac_rsi.spec import FeedbackGranularity
 
 
 def _cand(parents=(), tag="a"):

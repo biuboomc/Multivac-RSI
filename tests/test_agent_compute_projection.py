@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.backend import BackendError, Capabilities
-from rsiplat.compute.lease import ExecResult, LeaseState, MachineEntry
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.backend import BackendError, Capabilities
+from multivac_rsi.compute.lease import ExecResult, LeaseState, MachineEntry
 
 
 @pytest.mark.parametrize("op", ["lease.wait", "lease.entry", "lease.connect"])

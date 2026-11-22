@@ -15,7 +15,7 @@ pickle load and only the standard library::
 
 Either way the dump is checked against every published observation before
 anything is written. Reference objectives come afterwards from
-``python -m rsiplat_evals_solvers.solver_checker references`` with
+``python -m multivac_rsi_evals_solvers.solver_checker references`` with
 ``baseline/``, and ``finalize`` then pins the source, exactly as for the other
 solver-checker tasks.
 
@@ -540,11 +540,11 @@ def main():
     print(json.dumps({"asset_sha256": asset_sha256, "dump_sha256": model["dump_sha256"],
                       "verified": checked, "audited": audited,
                       "splits": {k: len(v) for k, v in splits.items()}, "draws": spent,
-                      "next": ["python -m rsiplat_evals_solvers.solver_checker references "
+                      "next": ["python -m multivac_rsi_evals_solvers.solver_checker references "
                                "--config examples/run_configs/aisle_color_001_openloop_configured.json "
                                "--source " + str(out) + " --solver " + str(PACKAGE / "baseline")
                                + " --work <empty dir>",
-                               "python -m rsiplat_evals_solvers.solver_checker finalize "
+                               "python -m multivac_rsi_evals_solvers.solver_checker finalize "
                                + str(out) + " --references <the output above>"]}, indent=1))
 
 

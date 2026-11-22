@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-from rsiplat.evaluation_runtime import CommandEvaluationAdapter
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter
 
 
 def test_command_evaluation_adapter_writes_and_reads_host_receipt(tmp_path: Path):

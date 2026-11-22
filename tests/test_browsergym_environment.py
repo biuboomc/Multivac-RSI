@@ -12,11 +12,11 @@ import sys
 
 import pytest
 
-from rsiplat.adapters import EnvironmentAdapterBridge
-from rsiplat.environment_runtime import (EnvironmentRuntimeError,
+from multivac_rsi.adapters import EnvironmentAdapterBridge
+from multivac_rsi.environment_runtime import (EnvironmentRuntimeError,
                                          default_environment_registry,
                                          environment_adapter_from_config)
-from rsiplat.environments.browsergym import (DRIVER_SHA256, DRIVER_TEMPLATE, PROTOCOL,
+from multivac_rsi.environments.browsergym import (DRIVER_SHA256, DRIVER_TEMPLATE, PROTOCOL,
                                              BrowsergymEnvironmentAdapter,
                                              BrowsergymEnvironmentError,
                                              BrowsergymProtocolError)
@@ -48,7 +48,7 @@ for line in sys.stdin:
     try:
         if op == "hello":
             state["spec"] = request["spec"]
-            result = {"protocol": "rsiplat.environment.stdio.v1",
+            result = {"protocol": "multivac_rsi.environment.stdio.v1",
                       "versions": {"browsergym": "0.14.3", "playwright": "1.44.0"},
                       "pid": 1}
         elif op == "reset":
@@ -426,11 +426,11 @@ def test_remote_env_without_shell_quoting_is_refused():
 def test_a_remote_env_really_reaches_the_driver():
     """Through sh -c, the way the far side of ssh runs what it is given."""
     adapter = _adapter(command=["/bin/sh", "-c"], command_quoting="shell",
-                       remote_env={"RSIPLAT_PROBE": "reached"})
+                       remote_env={"MULTIVAC_RSI_PROBE": "reached"})
     adapter.driver = ("import json,os,sys\n"
                       "for line in sys.stdin:\n"
                       "    sys.stdout.write(json.dumps({'ok': True, 'result': "
-                      "{'seen': os.environ.get('RSIPLAT_PROBE')}}) + '\\n')\n"
+                      "{'seen': os.environ.get('MULTIVAC_RSI_PROBE')}}) + '\\n')\n"
                       "    sys.stdout.flush()\n    break\n")
     try:
         assert adapter.handshake()["seen"] == "reached"

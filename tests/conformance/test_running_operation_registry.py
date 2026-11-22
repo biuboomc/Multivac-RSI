@@ -6,14 +6,14 @@ import pytest
 from test_configured_training import prepared
 from test_vllm_batch_adapter import batch
 from test_durable_compute_retention import RetainingFixture
-from rsiplat.host import Host
-from rsiplat.training_action import TrainingAction
-from rsiplat.inference_action import InferenceAction
-from rsiplat.training import TrainingPlan,TrainingRecipePolicy,TRAINING_BOOTSTRAP
-from rsiplat.inference_runtime import inference_adapter_from_config
-from rsiplat.candidate import Candidate,CandidateKind
-from rsiplat.candidate_catalog import CandidateCatalog
-from rsiplat.compute.lease import LeaseSpec,Role
+from multivac_rsi.host import Host
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi.inference_action import InferenceAction
+from multivac_rsi.training import TrainingPlan,TrainingRecipePolicy,TRAINING_BOOTSTRAP
+from multivac_rsi.inference_runtime import inference_adapter_from_config
+from multivac_rsi.candidate import Candidate,CandidateKind
+from multivac_rsi.candidate_catalog import CandidateCatalog
+from multivac_rsi.compute.lease import LeaseSpec,Role
 
 
 def deferred(*args,**kwargs):return Future()

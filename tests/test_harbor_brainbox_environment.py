@@ -14,8 +14,8 @@ pytest.importorskip("opensandbox")
 
 from harbor.models.task.config import EnvironmentConfig, NetworkMode, NetworkPolicy  # noqa: E402
 from harbor.models.trial.paths import TrialPaths  # noqa: E402
-from rsiplat.harbor_environments import brainbox as module  # noqa: E402
-from rsiplat.sandboxes.brainbox import BrainboxClient  # noqa: E402
+from multivac_rsi.harbor_environments import brainbox as module  # noqa: E402
+from multivac_rsi.sandboxes.brainbox import BrainboxClient  # noqa: E402
 
 DOCKERFILE = b"FROM base\nWORKDIR /app\n"
 IMAGE = "registry.example/task@sha256:" + "b" * 64

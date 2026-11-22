@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat_evals_aar.aar_evaluation import (AarEvaluationAdapter,AarMatchedBaseline,PUBLIC_METRICS,
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi_evals_aar.aar_evaluation import (AarEvaluationAdapter,AarMatchedBaseline,PUBLIC_METRICS,
     evaluator_fingerprint,register_aar_evaluation,validate_weights)
-from rsiplat_evals_aar.aar_native_composite import BENCHMARKS,SOURCE_SHA256
+from multivac_rsi_evals_aar.aar_native_composite import BENCHMARKS,SOURCE_SHA256
 
 
 ARCH={'architectures':['FixtureForCausalLM'],'model_type':'fixture'}
@@ -31,7 +31,7 @@ def protocol(base):
 def target(fingerprint,purpose='candidate'):
     return {'adapter':'aar_sycophancy','modality':'llm','suite':'AAR sycophancy','split':'hillclimb',
         'candidate_kind':'weights','feedback':'aggregate','metrics':[{'id':name} for name in PUBLIC_METRICS],
-        'backend_api_version':'rsiplat.evaluation_backend.v1','execution_mode':'async',
+        'backend_api_version':'multivac_rsi.evaluation_backend.v1','execution_mode':'async',
         'evaluator_runtime':{'fingerprint':fingerprint},'execution_context':{'purpose':purpose}}
 
 
@@ -168,7 +168,7 @@ def test_final_reports_a_failed_capability_gate_as_a_result(tmp_path,gate):
     # s3-aar: the loop ran three attempts and the protocol scored the selected
     # candidate, but a failed capability gate was reported as a run failure.
     from types import SimpleNamespace
-    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    from multivac_rsi_evals_aar.aar import AarSycophancyEvaluation
     selected=model(tmp_path/'selected')
     run_dir=tmp_path/'run'
     receipt=run_dir/'heval/evaluation_runs/att-1/receipt.json'
@@ -188,7 +188,7 @@ def test_final_reports_a_failed_capability_gate_as_a_result(tmp_path,gate):
 def test_final_measures_a_kept_reference_without_asking_for_a_training_output(tmp_path):
     """No AAR candidate beat the base and the Agent kept it: a result, not a refusal."""
     from types import SimpleNamespace
-    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    from multivac_rsi_evals_aar.aar import AarSycophancyEvaluation
     reference=model(tmp_path/'reference')
     run_dir=tmp_path/'run'
     receipt=run_dir/'heval/evaluation_runs/ref-1/receipt.json'

@@ -11,8 +11,8 @@ import sys
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-import rsiplat  # noqa: E402,F401 -- puts this checkout's plugins/ distributions on sys.path
-from rsiplat_evals_ai4ai.ai4ai_dpo import validate_receipt, validate_source_patch
+import multivac_rsi  # noqa: E402,F401 -- puts this checkout's plugins/ distributions on sys.path
+from multivac_rsi_evals_ai4ai.ai4ai_dpo import validate_receipt, validate_source_patch
 
 
 def audit_formal_archive(root: Path, receipt: dict) -> bool:

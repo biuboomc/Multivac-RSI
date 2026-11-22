@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.task_setups.configured import _check_evaluator_env
+from multivac_rsi.task_setups.configured import _check_evaluator_env
 
 REPO = Path(__file__).parents[1]
 FRAGMENT = REPO / "examples/config_fragments/evaluation_web_access.json"

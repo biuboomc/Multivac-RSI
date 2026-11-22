@@ -17,7 +17,7 @@ my_task/
 ## Load
 
 ```bash
-python -c "from rsiplat.task_package import load_task_package; \
+python -c "from multivac_rsi.task_package import load_task_package; \
 print(load_task_package('examples/task_packages/demo_control').agent.to_dict()['package_id'])"
 ```
 

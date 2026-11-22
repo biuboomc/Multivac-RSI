@@ -5,7 +5,7 @@
   "task_spec": "task_spec.json",
   "opening_brief": "opening_brief.md",
   "evaluation_config": {
-    "schema_version": "rsiplat.evaluation_config.v1",
+    "schema_version": "multivac_rsi.evaluation_config.v1",
     "config_id": "framework-task-group",
     "benchmark": "tasks of an adapted evaluation framework, named by the run configuration",
     "ownership": "agent_owned",
@@ -16,7 +16,7 @@
       {
         "id": "framework-tasks",
         "adapter": "lm_eval_harness",
-        "backend_api_version": "rsiplat.evaluation_backend.v1",
+        "backend_api_version": "multivac_rsi.evaluation_backend.v1",
         "execution_mode": "async",
         "required_capabilities": [
           "asynchronous"

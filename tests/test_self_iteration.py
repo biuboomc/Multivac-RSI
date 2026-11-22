@@ -3,10 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import self_iteration
-from rsiplat.artifacts import path_identity
-from rsiplat.generation import GenerationRegistry
-from rsiplat.run_config import RunConfig
+from multivac_rsi import self_iteration
+from multivac_rsi.artifacts import path_identity
+from multivac_rsi.generation import GenerationRegistry
+from multivac_rsi.run_config import RunConfig
 from test_run_config import setup_config
 
 SKILL = "---\nname: careful-answers\ndescription: Answer multiple-choice questions.\n---\nCheck each option.\n"
@@ -270,7 +270,7 @@ def test_run_config_expands_generation_placeholders_and_requires_managed_driver(
 
 
 def test_main_path_hooks_accept_the_frozen_run_config_state(tmp_path):
-    from rsiplat.config_snapshot import thaw_json
+    from multivac_rsi.config_snapshot import thaw_json
     path, raw = setup_config(tmp_path)
     model = _model(tmp_path / "model")
     _harness(tmp_path / "harness0")
@@ -378,7 +378,7 @@ def _chain_config(tmp_path, generations, mode="always", on_not_promoted=None):
 
 def _fake_generation(tmp_path, promote_until):
     """A configured run of one generation: begin, edit the harness, promote."""
-    from rsiplat.config_snapshot import thaw_json
+    from multivac_rsi.config_snapshot import thaw_json
     seen = []
 
     def run(config, *, adapter_registry=None, resume=None):
@@ -398,7 +398,7 @@ def _fake_generation(tmp_path, promote_until):
 
 
 def test_a_run_iterates_its_generations_without_another_launch(tmp_path, monkeypatch):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     config = _chain_config(tmp_path, 3)
     run, seen = _fake_generation(tmp_path, promote_until=99)
     monkeypatch.setattr(run_config, "_run_from_config", run)
@@ -416,7 +416,7 @@ def test_a_run_iterates_its_generations_without_another_launch(tmp_path, monkeyp
 
 
 def test_the_chain_stops_at_the_first_generation_without_promotion(tmp_path, monkeypatch):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     config = _chain_config(tmp_path, 5)
     run, seen = _fake_generation(tmp_path, promote_until=2)
     monkeypatch.setattr(run_config, "_run_from_config", run)
@@ -431,7 +431,7 @@ def test_the_chain_stops_at_the_first_generation_without_promotion(tmp_path, mon
 
 
 def test_a_failed_generation_is_recorded_and_stops_the_chain(tmp_path, monkeypatch):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     config = _chain_config(tmp_path, 3)
     run, _ = _fake_generation(tmp_path, promote_until=RuntimeError("worker lost"))
     monkeypatch.setattr(run_config, "_run_from_config", run)
@@ -445,7 +445,7 @@ def test_a_failed_generation_is_recorded_and_stops_the_chain(tmp_path, monkeypat
 
 
 def test_a_chain_needs_promotion_and_is_not_resumed(tmp_path):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     with pytest.raises(ValueError, match="requires a promotion mode"):
         _chain_config(tmp_path / "a", 2, mode="never")
     for value in (0, True, 1.5):
@@ -460,7 +460,7 @@ def test_a_chain_needs_promotion_and_is_not_resumed(tmp_path):
 
 def _scored_generation(tmp_path, promotes):
     """A configured after_final generation whose candidate beats its generation or not, per slot."""
-    from rsiplat.config_snapshot import thaw_json
+    from multivac_rsi.config_snapshot import thaw_json
     seen = []
 
     def run(config, *, adapter_registry=None, resume=None):
@@ -485,7 +485,7 @@ def _lineage(run_dir):
 
 
 def test_a_chain_continues_from_the_incumbent_after_a_rejected_generation(tmp_path, monkeypatch):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     config = _chain_config(tmp_path, 4, mode="after_final", on_not_promoted="continue_from_incumbent")
     run, seen = _scored_generation(tmp_path, [True, False, True, False])
     monkeypatch.setattr(run_config, "_run_from_config", run)
@@ -525,12 +525,12 @@ def test_a_chain_continues_from_the_incumbent_after_a_rejected_generation(tmp_pa
     last = _lineage(root / "gen3")
     assert last["parent"]["run_dir"] == gen(2) and last["parent"]["promoted"] is True and last["depth"] == 2
     assert (root / "gen2/self_iteration/generation/harness/AGENTS.md").read_text() == "Slot 2 instructions."
-    from rsiplat.run_result import bottom_run
+    from multivac_rsi.run_result import bottom_run
     assert bottom_run(config.run_dir)[0] == root / "gen2"
 
 
 def test_a_rejected_first_generation_retries_from_the_chain_start(tmp_path, monkeypatch):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     config = _chain_config(tmp_path, 3, mode="after_final", on_not_promoted="continue_from_incumbent")
     run, seen = _scored_generation(tmp_path, [False, True, False])
     monkeypatch.setattr(run_config, "_run_from_config", run)
@@ -545,7 +545,7 @@ def test_a_rejected_first_generation_retries_from_the_chain_start(tmp_path, monk
 
 
 def test_a_chain_refuses_a_parent_that_did_not_promote(tmp_path, monkeypatch):
-    from rsiplat import run_config
+    from multivac_rsi import run_config
     config = _chain_config(tmp_path, 3, mode="after_final", on_not_promoted="continue_from_incumbent")
     run, _ = _scored_generation(tmp_path, [True, True, True])
     monkeypatch.setattr(run_config, "_run_from_config", run)

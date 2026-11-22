@@ -4,13 +4,13 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from rsiplat.monitor import Monitor, payload_digest
+from multivac_rsi.monitor import Monitor, payload_digest
 
 import pytest
 
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import _SOURCE_FILES
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import _SOURCE_FILES
 from test_ai4ai_dpo_evaluation import PACKAGE, patch, receipt
 from rjob_site import rjob_site
 from site_examples import example
@@ -55,8 +55,8 @@ def setup(tmp_path, *, replay_budget=None):
 
 
 def test_formal_compute_uses_run_selected_external_factory(tmp_path):
-    from rsiplat.compute.resolver import ComputeBackendResolver
-    from rsiplat.compute.backend import NetworkMode
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.backend import NetworkMode
     task = setup(tmp_path)
     calls = []
     backend = SimpleNamespace(capabilities=lambda: SimpleNamespace(protected_runtime=True,
@@ -77,10 +77,10 @@ def test_preparation_freezes_source_without_research_or_private_assets(tmp_path)
     assert package.host.run_intent.evaluation["execution_mode"] == "async"
     assert package.host.run_intent.candidate_kind == "source_patch"
     assert package.host.run_intent.evaluation["candidate_kind"] == "source_patch"
-    from rsiplat.compute.lease import Role
+    from multivac_rsi.compute.lease import Role
     assert package.task_spec.roles[Role.DEPLOY] == load_task_package(PACKAGE).task_spec.roles[Role.DEPLOY]
     inventory = json.loads((stage / ".rsi/inventory.json").read_text())
-    from rsiplat.runner.main import select_loop_mode
+    from multivac_rsi.runner.main import select_loop_mode
     assert select_loop_mode(inventory) == "agent_owned"
     assert inventory["iteration_stop"] == dict(package.host.run_intent.stop)
     public = "".join(p.read_text() for p in stage.rglob("*") if p.is_file())
@@ -147,7 +147,7 @@ def test_instruction_identity_changes_frozen_evaluator_protocol(tmp_path):
 
 def _with_stop(package, stop):
     from dataclasses import replace
-    from rsiplat.run_intent import from_mapping
+    from multivac_rsi.run_intent import from_mapping
     raw = package.host.run_intent.to_dict()
     # Under the canonical key, because ``to_dict`` wrote it there; the older
     # ``stop`` spelling set beside it is two budgets in one record, refused.
@@ -167,10 +167,10 @@ def test_missing_resource_budget_rejected_without_inventing_attempt_limit(tmp_pa
 @pytest.mark.parametrize("stop", [None, {"mode": "agent_decides"}, {"mode": "wall_time", "wall_s": 600}])
 def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, monkeypatch, stop):
     from dataclasses import replace
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.compute.backend import NetworkMode
-    from rsiplat.compute.lease import Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.backend import NetworkMode
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.host import Host
     resources = {"wall_s": 250000, "gpu_s": 225000, "lease_count": 24} if stop else None
     task = setup(tmp_path, replay_budget=resources)
     package = load_task_package(PACKAGE)
@@ -181,7 +181,7 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
     original_capabilities = formal_backend.capabilities()
     formal_backend.capabilities = lambda: replace(original_capabilities, protected_runtime=True,
         network_modes=frozenset({NetworkMode.OPEN, NetworkMode.NONE}))
-    monkeypatch.setattr("rsiplat.compute.backends.get_backend", lambda *args, **kw: formal_backend)
+    monkeypatch.setattr("multivac_rsi.compute.backends.get_backend", lambda *args, **kw: formal_backend)
     package = task.prepare_package(package)
     calls = []
     class Runner:
@@ -192,7 +192,7 @@ def test_worker_binding_uses_distinct_workroots_and_starts_no_replay(tmp_path, m
             calls.append("verify_only")
         def __call__(self, *args):
             raise AssertionError("binding must not start research or baseline scoring")
-    monkeypatch.setattr("rsiplat_evals_ai4ai.ai4ai_dpo_lease.Ai4aiDpoLeaseRunner", Runner)
+    monkeypatch.setattr("multivac_rsi_evals_ai4ai.ai4ai_dpo_lease.Ai4aiDpoLeaseRunner", Runner)
     host = Host.from_task_package(package, agent_backend, tmp_path / "run", defer_evaluation=True)
     agent_mount = host.run_dir / 'agent-owned'
     agent_mount.mkdir()
@@ -261,7 +261,7 @@ def test_invalid_replay_resources_fail_before_worker_or_staging(tmp_path, resour
 
 
 def test_explicit_resources_override_attempt_estimate_without_changing_stop(tmp_path):
-    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import replay_budget_spec
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import replay_budget_spec
     resources = {"wall_s": 250000, "gpu_s": 225000, "lease_count": 24}
     task = setup(tmp_path, replay_budget=resources)
     original = load_task_package(PACKAGE)
@@ -338,7 +338,7 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     def verify(root, selected_sha, baseline, chosen, **kwargs):
         verified.append((selected_sha, baseline["score"], chosen["score"]))
         return {"baseline": {"ok": True}, "candidate": {"ok": True}}
-    monkeypatch.setattr("rsiplat_evals_ai4ai.ai4ai_dpo_provenance.audit_final_replays", verify)
+    monkeypatch.setattr("multivac_rsi_evals_ai4ai.ai4ai_dpo_provenance.audit_final_replays", verify)
     run = tmp_path / "run"
     (run / "control/task").mkdir(parents=True)
     host = SimpleNamespace(run_dir=run, resumed=False,
@@ -371,7 +371,7 @@ def test_fixed_formal_uses_only_the_frozen_agent_selection(tmp_path, monkeypatch
     assert not (run / "final_evaluation").exists()
     assert (run / "control/practice_carryover.json").is_file()
     assert result["practice_carryover"]["report"] == "control/practice_carryover.json"
-    from rsiplat.run_result import _held_out, _Paths
+    from multivac_rsi.run_result import _held_out, _Paths
     held = _held_out(run, result, _Paths(run))
     assert held["root"] == "formal_evaluation"
     assert held["selected"] is not None or held["baselines"]

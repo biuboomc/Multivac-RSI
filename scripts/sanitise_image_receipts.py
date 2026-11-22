@@ -34,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from rsiplat import library_catalog  # noqa: E402
+from multivac_rsi import library_catalog  # noqa: E402
 
 ROOT = Path(__file__).parents[1]
 SITE = ROOT / "examples/sites/pjlab_h_cluster.json"

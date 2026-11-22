@@ -14,8 +14,8 @@ import sys
 
 import pytest
 
-from rsiplat.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
-from rsiplat_evals_frameworks.promptfoo import (REPORTED, WORKER_SHA256, PromptfooAdapter,
+from multivac_rsi.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
+from multivac_rsi_evals_frameworks.promptfoo import (REPORTED, WORKER_SHA256, PromptfooAdapter,
                                           PromptfooConfigurationError, candidate_digest,
                                           protocol_fingerprint, read_prompts)
 

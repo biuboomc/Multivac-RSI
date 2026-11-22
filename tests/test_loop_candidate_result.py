@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.eval_broker import EvalBrokerError
-from rsiplat.loop_host import StopLap, candidate_evaluated
+from multivac_rsi.eval_broker import EvalBrokerError
+from multivac_rsi.loop_host import StopLap, candidate_evaluated
 
 
 class Journal:

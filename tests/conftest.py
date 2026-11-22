@@ -8,9 +8,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))  # for `fakes`
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.spec import (
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.spec import (
     BudgetSpec,
     ComputeMode,
     FeedbackGranularity,
@@ -28,11 +28,11 @@ def _register_harness_double(monkeypatch):
     """Expose the test-only ``double`` adapter next to the real engines.
 
     One registration in the one registry.  It used to take three -- the
-    engine table, the copy of it in ``rsiplat.runner``, and the set of
+    engine table, the copy of it in ``multivac_rsi.runner``, and the set of
     engines that are seeded platform skills -- because those were separate
     statements of the same thing.
     """
-    from rsiplat.harness_engine import harness_engine_classes
+    from multivac_rsi.harness_engine import harness_engine_classes
 
     monkeypatch.setitem(harness_engine_classes(), DOUBLE_ENGINE, DoubleHarness)
 

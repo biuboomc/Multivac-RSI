@@ -37,7 +37,7 @@
   "primary_object": "epfl6.solver",
   "objects": [
     {
-      "schema_version": "rsiplat.improvement_object.v1",
+      "schema_version": "multivac_rsi.improvement_object.v1",
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
@@ -89,7 +89,7 @@
      "source": "examples/task_packages/epfl_lut6_synthesis/monitor_rules.json"}
   ],
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "note": "one operation at the change fill, covering three positions. OPRO's own baseline evaluation, its re-ranking selection and its probe evaluations all happen inside it, so it does observe and does experiment -- as one unit of work, which is what covers says. It is allowed to say so only because it is answerable for each covered position through a declared output: selection is the re-ranked history it chose from, probe_scores is the unbilled measurement it took, candidate is what it promoted. So the positions it covers are not free, the agent is not also run for them, and the ledger can still say which position was satisfied by what. Before covers existed the only thing this configuration could do was leave observe and experiment empty, which read as 'nobody does this'. All six positions are now declared: opro's covers accounts for three, two hold the absorb operations, and the two connections OPRO does nothing at say nobody and why.",
     "positions": {
       "observe->change": {"nobody": "selection, proposal and memory are all inside one evolve(), so the hand-off from having observed to deciding what to change happens inside that call rather than between two positions it already covers."},

@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/roadef2026_segment_routing",
   "run_dir": "{site:rsi_root}/runs/val-tasr26-flashrsi-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -162,7 +162,7 @@
           "candidate_kind": "solver_program",
           "source": "/workspace/mount_space/solver",
           "scratch": "/workspace/mount_space/scratch",
-          "submission": "rsiplat eval submit-attempt --kind solver_program --path solver --async"
+          "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
         }
       },
       "workspace": {
@@ -190,7 +190,7 @@
       },
       "monitor_rules": {
         "user": {
-          "schema_version": "rsiplat.monitor_rules.v1",
+          "schema_version": "multivac_rsi.monitor_rules.v1",
           "reviews": [
             {
               "name": "declared-change-substance",
@@ -205,7 +205,7 @@
       },
       "invocation_levels": [
         {
-          "schema_version": "rsiplat.eval_levels.v1",
+          "schema_version": "multivac_rsi.eval_levels.v1",
           "name": "probe",
           "receipt_root": "probe_evaluation",
           "openness": {
@@ -249,7 +249,7 @@
     }
   },
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "rounds": 3,
     "driver": {
       "kind": "openai_compatible",
@@ -269,7 +269,7 @@
       "change": [
         {
           "name": "evolve",
-          "plugin": "evolve = rsiplat.loop_operations.flashrsi:evolve",
+          "plugin": "evolve = multivac_rsi.loop_operations.flashrsi:evolve",
           "outputs": [
             "population",
             "candidate",

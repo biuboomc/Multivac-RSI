@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "demo-control",
   "benchmark": "Platform control smoke",
   "ownership": "agent_owned",

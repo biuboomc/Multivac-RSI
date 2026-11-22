@@ -15,13 +15,13 @@ test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/chord
 test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/pi-agent-core
 test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/pi-ai
 test -d docker/agent-runner/vendor/pi/node_modules/@earendil-works/pi-tui
-WHL=$(ls docker/agent-runner/wheels/rsiplat-*.whl 2>/dev/null | head -1 || true)
+WHL=$(ls docker/agent-runner/wheels/multivac_rsi-*.whl 2>/dev/null | head -1 || true)
 if [[ -z "${WHL}" ]]; then
-  echo "missing docker/agent-runner/wheels/rsiplat-*.whl" >&2
+  echo "missing docker/agent-runner/wheels/multivac_rsi-*.whl" >&2
   exit 2
 fi
-sudo -n docker build --network=host -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
-sudo -n docker run --rm --entrypoint bash rsiplat-agent-runner:full -c \
+sudo -n docker build --network=host -f docker/agent-runner/Dockerfile --target full -t multivac-rsi-agent-runner:full .
+sudo -n docker run --rm --entrypoint bash multivac-rsi-agent-runner:full -c \
   'export PATH=/opt/harness/bin:$PATH LD_LIBRARY_PATH=/opt/harness/lib:${LD_LIBRARY_PATH:-}
    ls /opt/harness/pi/node_modules/@earendil-works
    test -f /opt/harness/lib/libatomic.so.1

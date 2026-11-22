@@ -1,9 +1,9 @@
 # The improvement loop, divided into positions
 
-`src/rsiplat/loop_structure.py` declares the positions,
-`src/rsiplat/loop_runner.py` executes them, `run_config.py` lets an ordinary
-configured run carry one, and `src/rsiplat/loop_operations/layer.py` is the
-one algorithm object this distribution registers in `rsiplat.loop_operations`.
+`src/multivac_rsi/loop_structure.py` declares the positions,
+`src/multivac_rsi/loop_runner.py` executes them, `run_config.py` lets an ordinary
+configured run carry one, and `src/multivac_rsi/loop_operations/layer.py` is the
+one algorithm object this distribution registers in `multivac_rsi.loop_operations`.
 Tests: `tests/test_loop_structure.py`, `tests/test_loop_runner.py`,
 `tests/test_run_config.py`.
 
@@ -170,12 +170,12 @@ an agent layer above a running loop does.
 one operation.
 
 **`layers.py` no longer exists.** The algorithm half of it is
-`src/rsiplat/loop_operations/layer.py`, the one entry this distribution
-registers in `rsiplat.loop_operations`: `declare()` renders a configured stack
+`src/multivac_rsi/loop_operations/layer.py`, the one entry this distribution
+registers in `multivac_rsi.loop_operations`: `declare()` renders a configured stack
 as nested `LoopStructure`s, and the coordinator executes **one lap of its own
 level** per round boundary, so a boundary is the `experiment->observe` step of
 a declared cycle rather than a mechanism of its own. What stayed, as
-`src/rsiplat/layer_link.py`, is the part that is not an algorithm: the wire
+`src/multivac_rsi/layer_link.py`, is the part that is not an algorithm: the wire
 protocol between a run and the run above it, installing a harness into a bound
 workspace, and the ssh grants. The table at the end of this document records
 what that convergence moved and the one thing it could not.
@@ -273,7 +273,7 @@ the code named after either — is a test:
 | `covers` | which positions this one operation is answerable for, and through which outputs — the coarse-grained case |
 | `fanout` | "do this step once for each of N candidates" — concurrent siblings |
 | `placement` | `inline` or `process`; where a step runs is a property of the step |
-| `declared_by` | which party supplied it, for `rsiplat.declarations` |
+| `declared_by` | which party supplied it, for `multivac_rsi.declarations` |
 
 ## A coarse-grained algorithm is a designed case
 
@@ -318,8 +318,8 @@ without those two outputs it would not be allowed to claim the two positions.
 
 ## Something executes it
 
-`rsiplat.loop_runner` is what nothing was: it resolves every operation the
-structure names in `OPERATION_GROUP` (`rsiplat.loop_operations`) through
+`multivac_rsi.loop_runner` is what nothing was: it resolves every operation the
+structure names in `OPERATION_GROUP` (`multivac_rsi.loop_operations`) through
 `plugin_reference`, nested cycles included, before the first lap; orders the
 steps by `CYCLE_ORDER`; hands each one its declared inputs; refuses a step whose
 declared outputs did not come back; credits each covered position; and executes
@@ -340,7 +340,7 @@ Three things the runner refuses rather than silently accepts:
 | --- | --- |
 | `fanout` above 1 | refused — `Step.id` has no coordinate for the *n*-th sibling, so every sibling would record the same `produced_by` |
 | the non-inline placement | refused — implemented nowhere, and accepting it would claim a capability that does not exist |
-| a `HUMAN` or `AGENT` position | executed through `rsiplat.human_step` when a desk is given; recorded as **not performed** when it is not, and credited with nothing |
+| a `HUMAN` or `AGENT` position | executed through `multivac_rsi.human_step` when a desk is given; recorded as **not performed** when it is not, and credited with nothing |
 
 And `StopLap` is how a host ends a lap that is already settled — a guardrail
 that refuses a candidate before it is evaluated — with the steps that did run
@@ -467,12 +467,12 @@ where the name came from.
 
 ### Two adapted competitor algorithms, deliberately not registered
 
-`src/rsiplat/loop_operations/rsihub.py`, `flashrsi.py` and `part_edit.py` are
+`src/multivac_rsi/loop_operations/rsihub.py`, `flashrsi.py` and `part_edit.py` are
 RSIHub's nine stages, FlashRSI's single coarse `evolve`, and the part-editing
 step both needed and neither should state twice (a part is often a *directory*,
 so an operation staging one text file would stage something unrunnable). They
 are **not registered as entry points**, because `pyproject.toml`'s comment on
-the `rsiplat.loop_operations` group says that group is meant to stay empty --
+the `multivac_rsi.loop_operations` group says that group is meant to stay empty --
 the platform provides the pipeline, not the methods -- and an adapted competitor
 algorithm is exactly a method. The two configurations name the code by
 importable attribute instead, which `plugin_reference` already supports. The
@@ -532,8 +532,8 @@ the one thing it could not:
 | a layer is a child run (`child_runs`, `base_config` / `base_patch`) | the child run is still how the layer below is executed, and it is now **declared** as a `newloop` operation covering the upper change and experiment fills. The nested cycle a layer run *executes* is `LoopStructure.empty()` (`own_level()`), because the lap of the layer below is walked in that layer's own process; what it produced arrives through `available` |
 | `BUILTIN_ACTIVATIONS` decide at `layer_boundary_held` on a view keyed by `round` | they decide inside the registered operation, at the `experiment->observe` step, on the same widened view — whose `step` is now the lap's own `Step.id`, `L2/round/3/experiment->observe/0` |
 | `activations.jsonl` is the layer's own journal | unchanged, and `LapOutcome.to_dict()` now carries, per boundary, the steps, what each was handed, and which positions it satisfied |
-| an entry in `rsiplat.task_evaluations` that evaluates nothing | kept as the **selection** a layered configuration has always written, so a configuration that ran before still expresses the same experiment. It holds no layering logic: it calls `declare()` and hands the result to the algorithm object |
-| its own entry-point group `rsiplat.layer_activations` | the algorithm's own selection point, read additively, and still not declared by the platform's `pyproject.toml` — which it never was |
+| an entry in `multivac_rsi.task_evaluations` that evaluates nothing | kept as the **selection** a layered configuration has always written, so a configuration that ran before still expresses the same experiment. It holds no layering logic: it calls `declare()` and hands the result to the algorithm object |
+| its own entry-point group `multivac_rsi.layer_activations` | the algorithm's own selection point, read additively, and still not declared by the platform's `pyproject.toml` — which it never was |
 
 **The one thing that could not move is the recursion being inside one lap.** A
 layer stack is one operating-system process per layer: L(k-1) has its own
@@ -546,7 +546,7 @@ for avoiding.
 Whether layering **helps** is a separate and open question. None of the above
 is evidence about it.
 
-**One of the three performers is now executed.** `rsiplat/human_step.py` runs a
+**One of the three performers is now executed.** `multivac_rsi/human_step.py` runs a
 position whose performer is `HUMAN` — it opens the request where a person or an
 external system can reach it, waits to a configurable deadline, and records
 `returned`, `declined` or `unreturned`. It accepts an `AGENT` position too, and
@@ -584,7 +584,7 @@ claimed until 2026-11-04. It is kept so existing configurations still
 deserialise.
 
 The test that guards this used to assert only that no module under
-`src/rsiplat/` other than `loop_structure.py` mentions the name `Placement`.
+`src/multivac_rsi/` other than `loop_structure.py` mentions the name `Placement`.
 That is still true and still asserted, but it never carried the weight it
 looked like it carried: `loop_runner` reads `operation.placement.value` without
 naming the class, so the name count was satisfied while the runner was already

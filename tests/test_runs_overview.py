@@ -17,12 +17,12 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import runs as runs_module
-from rsiplat import runs_web
-from rsiplat.run_compare import TaskRollup
-from rsiplat.run_facts import summary_steps
-from rsiplat.runs import ScanGuard, cache_home, lock_path
-from rsiplat.runs_web import Catalog, serve, token_limit
+from multivac_rsi import runs as runs_module
+from multivac_rsi import runs_web
+from multivac_rsi.run_compare import TaskRollup
+from multivac_rsi.run_facts import summary_steps
+from multivac_rsi.runs import ScanGuard, cache_home, lock_path
+from multivac_rsi.runs_web import Catalog, serve, token_limit
 from tests.test_activity import archive, journal, pi_records
 from tests.test_runs_web import a_run, fetch
 
@@ -247,7 +247,7 @@ def test_the_lock_lives_in_the_console_s_cache_and_never_on_the_volume(counted, 
     xdg = tmp_path / "xdg"
     for where in (runs, store):
         assert not str(xdg).startswith(str(where)) and not str(where).startswith(str(xdg))
-    assert lock_path(runs, store).parent == cache_home() == xdg / "rsiplat"
+    assert lock_path(runs, store).parent == cache_home() == xdg / "multivac-rsi"
     # Whether or not a cache file was given: a catalog without one still locks there.
     catalog = Catalog(runs, store, cache=None)
     catalog.guard.scan_class = CountedScan

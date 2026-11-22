@@ -1,8 +1,8 @@
 import os
 from pathlib import Path
 import pytest
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.candidate import ArtifactRef
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.candidate import ArtifactRef
 
 
 def _link(source, target):

@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import plugin_reference
-from rsiplat.plugin_reference import ConfiguredEntry
-from rsiplat.task_evaluation import (ENTRY_POINT_GROUP, ROLES, SCORER, SELECTION,
+from multivac_rsi import plugin_reference
+from multivac_rsi.plugin_reference import ConfiguredEntry
+from multivac_rsi.task_evaluation import (ENTRY_POINT_GROUP, ROLES, SCORER, SELECTION,
                                      check_entry_role, entry_role, registered_roles)
 
 #: The registered names that are not scorers. One, and it stays: every layered
@@ -36,7 +36,7 @@ def _declared(name, role):
     whose module is a dotted identifier, so composing one from the name
     silently produced an entry with no extras at all.
     """
-    return EntryPoint(name, "rsiplat.task_evaluations.layer:X [" + role + "]",
+    return EntryPoint(name, "multivac_rsi.task_evaluations.layer:X [" + role + "]",
                       ENTRY_POINT_GROUP)
 
 
@@ -45,7 +45,7 @@ def test_every_registered_evaluation_declares_one_known_role():
     not a table beside it. Before the roles were declared there was nothing to
     read and `registered_roles` raised."""
     roles = registered_roles()
-    assert roles, "the group resolves to nothing; src/rsiplat.egg-info may be missing or stale"
+    assert roles, "the group resolves to nothing; src/multivac_rsi.egg-info may be missing or stale"
     assert set(roles.values()) <= set(ROLES), sorted(set(roles.values()) - set(ROLES))
     entries = plugin_reference.installed(ENTRY_POINT_GROUP)
     assert len(roles) == len(entries)
@@ -56,7 +56,7 @@ def test_every_registered_evaluation_declares_one_known_role():
 def test_the_core_distribution_registers_no_scorer():
     """Every scorer is a plugin distribution's; the core keeps the selection only."""
     core = {entry.name for entry in plugin_reference.installed(ENTRY_POINT_GROUP)
-            if getattr(entry.dist, "name", None) == "rsiplat"}
+            if getattr(entry.dist, "name", None) == "multivac-rsi"}
     assert core == SELECTION_ENTRIES, sorted(core)
 
 
@@ -74,7 +74,7 @@ def test_the_role_matches_what_the_module_behind_it_does():
     refuses to score and the plugin claims no candidate, and no scorer does
     either. This is what keeps the declaration honest as the modules change.
     """
-    from rsiplat.task_evaluations.layer import LayerEvaluation, _NoEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation, _NoEvaluation
     assert LayerEvaluation.selection_free is True
     with pytest.raises(ValueError):
         _NoEvaluation().score(None, None, run_dir=None)
@@ -124,6 +124,6 @@ def test_a_role_is_not_a_feedback_declaration():
     it was constructed with -- `solver-checker` offers per-instance rows only
     for the splits it was given -- so no role implies a feedback mode and the
     vocabulary deliberately says nothing about one."""
-    from rsiplat.eval_broker import FEEDBACK_MODES
+    from multivac_rsi.eval_broker import FEEDBACK_MODES
     assert not set(ROLES) & FEEDBACK_MODES
     assert not any("feedback" in description for description in ROLES.values())

@@ -7,13 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.evaluation_backend import EvaluationCapabilityError
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.run_intent import from_mapping
-from rsiplat_evals_ai4ai.ai4ai_dpo import DpoProtocolError
-from rsiplat_evals_ai4ai.ai4ai_dpo_evaluation import NAME, evaluator_fingerprint, register_dpo_evaluation
-from rsiplat.task_package import load_task_package
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.evaluation_backend import EvaluationCapabilityError
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.run_intent import from_mapping
+from multivac_rsi_evals_ai4ai.ai4ai_dpo import DpoProtocolError
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_evaluation import NAME, evaluator_fingerprint, register_dpo_evaluation
+from multivac_rsi.task_package import load_task_package
 
 PACKAGE = Path(__file__).resolve().parents[1] / "examples/task_packages/ai4ai_dpo_preference_alignment"
 IMAGE = "registry/image@sha256:" + "a" * 64
@@ -39,7 +39,7 @@ def receipt(profile, phase):
 def configured(profile, runner):
     registry = default_evaluation_registry()
     fingerprint = register_dpo_evaluation(registry, runner=runner, profile=profile, image=IMAGE, protocol=PROTOCOL)
-    target = {"adapter": NAME, "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+    target = {"adapter": NAME, "backend_api_version": "multivac_rsi.evaluation_backend.v1", "execution_mode": "async",
               "required_capabilities": ["asynchronous"], "modality": "llm", "candidate_kind": "source_patch",
               "feedback": "aggregate", "split": "public128" if profile.raw["ai4ai_phase"] == "proxy" else "hidden413",
               "metrics": [{"id": profile.primary_metric, "public": True}], "evaluator_runtime": {"fingerprint": fingerprint}}
@@ -47,7 +47,7 @@ def configured(profile, runner):
 
 
 def test_compute_failure_is_infrastructure_without_automatic_replay(tmp_path):
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     private = 'cannot resolve interpreter /control/private-asset-path'
     calls = []
     def runner(*args):
@@ -69,8 +69,8 @@ def test_compute_failure_is_infrastructure_without_automatic_replay(tmp_path):
 
 
 def test_outer_evaluation_binds_frozen_patch_and_replay_token_before_runner(tmp_path):
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     profile=load_task_package(PACKAGE).primary_profile
     runner=object.__new__(Ai4aiDpoLeaseRunner)
     runner.host=SimpleNamespace(artifacts=ArtifactStore(tmp_path/'artifacts'),authority=SimpleNamespace(fingerprint='a'*64))
@@ -96,7 +96,7 @@ def test_outer_evaluation_binds_frozen_patch_and_replay_token_before_runner(tmp_
 
 
 def test_selected_proxy_backend_recovers_original_handle_without_scoring_again(tmp_path):
-    from rsiplat.evaluation_backend import _digest
+    from multivac_rsi.evaluation_backend import _digest
     profile=load_task_package(PACKAGE).primary_profile;calls=[]
     def score(*a,**kw):calls.append('score');return receipt(profile,'proxy')
     def restore_score(**kw):
@@ -107,7 +107,7 @@ def test_selected_proxy_backend_recovers_original_handle_without_scoring_again(t
     fingerprint=register_dpo_evaluation(registry,runner=runner,profile=profile,image=IMAGE,protocol=protocol)
     _,target=configured(profile,lambda *a:None)
     candidate=patch(tmp_path/'candidate.patch')
-    from rsiplat_evals_ai4ai.ai4ai_dpo import validate_source_patch
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo import validate_source_patch
     digest=validate_source_patch(candidate)
     target['evaluator_runtime']['fingerprint']=fingerprint;target['execution_context']={'candidate_sha256':digest}
     first=evaluation_backend_from_config(target,registry=registry)
@@ -127,9 +127,9 @@ def test_selected_proxy_backend_recovers_original_handle_without_scoring_again(t
 
 
 def test_real_runner_restore_validates_binding_before_original_training_collection(tmp_path):
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat_evals_ai4ai.ai4ai_dpo import validate_source_patch
-    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo import validate_source_patch
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     runner=object.__new__(Ai4aiDpoLeaseRunner);root=tmp_path/'host';root.mkdir()
     runner.host=SimpleNamespace(run_dir=root,artifacts=ArtifactStore(root/'artifacts'),resumed=False,
         authority=SimpleNamespace(fingerprint='a'*64))
@@ -165,8 +165,8 @@ def test_settled_formal_configuration_requires_original_score_collector():
 
 @pytest.mark.parametrize('label', ['setup', 'score setup'])
 def test_fixed_setup_failure_projects_infrastructure_without_rescoring(tmp_path, label):
-    from rsiplat.compute.lease import ExecResult
-    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from multivac_rsi.compute.lease import ExecResult
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     lease_runner = object.__new__(Ai4aiDpoLeaseRunner)
     lease_runner.host = SimpleNamespace(run_dir=tmp_path / 'private-replay')
     calls = []
@@ -192,8 +192,8 @@ def test_fixed_setup_failure_projects_infrastructure_without_rescoring(tmp_path,
 
 
 def test_training_failure_is_not_blanket_infrastructure(tmp_path):
-    from rsiplat.compute.lease import ExecResult
-    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+    from multivac_rsi.compute.lease import ExecResult
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
     runner = object.__new__(Ai4aiDpoLeaseRunner)
     runner.host = SimpleNamespace(run_dir=tmp_path)
     with pytest.raises(DpoProtocolError, match='train phase failed'):

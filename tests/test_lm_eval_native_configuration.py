@@ -4,8 +4,8 @@ import sys
 
 import pytest
 
-from rsiplat_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
-from rsiplat.monitor import payload_digest
+from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
+from multivac_rsi.monitor import payload_digest
 
 
 def target(**options):

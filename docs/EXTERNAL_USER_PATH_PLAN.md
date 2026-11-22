@@ -22,7 +22,7 @@ A 类是这条路的大头，而且**今天就能做**。把 A 类走完之后�
 ## 2. A 类：在本机容器里走完（可立即执行）
 
 容器要刻意**不带**本站点的任何东西：不挂 `/mnt/shared-storage-user`，不挂
-`~/.ssh`，不挂 `~/.config/rsiplat`，不设代理环境变量。镜像用一个干净的
+`~/.ssh`，不挂 `~/.config/multivac-rsi`，不设代理环境变量。镜像用一个干净的
 `python:3.12-slim`（或 `3.10`，与控制机一致），只把发布物的 `git archive HEAD`
 导出拷进去。
 
@@ -30,9 +30,9 @@ A 类是这条路的大头，而且**今天就能做**。把 A 类走完之后�
 
 | 级 | 做什么 | 通过的判据 | 预期会暴露什么 |
 |---|---|---|---|
-| A0 | 不给站点配置就 `rsiplat-run <config> --check` | 拒绝文本点出缺的站点字段名 | 占位符未绑定时的报错是否可操作 |
+| A0 | 不给站点配置就 `multivac-rsi-run <config> --check` | 拒绝文本点出缺的站点字段名 | 占位符未绑定时的报错是否可操作 |
 | A1 | `pip install -e .[dev]` | 退出 0 | 依赖集在干净环境里是否完整（本站点的 venv 是长期积累出来的） |
-| A2 | `python3 -m rsiplat.snapshot_metadata` | 生成 `src/rsiplat.egg-info` | 指南 §2 说它不能省；在干净环境里验证这句话 |
+| A2 | `python3 -m multivac_rsi.snapshot_metadata` | 生成 `src/multivac_rsi.egg-info` | 指南 §2 说它不能省；在干净环境里验证这句话 |
 | A3 | `python -m pytest` | 全绿 | 哪些测试偷偷依赖本机环境（站点 profile 发现、git 配置、`/data` 路径） |
 | A4 | 照 `examples/sites/example.json` 写一份假站点配置 | `--check` 与 `--check-plugins` 都成功 | 模板缺哪些字段、哪些字段其实是必填却没写在模板里 |
 | A5 | mock 后端单租约冒烟：申请 → 执行 → 拷贝 → 释放 | 租约收据四段时间都有值 | 后端契约在没有真调度器时是否自洽 |

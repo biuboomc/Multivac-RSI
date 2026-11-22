@@ -9,15 +9,15 @@ production adapters.
 
 | | |
 |---|---|
-| Module | `src/rsiplat/compute/backends/local.py` |
+| Module | `src/multivac_rsi/compute/backends/local.py` |
 | Role | Reference `ComputeBackend` that runs leases as local processes (no GPU, no Docker). |
 | Used by | Default Host wiring, `examples/toy_primes/`, most unit tests. |
 | Conformance | Included in `tests/conformance/test_backend_conformance.py` as `"local"`. |
 
 ```python
 from pathlib import Path
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
 
 backend = LocalProcessBackend(Path("units"))
 host = Host.create(task, backend, "runs/demo")
@@ -63,9 +63,9 @@ Beyond per-backend tests, call:
 
 ```python
 from pathlib import Path
-from rsiplat.conformance import assert_platform_conformance
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
+from multivac_rsi.conformance import assert_platform_conformance
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
 
 def host_factory(path: Path) -> Host:
     return Host.create(task, LocalProcessBackend(path / "units"), path / "run")

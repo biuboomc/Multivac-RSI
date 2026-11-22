@@ -38,14 +38,14 @@ def main() -> int:
     sys.path.insert(0, str(root / "src"))
     os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), os.environ.get("PYTHONPATH")]))
 
-    from rsiplat.agent_cli import ssh_setup
-    from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate
-    from rsiplat.budget import LedgerKind
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-    from rsiplat.compute.lease import Role
-    from rsiplat.host import Host
-    from rsiplat.site_profile import load_site, rjob_options
-    from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+    from multivac_rsi.agent_cli import ssh_setup
+    from multivac_rsi.agent_gate import AGENT_GATE_ENV, call_gate
+    from multivac_rsi.budget import LedgerKind
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.host import Host
+    from multivac_rsi.site_profile import load_site, rjob_options
+    from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
     site = load_site(args.site)
     rjob = rjob_options(site)
@@ -56,7 +56,7 @@ def main() -> int:
     if out.exists():
         raise SystemExit(f"{out} exists; pass a new --out")
     out.mkdir(parents=True)
-    os.environ["RSIPLAT_SSH_DIR"] = str(out / "agent-ssh")
+    os.environ["MULTIVAC_RSI_SSH_DIR"] = str(out / "agent-ssh")
     evidence: dict = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "image": image, "gpu": 0,
                       "mounts": [], "direct_ssh_port": rjob["direct_ssh_port"], "ok": False}
 
@@ -99,9 +99,9 @@ def main() -> int:
         payload = out / "blob.bin"
         payload.write_bytes(os.urandom(1_000_000))
         digest = hashlib.sha256(payload.read_bytes()).hexdigest()
-        scp = subprocess.run(["scp", "-F", str(cfg), str(payload), f"{target}:/tmp/rsiplat-direct-ssh.bin"],
+        scp = subprocess.run(["scp", "-F", str(cfg), str(payload), f"{target}:/tmp/multivac-rsi-direct-ssh.bin"],
                              capture_output=True, text=True, timeout=180)
-        check = ssh("sha256sum /tmp/rsiplat-direct-ssh.bin", text=True)
+        check = ssh("sha256sum /tmp/multivac-rsi-direct-ssh.bin", text=True)
         evidence["scp"] = {"rc": scp.returncode, "stderr": scp.stderr[-800:], "sha256_local": digest,
                            "sha256_remote": check.stdout.split()[:1]}
         if scp.returncode != 0 or check.stdout.split()[:1] != [digest]:

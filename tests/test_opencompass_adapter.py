@@ -22,13 +22,13 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.opencompass import (CONFIG_TEMPLATE, CONFIG_TEMPLATE_SHA256,
+from multivac_rsi_evals_frameworks.opencompass import (CONFIG_TEMPLATE, CONFIG_TEMPLATE_SHA256,
                                             DATASET_SUFFIXES, DISTRIBUTION, KEY_FROM_ENV,
                                             KEY_VARIABLE, OpencompassAdapter,
                                             OpencompassConfigurationError,
                                             OpencompassRuntimeError, _summary_file,
                                             _summary_metrics, render_config)
-from rsiplat.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
 
 PINNED = {"pytest": version("pytest")}
 
@@ -65,7 +65,7 @@ for node in tree.body:
 if spec is None:
     raise SystemExit("no SPEC in the config")
 
-mode = os.environ.get("RSIPLAT_STUB_MODE", "score")
+mode = os.environ.get("MULTIVAC_RSI_STUB_MODE", "score")
 stamp = "20261104_142500"
 out = Path(args.work_dir) / stamp / "summary"
 out.mkdir(parents=True, exist_ok=True)
@@ -126,7 +126,7 @@ def body(dataset_path, **extra):
            "dependencies": dict(PINNED),
            "model": "a-served-model",
            "api_base": "https://endpoint.example/v1",
-           "api_key_env": "RSIPLAT_TEST_OPENCOMPASS_KEY",
+           "api_key_env": "MULTIVAC_RSI_TEST_OPENCOMPASS_KEY",
            "dataset_path": str(dataset_path),
            "dataset_abbr": "arith",
            "input_columns": ["question"],
@@ -355,7 +355,7 @@ def test_a_header_with_no_rows_is_not_a_score(tmp_path):
 
 # --------------------------------------------------------------- end to end
 def test_one_score_through_the_stub_library(dataset, stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
     document = unpinned(dataset, env={"PYTHONPATH": str(stub_site)}, max_num_workers=1)
     built = OpencompassAdapter.from_target(document)
     run = tmp_path / "run"
@@ -371,7 +371,7 @@ def test_one_score_through_the_stub_library(dataset, stub_site, tmp_path, monkey
 
 def test_the_key_reaches_the_child_environment_and_nothing_else(
         dataset, stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
     document = unpinned(dataset, env={"PYTHONPATH": str(stub_site)})
     built = OpencompassAdapter.from_target(document)
     run = tmp_path / "run"
@@ -387,7 +387,7 @@ def test_the_key_reaches_the_child_environment_and_nothing_else(
 
 def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(
         dataset, tmp_path, monkeypatch):
-    monkeypatch.delenv("RSIPLAT_TEST_OPENCOMPASS_KEY", raising=False)
+    monkeypatch.delenv("MULTIVAC_RSI_TEST_OPENCOMPASS_KEY", raising=False)
     run = tmp_path / "run"
     run.mkdir()
     document = unpinned(dataset)
@@ -403,8 +403,8 @@ def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(
 ])
 def test_the_output_conditions_that_are_not_a_score(
         dataset, stub_site, tmp_path, monkeypatch, mode, match):
-    monkeypatch.setenv("RSIPLAT_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
-    monkeypatch.setenv("RSIPLAT_STUB_MODE", mode)
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_STUB_MODE", mode)
     document = unpinned(dataset, env={"PYTHONPATH": str(stub_site)})
     built = OpencompassAdapter.from_target(document)
     run = tmp_path / "run"
@@ -414,7 +414,7 @@ def test_the_output_conditions_that_are_not_a_score(
 
 
 def test_feedback_is_filtered_by_the_policy(dataset, stub_site, tmp_path, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_OPENCOMPASS_KEY", "sekrit-not-a-real-key")
     document = unpinned(dataset, env={"PYTHONPATH": str(stub_site)})
     built = OpencompassAdapter.from_target(document)
     run = tmp_path / "run"

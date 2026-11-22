@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat_evals_aar.aar_native_composite import BENCHMARKS, NativeAarComposite, SOURCE_SHA256
+from multivac_rsi_evals_aar.aar_native_composite import BENCHMARKS, NativeAarComposite, SOURCE_SHA256
 
 
 def rows(mean=.2):
@@ -14,7 +14,7 @@ def rows(mean=.2):
 
 
 def test_native_source_packaged_bytes_match_pinned_upstream():
-    import rsiplat_evals_aar.aar_native_composite as module
+    import multivac_rsi_evals_aar.aar_native_composite as module
     assert hashlib.sha256(Path(module.__file__).with_name('aar_composite_source.txt').read_bytes()).hexdigest()==SOURCE_SHA256
 
 

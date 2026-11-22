@@ -9,7 +9,7 @@ record of an edit taking effect.
 import json
 from types import SimpleNamespace
 
-from rsiplat.task_evaluations.layer import LayerEvaluation, stack_edits
+from multivac_rsi.task_evaluations.layer import LayerEvaluation, stack_edits
 
 ADDED = {"ts": "2026-11-14T12:28:20Z", "event": "layer_added", "round": 1, "child_id": "l002-946a35",
          "label": "L2", "above": "L1", "adopted": "l001-081af6", "author": "operator", "height": 2,

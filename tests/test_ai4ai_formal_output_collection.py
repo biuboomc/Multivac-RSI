@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat_evals_ai4ai.ai4ai_dpo import DpoProtocolError
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.compute.lease import LeaseSpec,Role,ExecResult,LeaseReceipt,LeaseState,Usage
-from rsiplat.spec import ComputeMode
+from multivac_rsi_evals_ai4ai.ai4ai_dpo import DpoProtocolError
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.compute.lease import LeaseSpec,Role,ExecResult,LeaseReceipt,LeaseState,Usage
+from multivac_rsi.spec import ComputeMode
 from host_operation_compute_fixture import ObservedHostComputeFixture
 
 
@@ -47,7 +47,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
         def wait(self,*args):return 'READY'
         def put(self,lease,ref,path):self.presents[path]=store.resolve(ref)
         def exec(self, lease, argv, timeout_s,env=None):
-            from rsiplat.training import TRAINING_BOOTSTRAP
+            from multivac_rsi.training import TRAINING_BOOTSTRAP
             if len(argv)>2 and argv[2]==TRAINING_BOOTSTRAP:
                 command=json.loads(self.presents[argv[-1]].read_text())['command']
                 argv=[*command[:-1],command[-1].replace('/job/workspace',str(work)).replace('/job/out',str(output))]
@@ -83,7 +83,7 @@ printf '{"offline":true,"steps_completed":1}\n' > "$OUTPUT_DIR/train_summary.jso
         assert proxy is None and store.resolve(artifact).read_bytes()==archive.read_bytes()
         assert summary == {'offline': True, 'steps_completed': 1}
         assert not (output/'checkpoint').exists()
-        from rsiplat.training import TrainingPlan
+        from multivac_rsi.training import TrainingPlan
         saved=TrainingPlan.from_dict(json.loads((runner.host.run_dir/'ai4ai_dpo_training/fixture/training_plan.json').read_text()))
         runner._fixed_training_refs=None
         restored=runner._training_plan(None,source,phase,'fixture',retained_inputs=saved.input_refs())

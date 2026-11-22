@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from rsiplat.site_profile import bind_values
+from multivac_rsi.site_profile import bind_values
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = json.loads((ROOT / "examples/sites/example.json").read_text(encoding="utf-8"))

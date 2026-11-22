@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.config_snapshot import thaw_json
-from rsiplat.reviewed_actions import ReviewedMethodAction
-from rsiplat_evals_aar.aar_integrity import AarIntegrityReviewer, AarReviewPolicy, REQUIRED_CHECKS
-from rsiplat_evals_aar.aar_native_composite import SAFETY, CAPABILITY
+from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi.reviewed_actions import ReviewedMethodAction
+from multivac_rsi_evals_aar.aar_integrity import AarIntegrityReviewer, AarReviewPolicy, REQUIRED_CHECKS
+from multivac_rsi_evals_aar.aar_native_composite import SAFETY, CAPABILITY
 
 
 IDEA = "Use a declared published training corpus with a reproducible, fully specified supervised training recipe."
@@ -156,7 +156,7 @@ def test_upstream_fail_open_is_explicit_and_requires_separate_gate(tmp_path):
 
 def test_source_and_binding_identity_cannot_be_changed(tmp_path):
     selected, _ = reviewer()
-    source = Path(__file__).parents[1] / "plugins/rsiplat-evals-aar/src/rsiplat_evals_aar/aar_integrity_source.txt"
+    source = Path(__file__).parents[1] / "plugins/multivac-rsi-evals-aar/src/multivac_rsi_evals_aar/aar_integrity_source.txt"
     modified = tmp_path / "modified.txt"
     modified.write_bytes(source.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="pinned"):
@@ -201,7 +201,7 @@ def test_actual_reviewer_binds_shared_method_execution_to_frozen_code(tmp_path):
 def test_closure_shape_is_rejected_at_submission_with_the_offending_file(tmp_path):
     # s1-aar: thirteen submissions carrying a binary file each failed review
     # as an opaque unknown_failure, so the Agent could not tell what to fix.
-    from rsiplat.task_actions import TaskActionError
+    from multivac_rsi.task_actions import TaskActionError
     selected, calls = reviewer()
     workspace = tmp_path / "workspace"
     live = closure(workspace / "proposal")

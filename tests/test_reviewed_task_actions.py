@@ -6,9 +6,9 @@ import threading
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.reviewed_actions import ReviewedMethodAction, ReviewVerdict
-from rsiplat.task_actions import TaskActionError, TaskActionRegistry
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.reviewed_actions import ReviewedMethodAction, ReviewVerdict
+from multivac_rsi.task_actions import TaskActionError, TaskActionRegistry
 
 
 def action(tmp_path, reviewer=None, executor=None, required_checks=('integrity',),resume_execution=None):
@@ -85,7 +85,7 @@ def test_running_execution_without_selected_recovery_still_refuses(tmp_path,monk
 
 
 def test_failed_recovery_observation_keeps_original_running_state_and_no_retry(tmp_path,monkeypatch):
-    from rsiplat.compute.backend import BackendObservationError
+    from multivac_rsi.compute.backend import BackendObservationError
     ack,_=retained_running_method(tmp_path,monkeypatch)
     def unavailable(*args):raise BackendObservationError('private original attachment unknown')
     resumed,_,_,_=action(tmp_path,resume_execution=unavailable)
@@ -101,13 +101,13 @@ def test_failed_recovery_observation_keeps_original_running_state_and_no_retry(t
 
 
 def test_temporary_resource_rejection_requires_explicit_agent_retry_with_frozen_bytes(tmp_path):
-    from rsiplat.compute.lease import LeaseRejected
+    from multivac_rsi.compute.lease import LeaseRejected
     seen=[]
     controller=None
     def executor(path,binding,protocol):
         seen.append((path/'run.py').read_text())
         if len(seen)==1:
-            from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+            from multivac_rsi.task_actions import TaskActionFailure,TaskActionPreExecutionError
             raise TaskActionPreExecutionError(TaskActionFailure('resource','resource_unavailable',True))
         return store.add_text(seen[-1],name='output.txt')
     controller,live,_calls,store=action(tmp_path,executor=executor)
@@ -126,7 +126,7 @@ def test_temporary_resource_rejection_requires_explicit_agent_retry_with_frozen_
 
 
 def test_permanent_policy_rejection_is_not_reexecuted(tmp_path):
-    from rsiplat.compute.lease import LeaseRejected
+    from multivac_rsi.compute.lease import LeaseRejected
     calls=[]
     def execute(*args):calls.append(True);raise LeaseRejected('private rule','policy')
     controller,_live,_calls,_store=action(tmp_path,executor=execute)
@@ -139,7 +139,7 @@ def test_permanent_policy_rejection_is_not_reexecuted(tmp_path):
 
 
 def test_typed_execution_failure_is_projected_without_logs_or_retry(tmp_path):
-    from rsiplat.task_actions import TaskActionExecutionError,TaskActionFailure
+    from multivac_rsi.task_actions import TaskActionExecutionError,TaskActionFailure
     calls=[]
     def execute(*args):
         calls.append(True)
@@ -157,7 +157,7 @@ def test_typed_execution_failure_is_projected_without_logs_or_retry(tmp_path):
 
 
 def test_late_resource_rejection_does_not_repeat_partial_execution(tmp_path):
-    from rsiplat.compute.lease import LeaseRejected
+    from multivac_rsi.compute.lease import LeaseRejected
     side_effects=[]
     def execute(*args):
         side_effects.append('work already started')
@@ -172,7 +172,7 @@ def test_late_resource_rejection_does_not_repeat_partial_execution(tmp_path):
 
 
 def test_retryable_failure_restores_without_resetting_attempt_count(tmp_path):
-    from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+    from multivac_rsi.task_actions import TaskActionFailure,TaskActionPreExecutionError
     def blocked(*args):raise TaskActionPreExecutionError(TaskActionFailure('resource','resource_unavailable',True))
     first,_live,_calls,_store=action(tmp_path,executor=blocked)
     ack=first.submit('proposal');wait(first,ack['method_id'])
@@ -190,7 +190,7 @@ def test_retryable_failure_restores_without_resetting_attempt_count(tmp_path):
 
 @pytest.mark.parametrize('change',['count','phase','checks'])
 def test_inconsistent_persisted_retry_cannot_execute(tmp_path,change):
-    from rsiplat.task_actions import TaskActionFailure,TaskActionPreExecutionError
+    from multivac_rsi.task_actions import TaskActionFailure,TaskActionPreExecutionError
     def blocked(*args):raise TaskActionPreExecutionError(TaskActionFailure('resource','resource_unavailable',True))
     first,_live,_calls,_store=action(tmp_path,executor=blocked)
     ack=first.submit('proposal');wait(first,ack['method_id'])
@@ -341,18 +341,18 @@ def test_unconfigured_approval_host_path_and_extra_execution_args_are_denied(tmp
 def test_gate_and_cli_use_configured_handler_and_do_not_allow_raw_train(tmp_path,monkeypatch,capsys):
     from dataclasses import replace
     from conftest import make_task
-    from rsiplat.agent_cli import main
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.compute.lease import Role
-    from rsiplat.agent_gate import AgentGateHandler
-    from rsiplat.host import Host
+    from multivac_rsi.agent_cli import main
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.agent_gate import AgentGateHandler
+    from multivac_rsi.host import Host
     controller,live,calls,store=action(tmp_path)
     registry=TaskActionRegistry({'reviewed_training':controller})
     task=replace(make_task(strict=False,train_gpu=0),agent_requestable=frozenset({Role.AGENT}))
     host=Host.create(task,LocalProcessBackend(tmp_path/'units'),tmp_path/'host')
     host.bind_task_actions(registry)
     handler=AgentGateHandler(host.agent_context().compute,gateway=host.gateway,task_actions=registry)
-    monkeypatch.setattr('rsiplat.agent_cli._call',lambda op,payload,**kw:handler.handle({'op':op,**payload}))
+    monkeypatch.setattr('multivac_rsi.agent_cli._call',lambda op,payload,**kw:handler.handle({'op':op,**payload}))
     try:
         assert main(['action','list'])==0;assert 'reviewed_training' in capsys.readouterr().out
         assert main(['action','submit','reviewed_training','--path','proposal','--request-id','cli-v1'])==0
@@ -372,9 +372,9 @@ def test_gate_and_cli_use_configured_handler_and_do_not_allow_raw_train(tmp_path
 @pytest.mark.parametrize('bind_before_gate',[True,False])
 def test_host_tcp_gate_preserves_actual_action_binding(tmp_path,bind_before_gate):
     from conftest import make_task
-    from rsiplat.agent_gate import call_gate
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.host import Host
+    from multivac_rsi.agent_gate import call_gate
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.host import Host
     controller,_,calls,_=action(tmp_path)
     registry=TaskActionRegistry({'reviewed_training':controller})
     host=Host.create(make_task(strict=False,train_gpu=0),LocalProcessBackend(tmp_path/'units'),tmp_path/'host')

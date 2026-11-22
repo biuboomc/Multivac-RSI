@@ -1,7 +1,7 @@
 import json
 import pytest
 from pathlib import Path
-from rsiplat.runner.engines import _dsh_file_tools_patch
+from multivac_rsi.runner.engines import _dsh_file_tools_patch
 
 
 def test_shell_composition_disables_native_file_plugin_without_changing_permission_policy(tmp_path):
@@ -24,7 +24,7 @@ def test_configured_shell_composition_reaches_sdk(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace, ModuleType
     from pathlib import Path
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     observed = {}
     class SDK:
         def __init__(self, **options): observed.update(options)
@@ -47,7 +47,7 @@ def test_configured_shell_composition_reaches_sdk(tmp_path, monkeypatch):
 
 
 def test_web_tools_can_be_removed_for_a_driver_only_session(tmp_path, monkeypatch):
-    from rsiplat.runner.engines import _dsh_web_tools_patch
+    from multivac_rsi.runner.engines import _dsh_web_tools_patch
     assert _dsh_web_tools_patch(tmp_path, 'native') is None
     path = _dsh_web_tools_patch(tmp_path, 'disabled')
     assert json.loads(path.read_text()) == [{'id': 'tool-web', 'disabled': True}]
@@ -57,19 +57,19 @@ def test_web_tools_can_be_removed_for_a_driver_only_session(tmp_path, monkeypatc
 
 # -- shell_with_read: read and read_image kept, writes through the shell ----------------
 
-MODULE = Path(__file__).parents[1] / 'src/rsiplat/runner/dsh_file_tools.mjs'
+MODULE = Path(__file__).parents[1] / 'src/multivac_rsi/runner/dsh_file_tools.mjs'
 
 
 def test_shell_with_read_inserts_the_checksummed_policy_instead_of_removing_tool_fs(tmp_path, monkeypatch):
     import hashlib
-    import rsiplat.runner.engines as engines
+    import multivac_rsi.runner.engines as engines
     monkeypatch.setattr(engines, '_dsh_runtime_version', lambda: '0.1.5rc1')
     path = _dsh_file_tools_patch(tmp_path, 'shell_with_read')
     store, policy = json.loads(path.read_text())
     (row,) = policy['insert']
     # The attachment store gets its own home below the profile (see the next test).
-    assert store == {'id': 'attachment-local', 'config': {'dshHome': str(tmp_path / 'rsiplat-attachments')}}
-    assert row['id'] == 'rsiplat-file-tool-policy' and Path(row['name']) == MODULE.resolve()
+    assert store == {'id': 'attachment-local', 'config': {'dshHome': str(tmp_path / 'multivac-rsi-attachments')}}
+    assert row['id'] == 'multivac-rsi-file-tool-policy' and Path(row['name']) == MODULE.resolve()
     assert row['config'] == {'mode': 'shell_with_read', 'runtime_version': '0.1.5rc1',
                              'module_sha256': hashlib.sha256(MODULE.read_bytes()).hexdigest()}
     assert {'id': 'tool-fs', 'disabled': True} not in json.loads(path.read_text())
@@ -94,13 +94,13 @@ def test_shell_with_read_keeps_the_store_from_locking_the_host_created_profile(t
 
 
 def test_which_configuration_removes_the_dsh_image_tool():
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     assert DshHarness.image_tool_removed_by({}) is None
     assert DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'native'}) is None
     assert DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'shell_with_read'}) is None
     assert 'RSI_DSH_FILE_TOOLS=shell removes' in DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'shell'})
     assert 'is not one of' in DshHarness.image_tool_removed_by({'RSI_DSH_FILE_TOOLS': 'other'})
-    from rsiplat.harness_engine import harness_engines
+    from multivac_rsi.harness_engine import harness_engines
     engines = harness_engines()
     assert engines['dsh'].configured_modalities({'RSI_DSH_FILE_TOOLS': 'shell'})[0] == ('text',)
     assert engines['dsh'].configured_modalities({'RSI_DSH_FILE_TOOLS': 'shell_with_read'}) == (('text', 'image'), '')
@@ -240,7 +240,7 @@ def test_node_attachment_shards_publish_within_one_directory(tmp_path):
 
 
 def test_the_session_worker_will_not_start_an_image_session_without_the_image_tool(tmp_path, monkeypatch):
-    from rsiplat_evals_harness_support import dsh_harness_worker
+    from multivac_rsi_evals_harness_support import dsh_harness_worker
     harness = tmp_path / 'harness'
     (harness / 'skills').mkdir(parents=True)
     (harness / 'AGENTS.md').write_text('x')
@@ -257,7 +257,7 @@ def test_the_session_worker_will_not_start_an_image_session_without_the_image_to
 
 
 def test_a_failed_native_export_records_the_os_error_without_its_path():
-    from rsiplat.runner.main import _os_error_text
+    from multivac_rsi.runner.main import _os_error_text
     error = PermissionError(13, 'Permission denied', '/workspace/secret/session.v3.jsonl.zstd')
     assert _os_error_text(error) == 'EACCES: Permission denied while exporting the native session'
     assert _os_error_text(ValueError('x')) is None and _os_error_text(OSError('no errno')) is None
@@ -271,7 +271,7 @@ def test_a_failed_native_export_records_the_os_error_without_its_path():
 # registration visible through any tools.restrict mask ("masks intersect, scoped
 # registrations stay visible"). The fake runtime below has exactly those semantics.
 
-STANDING = Path(__file__).parents[1] / 'src/rsiplat/runner/dsh_tool_capabilities.mjs'
+STANDING = Path(__file__).parents[1] / 'src/multivac_rsi/runner/dsh_tool_capabilities.mjs'
 
 TWO_POLICIES = """
 import * as files from FILES;
@@ -314,7 +314,7 @@ console.log(JSON.stringify({offered, warnings, write: denied('write'), edit: den
 
 def _two_policies(tmp_path, order, withheld):
     import hashlib
-    from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
+    from multivac_rsi.runner.dsh_tool_capabilities import standing_tool_patch
     standing = json.loads(standing_tool_patch(tmp_path / 'profile', 'disabled', withheld=withheld).read_text())
     script = (TWO_POLICIES.replace('FILES_CONFIG', json.dumps(_config()))
               .replace('STANDING_CONFIG', json.dumps(standing[0]['insert'][0]['config']))
@@ -327,7 +327,7 @@ def _two_policies(tmp_path, order, withheld):
 
 @pytest.mark.parametrize('order', [['files', 'standing'], ['standing', 'files']])
 def test_node_write_and_edit_are_never_offered_beside_the_standing_policy(tmp_path, order):
-    from rsiplat.runner.engines import dsh_withheld_tools
+    from multivac_rsi.runner.engines import dsh_withheld_tools
     seen = _two_policies(tmp_path, order, dsh_withheld_tools('shell_with_read'))
     assert seen['offered'] == ['bash', 'glob', 'read', 'read_image']
     assert seen['write'] and seen['edit'] and 'bash tool' in seen['write']
@@ -346,7 +346,7 @@ def test_the_agents_patch_set_withholds_writers_from_the_standing_policy(tmp_pat
     """The Agent's real profile setup: shell_with_read plus RSI_DSH_ESCALATION_FIELDS=disabled."""
     import sys
     from types import SimpleNamespace, ModuleType
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     observed = {}
 
     class SDK:
@@ -368,7 +368,7 @@ def test_the_agents_patch_set_withholds_writers_from_the_standing_policy(tmp_pat
             assert harness.run_turn('task', session_id='test').status == 'ok'
             rows = [row for path in observed['patches'] for entry in json.loads(Path(path).read_text())
                     for row in entry.get('insert', ())]
-            (standing,) = [row for row in rows if row['id'] == 'rsiplat-standing-tool-policy']
+            (standing,) = [row for row in rows if row['id'] == 'multivac-rsi-standing-tool-policy']
             assert standing['config'].get('withheld') == withheld, mode
         finally:
             harness.stop()

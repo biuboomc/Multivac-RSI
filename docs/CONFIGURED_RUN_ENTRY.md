@@ -7,7 +7,7 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
 旧Host模式和agent_source_loop_host_replay在读取配置时拒绝。Task Package未显式
 给出RunIntent时，编译器同样使用Agent ownership，不再先生成Host模式后等启动拒绝。
 
-`rsiplat-run <config.json>` 把已有 Task Package、算力后端、配置评测器、Monitor 和真实 Harness 进程装配起来。Host 初始化一次；样本、源码、执行请求、评测请求与后续研究 prompt 由 Agent 产生。
+`multivac-rsi-run <config.json>` 把已有 Task Package、算力后端、配置评测器、Monitor 和真实 Harness 进程装配起来。Host 初始化一次；样本、源码、执行请求、评测请求与后续研究 prompt 由 Agent 产生。
 
 入口支持显式 `local_process` 和 `compute_worker` transport。本地进程仅支持 `dev-open`，与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。Compute worker 的隔离、网络和挂载由所选后端与 TaskSpec 决定；选择这个 transport 本身不提供隔离保证。不会将未知 transport 降级成本地进程。
 
@@ -18,7 +18,7 @@ RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认
 自行校验扩展字段。此检查不覆盖参数值语义、资产内容和实际环境能力。
 安装的插件属于受信任代码，模块导入应无资源或网络操作。
 
-`--check-plugins` 通过的意思是"这个运行能跑完"，不只是"配置能加载"（`rsiplat.launch_readiness`，
+`--check-plugins` 通过的意思是"这个运行能跑完"，不只是"配置能加载"（`multivac_rsi.launch_readiness`，
 结果写在检查输出的 `launch_readiness` 里）。在任何租约之前，它还会拒绝：
 
 * **控制器环境缺凭据**：插件可以声明它从控制器环境读的变量——实现
@@ -93,17 +93,17 @@ GPU 与 `max_concurrent_gpus` 比；设了 `max_concurrent_eval_gpus` 时 heval 
 （启动器标记的凭据变量、插件声明的变量、以及名字像 KEY/TOKEN/SECRET/PASSWORD 的变量），
 运行期失败同样写进 `control/runtime_failure.json`、`run_aborted` 轨迹行和
 `control/result.json` 的 `failure_error`；第三方库或来历不明的异常文本仍然不记录
-（`rsiplat.failure_text`）。
+（`multivac_rsi.failure_text`）。
 
 ## 本地开源库示例
 
 安装平台后，先检查配置：
 
 ```bash
-rsiplat-run examples/run_configs/library_arc_cpu.json --check
+multivac-rsi-run examples/run_configs/library_arc_cpu.json --check
 ```
 
-未安装 console script 时可用 `python -m rsiplat.run_config ...`。`--check` 检查配置、任务包与插件名称，不导入第三方插件、不申请算力、不解析密钥，也不证明模型服务或 evaluator 环境可用。
+未安装 console script 时可用 `python -m multivac_rsi.run_config ...`。`--check` 检查配置、任务包与插件名称，不导入第三方插件、不申请算力、不解析密钥，也不证明模型服务或 evaluator 环境可用。
 
 示例通过原生 EleutherAI lm-evaluation-harness CLI 评测完整 `final_model`，ARC Easy test 两题、seed23；Agent 合成数据并执行两次训练后评测。控制模型来自用户自己的 OpenAI-compatible serve，与被训练的 `sshleifer/tiny-gpt2` 分开。
 
@@ -133,10 +133,10 @@ DSH 可以通过 `agent.env.RSI_DSH_ESCALATION_FIELDS` 选择 `native`（默认�
 在自己的 Python 包中声明 entry point：
 
 ```toml
-[project.entry-points."rsiplat.backends"]
+[project.entry-points."multivac_rsi.backends"]
 my-cluster = "my_package.compute:backend_factory"
 
-[project.entry-points."rsiplat.adapters"]
+[project.entry-points."multivac_rsi.adapters"]
 "evaluation_backend/my-evaluator" = "my_package.evaluation:backend_factory"
 ```
 
@@ -177,7 +177,7 @@ site profile 的 `rjob_*` 值(`scripts/launch_example.py` 绑定)只补两者都
 `ssh_namespace`、`private_machine`、`gpu_charged_group`、`gpu_namespace`、
 `gpu_ssh_namespace`、`gpu_private_machine`、`avoid_node_tag`、`avoid_nodes`、`placement_timeout_s`
 (见下文"放置超时");未知字段在加载时拒绝。
-实现见 `src/rsiplat/placement.py`,`control/run_config.json` 记录实际生效的 placement。
+实现见 `src/multivac_rsi/placement.py`,`control/run_config.json` 记录实际生效的 placement。
 
 **池子是一个整体,并按卡数分开,和 rjob 设备自己的配额一致。** rjob 设备把 0 卡租约记到
 `charged_group`/`namespace`/`private_machine`(ssh 用 `ssh_namespace`),把有卡租约记到各自的
@@ -203,7 +203,7 @@ CPU 池,训练/打分的 1 卡租约仍记到 site 的池子。要让 run 的有
 
 租约在调度器队列里(`BackendState.PENDING`)等待放置的时间有上限,默认 **1800 秒**;有卡角色
 (`train`、`infer`、`worker`、`heval`)默认 **7200 秒**(`GPU_ROLE_PLACEMENT_TIMEOUT_S`,评测打分原来就等 7200 秒)
-(`rsiplat.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`,原来是一天;11-16 一个 AIME26 run 的
+(`multivac_rsi.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`,原来是一天;11-16 一个 AIME26 run 的
 Agent 租约被配额拒绝 60390 秒,控制端一直轮询)。超时后网关:先读调度器最后一条原因
 (rjob 设备读 `rjob events <job>`),再停掉作业并确认释放,租约记 FAILED(不计费、不换新租约重试,
 新提交会在同一个队列里等),账本记 `placement timeout` 注记;run 以 **`stop: placement_timeout`**
@@ -231,15 +231,15 @@ Host 自己等待的评测租约超时也一样结束 run;评测分类为 `infra
 
 ## Compute worker 与任务准备插件
 
-`examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py <example> <run_id>` 绑定站点（默认读本机的 `$XDG_CONFIG_HOME/rsiplat/site.json`，要指定别的才加 `--site <路径>`）：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `rsiplat-run config.json`。
+`examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py <example> <run_id>` 绑定站点（默认读本机的 `$XDG_CONFIG_HOME/multivac-rsi/site.json`，要指定别的才加 `--site <路径>`）：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `multivac-rsi-run config.json`。
 
 `--patch startup_node` 让运行记录启动节点，`--from-node SOURCE_RUN_ID` 从已记录的节点开始新运行（`docs/RUN_NODES.md`）。站点的 `storage` 上限会写入运行配置，可用空间低于下限时拒绝启动（`docs/STORAGE.md`）。
 
 H 集群当前目录约定为 `/mnt/shared-storage-user/account/rsi/source/` 保存源码及原始资产，`/mnt/shared-storage-user/account/rsi/runs/` 保存实验。每次运行选一个全新的 `runs/<run-id>`。样例的 `compute.options.rsi_host_root` 使用 `{run_dir}`，使 rjob worker 的共享目录也创建在本次运行内；`transfer_temp_root` 使用 `{run_dir}/transfer_temp`。rjob 适配器从配置的 Host GPFS 路径生成同一目录的 mount URI；其他 GPFS 映射可显式配置 `rsi_gpfs_prefix`。准备实验时不要复用旧 `run_dir`，也不要把运行输出写入 `source/`。
 
-若希望启动配置和控制进程日志也直接放进本次运行目录，可先在新目录放置 `launch.json`，以及 `controller.stdout.log`、`controller.stderr.log` 两个日志文件，再以 `rsiplat-run <run_dir>/launch.json` 启动。平台只允许这三种预置文件；发现预算账本、权威快照、workspace 或其他先前状态时拒绝重启，避免重置旧运行。Agent worker 实际只挂载后端新建的 `run_dir/rsi-*` 子目录，看不到同级的控制日志和私有评测目录。
+若希望启动配置和控制进程日志也直接放进本次运行目录，可先在新目录放置 `launch.json`，以及 `controller.stdout.log`、`controller.stderr.log` 两个日志文件，再以 `multivac-rsi-run <run_dir>/launch.json` 启动。平台只允许这三种预置文件；发现预算账本、权威快照、workspace 或其他先前状态时拒绝重启，避免重置旧运行。Agent worker 实际只挂载后端新建的 `run_dir/rsi-*` 子目录，看不到同级的控制日志和私有评测目录。
 
-Agent 的 `worker.image` 显式使用 digest pin；`resources` 只接受 CPU、内存、磁盘，初始研究 Agent worker 保持零 GPU。训练资源由 Agent 通过 Gate 另外申请。`python` 是 worker 中的解释器名称或路径；不会默认复制控制端解释器。`runtime_source_root` 可选，指定包含 `src/rsiplat` 的已审核源码，由现有平台运行时传输机制校验并安装。没有设置时使用镜像中的平台版本，部署者须确认版本兼容。
+Agent 的 `worker.image` 显式使用 digest pin；`resources` 只接受 CPU、内存、磁盘，初始研究 Agent worker 保持零 GPU。训练资源由 Agent 通过 Gate 另外申请。`python` 是 worker 中的解释器名称或路径；不会默认复制控制端解释器。`runtime_source_root` 可选，指定包含 `src/multivac_rsi` 的已审核源码，由现有平台运行时传输机制校验并安装。没有设置时使用镜像中的平台版本，部署者须确认版本兼容。
 
 `gate.listen` 接受端口 0，由系统分配实际端口；`advertise_host` 必须是 worker 可到达的控制端地址。TCP Gate 令牌在本次进程内生成，通过执行通道传给 worker，不写入启动快照。它属于 Agent 平台访问身份；调度器凭据留在后端。控制端不依赖 Unix socket。当前 TCP 没有 TLS，应使用受信网络或由部署环境提供加密通道。
 
@@ -252,7 +252,7 @@ DSH 的实际 subprocess 层会删除继承变量名含 KEY/PASSWORD/SECRET/TOKE
 任务准备代码通过已安装 entry point 接入：
 
 ```toml
-[project.entry-points."rsiplat.task_setups"]
+[project.entry-points."multivac_rsi.task_setups"]
 my-task = "my_package.setup:setup_factory"
 ```
 
@@ -285,11 +285,11 @@ my-task = "my_package.setup:setup_factory"
 
 ## 原生会话证据
 
-`agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，`max_bytes` 默认 64 MiB。**`native_trace` 不写时的默认值跟随引擎声明**（`rsiplat.agent_process.agent_evidence_spec`）：声明了 `native_trace_export` 的引擎默认 `required`，没声明的默认 `optional`。两头都有理由：一个以证据为产物的平台不该在引擎本可以导出的情况下安静地跑完一个没有 Agent 自身轨迹的运行；但不声明导出的引擎上 `required` 会在进入研究会话前被拒，一刀切的 `required` 会让这类引擎根本跑不起来。内置五个引擎全都声明了 `native_trace_export`，所以它们在不写时都是 `required`；弱一点的那个值留给确实无法导出轨迹的引擎（仓内或仓外）。`AgentEvidenceSpec` 这个 dataclass 自身的字段默认仍是 `optional`——那是代码里手上没有引擎时构造出来的 spec 拿到的值，不是配置运行读到的默认。只有正式复现示例和证据留存示例显式 required：前者是 `examples/task_packages/five_reproduction_registry.json` 所列五个任务的 `examples/run_configs/<task>_configured.json`，后者是把两份归档摘要写入 `docs/evidence` 的 `examples/minimal_agent_loop`；其余示例均显式写 optional，导出失败不使运行失败——但**会被记下来**：`native_trace_retained` 轨迹行带 `ok: false`、`mode`（这次会话跑的策略）和 `error_type`/`reason`，`agent_process/report.json` 的 `native_evidence` 带同一份回执（含 `error` 文本），`control/result.json` 的 `evidence.native_trace` 给出 `retained`、`sessions_missing_trace` 和每个会话一行。在这之前 `optional` 下丢掉 Agent 自身轨迹完全不算失败、也没有任何地方说，aisle-color4targets-smoke-20261118a 和 aisle-color001-gen5cont-20261118a 就是这样跑的。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。`native_checkpoint` 同理：Harness 类声明 `native_checkpoint_export`（与 `native_trace_export`、`prompt_delivery` 一样逐引擎声明，见 `rsiplat.harness_engine`；内置五个引擎中只有 DSH 声明），Worker 只对声明了它的引擎导出、Host 只对声明了它的引擎留存 checkpoint，平台不再按引擎名判断。未声明的引擎上 `native_checkpoint="required"` 在 `--check-only`/启动前拒绝（含分层的下层 run）；`optional` 时不尝试导出，留存回执与 `native_checkpoint_retained` 轨迹行记为 `status: not_applicable`（引擎不导出 native checkpoint），不是留存失败。
+`agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，`max_bytes` 默认 64 MiB。**`native_trace` 不写时的默认值跟随引擎声明**（`multivac_rsi.agent_process.agent_evidence_spec`）：声明了 `native_trace_export` 的引擎默认 `required`，没声明的默认 `optional`。两头都有理由：一个以证据为产物的平台不该在引擎本可以导出的情况下安静地跑完一个没有 Agent 自身轨迹的运行；但不声明导出的引擎上 `required` 会在进入研究会话前被拒，一刀切的 `required` 会让这类引擎根本跑不起来。内置五个引擎全都声明了 `native_trace_export`，所以它们在不写时都是 `required`；弱一点的那个值留给确实无法导出轨迹的引擎（仓内或仓外）。`AgentEvidenceSpec` 这个 dataclass 自身的字段默认仍是 `optional`——那是代码里手上没有引擎时构造出来的 spec 拿到的值，不是配置运行读到的默认。只有正式复现示例和证据留存示例显式 required：前者是 `examples/task_packages/five_reproduction_registry.json` 所列五个任务的 `examples/run_configs/<task>_configured.json`，后者是把两份归档摘要写入 `docs/evidence` 的 `examples/minimal_agent_loop`；其余示例均显式写 optional，导出失败不使运行失败——但**会被记下来**：`native_trace_retained` 轨迹行带 `ok: false`、`mode`（这次会话跑的策略）和 `error_type`/`reason`，`agent_process/report.json` 的 `native_evidence` 带同一份回执（含 `error` 文本），`control/result.json` 的 `evidence.native_trace` 给出 `retained`、`sessions_missing_trace` 和每个会话一行。在这之前 `optional` 下丢掉 Agent 自身轨迹完全不算失败、也没有任何地方说，aisle-color4targets-smoke-20261118a 和 aisle-color001-gen5cont-20261118a 就是这样跑的。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。`native_checkpoint` 同理：Harness 类声明 `native_checkpoint_export`（与 `native_trace_export`、`prompt_delivery` 一样逐引擎声明，见 `multivac_rsi.harness_engine`；内置五个引擎中只有 DSH 声明），Worker 只对声明了它的引擎导出、Host 只对声明了它的引擎留存 checkpoint，平台不再按引擎名判断。未声明的引擎上 `native_checkpoint="required"` 在 `--check-only`/启动前拒绝（含分层的下层 run）；`optional` 时不尝试导出，留存回执与 `native_checkpoint_retained` 轨迹行记为 `status: not_applicable`（引擎不导出 native checkpoint），不是留存失败。
 
 Harness adapter 声明当前会话的 JSONL/zstd JSONL 来源及标签。DSH 使用其 SDK 事件文件及对应原生 session 文件；exporter 不扫描整个 profile。Worker 在 Harness 结束后导出，按已知进程凭据和凭据字段脱敏，记录来源/保留字节摘要、行数、engine/session。Host 在同一 Compute lease 释放前取回并验证，再保存到 `agent_process/native_trace`（目录 0700、文件 0600）；Monitor 记录摘要与 session 的关联。上限覆盖解压源与保留数据，不能通过截断获得“完整”标记。
 
-**控制端停止（SIGTERM）。** 会话自身的导出在会话结束时才运行，而停止会先释放 lease：`aisle-pka-smoke-20261117c` 在 Agent 第一个 DSH 轮次进行 17 分钟时被停止，`agent_process/` 里既无记录也无轨迹。现在停止时，控制端在释放 lease 前，在会话旁边运行一次有界的 `rsiplat.runner.main --export-native-trace`（只读取会话的追加写文件，不启动 Harness、Gate 或模型，至多 180 秒），再执行与正常结束相同的留存，结果写入 `agent_process/native_trace/stop_export.json`；`agent_process/` 写入 `report.json`（`stop: controller_stop`，`host_authored: true`）、`stdout.log`（一行同样的主机记录：runner 自身的报告和输出随 lease 一起释放，取不回）和 `agent_session_end` 轨迹行。第二次信号仍立即终止。检查点（`native_checkpoint`）在停止时不另行导出，只采用运行中已拉取的快照。
+**控制端停止（SIGTERM）。** 会话自身的导出在会话结束时才运行，而停止会先释放 lease：`aisle-pka-smoke-20261117c` 在 Agent 第一个 DSH 轮次进行 17 分钟时被停止，`agent_process/` 里既无记录也无轨迹。现在停止时，控制端在释放 lease 前，在会话旁边运行一次有界的 `multivac_rsi.runner.main --export-native-trace`（只读取会话的追加写文件，不启动 Harness、Gate 或模型，至多 180 秒），再执行与正常结束相同的留存，结果写入 `agent_process/native_trace/stop_export.json`；`agent_process/` 写入 `report.json`（`stop: controller_stop`，`host_authored: true`）、`stdout.log`（一行同样的主机记录：runner 自身的报告和输出随 lease 一起释放，取不回）和 `agent_session_end` 轨迹行。第二次信号仍立即终止。检查点（`native_checkpoint`）在停止时不另行导出，只采用运行中已拉取的快照。
 
 已知缺口：运行中的轨迹快照只在轮次结束时写入（`after_turn`，至多每 `stream_interval_s` 一次），所以一个很长的单一轮次在结束前没有快照；若停止时的导出也失败（例如 lease 已不可达），这样的会话仍会没有轨迹。按时间间隔写快照尚未实现。
 

@@ -3,7 +3,7 @@
 A unit the platform leases runs nothing of its own; a placeholder keeps it
 alive between commands. That placeholder must end by itself: it is bounded by
 the lease's own lifetime and, optionally, by ``placeholder_max_s``
-(rsiplat.compute.placeholder). With nothing finite to bound it, it is refused.
+(multivac_rsi.compute.placeholder). With nothing finite to bound it, it is refused.
 """
 from __future__ import annotations
 
@@ -19,14 +19,14 @@ from fakes import FakeGpuBackend
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport, _req
 
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import BackendState
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.lease import ExecResult, LeaseSpec, LeaseState, Role
-from rsiplat.compute.placeholder import LIFETIME_MARGIN_S, PlaceholderBound
-from rsiplat.host import Host
-from rsiplat.sandboxes.brainbox import environment_spec
-from rsiplat.site_profile import OPTIONAL_RJOB_FIELDS, rjob_options
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.lease import ExecResult, LeaseSpec, LeaseState, Role
+from multivac_rsi.compute.placeholder import LIFETIME_MARGIN_S, PlaceholderBound
+from multivac_rsi.host import Host
+from multivac_rsi.sandboxes.brainbox import environment_spec
+from multivac_rsi.site_profile import OPTIONAL_RJOB_FIELDS, rjob_options
 
 ROOT = Path(__file__).resolve().parents[1]
 

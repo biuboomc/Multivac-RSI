@@ -4,16 +4,16 @@ import json
 from types import SimpleNamespace
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.driver_transport import configured_model_client,BOUND_VERSION
-from rsiplat.driver_requests import DriverUsageUnavailable
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.driver_transport import configured_model_client,BOUND_VERSION
+from multivac_rsi.driver_requests import DriverUsageUnavailable
 
 
 def selected(monkeypatch):
     closed=[]
     bound=SimpleNamespace(capabilities=lambda:{'version':BOUND_VERSION,'enforced_total_tokens':True,'protocols':['chat_completions']},
         bound_request=lambda path,payload:100,close=lambda:closed.append(True))
-    monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',lambda name:SimpleNamespace(load=lambda:lambda **kwargs:bound))
+    monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',lambda name:SimpleNamespace(load=lambda:lambda **kwargs:bound))
     return closed
 
 
@@ -75,7 +75,7 @@ def test_raw_inference_preserves_reasoning_and_request_parameters(gpu_host,monke
 
 
 def test_delivery_is_a_platform_transport_choice():
-    from rsiplat.driver_transport import validate_transport
+    from multivac_rsi.driver_transport import validate_transport
     base={'kind':'budgeted_proxy','bounds_plugin':'fixture'}
     assert validate_transport({**base,'delivery':'shared_file'})['delivery']=='shared_file'
     with pytest.raises(ValueError,match='delivery must be one of tcp, shared_file'):
@@ -83,7 +83,7 @@ def test_delivery_is_a_platform_transport_choice():
 
 
 def test_shared_file_endpoint_lives_in_the_consumers_shared_directory(gpu_host,monkeypatch,tmp_path):
-    from rsiplat.driver_transport import budgeted_endpoint
+    from multivac_rsi.driver_transport import budgeted_endpoint
     selected(monkeypatch)
     driver=AgentDriverSpec(base_url='http://local.invalid/v1',model='target')
     transport={'kind':'budgeted_proxy','bounds_plugin':'fixture','listen_host':'127.0.0.1','advertise_host':'10.0.0.5',

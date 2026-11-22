@@ -1,6 +1,6 @@
 # Compute factories for trusted task plugins
 
-`plugins.compute` explicitly selects installed `rsiplat.backends` factories for
+`plugins.compute` explicitly selects installed `multivac_rsi.backends` factories for
 one run. The same run-scoped resolver creates the driver backend and can be
 injected into a trusted TaskSetup before asset preparation:
 

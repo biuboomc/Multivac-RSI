@@ -7,8 +7,8 @@ import stat
 
 import pytest
 
-from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.artifacts import ArtifactStore, ObjectStore, object_store_scope, share_private_copy
+from multivac_rsi.adapters import ArtifactStoreAdapter
+from multivac_rsi.artifacts import ArtifactStore, ObjectStore, object_store_scope, share_private_copy
 
 
 def _model(root):
@@ -109,7 +109,7 @@ def test_object_identity_must_be_a_digest(tmp_path):
 
 
 def test_run_config_binds_a_shared_store_outside_the_run(tmp_path):
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     from test_run_config import setup_config
     path, _ = setup_config(tmp_path)
     raw = json.loads(path.read_text())

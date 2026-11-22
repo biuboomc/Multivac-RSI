@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.observations.v1",
+  "schema_version": "multivac_rsi.observations.v1",
   "NOTE": "What the target model under test sees each OSWorld step. The adapter plugin (adapters/unit_loop.py, request_action) delivers it; the platform validates and records this declaration and stamps its digest on every evaluation receipt. The sources are OSWorld's own upstream observation types; a run can only choose among them.",
   "sources": [
     {

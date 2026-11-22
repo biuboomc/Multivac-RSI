@@ -14,9 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat_evals_solvers.solver_checker_backend import checker_only_files, solver_view
-from rsiplat.task_evaluation import TaskContext
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi_evals_solvers.solver_checker_backend import checker_only_files, solver_view
+from multivac_rsi.task_evaluation import TaskContext
 from test_solver_checker_evaluation import FIRST, INSTANCES, OPTIMAL, plugin, solver, task
 
 ANSWERS = {"a": [1, 3], "b": [3], "c": [0, 1], "d": [0, 1], "e": [2, 3]}
@@ -130,7 +130,7 @@ def test_checker_only_must_be_a_list_of_instance_relative_globs(tmp_path, value)
 def test_reference_values_leaves_no_bytecode_in_the_source(tmp_path):
     """The references step runs the checker in place; a Python checker importing a helper must not write __pycache__."""
     import sys
-    from rsiplat_evals_solvers.solver_checker import reference_values
+    from multivac_rsi_evals_solvers.solver_checker import reference_values
     source = tmp_path / "source"
     (source / "instances" / "i1").mkdir(parents=True)
     (source / "instances" / "i1" / "instance.json").write_text("{}")

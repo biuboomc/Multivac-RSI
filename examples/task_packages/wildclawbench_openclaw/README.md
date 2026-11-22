@@ -69,7 +69,7 @@ the session it drives; a subagent's own timeout, logged under that subagent's
 session id, is not the task's.
 
 What that timeout means depends on whose deadline ran out
-(`rsiplat.deadline.deadline_verdict`, which this runner and both outer-harness
+(`multivac_rsi.deadline.deadline_verdict`, which this runner and both outer-harness
 evaluators share). A task declares its own `timeout_seconds`, and running out
 of it is **that task's result**: the record carries `scored: true` and
 `agent_timed_out: true`, and **the workspace the cut-off run left is graded**,
@@ -89,13 +89,13 @@ the bound the embedded run is configured with -- so keep **both**
 ever cut short. A run that both exited nonzero and timed out is an error
 alone, never an error and a scored task at once.
 
-Every receipt also carries an `outcomes` record (`rsiplat.outcome_classes`):
+Every receipt also carries an `outcomes` record (`multivac_rsi.outcome_classes`):
 each task's class -- `scored`, `timeout` (`agent_timed_out`) or `error` (any
 other unscored task: a nonzero agent exit, a container or grader fault) -- the
 count per class, and `overall_score` over the scored tasks alone. It sits
 beside the metrics only: `overall_score` itself still averages every task, an
 unscored one as its 0.0, and `overall_score_gain` and the gate read it exactly
-as before. `rsiplat runs` and `control/result.json` show the record next to the
+as before. `multivac-rsi runs` and `control/result.json` show the record next to the
 score.
 
 `model_max_tokens` is the target Agent's explicit per-request output allowance

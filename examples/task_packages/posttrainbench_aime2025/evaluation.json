@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "posttrainbench-aime2025",
   "benchmark": "PostTrainBench AIME 2025",
   "ownership": "agent_owned",
@@ -14,7 +14,7 @@
       "candidate_kind": "final_model",
       "feedback": "aggregate",
       "evaluator_runtime": {
-        "image": "rsiplat-task-runtime:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
+        "image": "multivac-rsi-task-runtime:posttrain-aime-roll-20261001@sha256:3745539fd993b587a61690d3f5d9b3f026e4fc20b318d7ff06614b169fe57d31",
         "fingerprint": "inspect-ai==0.3.150;inspect-evals==0.3.102;template=cc945752db555d60949b16989df4ccfeb52a313d6b4b5c5229dd786e2e9fcf1c",
         "entrypoint": "src/eval/tasks/aime2025/evaluate.py",
         "dependency_lock": "docker/posttrain-evaluator/requirements-direct.txt",

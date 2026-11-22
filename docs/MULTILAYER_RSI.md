@@ -22,17 +22,17 @@ L0 运行（Agent：GPQA 造数据 → 训练 MiniCPM → 提交评测）
 
 ## 分层不是平台组件
 
-分层是 `rsiplat.loop_operations` 里的**一个注册算法对象**
-（`src/rsiplat/loop_operations/layer.py`），和任务包自带的操作用同一种方式被选中、
+分层是 `multivac_rsi.loop_operations` 里的**一个注册算法对象**
+（`src/multivac_rsi/loop_operations/layer.py`），和任务包自带的操作用同一种方式被选中、
 解析、调用、记账。`layers.py` 已经退役，它那套自己的协调器、自己的 entry point 组和
 一个什么都不评的评测条目，描述的不是平台的能力，而是改进一样东西的一种方法——
-那正是算法。`rsiplat.loop_structure` 早就说清了一个层是什么：**一个覆盖整圈循环、
+那正是算法。`multivac_rsi.loop_structure` 早就说清了一个层是什么：**一个覆盖整圈循环、
 内部是另一圈循环（`newloop`）的操作**，所以它不需要自己的机制。`declare()` 就是把
 这句话渲染成 `LoopStructure`：上层 Lk 是 change 填充上的一个 `newloop`（它覆盖
 change 和 experiment——下层运行就是上一层眼里的「改」和「试」），加上
 experiment→observe 上的一个操作（轮次边界就是这处连接）。
 
-留在平台里的只有 `src/rsiplat/layer_link.py`，理由只有一个：
+留在平台里的只有 `src/multivac_rsi/layer_link.py`，理由只有一个：
 **一个层栈每层是一个操作系统进程。** L(k−1) 是一个带自己 Agent、自己 Gate、自己
 评测会话的子运行，Lk 的 runner 走不进它的位置——那些位置正在另一个进程里由另一个
 Agent 走。所以**声明会递归，执行不会压扁成一次**：最内层那圈在 Lk 这边是空结构，
@@ -60,11 +60,11 @@ Agent 走。所以**声明会递归，执行不会压扁成一次**：最内层�
 | `schedule`（默认） | `first_round`（1）、`every`（1）、`max_activations` | 第 first_round 轮起每 every 轮一次 |
 | `stalled` | `patience`、`first_round`、`min_gap` | 最近 patience 轮未超过此前最好分数时行动 |
 
-自定义条件：在入口点组 `rsiplat.layer_activations` 注册类，`active(state) -> bool`，
+自定义条件：在入口点组 `multivac_rsi.layer_activations` 注册类，`active(state) -> bool`，
 state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activation_round`。
 这个组是**层算法自己的**选择点，不是平台的：平台的 `pyproject.toml` 从来没有声明过它，
-现在也没有。层算法本身是一个注册在 `rsiplat.loop_operations` 里的算法对象
-（`rsiplat.loop_operations.layer`），`layers[k-1]` 的这几项就是它在声明里携带的
+现在也没有。层算法本身是一个注册在 `multivac_rsi.loop_operations` 里的算法对象
+（`multivac_rsi.loop_operations.layer`），`layers[k-1]` 的这几项就是它在声明里携带的
 options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处。
 
 另有 `max_turns_per_activation`（默认 40，超出自动 pass）与 `activation_timeout_s`
@@ -76,18 +76,18 @@ options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处�
 
 | 命令 | 作用 |
 |---|---|
-| `rsiplat layer commit -m …` | 把 `layer/aNNN/lower_harness/` 作为新版本装入下一层 |
-| `rsiplat layer commit-loop -m … --loop <文件>` | 下层是**配置循环**时，把一个新的循环结构装入下一层（`--loop-from-inventory <键>` 取 `.rsi/inventory.json` 里现成的结构） |
-| `rsiplat layer pass -m …` | 保持下一层当前 harness |
-| `rsiplat layer revert vNNN -m …` | 把更早的版本作为新版本重新装入 |
+| `multivac-rsi layer commit -m …` | 把 `layer/aNNN/lower_harness/` 作为新版本装入下一层 |
+| `multivac-rsi layer commit-loop -m … --loop <文件>` | 下层是**配置循环**时，把一个新的循环结构装入下一层（`--loop-from-inventory <键>` 取 `.rsi/inventory.json` 里现成的结构） |
+| `multivac-rsi layer pass -m …` | 保持下一层当前 harness |
+| `multivac-rsi layer revert vNNN -m …` | 把更早的版本作为新版本重新装入 |
 
 每层给下一层的 harness 都是只增不改的版本（`v000` 为初始），记录在
 `<run_dir>/control/layer/versions/`，并镜像到工作区 `layer/versions/`。版本只在下一层
 停住时安装；安装失败的版本不进入日志。新 harness 的全文随放行通知送到下一层 Agent
 （DSH 不会在会话中途重读 AGENTS.md）。
 
-观察命令：`rsiplat layer status|history|trajectory|trace|files|read`（`--layer N` 查看更下层），
-允许时 `rsiplat layer ssh <lease> -- <cmd>` 进入下一层的租约（经下一层控制 socket，
+观察命令：`multivac-rsi layer status|history|trajectory|trace|files|read`（`--layer N` 查看更下层），
+允许时 `multivac-rsi layer ssh <lease> -- <cmd>` 进入下一层的租约（经下一层控制 socket，
 私钥不进工作区）。基础任务结束后，每层自上而下有一次最终复盘激活：写
 `layer/RETROSPECTIVE.md` 并 pass。
 
@@ -100,8 +100,8 @@ options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处�
 ## 配置（`layer` 这个名字登记在评测组里，但它什么都不评）
 
 每个层栈配置一直写 `evaluation.plugin = "layer"`，所以这个名字必须继续能解析。它在
-`rsiplat.task_evaluations` 里登记的角色是 `selection`——**它不打分**：它把层栈的声明交
-给注册的算法对象（`rsiplat.loop_operations.layer`），并注册一个对每个请求都拒绝的评测
+`multivac_rsi.task_evaluations` 里登记的角色是 `selection`——**它不打分**：它把层栈的声明交
+给注册的算法对象（`multivac_rsi.loop_operations.layer`），并注册一个对每个请求都拒绝的评测
 目标，因为基础任务的那些轮次就是整个栈唯一的评测。角色写在 entry point 自己身上，就是
 为了不让读到这个名字的人以为它是个评测器。
 

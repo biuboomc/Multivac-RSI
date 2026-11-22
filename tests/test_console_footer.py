@@ -12,7 +12,7 @@ in a stated order, rather than whichever hint the cut landed in.
 """
 import pytest
 
-from rsiplat.runs import SEPARATOR, fit_hints
+from multivac_rsi.runs import SEPARATOR, fit_hints
 
 HINTS = ["enter watch", "d release", "o desk", "n new", "x stop", "/ filter",
          "s sort:started", "t by:none", "z sizes:off", "c pick", "y clone",

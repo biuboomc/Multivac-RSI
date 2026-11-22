@@ -16,7 +16,7 @@ explicitly.
 Tests and smokes that need the stub must pass it explicitly::
 
 ```python
-from rsiplat.eval_contract import fixture_profile_path, load_eval_profile
+from multivac_rsi.eval_contract import fixture_profile_path, load_eval_profile
 host.bind_eval_session(load_eval_profile(fixture_profile_path()))
 # or: host.heval(fixture_profile_path())
 ```
@@ -37,7 +37,7 @@ The model and image a run serves come from its run config: a managed Driver
 (`driver_service`) names `model_source` and `image` explicitly, and
 `self_iteration.initial.model` names the generation model with its digest.
 
-Helpers: `rsiplat.serve.resolve_base_model_source`, `resolve_deploy_image`.
+Helpers: `multivac_rsi.serve.resolve_base_model_source`, `resolve_deploy_image`.
 Neither has a default; site values belong in the run config or environment.
 
 ## 3. Product iteration = free exploration (not KeepGoal / own_loop)
@@ -50,9 +50,9 @@ Product default matches AI4AI/RSIBench-Data **free exploration**:
 | **Inner (agent)** | Free exploration inside a harness session (``.rsi/`` + ``harness/<id>/``) |
 | **Host** | Does **not** stage InnerLoop turns as the product path |
 
-Skills that matter: ``rsiplat-compute`` (lease/connect), ``rsiplat-eval``
-(submit-attempt / last-result), optional ``rsiplat-observe`` /
-``rsiplat-iterate``. Gate + lease + eval are the surface — not Host-written
+Skills that matter: ``multivac-rsi-compute`` (lease/connect), ``multivac-rsi-eval``
+(submit-attempt / last-result), optional ``multivac-rsi-observe`` /
+``multivac-rsi-iterate``. Gate + lease + eval are the surface — not Host-written
 next prompts.
 
 ### Deprecated / non-product (do not teach as main path)
@@ -60,8 +60,8 @@ next prompts.
 | Piece | Status |
 |-------|--------|
 | ``KeepGoalImprover`` | Code may remain; docstring marks **deprecated / non-product** |
-| ``python -m rsiplat.runner.main --own-loop`` | Flag retained; help marks **deprecated / non-product** |
-| ``TemplatePlanImprover`` | Moved to ``rsiplat.runner.legacy_improve``; **not** exported from ``rsiplat.runner`` ``__all__`` |
+| ``python -m multivac_rsi.runner.main --own-loop`` | Flag retained; help marks **deprecated / non-product** |
+| ``TemplatePlanImprover`` | Moved to ``multivac_rsi.runner.legacy_improve``; **not** exported from ``multivac_rsi.runner`` ``__all__`` |
 | Host ``InnerLoop`` + ``KernelCycleImprover`` | Transitional / tests / recursive wrap — not product default |
 | ``RSI_AGENT_OWNED_LOOP`` | Legacy Host InnerLoop wiring only; unset still KeepGoal for that scaffolding |
 | ``agent_owned=False`` / ``RSI_AGENT_OWNED_LOOP=0`` | **No longer** auto-wires ``TemplatePlanImprover`` (Host-written next prompt). Pass ``improver=TemplatePlanImprover()`` explicitly for legacy tests |
@@ -78,7 +78,7 @@ message. Seeding ``.rsi/inventory.json`` alone is not enough.
 | ``build_opening_brief`` / ``write_opening_brief`` | Build/write ``.rsi/opening_brief.md`` (AI4AI/RSIBench-style: *Start by reading…* and **names** ``.rsi/inventory.json`` + skills paths) |
 | ``prepare_turn_prompt`` | Prepend brief once per workspace session (marker ``.rsi/opening_brief.injected``) |
 | ``HarnessExecutor.run_turn`` | First turn user content includes the brief |
-| ``python -m rsiplat.runner.main`` | After ``start``, injects brief before the first ``run_turn`` |
+| ``python -m multivac_rsi.runner.main`` | After ``start``, injects brief before the first ``run_turn`` |
 | ``WorkplaceInitializer`` | Still seeds inventory/skills/checks; also writes ``opening_brief.md`` |
 
 Evidence: stub ``HarnessTurnResult.messages[0]`` (role=user) contains the brief
@@ -90,8 +90,8 @@ and the literal ``.rsi/inventory.json``.
 Prefer an explicit package directory over ad-hoc Host kwargs:
 
 ```python
-from rsiplat.task_package import load_task_package
-from rsiplat.eval_broker import EvalBroker
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.eval_broker import EvalBroker
 
 pkg = load_task_package("examples/task_packages/demo_control")
 broker = EvalBroker.open_from_package(
@@ -111,8 +111,8 @@ KeepGoal / own_loop / TemplatePlan remain non-product (see §3).
 `RjobRlaunchBackend` no longer carries a charged group, image, SSH gateway,
 pod namespace, cluster user or GPFS location. They come only from backend
 options, which `scripts/launch_example.py` fills from the site profile
-(`$XDG_CONFIG_HOME/rsiplat/site.json`, one per machine and outside every
-checkout, `rsiplat.site.v1`). Construction without them
+(`$XDG_CONFIG_HOME/multivac-rsi/site.json`, one per machine and outside every
+checkout, `multivac_rsi.site.v1`). Construction without them
 raises `ValueError` naming the option and its site field.
 
 | Removed constant / fallback | Backend option | Site profile field |
@@ -121,7 +121,7 @@ raises `ValueError` naming the option and its site field.
 | `DEFAULT_RJOB_IMAGE` (`…/account_images:ROLL_0722`) | `image` | `rjob_image` |
 | `DEFAULT_SSH_GATEWAY` (`cluster.example`); `_Job.ssh_host` default | `ssh_gateway` | `rjob_ssh_gateway` |
 | `DEFAULT_SSH_NAMESPACE` (`ailab-project`) | `ssh_namespace` | `rjob_ssh_namespace` |
-| cluster user from `RSIPLAT_RJOB_SSH_USER` / `USER` / `LOGNAME` / `"account"` | `ssh_cluster_user` | `rjob_ssh_cluster_user` |
+| cluster user from `MULTIVAC_RSI_RJOB_SSH_USER` / `USER` / `LOGNAME` / `"account"` | `ssh_cluster_user` | `rjob_ssh_cluster_user` |
 | `GPFS_HOST_BASE` (`/mnt/shared-storage-user/account`) | `gpfs_host_base` | `rjob_gpfs_host_base` |
 | `GPFS_URI_BASE` (`gpfs://gpfs1/account`) | `gpfs_uri_base` | `rjob_gpfs_uri_base` |
 | `RSI_HOST_ROOT` (`…/account/rsi/runs`) | `rsi_host_root` | run config (`"{run_dir}"`) or `runs_root` |
@@ -132,7 +132,7 @@ lie under `gpfs_host_base` and maps to `gpfs_uri_base/<relative path>`.
 Missing both, or a root outside the base, is refused; there is no fallback
 prefix any more.
 
-`rsiplat.site_profile` owns the schema: `load_site(path)` validates the
+`multivac_rsi.site_profile` owns the schema: `load_site(path)` validates the
 profile and `rjob_options(site)` returns the backend options, failing with
 `site profile lacks rjob fields: …` when any `rjob_*` field is absent.
 The optional `rjob_direct_ssh_port` (the unit sshd port for Agent direct ssh,

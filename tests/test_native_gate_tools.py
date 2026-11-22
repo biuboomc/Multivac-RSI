@@ -4,7 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import pytest
-from rsiplat.runner.native_gate_tools import native_gate_patch, evaluation_operations,evaluation_tool_guide
+from multivac_rsi.runner.native_gate_tools import native_gate_patch, evaluation_operations,evaluation_tool_guide
 
 
 def test_task_config_controls_native_submission_fields():
@@ -43,7 +43,7 @@ def test_bridge_has_no_embedded_identity_and_rejects_direct_transport(tmp_path):
 def test_actual_node_registration_rejects_identity_and_operation_overrides():
     node = shutil.which('node')
     if not node: pytest.skip('Node runtime not installed')
-    module = Path(__file__).parents[1]/'src/rsiplat/runner/native_gate_tools.mjs'
+    module = Path(__file__).parents[1]/'src/multivac_rsi/runner/native_gate_tools.mjs'
     config={'operations':evaluation_operations(), 'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest()}
     script = '''
 import {apply, gateRequest} from MODULE;

@@ -21,8 +21,8 @@ Fields worth knowing:
                   (``agent.transport: local_process``); a containerised Agent
                   gets its harness from the image, so false here does not rule
                   one out for ``compute_worker``.
-``site_profile``  whether this machine already has ``~/.config/rsiplat/site.json``.
-``repo``          whether the checkout is usable: ``src/rsiplat`` present and the
+``site_profile``  whether this machine already has ``~/.config/multivac-rsi/site.json``.
+``repo``          whether the checkout is usable: ``src/multivac_rsi`` present and the
                   distribution metadata generated.
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ import subprocess
 import sys
 
 # All five harnesses the platform ships, with the binary each one's unit must
-# carry (``python3 -m rsiplat.harness_engine`` is where this comes from). All
+# carry (``python3 -m multivac_rsi.harness_engine`` is where this comes from). All
 # five are listed even where the answer is false, because a table missing one of
 # them reads as "that harness does not exist here" -- which is how an earlier
 # version of this script, by leaving ``dsh`` out, made a reader conclude the
@@ -128,13 +128,13 @@ def repository(repo):
     if repo is None:
         return {"checked": False}
     root = Path(repo).resolve()
-    package = root / "src" / "rsiplat"
-    metadata = root / "src" / "rsiplat.egg-info" / "entry_points.txt"
+    package = root / "src" / "multivac_rsi"
+    metadata = root / "src" / "multivac_rsi.egg-info" / "entry_points.txt"
     return {
         "checked": True, "path": str(root), "is_checkout": package.is_dir(),
         "metadata_generated": metadata.is_file(),
         "fix": None if metadata.is_file() else
-               "PYTHONPATH=src python3 -m rsiplat.snapshot_metadata .  (run once per fresh checkout;"
+               "PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata .  (run once per fresh checkout;"
                " without it every entry point resolves to zero and the test suite errors at collection)",
     }
 
@@ -176,7 +176,7 @@ def main(argv=None):
         "harnesses": {name: shutil.which(binary) is not None
                       for name, binary in sorted(HARNESS_BINARIES.items())},
         "site_profile": {"path": str(Path(
-            os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "rsiplat" / "site.json")},
+            os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "multivac-rsi" / "site.json")},
         "egress": egress(args.egress_probe),
         "repo": repository(args.repo),
     }

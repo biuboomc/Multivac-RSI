@@ -2,8 +2,8 @@
 from dataclasses import replace
 import pytest
 from test_python_method_training import method_task
-from rsiplat.training_runtime import training_adapter_from_config
-from rsiplat.training import TrainingPlan
+from multivac_rsi.training_runtime import training_adapter_from_config
+from multivac_rsi.training import TrainingPlan
 
 
 def test_configured_input_and_output_paths_reach_method_and_freeze_identity(method_task):
@@ -11,7 +11,7 @@ def test_configured_input_and_output_paths_reach_method_and_freeze_identity(meth
     paths={'model':'/job/native/model','data':'/job/native/method','recipe':'/job/native/recipe.json'}
     adapter=training_adapter_from_config({**cfg,'input_paths':paths,'output_path':'/job/results'})
     plan=adapter.prepare(model=model,data=host.artifacts.add_path(bundle),recipe={'steps':2},artifacts=host.artifacts)
-    assert TrainingPlan.from_dict(plan.to_dict())==plan and plan.to_dict()['schema_version']=='rsiplat.training_plan.v3'
+    assert TrainingPlan.from_dict(plan.to_dict())==plan and plan.to_dict()['schema_version']=='multivac_rsi.training_plan.v3'
     paths['model']='/job/replaced'
     assert plan.input_path('model')=='/job/native/model'
     assert plan.output_artifact_path=='/job/results/final_model'
@@ -59,7 +59,7 @@ def test_paths_cannot_escape_or_overlap_control_inputs_and_output(method_task,ch
 def test_prior_schema_is_rejected_without_conversion(method_task):
     host,model,bundle,cfg=method_task
     plan=training_adapter_from_config(cfg).prepare(model=model,data=host.artifacts.add_path(bundle),recipe={},artifacts=host.artifacts)
-    document=plan.to_dict();document['schema_version']='rsiplat.training_plan.v2'
+    document=plan.to_dict();document['schema_version']='multivac_rsi.training_plan.v2'
     with pytest.raises(ValueError,match='schema differs'):TrainingPlan.from_dict(document)
 
 

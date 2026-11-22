@@ -23,9 +23,9 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.ragas import (METRICS, REPORTED, RagasAdapter, RagasConfigurationError,
+from multivac_rsi_evals_frameworks.ragas import (METRICS, REPORTED, RagasAdapter, RagasConfigurationError,
                                       candidate_digest, protocol_fingerprint, read_cases)
-from rsiplat.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
+from multivac_rsi.evaluation_runtime import EvaluationRuntimeError, default_evaluation_registry
 
 #: A pin the worker can actually check: a distribution this test run has.
 PINNED = {"pytest": version("pytest")}
@@ -323,6 +323,6 @@ def test_the_platform_registry_offers_it_as_both_an_evaluation_and_a_backend():
 
 
 def test_a_configuration_selects_it_by_name(stub):
-    from rsiplat.evaluation_runtime import evaluation_adapter_from_config
+    from multivac_rsi.evaluation_runtime import evaluation_adapter_from_config
     adapter = evaluation_adapter_from_config(make_target(stub))
     assert type(adapter).__name__ == "RagasAdapter"

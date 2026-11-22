@@ -10,13 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.compute.lease import MachineEntry
-from rsiplat.iteration_stop import IterationStop
-from rsiplat_evals_rsibench.rsibench_gpqa_weights import GpqaWeightsScorer
-from rsiplat_evals_rsibench import rsibench_gpqa_weights as scorer_module
-from rsiplat_evals_rsibench.rsibench_gpqa_projection import diagnostics_from_host_meta
-from rsiplat.task_package import load_task_package
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.compute.lease import MachineEntry
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi_evals_rsibench.rsibench_gpqa_weights import GpqaWeightsScorer
+from multivac_rsi_evals_rsibench import rsibench_gpqa_weights as scorer_module
+from multivac_rsi_evals_rsibench.rsibench_gpqa_projection import diagnostics_from_host_meta
+from multivac_rsi.task_package import load_task_package
 
 
 PKG = Path(__file__).resolve().parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
@@ -35,7 +35,7 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
 
     class Compute:
         def connect_exec(self, lease, argv, timeout_s):
-            from rsiplat.compute.lease import ExecResult
+            from multivac_rsi.compute.lease import ExecResult
             assert "torch.cuda.is_available()" in argv[-1]
             return ExecResult(0,"test GPU, 0 MiB, 80000 MiB","",0)
         def put(self, lease, source, destination):

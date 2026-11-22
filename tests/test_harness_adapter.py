@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat.runner.harness import HarnessAdapterBridge, HarnessCapabilities, HarnessMessage, HarnessTurnResult
+from multivac_rsi.runner.harness import HarnessAdapterBridge, HarnessCapabilities, HarnessMessage, HarnessTurnResult
 
 
 class _Harness:

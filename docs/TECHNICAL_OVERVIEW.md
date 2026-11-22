@@ -7,11 +7,11 @@ It was part of the README until 2026-11-21 and is kept as it was written.
 ## Names
 
 **Names**: the product is called **Multivac**, and development releases are numbered **AC001, AC002, …**.
-The Python package is still called `rsiplat` — `import rsiplat`, the distribution name, the `src/rsiplat/` directory and
+The Python package is still called `multivac_rsi` — `import multivac_rsi`, the distribution name, the `src/multivac_rsi/` directory and
 the prefix of the ten entry-point groups all stay as they are. Renaming the package is a separate pass (3568 occurrences
 carrying an import), scheduled after the validation runs, and not done in this release. The version a wheel reports is
 `version` in `pyproject.toml` (PEP 440, currently `0.1.0`); `AC002` is a release name, not a PEP 440 version,
-and it is declared as `RELEASE_NAME` in `src/rsiplat/__init__.py`.
+and it is declared as `RELEASE_NAME` in `src/multivac_rsi/__init__.py`.
 
 ## One loop, in full
 
@@ -71,7 +71,7 @@ harness  › Found one. Verified on the held-out split; the candidate is here.
 
 Use your own coding harness as usual. When a problem is hard, it breaks the problem into a run configuration, hands it to
 the platform, and comes back with a verified candidate. The entry it uses is three commands —
-`python -m rsiplat.inbound submit | status | fetch` — see [inbound entry](INBOUND_ENTRY.md) and
+`python -m multivac_rsi.inbound submit | status | fetch` — see [inbound entry](INBOUND_ENTRY.md) and
 [people use the platform as their own harness](#people-use-the-platform-as-their-own-harness).
 
 ### Examples on the same loop
@@ -99,9 +99,9 @@ The full page is [three kinds of registration](REGISTRATIONS.md); here it is in 
 
 | Registration | What it does | Entry point | State today |
 | --- | --- | --- | --- |
-| **Device registration** | Wire in a kind of compute. **One backend is one device** | the protocol in `rsiplat.compute.backend`; the `rsiplat.backends` entry point, or an in-process `register()` | The platform ships `local`, `docker`, `rjob`, `mock-rjob`, `mock-sandbox`. **There is only one device class** (`compute_backend`); by design this device layer could also describe instruments, robot arms and simulators, but a second kind of device has never been wired in, so that generality has not been validated by any run |
-| **Library registration** | Adapt an **external library** onto the platform's loop. The adaptation happens at the library level — once a library is adapted, every algorithm in it is available | the six contracts of `rsiplat.library_catalog` (train / infer / eval / perf / base / algorithm); a managed model service is `rsiplat.driver_services` | Per-library state is in the [library support matrix](LIBRARY_SUPPORT.md); the counts and what blocks them are in [delivery state](DELIVERY_STATE.md) |
-| **Algorithm registration** | Register an algorithm object placed at one position in the loop | `rsiplat.loop_operations` | This group was deliberately left empty (the platform supplies the pipeline, not the method). Today there is **one** entry: layering. The `loop_operations/` directory holds two further adapted competitor algorithms (RSIHub, FlashRSI) which are **deliberately not registered** and which configuration names as importable attributes — see [three kinds of registration](REGISTRATIONS.md) |
+| **Device registration** | Wire in a kind of compute. **One backend is one device** | the protocol in `multivac_rsi.compute.backend`; the `multivac_rsi.backends` entry point, or an in-process `register()` | The platform ships `local`, `docker`, `rjob`, `mock-rjob`, `mock-sandbox`. **There is only one device class** (`compute_backend`); by design this device layer could also describe instruments, robot arms and simulators, but a second kind of device has never been wired in, so that generality has not been validated by any run |
+| **Library registration** | Adapt an **external library** onto the platform's loop. The adaptation happens at the library level — once a library is adapted, every algorithm in it is available | the six contracts of `multivac_rsi.library_catalog` (train / infer / eval / perf / base / algorithm); a managed model service is `multivac_rsi.driver_services` | Per-library state is in the [library support matrix](LIBRARY_SUPPORT.md); the counts and what blocks them are in [delivery state](DELIVERY_STATE.md) |
+| **Algorithm registration** | Register an algorithm object placed at one position in the loop | `multivac_rsi.loop_operations` | This group was deliberately left empty (the platform supplies the pipeline, not the method). Today there is **one** entry: layering. The `loop_operations/` directory holds two further adapted competitor algorithms (RSIHub, FlashRSI) which are **deliberately not registered** and which configuration names as importable attributes — see [three kinds of registration](REGISTRATIONS.md) |
 
 Everything left over is a **choice point** inside configuration, not a fourth kind of registration: which evaluation
 plugin a task picks, which task setup it picks, which harness engine the Agent picks, which boundary check the Driver
@@ -117,7 +117,7 @@ Agent; the Host supplies no research planner and does not pick candidates on the
 the boundaries: role permissions, budgets and deadlines, lease policy, the fixed evaluation protocol, credential isolation
 and trajectory audit. Private evaluation data stays on the Host side, and the Agent sees only the feedback granularity the
 task declares to be allowed — `aggregate` (one number overall), `per_task` (one row per instance), `none`
-(`rsiplat.eval_config.FEEDBACKS`).
+(`multivac_rsi.eval_config.FEEDBACKS`).
 
 ### The improvement loop has six definable positions, and freedom is the absence of operations
 
@@ -142,7 +142,7 @@ to the framework (setting the score belongs to the framework; the Agent only dec
 
 **A position declared to the Agent really does get executed — as long as this loop itself runs at all.** It is handed over
 across a desk — the directory protocol of one `request.json` / `result.json` / `outcome.json` per step under
-`<run_dir>/loop/desk/` (`rsiplat.human_step`) — and what answers it is the driver the loop declares for itself
+`<run_dir>/loop/desk/` (`multivac_rsi.human_step`) — and what answers it is the driver the loop declares for itself
 (`loop.driver`): if the driver gives a finite number, that number is recorded; if it gives anything else, it is recorded
 as a refusal to answer with the reason written down. How long to wait, and what happens when nobody answers, is said by
 `overrides.outside_step` (`deadline_s`, `re_ask` / `carry_forward` / `stop`). The boundary you need to know:
@@ -171,11 +171,11 @@ See [positions in the improvement loop](IMPROVEMENT_LOOP_STEPS.md).
 
 ### Layering is a registered algorithm object, not a platform component
 
-Layering is one entry in `rsiplat.loop_operations`
-(`src/rsiplat/loop_operations/layer.py`), and it is selected the same way as an operation that comes with a task package.
+Layering is one entry in `multivac_rsi.loop_operations`
+(`src/multivac_rsi/loop_operations/layer.py`), and it is selected the same way as an operation that comes with a task package.
 `layers.py` has been retired.
 
-What remains is `src/rsiplat/layer_link.py`, and it exists for exactly one reason: **each layer of a layer stack is one
+What remains is `src/multivac_rsi/layer_link.py`, and it exists for exactly one reason: **each layer of a layer stack is one
 operating-system process**. L(k−1) is a child run with its own Agent, its own Gate and its own evaluation session, and
 Lk's runner cannot walk into its positions — those positions are being walked by another Agent in another process. So
 **the declaration recurses, the execution does not flatten into one**: `layer_link` is that crossing itself (holding and
@@ -194,7 +194,7 @@ tasks share one `solver-checker`.
 
 ### Evaluation is fully configurable
 
-An entry registered in `rsiplat.task_evaluations` **carries its own role** (written as an entry-point extra,
+An entry registered in `multivac_rsi.task_evaluations` **carries its own role** (written as an entry-point extra,
 `name = "module:Attr [role]"`), so reading `pyproject.toml` or reading the installed
 `entry_points.txt` tells you what a name is without opening the module behind it; when the role does not match the plugin
 it actually loads, the run fails right at the start. Today there are only two roles: `scorer` (scores a candidate) and
@@ -219,18 +219,18 @@ See the [compute adapter contract](ADAPTER_CONTRACT.md).
 The Agent's model (Driver) and the Agent's runtime (Harness) are configured independently, and both are entirely separate
 from the target model being trained and evaluated.
 
-Harness engines are declared in code, in `BUILTIN_ENGINES` in `src/rsiplat/harness_engine.py`:
+Harness engines are declared in code, in `BUILTIN_ENGINES` in `src/multivac_rsi/harness_engine.py`:
 `claude-code`, `codex`, `dsh`, `opencode`, `pi`. The entry-point group
-`rsiplat.harness_engines` is **purely additive** — it is there for engines the platform does not ship. Declaring them in
+`multivac_rsi.harness_engines` is **purely additive** — it is there for engines the platform does not ship. Declaring them in
 code rather than in distribution metadata is not a stylistic choice; done the other way round a run simply cannot start:
 **an entry-point group cannot reach the
 worker.** The controller runs a snapshot of
-`git archive HEAD` (`src/rsiplat.egg-info` is gitignored, and `git archive`
-does not write it; it is now generated into the archive afterwards by `rsiplat.snapshot_metadata`, so the reason no longer
+`git archive HEAD` (`src/multivac_rsi.egg-info` is gitignored, and `git archive`
+does not write it; it is now generated into the archive afterwards by `multivac_rsi.snapshot_metadata`, so the reason no longer
 holds on the controller half), and the worker runs the protected runtime package (whose members must all be inside
-`src/rsiplat/`, a scope that cannot hold `egg-info` — this half cannot be cured, and this half alone is enough). Getting
+`src/multivac_rsi/`, a scope that cannot hold `egg-info` — this half cannot be cured, and this half alone is enough). Getting
 this wrong once means every single run stops on its first line with
-`unknown harness`. `python -m rsiplat.harness_engine` prints the whole registry.
+`unknown harness`. `python -m multivac_rsi.harness_engine` prints the whole registry.
 
 `opencode` and `pi` have since been exercised on the main path: as of 2026-11-10, **10 and 7 runs**, one example configuration each, and one run apiece reaching `ok: true` (`ac001-val-opencode-20261105n`, `ac001-val-pi-20261105h`). The sentence that stood here said they had zero of both, which was true when it was written and stopped being true on 2026-11-05; see
 entry 3 of the [AC001 release notes](RELEASE_NOTES.md) and the [harness availability matrix](HARNESS_AVAILABILITY.md).
@@ -242,11 +242,11 @@ and token usage is charged against the run's budget.
 ### The contract for a managed model service is independent of the serving library
 
 One weights location, one pinned image and one resource declaration go in; one OpenAI-compatible endpoint comes out. The
-contract is `src/rsiplat/driver_services/contract.py`, and no serving library's name appears anywhere in it:
+contract is `src/multivac_rsi/driver_services/contract.py`, and no serving library's name appears anywhere in it:
 the DEPLOY lease, weights transfer, waiting for readiness, binding process identity, request boundary probes, the fixed
 one-token settlement and the reviewed receipt are all in the contract. What is left to an implementation is only the part
 that genuinely belongs to that library. So wiring in one more serving library
-is one more line in `rsiplat.driver_services`, with no change to the platform. `managed-vllm` is one implementation,
+is one more line in `multivac_rsi.driver_services`, with no change to the platform. `managed-vllm` is one implementation,
 `managed-sglang` is a second — **the second has never started a service here, and no pinned image carries it**.
 See [managed model services](MANAGED_DRIVER_SERVICES.md).
 
@@ -267,13 +267,13 @@ unverified, is written out step by step on that page.
 
 ### Site values and credentials stay out of the repository
 
-One site configuration per machine, **outside every checkout**: `$XDG_CONFIG_HOME/rsiplat/site.json`
-(`~/.config/rsiplat/site.json` by default), kept together with the credential files it names. Committed configurations
+One site configuration per machine, **outside every checkout**: `$XDG_CONFIG_HOME/multivac-rsi/site.json`
+(`~/.config/multivac-rsi/site.json` by default), kept together with the credential files it names. Committed configurations
 write `{site:NAME}`, and the real values never enter the repository. A checkout is disposable (a new worktree,
 `git clean -xdf`, a frozen snapshot), so putting it inside the checkout would turn it into one copy per checkout, each
 drifting on its own.
 
-The leak check **fails closed**: when the machine has an rsiplat configuration directory but no profile can be found,
+The leak check **fails closed**: when the machine has a multivac-rsi configuration directory but no profile can be found,
 `scripts/site_leak_check.py` refuses to give a verdict rather than reporting "clean" — a check that approves without
 having looked at anything is worse than no check at all.
 
@@ -287,10 +287,10 @@ a checkpoint, and it can also be forked from a recorded node.
 
 Two consoles, and both are usable right now:
 
-- **The Monitor console** (`rsiplat-monitor`): a **read-only** web interface — run overview, recent actions,
+- **The Monitor console** (`multivac-rsi-monitor`): a **read-only** web interface — run overview, recent actions,
   evaluation curves and receipts, the improvement step chart, budget and lease observability. It binds the loopback
   address only; from remote, use an SSH tunnel.
-- **The run console** (`python -m rsiplat.runs` is the terminal form, `rsiplat.runs_web` is the web form of the same
+- **The run console** (`python -m multivac_rsi.runs` is the terminal form, `multivac_rsi.runs_web` is the web form of the same
   facts): list a site's runs, watch one, start / stop / repeat one, compare several
   runs against each other, reclaim by storage. Repeating a run needs the launch inputs that run left behind, which earlier
   runs do not have, and in that case it says outright that there are none rather than guessing.
@@ -373,7 +373,7 @@ flowchart LR
 
 
 ```text
-src/rsiplat/
+src/multivac_rsi/
 ├── run_config.py, task_package.py, run_intent.py   configuration assembly, freezing the task authority
 ├── host.py, budget.py, monitor.py                   Host, budget and ledger, audit
 ├── agent_gate.py, agent_cli.py, eval_broker.py      the Agent's only entrance and the evaluation lifecycle
@@ -399,7 +399,7 @@ examples/
 ├── run_configs/       each task's run configuration and layer-stack configuration
 ├── config_fragments/  stackable configuration fragments (Agent, model, access presets, stop conditions)
 ├── algorithm_packages/ examples of external improvement algorithms wired onto loop positions
-├── sites/example.json site configuration template (the real site configuration goes in ~/.config/rsiplat/, not committed)
+├── sites/example.json site configuration template (the real site configuration goes in ~/.config/multivac-rsi/, not committed)
 └── plugins/           examples of a user's own compute and evaluation plugins
 plugins/               evaluation plugin distributions (GPQA, AIME, Harbor, AAR, ai4ai, solvers, framework adapters), each with its own pyproject.toml
 docker/agent-runner/   the Agent worker image and offline wheels
@@ -410,8 +410,8 @@ tests/                 unit tests, protocol conformance tests and end-to-end dou
 ### Host and Gate
 
 `Host` is initialized once and freezes the task authority; `AgentGate` is the only channel through which an Agent process
-can reach the platform (`rsiplat lease …`,
-`rsiplat eval …`), forwarded by default through a Unix relay inside the worker, so tokens never enter the shell environment.
+can reach the platform (`multivac-rsi lease …`,
+`multivac-rsi eval …`), forwarded by default through a Unix relay inside the worker, so tokens never enter the shell environment.
 See the [Agent CLI](AGENT_CLI.md).
 
 ### Compute and devices
@@ -425,7 +425,7 @@ records are written to
 
 Every evaluation is a plugin; none is part of the platform. GPQA, AIME, Harbor, AAR, solver-checker, the framework
 adapters (`lm_eval_harness`, `inspect_ai`, ...) and the rest are separate distributions under `plugins/`, registered in
-`rsiplat.task_evaluations` (each carrying its own role) and `rsiplat.evaluation_adapters`, and found only through those
+`multivac_rsi.task_evaluations` (each carrying its own role) and `multivac_rsi.evaluation_adapters`, and found only through those
 entry points -- the same way a third party's plugin is. The core registers `layer` (a selection role) and the transport
 adapters `command` and `evaluation_group`, nothing that scores. An external evaluation framework
 adapted once is a *group* of evaluation plugins: `evaluation.plugin = "lm-eval"` with `options.tasks`, or `"lm-eval:<task>"`,

@@ -7,14 +7,14 @@ import subprocess
 import os
 import sys
 import pytest
-from rsiplat.run_config import run_from_config
-from rsiplat.training_launch import parse_training_launch
-from rsiplat.inference_launch import parse_inference_launch
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseSpec,Role
-from rsiplat.task_setup import DefaultTaskSetup
-from rsiplat.eval_broker import EvalBroker
+from multivac_rsi.run_config import run_from_config
+from multivac_rsi.training_launch import parse_training_launch
+from multivac_rsi.inference_launch import parse_inference_launch
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseSpec,Role
+from multivac_rsi.task_setup import DefaultTaskSetup
+from multivac_rsi.eval_broker import EvalBroker
 from test_run_resume import frozen
 
 
@@ -63,11 +63,11 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
             def provision(self,req):self.workspace.mkdir(exist_ok=True);return super().provision(req)
         retained=RetainingBackend(tmp_path/'retained-units')
         request.addfinalizer(lambda:retained.pool.shutdown(wait=True))
-        monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',lambda _,raw:retained)
+        monkeypatch.setattr('multivac_rsi.compute.resolver.ComputeBackendResolver.create',lambda _,raw:retained)
         task_path=config.package/raw['task_spec'];task_body=json.loads(task_path.read_text())
         task_body['extra']={**task_body.get('extra',{}),'service_execution':{name:{'mode':'tracked','poll_interval_s':.01} for name in ('train','infer')}}
         task_path.write_text(json.dumps(task_body))
-    else:monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',lambda _,raw:Backend(raw['options']['root']))
+    else:monkeypatch.setattr('multivac_rsi.compute.resolver.ComputeBackendResolver.create',lambda _,raw:Backend(raw['options']['root']))
     class Setup(DefaultTaskSetup):
         evaluation_binding='worker_ready'
         def bind_worker(self,host,package,compute,lease):
@@ -77,7 +77,7 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     class Entry:
         name='restorable'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[Entry()]})
     config=replace(config,task_setup='restorable',training=cfg)
     if case in {'inference','tracked_inference'}:
         library=tmp_path/'inference-fixture';(library/'vllm').mkdir(parents=True)
@@ -98,7 +98,7 @@ class LLM:
         if host._agent_gate is None:host.start_agent_gate(unix_socket=False,listen_tcp='tcp://127.0.0.1:0',token='native-research-fixture')
         env={**os.environ,'RSI_AGENT_GATE':host._agent_gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'native-research-fixture',
             'PYTHONPATH':str(Path(__file__).parents[1]/'src'),'PYTHONIOENCODING':'utf-8'}
-        result=subprocess.run([sys.executable,'-m','rsiplat.agent_cli','--raw',*args],cwd=host.evaluation_session().workroot,
+        result=subprocess.run([sys.executable,'-m','multivac_rsi.agent_cli','--raw',*args],cwd=host.evaluation_session().workroot,
             env=env,capture_output=True,text=True,encoding='utf-8',timeout=40)
         assert (result.returncode==0)==ok,result.stderr
         return json.loads(result.stdout)['result'] if ok else json.loads(result.stdout)['error']
@@ -117,7 +117,7 @@ class LLM:
                 (work/'request.json').write_text('{"data_path":"data/round1","changes":{}}')
                 cli(host,'train','submit','--path','request.json','--request-id','one')
                 if case=='tracked_training':
-                    from rsiplat.training import TrainingPlan,TRAINING_BOOTSTRAP
+                    from multivac_rsi.training import TrainingPlan,TRAINING_BOOTSTRAP
                     action=host.training_action();response=action.call('status',{'job_id':'one'})
                     record=action.evidence.load('one',expected_sha256=response['manifest_sha256'],artifacts=host.artifacts)
                     plan=TrainingPlan.from_dict(record['payload']['plan'])
@@ -146,7 +146,7 @@ class LLM:
                         monkeypatch.setattr(host._inference_action.jobs._pool,'submit',lambda *args,**kwargs:Future())
                     ack=cli(host,'infer','submit','--path','infer.json','--request-id','query')
                     if case=='tracked_inference':
-                        from rsiplat.candidate import Candidate,ArtifactRef
+                        from multivac_rsi.candidate import Candidate,ArtifactRef
                         action=host._inference_action
                         record=action.jobs.evidence.load('query',expected_sha256=ack['manifest_sha256'],artifacts=host.artifacts)
                         candidate=Candidate.from_dict(record['payload']['candidate']);items=ArtifactRef(**record['inputs']['items'])
@@ -217,14 +217,14 @@ class LLM:
                 assert len((state['trained'] if case=='tracked_training' else state['inferred'])['resource_receipts'])==1
             return {'ok':True,'stop':'agent'}
         finally:compute.release(lease)
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker',launch)
     assert run_from_config(config)['ok'] is False
     if case=='running':
         path=config.run_dir/'control/training/one/state.json';body=json.loads(path.read_text());body['state']='running';path.write_text(json.dumps(body))
     elif case=='handoff_conflict':
         path=config.run_dir/'heval/broker_state.json';body=json.loads(path.read_text());body['history'][0]['changed_surface']='other';path.write_text(json.dumps(body))
     elif case=='input_tamper':
-        from rsiplat.candidate import ArtifactRef
+        from multivac_rsi.candidate import ArtifactRef
         record=json.loads((config.run_dir/'control/training/one/manifest.json').read_text())['manifest']
         ref=ArtifactRef(**record['inputs']['plan.data']);data=ArtifactStore(config.run_dir/'artifacts').resolve(ref)
         (data/'train.json').write_text('[]')
@@ -240,8 +240,8 @@ class LLM:
         assert state['launches']==1
         return
     if case in {'ok','inference','lost_ack','tracked_training','tracked_inference'}:
-        from rsiplat.research_recovery import preflight_research
-        from rsiplat.evaluation_runtime import default_evaluation_registry
+        from multivac_rsi.research_recovery import preflight_research
+        from multivac_rsi.evaluation_runtime import default_evaluation_registry
         before={path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}
         ledger_before=(config.run_dir/'ledger.jsonl').read_bytes()
         preflight_research(config,default_evaluation_registry(),recover_running=True)
@@ -252,7 +252,7 @@ class LLM:
         assert state['launches']==2
     else:
         def unexpected(*args,**kwargs):raise AssertionError('bad recovery must fail before backend construction')
-        monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',unexpected)
+        monkeypatch.setattr('multivac_rsi.compute.resolver.ComputeBackendResolver.create',unexpected)
         with pytest.raises(ValueError):run_from_config(config,resume=resume)
         assert state['launches']==1
     assert (config.run_dir/'control/run_config.json').read_bytes()==frozen_config

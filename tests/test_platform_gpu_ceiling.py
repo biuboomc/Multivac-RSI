@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.lease import LeaseRejected, Role
-from rsiplat.spec import PLATFORM_MAX_CONCURRENT_GPUS, BudgetSpec
+from multivac_rsi.compute.lease import LeaseRejected, Role
+from multivac_rsi.spec import PLATFORM_MAX_CONCURRENT_GPUS, BudgetSpec
 from test_launch_readiness import CONFIGS, _check, _driver_key
 from test_resource_limits import _host, _spec
 
@@ -42,7 +42,7 @@ def test_a_budget_above_the_ceiling_is_refused_and_at_it_is_not():
 def test_no_other_source_writes_the_number():
     """The gateway and the launch check read the constant; neither writes ``min(4, ...)``."""
     for name in ("compute/gateway.py", "launch_readiness.py"):
-        text = (ROOT / "src/rsiplat" / name).read_text(encoding="utf-8")
+        text = (ROOT / "src/multivac_rsi" / name).read_text(encoding="utf-8")
         assert not re.search(r"min\(\s*[0-9]+\s*,", text), name
         assert "PLATFORM_MAX_CONCURRENT_GPUS" in text, name
 

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_gate import AGENT_GATE_ENV
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.runner.loop_exec import EXECUTE_MODE_ENV, ConnectCliExecutor, HarnessExecutor, build_executor, resolve_execute_mode
+from multivac_rsi.agent_gate import AGENT_GATE_ENV
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.runner.loop_exec import EXECUTE_MODE_ENV, ConnectCliExecutor, HarnessExecutor, build_executor, resolve_execute_mode
 
 from conftest import make_task
 

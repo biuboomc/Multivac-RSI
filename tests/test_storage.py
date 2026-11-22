@@ -8,11 +8,11 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from rsiplat import artifacts, storage
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.artifacts import ArtifactStore, ObjectStore
-from rsiplat.run_resume import RunResume
-from rsiplat.task_actions import TaskActionError
+from multivac_rsi import artifacts, storage
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.artifacts import ArtifactStore, ObjectStore
+from multivac_rsi.run_resume import RunResume
+from multivac_rsi.task_actions import TaskActionError
 from test_launch_example import ROOT, launcher, site
 
 #: Above storage.MIN_PAYLOAD_BYTES, so these files count as payloads.

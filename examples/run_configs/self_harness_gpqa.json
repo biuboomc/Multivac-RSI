@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/rsibench_gpqa_diamond",
   "run_dir": "{site:rsi_root}/runs/self-harness-gpqa-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -132,7 +132,7 @@
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "the harness you run under; reference id generation_harness",
-          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async",
+          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async",
           "eval_profile": "rsibench_gpqa_harness"
         }
       },

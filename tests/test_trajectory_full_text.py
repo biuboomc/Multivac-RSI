@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import json
 
-from rsiplat import failure_text
-from rsiplat.monitor import FULL_TEXT_KEY, TrajectoryJournal
+from multivac_rsi import failure_text
+from multivac_rsi.monitor import FULL_TEXT_KEY, TrajectoryJournal
 
 
 def _texts(tmp_path):
@@ -47,7 +47,7 @@ def test_a_reason_longer_than_the_row_keeps_is_whole_beside_the_journal(tmp_path
 
 
 def test_the_kept_text_is_bounded_and_says_so_when_it_cannot_be_kept(tmp_path, monkeypatch):
-    from rsiplat import monitor
+    from multivac_rsi import monitor
     monkeypatch.setattr(monitor, "FULL_TEXT_CHARS", 300)
     monkeypatch.setattr(monitor, "FULL_TEXT_FILE_BYTES", 1000)
     journal = TrajectoryJournal(tmp_path / "monitor_trajectory.jsonl", render_md=False)

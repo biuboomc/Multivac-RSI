@@ -79,7 +79,7 @@ See [CPU solver tasks](CPU_SOLVER_TASKS.md).
 | Example | What it is | State |
 |---|---|---|
 | `examples/algorithm_packages/` | RSIHub `hill_climb` / `hyperagents` and FlashRSI OPRO wired onto positions in the loop, each with one real result | ✅, but **n=1 for every algorithm**, and the difference between one row and another is not evidence of effect |
-| `src/rsiplat/loop_operations/{rsihub,flashrsi}.py` | the same two algorithms adapted into **operations inside configuration** (nine stages / one `evolve` covering three positions), driven on EPFL LUT-6 by `val_epfl6_rsihub` and `val_epfl6_flashrsi` | ⚪ the mechanism ran; the value of the two algorithms is **not** shown by these runs, and the numbers are in entry 6 of the [AC001 release notes](RELEASE_NOTES.md) |
+| `src/multivac_rsi/loop_operations/{rsihub,flashrsi}.py` | the same two algorithms adapted into **operations inside configuration** (nine stages / one `evolve` covering three positions), driven on EPFL LUT-6 by `val_epfl6_rsihub` and `val_epfl6_flashrsi` | ⚪ the mechanism ran; the value of the two algorithms is **not** shown by these runs, and the numbers are in entry 6 of the [AC001 release notes](RELEASE_NOTES.md) |
 | `library_arc_cpu` | lm-evaluation-harness ARC Easy, `sshleifer/tiny-gpt2`, local CPU | ⚪ |
 | `examples/plugins/user_process` | a user's own process compute plugin plus the `json_accuracy` evaluation plugin | ⚪ |
 

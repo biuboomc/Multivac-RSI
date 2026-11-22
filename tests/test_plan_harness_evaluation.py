@@ -13,14 +13,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak
-from rsiplat.observation import load_declaration, parse_run_section, resolve_plan
-from rsiplat_evals_solvers import plan_harness_backend as backend_module
-from rsiplat_evals_solvers.plan_harness_backend import count_metrics, extract_plan, instance_prompt
-from rsiplat.task_evaluation import TaskContext
-from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation, values_at
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.heldout_guard import RECORD, HeldOutGuard, HeldOutLeak
+from multivac_rsi.observation import load_declaration, parse_run_section, resolve_plan
+from multivac_rsi_evals_solvers import plan_harness_backend as backend_module
+from multivac_rsi_evals_solvers.plan_harness_backend import count_metrics, extract_plan, instance_prompt
+from multivac_rsi.task_evaluation import TaskContext
+from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation, values_at
 from test_observation_session_inline import png
 from test_solver_checker_evaluation import CHECKER, IMAGE, INSTANCES, OPTIMAL, task
 
@@ -124,7 +124,7 @@ def test_the_backend_accepts_the_digest_the_broker_writes(tmp_path, monkeypatch)
     """The broker freezes a reference or attempt and records ``payload_digest``;
     the backend and the final protocol must name the same digest, or every
     Agent evaluation is refused before a session runs."""
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.monitor import payload_digest
     evaluation = plugin(tmp_path)
     target, _facts, _stage, registry = bound(tmp_path, evaluation)
     sessions, driver, seen = canned({"b": "```json\n[3]\n```", "c": "```json\n[3]\n```"})
@@ -285,7 +285,7 @@ def test_the_live_agent_tree_is_never_scored(tmp_path, monkeypatch):
 
 def session_plan():
     return resolve_plan(load_declaration({
-        "schema_version": "rsiplat.observations.v1",
+        "schema_version": "multivac_rsi.observations.v1",
         "sources": [{"id": "instance_plots", "modality": "image", "origin": "instance_files",
                      "paths": ["plots/*.png"], "visible_to": ["inner_model"]}],
         "channels": [{"id": "session_plots", "role": "inner_model", "modality": "image",
@@ -309,7 +309,7 @@ def test_session_images_are_staged_beside_the_allow_listed_files_and_declared_in
 def declined_plan():
     """A package that offers the Agent the dev images, and a run that declines them."""
     declared = load_declaration({
-        "schema_version": "rsiplat.observations.v1",
+        "schema_version": "multivac_rsi.observations.v1",
         "sources": [{"id": "instance_plots", "modality": "image", "origin": "instance_files",
                      "paths": ["plots/*.png"], "visible_to": ["inner_model"]}],
         "channels": [{"id": "dev_plots", "modality": "image", "delivery": "workspace_file",
@@ -393,8 +393,8 @@ def test_invalid_options_fail_at_construction(tmp_path, changes, message):
 
 def _managed_scorer(tmp_path, *, managed):
     from types import SimpleNamespace
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.compute.lease import LeaseState
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.compute.lease import LeaseState
     scorer = backend_module.PlanHarnessScorer.__new__(backend_module.PlanHarnessScorer)
     binding = SimpleNamespace(lease_id="D1", base_url="http://10.0.0.2:8000/v1", model="qwen-driver")
     journal = SimpleNamespace(entries=[], append=lambda kind, **fields: journal.entries.append(kind))
@@ -416,8 +416,8 @@ def _managed_scorer(tmp_path, *, managed):
 def test_managed_driver_sessions_go_through_the_metered_proxy(tmp_path, monkeypatch):
     from contextlib import contextmanager
     from types import SimpleNamespace
-    import rsiplat.driver_proxy as driver_proxy
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.driver_proxy as driver_proxy
+    import multivac_rsi.driver_transport as driver_transport
     scorer = _managed_scorer(tmp_path, managed=True)
     seen = {}
 
@@ -447,7 +447,7 @@ def test_managed_driver_sessions_go_through_the_metered_proxy(tmp_path, monkeypa
 
 
 def test_managed_driver_sessions_are_refused_without_the_metered_transport(tmp_path):
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     scorer = _managed_scorer(tmp_path, managed=False)
     with pytest.raises(BackendError, match="unmetered"):
         with scorer._session_driver():
@@ -499,8 +499,8 @@ def test_the_receipt_quotes_the_deadline_its_sessions_ran_under(tmp_path, monkey
 
 def test_the_worker_is_handed_the_splits_deadline(tmp_path, monkeypatch):
     """The deadline reaches the session worker's config, not only the receipt."""
-    import rsiplat.agent_cpu as agent_cpu
-    import rsiplat.compute.readiness as readiness
+    import multivac_rsi.agent_cpu as agent_cpu
+    import multivac_rsi.compute.readiness as readiness
     handed = {}
 
     class Stop(Exception):

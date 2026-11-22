@@ -19,7 +19,7 @@ from uuid import uuid4
 
 import pytest
 
-from rsiplat import driver_file_bridge as bridge_module
+from multivac_rsi import driver_file_bridge as bridge_module
 
 #: Every limit on, as a task that wants them gets them.
 ALL = dict(bridge_module.BRIDGE_LIMIT_DEFAULTS)
@@ -413,14 +413,14 @@ def test_a_bridge_with_no_limits_counts_nothing(tmp_path):
     (None, {}), (False, {}), (True, ALL), ({"max_files": 8}, {**ALL, "max_files": 8}),
 ])
 def test_a_run_asks_for_the_limits_it_wants(asked, expected):
-    from rsiplat.driver_transport import bridge_limits_kwargs
+    from multivac_rsi.driver_transport import bridge_limits_kwargs
 
     assert bridge_limits_kwargs(asked) == expected
 
 
 @pytest.mark.parametrize("asked", [{"max_file": 8}, {"files": 8}, 7])
 def test_an_unknown_bridge_limit_is_refused(asked):
-    from rsiplat.driver_transport import bridge_limits_kwargs
+    from multivac_rsi.driver_transport import bridge_limits_kwargs
 
     with pytest.raises(ValueError):
         bridge_limits_kwargs(asked)
@@ -432,7 +432,7 @@ def test_an_unknown_bridge_limit_is_refused(asked):
 def _endpoint_harness(monkeypatch, tmp_path):
     from contextlib import contextmanager
 
-    from rsiplat import driver_transport
+    from multivac_rsi import driver_transport
 
     events, made = [], []
 
@@ -536,7 +536,7 @@ def test_the_endpoint_tells_its_caller_why_the_bridge_stopped(tmp_path, monkeypa
 def test_a_tcp_endpoint_has_no_bridge_to_ask_about(tmp_path, monkeypatch):
     from contextlib import contextmanager
 
-    from rsiplat import driver_transport
+    from multivac_rsi import driver_transport
 
     @contextmanager
     def _client(host, spec, config, purpose):

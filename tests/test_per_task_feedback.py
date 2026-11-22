@@ -27,18 +27,18 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.eval_broker import (
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.adapters import ArtifactStoreAdapter
+from multivac_rsi.eval_broker import (
     FEEDBACK_MODES,
     PER_TASK_ROW_FIELDS,
     EvalBroker,
     EvalBrokerError,
     per_task_rows,
 )
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat.eval_levels import (
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi.eval_levels import (
     AccessVolume,
     InvocationLevel,
     Openness,
@@ -47,10 +47,10 @@ from rsiplat.eval_levels import (
     granularity_refusal,
     targets_needing_per_task,
 )
-from rsiplat.evaluation_backend import EvaluationCapabilityError
+from multivac_rsi.evaluation_backend import EvaluationCapabilityError
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE = ROOT / "src/rsiplat/eval_profiles/stub_multi_control.json"
+PROFILE = ROOT / "src/multivac_rsi/eval_profiles/stub_multi_control.json"
 
 #: Three instances, measured in the problem's own unit. ``alpha`` beat its
 #: record, ``beta`` is behind it and ``gamma`` was not solved at all -- which
@@ -370,7 +370,7 @@ def test_per_task_rows_stay_out_of_the_trajectory_journal(tmp_path):
     """``monitor._DROP_KEYS`` already drops ``per_item``, and ``_score_snapshot``
     says per-item maps stay out of the journal. Filling the slot the projection
     always declared is what keeps that true without a new rule."""
-    from rsiplat.monitor import TrajectoryJournal
+    from multivac_rsi.monitor import TrajectoryJournal
     journal = TrajectoryJournal(tmp_path / "trajectory.jsonl", render_md=False)
     session = broker(tmp_path, journal=journal)
     submit(session)
@@ -409,7 +409,7 @@ def test_a_backend_that_does_not_declare_per_task_is_refused(tmp_path):
     """The capability handshake already had the field. A backend whose
     ``feedback_modes`` omit the mode cannot be bound to a target that declares
     it, so nothing fabricates rows on the backend path."""
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     adapter = Adapter()
     aggregate_only = ThreadedEvaluationBackend(
         lambda t: adapter,
@@ -429,7 +429,7 @@ def test_the_migrated_task_packages_declare_the_mode():
     """The five solver-checker packages whose scored split holds more than one
     instance and whose aggregate is a gap, a ratio or a mean of them."""
     for name in PER_TASK_PACKAGES:
-        from rsiplat.eval_config import load_evaluation_config
+        from multivac_rsi.eval_config import load_evaluation_config
         config = load_evaluation_config(
             ROOT / "examples/task_packages" / name / "evaluation.json")
         assert config.primary.feedback == "per_task", name
@@ -442,7 +442,7 @@ def test_a_single_instance_package_is_not_migrated():
     where the aggregate already *is* the measurement and ``extra_metrics``
     already reports ``measured_value`` / ``record_value``. Per-task rows there
     would be the same two numbers under a second name."""
-    from rsiplat.eval_config import load_evaluation_config
+    from multivac_rsi.eval_config import load_evaluation_config
     config = load_evaluation_config(
         ROOT / "examples/task_packages/fewshots_p006_labs_100/evaluation.json")
     assert config.primary.feedback == "aggregate"
@@ -454,7 +454,7 @@ def test_an_evaluation_group_refuses_to_compose_per_task():
     namespace, so composing them would report one member's instances as the
     group's. Refused rather than silently downgraded, which is what the old
     ``'aggregate' if any public`` line did."""
-    from rsiplat.eval_config import UnifiedEvaluationConfig, MetricGoal, EvaluationTarget
+    from multivac_rsi.eval_config import UnifiedEvaluationConfig, MetricGoal, EvaluationTarget
     def member(name, feedback):
         return EvaluationTarget(id=name, modality="program", adapter="solver_checker",
                                 suite=name, split="validation", feedback=feedback,
@@ -470,7 +470,7 @@ def test_an_evaluation_group_refuses_to_compose_per_task():
 
 
 def test_a_target_declaring_an_unknown_mode_is_refused_at_load():
-    from rsiplat.eval_config import EvaluationTarget, MetricGoal
+    from multivac_rsi.eval_config import EvaluationTarget, MetricGoal
     with pytest.raises(ValueError, match="feedback must be one of"):
         EvaluationTarget(id="t", modality="program", adapter="solver_checker",
                          suite="s", feedback="per_item",
@@ -480,7 +480,7 @@ def test_a_target_declaring_an_unknown_mode_is_refused_at_load():
 def test_the_run_config_override_can_declare_the_mode_too(tmp_path):
     """``overrides.evaluation.feedback`` is where a run config asks for a
     freedom the package did not declare, so it reads the same vocabulary."""
-    from rsiplat.task_setups.configured import _check_access
+    from multivac_rsi.task_setups.configured import _check_access
     _check_access({"evaluation": {"feedback": "per_task"}})
     with pytest.raises(ValueError, match="must be one of"):
         _check_access({"evaluation": {"feedback": "per_item"}})

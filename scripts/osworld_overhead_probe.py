@@ -45,7 +45,7 @@ def _compute_resolver(entries):
     """
     import importlib
 
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
 
     factories = {}
     for entry in entries or ():
@@ -100,10 +100,10 @@ def main() -> int:
     if arguments.tasks < 1 or arguments.max_steps < 1:
         parser.error("a probe runs at least one task of at least one step")
 
-    from rsiplat.compute.lease import Role
-    from rsiplat.host import Host
-    from rsiplat.site_profile import bind_values, load_site
-    from rsiplat.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.host import Host
+    from multivac_rsi.site_profile import bind_values, load_site
+    from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                               dev_open_role_table)
 
     evaluation, runner_module, serving = _adapters(arguments.root.resolve())
@@ -171,7 +171,7 @@ def main() -> int:
     # with no GPFS base and no charged group. The configuration's own options
     # still win, since that is where this run says which quota group and which
     # image the device uses.
-    from rsiplat.site_profile import rjob_options
+    from multivac_rsi.site_profile import rjob_options
 
     device = {**device, "options": {**rjob_options(site), **dict(device["options"])}}
     resolver = _compute_resolver((config.get('plugins') or {}).get('compute') or ())

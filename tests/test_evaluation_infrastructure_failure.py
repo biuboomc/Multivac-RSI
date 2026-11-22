@@ -16,9 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.lease import LeaseNotReady
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError, EvaluationInfrastructureError
-from rsiplat.evaluation_backend import (EvaluationCapabilities, EvaluationExecutionError,
+from multivac_rsi.compute.lease import LeaseNotReady
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError, EvaluationInfrastructureError
+from multivac_rsi.evaluation_backend import (EvaluationCapabilities, EvaluationExecutionError,
                                         EvaluationFailure, ThreadedEvaluationBackend,
                                         classify_failure)
 
@@ -111,7 +111,7 @@ def _probe_broker(tmp_path, backend):
 
 
 def test_an_unbilled_probe_on_failed_infrastructure_raises_its_identity(tmp_path):
-    from rsiplat.compute.lease import Requester
+    from multivac_rsi.compute.lease import Requester
     broker, level = _probe_broker(tmp_path, _backend(not_ready(attempts=3)))
     (tmp_path / "solver").mkdir()
     with pytest.raises(EvaluationInfrastructureError) as raised:
@@ -126,7 +126,7 @@ def test_an_unbilled_probe_on_failed_infrastructure_raises_its_identity(tmp_path
 
 
 def test_an_unbilled_probe_that_failed_on_the_candidate_is_not_infrastructure(tmp_path):
-    from rsiplat.compute.lease import Requester
+    from multivac_rsi.compute.lease import Requester
     broker, level = _probe_broker(tmp_path, _backend(EvaluationExecutionError("bad", kind="candidate")))
     (tmp_path / "solver").mkdir()
     with pytest.raises(EvalBrokerError) as raised:
@@ -138,7 +138,7 @@ def test_an_unbilled_probe_that_failed_on_the_candidate_is_not_infrastructure(tm
 
 
 def test_the_failure_detail_is_found_through_the_exception_chain():
-    from rsiplat.run_config import _infrastructure_failure_of
+    from multivac_rsi.run_config import _infrastructure_failure_of
     error = EvaluationInfrastructureError("x", detail={"lease_id": LEASE})
     try:
         try:
@@ -170,7 +170,7 @@ def _host(noted):
 
 
 def test_an_infrastructure_abort_ends_with_a_stop_its_identity_and_the_session_record():
-    from rsiplat.run_config import _infrastructure_ending
+    from multivac_rsi.run_config import _infrastructure_ending
     noted, setup = [], _Setup()
     detail = {"stage": "evaluation", "lease_id": LEASE, "attempt_id": "probe-a60c93c8f8/6"}
     report = _infrastructure_ending(_host(noted), setup, None, detail,
@@ -188,7 +188,7 @@ def test_an_infrastructure_abort_ends_with_a_stop_its_identity_and_the_session_r
 
 
 def test_without_the_trigger_there_is_no_hand_over():
-    from rsiplat.run_config import _infrastructure_ending
+    from multivac_rsi.run_config import _infrastructure_ending
     setup = _Setup(hands_over=False)
     report = _infrastructure_ending(_host([]), setup, None, {"lease_id": LEASE},
                                     failure_stage="session", monitor_observer=None)
@@ -197,7 +197,7 @@ def test_without_the_trigger_there_is_no_hand_over():
 
 
 def test_the_monitor_result_carries_the_stop_the_failure_and_the_session(tmp_path):
-    from rsiplat.monitoring.runtime import RuntimeObserver, agent_session_record
+    from multivac_rsi.monitoring.runtime import RuntimeObserver, agent_session_record
     report = {"ok": False, "stop": "infrastructure_failure", "agent_stop": "not_started",
               "session_stop": "not_started", "completed_attempts": 0,
               "infrastructure_failure": {"lease_id": LEASE, "failure_stage": "configured_loop"}}
@@ -230,8 +230,8 @@ def test_the_monitor_result_carries_the_stop_the_failure_and_the_session(tmp_pat
 def test_finalize_hands_over_on_an_infrastructure_failure_by_default(tmp_path, monkeypatch):
     from test_session_time_handover import BEST, HELD_OUT, _Final, _setup
     session = _Final()
-    import rsiplat.eval_broker as broker_module
-    import rsiplat.evaluation_runtime as runtime_module
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
     monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
     monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
     setup, host, package, noted = _setup(tmp_path)
@@ -257,7 +257,7 @@ def test_finalize_without_the_trigger_reports_what_was_measured(tmp_path, monkey
 
 @pytest.mark.parametrize("value", [-1, 11, 1.0, "2", True])
 def test_lease_ready_retries_override_is_checked_before_the_run(value):
-    from rsiplat.task_setups import configured
+    from multivac_rsi.task_setups import configured
     configured._check_limits({"lease_ready_retries": 2})
     with pytest.raises(ValueError, match="lease_ready_retries"):
         configured._check_limits({"lease_ready_retries": value})
@@ -268,7 +268,7 @@ def test_lease_ready_retries_override_is_checked_before_the_run(value):
 
 def test_a_failure_in_the_configured_loop_is_named_for_it_not_for_task_setup(gpu_host, tmp_path):
     from fakes import TEST_RUNNER_IMAGE
-    from rsiplat.agent_cpu import mark_failure_stage, run_agent_cpu_worker, session_failure_stop
+    from multivac_rsi.agent_cpu import mark_failure_stage, run_agent_cpu_worker, session_failure_stop
 
     def on_ready(compute, lease):
         raise mark_failure_stage(EvaluationInfrastructureError("x", detail={}), "configured_loop")
@@ -285,9 +285,9 @@ def test_a_failure_in_the_configured_loop_is_named_for_it_not_for_task_setup(gpu
 def test_the_root_ledger_points_at_a_separately_accounted_evaluator_host(tmp_path):
     from conftest import make_task
     from fakes import FakeGpuBackend
-    from rsiplat.budget import LedgerKind
-    from rsiplat.execution_accounting import PRIVATE_SCOPE_NOTE, record_private_scope
-    from rsiplat.host import Host
+    from multivac_rsi.budget import LedgerKind
+    from multivac_rsi.execution_accounting import PRIVATE_SCOPE_NOTE, record_private_scope
+    from multivac_rsi.host import Host
     root = Host.create(make_task(strict=False), FakeGpuBackend(), tmp_path / "run")
     scope = Host.create(make_task(strict=False), FakeGpuBackend(), tmp_path / "run/evaluator_host")
     try:
@@ -312,7 +312,7 @@ def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_pa
     whose probe fails on evaluator infrastructure."""
     from test_loop_host import OPS, PROBE_LEVEL, probe_loop, total
     from test_run_config import setup_config, worker_settings
-    from rsiplat.run_config import RunConfig, run_from_config
+    from multivac_rsi.run_config import RunConfig, run_from_config
 
     path, raw = setup_config(tmp_path)
     (tmp_path / "package" / "ops.py").write_text(OPS, encoding="utf-8")
@@ -321,7 +321,7 @@ def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_pa
     loop["positions"] = total(loop["positions"])
     raw.update(invocation_levels=[PROBE_LEVEL], loop=loop)
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {})
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
     config = RunConfig.load(path)
     detail = {"stage": "evaluation", "kind": "infrastructure", "retryable": True, "lease_id": LEASE,
               "lease_state": "FAILED", "handle": None, "node": None, "attempts": 3,
@@ -337,7 +337,7 @@ def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_pa
         on_ready(host.host_compute(), "lease-loop")
         started.append(True)  # the Agent session would start here
         return {"ok": True, "stop": "agent"}
-    monkeypatch.setattr("rsiplat.agent_worker.run_configured_worker", launch)
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
 
     with pytest.raises(EvaluationInfrastructureError):
         run_from_config(config)

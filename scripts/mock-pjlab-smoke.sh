@@ -17,9 +17,9 @@ trap cleanup EXIT
 from pathlib import Path
 import sys
 
-from rsiplat.compute.backend import BackendState, NetworkMode, Policy, ResolvedLease
-from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
-from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.compute.backend import BackendState, NetworkMode, Policy, ResolvedLease
+from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 stage = Path("$STAGE")
 
@@ -30,7 +30,7 @@ def req():
         requester=Requester.HOST,
         task_id="smoke",
         run_id="smoke",
-        policy=Policy(network=NetworkMode.OPEN, env={"RSIPLAT_SMOKE": "1"}),
+        policy=Policy(network=NetworkMode.OPEN, env={"MULTIVAC_RSI_SMOKE": "1"}),
     )
 
 def wait(b, h):
@@ -42,8 +42,8 @@ def wait(b, h):
 def roundtrip(name, backend):
     h = backend.provision(req())
     wait(backend, h)
-    r = backend.exec(h, ["python", "-c", "print('ok-'+__import__('os').environ.get('RSIPLAT_SMOKE',''))"],
-                     {"RSIPLAT_SMOKE": "1"}, 30)
+    r = backend.exec(h, ["python", "-c", "print('ok-'+__import__('os').environ.get('MULTIVAC_RSI_SMOKE',''))"],
+                     {"MULTIVAC_RSI_SMOKE": "1"}, 30)
     assert r.exit_code == 0 and "ok-1" in r.stdout, (name, r)
     src = stage / f"{name}-in.txt"
     src.write_text("payload")

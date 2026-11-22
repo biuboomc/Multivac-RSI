@@ -16,8 +16,8 @@ nowhere a reader would look.
 import json
 import pytest
 
-from rsiplat.iteration_stop import BUDGET_MEANS, budget_mapping, budget_record, same_budget
-from rsiplat.run_intent import RunIntent, RunIntentError, from_mapping
+from multivac_rsi.iteration_stop import BUDGET_MEANS, budget_mapping, budget_record, same_budget
+from multivac_rsi.run_intent import RunIntent, RunIntentError, from_mapping
 
 
 INTENT = {

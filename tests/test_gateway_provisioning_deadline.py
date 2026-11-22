@@ -13,11 +13,11 @@ import pytest
 
 from conftest import make_task
 from fakes import FakeGpuBackend
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import BackendState
-from rsiplat.compute.gateway import DEFAULT_PROVISIONING_TIMEOUT_S, DEFAULT_QUEUE_TIMEOUT_S
-from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
-from rsiplat.host import Host
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.compute.gateway import DEFAULT_PROVISIONING_TIMEOUT_S, DEFAULT_QUEUE_TIMEOUT_S
+from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
+from multivac_rsi.host import Host
 
 
 def spec():

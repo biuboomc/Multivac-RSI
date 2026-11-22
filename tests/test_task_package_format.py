@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.monitor import load_monitor_rules
+from multivac_rsi.monitor import load_monitor_rules
 
 ROOT = Path(__file__).parents[1]
 PACKAGES = ROOT / "examples/task_packages"
@@ -88,7 +88,7 @@ def test_every_package_declares_what_kind_it_is():
 
 def test_a_draft_package_cannot_be_launched():
     """Nothing in the loader read ``package_kind``, so a half-built package loaded like a task."""
-    from rsiplat.task_package import TaskPackageError, load_task_package
+    from multivac_rsi.task_package import TaskPackageError, load_task_package
 
     drafts = [p for p in packages() if kind(p) == "draft"]
     assert drafts, "a draft package is what this is about; the kinds above list them"
@@ -106,7 +106,7 @@ def test_a_draft_package_cannot_be_launched():
 
 def test_the_kind_is_read_as_a_kind_not_as_a_string(tmp_path):
     """``Draft`` and `` draft `` are that kind; a kind nobody knows is not a task."""
-    from rsiplat.task_package import PACKAGE_KINDS, TaskPackageError, load_task_package
+    from multivac_rsi.task_package import PACKAGE_KINDS, TaskPackageError, load_task_package
 
     assert PACKAGE_KINDS == {"task", "control", "draft"}
     for named, message in ((" Draft ", "draft"), ("DRAFT", "draft"), ("sketch", "package_kind"),

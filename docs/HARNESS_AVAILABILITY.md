@@ -6,14 +6,14 @@
 - Counts re-censused 2026-11-10: 176 top-level run directories, 172 with a run
   configuration; example configs counted as occurrences of `"harness": "<id>"`
   (91 occurrences across 84 files), which is the method this file has always used.
-- Registered engines: `claude-code, codex, dsh, opencode, pi` — read from `src/rsiplat/harness_engine.py`
+- Registered engines: `claude-code, codex, dsh, opencode, pi` — read from `src/multivac_rsi/harness_engine.py`
   (`BUILTIN_ENGINES`, plus whatever the additive entry-point group
-  `rsiplat.harness_engines` installs). No engine name is written down in the
+  `multivac_rsi.harness_engines` installs). No engine name is written down in the
   generator, so this list cannot fall behind the registry. `python -m
-  rsiplat.harness_engine` prints the same registry, with what each engine requires.
+  multivac_rsi.harness_engine` prints the same registry, with what each engine requires.
 - Live model calls: `0` (default 0 = start and surface only;
   `RSI_HAVAIL_LIVE=1` lets each engine take one real turn).
-- **`claude-code` is not open source** — Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms). `require_open_source` (`src/rsiplat/runner/harness.py`) refuses it unless
+- **`claude-code` is not open source** — Claude Code CLI (@anthropic-ai/claude-code, vendored native build; Anthropic commercial terms). `require_open_source` (`src/multivac_rsi/runner/harness.py`) refuses it unless
   `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it: a comma-separated list of exact engine
   ids, read from the **process environment**, not from any run-configuration
   field. Without it, `start()` raises before the engine does anything — which is
@@ -55,7 +55,7 @@
 
 ### `claude-code`
 - start: `refused`; run_turn: `not reached`
-- error: `ValueError: harness 'claude-code' is not open source; refused by rsiplat policy unless RSI_ACCEPTED_PROPRIETARY_HARNESSES names it`
+- error: `ValueError: harness 'claude-code' is not open source; refused by multivac_rsi policy unless RSI_ACCEPTED_PROPRIETARY_HARNESSES names it`
 - diagnostic: `None`
 - notes: ['caps=claude-code open_source=False', 'refused by require_open_source before start() did anything']
 

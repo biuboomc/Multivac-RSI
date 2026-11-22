@@ -2,8 +2,8 @@
 
 These state what a 39-93 hour run needs from the platform when the controller
 process or the control machine goes away. They were written red, before the
-mechanism existed; layer 0 of the resume work (:mod:`rsiplat.run_takeover`,
-:mod:`rsiplat.compute.held_leases`, ``Host.start_maintenance``) is what makes
+mechanism existed; layer 0 of the resume work (:mod:`multivac_rsi.run_takeover`,
+:mod:`multivac_rsi.compute.held_leases`, ``Host.start_maintenance``) is what makes
 them pass.
 
 What was missing, and why each test is the fact it is:
@@ -50,11 +50,11 @@ from pathlib import Path
 
 import pytest
 
-import rsiplat
+import multivac_rsi
 
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
-from rsiplat.host import Host
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
+from multivac_rsi.host import Host
 
 from conftest import make_task
 from fakes import FakeGpuBackend
@@ -97,7 +97,7 @@ def _reaped_process():
     start ticks are what say "this is not that process".
     """
     import subprocess
-    from rsiplat.run_takeover import process_start_ticks
+    from multivac_rsi.run_takeover import process_start_ticks
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         ticks = process_start_ticks(child.pid)
@@ -148,7 +148,7 @@ def test_a_successor_releases_what_its_predecessor_held(tmp_path):
     record on disk is the only thing it has to go on. Reusing the predecessor's
     instance would have tested nothing -- that object already knows the unit.
     """
-    from rsiplat.run_takeover import reclaim_open_leases
+    from multivac_rsi.run_takeover import reclaim_open_leases
     host = _gpu_host(tmp_path, ColdStartBackend())
     context = host.agent_context()
     lease = context.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=600, gpu=1))
@@ -172,7 +172,7 @@ def test_a_backend_that_cannot_stop_a_foreign_unit_reports_instead_of_claiming(t
     beside the ones still held. So the record is kept, the lease is reported
     for inspection, and nothing is claimed.
     """
-    from rsiplat.run_takeover import HISTORY_FILE, reclaim_open_leases
+    from multivac_rsi.run_takeover import HISTORY_FILE, reclaim_open_leases
     host = _gpu_host(tmp_path, FakeGpuBackend())
     context = host.agent_context()
     lease = context.compute.request(LeaseSpec(role=Role.TRAIN, image="x", timeout_s=600, gpu=1))
@@ -216,7 +216,7 @@ def test_a_lease_past_its_timeout_ends_without_anyone_asking(tmp_path):
 
 # ---- who owns the run directory ---------------------------------------------
 def test_a_live_run_refuses_a_second_controller(tmp_path):
-    from rsiplat.run_takeover import OwnershipRefused, claim_ownership, owner_verdict
+    from multivac_rsi.run_takeover import OwnershipRefused, claim_ownership, owner_verdict
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     owner = claim_ownership(run_dir)
@@ -232,7 +232,7 @@ def test_a_live_run_refuses_a_second_controller(tmp_path):
 
 def test_a_dead_controllers_run_can_be_taken_over_and_the_handover_is_recorded(tmp_path):
     """A controller that is provably gone: its pid was reaped on this very boot."""
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     first = run_takeover.claim_ownership(run_dir)
@@ -268,7 +268,7 @@ def test_an_expired_heartbeat_does_not_condemn_a_controller_that_is_still_runnin
     an operator's force, because from out here a slow controller and a wedged
     one are the same picture.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     if run_takeover.process_start_ticks() is None:
         pytest.skip("this host has no readable /proc: liveness cannot be observed")
     run_dir = tmp_path / "run"
@@ -307,7 +307,7 @@ def test_a_run_can_be_taken_over_after_the_control_host_reboots(tmp_path, monkey
     beaten since the machine went down, and the hostname is the same logical
     host, so it can be taken over without an operator's word.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     first = run_takeover.claim_ownership(run_dir)
@@ -333,7 +333,7 @@ def test_where_process_identity_cannot_be_read_the_heartbeat_is_all_there_is(tmp
     an expired one is taken at its word -- which is why the record says whether
     it has that identity rather than leaving a reader to guess.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     first = run_takeover.claim_ownership(run_dir)
@@ -354,7 +354,7 @@ def test_another_hosts_expired_heartbeat_needs_an_operators_word(tmp_path, monke
     cross-host arbitration: an operator says so, and that decision is recorded
     like any other.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -392,7 +392,7 @@ def test_another_pod_on_this_node_is_not_this_process(tmp_path):
     about nothing at all -- and "nothing at all" read as "that controller is
     gone", which took over a live run with no operator's word.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -415,7 +415,7 @@ def test_a_record_with_this_hostname_and_another_boot_still_needs_a_dead_heartbe
     from one image carry the same one, so believing it meant believing a live
     controller on another node was this machine after a reboot.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -438,7 +438,7 @@ def test_the_tick_keeps_beating_and_sweeping_while_a_lease_runs_a_long_command(t
     busy lease, and the beat is not in that thread at all.
     """
     import threading
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     host = _gpu_host(tmp_path, LongCommandBackend())
     heartbeat = None
     try:
@@ -521,9 +521,9 @@ def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monk
     which reaches the configured loop and fails there -- well past the point
     where leases start being taken.
     """
-    from rsiplat.loop_operations.part_edit import PartEditRefused
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat import run_takeover
+    from multivac_rsi.loop_operations.part_edit import PartEditRefused
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi import run_takeover
     from test_loop_host import total
     from test_run_abort_ending import RSIHUB_LOOP
     from test_run_config import setup_config, worker_settings
@@ -534,14 +534,14 @@ def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monk
     loop["positions"] = total(loop["positions"])
     raw.update(loop=loop)
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {})
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
     config = RunConfig.load(path)
-    monkeypatch.setattr("rsiplat.agent_worker.run_configured_worker",
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker",
                         lambda host, spec, worker, *, stage_dir, on_ready: (
                             on_ready(host.host_compute(), "lease-loop"), {"ok": True, "stop": "agent"})[1])
     # Releasing before the monitor closed left a window in which a successor
     # could start and have its own result overwritten by this one's.
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     closing = {}
     closing_monitor = RuntimeObserver.close
 
@@ -576,8 +576,8 @@ def test_a_refused_controller_has_not_touched_the_run_directory(tmp_path):
     read before anything in the directory is written, and a refused controller
     leaves it exactly as it found it.
     """
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat import run_takeover
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi import run_takeover
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -587,7 +587,7 @@ def test_a_refused_controller_has_not_touched_the_run_directory(tmp_path):
     run_takeover.claim_ownership(config.run_dir)  # a live controller owns it
     before = _tree(config.run_dir)
 
-    from rsiplat.run_takeover import OwnershipRefused
+    from multivac_rsi.run_takeover import OwnershipRefused
     with pytest.raises(OwnershipRefused, match="owns this run directory"):
         run_from_config(config)
     assert _tree(config.run_dir) == before
@@ -603,7 +603,7 @@ def test_two_controllers_starting_together_cannot_both_claim_one_directory(tmp_p
     record are one step under one lock, so exactly one of them proceeds.
     """
     import threading
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     ready, claimed, refused = threading.Barrier(8), [], []
@@ -640,8 +640,8 @@ def test_the_claim_comes_before_the_first_write_not_after_the_host(tmp_path, mon
     controller's "the run directory is empty" check have to know that a
     directory holding nothing but an ownership claim is not a run.
     """
-    from rsiplat.run_authority import RunAuthority, RunAuthorityError, bind_run_authority
-    from rsiplat.run_takeover import OwnershipRefused, claim_ownership, only_ownership_records
+    from multivac_rsi.run_authority import RunAuthority, RunAuthorityError, bind_run_authority
+    from multivac_rsi.run_takeover import OwnershipRefused, claim_ownership, only_ownership_records
     from conftest import make_task
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -663,7 +663,7 @@ def test_an_unreadable_identity_is_not_a_lost_directory(tmp_path, monkeypatch):
     this once has not lost anything, so it has to be told apart: it raises, and
     the tick treats that as a tick that failed, not as a run that moved on.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -684,7 +684,7 @@ def test_the_heartbeat_survives_an_identity_it_cannot_read(tmp_path, monkeypatch
     taken synchronously and a heartbeat that cannot beat at all refuses to
     start (see ``test_a_heartbeat_that_cannot_land_a_beat_does_not_start``).
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -712,7 +712,7 @@ def test_the_heartbeat_covers_the_whole_life_of_a_claim(tmp_path):
     intervals of that is all another container on this host needs to read the
     run as dead and take it over without a force.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     claimed = run_takeover.claim_ownership(run_dir)
@@ -741,7 +741,7 @@ def test_a_heartbeat_that_loses_the_directory_says_so_once_and_stops(tmp_path):
     run's leases, so the heartbeat tells the Host (``on_ownership_lost``) and
     ends. Everything else is retried.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -769,7 +769,7 @@ def test_a_record_from_another_host_on_this_kernel(tmp_path, monkeypatch, age):
     Fresh, it is a live controller; expired, it is somebody an operator has to
     account for, not a directory to take.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -791,7 +791,7 @@ def test_a_record_from_another_host_on_this_kernel(tmp_path, monkeypatch, age):
 
 def test_an_ownership_record_that_cannot_be_read_is_not_an_empty_one(tmp_path):
     """Reading a damaged record as "nobody holds this" is how a live run is stolen."""
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -808,7 +808,7 @@ def test_a_chain_holds_its_own_top_level_directory(tmp_path, monkeypatch):
     live there, so a second launch against a live chain replaced both.
     """
     from types import SimpleNamespace
-    from rsiplat import run_config, run_takeover
+    from multivac_rsi import run_config, run_takeover
     config = SimpleNamespace(run_dir=tmp_path / "chain")
     (config.run_dir / "control").mkdir(parents=True)
     seen = {}
@@ -836,7 +836,7 @@ def test_a_chain_does_not_claim_a_directory_that_already_holds_a_run(tmp_path):
     way out of the ``ValueError``.
     """
     from types import SimpleNamespace
-    from rsiplat import run_config, run_takeover
+    from multivac_rsi import run_config, run_takeover
     run_dir = tmp_path / "chain"
     (run_dir / "control").mkdir(parents=True)
     (run_dir / "control" / "result.json").write_text('{"whose": "the previous run"}', encoding="utf-8")
@@ -861,7 +861,7 @@ def test_a_summary_is_not_written_into_a_directory_that_was_taken_over(tmp_path)
     of still holding the directory; the record under the lock is.
     """
     from types import SimpleNamespace
-    from rsiplat import run_config, run_takeover
+    from multivac_rsi import run_config, run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -889,7 +889,7 @@ def test_a_run_that_lost_its_directory_stops_at_the_next_stage_boundary(tmp_path
     controller that had been taken over therefore went on to build a Host, lease
     a GPU and start an Agent session in a directory that was not its own.
     """
-    from rsiplat import run_config, run_takeover
+    from multivac_rsi import run_config, run_takeover
     heartbeat = run_takeover.Heartbeat(tmp_path, interval_s=60)  # never started
     run_config._require_directory(heartbeat, "the Agent session started")
     heartbeat.lost.set()
@@ -905,7 +905,7 @@ def test_a_takeover_before_there_is_a_host_still_reaches_the_controller(tmp_path
     there is no Host to tell. The thread finds the directory gone, sets ``lost``
     and ends; a callback assigned after that was assigned to nobody.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -933,7 +933,7 @@ def test_a_beat_still_in_flight_at_release_does_not_invent_a_takeover(tmp_path):
     thread would read its own controller's release as somebody else's takeover
     -- putting a takeover that never happened in the journal.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -963,7 +963,7 @@ def test_a_beat_still_in_flight_at_release_does_not_invent_a_takeover(tmp_path):
 def test_a_heartbeat_that_could_not_write_says_so_on_disk_and_again_when_it_recovers(
         tmp_path, monkeypatch):
     """A failure kept in memory dies with the process that could not report it."""
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -1012,7 +1012,7 @@ def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):
     """The whole point of refusing early, and the half of it that was missed.
 
     A refused controller started the way controllers are really started --
-    ``python -m rsiplat.run_config`` -- raised out of ``run_from_config`` into
+    ``python -m multivac_rsi.run_config`` -- raised out of ``run_from_config`` into
     ``main``'s ``except BaseException``, which calls ``_record_run_result`` and
     ``os.replace``s ``control/result.json`` *of the live run it was refused
     from*. Refusing to touch a directory has to include the error path that
@@ -1022,7 +1022,7 @@ def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):
     which is exactly what the subprocess has to read and respect.
     """
     import subprocess
-    from rsiplat.run_takeover import claim_ownership
+    from multivac_rsi.run_takeover import claim_ownership
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -1032,8 +1032,8 @@ def test_a_controller_refused_through_the_cli_writes_nothing_at_all(tmp_path):
     claim_ownership(run_dir)
     before = _tree(run_dir)
 
-    source = str(Path(rsiplat.__file__).resolve().parents[1])
-    done = subprocess.run([sys.executable, "-m", "rsiplat.run_config", str(path)],
+    source = str(Path(multivac_rsi.__file__).resolve().parents[1])
+    done = subprocess.run([sys.executable, "-m", "multivac_rsi.run_config", str(path)],
                           capture_output=True, text=True, timeout=300,
                           env={**os.environ, "PYTHONPATH": source,
                                "TMPDIR": os.environ.get("TMPDIR", "/tmp")})
@@ -1053,15 +1053,15 @@ def test_a_run_writes_its_result_file_while_it_still_owns_the_directory(tmp_path
     disk is still this process's. What was tested was that nobody else writes
     it; that the run itself still does was not.
     """
-    from rsiplat import run_takeover
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat.run_result import RESULT_FILE
+    from multivac_rsi import run_takeover
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi.run_result import RESULT_FILE
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
     path.write_text(json.dumps(raw), encoding="utf-8")
     config = RunConfig.load(path)
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process",
                         lambda host, spec: {"ok": True, "stop": "agent"})
 
     # Observed from inside the critical section, which is what the guarantee
@@ -1109,10 +1109,10 @@ def test_a_takeover_during_the_long_startup_stops_before_the_expensive_steps(tmp
     directory first. So the boundaries are inside the window, and the one that
     fires here is the one before the package is prepared.
     """
-    from rsiplat import run_takeover
-    from rsiplat.host import Host
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi import run_takeover
+    from multivac_rsi.host import Host
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi.task_setup import DefaultTaskSetup
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -1147,8 +1147,8 @@ def test_a_controller_that_lost_its_directory_reports_a_stop_not_a_traceback(
     ``result.json`` has already been declined by ``write_if_owned``, so this
     line is the only report of the run there is going to be.
     """
-    from rsiplat import run_config
-    from rsiplat.run_takeover import OwnershipLost
+    from multivac_rsi import run_config
+    from multivac_rsi.run_takeover import OwnershipLost
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -1175,7 +1175,7 @@ def test_a_disowned_monitor_writes_neither_of_its_files(tmp_path):
     ``run_result`` read as the run's outcome.
     """
     from types import SimpleNamespace
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
 
     host = SimpleNamespace(run_dir=tmp_path, monitor_resources=lambda: [],
                            budget=SimpleNamespace(token_accounting=lambda: {}))
@@ -1207,7 +1207,7 @@ def test_no_ownership_operation_waits_for_the_lock_for_ever(tmp_path):
     directory nobody could claim and a teardown that could not give it back.
     """
     import fcntl
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     limits = run_takeover.OwnershipLimits(lock_timeout_s=0.4, lock_poll_s=0.02)
@@ -1267,7 +1267,7 @@ def test_who_holds_the_lock_comes_from_the_kernel(tmp_path):
     mysterious: a process that gave up waiting can say who it waited for.
     """
     import fcntl
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     path = run_dir / run_takeover.LOCK_FILE
@@ -1297,7 +1297,7 @@ def test_a_heartbeat_that_cannot_land_a_beat_does_not_start(tmp_path, monkeypatc
     on this host took the run over without a force, while it was alive and
     working.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -1320,7 +1320,7 @@ def test_a_run_whose_own_beat_has_stopped_stops_at_the_next_boundary(tmp_path):
     stopping on the first was a regression: a GPFS wobble over ninety seconds
     would end a 93-hour run that nothing was competing for.
     """
-    from rsiplat import run_config, run_takeover
+    from multivac_rsi import run_config, run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -1353,7 +1353,7 @@ def test_a_run_is_judged_by_the_heartbeat_policy_it_is_beating_at(tmp_path):
     reader's default -- a five-second heartbeat looked long dead after sixteen
     seconds to a reader whose default was thirty.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     record = run_takeover.claim_ownership(
@@ -1368,8 +1368,8 @@ def test_a_run_is_judged_by_the_heartbeat_policy_it_is_beating_at(tmp_path):
 
 def test_the_ownership_numbers_come_from_the_run_configuration(tmp_path):
     """None of them may be a constant: a 93-hour run and a smoke test want different ones."""
-    from rsiplat.run_config import RunConfig, _ownership_limits
-    from rsiplat.run_takeover import OwnershipLimits
+    from multivac_rsi.run_config import RunConfig, _ownership_limits
+    from multivac_rsi.run_takeover import OwnershipLimits
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -1403,7 +1403,7 @@ def test_one_callback_stops_everything_a_lost_directory_must_stop(tmp_path):
     observer was taught to stop. So the Host holds the observer and its one
     callback stops both things.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     host = _gpu_host(tmp_path, FakeGpuBackend())
     try:
         disowned = []
@@ -1428,7 +1428,7 @@ def test_an_unclaimed_directory_is_still_written_to_but_somebody_elses_is_not(tm
     those would be worse than the fault this prevents. What it refuses is the
     one certain case: a record another process wrote.
     """
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     written = []
@@ -1461,8 +1461,8 @@ def test_the_observer_stops_itself_when_the_record_turns_out_to_be_somebody_else
     mechanism that does not depend on a callback having been registered in
     time.
     """
-    from rsiplat import run_takeover
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi import run_takeover
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     mine = run_takeover.claim_ownership(run_dir)
@@ -1490,7 +1490,7 @@ def test_the_observer_stops_itself_when_the_record_turns_out_to_be_somebody_else
 def test_the_limits_refuse_what_would_switch_the_layer_off(tmp_path):
     """Numbers that look harmless and take the whole mechanism with them."""
     import threading
-    from rsiplat.run_takeover import OwnershipLimits
+    from multivac_rsi.run_takeover import OwnershipLimits
 
     for kwargs, complaint in (
             ({"heartbeat_interval_s": float("inf")}, "positive finite"),
@@ -1520,9 +1520,9 @@ def test_a_wedged_teardown_stops_beating_so_its_record_can_expire(tmp_path, monk
     and a fresh record over a live pid reads as a working controller, so that
     run directory could never be claimed by anybody again.
     """
-    from rsiplat import run_takeover
-    from rsiplat.host import Host
-    from rsiplat.run_config import RunConfig, run_from_config
+    from multivac_rsi import run_takeover
+    from multivac_rsi.host import Host
+    from multivac_rsi.run_config import RunConfig, run_from_config
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -1530,7 +1530,7 @@ def test_a_wedged_teardown_stops_beating_so_its_record_can_expire(tmp_path, monk
                         "lock_timeout_s": 0.3, "lock_poll_s": 0.02}
     path.write_text(json.dumps(raw), encoding="utf-8")
     config = RunConfig.load(path)
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process",
                         lambda host, spec: {"ok": True, "stop": "agent"})
 
     seen = {}
@@ -1556,7 +1556,7 @@ def test_an_operator_can_release_a_wedged_directory_without_launching_anything(t
     ``claim_ownership(force=True)`` takes the directory *by starting a run in
     it*, and rescuing a wedged run's receipts needs nothing started.
     """
-    from rsiplat import run_control, run_takeover
+    from multivac_rsi import run_control, run_takeover
     run_id = "v02-wedged-20261120a"
     run_dir = tmp_path / run_id
     (run_dir / "control").mkdir(parents=True)
@@ -1609,8 +1609,8 @@ def test_an_observer_that_cannot_take_the_lock_writes_nothing_and_stops_asking(t
     "because observation is best effort".
     """
     import fcntl
-    from rsiplat import run_takeover
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi import run_takeover
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -1656,7 +1656,7 @@ def test_a_disowned_controller_is_told_it_lost_the_directory(tmp_path, monkeypat
     """
     import threading
 
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "v02-disowned-20261120a"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -1691,7 +1691,7 @@ def test_the_observers_lock_bound_is_the_one_its_run_configured(tmp_path):
     import fcntl
     import threading
 
-    from rsiplat import run_takeover
+    from multivac_rsi import run_takeover
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     run_takeover.claim_ownership(run_dir)
@@ -1732,7 +1732,7 @@ def test_two_controllers_finishing_at_once_stage_their_own_monitor_result(tmp_pa
     longer there, and the run's own outcome is the one thing missing from a
     directory that has everything else.
     """
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     run_dir = tmp_path / "run"
     (run_dir / "control").mkdir(parents=True)
     host = SimpleNamespace(run_dir=run_dir, monitor_resources=lambda: [],
@@ -1770,7 +1770,7 @@ def test_the_command_line_can_report_and_release_ownership(tmp_path, monkeypatch
     at the worst possible moment, and the docstring pointed at
     ``--force-takeover``, which no command line has.
     """
-    from rsiplat import inbound, run_control, run_takeover
+    from multivac_rsi import inbound, run_control, run_takeover
     run_id = "v02-cli-20261120a"
     run_dir = tmp_path / run_id
     (run_dir / "control").mkdir(parents=True)
@@ -1810,8 +1810,8 @@ def test_the_result_is_derived_outside_the_ownership_lock(tmp_path, monkeypatch)
     queues behind all of it.
     """
     import fcntl
-    from rsiplat import run_result, run_takeover
-    from rsiplat.run_config import RunConfig, run_from_config
+    from multivac_rsi import run_result, run_takeover
+    from multivac_rsi.run_config import RunConfig, run_from_config
     from test_run_config import setup_config
 
     def lock_is_free(run_dir):
@@ -1830,7 +1830,7 @@ def test_the_result_is_derived_outside_the_ownership_lock(tmp_path, monkeypatch)
     path, raw = setup_config(tmp_path)
     path.write_text(json.dumps(raw), encoding="utf-8")
     config = RunConfig.load(path)
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process",
                         lambda host, spec: {"ok": True, "stop": "agent"})
     free, derive = [], run_result.derive_result
     monkeypatch.setattr(run_result, "derive_result",
@@ -1847,7 +1847,7 @@ def test_a_staged_result_cannot_be_mistaken_for_another_controllers(tmp_path):
     Two controllers can both be pid 7, and the predecessor's cleanup would then
     delete the successor's staged file -- whose ``os.replace`` fails.
     """
-    from rsiplat.run_result import RESULT_FILE, stage_result
+    from multivac_rsi.run_result import RESULT_FILE, stage_result
     run = tmp_path / "run"
     (run / "control").mkdir(parents=True)
     first, target = stage_result(run, {"ok": True})

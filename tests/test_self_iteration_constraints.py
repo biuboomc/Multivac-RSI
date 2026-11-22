@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from rsiplat import self_iteration
+from multivac_rsi import self_iteration
 from test_self_iteration import _harness, _host, _model
 
 

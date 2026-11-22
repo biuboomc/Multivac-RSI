@@ -6,10 +6,10 @@ import subprocess
 import sys
 import pytest
 
-from rsiplat.candidate_catalog import CandidateCatalog
-from rsiplat.inference_action import InferenceAction
-from rsiplat.inference_runtime import inference_adapter_from_config
-from rsiplat.run_config import RunConfig,run_from_config
+from multivac_rsi.candidate_catalog import CandidateCatalog
+from multivac_rsi.inference_action import InferenceAction
+from multivac_rsi.inference_runtime import inference_adapter_from_config
+from multivac_rsi.run_config import RunConfig,run_from_config
 from test_configured_training import prepared
 from test_vllm_batch_adapter import batch
 from test_run_config import setup_config
@@ -30,7 +30,7 @@ def inference_entry(batch):
     env={**os.environ,'RSI_AGENT_GATE':host._agent_gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'infer-fixture-token',
          'PYTHONPATH':str(Path(__file__).parents[1]/'src'),'PYTHONIOENCODING':'utf-8'}
     def cli(*args,ok=True):
-        result=subprocess.run([sys.executable,'-m','rsiplat.agent_cli','--raw','infer',*args],cwd=host.workspace,
+        result=subprocess.run([sys.executable,'-m','multivac_rsi.agent_cli','--raw','infer',*args],cwd=host.workspace,
             env=env,capture_output=True,text=True,encoding='utf-8',timeout=40)
         assert (result.returncode==0)==ok,result.stderr
         return json.loads(result.stdout)
@@ -90,7 +90,7 @@ def test_formal_startup_binds_inference_without_model_calls(batch,tmp_path,monke
         assert actual._inference_action.describe()['model_sources']['models']==['initial']
         assert not actual.gateway._live
         return {'ok':True}
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',agent)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',agent)
     assert run_from_config(config)['ok']
 
 
@@ -112,7 +112,7 @@ def test_agent_infers_only_completed_owned_training_output(entry,batch):
     env={**os.environ,'RSI_AGENT_GATE':host._agent_gate.tcp_endpoint,'RSI_AGENT_GATE_TOKEN':'training-test-token',
          'PYTHONPATH':str(Path(__file__).parents[1]/'src')}
     def infer(*args,ok=True):
-        result=subprocess.run([sys.executable,'-m','rsiplat.agent_cli','--raw','infer',*args],cwd=host.workspace,
+        result=subprocess.run([sys.executable,'-m','multivac_rsi.agent_cli','--raw','infer',*args],cwd=host.workspace,
             env=env,capture_output=True,text=True,timeout=40)
         assert (result.returncode==0)==ok,result.stderr
         return json.loads(result.stdout)['result'] if ok else None

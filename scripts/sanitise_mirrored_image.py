@@ -34,7 +34,7 @@ from site_leak_check import site_profiles  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-from rsiplat import library_catalog  # noqa: E402
+from multivac_rsi import library_catalog  # noqa: E402
 
 #: One row per mirrored image: the catalogued library, the receipt stem, the
 #: distribution whose version the descriptor pins, the product version and
@@ -130,7 +130,7 @@ def main(argv: list[str]) -> int:
             "established": list(ESTABLISHED),
             "not_yet": list(not_yet),
         })
-    body = {"schema_version": "rsiplat.mirrored_images.v1", "images": records}
+    body = {"schema_version": "multivac_rsi.mirrored_images.v1", "images": records}
     text = json.dumps(body, indent=2, sort_keys=True) + "\n"
     for value in values:
         if value in text:

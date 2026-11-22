@@ -17,29 +17,29 @@ import pytest
 
 from fakes import TEST_RUNNER_IMAGE
 
-from rsiplat import child_runs
-from rsiplat.agent_gate import call_gate
-from rsiplat.budget import Budget, LedgerKind
-from rsiplat.child_runs import (ChildControlClient, ChildControlServer, ChildLimits, ChildRunError,
+from multivac_rsi import child_runs
+from multivac_rsi.agent_gate import call_gate
+from multivac_rsi.budget import Budget, LedgerKind
+from multivac_rsi.child_runs import (ChildControlClient, ChildControlServer, ChildLimits, ChildRunError,
                                 ChildRunService, merge_overlay, project_trace_line)
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Requester, Role
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Requester, Role
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
 
 from conftest import make_task
 from test_direct_ssh import _KEY, EchoServer, SshLocalBackend, _task
 from test_run_config import setup_config, worker_settings
 from test_self_iteration import _harness
 
-#: A stand-in for ``python -m rsiplat.run_config CONFIG --overlay OVERLAY``.
+#: A stand-in for ``python -m multivac_rsi.run_config CONFIG --overlay OVERLAY``.
 #: AGENTS.md drives it: ``score=<x>`` sets the final metric, SLEEP waits for a
 #: stop, FAIL finishes without a selected candidate, CRASH exits without a result.
 FAKE_CONTROLLER = r'''
 import json, os, re, signal, sys, tarfile, io, time
 from pathlib import Path
 args = sys.argv[1:]
-assert args[:2] == ["-m", "rsiplat.run_config"], args
+assert args[:2] == ["-m", "multivac_rsi.run_config"], args
 def merge(base, patch):
     if not isinstance(patch, dict):
         return patch
@@ -419,7 +419,7 @@ def test_lower_layer_runs_as_its_own_controller_and_is_charged(parent, tmp_path)
 
 
 def test_author_patches_apply_in_order_before_the_platform_binding(parent, tmp_path):
-    from rsiplat.child_runs import apply_overlays
+    from multivac_rsi.child_runs import apply_overlays
     patches = [{"agent": {"env": {"RSI_MAX_TOKENS": "1024", "EXTRA": "1"}}}, {"agent": {"env": {"EXTRA": None}}}]
     service = _service(parent, tmp_path, patch=patches)
     child = service.start(purpose="layer", harness=_harness(tmp_path / "h", "score=0.2"))
@@ -509,7 +509,7 @@ class _EchoLayerAction:
 
     def check_round_start(self, op):
         if op == "train.submit":
-            from rsiplat.layer_link import LayerError
+            from multivac_rsi.layer_link import LayerError
             raise LayerError("review pending", "layer_review")
 
     def call(self, op, payload):
@@ -562,7 +562,7 @@ def test_gate_routes_layer_ops_for_the_agent_only(parent):
 
 
 def test_layer_cli_builds_requests(monkeypatch, capsys):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
     sent = []
     monkeypatch.setattr(agent_cli, "_call", lambda op, payload=None, timeout_s=120.0: sent.append((op, payload))
                         or {"ok": True, "result": {}})
@@ -675,7 +675,7 @@ def test_the_deadline_reserve_is_never_more_than_a_quarter_of_what_is_left(paren
     monkeypatch.setattr(parent.budget, 'remaining',
                         lambda: SimpleNamespace(wall_s=7200.0, gpu_s=1e9, llm_tokens=None, leases=10))
     assert service._bounded_budget() == {'wall_s': 7200 - 1800}
-    from rsiplat.spec import FINALIZATION_RESERVE_S
+    from multivac_rsi.spec import FINALIZATION_RESERVE_S
     assert ChildLimits().deadline_reserve_s == FINALIZATION_RESERVE_S
     monkeypatch.setattr(parent.budget, 'remaining',
                         lambda: SimpleNamespace(wall_s=72000.0, gpu_s=1e9, llm_tokens=None, leases=10))

@@ -6,7 +6,7 @@ declared inputs over, and no statement anywhere of what a loop operation is
 called with. So it invented a contract and wrote the invention down in
 ``PROTOCOL.md``.
 
-``rsiplat.loop_runner`` is now that contract and that runner, so the walk is
+``multivac_rsi.loop_runner`` is now that contract and that runner, so the walk is
 gone from here: ``LoopRunner`` resolves the operators, orders the steps, hands
 each one exactly its declared inputs, checks its declared outputs, credits each
 covered position, and executes a ``newloop`` as another lap. What is left in
@@ -18,22 +18,22 @@ the result.
 
 What it uses from the platform:
 
-* ``rsiplat.loop_runner`` -- the call contract, ``LoopRunner``, ``StopLap``.
-* ``rsiplat.loop_structure``  -- the structure, its six positions, ``steps()``,
+* ``multivac_rsi.loop_runner`` -- the call contract, ``LoopRunner``, ``StopLap``.
+* ``multivac_rsi.loop_structure``  -- the structure, its six positions, ``steps()``,
   ``parse_declared_loop()``, ``Position``, ``Operation``, ``coverage()``.
-* ``rsiplat.plugin_reference`` -- every operator is resolved through
+* ``multivac_rsi.plugin_reference`` -- every operator is resolved through
   ``resolve()``'s ``package:`` form, so the configuration says where the code is.
-* ``rsiplat.improvement_object`` -- the declaration, the scan, the version
+* ``multivac_rsi.improvement_object`` -- the declaration, the scan, the version
   ledger, ``undeclared_changes``, ``execution_scope``.
-* ``rsiplat.eval_levels`` -- the probe / gate / sealed levels, with
+* ``multivac_rsi.eval_levels`` -- the probe / gate / sealed levels, with
   ``billed_attempts`` deciding what counts against the task's ``max_attempts``.
-* ``rsiplat.eval_broker`` / ``rsiplat.host`` -- through ``epfl6_objective``,
+* ``multivac_rsi.eval_broker`` / ``multivac_rsi.host`` -- through ``epfl6_objective``,
   which is where every score in this run comes from. There is no second path
   to the evaluator here: the host does not run the task's checker, it submits
   to the broker and reports what the broker issued.
-* ``rsiplat.declarations`` -- the four parties, the precedence order and the
+* ``multivac_rsi.declarations`` -- the four parties, the precedence order and the
   merge rules, resolved before the loop starts.
-* ``rsiplat.monitor`` -- ``layered_monitor_rules`` with three labelled sources.
+* ``multivac_rsi.monitor`` -- ``layered_monitor_rules`` with three labelled sources.
 
 Usage::
 
@@ -61,15 +61,15 @@ from epfl6_objective import (  # noqa: E402
     TRAIN,
 )
 
-from rsiplat import declarations as dec  # noqa: E402
-from rsiplat import eval_levels as el  # noqa: E402
-from rsiplat import improvement_object as io  # noqa: E402
-from rsiplat import loop_runner as lr  # noqa: E402
-from rsiplat import loop_structure as ls  # noqa: E402
-from rsiplat import monitor as mon  # noqa: E402
+from multivac_rsi import declarations as dec  # noqa: E402
+from multivac_rsi import eval_levels as el  # noqa: E402
+from multivac_rsi import improvement_object as io  # noqa: E402
+from multivac_rsi import loop_runner as lr  # noqa: E402
+from multivac_rsi import loop_structure as ls  # noqa: E402
+from multivac_rsi import monitor as mon  # noqa: E402
 
 #: The group an operation is resolved in. It is the platform's name now
-#: (``rsiplat.loop_runner.OPERATION_GROUP``) rather than one invented here, so a
+#: (``multivac_rsi.loop_runner.OPERATION_GROUP``) rather than one invented here, so a
 #: selection in it is resolved the same way a backend or a task setup is.
 OPERATOR_GROUP = lr.OPERATION_GROUP
 
@@ -292,7 +292,7 @@ class Run:
 
         Everything the platform itself puts in the call -- the step, the
         position, the round, the options, the declared inputs, the run
-        directory -- is ``rsiplat.loop_runner.RESERVED_CALL_KEYS`` and is not
+        directory -- is ``multivac_rsi.loop_runner.RESERVED_CALL_KEYS`` and is not
         repeated here. What is left is the part only this run can supply, which
         is why the contract has a pass-through at all.
         """
@@ -361,7 +361,7 @@ def main(argv=None):
         if not args.site:
             raise SystemExit("this config names {site:...} values; pass --site "
                              "or set RSI_SITE_PROFILE")
-        from rsiplat.site_profile import bind_values, load_site
+        from multivac_rsi.site_profile import bind_values, load_site
         text = bind_values(text, load_site(args.site))
     config = json.loads(text)
     repo_root = Path(config.get("repo_root") or

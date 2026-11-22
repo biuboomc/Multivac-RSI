@@ -1,6 +1,6 @@
 """Observer support for controlled Compute fixtures, not a production backend."""
 from dataclasses import asdict
-from rsiplat.compute.execution import ExecutionRequest
+from multivac_rsi.compute.execution import ExecutionRequest
 
 
 class ObservedHostComputeFixture:

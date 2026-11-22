@@ -20,14 +20,14 @@ import json
 
 import pytest
 
-from rsiplat.agent import AgentContext
-from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
-from rsiplat.budget import Budget, Ledger, LedgerKind
-from rsiplat.driver_reply import (checked_facts, empty_reply_cause, reply_facts,
+from multivac_rsi.agent import AgentContext
+from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+from multivac_rsi.budget import Budget, Ledger, LedgerKind
+from multivac_rsi.driver_reply import (checked_facts, empty_reply_cause, reply_facts,
                                   reply_text, usage_facts)
-from rsiplat.driver_requests import BudgetedDriverRequests, openai_usage_tokens
-from rsiplat.loop_operations.part_edit import PartEditRefused, last_reply, require_text
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.driver_requests import BudgetedDriverRequests, openai_usage_tokens
+from multivac_rsi.loop_operations.part_edit import PartEditRefused, last_reply, require_text
+from multivac_rsi.spec import BudgetSpec
 
 #: Stands in for reasoning text; a row or refusal containing it leaked text.
 REASONING_MARK = "REASONING-TEXT-MUST-NOT-LEAK "

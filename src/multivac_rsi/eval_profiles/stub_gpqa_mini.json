@@ -1,0 +1,45 @@
+{
+  "schema_version": "0.1.0",
+  "benchmark_key": "stub_gpqa_mini",
+  "benchmark_id": "stub-gpqa-mini@0.1",
+  "target_benchmark": "stub-gpqa-mini",
+  "name": "Stub GPQA Mini",
+  "display_name": "Stub GPQA Mini (local eval contract)",
+  "aliases": [
+    "stub-gpqa",
+    "stub_gpqa_mini",
+    "stub-gpqa-mini"
+  ],
+  "task_family": "qa",
+  "official_eval": {
+    "dataset_order": "synthetic_2",
+    "n_tasks": 2,
+    "n_concurrent": 1,
+    "step_limit": 10,
+    "description": "Local stub mimicking GPQA exact-answer shape with 2 synthetic items. No Harbor/E2B."
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "multivac-rsi-eval-contract-stub",
+    "checker": "exact-answer string match (case-insensitive strip)",
+    "max_steps": 10,
+    "timeout_sec": 60,
+    "serving_protocol": "local-stub"
+  },
+  "allowed_inputs": [
+    "benchmark description",
+    "stub item set bundled with profile"
+  ],
+  "primary_metric": "stub_gpqa_mini_accuracy",
+  "items": [
+    {
+      "id": "q1",
+      "question": "What is the atomic number of carbon?",
+      "answer": "6"
+    },
+    {
+      "id": "q2",
+      "question": "Which nucleotide base pairs with adenine in DNA?",
+      "answer": "thymine"
+    }
+  ]
+}

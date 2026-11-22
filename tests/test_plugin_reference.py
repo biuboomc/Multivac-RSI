@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import plugin_reference
-from rsiplat.plugin_reference import ConfiguredEntry, needs_package_root, resolve
+from multivac_rsi import plugin_reference
+from multivac_rsi.plugin_reference import ConfiguredEntry, needs_package_root, resolve
 
-GROUP = "rsiplat.task_evaluations"
+GROUP = "multivac_rsi.task_evaluations"
 
 
 @pytest.fixture
@@ -64,7 +64,7 @@ def test_an_unknown_bare_name_still_fails_before_anything_is_imported():
 
 
 def test_a_dotted_reference_loads_an_attribute_of_an_importable_module():
-    entry, = resolve(GROUP, ("counted = rsiplat.plugin_reference:ConfiguredEntry",))
+    entry, = resolve(GROUP, ("counted = multivac_rsi.plugin_reference:ConfiguredEntry",))
     assert entry.name == "counted"
     assert entry.load() is ConfiguredEntry
 
@@ -118,7 +118,7 @@ def test_a_package_reference_is_refused_where_there_is_no_package(package):
     with pytest.raises(ValueError, match="not known"):
         resolve(GROUP, ("x = package:adapters/single.py:factory",))
     assert needs_package_root("x = package:adapters/single.py:factory")
-    assert not needs_package_root("x = rsiplat.plugin_reference:ConfiguredEntry")
+    assert not needs_package_root("x = multivac_rsi.plugin_reference:ConfiguredEntry")
     assert not needs_package_root("harbor")
 
 
@@ -129,9 +129,9 @@ def test_a_reference_that_loads_but_has_no_such_attribute_says_so(package):
 
 
 def test_a_malformed_reference_is_refused_rather_than_guessed(package):
-    for selection, expected in (("x = rsiplat.plugin_reference", "module:attribute"),
+    for selection, expected in (("x = multivac_rsi.plugin_reference", "module:attribute"),
                                 ("x = ", "module:attribute"),
-                                (" = rsiplat.plugin_reference:ConfiguredEntry", "no name"),
+                                (" = multivac_rsi.plugin_reference:ConfiguredEntry", "no name"),
                                 ("x = package:adapters/single.py", "path:attribute")):
         with pytest.raises(ValueError):
             resolve(GROUP, (selection,), package_root=package)
@@ -140,7 +140,7 @@ def test_a_malformed_reference_is_refused_rather_than_guessed(package):
 def test_one_name_cannot_be_selected_twice_under_two_definitions(package):
     with pytest.raises(ValueError, match="twice"):
         resolve(GROUP, ("x = package:adapters/single.py:factory",
-                        "x = rsiplat.plugin_reference:ConfiguredEntry"), package_root=package)
+                        "x = multivac_rsi.plugin_reference:ConfiguredEntry"), package_root=package)
 
 
 def test_nothing_selected_resolves_to_nothing():
@@ -151,7 +151,7 @@ def test_nothing_selected_resolves_to_nothing():
 # --------------------------------------------- through a whole run configuration
 
 BACKEND_FILE = """
-from rsiplat.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backends.local import LocalProcessBackend
 
 
 def create(**options):
@@ -181,7 +181,7 @@ def test_a_run_may_select_a_backend_its_task_package_carries(tmp_path):
     """
     import json
 
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     from test_run_config import setup_config
 
     path, raw = setup_config(tmp_path)
@@ -194,7 +194,7 @@ def test_a_run_may_select_a_backend_its_task_package_carries(tmp_path):
     config = RunConfig.load(path)
     assert config.compute_plugins == ("packaged = package:compute/local_again.py:create",)
     config.check()
-    entry, = resolve("rsiplat.backends", config.compute_plugins, package_root=config.package)
+    entry, = resolve("multivac_rsi.backends", config.compute_plugins, package_root=config.package)
     assert entry.name == "packaged" and callable(entry.load())
 
 
@@ -204,8 +204,8 @@ def test_a_configured_task_setup_loads_the_evaluation_its_package_carries(tmp_pa
     The setup is built from its own options, so a package-carried plugin cannot
     be loaded there -- the run binds the package root before any hook runs.
     """
-    from rsiplat.run_config import RunConfig
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.run_config import RunConfig
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     from test_run_config import setup_config
 
     path, _raw = setup_config(tmp_path)
@@ -225,7 +225,7 @@ def test_a_configured_task_setup_loads_the_evaluation_its_package_carries(tmp_pa
 
 def test_an_installed_evaluation_plugin_still_fails_when_the_setup_is_built():
     """Failing at launch is what the eager path buys; only a package reference waits."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
     with pytest.raises(ValueError, match="task evaluation plugin is not registered"):
         ConfiguredTaskSetup(evaluation={"plugin": "no_such_evaluation"})

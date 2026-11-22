@@ -24,7 +24,7 @@ Or CLI: `-c sandbox_workspace_write.network_access=true`.
 
 This is **not** `danger-full-access`. Filesystem writes outside the workspace
 remain restricted; only the connect/network seccomp path is relaxed so the
-model-side `rsiplat` CLI can reach the Host gate.
+model-side `multivac-rsi` CLI can reach the Host gate.
 
 Env knobs used by `CodexHarness` / Option A smoke:
 
@@ -42,7 +42,7 @@ fails on a given Codex build.
   `RSI_WORKDIR` survive into sandboxed shell tool calls (helps
   `.rsi/last_connect.json` harvest).
 - Smoke no longer plants `do_connect.sh`; prompts ask for stepwise
-  `rsiplat lease request|wait|connect|release`.
+  `multivac-rsi lease request|wait|connect|release`.
 
 ## Reproduce (control-host)
 

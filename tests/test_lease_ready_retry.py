@@ -13,10 +13,10 @@ import pytest
 
 from conftest import make_task
 from fakes import FakeGpuBackend
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import BackendError, BackendState, Handle
-from rsiplat.compute.lease import LeaseNotReady, LeaseSpec, LeaseState, Role
-from rsiplat.host import Host
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendError, BackendState, Handle
+from multivac_rsi.compute.lease import LeaseNotReady, LeaseSpec, LeaseState, Role
+from multivac_rsi.host import Host
 
 #: The scheduler's own words for the refusal in that run.
 WEBHOOK = ('Error!!! Submit rjob epfl6-eval: Internal error occurred: failed calling webhook '

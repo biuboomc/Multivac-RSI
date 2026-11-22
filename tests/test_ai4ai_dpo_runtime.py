@@ -15,12 +15,12 @@ def isolated_scoring_record(runner,compute):
         'formal':getattr(runner,'final_file',Path('/fixture/formal'))})
     runner.host.trajectory_journal=lambda:SimpleNamespace(append=lambda *a,**kw:None)
 
-from rsiplat_evals_ai4ai.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
-from rsiplat.candidate import ArtifactRef
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_runtime import build_dpo_runtime, resolve_layout
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from multivac_rsi.candidate import ArtifactRef
 from rjob_site import rjob_site
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.task_package import load_task_package
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.task_package import load_task_package
 from test_ai4ai_configured_setup import setup
 from test_ai4ai_dpo_evaluation import PACKAGE
 
@@ -82,7 +82,7 @@ def test_frozen_upstream_loadability_validator_is_in_protected_bundle(tmp_path):
     source.write_bytes(b'# pinned loader implementation\n')
     first = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model')
     with tarfile.open(fileobj=io.BytesIO(first.bundle.payload)) as archive:
-        blob = archive.extractfile('src/rsiplat/task_protocol/validate_checkpoint.py').read()
+        blob = archive.extractfile('src/multivac_rsi/task_protocol/validate_checkpoint.py').read()
     assert blob == source.read_bytes() == first.source_bytes[name]
     source.write_bytes(b'# different loader implementation\n')
     changed = build_dpo_runtime(upstream, _SOURCE_FILES, 'a' * 64, policy_start='fixture/model')
@@ -154,8 +154,8 @@ def test_fixed_scoring_binds_output_guard_to_configured_layout(tmp_path, monkeyp
 
 def test_guard_preflight_failure_is_infrastructure_before_training(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from rsiplat.compute.backend import BackendError
-    from rsiplat.compute.lease import ExecResult
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.lease import ExecResult
     calls = []
     class Compute:
         def host_mount_path(self,*args):
@@ -229,7 +229,7 @@ def test_assets_transferred_through_compute_without_guessed_shared_mount(tmp_pat
 @pytest.mark.parametrize('phase',['proxy','formal'])
 def test_evaluator_alias_is_rejected_before_input_transfer(tmp_path,alias,phase):
     from types import SimpleNamespace
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     agent=tmp_path/'agent';agent.mkdir()
     mount=agent if alias=='equal' else agent/'child' if alias=='descendant' else tmp_path
     mount.mkdir(exist_ok=True)

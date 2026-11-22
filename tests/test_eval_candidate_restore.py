@@ -4,11 +4,11 @@ import threading
 
 import pytest
 
-from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError, ThreadedEvaluationBackend
-from rsiplat.iteration_stop import IterationStop
+from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError, ThreadedEvaluationBackend
+from multivac_rsi.iteration_stop import IterationStop
 
 
 @pytest.mark.parametrize('case', ['completed', 'running', 'tampered_candidate', 'missing_identity'])

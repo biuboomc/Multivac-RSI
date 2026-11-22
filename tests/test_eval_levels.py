@@ -6,9 +6,9 @@ from dataclasses import replace
 
 import pytest
 
-from rsiplat.eval_config import EvaluationTarget, MetricGoal
-from rsiplat.eval_contract import EvalProfile, load_eval_profile
-from rsiplat.eval_levels import (
+from multivac_rsi.eval_config import EvaluationTarget, MetricGoal
+from multivac_rsi.eval_contract import EvalProfile, load_eval_profile
+from multivac_rsi.eval_levels import (
     BUILTIN_LEVELS,
     GATE_LEVEL,
     OFFICIAL_RECEIPT_ROOTS,
@@ -35,11 +35,11 @@ from rsiplat.eval_levels import (
     sealed_by_position,
     targets_needing_per_task,
 )
-from rsiplat.iteration_stop import IterationStop
+from multivac_rsi.iteration_stop import IterationStop
 
 
 def profile(profile_id: str, *, purpose: str = "", n_attempts: int = 1) -> EvalProfile:
-    from rsiplat.eval_contract import LockedInterfaces, OfficialEval
+    from multivac_rsi.eval_contract import LockedInterfaces, OfficialEval
     return EvalProfile(
         profile_id=profile_id, benchmark_key=profile_id, target_benchmark=profile_id,
         display_name=profile_id, primary_metric=f"{profile_id}_accuracy",

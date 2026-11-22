@@ -53,7 +53,7 @@ task of thirty, so each task also leaves its own record beside that receipt:
 
     <round dir>/task-<domain>-<task id>/result.json
 
-`rsiplat.osworld.task-record.v1`: the domain and task ID, the score and whether
+`multivac_rsi.osworld.task-record.v1`: the domain and task ID, the score and whether
 it counted, the fixed error category, whether the task ran out of time, the
 executed action count and the count per action kind, invalid replies, the
 elapsed time and the loop's timings, any refused-screenshot facts, and a

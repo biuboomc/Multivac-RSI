@@ -36,11 +36,11 @@ Newest first. Moved here from the README on 2026-11-21.
   (`repeats_earlier`), and step rows start recording what an operation **says itself** rather than only its name
   (`stated`, recorded as `{truncated_chars, head}` when over the limit). All configured model calls converge on
   **one** credential setting, `RSI_DRIVER_KEY`. Two further adapted competitor algorithms (RSIHub's nine stages,
-  FlashRSI's single `evolve`) landed in `src/rsiplat/loop_operations/`, **deliberately not registered** as entry points.
+  FlashRSI's single `evolve`) landed in `src/multivac_rsi/loop_operations/`, **deliberately not registered** as entry points.
   What these runs do and do not show is in entry 6 of the [AC001 release notes](RELEASE_NOTES.md).
 - **[2026/11/03]** **The AC001 release line**: the documentation was rewritten around "three kinds of registration +
   everything else is configuration"; layering went from a platform component to a **registered algorithm object** in
-  `rsiplat.loop_operations`, and `layers.py` was retired; evaluation became fully configurable (zero, one or several
+  `multivac_rsi.loop_operations`, and `layers.py` was retired; evaluation became fully configurable (zero, one or several
   profiles, and one run may mix permissions); the contract for a managed model service became independent of the serving
   library; the site configuration became one file per machine, kept outside every checkout. The real state of each of
   these, and the parts that are not proven, are written in the [AC001 release notes](RELEASE_NOTES.md).

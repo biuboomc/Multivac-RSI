@@ -2,8 +2,8 @@
 import json
 import pytest
 
-from rsiplat.eval_config import from_mapping
-from rsiplat.run_config import RunConfig,run_from_config
+from multivac_rsi.eval_config import from_mapping
+from multivac_rsi.run_config import RunConfig,run_from_config
 from test_run_config import setup_config
 
 

@@ -20,15 +20,15 @@ args=parser.parse_args()
 if args.worker_launch_json and not args.configured_entry:parser.error('--worker-launch-json requires --configured-entry')
 if args.sdk_path:sys.path.insert(0,str(args.sdk_path.resolve()))
 from deepseek_harness import DeepSeekHarness
-from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
-from rsiplat.budget import Budget,Ledger,LedgerKind
-from rsiplat.spec import BudgetSpec
-from rsiplat.driver_proxy import DriverStreamProxy
-from rsiplat.runner.engines import _dsh_compatible_provider_patch
-from rsiplat.runner.harness import HarnessCapabilities
-from rsiplat.runner.native_checkpoint import export_native_checkpoint,validate_native_checkpoint
-from rsiplat.runner.trace_evidence import TraceSource
-from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
+from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+from multivac_rsi.budget import Budget,Ledger,LedgerKind
+from multivac_rsi.spec import BudgetSpec
+from multivac_rsi.driver_proxy import DriverStreamProxy
+from multivac_rsi.runner.engines import _dsh_compatible_provider_patch
+from multivac_rsi.runner.harness import HarnessCapabilities
+from multivac_rsi.runner.native_checkpoint import export_native_checkpoint,validate_native_checkpoint
+from multivac_rsi.runner.trace_evidence import TraceSource
+from multivac_rsi.runner.dsh_tool_capabilities import standing_tool_patch
 
 run=args.output_root.resolve()/('sdk-driver-budget-proxy-20261011-'+uuid.uuid4().hex[:10])
 workspace=run/'workspace';workspace.mkdir(parents=True)
@@ -84,7 +84,7 @@ try:
             max_tokens=128000,timeout_s=60,output_limit_parameter='max_tokens')
         standing=standing_tool_patch(profile,'disabled')
         with DeepSeekHarness(cwd=str(workspace),dsh_home=str(profile),base_url=proxy.base_url,
-                api_key=proxy.api_key,provider='rsiplat-compatible',model=driver.spec.model,max_tokens=128000,
+                api_key=proxy.api_key,provider='multivac-rsi-compatible',model=driver.spec.model,max_tokens=128000,
                 request_timeout_seconds=60,env={'DSH_PERMISSION_MODE':'danger-full-access',
                     'DSH_APPROVAL_POLICY':'never','NO_PROXY':'localhost,127.0.0.1'},
                 patches=(str(patch),str(standing))) as harness:

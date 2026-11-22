@@ -37,7 +37,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("artifacts/real-rjob-gate-smoke"))
     ap.add_argument("--site", type=Path, required=True,
-                    help="site profile (rsiplat.site.v1) supplying rjob deployment values")
+                    help="site profile (multivac_rsi.site.v1) supplying rjob deployment values")
     ap.add_argument("--keep", action="store_true", help="hold: do not rjob stop (needs group approval)")
     ap.add_argument("--ready-timeout", type=float, default=480.0)
     args = ap.parse_args()
@@ -45,11 +45,11 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root / "src"))
 
-    from rsiplat.agent_gate import AGENT_GATE_ENV
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-    from rsiplat.host import Host
-    from rsiplat.site_profile import load_site, rjob_options
-    from rsiplat.spec import (
+    from multivac_rsi.agent_gate import AGENT_GATE_ENV
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.host import Host
+    from multivac_rsi.site_profile import load_site, rjob_options
+    from multivac_rsi.spec import (
         BudgetSpec,
         ComputeMode,
         FeedbackGranularity,
@@ -111,7 +111,7 @@ def main() -> int:
 
     def cli(argv: list[str], *, timeout: float = 120) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [py, "-m", "rsiplat.agent_cli", *argv],
+            [py, "-m", "multivac_rsi.agent_cli", *argv],
             capture_output=True,
             text=True,
             timeout=timeout,

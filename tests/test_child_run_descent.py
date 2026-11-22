@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.child_runs import MAX_CHILD_DEPTH, child_run_id, child_run_path, child_runs
+from multivac_rsi.child_runs import MAX_CHILD_DEPTH, child_run_id, child_run_path, child_runs
 
 
 def a_run_dir(path: Path, rows: int = 0) -> Path:

@@ -3,11 +3,11 @@ import os
 import signal
 
 import pytest
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.gateway import abort_active_leases
-from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
-from rsiplat.controller_stop import close_pool, request_stop, stop_requested
-from rsiplat.run_config import ControllerStop, RunConfig, _install_stop_signals, run_from_config
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.gateway import abort_active_leases
+from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
+from multivac_rsi.controller_stop import close_pool, request_stop, stop_requested
+from multivac_rsi.run_config import ControllerStop, RunConfig, _install_stop_signals, run_from_config
 from test_run_config import setup_config
 
 
@@ -15,7 +15,7 @@ from test_run_config import setup_config
 def fresh_stop(monkeypatch):
     """A stop is process-wide; keep it from leaking into other tests."""
     import threading
-    monkeypatch.setattr("rsiplat.controller_stop._STOP", threading.Event())
+    monkeypatch.setattr("multivac_rsi.controller_stop._STOP", threading.Event())
 
 
 def test_abort_kills_live_leases_with_a_receipted_note(gpu_host):
@@ -52,7 +52,7 @@ def test_stop_during_agent_run_releases_leases_before_closing(tmp_path, monkeypa
         seen["host"], seen["lid"] = host, lid
         raise ControllerStop("SIGTERM")
 
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process", interrupted)
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", interrupted)
     with pytest.raises(ControllerStop):
         run_from_config(config)
     host = seen["host"]
@@ -68,7 +68,7 @@ def test_stop_during_agent_run_releases_leases_before_closing(tmp_path, monkeypa
 def test_abort_interrupts_an_exec_that_holds_the_lease(gpu_host, monkeypatch):
     import threading
     import time
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
 
     backend = gpu_host.gateway.backend
     destroyed, started = threading.Event(), threading.Event()
@@ -145,7 +145,7 @@ def test_stop_abandons_a_hung_final_evaluation(tmp_path, monkeypatch):
         finally:
             close_pool(pool)
 
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process", interrupted)
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", interrupted)
     began = time.monotonic()
     try:
         with pytest.raises(ControllerStop):
@@ -164,7 +164,7 @@ def test_stopped_controller_exits_without_joining_hung_threads(tmp_path):
     script.write_text(
         "import threading\n"
         "from concurrent.futures import ThreadPoolExecutor\n"
-        "from rsiplat.run_config import _exit_abandoning_workers\n"
+        "from multivac_rsi.run_config import _exit_abandoning_workers\n"
         "pool = ThreadPoolExecutor(max_workers=1)\n"
         "pool.submit(threading.Event().wait)\n"
         "print('cleaned up')\n"
@@ -178,7 +178,7 @@ def test_stopped_driver_proxy_does_not_wait_for_a_stalled_client():
     import socket
     import time
     from types import SimpleNamespace
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.driver_proxy import DriverStreamProxy
 
     driver = SimpleNamespace(request_budget_owner=object(), spec=SimpleNamespace(timeout_s=60))
     proxy = DriverStreamProxy(driver).start()
@@ -200,7 +200,7 @@ def test_an_operator_stop_is_recorded_as_one_with_who_and_when(tmp_path, monkeyp
     """The two runs stopped from the consoles on 11-12 ended with stop null and
     a ControllerStop with no stage, and both consoles listed one as active."""
     import json
-    from rsiplat.run_facts import read_facts
+    from multivac_rsi.run_facts import read_facts
     path, _raw = setup_config(tmp_path)
     config = RunConfig.load(path)
 
@@ -211,7 +211,7 @@ def test_an_operator_stop_is_recorded_as_one_with_who_and_when(tmp_path, monkeyp
                            encoding="utf-8")
         raise ControllerStop("SIGTERM")
 
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process", interrupted)
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", interrupted)
     with pytest.raises(ControllerStop):
         run_from_config(config)
     result = json.loads((config.run_dir / "control/monitor_result.json").read_text(encoding="utf-8"))
@@ -229,7 +229,7 @@ def test_a_signal_nobody_recorded_is_still_named(tmp_path, monkeypatch):
     import json
     path, _raw = setup_config(tmp_path)
     config = RunConfig.load(path)
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process",
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process",
                         lambda host, spec: (_ for _ in ()).throw(ControllerStop("SIGTERM")))
     with pytest.raises(ControllerStop):
         run_from_config(config)

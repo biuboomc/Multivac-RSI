@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.run_facts import structure, structure_diff
+from multivac_rsi.run_facts import structure, structure_diff
 
 V0 = {"positions": {"change": [{"name": "agent", "plugin": "layer.agent_activation", "options": {"a": 1}}],
                     "observe": [{"name": "observe", "plugin": "layer.observe_lower"}]}}

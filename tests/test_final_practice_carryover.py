@@ -12,15 +12,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import practice_carryover
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
-from rsiplat.run_result import derive_result
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi import practice_carryover
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.run_result import derive_result
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import FakeEvaluation, _options
 from test_run_config import setup_config
 

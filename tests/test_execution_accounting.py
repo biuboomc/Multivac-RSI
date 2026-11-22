@@ -7,11 +7,11 @@ import pytest
 
 from conftest import make_task
 from fakes import FakeGpuBackend
-from rsiplat.host import Host
-from rsiplat.spec import BudgetSpec
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
-from rsiplat.compute.backend import BackendState
-from rsiplat.run_authority import RunAuthorityError
+from multivac_rsi.host import Host
+from multivac_rsi.spec import BudgetSpec
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Role
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.run_authority import RunAuthorityError
 
 
 def hosts(tmp_path, **limits):

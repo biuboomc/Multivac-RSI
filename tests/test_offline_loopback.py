@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute import process_boundary
+from multivac_rsi.compute import process_boundary
 
 
 def test_offline_namespace_enables_loopback_before_launch(monkeypatch):

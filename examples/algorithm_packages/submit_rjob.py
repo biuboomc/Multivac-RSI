@@ -45,14 +45,14 @@ MAX_CPU = 4
 
 def site_values(site_path: Path) -> tuple[dict, dict]:
     sys.path.insert(0, str(REPO / "src"))
-    from rsiplat.site_profile import load_site
+    from multivac_rsi.site_profile import load_site
     site = load_site(site_path)
     return site, dict(site.get("values") or {})
 
 
 def worker_image(site: dict, values: dict) -> str:
     """The image the task's own evaluator workers use."""
-    from rsiplat.site_profile import bind_values
+    from multivac_rsi.site_profile import bind_values
     text = (REPO / TASK_RUN_CONFIG).read_text(encoding="utf-8")
     config = json.loads(bind_values(text, site))
     found = _first_image(config)

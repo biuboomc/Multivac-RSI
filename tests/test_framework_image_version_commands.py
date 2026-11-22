@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.framework_images import (DockerImageBuilder, ExistingFrameworkImageSpec,
+from multivac_rsi.framework_images import (DockerImageBuilder, ExistingFrameworkImageSpec,
                                       FrameworkImageSpec, prepare_from_config)
 
 NPM = ["/usr/local/bin/npx", "--no-install", "promptfoo", "--version"]

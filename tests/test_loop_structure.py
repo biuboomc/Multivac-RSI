@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.loop_operations.layer import ScheduleActivation, StalledActivation
-from rsiplat.loop_structure import (
+from multivac_rsi.loop_operations.layer import ScheduleActivation, StalledActivation
+from multivac_rsi.loop_structure import (
     AGENT_DECLARATION,
     CONNECTIONS,
     CYCLE_ORDER,
@@ -323,7 +323,7 @@ def test_process_placement_is_a_newloop_run_by_a_registered_cycle():
     is refused at declaration; on a newloop with no cycle registered for it,
     it is refused at the step rather than walked inline in the wrong process.
     """
-    from rsiplat.loop_runner import LoopRunError, LoopRunner
+    from multivac_rsi.loop_runner import LoopRunError, LoopRunner
 
     with pytest.raises(LoopStructureError, match="only a newloop can have"):
         op("mutate", placement=Placement.PROCESS)
@@ -334,7 +334,7 @@ def test_process_placement_is_a_newloop_run_by_a_registered_cycle():
         LoopRunner(structure=structure, operations={}).perform(step, lower, {})
     assert LoopStructure.from_dict(structure.to_dict()) == structure
 
-    source = (Path(__file__).parents[1] / "src" / "rsiplat" / "loop_structure.py") \
+    source = (Path(__file__).parents[1] / "src" / "multivac_rsi" / "loop_structure.py") \
         .read_text(encoding="utf-8")
     assert "implemented nowhere" not in source
     assert "ProcessCycle" in source, "the docstring names what executes PROCESS"
@@ -432,7 +432,7 @@ def test_a_step_id_is_what_a_version_records_as_produced_by(tmp_path):
     to name. This asserts the two halves actually fit: a Step renders an id the
     ledger accepts, and trace() hands that id back unchanged.
     """
-    from rsiplat.improvement_object import (
+    from multivac_rsi.improvement_object import (
         ObjectDeclaration, ObjectKind, ObjectPart, PartRole, VersionLedger)
 
     (tmp_path / "AGENTS.md").write_text("observe, change, experiment\n", encoding="utf-8")
@@ -518,7 +518,7 @@ def test_the_performer_set_is_closed_so_outside_execution_cannot_be_a_fourth_kin
     with pytest.raises(ValueError):
         Step(round=1, position=Position.CHANGE, performer="deployment")
     pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8")
-    assert "rsiplat.performers" not in pyproject, (
+    assert "multivac_rsi.performers" not in pyproject, (
         "there is no entry-point group for performers, so a deployment cannot "
         "register itself as one")
 
@@ -664,7 +664,7 @@ def test_an_agent_declared_position_is_a_step_the_runner_reaches():
     records *something*, and says whose the position is. Before this the Agent
     acted after the loop finished and the structure accounted for none of it.
     """
-    from rsiplat.loop_runner import LoopRunner
+    from multivac_rsi.loop_runner import LoopRunner
 
     structure = parse_declared_loop({"positions": total(
         change=[{"name": "mutate", "plugin": "mutate = tests:m"}],
@@ -684,7 +684,7 @@ def test_an_agent_declared_position_is_a_step_the_runner_reaches():
     assert outcome.note == ("this position is the Agent's and no desk was passed "
                             "to this runner; pass outside_desk= to execute it")
     # Nothing to resolve: the Agent is not a selection in the group.
-    from rsiplat.loop_runner import declared_selections
+    from multivac_rsi.loop_runner import declared_selections
     assert declared_selections(structure) == ("mutate = tests:m",)
 
 

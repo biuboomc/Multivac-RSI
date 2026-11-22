@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.loop_operations.stack import StackTree
-from rsiplat.loop_patch import PATCH_OPS, LoopPatchError, apply_patch, read_patch
-from rsiplat.loop_structure import LoopStructure
+from multivac_rsi.loop_operations.stack import StackTree
+from multivac_rsi.loop_patch import PATCH_OPS, LoopPatchError, apply_patch, read_patch
+from multivac_rsi.loop_structure import LoopStructure
 
 S1 = {"activation": {"plugin": "schedule", "options": {"first_round": 1}}}
 S2 = {"activation": {"plugin": "schedule", "options": {"first_round": 2}}}
@@ -34,7 +34,7 @@ def insert(above="L1", settings=S2, **extra):
 
 def test_stack_ops_are_patch_ops_and_read_like_them():
     assert "insert_layer" in PATCH_OPS and "remove_layer" in PATCH_OPS
-    patch = {"schema_version": "rsiplat.loop_patch.v1", "base_version": "sha256:" + "0" * 64,
+    patch = {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": "sha256:" + "0" * 64,
              "ops": [insert(), {"op": "remove_layer", "at": "L2"}]}
     assert [op["op"] for op in read_patch(patch)["ops"]] == ["insert_layer", "remove_layer"]
     with pytest.raises(LoopPatchError) as error:
@@ -43,7 +43,7 @@ def test_stack_ops_are_patch_ops_and_read_like_them():
 
 
 def test_a_stack_op_is_not_applied_to_a_loop_structure():
-    patch = {"schema_version": "rsiplat.loop_patch.v1", "base_version": "sha256:" + "0" * 64,
+    patch = {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": "sha256:" + "0" * 64,
              "ops": [insert()]}
     with pytest.raises(LoopPatchError) as error:
         apply_patch(LoopStructure.all_free(), patch)

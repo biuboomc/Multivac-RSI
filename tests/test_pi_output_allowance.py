@@ -16,7 +16,7 @@ import json
 
 import pytest
 
-from rsiplat.runner.engines import PiHarness
+from multivac_rsi.runner.engines import PiHarness
 
 GATEWAY = {
     "RSI_PI_BASE_URL": "http://127.0.0.1:9/v1",
@@ -60,6 +60,6 @@ def test_the_responses_protocol_keeps_its_own_allowance_switch(monkeypatch):
 
 def test_the_allowance_field_the_metered_driver_admits_is_the_configured_one():
     """The two halves agree: pi's field name and the bound's admitted set."""
-    from rsiplat.declared_driver_bounds import _CHAT_FIELDS
+    from multivac_rsi.declared_driver_bounds import _CHAT_FIELDS
 
     assert {"max_tokens", "max_completion_tokens"} & set(_CHAT_FIELDS)

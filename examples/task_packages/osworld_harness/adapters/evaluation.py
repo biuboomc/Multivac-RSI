@@ -175,7 +175,7 @@ def task_record_count(run_dir: str | Path) -> int:
 
 
 def task_outcome(result: TaskResult) -> str:
-    """One task's outcome class (``rsiplat.outcome_classes``), from the runner's own facts.
+    """One task's outcome class (``multivac_rsi.outcome_classes``), from the runner's own facts.
 
     ``scored`` is the loop's ``scored``: OSWorld's checker measured the VM's
     final state -- including after a model request failed mid-task, which the
@@ -184,7 +184,7 @@ def task_outcome(result: TaskResult) -> str:
     task setup, a container command, an unreadable loop result). OSWorld has no
     separate "no answer": a task is checked on whatever state the Agent left.
     """
-    from rsiplat import outcome_classes
+    from multivac_rsi import outcome_classes
 
     if result.scored:
         return outcome_classes.SCORED
@@ -201,7 +201,7 @@ def task_outcomes(results: Sequence[TaskResult]) -> dict[str, object]:
     ``overall_score`` still averages an unscored task in as its 0.0, exactly
     as before.
     """
-    from rsiplat import outcome_classes
+    from multivac_rsi import outcome_classes
 
     if len({(result.category, result.task_id) for result in results}) != len(results):
         raise ValueError("OSWorld tasks must be unique within one evaluation")
@@ -216,17 +216,17 @@ def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
-    from rsiplat import driver_file_bridge
-    from rsiplat.compute import containers, egress
+    from multivac_rsi import driver_file_bridge
+    from multivac_rsi.compute import containers, egress
 
     sources = {
         "evaluation.py": _sha256(Path(__file__)),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
         "target_serving.py": _sha256(Path(__file__).with_name("target_serving.py")),
-        "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
-        "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
-        "rsiplat/compute/egress.py": _sha256(Path(egress.__file__)),
+        "multivac_rsi/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
+        "multivac_rsi/compute/containers.py": _sha256(Path(containers.__file__)),
+        "multivac_rsi/compute/egress.py": _sha256(Path(egress.__file__)),
     }
     payload = json.dumps({"sources": sources, "protocol": dict(protocol)}, ensure_ascii=False,
                          sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -236,8 +236,8 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
 def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: Mapping[str, object],
                                **settings) -> tuple[RunnerSettings, dict[str, object], dict[str, object]]:
     """The validated runner settings and target-model driver both OSWorld evaluators share."""
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import validate_transport
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import validate_transport
 
     # The loop sends a body it builds itself, so a per-request template
     # option in the driver would be read by nothing and would be mistaken for
@@ -262,7 +262,7 @@ def pin_runner_images(settings: RunnerSettings) -> RunnerSettings:
     """Both images by digest: a tag could move under a recorded fingerprint."""
     from dataclasses import replace
 
-    from rsiplat.agent_cpu import assert_image_digest_pinned
+    from multivac_rsi.agent_cpu import assert_image_digest_pinned
 
     return replace(settings, vm_image=assert_image_digest_pinned(settings.vm_image),
                    env_image=assert_image_digest_pinned(settings.env_image))
@@ -300,8 +300,8 @@ def container_device_config(container_compute, container_unit, *, settings: Runn
 
 def create_container_backend(resolver, container_compute):
     """The device, created through the run's compute plugins and refused unless it offers containers and KVM."""
-    from rsiplat.compute.devices import require_devices
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.devices import require_devices
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
 
     backend = (resolver or ComputeBackendResolver()).create(container_compute)
     caps = backend.capabilities()
@@ -315,8 +315,8 @@ def bind_container_host(context, backend, unit):
     """An evaluator Host on the container device, charged to the run's accounting."""
     from dataclasses import replace
 
-    from rsiplat.compute.lease import Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.host import Host
 
     task = context.package.task_spec
     roles = dict(task.roles)
@@ -329,9 +329,9 @@ def bind_container_host(context, backend, unit):
 @contextmanager
 def container_lease(container_host, unit: Mapping[str, object], *, label: str = "osworld"):
     """One lease on the container device and its nested-container handle, released whatever happens."""
-    from rsiplat.compute.containers import LeaseContainers
-    from rsiplat.compute.lease import LeaseSpec, Role
-    from rsiplat.compute.readiness import wait_compute_ready
+    from multivac_rsi.compute.containers import LeaseContainers
+    from multivac_rsi.compute.lease import LeaseSpec, Role
+    from multivac_rsi.compute.readiness import wait_compute_ready
 
     compute = container_host.host_compute()
     lease = compute.request(LeaseSpec(Role.WORKER, str(unit["image"]), int(unit["wall_s"]), cpu=unit["cpu"],
@@ -478,7 +478,7 @@ class OsWorldHarnessScorer:
         self.last_serving: dict[str, object] = {}
 
     def candidate_digest(self, path: str | Path) -> str:
-        from rsiplat.monitor import payload_digest
+        from multivac_rsi.monitor import payload_digest
 
         validate_osworld_harness(path)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
@@ -577,7 +577,7 @@ class OsWorldHarnessAdapter:
     _baseline_round_dir = staticmethod(baseline_round_dir)
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
 
         split = str(target.get("split") or "")
         if split not in self.splits:
@@ -649,9 +649,9 @@ def evaluation_capabilities():
     """The capabilities of the backend :func:`register_osworld_evaluation` registers.
 
     Declared so the launch check can refuse a target this backend would refuse,
-    before any lease (``rsiplat.evaluation_preflight``).
+    before any lease (``multivac_rsi.evaluation_preflight``).
     """
-    from rsiplat.evaluation_backend import EvaluationCapabilities
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities
 
     return EvaluationCapabilities(name=ADAPTER, modalities=frozenset({"agent", "vision"}),
                                   candidate_kinds=frozenset({CANDIDATE_KIND}))
@@ -661,13 +661,13 @@ def evaluation_fields() -> dict[str, object]:
     """The capability fields :meth:`OsWorldHarnessEvaluation.prepare` sets on the target."""
     return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND, "execution_mode": "async",
             "required_capabilities": ["asynchronous"],
-            "backend_api_version": "rsiplat.evaluation_backend.v1"}
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1"}
 
 
 def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, fingerprint: str,
                                 splits: Sequence[str], gate_split: str,
                                 baseline_receipt_path: Path) -> str:
-    from rsiplat.evaluation_backend import ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
 
     allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
                "agent_error_rate"}
@@ -889,7 +889,7 @@ class OsWorldHarnessEvaluation:
     def candidate_digest(self, path):
         if self.scorer is not None:
             return self.scorer.candidate_digest(path)
-        from rsiplat.monitor import payload_digest
+        from multivac_rsi.monitor import payload_digest
         validate_osworld_harness(path)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 

@@ -1,7 +1,7 @@
 import json
 from types import SimpleNamespace
-from rsiplat.runner.driver_errors import proxy_error_kind
-from rsiplat.runner.own_loop import _failure_stop
+from multivac_rsi.runner.driver_errors import proxy_error_kind
+from multivac_rsi.runner.own_loop import _failure_stop
 
 def test_duplicate_refusal_requires_typed_current_proxy_scope():
     envelope={'error':{'type':'platform_driver_error','scope_id':'selected-scope','code':'request_already_sent'}}

@@ -15,9 +15,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from rsiplat.compute.lease import Requester
-from rsiplat.eval_config import from_mapping
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.eval_config import from_mapping
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 
 
 def main():
@@ -46,9 +46,9 @@ def main():
     backend=evaluation_backend_from_config(target,registry=registry)
     broker=None
     try:
-        from rsiplat.adapters import ArtifactStoreAdapter
-        from rsiplat.artifacts import ArtifactStore
-        from rsiplat.eval_broker import EvalBroker
+        from multivac_rsi.adapters import ArtifactStoreAdapter
+        from multivac_rsi.artifacts import ArtifactStore
+        from multivac_rsi.eval_broker import EvalBroker
         # The candidate is submitted by its path inside the workspace root, so
         # the broker decides what was scored: the digest in the receipt is the
         # one the broker froze, not one this script computed separately.

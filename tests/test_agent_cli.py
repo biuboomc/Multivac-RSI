@@ -12,12 +12,12 @@ import pytest
 
 from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 
-from rsiplat.agent_cli import main as cli_main
-from rsiplat.agent_gate import AGENT_GATE_ENV, call_gate
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backends.mock_pjlab import MockRjobBackend
-from rsiplat.host import Host
-from rsiplat.targets import TargetDescriptor, TargetMode, TargetScope
+from multivac_rsi.agent_cli import main as cli_main
+from multivac_rsi.agent_gate import AGENT_GATE_ENV, call_gate
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backends.mock_pjlab import MockRjobBackend
+from multivac_rsi.host import Host
+from multivac_rsi.targets import TargetDescriptor, TargetMode, TargetScope
 
 from conftest import make_task
 
@@ -107,23 +107,23 @@ def test_cli_subprocess_smoke(gated_host):
     )
     py = sys.executable
     r = subprocess.run(
-        [py, "-m", "rsiplat.agent_cli", "lease", "request", "--role", "env", "--image", TEST_RUNNER_IMAGE, "--json"],
+        [py, "-m", "multivac_rsi.agent_cli", "lease", "request", "--role", "env", "--image", TEST_RUNNER_IMAGE, "--json"],
         capture_output=True, text=True, env=env, timeout=30,
     )
     assert r.returncode == 0, r.stderr
     lid = json.loads(r.stdout)["id"]
     r2 = subprocess.run(
-        [py, "-m", "rsiplat.agent_cli", "lease", "wait", lid, "--until", "READY", "--timeout", "10"],
+        [py, "-m", "multivac_rsi.agent_cli", "lease", "wait", lid, "--until", "READY", "--timeout", "10"],
         capture_output=True, text=True, env=env, timeout=30,
     )
     assert r2.returncode == 0, r2.stderr
     r3 = subprocess.run(
-        [py, "-m", "rsiplat.agent_cli", "lease", "exec", lid, "--", "python", "-c", "print(1+1)"],
+        [py, "-m", "multivac_rsi.agent_cli", "lease", "exec", lid, "--", "python", "-c", "print(1+1)"],
         capture_output=True, text=True, env=env, timeout=30,
     )
     assert r3.returncode == 0 and "2" in r3.stdout, (r3.stdout, r3.stderr)
     r4 = subprocess.run(
-        [py, "-m", "rsiplat.agent_cli", "lease", "release", lid],
+        [py, "-m", "multivac_rsi.agent_cli", "lease", "release", lid],
         capture_output=True, text=True, env=env, timeout=30,
     )
     assert r4.returncode == 0, r4.stderr
@@ -199,8 +199,8 @@ def test_mock_rjob_via_gate(tmp_path):
 
 def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
     """Primary path: request → wait (entry) → connect echo ok → release; no keys."""
-    from rsiplat.agent_cli import main as cli_main
-    from rsiplat.agent_gate import call_gate
+    from multivac_rsi.agent_cli import main as cli_main
+    from multivac_rsi.agent_gate import call_gate
 
     sock = gated_host.agent_gate_path
     req = call_gate(
@@ -268,9 +268,9 @@ def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
 
 
 def test_mock_rjob_connect_entry(tmp_path):
-    from rsiplat.agent_gate import call_gate
-    from rsiplat.compute.backends.mock_pjlab import MockRjobBackend
-    from rsiplat.host import Host
+    from multivac_rsi.agent_gate import call_gate
+    from multivac_rsi.compute.backends.mock_pjlab import MockRjobBackend
+    from multivac_rsi.host import Host
 
     task = make_task(strict=False, train_gpu=0)
     backend = MockRjobBackend(tmp_path / "rjob")
@@ -311,14 +311,14 @@ def test_mock_rjob_connect_entry(tmp_path):
 
 
 def test_lease_lookup_accepts_a_bare_id() -> None:
-    from rsiplat.compute.gateway import lease_lookup_ids
+    from multivac_rsi.compute.gateway import lease_lookup_ids
 
     assert lease_lookup_ids("lease-2be3772d5cfa") == ("lease-2be3772d5cfa",)
     assert lease_lookup_ids("2be3772d5cfa") == ("2be3772d5cfa", "lease-2be3772d5cfa")
 
 
 def test_train_request_without_timeout_lasts_two_hours() -> None:
-    from rsiplat.agent_cli import lease_timeout_s
+    from multivac_rsi.agent_cli import lease_timeout_s
 
     assert lease_timeout_s("train", None) == 7200
     assert lease_timeout_s("train", 300) == 300
@@ -327,7 +327,7 @@ def test_train_request_without_timeout_lasts_two_hours() -> None:
 
 def test_agent_cannot_ops_on_host_heval_lease(gated_host):
     """AuthZ: leaked Host HEVAL lease id must not allow agent gate exec/connect/…"""
-    from rsiplat.compute.lease import LeaseSpec, Role
+    from multivac_rsi.compute.lease import LeaseSpec, Role
 
     host_lid = gated_host.host_compute().request(
         LeaseSpec(role=Role.HEVAL, image="local:heval", timeout_s=60, gpu=0)
@@ -390,7 +390,7 @@ def test_interactive_connect_session_mediated(gated_host, monkeypatch):
     import json
     import socket
 
-    from rsiplat.agent_gate import AGENT_GATE_ENV
+    from multivac_rsi.agent_gate import AGENT_GATE_ENV
 
     sock = gated_host.agent_gate_path
     monkeypatch.setenv(AGENT_GATE_ENV, str(sock))

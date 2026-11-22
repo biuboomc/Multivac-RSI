@@ -53,8 +53,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
-import rsiplat  # noqa: E402,F401 -- puts this checkout's plugins/ distributions on sys.path
-from rsiplat_evals_frameworks.lmms_eval import task_source_digest  # noqa: E402
+import multivac_rsi  # noqa: E402,F401 -- puts this checkout's plugins/ distributions on sys.path
+from multivac_rsi_evals_frameworks.lmms_eval import task_source_digest  # noqa: E402
 
 
 def arguments():

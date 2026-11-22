@@ -4,12 +4,12 @@ import json,sys
 from pathlib import Path
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
-from rsiplat.training import TrainingPlan,TrainingRecipePolicy
-from rsiplat.training_action import TrainingAction
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseSpec,Role,LeaseRejected
+from multivac_rsi.training import TrainingPlan,TrainingRecipePolicy
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 METHOD='''import argparse,json,os,pathlib
@@ -78,7 +78,7 @@ def test_configured_method_arguments_execute_original_entrypoint_contract(method
 
 @pytest.mark.parametrize('observer_fails',[False,True])
 def test_private_execution_observer_runs_before_release_and_failure_still_releases(method_task,observer_fails):
-    from rsiplat.service_execution import ServiceExecutionPolicy
+    from multivac_rsi.service_execution import ServiceExecutionPolicy
     host,model,bundle,cfg=method_task
     adapter=training_adapter_from_config(cfg)
     plan=adapter.prepare(model=model,data=host.artifacts.add_path(bundle),recipe={'steps':1},artifacts=host.artifacts)
@@ -154,7 +154,7 @@ def test_missing_or_invalid_output_cannot_publish_a_candidate(method_task):
 def test_method_running_restore_collects_original_named_output_without_reexecution(method_task,monkeypatch,tmp_path):
     from concurrent.futures import Future
     from conformance.test_durable_compute_retention import RetainingFixture
-    from rsiplat.training import TRAINING_BOOTSTRAP
+    from multivac_rsi.training import TRAINING_BOOTSTRAP
     previous,model,bundle,cfg=method_task
     task=replace(previous.task,extra={**previous.task.extra,'service_execution':{'train':{'mode':'tracked','poll_interval_s':.01}}})
     backend=RetainingFixture(tmp_path/'retained-units');host=Host.create(task,backend,tmp_path/'retained-run')

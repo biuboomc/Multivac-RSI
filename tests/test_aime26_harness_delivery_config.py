@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from rsiplat_evals_harbor import harbor_harness_backend as hh
+from multivac_rsi_evals_harbor import harbor_harness_backend as hh
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "examples/run_configs/rsibench_aime26_harness_configured.json"

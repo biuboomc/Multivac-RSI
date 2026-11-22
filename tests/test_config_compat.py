@@ -18,8 +18,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.loop_patch import digest
-from rsiplat.loop_structure import parse_declared_loop
+from multivac_rsi.loop_patch import digest
+from multivac_rsi.loop_structure import parse_declared_loop
 
 ROOT = Path(__file__).resolve().parents[1]
 DROP = ("rounds", "driver", "reference_timeout_s", "deadline", "selection", "session_positions")

@@ -51,7 +51,7 @@ Host：创建 worker、执行 evaluator、保存完整审计
 
 ## 三、统一评测配置
 
-所有任务启动时都应读取 `rsiplat.evaluation_config.v1`。配置至少声明：
+所有任务启动时都应读取 `multivac_rsi.evaluation_config.v1`。配置至少声明：
 
 - `modality`：`llm`、`vlm`、`agent`；
 - `adapter`：评测库或平台原生 backend；
@@ -90,7 +90,7 @@ Evaluator 路径、hidden 数据、gold、凭据和原始逐题结果不进入�
 - Host/AgentGate/PolicyGateway/Monitor/EvalBroker 共性控制面；
 - ledger、预算和 EvalBroker 恢复；
 - AgentDriver 与本地 serve 支持；
-- `rsiplat.evaluation_config.v1`、adapter catalog 和初始目标投影；
+- `multivac_rsi.evaluation_config.v1`、adapter catalog 和初始目标投影；
 - Recursive RSI 的层级配置、worker plan 和 Monitor replay projection 契约；
 - GPQA package evaluator、HEVAL isolation、Monitor control path 和 resume replay。
 

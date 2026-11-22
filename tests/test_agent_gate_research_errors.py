@@ -2,8 +2,8 @@
 import json
 import logging
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.eval_broker import EvalBrokerError
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.eval_broker import EvalBrokerError
 
 
 class Failing:
@@ -22,7 +22,7 @@ def test_an_evaluation_refusal_reaches_the_agent():
 
 def test_an_unexpected_failure_stays_private_and_is_logged_for_the_host(caplog):
     gate = AgentGateHandler(None, inference_action=Failing(OSError("/host/private/path unreadable")))
-    with caplog.at_level(logging.ERROR, logger="rsiplat.agent_gate"):
+    with caplog.at_level(logging.ERROR, logger="multivac_rsi.agent_gate"):
         response = gate.handle({"op": "infer.submit"})
     assert response["error"]["message"] == "research operation failed; private diagnostics retained"
     assert "/host/private" not in json.dumps(response)

@@ -7,7 +7,7 @@
   "monitor_rules": "monitor_rules.json",
   "harness_model": "platform-owned",
   "evaluation_config": {
-    "schema_version": "rsiplat.evaluation_config.v1",
+    "schema_version": "multivac_rsi.evaluation_config.v1",
     "config_id": "rsi-layer",
     "benchmark": "the base task rounds of a layer stack",
     "ownership": "agent_owned",
@@ -16,7 +16,7 @@
       {
         "id": "layer",
         "adapter": "layer",
-        "backend_api_version": "rsiplat.evaluation_backend.v1",
+        "backend_api_version": "multivac_rsi.evaluation_backend.v1",
         "execution_mode": "async",
         "required_capabilities": [
           "asynchronous"

@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import runs_web
-from rsiplat.runs_web import PAGE, RING_COMPONENTS, serve, shown_chart
+from multivac_rsi import runs_web
+from multivac_rsi.runs_web import PAGE, RING_COMPONENTS, serve, shown_chart
 from tests.test_runs_web import a_run, fetch
 
 ROOT = Path(__file__).resolve().parents[1]
-STATIC = ROOT / "src/rsiplat/monitoring/static"
+STATIC = ROOT / "src/multivac_rsi/monitoring/static"
 EIGHT = {"#1B2C56", "#243D6C", "#4D7298", "#93A8C7", "#B5D2EC", "#C89F32", "#F2C94C", "#F3EAD0"}
 SECRET = "s3cr3t-value-of-the-chart-route"
 
@@ -242,7 +242,7 @@ def test_an_inferred_place_is_drawn_dashed_and_named_and_a_recorded_one_is_not(t
 def test_no_manual_wording_reaches_the_new_pictures_or_the_feed():
     """A decision of the ring plan: nothing in the conversation, the ring or the feed calls a step "manual"
     (or 人工, or done "by hand"); a place is recorded, matched, inferred or unknown, and that is all it says."""
-    feed = (ROOT / "src/rsiplat/activity/feed.py").read_text(encoding="utf-8")
+    feed = (ROOT / "src/multivac_rsi/activity/feed.py").read_text(encoding="utf-8")
     for name, text in (("ring_components.js", RING_COMPONENTS), ("feed.py", feed)):
         found = re.findall(r"manual|by hand|\u4eba\u5de5", text, flags=re.IGNORECASE)
         assert found == [], (name, found)

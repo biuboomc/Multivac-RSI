@@ -7,8 +7,8 @@ import tarfile
 
 import pytest
 
-from rsiplat.run_config import RunConfig
-from rsiplat.run_resume import RunResume
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.run_resume import RunResume
 from test_run_config import setup_config,worker_settings
 
 
@@ -22,22 +22,22 @@ def frozen(tmp_path,monkeypatch):
     (config.run_dir/'rsi_mount.json').write_text(json.dumps({'host_root':str(workspace)}))
     process=config.run_dir/'agent_process';process.mkdir()
     (process/'report.json').write_text(json.dumps({'ok':False,'stop':'turn_error'}))
-    source=tmp_path/'runtime/src/rsiplat/runner';source.mkdir(parents=True)
+    source=tmp_path/'runtime/src/multivac_rsi/runner';source.mkdir(parents=True)
     (source/'dsh_restore_server.mjs').write_text('fixture module')
     records=[{'type':'session','id':'retained-session','version':3,'cwd':'/workspace'},
              {'type':'user/message','seq':0,'data':{'source':{'kind':'user'},'content':[{'type':'text','text':'Agent exact prior continuation'}]}},
              {'type':'turn/start','seq':1},{'type':'turn/end','seq':2}]
     data=('\n'.join(json.dumps(row) for row in records)+'\n').encode()
     relative='sessions/day/retained-session/session.v3.jsonl.zstd'
-    manifest={'schema_version':'rsiplat.native_checkpoint.v1','engine':'dsh','session_id':'retained-session',
+    manifest={'schema_version':'multivac_rsi.native_checkpoint.v1','engine':'dsh','session_id':'retained-session',
         'format':'dsh_native_text','session_relative_path':relative,'session_sha256':hashlib.sha256(data).hexdigest(),
         'bytes':len(data),'minimum_seq':3,'cwd':'/workspace'}
     checkpoint=tmp_path/'checkpoint.tar.gz'
     with tarfile.open(checkpoint,'w:gz') as archive:
         for name,blob in [('manifest.json',json.dumps(manifest).encode()),(relative,data)]:
             entry=tarfile.TarInfo(name);entry.size=len(blob);archive.addfile(entry,io.BytesIO(blob))
-    monkeypatch.setattr('rsiplat.runner.native_checkpoint._decode',lambda raw,*args:raw)
-    monkeypatch.setattr('rsiplat.run_resume._decode',lambda raw,*args:raw)
+    monkeypatch.setattr('multivac_rsi.runner.native_checkpoint._decode',lambda raw,*args:raw)
+    monkeypatch.setattr('multivac_rsi.run_resume._decode',lambda raw,*args:raw)
     return config,RunResume(checkpoint,workspace,tmp_path/'runtime')
 
 
@@ -52,7 +52,7 @@ def test_resume_validates_frozen_identity_and_replays_original_input(tmp_path,mo
         from dataclasses import replace
         config=replace(config,worker={**dict(config.worker),'workdir':'/other'})
         (config.run_dir/'control/run_config.json').write_text(json.dumps(config.to_dict()))
-    elif case=='missing_runtime':(resume.runtime_source_root/'src/rsiplat/runner/dsh_restore_server.mjs').unlink()
+    elif case=='missing_runtime':(resume.runtime_source_root/'src/multivac_rsi/runner/dsh_restore_server.mjs').unlink()
     if case!='ok':
         with pytest.raises(ValueError):resume.validate(config)
     else:
@@ -69,7 +69,7 @@ def test_resume_validates_frozen_identity_and_replays_original_input(tmp_path,mo
 @pytest.mark.parametrize('mode',['terminal','tracked','unknown',True,[],None])
 def test_research_recovery_mode_is_explicit_and_recorded(tmp_path,monkeypatch,mode):
     config,resume=frozen(tmp_path,monkeypatch)
-    document={'schema_version':'rsiplat.run_resume.v2','mode':'native_checkpoint_new_worker',
+    document={'schema_version':'multivac_rsi.run_resume.v2','mode':'native_checkpoint_new_worker',
         'checkpoint':str(resume.checkpoint),'workspace':str(resume.workspace),
         'runtime_source_root':str(resume.runtime_source_root),'research_recovery':mode}
     path=tmp_path/'resume.json';path.write_text(json.dumps(document))
@@ -85,11 +85,11 @@ def test_research_recovery_mode_is_explicit_and_recorded(tmp_path,monkeypatch,mo
 def test_configured_continuation_restores_budget_feedback_and_selects_without_rescore(tmp_path,monkeypatch):
     from dataclasses import replace
     import shutil
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.compute.lease import LeaseSpec,Role
-    from rsiplat.eval_broker import EvalBroker
-    from rsiplat.run_config import run_from_config
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.lease import LeaseSpec,Role
+    from multivac_rsi.eval_broker import EvalBroker
+    from multivac_rsi.run_config import run_from_config
+    from multivac_rsi.task_setup import DefaultTaskSetup
     config,resume=frozen(tmp_path,monkeypatch)
     # Replace the prebuilt metadata-only fixture with a real Host-created run.
     # This removes only this test's temporary tree, not user experiment data.
@@ -105,7 +105,7 @@ def test_configured_continuation_restores_budget_feedback_and_selects_without_re
         def provision(self,req):
             self.workspace.mkdir(exist_ok=True)
             return super().provision(req)
-    monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create',lambda _,raw:Backend(raw['options']['root']))
+    monkeypatch.setattr('multivac_rsi.compute.resolver.ComputeBackendResolver.create',lambda _,raw:Backend(raw['options']['root']))
     class Setup(DefaultTaskSetup):
         evaluation_binding='worker_ready'
         def bind_worker(self,host,package,compute,lease):
@@ -118,7 +118,7 @@ def test_configured_continuation_restores_budget_feedback_and_selects_without_re
     class Entry:
         name='restorable'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[Entry()]})
     config=replace(config,task_setup='restorable')
     def launch(host,spec,worker,*,stage_dir,on_ready,continuation=None):
         state['launches']+=1
@@ -147,7 +147,7 @@ def test_configured_continuation_restores_budget_feedback_and_selects_without_re
             broker.request_final({'attempt_id':state['attempt_id']})
             return {'ok':True,'stop':'agent','completed_attempts':1}
         finally:compute.release(lease)
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker',launch)
     assert run_from_config(config)['ok'] is False
     original=(config.run_dir/'control/run_config.json').read_bytes()
     assert run_from_config(config,resume=resume)['ok'] is True
@@ -179,7 +179,7 @@ def test_explicit_retry_requires_terminal_preexecution_proof(tmp_path,monkeypatc
 def successor_fixture(tmp_path,monkeypatch,*,changed_prefix=False):
     from dataclasses import replace
     import shutil
-    from rsiplat.runner.native_checkpoint import validate_native_checkpoint
+    from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
     config,resume=frozen(tmp_path,monkeypatch)
     original=resume.validate(config)
     prior=config.run_dir/'operator_recovery/input/native_checkpoint.tar.gz'
@@ -247,7 +247,7 @@ def test_wrong_or_unbound_successor_is_refused(tmp_path,monkeypatch,case):
 
 def test_successor_of_successor_keeps_recorded_execution_lineage(tmp_path,monkeypatch):
     from dataclasses import replace
-    from rsiplat.runner.native_checkpoint import validate_native_checkpoint
+    from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
     config,first,_=successor_fixture(tmp_path,monkeypatch)
     verified=first.validate(config);episode=first.claim(config,verified)
     request=json.loads((episode/'request.json').read_text())

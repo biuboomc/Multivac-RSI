@@ -8,12 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.run_authority import RunAuthority
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceSource, export_native_trace
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
-from rsiplat_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays
-from rsiplat.task_package import load_task_package
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.run_authority import RunAuthority
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, TraceSource, export_native_trace
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_provenance import audit_final_replays
+from multivac_rsi.task_package import load_task_package
 from test_ai4ai_dpo_evaluation import PACKAGE, patch
 from test_ai4ai_dpo_provenance import archive, artifacts
 
@@ -62,13 +62,13 @@ def fixture(root, *, extra_failed=False, native_wrong_id=False, repeated_steps=F
         write(root / "heval/evaluation_runs" / aid / "private_replay_receipt.json", raw)
         gates.extend([{"op": "eval.submit_attempt", "attempt_id": aid, "requester": "agent", "ok": True},
                       {"op": "eval.last_result", "attempt_id": aid, "requester": "agent", "ok": True}])
-        calls.extend([(f"rsiplat eval submit-attempt --kind source_patch --path {aid}.patch --async", aid),
-                      ("rsiplat eval last-result", aid)])
+        calls.extend([(f"multivac-rsi eval submit-attempt --kind source_patch --path {aid}.patch --async", aid),
+                      ("multivac-rsi eval last-result", aid)])
     if extra_failed:
         gates.insert(2, {"op": "eval.submit_attempt", "attempt_id": "att-failed", "requester": "agent", "ok": True})
         write(root / "heval/evaluation_runs/att-failed/backend_state.json", {"state": "failed"})
     gates.append({"op": "eval.request_final", "attempt_id": "att-1", "requester": "agent", "ok": True})
-    calls.append(("rsiplat eval request-final --attempt-id att-1", "att-1"))
+    calls.append(("multivac-rsi eval request-final --attempt-id att-1", "att-1"))
     write(root / "heval/broker_state.json", {"history": history, "selected_attempt_id": "att-1", "saw_last_result": True})
     (root / "gate_audit.jsonl").write_text("\n".join(json.dumps(row) for row in gates))
     source = root / "trace-source"
@@ -109,7 +109,7 @@ def fixture(root, *, extra_failed=False, native_wrong_id=False, repeated_steps=F
         replay = replay_root / "ai4ai_dpo_replay" / token
         replay.mkdir(parents=True)
         source_archive = archive(replay / "source.tar.gz", {"workspace/train.py": b"fixed source"})
-        write(replay / "replay_manifest.json", {"schema_version": "rsiplat.ai4ai_replay_manifest.v1", "token": token,
+        write(replay / "replay_manifest.json", {"schema_version": "multivac_rsi.ai4ai_replay_manifest.v1", "token": token,
             "phase": "formal", "purpose": purpose, "patch_sha256": digest,
             "source_archive_sha256": hashlib.sha256(source_archive.read_bytes()).hexdigest(),
             "checkpoint_artifact": Ai4aiDpoLeaseRunner._artifact_metadata(train_ref), "fixed_model_sha256": "fixed-model",
@@ -201,8 +201,8 @@ def test_task_requirement_tampering_cannot_rebind_frozen_authority(tmp_path, tar
 
 def recovery_fixture(root, monkeypatch, *, alter_prefix=False):
     """Real archive/digest validation, with identity decoder (not a zstd test)."""
-    from rsiplat.runner.native_checkpoint import export_native_checkpoint
-    monkeypatch.setattr('rsiplat.runner.native_checkpoint._decode', lambda raw, fmt, limit: raw)
+    from multivac_rsi.runner.native_checkpoint import export_native_checkpoint
+    monkeypatch.setattr('multivac_rsi.runner.native_checkpoint._decode', lambda raw, fmt, limit: raw)
     monkeypatch.setattr(module, '_decode', lambda raw, fmt, limit: raw)
     config = {'agent': {'harness': 'dsh', 'session_id': 'test-session', 'worker': {'workdir': '/workspace'}}}
     write(root/'agent_process/report.json', {'ok': False, 'stop': 'execution_error'})
@@ -226,7 +226,7 @@ def recovery_fixture(root, monkeypatch, *, alter_prefix=False):
     original = export(checkpoint)
     parent = root/'control/resumes'/original['archive_sha256']
     episode = parent/'retry-0001'
-    request = {'schema_version': 'rsiplat.run_resume.v1', 'mode': 'native_checkpoint_new_worker',
+    request = {'schema_version': 'multivac_rsi.run_resume.v1', 'mode': 'native_checkpoint_new_worker',
         'input_source': 'repeat_last_submitted_native_input', 'session_id': 'test-session',
         'successor_native_checkpoint': 'required', 'checkpoint': str(checkpoint),
         'checkpoint_sha256': original['archive_sha256'], 'workspace': str(workspace),

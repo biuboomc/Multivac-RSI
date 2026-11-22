@@ -17,7 +17,7 @@ check for compute, environment, evaluation, artifact and serving adapters.
 Registration remains explicit; the registry never imports an arbitrary user
 module just because it appears in a task manifest. Hosts that want packaged
 third-party adapters may explicitly call `AdapterRegistry.load_entry_points()`
-for the `rsiplat.adapters` group. Entry-point names use `kind/name`, and the
+for the `multivac_rsi.adapters` group. Entry-point names use `kind/name`, and the
 loaded factory still passes the same contract validation before use.
 
 `HarnessAdapterBridge` supplies the AgentHarness surface expected by the
@@ -35,7 +35,7 @@ SHA-256 receipt. The task evaluator still owns benchmark semantics.
 
 | Op | Agent / CLI | Gateway | Backend |
 |---|---|---|---|
-| request | `rsiplat lease request` | AuthZ + capabilities check | `provision` |
+| request | `multivac-rsi lease request` | AuthZ + capabilities check | `provision` |
 | wait | `lease wait` | poll until READY | `status` |
 | entry | `lease entry` | public `MachineEntry` only | optional `machine_entry` |
 | connect | `lease connect` / `connect` | Session + denylist + ledger | `open_channel` → `SessionChannel` |
@@ -94,7 +94,7 @@ run's ceiling. Agent still cannot request or release deploy. Limits stay in
 PolicyGateway — not Kernel / RecursiveSubject / the harness main loop.
 
 **Platform ceiling (user rule, 2026-11-19): at most eight single GPUs per run.**
-`rsiplat.spec.PLATFORM_MAX_CONCURRENT_GPUS = 8` is a platform limit on one
+`multivac_rsi.spec.PLATFORM_MAX_CONCURRENT_GPUS = 8` is a platform limit on one
 run, not a site value, and the one place the number lives.
 `max_concurrent_gpus` above it is refused where the budget is read, so a task
 package declaring more fails the check-only launch; with
@@ -184,7 +184,7 @@ Host orchestration (`Host.copy_base_model_into`, `Host.request_deploy`,
    `gateway.handover_stop` remains for an overlapping second deploy of the
    same RSI id (stop, not delete). See `docs/HARNESS_SELF_IMPROVEMENT.md` §9.
 
-Helpers live in `rsiplat.serve`. Unit tests mock adapter/session/exec; no real
+Helpers live in `multivac_rsi.serve`. Unit tests mock adapter/session/exec; no real
 GPU or docker required. Real rjob smoke remains a later step.
 
 
@@ -222,7 +222,7 @@ ledger). Interactive attach is **never** Host `bash -i`.
 ## Registering an adapter
 
 ```python
-from rsiplat.compute.backends import register, get_backend
+from multivac_rsi.compute.backends import register, get_backend
 register("my-backend", MyBackend)
 backend = get_backend("my-backend", **kwargs)
 ```

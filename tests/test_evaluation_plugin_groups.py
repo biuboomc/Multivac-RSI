@@ -16,13 +16,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
-from rsiplat import task_evaluation
-from rsiplat.task_evaluation import load_task_evaluation, registered_roles
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi import task_evaluation
+from multivac_rsi.task_evaluation import load_task_evaluation, registered_roles
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from site_examples import site_patch
 from test_run_config import setup_config
 
@@ -143,7 +143,7 @@ def test_member_shorthand_refusals(name, options, message):
 
 
 def test_the_option_check_before_launch_reads_the_shorthand():
-    from rsiplat.run_config import _check_task_evaluation_options
+    from multivac_rsi.run_config import _check_task_evaluation_options
     _check_task_evaluation_options({"evaluation": {"plugin": "lm-eval:mc_demo", "options": {"image": IMAGE}}})
     with pytest.raises(ValueError, match="do not fit"):
         _check_task_evaluation_options({"evaluation": {"plugin": "lm-eval:mc_demo",
@@ -181,10 +181,10 @@ def test_prepare_builds_the_framework_target_from_configuration(tmp_path):
     execution = runtime["execution"]
     assert execution["transport"] == "compute" and execution["lease"]["image"] == IMAGE
     assert execution["lease"]["role"] == "heval" and execution["python"] == sys.executable
-    from rsiplat.evaluation_execution import runtime_source_identity
-    # The group's own package travels with rsiplat and is pinned by the same digest.
-    assert list(execution["runtime_packages"]) == ["rsiplat_evals_frameworks"]
-    assert execution["runtime_source_sha256"] == runtime_source_identity(["rsiplat_evals_frameworks"])
+    from multivac_rsi.evaluation_execution import runtime_source_identity
+    # The group's own package travels with multivac_rsi and is pinned by the same digest.
+    assert list(execution["runtime_packages"]) == ["multivac_rsi_evals_frameworks"]
+    assert execution["runtime_source_sha256"] == runtime_source_identity(["multivac_rsi_evals_frameworks"])
     # Every runtime option is in the protocol fingerprint.
     other = _setup(tmp_path, lm_eval={"model": "hf", "limit": 5, "batch_size": 1, "seed": 23})
     other_target = other.prepare_package(load_task_package(config.package)).host.run_intent.evaluation
@@ -194,7 +194,7 @@ def test_prepare_builds_the_framework_target_from_configuration(tmp_path):
 
 
 def test_task_index_from_the_framework_is_checked_before_any_lease(tmp_path):
-    from rsiplat_evals_frameworks.lm_eval_group import list_tasks
+    from multivac_rsi_evals_frameworks.lm_eval_group import list_tasks
     stub = _stub_library(tmp_path / "lib")
     index = list_tasks(sys.executable, env={"PYTHONPATH": str(stub)})
     assert index["library"] == "lm_eval" and index["tasks"] == ["gen_demo", "mc_demo"]
@@ -218,7 +218,7 @@ def test_capabilities_are_declared_once_for_the_group(tmp_path):
     capabilities = plugin.evaluation_capabilities()
     assert capabilities.name == "lm_eval_harness" and capabilities.modalities == frozenset({"llm"})
     assert plugin.evaluation_fields()["adapter"] == capabilities.name
-    from rsiplat.evaluation_preflight import check_targets
+    from multivac_rsi.evaluation_preflight import check_targets
     with pytest.raises(Exception, match="unsupported modality=vlm"):
         check_targets([("gate", {"adapter": "lm_eval_harness", "modality": "vlm",
                                  "candidate_kind": "final_model", "feedback": "aggregate"})], plugin)
@@ -280,9 +280,9 @@ def test_without_score_only_the_group_is_an_ordinary_agent_scorer(tmp_path):
 def test_the_shipped_example_passes_the_plugin_preflight(monkeypatch):
     config = RunConfig.load(EXAMPLE, overlay=site_patch(EXAMPLE))
     # The launch check requires the Driver's key variable in the controller's
-    # environment (rsiplat.launch_readiness); a value stands in for it here.
-    from rsiplat.agent_process import AgentProcessSpec
-    from rsiplat.config_snapshot import thaw_json
+    # environment (multivac_rsi.launch_readiness); a value stands in for it here.
+    from multivac_rsi.agent_process import AgentProcessSpec
+    from multivac_rsi.config_snapshot import thaw_json
     key = AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.api_key_env
     if key:
         monkeypatch.setenv(key, "driver-key-for-the-check")
@@ -296,8 +296,8 @@ def test_the_shipped_example_passes_the_plugin_preflight(monkeypatch):
 
 
 def test_no_benchmark_name_is_written_into_the_group_code():
-    source = (ROOT / "plugins/rsiplat-evals-frameworks/src/rsiplat_evals_frameworks/lm_eval_group.py").read_text(encoding="utf-8")
-    source += (ROOT / "plugins/rsiplat-evals-frameworks/src/rsiplat_evals_frameworks/framework_group.py").read_text(encoding="utf-8")
+    source = (ROOT / "plugins/multivac-rsi-evals-frameworks/src/multivac_rsi_evals_frameworks/lm_eval_group.py").read_text(encoding="utf-8")
+    source += (ROOT / "plugins/multivac-rsi-evals-frameworks/src/multivac_rsi_evals_frameworks/framework_group.py").read_text(encoding="utf-8")
     example = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     for task in example["task_setup"]["options"]["evaluation"]["options"]["tasks"]:
         assert task not in source
@@ -306,7 +306,7 @@ def test_no_benchmark_name_is_written_into_the_group_code():
 # Assets: framework data that travels into the lease --------------------------
 
 def _asset(tmp_path, bonus="0.25"):
-    from rsiplat.evaluation_execution import _identity
+    from multivac_rsi.evaluation_execution import _identity
     cache = tmp_path / "offline-cache"
     cache.mkdir(exist_ok=True)
     (cache / "bonus.txt").write_text(bonus)

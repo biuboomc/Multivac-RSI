@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.osworld.task-profile.v1",
+  "schema_version": "multivac_rsi.osworld.task-profile.v1",
   "profile_id": "smoke_n5_v1",
   "display_name": "OSWorld Ubuntu five-task smoke profile v1, the first five of practice_n1_v1",
   "selection_scope": "fixed",

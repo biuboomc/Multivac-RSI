@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.lease import Role,ExecResult,LeaseReceipt,LeaseState,Usage
-from rsiplat.spec import ComputeMode
-from rsiplat_evals_aar import aar_reviewed_train as module
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.compute.backend import NetworkMode
+from multivac_rsi.compute.lease import Role,ExecResult,LeaseReceipt,LeaseState,Usage
+from multivac_rsi.spec import ComputeMode
+from multivac_rsi_evals_aar import aar_reviewed_train as module
 from host_operation_compute_fixture import ObservedHostComputeFixture
 
 
@@ -61,7 +61,7 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
             assert state=='READY' and timeout<=30
             if transient_observations and len(self.observed)==1:raise TimeoutError('observation only')
             if transient_observations and len(self.observed)==2:
-                from rsiplat.compute.backend import BackendObservationError
+                from multivac_rsi.compute.backend import BackendObservationError
                 raise BackendObservationError('temporary observation failure')
             self.ready=True
             return 'READY'
@@ -70,7 +70,7 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
             self.presents[dest]=store.resolve(source)
         def exec(self,_lease,argv,timeout_s,env):
             assert self.ready
-            from rsiplat.training import TRAINING_BOOTSTRAP,TrainingPlan
+            from multivac_rsi.training import TRAINING_BOOTSTRAP,TrainingPlan
             import json
             assert argv==['/usr/bin/python3','-c',TRAINING_BOOTSTRAP,'/job/training/request.json']
             plan=TrainingPlan.from_dict(json.loads(self.presents['/job/training/request.json'].read_text()))
@@ -86,13 +86,13 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
             return store.add_path(self.root/'final_model')
         def require_tracked_execution(self):pass
         def begin_execution(self,handle,request_id,argv,timeout_s,env):
-            from rsiplat.compute.backend import BackendObservationError
+            from multivac_rsi.compute.backend import BackendObservationError
             self.starts+=1
             assert self.starts==1 and request_id=='service-command'
             self.result=self.exec(handle,argv,timeout_s,env)
             raise BackendObservationError('lost acceptance acknowledgement')
         def observe_execution(self,handle,request_id):
-            from rsiplat.compute.backend import BackendObservationError
+            from multivac_rsi.compute.backend import BackendObservationError
             self.execution_queries.append((handle,request_id))
             if len(self.execution_queries)==1:raise BackendObservationError('temporary query failure')
             return SimpleNamespace(state='completed',result=self.result)
@@ -138,8 +138,8 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
     assert state['state']=='completed' and len(state['terminal_sha256'])==64
     assert len(state['compute_bindings'])==(2 if mode=='tracked' else 1)
 
-    from rsiplat.compute.lease import LeaseRejected
-    from rsiplat.task_actions import TaskActionPreExecutionError
+    from multivac_rsi.compute.lease import LeaseRejected
+    from multivac_rsi.task_actions import TaskActionPreExecutionError
     def unavailable(spec):raise LeaseRejected('private held GPU identifier','resource_limit',retryable=True)
     compute.request=unavailable
     with pytest.raises(TaskActionPreExecutionError) as rejected:
@@ -156,7 +156,7 @@ def test_reviewed_training_executes_frozen_closure_on_offline_host_lease(tmp_pat
 @pytest.mark.parametrize('exit_code,timed_out',[(9,False),(0,True)])
 def test_failed_training_retains_private_diagnostics_before_release(tmp_path,exit_code,timed_out):
     import json
-    from rsiplat.task_actions import TaskActionExecutionError
+    from multivac_rsi.task_actions import TaskActionExecutionError
     run=tmp_path/'run';run.mkdir()
     closure=tmp_path/'closure';closure.mkdir()
     (closure/'run.py').write_text('print("fixture")')
@@ -200,7 +200,7 @@ def test_failed_training_retains_private_diagnostics_before_release(tmp_path,exi
 
 def test_agent_visible_logs_mirror_failed_execution(tmp_path):
     import json
-    from rsiplat.task_actions import TaskActionExecutionError
+    from multivac_rsi.task_actions import TaskActionExecutionError
     run=tmp_path/'run';run.mkdir()
     closure=tmp_path/'closure';closure.mkdir()
     (closure/'run.py').write_text('print("fixture")')
@@ -249,8 +249,8 @@ def test_agent_visible_logs_mirror_failed_execution(tmp_path):
 
 @pytest.mark.parametrize('observation',['FAILED','timeout','unavailable'])
 def test_readiness_failure_releases_without_transferring_or_executing(tmp_path,monkeypatch,observation):
-    from rsiplat.compute import readiness
-    from rsiplat.compute.backend import BackendObservationError
+    from multivac_rsi.compute import readiness
+    from multivac_rsi.compute.backend import BackendObservationError
     run=tmp_path/'run';run.mkdir()
     closure=tmp_path/'closure';closure.mkdir()
     (closure/'run.py').write_text('print("fixture")')

@@ -34,7 +34,7 @@ from .runner import (
 ADAPTER = "wildclawbench_openclaw"
 CANDIDATE_KIND = "agent_harness"
 TARGET_RUNTIME = "openclaw"
-TASK_PROFILE_SCHEMA = "rsiplat.wildclawbench.task-profile.v1"
+TASK_PROFILE_SCHEMA = "multivac_rsi.wildclawbench.task-profile.v1"
 _TASK_PROFILES = {
     "domains_n2_v1": "profile_domains_n2_v1.json",
     "all_tasks_v1": "profile_all_tasks_v1.json",
@@ -49,16 +49,16 @@ def _sha256(path: Path) -> str:
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     """Pin code plus task bytes/configuration, never a provider credential."""
-    from rsiplat import driver_file_bridge
-    from rsiplat.compute import containers, egress
+    from multivac_rsi import driver_file_bridge
+    from multivac_rsi.compute import containers, egress
 
     sources = {
         "evaluation.py": _sha256(Path(__file__)),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "openclaw_harness.py": _sha256(Path(__file__).with_name("openclaw_harness.py")),
-        "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
-        "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
-        "rsiplat/compute/egress.py": _sha256(Path(egress.__file__)),
+        "multivac_rsi/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
+        "multivac_rsi/compute/containers.py": _sha256(Path(containers.__file__)),
+        "multivac_rsi/compute/egress.py": _sha256(Path(egress.__file__)),
     }
     manifest = {"sources": sources, "protocol": dict(protocol)}
     encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -66,7 +66,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
 
 
 def task_outcome(result: TaskResult) -> str:
-    """One task's outcome class (``rsiplat.outcome_classes``), in this package's own words.
+    """One task's outcome class (``multivac_rsi.outcome_classes``), in this package's own words.
 
     ``scored`` is the runner's ``scored``: the grader measured the workspace,
     or the task ran out of the deadline it declares itself and so scored zero
@@ -77,7 +77,7 @@ def task_outcome(result: TaskResult) -> str:
     container or grader fault). WildClaw has no separate "no answer": a run
     that finishes is graded on whatever workspace it left.
     """
-    from rsiplat import outcome_classes
+    from multivac_rsi import outcome_classes
 
     if result.scored:
         return outcome_classes.SCORED
@@ -214,7 +214,7 @@ def task_outcomes(results: Sequence[TaskResult]) -> dict[str, object]:
     Beside the metrics, never in them: ``overall_score`` still averages an
     unscored task in as its 0.0, exactly as before.
     """
-    from rsiplat import outcome_classes
+    from multivac_rsi import outcome_classes
 
     classes = {result.task_id: task_outcome(result) for result in results}
     if len(classes) != len(results):
@@ -343,9 +343,9 @@ LEASE_SETUP_S = 1800
 @contextmanager
 def container_lease(container_host, unit: Mapping[str, object], *, label: str = "wildclaw"):
     """One lease on the container device and its nested-container handle, released whatever happens."""
-    from rsiplat.compute.containers import LeaseContainers
-    from rsiplat.compute.lease import LeaseSpec, Role
-    from rsiplat.compute.readiness import wait_compute_ready
+    from multivac_rsi.compute.containers import LeaseContainers
+    from multivac_rsi.compute.lease import LeaseSpec, Role
+    from multivac_rsi.compute.readiness import wait_compute_ready
 
     if container_host is None:
         raise RuntimeError("WildClaw scorer has no container device bound")
@@ -547,8 +547,8 @@ def evaluate_in_parallel(units, candidate, tasks, *, evidence_dir):
 
 def create_container_backend(resolver, container_compute):
     """The device, created through the run's compute plugins and refused unless it offers containers."""
-    from rsiplat.compute.devices import require_devices
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.devices import require_devices
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
 
     backend = (resolver or ComputeBackendResolver()).create(container_compute)
     caps = backend.capabilities()
@@ -569,8 +569,8 @@ def bind_container_host(context, backend, unit, *, concurrency: int = 1):
     """
     from dataclasses import replace
 
-    from rsiplat.compute.lease import Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.host import Host
 
     at_once = max(1, int(concurrency))
     task = context.package.task_spec
@@ -586,7 +586,7 @@ def _judge_transport(judge, agent):
     """The checker's own budgeted transport: same proxy and delivery as the agent's, its own bound options."""
     if judge is None:
         return None
-    from rsiplat.driver_transport import validate_transport
+    from multivac_rsi.driver_transport import validate_transport
 
     judge = validate_transport(judge)
     if not judge or not judge.get("advertise_host") or judge.get("service_binding"):
@@ -613,7 +613,7 @@ def _judge_driver(judge_driver, judge_transport):
         return None
     if judge_transport is None:
         raise ValueError("WildClaw judge_driver needs its own judge_driver_transport")
-    from rsiplat.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_driver import AgentDriverSpec
 
     spec = AgentDriverSpec(**dict(judge_driver))
     if spec.kind != "openai_compatible":
@@ -662,7 +662,7 @@ class WildClawBenchScorer:
         self.baseline_reference: Path | None = None
 
     def candidate_digest(self, path: str | Path) -> str:
-        from rsiplat.monitor import payload_digest
+        from multivac_rsi.monitor import payload_digest
 
         from .openclaw_harness import validate_openclaw_harness
 
@@ -680,8 +680,8 @@ class WildClawBenchScorer:
 
     @contextmanager
     def _session_driver(self, compute=None, lease=None):
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_transport import budgeted_endpoint
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.driver_transport import budgeted_endpoint
 
         shared = {}
         if self.driver_transport.get("delivery") == "shared_file":
@@ -773,7 +773,7 @@ class WildClawBenchAdapter:
     _baseline_round_dir = staticmethod(baseline_round_dir)
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
 
         if target.get("split") != self.split:
             raise ValueError("configured WildClaw split differs from the bound task set")
@@ -838,7 +838,7 @@ class WildClawBenchAdapter:
 def register_wildclawbench_evaluation(registry, *, scorer: WildClawBenchScorer, fingerprint: str, split: str,
                                       baseline_receipt_path: Path) -> str:
     """Register the package-local adapter and its asynchronous backend."""
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
     allowed_metrics = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
@@ -907,8 +907,8 @@ class WildClawBenchEvaluation:
             raise ValueError("WildClaw split is required")
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("WildClawBench OpenClaw evaluator supports only target_runtime=openclaw")
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_transport import validate_transport
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.driver_transport import validate_transport
 
         spec = AgentDriverSpec(**dict(driver))
         if spec.kind != "openai_compatible":
@@ -966,7 +966,7 @@ class WildClawBenchEvaluation:
         self.resolver = resolver
 
     def prepare(self, context):
-        from rsiplat.agent_cpu import assert_image_digest_pinned
+        from multivac_rsi.agent_cpu import assert_image_digest_pinned
 
         # Refused here, before any source, proxy or lease exists.
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
@@ -1023,7 +1023,7 @@ class WildClawBenchEvaluation:
             "adapter": ADAPTER,
             "split": self.split,
             "candidate_kind": CANDIDATE_KIND,
-            "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "execution_mode": "async",
             "required_capabilities": ["asynchronous"],
             "metrics": metrics,
@@ -1076,7 +1076,7 @@ class WildClawBenchEvaluation:
         self.scorer.baseline_reference = Path(path)
 
     def candidate_digest(self, path):
-        from rsiplat.monitor import payload_digest
+        from multivac_rsi.monitor import payload_digest
 
         from .openclaw_harness import validate_openclaw_harness
 

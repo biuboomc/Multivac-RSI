@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.initialization import INVENTORY_REL
-from rsiplat.runner import HarnessExecutor
-from rsiplat.runner.loop_exec import Observation
-from rsiplat.targets import (
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.initialization import INVENTORY_REL
+from multivac_rsi.runner import HarnessExecutor
+from multivac_rsi.runner.loop_exec import Observation
+from multivac_rsi.targets import (
     TargetCatalog,
     TargetDescriptor,
     TargetMode,

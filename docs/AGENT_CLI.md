@@ -2,16 +2,16 @@
 
 **Decision (2026-09-17):** the primary execute path is **not**
 `work.exec(runner --prompt)`. Instead the **model resides in the harness** and
-drives compute through a **unified platform CLI** (`rsiplat …`). The Host only
+drives compute through a **unified platform CLI** (`multivac-rsi …`). The Host only
 gates (budget / policy) and maps requests onto backends
 (`mock-rjob` / `mock-sandbox` / `local` / later real). The model never sees
 `rjob` or `sandboxctl`.
 
 **Connection-oriented leases (2026-09-17):** `request` (+ `wait`) returns a
 **opaque lease ID** and later a Gate connection entry. The model then
-**connects** with **one-shot** `rsiplat connect <lease_id> -- <cmd…>` (or
+**connects** with **one-shot** `multivac-rsi connect <lease_id> -- <cmd…>` (or
 `rsiconnect …`) while the **Host gate** holds SSH/session keys and proxies.
-**Private keys are never given to the model.** Interactive `rsiplat connect <id>`
+**Private keys are never given to the model.** Interactive `multivac-rsi connect <id>`
 uses a **Session / `open_channel`** REPL inside lease isolation (denylist +
 ledger); it is **not** Host `bash -i`. One-shot `connect <id> -- cmd` remains a
 shortcut (does not replace interactive). `release` returns the machine.
@@ -20,8 +20,8 @@ shortcut (does not replace interactive). `release` returns the machine.
 ```
   harness / model                 Host                         backend
  ┌──────────────────┐  Unix JSON ┌────────────────────┐       ┌──────────────┐
- │ rsiplat lease …  │ ─────────► │ AgentGateServer    │ ────► │ PolicyGateway│
- │ rsiplat connect  │ RSI_AGENT_ │  (run_dir/          │       │ → ComputeBackend
+ │ multivac-rsi lease …  │ ─────────► │ AgentGateServer    │ ────► │ PolicyGateway│
+ │ multivac-rsi connect  │ RSI_AGENT_ │  (run_dir/          │       │ → ComputeBackend
  │ (agent_cli)      │  GATE sock │   agent.gate.sock) │       │   (mock/local/…)
  └──────────────────┘            └────────────────────┘       └──────────────┘
                                       │
@@ -35,15 +35,15 @@ shortcut (does not replace interactive). `release` returns the machine.
 ```bash
 export RSI_AGENT_GATE=/path/to/run/agent.gate.sock
 
-ID=$(rsiplat lease request --role env --image local:agent --timeout 60)
-rsiplat lease wait "$ID" --until READY
+ID=$(multivac-rsi lease request --role env --image local:agent --timeout 60)
+multivac-rsi lease wait "$ID" --until READY
 # wait JSON includes "entry": {lease_id, protocol: "gate"}
 
-rsiplat connect "$ID"                 # interactive Session REPL (needs allow_session)
-rsiplat connect "$ID" -- echo ok      # one-shot shortcut via Host gate
+multivac-rsi connect "$ID"                 # interactive Session REPL (needs allow_session)
+multivac-rsi connect "$ID" -- echo ok      # one-shot shortcut via Host gate
 rsiconnect "$ID" -- echo ok           # console_scripts alias
 
-rsiplat lease release "$ID"
+multivac-rsi lease release "$ID"
 ```
 
 `lease entry <id>` reprints the machine entry. `lease exec` still works as a
@@ -55,7 +55,7 @@ legacy one-shot helper; prefer **connect -- cmd** for the SSH-like path.
 `KernelCycleImprover` / `build_executor` **default** to `HarnessExecutor`
 (persistent session on `.rsi/` + `harness/<id>/`). When the harness starts,
 `RSI_AGENT_GATE` is injected so the **in-session agent** runs
-`rsiplat lease|wait|connect|release` itself. Platform skill `rsiplat-compute`
+`multivac-rsi lease|wait|connect|release` itself. Platform skill `multivac-rsi-compute`
 is seeded for dsh / codex / opencode / pi.
 
 Unset `RSI_EXECUTE_MODE` → harness. `RSI_EXECUTE_MODE=connect-cli` selects
@@ -71,13 +71,13 @@ Optional scaffold knobs: `RSI_CONNECT_ROLE` (default `env`),
 * **Rejected:** Host process `bash -i` with only `cwd=unit` (escapes isolation /
   bypasses denylist). Interactive connect must use Session / `open_channel`.
 * **Scaffold only:** Host `ConnectCliExecutor` (not product main path).
-* **Legacy helper:** `rsiplat lease exec <id> -- <argv…>` (still gate-mediated,
+* **Legacy helper:** `multivac-rsi lease exec <id> -- <argv…>` (still gate-mediated,
   still no keys). Prefer **connect**.
 
 ## Wire-up
 
 ```python
-from rsiplat.host import Host
+from multivac_rsi.host import Host
 
 host = Host.create(task, backend, run_dir)
 sock = host.start_agent_gate()   # → <run_dir>/agent.gate.sock
@@ -91,7 +91,7 @@ Env:
 |---------------------|----------------------------------------------|
 | `RSI_AGENT_GATE`    | Absolute path to the Unix domain socket      |
 | `RSI_EXECUTE_MODE`  | unset/`harness` = product; `connect-cli` = scaffold; legacy raises |
-| `RSI_HARNESS`       | Engine id for HarnessExecutor. Required — there is no default engine. Registered: `claude-code`/`codex`/`dsh`/`opencode`/`pi` (`python -m rsiplat.harness_engine` is the authoritative list). `claude-code` is **not open source**: `require_open_source` refuses it unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it exactly |
+| `RSI_HARNESS`       | Engine id for HarnessExecutor. Required — there is no default engine. Registered: `claude-code`/`codex`/`dsh`/`opencode`/`pi` (`python -m multivac_rsi.harness_engine` is the authoritative list). `claude-code` is **not open source**: `require_open_source` refuses it unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it exactly |
 | `RSI_CONNECT_ROLE`  | Role for scaffold ConnectCli leases (default `env`)        |
 | `RSI_CONNECT_IMAGE` | Image for scaffold ConnectCli leases                       |
 
@@ -124,18 +124,18 @@ and `--raw` shows the complete response envelope.
 pip install -e .[dev]
 export RSI_AGENT_GATE=/path/to/run/agent.gate.sock
 
-rsiplat lease request --role env --image local:agent --timeout 60
-rsiplat lease wait <id> --until READY          # prints state + entry
-rsiplat lease entry <id>                       # entry only
-rsiplat connect <id>                           # interactive Session (allow_session)
-rsiplat connect <id> -- python -c 'print("hi")'   # one-shot shortcut
+multivac-rsi lease request --role env --image local:agent --timeout 60
+multivac-rsi lease wait <id> --until READY          # prints state + entry
+multivac-rsi lease entry <id>                       # entry only
+multivac-rsi connect <id>                           # interactive Session (allow_session)
+multivac-rsi connect <id> -- python -c 'print("hi")'   # one-shot shortcut
 rsiconnect <id> -- echo hi                     # alias
-rsiplat lease exec <id> -- python -c 'print("hi")'   # legacy helper
-rsiplat lease put <id> ./local.txt /job/in.txt
-rsiplat lease get <id> /job/out.txt --out ./out.txt
-rsiplat lease logs <id>
-rsiplat lease release <id>
-rsiplat describe
+multivac-rsi lease exec <id> -- python -c 'print("hi")'   # legacy helper
+multivac-rsi lease put <id> ./local.txt /job/in.txt
+multivac-rsi lease get <id> /job/out.txt --out ./out.txt
+multivac-rsi lease logs <id>
+multivac-rsi lease release <id>
+multivac-rsi describe
 ```
 
 ### Exit codes
@@ -175,10 +175,10 @@ Errors are printed to stderr with type + message; `--raw` prints the full
 ## Real SSH interactive (adapter-held key)
 
 On the control-host control plane (this agent box cannot resolve `cluster.example`),
-wire `backend.open_channel` → `SshSessionChannel` (`rsiplat.compute.ssh_channel`)
+wire `backend.open_channel` → `SshSessionChannel` (`multivac_rsi.compute.ssh_channel`)
 with the private key kept only on the Host. Gate path is unchanged:
 
-`rsiplat connect <id>` → Session (denylist) → `SshSessionChannel.run` → `ssh -i <host-key> user@host -- argv`.
+`multivac-rsi connect <id>` → Session (denylist) → `SshSessionChannel.run` → `ssh -i <host-key> user@host -- argv`.
 
 Hold worker (DO NOT delete until PM/Dean say):
 
@@ -194,7 +194,7 @@ Mock/local interactive remains unit-confined (`LocalProcessBackend` /
 
 `MockRjobBackend` assigns a loopback **port identity** per unit and returns
 `protocol=local`, `host=127.0.0.1`, `user=job`. There is **no** private key
-file and **no** listener the agent can SSH to: `rsiplat connect <id> -- cmd`
+file and **no** listener the agent can SSH to: `multivac-rsi connect <id> -- cmd`
 always goes through the Host gate (one-shot in the unit). Keys/tokens stay in
 adapter/gate memory only.
 
@@ -207,7 +207,7 @@ bash scripts/agent-cli-smoke.sh
 ```
 
 The product path is a real harness session started from a run config
-(`python -m rsiplat.run_config`); the Agent itself runs
+(`python -m multivac_rsi.run_config`); the Agent itself runs
 lease→wait→connect→release through the gate. Unit tests drive the executor
 with the test-only adapter in `tests/harness_double.py`.
 
@@ -217,7 +217,7 @@ behind the same CLI).
 ## Free exploration (product default)
 
 Product path: harness session free exploration under budget / lease / hidden
-HEVAL. Skills `rsiplat-compute` / `rsiplat-eval` (optional observe/iterate)
+HEVAL. Skills `multivac-rsi-compute` / `multivac-rsi-eval` (optional observe/iterate)
 are the agent surface. Host does **not** stage InnerLoop turns.
 
 Deprecated / non-product (do not teach as main path): `--own-loop`,

@@ -10,15 +10,15 @@ from dataclasses import replace
 import pytest
 
 from conftest import make_task
-from rsiplat.compute.backend import Capabilities, NetworkMode, Policy, ResolvedLease
-from rsiplat.compute.backends.docker import build_run_argv
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.devices import (DeviceRequirementError, detect_host_devices, require_devices,
+from multivac_rsi.compute.backend import Capabilities, NetworkMode, Policy, ResolvedLease
+from multivac_rsi.compute.backends.docker import build_run_argv
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.devices import (DeviceRequirementError, detect_host_devices, require_devices,
                                      validate_devices)
-from rsiplat.compute.lease import LeaseSpec, Requester, Role
-from rsiplat.host import Host
-from rsiplat.plugin_reference import resolve
-from rsiplat.spec import RolePolicySpec, TaskSpec
+from multivac_rsi.compute.lease import LeaseSpec, Requester, Role
+from multivac_rsi.host import Host
+from multivac_rsi.plugin_reference import resolve
+from multivac_rsi.spec import RolePolicySpec, TaskSpec
 
 
 def test_device_names_are_a_closed_vocabulary():
@@ -51,7 +51,7 @@ def test_role_devices_round_trip_and_leave_old_specs_unchanged():
 
 
 def test_the_gateway_refuses_a_role_whose_device_the_backend_does_not_offer(tmp_path, monkeypatch):
-    monkeypatch.setattr("rsiplat.compute.backends.local.detect_host_devices", lambda: frozenset())
+    monkeypatch.setattr("multivac_rsi.compute.backends.local.detect_host_devices", lambda: frozenset())
     task = make_task(strict=False, train_gpu=0)
     roles = dict(task.roles)
     roles[Role.WORKER] = replace(roles[Role.WORKER], devices=("kvm",))
@@ -60,7 +60,7 @@ def test_the_gateway_refuses_a_role_whose_device_the_backend_does_not_offer(tmp_
 
 
 def test_the_gateway_admits_the_role_when_the_backend_declares_the_device(tmp_path, monkeypatch):
-    monkeypatch.setattr("rsiplat.compute.backends.local.detect_host_devices", lambda: frozenset({"kvm"}))
+    monkeypatch.setattr("multivac_rsi.compute.backends.local.detect_host_devices", lambda: frozenset({"kvm"}))
     task = make_task(strict=False, train_gpu=0)
     roles = dict(task.roles)
     roles[Role.WORKER] = replace(roles[Role.WORKER], devices=("kvm",))
@@ -93,7 +93,7 @@ def test_docker_passes_kvm_only_as_a_named_device():
 
 
 def _osworld():
-    entry, = resolve("rsiplat.task_evaluations", ("osworld=package:adapters:OsWorldHarnessEvaluation",),
+    entry, = resolve("multivac_rsi.task_evaluations", ("osworld=package:adapters:OsWorldHarnessEvaluation",),
                      package_root=__import__("pathlib").Path(__file__).resolve().parents[1]
                      / "examples/task_packages/osworld_harness")
     return entry.load()
@@ -112,9 +112,9 @@ def _transport():
 
 def test_osworld_requires_kvm_of_its_container_device_not_of_the_control_host(monkeypatch, tmp_path):
     """The control host's own /dev/kvm no longer matters: the VM runs in a unit of the evaluator's device."""
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
 
-    monkeypatch.setattr("rsiplat.compute.devices.kvm_available", lambda path="/dev/kvm": False)
+    monkeypatch.setattr("multivac_rsi.compute.devices.kvm_available", lambda path="/dev/kvm": False)
     factory = _osworld()
 
     def device(devices):

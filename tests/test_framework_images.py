@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.framework_images import (DockerImageBuilder, DockerWheelResolver, FrameworkImageSpec,
+from multivac_rsi.framework_images import (DockerImageBuilder, DockerWheelResolver, FrameworkImageSpec,
                                       WheelResolutionSpec, lock_wheelhouse, prepare_from_config, verify_run_images)
 
 

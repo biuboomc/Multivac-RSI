@@ -14,7 +14,7 @@ configuration, authentication files, or benchmark task data.
 Submit a frozen candidate with:
 
 ```text
-rsiplat eval submit-attempt --kind agent_harness --path self/harness --async
+multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async
 ```
 
 Wait for the aggregate result before choosing the next edit. Record why the

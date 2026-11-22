@@ -4,7 +4,7 @@ The evaluator copies this file next to the pinned upstream ``desktop_env/``
 tree into a nested container started from the env image (site value
 ``osworld_env_image``) and runs ``python3 unit_loop.py <request.json>`` once per
 task. It imports only the standard library, upstream ``desktop_env`` and that
-image's dependencies -- never ``rsiplat`` -- because it runs where the platform
+image's dependencies -- never ``multivac-rsi`` -- because it runs where the platform
 does not.
 
 * **The VM** runs in a sibling container that shares this container's network
@@ -259,7 +259,7 @@ def system_prompt(harness: str) -> str:
 #: unit, so this is written only when the Host asks for it, and the Host decides
 #: per split where -- if anywhere -- a copy may be read by an Agent. A held-out
 #: split's trajectory names tasks the Agent must not see.
-TRAJECTORY_SCHEMA = "rsiplat.osworld.trajectory.v1"
+TRAJECTORY_SCHEMA = "multivac_rsi.osworld.trajectory.v1"
 
 #: Bounds, so one task cannot fill the unit's disk or the run directory. A step
 #: is a 1920x1080 PNG plus a little text; 60 steps is above max_steps for every

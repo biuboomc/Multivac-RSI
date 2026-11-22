@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backend import (
+from multivac_rsi.compute.backend import (
     BackendError,
     BackendState,
     Mount,
@@ -16,14 +16,14 @@ from rsiplat.compute.backend import (
     Policy,
     ResolvedLease,
 )
-from rsiplat.compute.backends import available, get_backend
-from rsiplat.compute.backends.rjob_rlaunch import (
+from multivac_rsi.compute.backends import available, get_backend
+from multivac_rsi.compute.backends.rjob_rlaunch import (
     RSI_MOUNT_DST,
     RjobRlaunchBackend,
 )
 from rjob_site import RJOB_SITE, rjob_site
 from backend_doubles import declared_only
-from rsiplat.compute.lease import ExecResult, LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.compute.lease import ExecResult, LeaseSpec, Requester, Role, new_lease_id
 
 
 def test_rjob_env_is_sent_via_ssh_stdin(monkeypatch):
@@ -107,8 +107,8 @@ def test_heval_mount_does_not_replace_research_remount_target(backend):
                             spec=replace(request.spec, role=Role.TRAIN))
     train_handle = adapter.provision(train_request)
     assert adapter.host_mount_path(train_handle) == adapter._rsi_host_root / research_name
-from rsiplat.compute.transport import CmdResult
-from rsiplat.plan_compile import LogicalCycleIntent, MediumUnsupportedError, compile_cycle_plan
+from multivac_rsi.compute.transport import CmdResult
+from multivac_rsi.plan_compile import LogicalCycleIntent, MediumUnsupportedError, compile_cycle_plan
 
 
 class FakeTransport:
@@ -618,8 +618,8 @@ def test_a_failed_artifact_stream_names_the_exit_code_and_the_reason():
     diagnostics required", and the 255 that identified the transport as the
     cause had to be recovered from compute_device.jsonl afterwards.
     """
-    from rsiplat.compute.backend import BackendError
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 
     result = ExecResult(exit_code=255, stdout="", stderr="ssh: connect to host ... broken pipe",
                         duration_s=0.4)
@@ -632,8 +632,8 @@ def test_a_failed_artifact_stream_names_the_exit_code_and_the_reason():
 
 def test_an_artifact_stream_refused_by_the_boundary_keeps_its_own_type():
     """The reason tail must not swallow the cases that have a specific type."""
-    from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-    from rsiplat.compute.lease import LeaseRejected
+    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi.compute.lease import LeaseRejected
 
     refused = ExecResult(exit_code=1, stdout="", stderr="permission denied", duration_s=0.1)
     with pytest.raises(LeaseRejected):

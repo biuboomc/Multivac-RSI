@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.spec import BudgetSpec
 
 from conftest import make_task
 from fakes import FakeGpuBackend

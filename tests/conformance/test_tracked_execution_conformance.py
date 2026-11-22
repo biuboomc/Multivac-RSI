@@ -5,11 +5,11 @@ from pathlib import Path
 import sys
 import time
 import pytest
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.compute.execution import ExecutionRequest,ExecutionHandle,ExecutionObservation,TrackedExecutions
-from rsiplat.compute.lease import LeaseSpec,Role,Requester,LeaseRejected
-from rsiplat.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.compute.execution import ExecutionRequest,ExecutionHandle,ExecutionObservation,TrackedExecutions
+from multivac_rsi.compute.lease import LeaseSpec,Role,Requester,LeaseRejected
+from multivac_rsi.host import Host
 from conftest import make_task
 
 
@@ -146,8 +146,8 @@ def test_execution_binding_and_terminal_observation_cannot_change(tracked,monkey
 
 def test_a_failed_transfer_during_a_tracked_execution_does_not_fail_the_lease(tracked, monkeypatch):
     """A detached session keeps its lease when an evidence pull cannot reach the unit."""
-    from rsiplat.compute.backend import BackendError
-    from rsiplat.compute.lease import LeaseState
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.lease import LeaseState
     host, client, backend, lease, _, argv, counter, release = tracked
     client.begin_execution(lease, 'one', argv, 30)
     wait_counter(counter)

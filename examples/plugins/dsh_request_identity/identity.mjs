@@ -1,7 +1,7 @@
 // Opt-in DSH client extension. Not automatically enabled by the platform.
 import {createHash} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
-export const name='rsiplat-dsh-request-identity';
+export const name='multivac-rsi-dsh-request-identity';
 export const inject=['agents','llm'];
 export function apply(ctx,config){
   if(!/^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(config.header??'') ||

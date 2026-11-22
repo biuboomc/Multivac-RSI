@@ -14,7 +14,7 @@
 | AI4AI Formal | Agent提交训练源码patch；proxy和Formal按固定协议重训同一起点 | 自定义评测插件在固定协议中执行训练及Formal评分 | 保留源码研究与固定replay语义，把资源/训练执行、回执和恢复收敛到公共机制；固定重训不是Host选择下一轮方法 |
 | AAR sycophancy | ReviewedMethodAction审核后，由Agent单独请求执行；配置化训练Adapter/TrainingPlan/TrainService生成批准候选 | 原生AAR安全/能力评测及judge | 已复用冻结计划、执行服务、资源回执和Monitor；整个审核Action的运行接回/取消仍待完成；禁止绕过审核直接训练 |
 
-依据为src/rsiplat/task_setups中的五个插件及examples/run_configs的五项示例。
+依据为src/multivac_rsi/task_setups中的五个插件及examples/run_configs的五项示例。
 GPQA与PostTrainBench样例已加入顶层training配置，仍有明确待填写的真实身份。
 AI4AI执行机制及AAR完整恢复仍待收敛；Gödel保持代码候选评测，不要求模型训练。
 因此“三库接口存在”不等于“五任务已经完成验收”。
@@ -77,6 +77,6 @@ AI4AI已删除未提供protected runtime时的旧目录/命令执行分支及leg
 
 2026-10-14更新：五项任务的启动生命周期收敛为同一个 `configured` task setup，
 任务差异只由配置（固定输入、Agent材料、工作区种子、reference、final）及
-`rsiplat.task_evaluations` 中注册的评测插件表达，见
+`multivac_rsi.task_evaluations` 中注册的评测插件表达，见
 [CONFIGURED_TASK_SETUP.md](CONFIGURED_TASK_SETUP.md)。旧的五个任务插件与示例暂时保留，
 待配置化示例完成真实运行验收后再决定退役。

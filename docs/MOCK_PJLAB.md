@@ -12,8 +12,8 @@ wiring the real PJLab control plane. These adapters implement the full
 ## How the Host uses them
 
 ```python
-from rsiplat.compute.backends import get_backend
-from rsiplat.host import Host
+from multivac_rsi.compute.backends import get_backend
+from multivac_rsi.host import Host
 
 backend = get_backend("mock-rjob", root="/tmp/rsi-mock-rjob")
 # or: get_backend("mock-sandbox", root="/tmp/rsi-mock-sbx")
@@ -23,7 +23,7 @@ host = Host.create(task, backend, run_dir)
 Plan compilation selects them when allowlisted among available backends:
 
 ```python
-from rsiplat.plan_compile import LogicalCycleIntent, compile_cycle_plan
+from multivac_rsi.plan_compile import LogicalCycleIntent, compile_cycle_plan
 
 plan = compile_cycle_plan(
     LogicalCycleIntent(preferred_medium="mock-rjob"),
@@ -80,7 +80,7 @@ The same mocks are reachable through the unified agent CLI once
 ## Real rjob (authorized separately)
 
 Registry id `rjob` → `RjobRlaunchBackend` (`compute/backends/rjob_rlaunch.py`).
-Same AgentGate / `rsiplat lease|connect` surface as mock-rjob. Differences:
+Same AgentGate / `multivac-rsi lease|connect` surface as mock-rjob. Differences:
 
 | | mock-rjob | rjob (real) |
 |---|---|---|

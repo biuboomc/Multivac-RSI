@@ -8,7 +8,7 @@
 - **对应清单**：
   - 开发清单 **M6 / E 节「外部 harness 入口」**。这是 E4 的第二个演示：E4 第一次用的是 epfl6。它要证明三件事：
     - 一个外部 harness（这里是上游 AISLE 的 Harbor 任务）能被拆进平台的各个部件；
-    - 拆完能经 `rsiplat.inbound` 提交；
+    - 拆完能经 `multivac_rsi.inbound` 提交；
     - 跑完能取回 `control/result.json`。
   - 同时补上 **M5 化学 / 〇.3b「AISLE color_4targets × harness 变体」** 这一格缺的闭环协议。
 - **不动的东西**：现有开环包 `examples/task_packages/aisle_color_4targets_openloop/`、它的两份配置、它的源目录，以及在跑和已跑的系列，一律不改。用户 11-19 已定：开环做法保留为独立实验，不再在上面做工作。闭环版用新的包 id、新的源目录、新的作业前缀，和开环版共享的只有只读的上游克隆。
@@ -111,21 +111,21 @@
 | 预测器的身份 | 包 | 两个 digest **分开记**：<br>• `asset_sha256` = 上游 LightGBM joblib（`a52a7bb3…24819`），与上游 `input.json` 一致；<br>• `dump_sha256` = 我们实际加载的树转储（`cb858ea2…ad742`，开环 `development_records/02_SOURCE_PREPARED.md:20`）。<br>包准备时产出等价性证明 `equivalence.json`：joblib 与转储对同一批配方（上游公开的 102 条观测，加上覆盖整个单纯形的网格与随机配方）逐样本预测，记录最大差值与配方表的 digest，要求 ≤ 1e-9 | **缺**：等价性证明是新产物（开环只核过 102 条公开观测）。服务启动时核对 `dump_sha256`，不再拿 `asset_sha256` 自证 |
 | 模拟器的运行位置与隔离 | **平台（现有能力）** + 插件 | rjob-container 设备上的**嵌套容器对**：每个会话一个模拟器容器 `sim-<s>`（拥有网络命名空间，`network: none`）和一个会话容器 `agent-<s>`（`network: container:sim-<s>`）。文件系统、PID、网络都由容器隔离；资源边界见 §4.1 第 1–2 步 | 现成：`compute.container.*` 支持加入兄弟容器的网络命名空间（`containers.py:47-54`），嵌套 daemon 研究代码碰不到（`rjob_container.py:36-45`）。OSWorld 包用的是同一种「一个容器加入另一个的网络命名空间」结构（`osworld_harness/adapters/runner.py:10-24`、`:719`）。**缺（平台 P-H，现在是必需）**：`run_argv` 没有 `read_only_rootfs`、`tmpfs`（带大小）、`cap_drop`、`no_new_privileges`、`user` 这几个参数（§4.3 防写满磁盘要用前两个） |
 | 每个会话的预算与账本 | 包（数值）+ 容器（隔离） | 每个会话一个 `sim-<s>`、一本账、20 块板；账本放在 `sim-<s>` 自己的定额 tmpfs 上，不和会话容器争同一块盘；**不需要会话令牌**，别的会话到不了这个网络命名空间 | 依赖 P-H 的 `tmpfs` |
-| 模型通道 | 平台（现有 + 修订 6 的限额） | 平台的 shared-file relay：会话容器在自己的 loopback 上跑 relay，经只属于本会话的桥目录把有界请求交给 Host 的计量代理（`src/rsiplat/driver_file_bridge.py:1-20`；OSWorld `runner.py:615-640`）。修订 6：<br>• relay 以 **Host 的 uid** 运行，会话进程是另一个 uid；<br>• 桥目录用 `private` 模式（`0700`，属主 Host），会话进程进不去；<br>• Host 侧桥每轮先清点目录：文件数、总字节、单个请求文件大小、子目录，超限即停（§4.3、§4.7） | relay 在 `network: none` 下能起来（P0）；端到端随第一次真实会话验证。限额是平台改动，已提交（`92dc03b0`） |
+| 模型通道 | 平台（现有 + 修订 6 的限额） | 平台的 shared-file relay：会话容器在自己的 loopback 上跑 relay，经只属于本会话的桥目录把有界请求交给 Host 的计量代理（`src/multivac_rsi/driver_file_bridge.py:1-20`；OSWorld `runner.py:615-640`）。修订 6：<br>• relay 以 **Host 的 uid** 运行，会话进程是另一个 uid；<br>• 桥目录用 `private` 模式（`0700`，属主 Host），会话进程进不去；<br>• Host 侧桥每轮先清点目录：文件数、总字节、单个请求文件大小、子目录，超限即停（§4.3、§4.7） | relay 在 `network: none` 下能起来（P0）；端到端随第一次真实会话验证。限额是平台改动，已提交（`92dc03b0`） |
 | 出网 allowlist | 平台（容器网络）+ 配置 | 会话容器只有 loopback：上面只有模拟器和本会话的模型 relay。这与上游的 `["simulator"]` 加模型端点**同样是强制执行**；`egress_watch` 放在模拟器容器里，只采样这一对容器私有的网络命名空间，作为留证 | 现成；原先「只能检测」这一条偏差**取消**（§4.2） |
 | 封存与判分 | 插件 + 包 | 新评测插件 `checked-ledger-harness`。会话结束后依次（修订 6 改了顺序，§4.1 第 4–6 步）：<br>① 可信侧在会话容器里杀掉会话的全部进程，再经 `exec` 把会话轨迹打包取回，然后才停掉、删除会话容器；<br>② 起一个**判官容器** `verify-<s>`（加入 `sim-<s>` 的网络命名空间，内含上游 `tests/` 和封存令牌），用上游 `score.py` **封存模式**逐字节打分，诊断里带封存账本的 `ledger_sha256`；<br>③ 经 `exec` 从 `sim-<s>` 的 tmpfs 读出账本文件，sha256 必须等于 ②；然后才停掉 `sim-<s>`；<br>④ 在另一个**独立的重放容器** `replay-<s>`（`network: none`，转储从 Host 上的包副本拷入，不来自 `sim-<s>`）里核对 `dump_sha256` 并逐孔重放；<br>⑤ 取回得分、重放结论和 sha256 | **缺**：插件新写。容器对的生命周期照搬 OSWorld runner 的写法；checker 不再另起租约 |
 | 结果类别与责任 | 插件 | 只用平台现有的五类：`scored` / `rejected` / `no_submission` / `timeout` / `error`。每个会话的分数一律是封存账本的上游 reward。**会话容器活着的时候模拟器出任何问题，都算会话的**：计 0，记 `error`，不重来。修订 6 新增两条也算会话的：桥目录超限；会话自己的产物让轨迹取不回或超过上限。只有会话之外的环节失败（会话开始前、单元或 daemon 不可达、或会话容器删掉以后）才是基础设施故障：重试一次，再失败就让评测报错作废（§4.3） | 无平台改动 |
 | 主指标 | 配置 | **已定（D1）**：`upstream_reward`（最大化）为主；`mean_best_delta_e_2000` 与 `targets_solved` 作为公开的声明计数并列 | 现有机制足够；`min_delta` 由 R0 里会话臂的重复测量来定（§5 V3(f)′） |
 | Agent 的反馈 | 配置（+ 平台现有通道） | **已定（D3 ①）**：逐任务反馈，不给逐板账本。各个量怎么到 Agent 手里，见 §4.4 | 逐布局的 ΔE **带不了**，承诺已经改写 |
 | 参考解与 BO 基线 | 包 + 插件 | oracle 重放和上游 `bo.py` 都只用标准库（`bo.py:21-28`），直接在**会话容器里**当作「会话」运行，读同一个 `COLOR_SIM_URL`（`bo.py:30`）。它们是闭环版的匹配参考求解器，也是 V4-M 不经模型的闭环门槛 | 新；由插件的 `references` 子命令起容器对 |
-| 会话执行器 | 插件 | 会话容器里跑会话 worker，配置里**只放本会话这一题**。本轮只跑 DSH，沿用现有 worker。worker 所在的插件包 `rsiplat-evals-harness-support` 不在 runner 镜像的 wheel 里：Host 把它的三个文件（`__init__.py`、`dsh_harness_worker.py`、`harness_session_evidence.py`）经 stdin 写进会话容器的 `/opt/worker` tmpfs，设 `PYTHONPATH=/opt/worker`，不改镜像（§4.1 第 2 步，§4.7）；三个文件的 sha256 记进会话记录。按配置选引擎这一泛化随 D4 ② 推后（§6）。泛化时要改的地方：`dsh_harness_worker.py:72` 写死了 `DshHarness`；而 `ClaudeCodeHarness` 已经注册（`src/rsiplat/runner/engines.py:1759`，`engine_id = "claude-code"`），runner 镜像的 `full` target 也已经带了 `/opt/harness/bin/claude` 和 `node`（`docker/agent-runner/Dockerfile` 的 `FROM base AS full` 段） | 本轮不改；它是 D4 ② 的主要工作，已推后 |
+| 会话执行器 | 插件 | 会话容器里跑会话 worker，配置里**只放本会话这一题**。本轮只跑 DSH，沿用现有 worker。worker 所在的插件包 `multivac-rsi-evals-harness-support` 不在 runner 镜像的 wheel 里：Host 把它的三个文件（`__init__.py`、`dsh_harness_worker.py`、`harness_session_evidence.py`）经 stdin 写进会话容器的 `/opt/worker` tmpfs，设 `PYTHONPATH=/opt/worker`，不改镜像（§4.1 第 2 步，§4.7）；三个文件的 sha256 记进会话记录。按配置选引擎这一泛化随 D4 ② 推后（§6）。泛化时要改的地方：`dsh_harness_worker.py:72` 写死了 `DshHarness`；而 `ClaudeCodeHarness` 已经注册（`src/multivac_rsi/runner/engines.py:1759`，`engine_id = "claude-code"`），runner 镜像的 `full` target 也已经带了 `/opt/harness/bin/claude` 和 `node`（`docker/agent-runner/Dockerfile` 的 `FROM base AS full` 段） | 本轮不改；它是 D4 ② 的主要工作，已推后 |
 | harness（AGENTS.md、skills） | 配置 | `self_iteration.initial.harness` 沿用开环用的 `aisle_harness_gen0`，保证开环和闭环的 gen0 相同；经 stdin 写进会话容器（§4.6） | 现有 |
 | Agent 的尝试次数 | 配置 | `stop: {mode: attempts, min_attempts: 30, max_attempts: 30}`；包的 `extra.iteration_stop` 声明 30 | 现有 |
-| 外部入口 | 平台 | `python -m rsiplat.inbound submit|status|fetch|result` | **已在主干**：`v02/e-inbound` 的 86 个提交按补丁等价全部进了主干（`git cherry` 全是 `-`），主干的 `inbound.py` 还比分支多一处后续修改 |
-| 结果文件 | 平台 | `control/result.json`（`rsiplat.run_result.v1`） | 现有；建议加一个可选块 `measurement`：每个会话的用板数、被接受/被拒板数、409 次数、账本 sha256、责任归属、基础设施重试次数（**平台**，小改，P3） |
+| 外部入口 | 平台 | `python -m multivac_rsi.inbound submit|status|fetch|result` | **已在主干**：`v02/e-inbound` 的 86 个提交按补丁等价全部进了主干（`git cherry` 全是 `-`），主干的 `inbound.py` 还比分支多一处后续修改 |
+| 结果文件 | 平台 | `control/result.json`（`multivac_rsi.run_result.v1`） | 现有；建议加一个可选块 `measurement`：每个会话的用板数、被接受/被拒板数、409 次数、账本 sha256、责任归属、基础设施重试次数（**平台**，小改，P3） |
 
 **没选的路**：
-- **整包交给现有的 `harbor-harness` 插件跑上游任务**：不可行。Brainbox 上的 Harbor 环境明确拒绝 docker-compose 任务（`src/rsiplat/harbor_environments/brainbox.py:203-204`），而上游 4targets 正是 main + simulator 两个容器。它也违背 M6 的意图：M6 要的是把外部 harness **拆进**平台部件，不是整包托管。
+- **整包交给现有的 `harbor-harness` 插件跑上游任务**：不可行。Brainbox 上的 Harbor 环境明确拒绝 docker-compose 任务（`src/multivac_rsi/harbor_environments/brainbox.py:203-204`），而上游 4targets 正是 main + simulator 两个容器。它也违背 M6 的意图：M6 要的是把外部 harness **拆进**平台部件，不是整包托管。
 - **原方案 A（同一个 env 租约里降权）**：前提不成立，见 §4.1。
 
 ## 4. 四个重点
@@ -133,8 +133,8 @@
 ### 4.1 会话内有计量预算的测量通道：怎么接
 
 **原方案 A 为什么不成立**（一审意见 1，已对照代码核实）：
-- env 租约里的命令走 `compute.exec` → `ConfinedSshChannel`（`src/rsiplat/compute/backends/rjob_rlaunch.py:1116`）。
-- 进程边界在执行研究命令之前设置 `PR_SET_NO_NEW_PRIVS`，并清空全部 capability（`src/rsiplat/compute/process_boundary.py:175-191`）。
+- env 租约里的命令走 `compute.exec` → `ConfinedSshChannel`（`src/multivac_rsi/compute/backends/rjob_rlaunch.py:1116`）。
+- 进程边界在执行研究命令之前设置 `PR_SET_NO_NEW_PRIVS`，并清空全部 capability（`src/multivac_rsi/compute/process_boundary.py:175-191`）。
 - 所以研究命令都以 **uid 0、没有任何 capability** 运行（`rjob_container.py:36-38` 的说明也是这样写的），worker 里的 `setpriv --reuid` 一定失败。
 - 后果：服务和会话是同一个 uid、同一个 Landlock 域。服务藏不住模型数据；会话可以杀掉服务、读它的 `/proc/<pid>/environ`，也能读兄弟会话的工作目录。
 - 平台里确实有给研究进程换 uid 的代码（`compute/worker_identity.py` 的 `ResearchIdentityLauncher`），但 rjob 路径没有用它：边界入口 `main()` 调 `apply_boundary(policy)` 时不带 `identity`（`process_boundary.py:200-210`），这个类只有测试在用。
@@ -177,7 +177,7 @@
      - `/opt/worker`，4 MB，`0755`：worker 模块，只有 root 能写；
      - `/control`，1 MB，`0700`：`ready` 标记和会话退出码，会话进不去（P0d 实测）。
    - **会话的输入文件**：`/app/color_tool.py`、`/app/input.json` 和候选 harness 经 `compute.container.exec` 的 stdin 写进 `/app`；harness 目录打成 tar 再 base64 编码，进容器后解开。平台运行时不用放：runner 镜像里已经装了 agent-runner wheel。
-   - **worker 模块（修订 6）**：插件包 `rsiplat-evals-harness-support` 不在 wheel 里。Host 把 `__init__.py`、`dsh_harness_worker.py`、`harness_session_evidence.py` 三个文件经 stdin 写进 `/opt/worker/rsiplat_evals_harness_support/`，并设 `PYTHONPATH=/opt/worker`、`PYTHONDONTWRITEBYTECODE=1`。它们只 import wheel 里已有的 `rsiplat.runner.engines`、`rsiplat.self_iteration`、`rsiplat.runner.trace_evidence` 和镜像里的 `deepseek_harness`。P0d 实测：以 uid S 能 import，`python -m …dsh_harness_worker --warm` 能把 DSH 运行时初始化起来，`/opt/worker` 里没有写出 `__pycache__`。不改镜像。
+   - **worker 模块（修订 6）**：插件包 `multivac-rsi-evals-harness-support` 不在 wheel 里。Host 把 `__init__.py`、`dsh_harness_worker.py`、`harness_session_evidence.py` 三个文件经 stdin 写进 `/opt/worker/multivac_rsi_evals_harness_support/`，并设 `PYTHONPATH=/opt/worker`、`PYTHONDONTWRITEBYTECODE=1`。它们只 import wheel 里已有的 `multivac_rsi.runner.engines`、`multivac_rsi.self_iteration`、`multivac_rsi.runner.trace_evidence` 和镜像里的 `deepseek_harness`。P0d 实测：以 uid S 能 import，`python -m …dsh_harness_worker --warm` 能把 DSH 运行时初始化起来，`/opt/worker` 里没有写出 `__pycache__`。不改镜像。
    - **唯一的 bind mount** 是本会话的 relay 桥目录。修订 6 改为 `private` 模式：目录 `0700`、属主是 Host 的 uid，只有以这个 uid 运行的 relay 能进（§4.7）。
    - **环境变量**：`COLOR_SIM_URL=http://simulator:8000`，`simulator` 由模拟器容器的 `add_hosts` 解析到 `127.0.0.1`；`DSH_PERMISSION_MODE=danger-full-access`（§4.5 第 4 项）；`HOME=/work`。
    - **启动顺序**：模拟器先起，并且拥有网络命名空间，所以会话代码运行之前端口已被服务占住。
@@ -435,7 +435,7 @@ P-H 时留到 V3 的四个参数（`--ulimit`、`--user`、`--cap-drop`、`--sec
 1. **高**：会话轨迹放在 `/work` tmpfs 上（工作目录、DSH 原生轨迹、答案），`docker stop` 之后就没了，`docker cp` 也读不到 tmpfs。原稿第 4 步「停容器之后取回轨迹」做不到。
 2. **中**：封存账本在 `sim` 的 `/data` tmpfs 上，同样要在停之前读出来，并且要核对封存时记下的 sha256。
 3. **中**：relay 桥目录是 GPFS 上读写的 bind mount，没有大小上限。
-4. **中**：没有平台运行时挂载，会话容器里 import 不到 `dsh_harness_worker` 和 `harness_session_evidence`：它们在插件包 `rsiplat-evals-harness-support` 里，不在 agent-runner wheel 里。
+4. **中**：没有平台运行时挂载，会话容器里 import 不到 `dsh_harness_worker` 和 `harness_session_evidence`：它们在插件包 `multivac-rsi-evals-harness-support` 里，不在 agent-runner wheel 里。
 
 **探针**：
 - run13：一个 rjob-container 单元，0 卡、4 CPU，`--negative-tags` 排除节点 2167。
@@ -493,10 +493,10 @@ P-H 时留到 V3 的四个参数（`--ulimit`、`--user`、`--cap-drop`、`--sec
 - **为什么不用配额**：GPFS 配额是按 fileset 或用户设的，我们动不了，而且会和同组其他人共用。清点加上限是我们自己能强制的边界。清点只在超限时才停，单轮之内最多再多写一点：20 ms 一轮，按 GPFS 约 1 GB/s 算，约 20 MB。
 
 **问题 4：worker 模块经 stdin 写进 tmpfs，不改镜像。**
-- 三个文件写进 `/opt/worker/rsiplat_evals_harness_support/`，`PYTHONPATH=/opt/worker`。
+- 三个文件写进 `/opt/worker/multivac_rsi_evals_harness_support/`，`PYTHONPATH=/opt/worker`。
 - 以 uid S 实测：
-  - `import …dsh_harness_worker`、`…harness_session_evidence`、`rsiplat.runner.engines.DshHarness`、`rsiplat.self_iteration.validate_harness`、`rsiplat.runner.trace_evidence._decode` 都成功；
-  - `python -m rsiplat_evals_harness_support.dsh_harness_worker --warm` 返回 `{"warm": true}`，DSH 运行时在 `HOME=/work`（`exec` tmpfs）下初始化成功；
+  - `import …dsh_harness_worker`、`…harness_session_evidence`、`multivac_rsi.runner.engines.DshHarness`、`multivac_rsi.self_iteration.validate_harness`、`multivac_rsi.runner.trace_evidence._decode` 都成功；
+  - `python -m multivac_rsi_evals_harness_support.dsh_harness_worker --warm` 返回 `{"warm": true}`，DSH 运行时在 `HOME=/work`（`exec` tmpfs）下初始化成功；
   - `/opt/worker` 里没有 `__pycache__`，而且 uid S 根本写不进去。
 - 不选「把插件装进 runner 镜像」：那是镜像改动，要先报协调会话；这条路不需要。
 
@@ -592,7 +592,7 @@ P-H 时留到 V3 的四个参数（`--ulimit`、`--user`、`--cap-drop`、`--sec
 
 | 编号 | 内容 | 怎么核 | 要跑吗 |
 |---|---|---|---|
-| **V1 入口闭合** | 闭环配置经 `python -m rsiplat.inbound submit --config FILE` 提交，`status` 能看到状态，结束后 `fetch` 拿到 `result.json`（`rsiplat.run_result.v1`）。下列字段必须齐全：判决；候选及 `digest_verified: true`；产物种类；留出集上候选对基线的分数（validation 与 test）；被接受的依据；`known_gameable_surface`；practice 带入扫描；Agent 原生轨迹是否保留；`measurement` 块 | 在结果文件上逐字段核对 | 随 R1 一起跑 |
+| **V1 入口闭合** | 闭环配置经 `python -m multivac_rsi.inbound submit --config FILE` 提交，`status` 能看到状态，结束后 `fetch` 拿到 `result.json`（`multivac_rsi.run_result.v1`）。下列字段必须齐全：判决；候选及 `digest_verified: true`；产物种类；留出集上候选对基线的分数（validation 与 test）；被接受的依据；`known_gameable_surface`；practice 带入扫描；Agent 原生轨迹是否保留；`measurement` 块 | 在结果文件上逐字段核对 | 随 R1 一起跑 |
 | **V2 协议逐项保真** | 把 §1 的每一项写成「上游值 / 我们的值 / 证据」，每项必须是「相等」或「列为已知偏差」，没有第三种。已知偏差预先列出：<br>① 预测器换成树转储（有 `equivalence.json`），ΔE 换成 stdlib 实现；<br>② 服务传输层加了请求头超时和在途连接上限；<br>③ ~~模拟器地址~~：P0 证明，模拟器容器加 `--add-host` 后，地址可与上游相同，都是 `http://simulator:8000`，此条取消；<br>④ 会话容器的内存上限是进程 2 GB 加 1 GB tmpfs；<br>⑤ 镜像没有 apt 层；<br>⑥ 多布局分片；<br>~~⑦ 会话容器以 root 运行~~：修订 6 起会话以非 root 的 uid S 运行（§4.1 第 2 步），此条取消；上游的会话用户是 `agent`，我们是一个高位数字 uid，记为「等价」而非「相等」。<br>出网强制、`/app` 路径、2 CPU、两容器结构、封存模式判分，都是「相等」 | 文档加单元测试，逐项断言参数 | 不需要 GPU |
 | **V3 服务逐位复现** | (a)–(f) 全过 | (a)(b)(d) 可以在本地对 `service/server.py` 跑，(c)(e)(f) 走真实的容器对 | 不需要 GPU |
 | V3 (a) | oracle 两块板经**我们的服务**写出账本，经**上游 `score.py` 逐字节**打分：reward = **0.9975**，诊断与上游一致 | | |

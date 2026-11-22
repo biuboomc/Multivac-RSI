@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from rsiplat_evals_posttrain.aime_model_identity import require_configured_model
+from multivac_rsi_evals_posttrain.aime_model_identity import require_configured_model
 
 ARCHITECTURE = {"architectures": ["FixtureForCausalLM"], "model_type": "fixture"}
 

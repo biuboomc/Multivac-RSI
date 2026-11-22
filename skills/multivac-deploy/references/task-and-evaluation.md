@@ -23,7 +23,7 @@ my_task/
 Load it to check it:
 
 ```bash
-PYTHONPATH=src python3 -c "from rsiplat.task_package import load_task_package; print(load_task_package('examples/task_packages/demo_control').agent.to_dict()['package_id'])"
+PYTHONPATH=src python3 -c "from multivac_rsi.task_package import load_task_package; print(load_task_package('examples/task_packages/demo_control').agent.to_dict()['package_id'])"
 ```
 
 Two things in `task_spec.json` decide more than their size suggests:
@@ -47,7 +47,7 @@ sealed splits, backend implementations, verifier products, the role policy,
 secrets and the Monitor rules stay with the Host.
 
 **Say that in those words, not the obvious ones.** `assert_no_host_leak`
-(`src/rsiplat/task_package.py`) rejects a package whose agent view or opening
+(`src/multivac_rsi/task_package.py`) rejects a package whose agent view or opening
 brief contains `gold`, `heldout`, `reward.json`, `profile_path` or
 `dataset_path` as a substring, anywhere, case-insensitively — `golden` is the
 only exemption. So a brief that explains the information boundary with "scored
@@ -58,12 +58,12 @@ it. The earlier wording of this very paragraph was one of them.
 
 ## The unified evaluation configuration
 
-`evaluation.json`, schema `rsiplat.evaluation_config.v1`. The Host reads all of
+`evaluation.json`, schema `multivac_rsi.evaluation_config.v1`. The Host reads all of
 it; the Agent receives only `agent_projection()`.
 
 ```json
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "my-task",
   "benchmark": "My benchmark",
   "ownership": "agent_owned",
@@ -206,7 +206,7 @@ calls no model and runs no candidate code. `examples/plugins/user_process` goes
 further and registers both a compute backend and a source-program evaluator.
 
 ```toml
-[project.entry-points."rsiplat.adapters"]
+[project.entry-points."multivac_rsi.adapters"]
 "evaluation_backend/my-evaluator" = "my_package.evaluation:backend_factory"
 ```
 

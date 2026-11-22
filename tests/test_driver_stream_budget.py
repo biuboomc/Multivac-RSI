@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-from rsiplat.budget import Budget,Ledger,LedgerKind,TokenBudgetRejected,TokenUsageUnresolved
-from rsiplat.driver_requests import BudgetedDriverRequests,DriverRequestAlreadySent,DriverUsageUnavailable
-from rsiplat.driver_streams import OpenAIStreamUsage
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.budget import Budget,Ledger,LedgerKind,TokenBudgetRejected,TokenUsageUnresolved
+from multivac_rsi.driver_requests import BudgetedDriverRequests,DriverRequestAlreadySent,DriverUsageUnavailable
+from multivac_rsi.driver_streams import OpenAIStreamUsage
+from multivac_rsi.spec import BudgetSpec
 
 
 def frame(value,crlf=False):
@@ -170,7 +170,7 @@ def test_stream_settlement_fsync_failure_never_resends(tmp_path,monkeypatch):
 def test_real_http_stream_preserves_body_and_blocks_next_upstream(tmp_path):
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from threading import Thread
-    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
     seen=[];wire=response_stream()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
@@ -198,7 +198,7 @@ def test_real_http_stream_preserves_body_and_blocks_next_upstream(tmp_path):
 
 
 def test_duplicate_request_model_is_rejected_before_admission(tmp_path):
-    from rsiplat.agent_driver import OpenAICompatibleDriver
+    from multivac_rsi.agent_driver import OpenAICompatibleDriver
     _,budget,_=gateway(tmp_path)
     driver=OpenAICompatibleDriver.local_serve('http://localhost/v1',model='scripted',budget=budget,
         request_token_bound=lambda path,raw:pytest.fail('ambiguous request must not reach admission'),
@@ -212,8 +212,8 @@ def test_scoped_proxy_forwards_a_nonstreaming_visual_chat_request(tmp_path):
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from threading import Thread
     from urllib.request import Request,urlopen
-    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
 
     seen=[]
     class Handler(BaseHTTPRequestHandler):
@@ -252,8 +252,8 @@ def test_scoped_http_proxy_hides_upstream_key_and_blocks_unaffordable_request(tm
     from threading import Thread
     from urllib.request import Request,urlopen
     from urllib.error import HTTPError
-    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
     seen=[]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
@@ -288,8 +288,8 @@ def test_scoped_http_proxy_forwards_nonstreaming_chat_completion(tmp_path):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
     from urllib.request import Request, urlopen
-    from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
 
     seen = []
     response = {
@@ -338,8 +338,8 @@ def test_scoped_http_proxy_normalizes_a_nonstreaming_judge_output_limit_dialect(
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
     from urllib.request import Request, urlopen
-    from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
 
     seen = []
     response = {
@@ -444,8 +444,8 @@ def test_uncapped_budget_admits_new_requests_after_uncertain_usage(tmp_path):
 def test_proxy_reports_upstream_failure_as_retryable_without_text(tmp_path):
     from urllib.request import Request,urlopen
     from urllib.error import HTTPError
-    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
     budget=Budget(BudgetSpec(wall_s=600,llm_tokens=None),Ledger(tmp_path/'ledger.jsonl'))
     def opener(request,timeout):
         raise HTTPError(request.full_url,503,'private upstream text',{},None)

@@ -59,7 +59,7 @@ Nothing in the audit's summary turned out to differ from the upstream files.
 from the pinned agent runner, named by a site value, declared in the task
 package. It is how the five CPU solver tasks and the ten Few Shots tasks
 already work (`docker/cpu_tasks/*.Dockerfile`, `extra.lease_images`,
-`docs/CPU_SOLVER_TASKS.md`). Nothing was added to `src/rsiplat/`: an evaluation
+`docs/CPU_SOLVER_TASKS.md`). Nothing was added to `src/multivac_rsi/`: an evaluation
 is a plugin, and what a task's environment provides is a fact about the task.
 
 There is no faithful route that avoids an image. The session is sealed: every
@@ -108,8 +108,8 @@ for the pinned runner: it sets none.
 
 | | image | site value | pins |
 |---|---|---|---|
-| pKa | `rsiplat-aisle-pka` | `aisle_pka_image` | `numpy==2.2.6 scipy==1.15.3 pillow==11.2.1 matplotlib==3.10.3` |
-| safety | `rsiplat-aisle-safety` | `aisle_safety_image` | `numpy==2.2.6 scipy==1.15.3 scikit-learn==1.6.1` |
+| pKa | `multivac-rsi-aisle-pka` | `aisle_pka_image` | `numpy==2.2.6 scipy==1.15.3 pillow==11.2.1 matplotlib==3.10.3` |
+| safety | `multivac-rsi-aisle-safety` | `aisle_safety_image` | `numpy==2.2.6 scipy==1.15.3 scikit-learn==1.6.1` |
 
 Both site values are in `examples/sites/example.json` as placeholder digests.
 **Until a deployment binds them, a launch of either configuration stops at the

@@ -5,11 +5,11 @@ import os
 from pathlib import Path
 import time
 
-from rsiplat.compute.backend import BackendState, BackendObservationError, Policy, ResolvedLease, NetworkMode
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.lease import LeaseSpec, Role, Requester, new_lease_id
-from rsiplat.protected_runtime import build_protected_runtime
-from rsiplat.site_profile import load_site, rjob_options
+from multivac_rsi.compute.backend import BackendState, BackendObservationError, Policy, ResolvedLease, NetworkMode
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.lease import LeaseSpec, Role, Requester, new_lease_id
+from multivac_rsi.protected_runtime import build_protected_runtime
+from multivac_rsi.site_profile import load_site, rjob_options
 
 
 def main():
@@ -33,8 +33,8 @@ def main():
         max_gpu_per_lease=0, worker_bootstrap_capabilities=['SYS_ADMIN'])
     request = ResolvedLease(new_lease_id(), LeaseSpec(Role.ENV,args.image,7200,gpu=0,cpu=2,mem_gb=4),
         Policy(NetworkMode.OPEN), Requester.HOST, 'worker-boundary-validation', run.name)
-    source_root = Path(__file__).parents[2]/'src'/'rsiplat'
-    files = {'src/rsiplat/'+path.relative_to(source_root).as_posix():path.read_bytes()
+    source_root = Path(__file__).parents[2]/'src'/'multivac_rsi'
+    files = {'src/multivac_rsi/'+path.relative_to(source_root).as_posix():path.read_bytes()
         for path in source_root.rglob('*.py')}
     bundle = build_protected_runtime(files)
     archive = run/(bundle.sha256+'.tar.gz')
@@ -63,7 +63,7 @@ def main():
             raise TimeoutError('48h validation queue deadline reached')
         job = backend._job(handle)
         backend._check_credential_boundary(job)
-        remote = '/tmp/rsiplat-runtime-'+bundle.sha256[:16]+'.tar.gz'
+        remote = '/tmp/multivac-rsi-runtime-'+bundle.sha256[:16]+'.tar.gz'
         backend.copy_in(handle,str(archive),remote)
         installed = backend.install_platform_runtime(handle,remote,bundle.sha256,bundle.root)
         assert installed.ok, 'protected validation runtime installation failed'

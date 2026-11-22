@@ -1,6 +1,6 @@
 # The improvement object: declaration, version control, traceability
 
-`src/rsiplat/improvement_object.py`. Tests: `tests/test_improvement_object.py`.
+`src/multivac_rsi/improvement_object.py`. Tests: `tests/test_improvement_object.py`.
 
 An *improvement object* is whatever a round changes. Before this module the
 platform had one version-controlled object (`layers.HarnessVersions`, harness
@@ -64,13 +64,13 @@ every agent. Occurrences / distinct strings naming each:
 | `weights` | 121 / 37 | merged weights, low-rank deltas, a checkpoint |
 | `prompt` | 45 / 20 | instruction text and templates handed to a model |
 | `harness` | 43 / 17 | the scaffolding that runs the model rather than the model |
-| `skill` | 0 in run records | kept on other evidence: the Monitor advertises `skills`, and `rsiplat/runner/skills_data` ships real skill files into an agent harness |
+| `skill` | 0 in run records | kept on other evidence: the Monitor advertises `skills`, and `multivac_rsi/runner/skills_data` ships real skill files into an agent harness |
 
 `runtime` is gone — it is the bucket this change exists to break up. `tool` is
 gone too: one occurrence in 3283 (`solver/tools/reduce.py`) and there it was
 part of a solver.
 
-They are **part** roles and are unrelated to `rsiplat.spec.Role`, which is an
+They are **part** roles and are unrelated to `multivac_rsi.spec.Role`, which is an
 execution sandbox role (AGENT/TRAIN/INFER/ENV/WORKER).
 
 `role_of()` maps the loose `changed_surface` tokens onto these. It covers the
@@ -180,7 +180,7 @@ step could record it.
   ignores it (except to refuse a part name the declaration does not know),
   because a partial execution makes two scores incomparable.
 * **Narrowing only.** `narrowed_to()` intersects the mutable set; there is no
-  widening counterpart. Who may widen is `rsiplat.declarations`' question, not
+  widening counterpart. Who may widen is `multivac_rsi.declarations`' question, not
   this module's.
 
 ## What this closes, and what it does not

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_process import AgentProcessSpec
+from multivac_rsi.agent_process import AgentProcessSpec
 
 CONFIGS = sorted((Path(__file__).resolve().parents[1]
                   / "examples/run_configs").glob("val_*.json"))

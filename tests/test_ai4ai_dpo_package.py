@@ -9,10 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat_evals_ai4ai.ai4ai_dpo import DpoProtocolError, validate_source_patch
-from rsiplat.task_package import load_task_package
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi_evals_ai4ai.ai4ai_dpo import DpoProtocolError, validate_source_patch
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner, _SOURCE_FILES
 import site_examples
 
 
@@ -56,7 +56,7 @@ def test_package_loads_without_formal_rows_in_agent_view():
 
 
 def test_agent_cli_can_select_final_patch(monkeypatch, capsys):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
     calls = []
     def call(op, body=None, **kwargs):
         calls.append((op, body))
@@ -112,9 +112,9 @@ def test_patch_preflight_uses_frozen_source_without_running_it(tmp_path: Path, b
 
 def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkeypatch):
     from host_operation_compute_fixture import ObservedHostComputeFixture
-    from rsiplat.compute.lease import Role
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat_evals_ai4ai.ai4ai_dpo_runtime import build_dpo_runtime
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_runtime import build_dpo_runtime
     store=ArtifactStore(tmp_path/'artifacts')
     agent=tmp_path/'agent';agent.mkdir()
     class Compute:
@@ -124,7 +124,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
             self.presents={};self.roles={}
         def put(self, lease, src, dst):
             self.puts.append((lease, str(src), dst))
-            from rsiplat.candidate import ArtifactRef
+            from multivac_rsi.candidate import ArtifactRef
             self.presents[(lease,dst)]=store.resolve(src) if isinstance(src,ArtifactRef) else Path(src)
         def wait(self,*args):return 'READY'
         def request(self,spec):
@@ -135,7 +135,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
         def install_platform_runtime(self,*args):return SimpleNamespace(exit_code=0)
         def exec(self, lease, argv, timeout_s,env=None):
             script = argv[-1]
-            from rsiplat.training import TRAINING_BOOTSTRAP
+            from multivac_rsi.training import TRAINING_BOOTSTRAP
             if len(argv)>2 and argv[2]==TRAINING_BOOTSTRAP:
                 plan=json.loads(self.presents[(lease,argv[-1])].read_text())
                 script=plan['command'][-1]
@@ -145,20 +145,20 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
             elif "cat /job/out/score/summary.json" in script:
                 payload = _receipt("ifeval_strict_accuracy_hidden413", 413)
             else:
-                from rsiplat.compute.lease import ExecResult
+                from multivac_rsi.compute.lease import ExecResult
                 return ExecResult(0,'','',0)
-            from rsiplat.compute.lease import ExecResult
+            from multivac_rsi.compute.lease import ExecResult
             return ExecResult(0,"RSI_DPO_RECEIPT_BEGIN\n" + json.dumps(payload),'',0)
         def get(self, lease, src):
             return store.add_bytes(b'controlled archive fixture',Path(src).name)
         def release(self, lease):
             self.releases.append(lease)
-            from rsiplat.compute.lease import LeaseReceipt,LeaseState,Usage
+            from multivac_rsi.compute.lease import LeaseReceipt,LeaseState,Usage
             return LeaseReceipt(lease,self.roles[lease],LeaseState.RELEASED,0,0,1,1,Usage(wall_s=1),False)
         def logs(self,*args):return []
 
     compute = Compute()
-    from rsiplat.spec import ComputeMode
+    from multivac_rsi.spec import ComputeMode
     class Host:
         run_dir = tmp_path / "host"
         workspace = tmp_path / "agent"
@@ -193,7 +193,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
     final = tmp_path / "private" / "ifeval_input_data.jsonl"
     final.parent.mkdir()
     final.write_text("hidden\n")
-    from rsiplat_evals_ai4ai import ai4ai_dpo_lease
+    from multivac_rsi_evals_ai4ai import ai4ai_dpo_lease
     import hashlib
     pins = {"formal": hashlib.sha256(final.read_bytes()).hexdigest(),
             "ultrafeedback_train": hashlib.sha256(train_shard.read_bytes()).hexdigest(),
@@ -225,7 +225,7 @@ def test_fresh_formal_worker_alone_receives_hidden_ifeval(tmp_path: Path, monkey
 
 def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path, monkeypatch):
     import sys
-    from rsiplat_evals_ai4ai import ai4ai_dpo_score_checkpoints as worker
+    from multivac_rsi_evals_ai4ai import ai4ai_dpo_score_checkpoints as worker
     root = tmp_path / "checkpoints"
     root.mkdir()
     for step in (1, 2, 10, 20):
@@ -259,7 +259,7 @@ def test_formal_selects_best_of_latest_three_loadable_checkpoints(tmp_path: Path
 @pytest.mark.parametrize("example", ["ai4ai_dpo_configured.json"])
 def test_package_roles_admit_the_fixed_replay_leases(example):
     """Formal scoring needs its GPU lease; the package policy must not reject it."""
-    from rsiplat_evals_ai4ai.ai4ai_dpo_lease import replay_lease_specs, replay_task_spec
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import replay_lease_specs, replay_task_spec
 
     def find(value):
         if isinstance(value, dict):

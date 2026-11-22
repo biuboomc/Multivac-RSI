@@ -1,7 +1,7 @@
 """last_result names where reference metrics live instead of a bare refusal."""
 from types import SimpleNamespace
 import pytest
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
 
 
 def _broker(references):

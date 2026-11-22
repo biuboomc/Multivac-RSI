@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from rsiplat.compute import scp_profile as profile
-from rsiplat.compute.backend import (
+from multivac_rsi.compute import scp_profile as profile
+from multivac_rsi.compute.backend import (
     BackendError,
     BackendObservationError,
     BackendState,
@@ -18,10 +18,10 @@ from rsiplat.compute.backend import (
     ResolvedLease,
     TransferCancelled,
 )
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.device_runtime import ComputeDeviceRuntime, RuntimeBackend
-from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
-from rsiplat.compute.scp_profile import ProtocolError
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.device_runtime import ComputeDeviceRuntime, RuntimeBackend
+from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.compute.scp_profile import ProtocolError
 
 # SCP-Lab v0.1 base objects, transcribed (required fields and closed roots only).
 _UPSTREAM_DESCRIPTOR = {
@@ -276,7 +276,7 @@ def test_journal_ignores_torn_last_line(backend, tmp_path):
 
 
 def test_copy_reports_progress_and_cancels_cleanly(runtime, tmp_path, monkeypatch):
-    import rsiplat.compute.backends.local as local
+    import multivac_rsi.compute.backends.local as local
 
     monkeypatch.setattr(local, "_CHUNK", 1024)
     handle = _provision(runtime)

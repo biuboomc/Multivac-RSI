@@ -1,6 +1,6 @@
 """Configured quantities cannot carry lifecycle identity or policy privileges."""
 import pytest
-from rsiplat.compute.lease import LeaseSpec,Role
+from multivac_rsi.compute.lease import LeaseSpec,Role
 
 
 def test_resource_configuration_compiles_independent_lifecycle_identity():

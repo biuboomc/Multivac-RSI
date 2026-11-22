@@ -1,5 +1,5 @@
-from rsiplat.budget import Ledger
-from rsiplat.compute.retention_journal import RetentionJournal
+from multivac_rsi.budget import Ledger
+from multivac_rsi.compute.retention_journal import RetentionJournal
 import pytest
 
 

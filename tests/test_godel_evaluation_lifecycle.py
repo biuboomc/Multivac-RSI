@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.config_snapshot import thaw_json
-from rsiplat_evals_solvers.godel_evaluation import register_godel_evaluation
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi_evals_solvers.godel_evaluation import register_godel_evaluation
 
 
 def protocol():
@@ -20,7 +20,7 @@ def target(fingerprint):
             "split": "validation", "candidate_kind": "source_solver", "feedback": "aggregate",
             "metrics": [{"id": "gpqa_accuracy"}, {"id": "drop_f1"}],
             "evaluator_runtime": {"fingerprint": fingerprint}, "execution_mode": "async",
-            "backend_api_version": "rsiplat.evaluation_backend.v1"}
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1"}
 
 
 def test_one_source_reports_two_metrics_and_keeps_row_receipts_private(tmp_path):
@@ -73,7 +73,7 @@ def test_invalid_contract_rejected_before_runner(change):
     {"status": "partial"}, {"repeats": {"gpqa": 5, "drop": 1}},
 ])
 def test_partial_mismatched_and_nonfinite_receipts_cannot_complete(tmp_path, change):
-    from rsiplat_evals_solvers.godel_evaluation import GodelEvaluationAdapter
+    from multivac_rsi_evals_solvers.godel_evaluation import GodelEvaluationAdapter
     source = tmp_path / "solver.py"
     source.write_text("def solve(task, model_call): return 'A'\n")
     raw = {"status": "passed", "solver_sha256": __import__("hashlib").sha256(source.read_bytes()).hexdigest(),

@@ -2,12 +2,12 @@
 # Reproduce HEVAL/Host path for real RSIBench-Data task gpqa_004.
 #
 # BOUNDARY: Input = RSIBench-Data task entry (stem/gold/solve.sh+test.sh);
-# execution + scoring = our platform HEVAL Host boundary (rsiplat.heval).
+# execution + scoring = our platform HEVAL Host boundary (multivac_rsi.heval).
 # This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner
 # reimplementation. Official E2B is NOT required.
 # See docs/RSIBENCH_TASK_REPRO.md.
 #
-# Proven path only: rsiplat.heval (Host) + local Harbor verifier contrast.
+# Proven path only: multivac_rsi.heval (Host) + local Harbor verifier contrast.
 # Does NOT call E2B / Tinker / Harbor cloud / any paid API.
 # Does NOT run stub_gpqa_mini. Does not invent sandbox model scores.
 #
@@ -84,8 +84,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from rsiplat.compute.lease import Requester
-from rsiplat.heval import HevalAccessDenied, HevalService
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.heval import HevalAccessDenied, HevalService
 
 ROOT, RSIBENCH_DATA, TASK_DIR_S, EVIDENCE_DIR_S, OUT_DIR_S = map(Path, sys.argv[1:6])
 TASK_DIR = TASK_DIR_S
@@ -159,7 +159,7 @@ profile = {
         "agent_scaffold": "rsibench-data-gpqa-terminal-agent",
         "checker": (
             "Harbor GPQA Diamond exact answer-file verifier (letter A-D) "
-            "+ rsiplat.heval exact-match projection"
+            "+ multivac_rsi.heval exact-match projection"
         ),
         "max_steps": 200,
         "timeout_sec": 3600,
@@ -253,11 +253,11 @@ keys = {
 }
 
 summary = {
-    "schema": "rsiplat.eval_contract.smoke.v1",
+    "schema": "multivac_rsi.eval_contract.smoke.v1",
     "replay": True,
     "boundary": (
         "BOUNDARY: Input = RSIBench-Data task entry (stem/gold/solve.sh+test.sh); "
-        "execution + scoring = our platform HEVAL Host boundary (rsiplat.heval). "
+        "execution + scoring = our platform HEVAL Host boundary (multivac_rsi.heval). "
         "This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner "
         "reimplementation. Official E2B is NOT required."
     ),
@@ -271,7 +271,7 @@ summary = {
         "dataset_path": "benchmarks/gpqa_diamond/datasets/seed23_random_100/gpqa_004",
         "NOT": "stub_gpqa_mini synthetic",
     },
-    "path_used": "rsiplat.heval (Host) — NOT Harbor/E2B runner",
+    "path_used": "multivac_rsi.heval (Host) — NOT Harbor/E2B runner",
     "observe_contrast": {
         "att-correct": {
             "answers": {TASK_ID: gold},
@@ -290,7 +290,7 @@ summary = {
         "missing": v_missing,
     },
     "isolation": {
-        "module": "rsiplat.heval",
+        "module": "multivac_rsi.heval",
         "agent_open_denied": agent_denied,
         "agent_result": agent_result,
         "agent_task_view_stem_ids": [s.get("id") for s in task_view.get("stems", [])],

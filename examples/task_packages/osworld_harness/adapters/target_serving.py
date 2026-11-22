@@ -21,7 +21,7 @@ split its final arms use, with every task of both pinned in one fingerprint.
 
 ``rsibench_gpqa_weights`` is the precedent for leasing and serving a model
 inside an evaluation; the readiness and model-listing checks here are
-:class:`rsiplat.driver_services.vllm.ManagedVllmService`'s, including the one
+:class:`multivac_rsi.driver_services.vllm.ManagedVllmService`'s, including the one
 fact that cost ``v02lora-chain-20261117a`` a whole readiness window -- a LoRA
 card may report ``max_model_len: null``, which states no bound of its own
 rather than a different one.
@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from rsiplat.failure_text import declare_secret_names
+from multivac_rsi.failure_text import declare_secret_names
 
 from .runner import TaskSpec, load_task_profile, parse_task, task_input_manifest
 
@@ -61,7 +61,7 @@ _ADDRESS_PROBE = "import socket;print(socket.gethostbyname(socket.gethostname())
 
 #: The Host-side variable holding the key of the target served right now.
 #:
-#: vLLM binds every interface (``rsiplat.serve.DEFAULT_VLLM_BIND_HOST`` is
+#: vLLM binds every interface (``multivac_rsi.serve.DEFAULT_VLLM_BIND_HOST`` is
 #: ``0.0.0.0``) and the URL handed to the proxy is the lease's cluster-routable
 #: address, because the two consumers -- this controller's readiness poll and
 #: the Host-owned metered proxy -- run on the control host while the server
@@ -81,11 +81,11 @@ TARGET_KEY_ENV = "RSI_OSWORLD_TARGET_API_KEY"
 TARGET_KEY_SERVER_ENV = "VLLM_API_KEY"
 
 
-def rsiplat_file() -> str:
-    """Where rsiplat is on the Host, for the files a lease needs shipped."""
-    import rsiplat
+def multivac_rsi_file() -> str:
+    """Where multivac_rsi is on the Host, for the files a lease needs shipped."""
+    import multivac_rsi
 
-    return rsiplat.__file__
+    return multivac_rsi.__file__
 
 
 #: The vLLM flag that sets the chat template's defaults for every request.
@@ -174,8 +174,8 @@ class ServeSettings:
     environment: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        from rsiplat.agent_cpu import assert_image_digest_pinned
-        from rsiplat.driver_services.vllm import RESERVED_SERVER_ARGS, RESERVED_WITH_ADAPTER
+        from multivac_rsi.agent_cpu import assert_image_digest_pinned
+        from multivac_rsi.driver_services.vllm import RESERVED_SERVER_ARGS, RESERVED_WITH_ADAPTER
 
         object.__setattr__(self, "image", assert_image_digest_pinned(self.image))
         if not isinstance(self.served_model, str) or not self.served_model.strip():
@@ -214,8 +214,8 @@ class ServeSettings:
                              "plugin's to set, and it may not travel in a command line")
         for owned in ("TRITON_CACHE_MANAGER", "PYTHONPATH"):
             if owned in environment:
-                # Naming the rsiplat-qualified cache manager here is what made
-                # vLLM exit during startup: a serving image has no rsiplat. The
+                # Naming the multivac-rsi-qualified cache manager here is what made
+                # vLLM exit during startup: a serving image has no multivac_rsi. The
                 # plugin ships the module as a file and names it itself.
                 raise ValueError("a served OSWorld target's " + owned + " is the plugin's to set, "
                                  "because the module it names travels into the lease as a file")
@@ -238,20 +238,20 @@ class ServeSettings:
 
 
 #: The platform's Triton cache manager, shipped into a serving lease as a file
-#: the way ``rsiplat.trainers.trl`` ships it into a training unit. A Landlock
+#: the way ``multivac_rsi.trainers.trl`` ships it into a training unit. A Landlock
 #: ABI 1 worker refuses a rename between two directories inside one writable
 #: root, and Triton renames out of a per-process temp directory into the cache
 #: directory, so a compile inside the server dies at
 #: ``OSError: [Errno 18] Invalid cross-device link``.
 #:
 #: It travels as a file, under the module name the inferencers use, because a
-#: serving image is a plain vLLM image with no rsiplat in it: naming
-#: ``rsiplat.runtime_adapters.triton_atomic`` here made vLLM exit 1 after 15s
-#: with ``ModuleNotFoundError: No module named 'rsiplat'`` -- its architecture
+#: serving image is a plain vLLM image with no multivac_rsi in it: naming
+#: ``multivac_rsi.runtime_adapters.triton_atomic`` here made vLLM exit 1 after 15s
+#: with ``ModuleNotFoundError: No module named 'multivac_rsi'`` -- its architecture
 #: inspection runs a subprocess, and Triton's import of the cache manager
 #: failed there, which reads as "Model architectures ... failed to be
 #: inspected". Measured 2026-11-19.
-_TRITON_COMPAT = Path(rsiplat_file()).parent / "runtime_compat" / "triton_cache.py"
+_TRITON_COMPAT = Path(multivac_rsi_file()).parent / "runtime_compat" / "triton_cache.py"
 TRITON_COMPAT_TARGET = "/job/triton_same_directory.py"
 TRITON_COMPAT_DIR = "/job"
 TRITON_CACHE_MANAGER = "triton_same_directory:SameDirectoryFileCacheManager"
@@ -266,7 +266,7 @@ def weights_form(path: Path) -> tuple[str, int | None]:
     slots at a rank from a fixed set.
     """
     if (path / "adapter_config.json").is_file() and not (path / "config.json").is_file():
-        from rsiplat.self_iteration import validate_adapter
+        from multivac_rsi.self_iteration import validate_adapter
 
         return "adapter", int(validate_adapter(path)["rank"])
     if not (path / "config.json").is_file():
@@ -280,9 +280,9 @@ def weights_form(path: Path) -> tuple[str, int | None]:
 def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
                rank: int | None, environment: Mapping[str, str]) -> list[str]:
     """The serving command for these weights: alone, or with an adapter over them."""
-    from rsiplat.driver_services.contract import environment_argv
-    from rsiplat.driver_services.vllm import lora_rank
-    from rsiplat.serve import build_vllm_serve_argv
+    from multivac_rsi.driver_services.contract import environment_argv
+    from multivac_rsi.driver_services.vllm import lora_rank
+    from multivac_rsi.serve import build_vllm_serve_argv
 
 
     name = settings.served_model
@@ -413,7 +413,7 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         # vLLM allocates LoRA slots from a fixed set of ranks. Asking it for a
         # rank outside that set fails after the card is held and the base
         # checkpoint is copied in, so the rank is checked before the lease.
-        from rsiplat.driver_services.vllm import lora_rank
+        from multivac_rsi.driver_services.vllm import lora_rank
 
         lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank)
         if settings.max_lora_rank is not None and rank > settings.max_lora_rank:
@@ -444,7 +444,7 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
                                image=settings.image, timeout_s=settings.execution_timeout_s,
                                wait=False)
     try:
-        from rsiplat.compute.readiness import wait_compute_ready
+        from multivac_rsi.compute.readiness import wait_compute_ready
 
         wait_compute_ready(compute, lease, settings.queue_timeout_s)
         probe = compute.connect_exec(lease, ["python3", "-c", _GPU_PROBE], timeout_s=120)
@@ -527,8 +527,8 @@ def session_endpoint(host, driver: Mapping[str, object], transport: Mapping[str,
                      base_url: str | None = None, model: str | None = None, purpose: str,
                      compute=None, lease=None):
     """The metered endpoint a unit reaches, over an external target or a served one."""
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import budgeted_endpoint
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import budgeted_endpoint
 
     from .runner import DriverEndpoint
 

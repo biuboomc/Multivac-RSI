@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.self_iteration import validate_harness
+from multivac_rsi.self_iteration import validate_harness
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = {name: ROOT / "examples/run_configs" / ("aisle_%s_self_harness.json" % name)
@@ -121,7 +121,7 @@ def test_an_agent_with_no_image_tool_is_left_no_image_channel(name):
     one -- the solver-program run needs it -- so the harness run has to decline
     it by name, which is also what keeps the preflight consistent.
     """
-    from rsiplat.observation import load_package_declaration, parse_run_section, resolve_plan
+    from multivac_rsi.observation import load_package_declaration, parse_run_section, resolve_plan
     config = load(name)
     package = (CONFIGS[name].parent / config["package"]).resolve()
     declaration = load_package_declaration(package, json.loads((package / "manifest.json").read_text()))
@@ -171,7 +171,7 @@ def test_evaluated_sessions_have_serving_capacity_and_time(name):
     # validation sessions: when the worker's warm-up (300 s) fails it runs the
     # first session alone and then the rest, so two four-hour sessions can run
     # back to back (review of d3dcc8d6, 2026-11-19).
-    from rsiplat_evals_harness_support.dsh_harness_worker import WARM_TIMEOUT_S
+    from multivac_rsi_evals_harness_support.dsh_harness_worker import WARM_TIMEOUT_S
     for deadline in per_split.values():
         assert session["execution_timeout_s"] >= WARM_TIMEOUT_S + 2 * deadline + 1800
     assert session["environment"]["RSI_MAX_TOKENS"] == "32768"

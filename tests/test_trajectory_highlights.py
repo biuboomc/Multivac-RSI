@@ -7,7 +7,7 @@ depends on where it was opened.
 
 from __future__ import annotations
 
-from rsiplat.run_facts import FIELD_CHARS, NOTABLE, highlights
+from multivac_rsi.run_facts import FIELD_CHARS, NOTABLE, highlights
 
 
 def test_an_agents_own_words_come_before_its_identifiers():

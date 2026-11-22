@@ -11,12 +11,12 @@ import subprocess
 import sys
 import time
 
-from rsiplat.compute.execution import ExecutionRequest
-from rsiplat.compute.execution_admission import DurableExecutionAdmission
-from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget
-from rsiplat.compute.worker_control import WorkerControlServer
-from rsiplat.compute.worker_control_ssh import SshWorkerControlClient
-from rsiplat.compute.worker_supervisor import WorkerExecutionSupervisor
+from multivac_rsi.compute.execution import ExecutionRequest
+from multivac_rsi.compute.execution_admission import DurableExecutionAdmission
+from multivac_rsi.compute.ssh_channel import SshSessionChannel, SshTarget
+from multivac_rsi.compute.worker_control import WorkerControlServer
+from multivac_rsi.compute.worker_control_ssh import SshWorkerControlClient
+from multivac_rsi.compute.worker_supervisor import WorkerExecutionSupervisor
 
 
 def serve(root):

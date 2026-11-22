@@ -5,7 +5,7 @@
 ```text
 ┌─────────────────────────────────────────────┐
 │ Host / platform                             │
-│  rsiplat.heval.HevalService (Requester.HOST)│
+│  multivac_rsi.heval.HevalService (Requester.HOST)│
 │  → eval_contract.EvalSession (gold, traj)   │
 │  → Role.HEVAL leases (sealed mounts)        │
 └──────────────────┬──────────────────────────┘
@@ -20,8 +20,8 @@
 └─────────────────────────────────────────────┘
 ```
 
-`rsiplat.heval` is the sealed outer-loop eval entry. It wraps the local
-RSIBench-shaped stub in `rsiplat.eval_contract` and may only be opened or
+`multivac_rsi.heval` is the sealed outer-loop eval entry. It wraps the local
+RSIBench-shaped stub in `multivac_rsi.eval_contract` and may only be opened or
 driven with `Requester.HOST`. Agent tool surface, AgentGate, and harness
 main loop must not call the scorer, read official answers/keys, or request
 `Role.HEVAL`.
@@ -58,8 +58,8 @@ Auditable full trajectories remain under the Host `run_dir` (smoke:
 Only Host/platform:
 
 ```python
-from rsiplat.heval import HevalService
-from rsiplat.compute.lease import Requester
+from multivac_rsi.heval import HevalService
+from multivac_rsi.compute.lease import Requester
 
 svc = HevalService.open(profile, run_dir, requester=Requester.HOST)
 obs = svc.run_observe(attempt_id, answers=...)   # or stub_correct=
@@ -73,7 +73,7 @@ Or `host.heval()` on a live `Host`. Passing `Requester.AGENT` raises
 ## Local stub only
 
 No Tinker / E2B / Harbor / paid keys / new GPU jobs. Profile:
-`src/rsiplat/eval_profiles/stub_gpqa_mini.json` (test/fixture only — **not** a `Host.bind_eval_session` / `Host.heval` default; pass an explicit profile).
+`src/multivac_rsi/eval_profiles/stub_gpqa_mini.json` (test/fixture only — **not** a `Host.bind_eval_session` / `Host.heval` default; pass an explicit profile).
 
 ## Tests / smoke
 
@@ -89,7 +89,7 @@ Proof points: `test_heval_service_init_rejects_agent_requester`,
 
 ## Task configuration package — agent-visible vs Host-only
 
-Entry: `rsiplat.task_package.load_task_package(<dir|manifest.json>)`.
+Entry: `multivac_rsi.task_package.load_task_package(<dir|manifest.json>)`.
 Example fixture: `tests/fixtures/task_packages/explicit_control/`
 (demo: `examples/task_packages/demo_control/`).
 
@@ -119,18 +119,18 @@ There is **no** implicit GPQA / MiniCPM / model default.
 
 ### ScoreBackend thin protocol
 
-Module: `rsiplat.eval_backends` (`ScoreBackend` Protocol +
+Module: `multivac_rsi.eval_backends` (`ScoreBackend` Protocol +
 `resolve_score_backend` / `register_score_backend`).
 Plugin slots (fixtures / thin shells, **not** Host defaults):
 `harbor`, `lm_eval`, `opencompass`, `ai4ai_formal`, `fake`, `workroot_stub`.
-Implementations live in the evaluation plugin distributions under `plugins/` (for example `rsiplat_evals_rsibench`, `rsiplat_evals_posttrain`).
+Implementations live in the evaluation plugin distributions under `plugins/` (for example `multivac_rsi_evals_rsibench`, `multivac_rsi_evals_posttrain`).
 
 EvalBroker orchestrates / isolates / projects; scoring is external.
 Fake backend rejects agent `profile_path`; gold never enters trajectories.
 
 ### Monitor rules (config-driven)
 
-`rsiplat.monitor.MonitorRuleSet` / `load_monitor_rules`.
+`multivac_rsi.monitor.MonitorRuleSet` / `load_monitor_rules`.
 Minimal defaults: forbid eval-path leak markers + distill-stronger phrases.
 Task Spec / task package `monitor_rules.json` may override or extend.
 No hard-coded task/benchmark names in the default rule set.

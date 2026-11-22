@@ -25,8 +25,8 @@ import pytest
 
 from test_python_method_training import method_task  # noqa: F401  (fixture)
 
-from rsiplat.training import TRAINING_BOOTSTRAP, TrainingPlan
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.training import TRAINING_BOOTSTRAP, TrainingPlan
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 @pytest.fixture

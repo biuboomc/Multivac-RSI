@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.task_package import load_task_package
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.task_package import load_task_package
 from conftest import make_task
 
 
@@ -16,7 +16,7 @@ def test_package_resume_preserves_context_and_cumulative_budget(tmp_path, missin
     (root/'manifest.json').write_text(json.dumps({
         'schema_version':'1.0.0','task_spec':'task.json','opening_brief_text':'Research a code candidate.',
         'evaluation_config':{'config_id':'fixture','benchmark':'fixture','ownership':'agent_owned',
-            'targets':[{'id':'main','adapter':'command','backend_api_version':'rsiplat.evaluation_backend.v1','modality':'agent','suite':'fixture',
+            'targets':[{'id':'main','adapter':'command','backend_api_version':'multivac_rsi.evaluation_backend.v1','modality':'agent','suite':'fixture',
                         'candidate_kind':'code','feedback':'aggregate',
                         'metrics':[{'id':'score','direction':'maximize'}],
                         'evaluator_runtime':{'fingerprint':'fixture@1','command':['python','-c','pass']}}]}}))

@@ -1,7 +1,7 @@
 """The served target answers only the Host that started it.
 
-``rsiplat.serve.DEFAULT_VLLM_BIND_HOST`` is ``0.0.0.0`` and nothing in
-``rsiplat.serve`` has ever passed ``--api-key``, so an OSWorld target was a
+``multivac_rsi.serve.DEFAULT_VLLM_BIND_HOST`` is ``0.0.0.0`` and nothing in
+``multivac_rsi.serve`` has ever passed ``--api-key``, so an OSWorld target was a
 vLLM on a routable cluster address that asked for no credential: anyone who
 could reach it could spend our cards and query the candidate adapter. Found by
 review of the Harbor lane, which serves the same way; the harness and weights
@@ -258,7 +258,7 @@ def test_the_receipt_says_the_target_was_authenticated_and_names_no_value(tmp_pa
 
 def test_the_key_is_declared_so_the_platform_redacts_it_by_value(tmp_path, monkeypatch):
     """``failure_text`` redacts by real value, keyed on declared variable names."""
-    from rsiplat import failure_text
+    from multivac_rsi import failure_text
 
     host, _ = served(tmp_path, monkeypatch)
     with serving.served_target(host, settings(), full_checkpoint(tmp_path / "base")):
@@ -275,7 +275,7 @@ def built_spec(monkeypatch, **endpoint_args):
     """The driver spec ``session_endpoint`` hands the budgeted proxy."""
     import contextlib
 
-    import rsiplat.driver_transport as transport_module
+    import multivac_rsi.driver_transport as transport_module
 
     captured = {}
 
@@ -319,7 +319,7 @@ def test_a_card_that_never_becomes_ready_is_still_released(tmp_path, monkeypatch
     was assigned -- and a job placed afterwards held a card nobody could
     release for its whole execution timeout, 8 h in this configuration.
     """
-    import rsiplat.compute.readiness as readiness
+    import multivac_rsi.compute.readiness as readiness
 
     host, _ = served(tmp_path, monkeypatch)
 
@@ -335,7 +335,7 @@ def test_a_card_that_never_becomes_ready_is_still_released(tmp_path, monkeypatch
 
 def test_the_round_waits_for_the_card_itself(tmp_path, monkeypatch):
     """Not inside request_deploy: the wait has to be where finally can see it."""
-    import rsiplat.compute.readiness as readiness
+    import multivac_rsi.compute.readiness as readiness
 
     host, _ = served(tmp_path, monkeypatch)
     seen = []

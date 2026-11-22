@@ -1,4 +1,4 @@
-# 部署指南：把 rsiplat 部署到你自己的环境
+# 部署指南：把 multivac_rsi 部署到你自己的环境
 
 本文写给负责部署的 AI Agent（人也可以照做）。目标是在一个私有环境里，从零把平台跑起来：
 写好站点配置，接上这个环境的算力接口和模型服务，必要时把其他设备注册进来，最后启动并观察
@@ -11,10 +11,10 @@
 
 1. **站点值不进仓库，也不进任何 checkout。** 存储根目录、主机地址、网关、镜像仓库、项目或
    计费组名称只写在**每台机器一份**的站点配置
-   `$XDG_CONFIG_HOME/rsiplat/site.json`（默认 `~/.config/rsiplat/site.json`，与
+   `$XDG_CONFIG_HOME/multivac-rsi/site.json`（默认 `~/.config/multivac-rsi/site.json`，与
    `credential_files` 指向的凭据文件放在一起）。提交的运行配置和配置片段只用 `{site:NAME}` 引用。
    放在 checkout 里曾经是默认做法，但 checkout 是一次性的（新 worktree、`git clean -xdf`、
-   冻结快照），于是一份配置变成了每个 checkout 一份并各自漂移；`rsiplat.site_profile.find_profiles`
+   冻结快照），于是一份配置变成了每个 checkout 一份并各自漂移；`multivac_rsi.site_profile.find_profiles`
    仍会读 checkout 里遗留的 `examples/sites/*.json`，但优先用机器那一份。
 2. **凭据不进仓库、不进命令行参数、不进日志。** 凭据文件的路径写在站点配置的 `credential_files` 里，
    启动器只把文件内容读进控制器进程的环境变量。不要 `echo` 凭据，不要把它们传给子命令的 argv。
@@ -51,19 +51,19 @@
 git clone <repo> && cd <repo>
 python -m venv .venv && . .venv/bin/activate
 pip install -e .[dev]
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata   # 生成 src/rsiplat.egg-info
+PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata   # 生成 src/multivac_rsi.egg-info
 python -m pytest
-rsiplat-run examples/run_configs/library_arc_cpu.json --check
+multivac-rsi-run examples/run_configs/library_arc_cpu.json --check
 ```
 
 **那一行 `snapshot_metadata` 不能省。** 一个刚 clone 出来的工作区没有
-`src/rsiplat.egg-info`（它是构建产物，而且在 `.gitignore` 里），缺了它平台一个
+`src/multivac_rsi.egg-info`（它是构建产物，而且在 `.gitignore` 里），缺了它平台一个
 entry point 都解析不出来，整条测试套件在收集阶段就中断、一个测试都跑不了（跳过中断
 那一个文件继续跑是 107 个失败），中断的样子像是代码坏了。它只读 `pyproject.toml`，
 不跑 setuptools，所以这台机器上 59.6.0 的 `setuptools` 不构成问题。两件事别做错：
 
 - 不要改用 `pip install -e .` 生成它，也不要 `pip install .`——非 editable 的那一份
-  会把源码复制进 site-packages，之后在任何目录 `import rsiplat` 都先命中它。
+  会把源码复制进 site-packages，之后在任何目录 `import multivac_rsi` 都先命中它。
 - 不要再用 `pip wheel --no-deps --no-build-isolation .`：这台机器的 `setuptools`
   是 59.6.0，读不到 `pyproject.toml` 的 `[project]` 段，会**静默**构建出
   `UNKNOWN-0.0.0`、不生成 egg-info、退出码 0。带着构建隔离的 `pip wheel` 本身是能
@@ -84,9 +84,9 @@ entry point 都解析不出来，整条测试套件在收集阶段就中断、�
 ## 3. 写站点配置
 
 ```bash
-mkdir -p ~/.config/rsiplat
-cp examples/sites/example.json ~/.config/rsiplat/site.json
-chmod 600 ~/.config/rsiplat/site.json
+mkdir -p ~/.config/multivac-rsi
+cp examples/sites/example.json ~/.config/multivac-rsi/site.json
+chmod 600 ~/.config/multivac-rsi/site.json
 ```
 
 每台机器一份，放在所有 checkout 之外；`examples/sites/*.json` 除模板外仍被 git 忽略且仍会被读到，
@@ -94,7 +94,7 @@ chmod 600 ~/.config/rsiplat/site.json
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `schema_version` | 是 | 固定 `rsiplat.site.v1`；出现未知字段会被拒绝 |
+| `schema_version` | 是 | 固定 `multivac_rsi.site.v1`；出现未知字段会被拒绝 |
 | `control_host` | 是 | worker 回连 Gate 与 Driver 代理的地址，填入配置里的 `REPLACE_WITH_CONTROL_HOST` |
 | `snapshots_root` / `runs_root` / `records_root` | 是 | 只读源码快照、运行目录、启动记录 |
 | `python` / `tmp_root` | 是 | 控制器解释器；控制器的临时目录 |
@@ -137,16 +137,16 @@ GPU 池的计费组）、`pypi_index_url` / `pypi_extra_index_urls` / `pypi_trus
 **完成标准**：
 
 ```bash
-python -c "from rsiplat.site_profile import load_site, machine_profile; load_site(machine_profile())"
-python -c "from rsiplat.site_profile import find_profiles; print(find_profiles('.')[1])"  # found
+python -c "from multivac_rsi.site_profile import load_site, machine_profile; load_site(machine_profile())"
+python -c "from multivac_rsi.site_profile import find_profiles; print(find_profiles('.')[1])"  # found
 git status --short examples/sites/   # 应该没有输出
 python3 scripts/site_leak_check.py   # 必须给出结论，不能说找不到配置
 ```
 
-没有站点值的机器（比如外部用户刚 clone 下来跑测试）不需要做任何事：`~/.config/rsiplat`
+没有站点值的机器（比如外部用户刚 clone 下来跑测试）不需要做任何事：`~/.config/multivac-rsi`
 不存在就说明这台机器不是部署机，检查会通过。已经是部署机、但配置找不到了，检查会**拒绝**
 而不是放行——这两种情况的区别就是那个目录在不在，而 checkout 做什么都改不了它。
-确实没有站点值却又有这个目录的机器，用 `touch ~/.config/rsiplat/no-site-profile` 明说。
+确实没有站点值却又有这个目录的机器，用 `touch ~/.config/multivac-rsi/no-site-profile` 明说。
 
 ### 3.1 装上推送前的防护
 
@@ -223,7 +223,7 @@ python3 scripts/site_leak_check.py /path/to/checkout --history <rev> --not --rem
 那样的 checkout 可以指一份：
 
 ```bash
-git config rsiplat.siteprofile /path/to/site.json
+git config multivac-rsi.siteprofile /path/to/site.json
 ```
 
 一个 checkout 若停在站点值清理之前的历史上，正确的做法是把它 rebase 到清理后的历史，
@@ -243,7 +243,7 @@ git config rsiplat.siteprofile /path/to/site.json
 ### 4.2 写一个新后端
 
 当你的环境是别的调度器（Slurm、Kubernetes、云厂商 API、自建 ssh 机器池、实验设备）时，实现
-`ComputeBackend` 协议（`src/rsiplat/compute/backend.py`）：
+`ComputeBackend` 协议（`src/multivac_rsi/compute/backend.py`）：
 
 | 方法 | 要求 |
 |---|---|
@@ -264,10 +264,10 @@ git config rsiplat.siteprofile /path/to/site.json
 - 声明不支持的网络、挂载、会话，网关直接拒绝请求，不换别的后端。
 - 被抢占时 `status()` 返回 `preempted`，网关把租约转为失败且不计费。
 
-在你自己的 Python 包里注册（不需要改 rsiplat）：
+在你自己的 Python 包里注册（不需要改 multivac_rsi）：
 
 ```toml
-[project.entry-points."rsiplat.backends"]
+[project.entry-points."multivac_rsi.backends"]
 my-cluster = "my_package.compute:backend_factory"
 ```
 
@@ -360,20 +360,20 @@ worker 与控制器之间应是受信网络，或由部署环境提供加密通�
 
 | 设备是什么 | 接入方式 | 注册位置 |
 |---|---|---|
-| 能执行命令、收发文件的机器或集群（GPU 服务器、云实例、边缘盒子） | `ComputeBackend`（第 4 节） | entry point `rsiplat.backends` |
-| 有状态的环境：模拟器、浏览器、机器人、实验仪器 | `EnvironmentAdapterBridge`：实现 `reset`、`observe`、`act`、`snapshot`、`restore`、`close` | `rsiplat.adapters`，名字 `environment/<name>` |
-| 部署和服务 target 模型的系统（vLLM、SGLang、托管端点、物理推理控制器） | `ModelServingAdapterBridge`：`deploy`、`health`、`infer`、`handover`、`stop` | `rsiplat.adapters`，名字 `serving/<name>` |
-| 评测系统（自定义 checker、lm-eval、Inspect、外部判分服务） | 评测后端（`evaluation_backend/<name>`），或带 Host 上下文的评测插件 | `rsiplat.adapters` 或 `rsiplat.task_evaluations` |
+| 能执行命令、收发文件的机器或集群（GPU 服务器、云实例、边缘盒子） | `ComputeBackend`（第 4 节） | entry point `multivac_rsi.backends` |
+| 有状态的环境：模拟器、浏览器、机器人、实验仪器 | `EnvironmentAdapterBridge`：实现 `reset`、`observe`、`act`、`snapshot`、`restore`、`close` | `multivac_rsi.adapters`，名字 `environment/<name>` |
+| 部署和服务 target 模型的系统（vLLM、SGLang、托管端点、物理推理控制器） | `ModelServingAdapterBridge`：`deploy`、`health`、`infer`、`handover`、`stop` | `multivac_rsi.adapters`，名字 `serving/<name>` |
+| 评测系统（自定义 checker、lm-eval、Inspect、外部判分服务） | 评测后端（`evaluation_backend/<name>`），或带 Host 上下文的评测插件 | `multivac_rsi.adapters` 或 `multivac_rsi.task_evaluations` |
 | 旧式 Agent 运行时（只有 `start`、`stop`、`run_turn`） | `HarnessAdapterBridge` | 平台内 harness 注册（`runner/engines.py`） |
-| 制品存储 | artifact 适配器：`freeze`、`fingerprint`、`store`、`restore` | `rsiplat.adapters`，名字 `artifact/<name>` |
-| 任务准备流程（准备数据、绑定 evaluator） | `TaskSetup`：`prepare_package`、`prepare_agent`、`bind_worker`、`close`，可选 `finalize` | `rsiplat.task_setups` |
-| 模型服务的部署管理 | Driver service | `rsiplat.driver_services` |
-| 模型请求上限的可信声明 | Driver bounds | `rsiplat.driver_bounds` |
+| 制品存储 | artifact 适配器：`freeze`、`fingerprint`、`store`、`restore` | `multivac_rsi.adapters`，名字 `artifact/<name>` |
+| 任务准备流程（准备数据、绑定 evaluator） | `TaskSetup`：`prepare_package`、`prepare_agent`、`bind_worker`、`close`，可选 `finalize` | `multivac_rsi.task_setups` |
+| 模型服务的部署管理 | Driver service | `multivac_rsi.driver_services` |
+| 模型请求上限的可信声明 | Driver bounds | `multivac_rsi.driver_bounds` |
 
-`rsiplat.adapters` 的 entry point 名字是 `kind/name`，例如：
+`multivac_rsi.adapters` 的 entry point 名字是 `kind/name`，例如：
 
 ```toml
-[project.entry-points."rsiplat.adapters"]
+[project.entry-points."multivac_rsi.adapters"]
 "evaluation_backend/my-evaluator" = "my_package.evaluation:backend_factory"
 "environment/my-robot" = "my_package.robot:environment_factory"
 ```
@@ -383,12 +383,12 @@ worker 与控制器之间应是受信网络，或由部署环境提供加密通�
 
 ### 设备与 Agent 怎样交互
 
-- **Agent 从不直接调用设备。** Agent 进程只能通过 AgentGate（`rsiplat lease request/wait/exec/put/get/release`、
+- **Agent 从不直接调用设备。** Agent 进程只能通过 AgentGate（`multivac-rsi lease request/wait/exec/put/get/release`、
   评测相关的 `eval.*` 操作）提出请求；请求经过 PolicyGateway 的权限、预算、能力检查后，才变成设备上的
   一次执行，并留下执行记录和 Monitor 审计。
 - **私有评测设备只对 Host 开放。** Agent 不能申请评测（HEVAL/JUDGE）角色的租约。
 - **直接 ssh 是运行配置里的显式授权。** 只有声明 `direct_ssh` 的后端、在访问策略允许的角色上，
-  Agent 才能用自己的每租约密钥 `rsiplat ssh <lease>`。见 [DIRECT_SSH.md](DIRECT_SSH.md)。
+  Agent 才能用自己的每租约密钥 `multivac-rsi ssh <lease>`。见 [DIRECT_SSH.md](DIRECT_SSH.md)。
 - **人和其他系统读状态用 Monitor。** Monitor 只读，只监听 127.0.0.1，用 ssh 隧道访问。
 - SCP-Lab 设备协议目前只在平台内部使用，还**没有**对外暴露 MCP/HTTP 接口；需要外部系统驱动设备时，
   先在设备 profile 的扩展设计里补上，不要绕过网关直接调用后端。
@@ -420,7 +420,7 @@ worker 与控制器之间应是受信网络，或由部署环境提供加密通�
 ```bash
 free -m                     # 多层栈每层一个控制器，内存按层数估算
 df -h RUNS_ROOT             # 低于站点 storage.min_free_bytes 会被拒绝
-python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
+python -m multivac_rsi.storage status --runs-root RUNS_ROOT --store STORE
 ```
 
 启动：
@@ -428,7 +428,7 @@ python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
 ```bash
 python scripts/launch_example.py <example> <run_id> --check-only
 python scripts/launch_example.py <example> <run_id> [--patch FRAGMENT ...]
-# 默认用本机 ~/.config/rsiplat/site.json；要指定别的才加 --site <路径>
+# 默认用本机 ~/.config/multivac-rsi/site.json；要指定别的才加 --site <路径>
 ```
 
 启动器把已提交的 HEAD 归档为只读快照（未提交的改动不会生效），绑定站点值，先做插件检查，再启动控制器。
@@ -438,18 +438,18 @@ python scripts/launch_example.py <example> <run_id> [--patch FRAGMENT ...]
 观察：
 
 ```bash
-rsiplat-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765
+multivac-rsi-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765
 ssh -L 8765:127.0.0.1:8765 CONTROL_HOST
 python scripts/attempt_curves.py RUNS_ROOT/<run_id> --csv curve.csv
 ```
 
 ### 8.1 网页控制台怎么暴露出来（三条路，平台本身不依赖任何一条）
 
-`rsiplat.runs --web` 只用标准库的 `http.server`：`src/` 里没有任何 jupyter、
+`multivac_rsi.runs --web` 只用标准库的 `http.server`：`src/` 里没有任何 jupyter、
 server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下面三条路决定的只是
 **谁能到达这个页面**，不是平台多了什么依赖。
 
-1. **SSH 端口转发（零服务）**。`python -m rsiplat.runs --web` 把页面挂在一个随机密串
+1. **SSH 端口转发（零服务）**。`python -m multivac_rsi.runs --web` 把页面挂在一个随机密串
    路径下，并把该写的 `LocalForward` 一行原样打印出来。没有任何额外组件，别人就算到得了
    这个端口也猜不到路径。
 2. **放在本机已有的反向代理后面**。加 `--web-behind-proxy`：它**只绑 127.0.0.1**
@@ -470,7 +470,7 @@ server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下
 `{port}` 的模板，固定路径的代理直接填那条路径的地址）；不填就只会
 说「挂在代理给这个端口的那个路径下」。
 
-回收：运行结束后，`python -m rsiplat.storage release|gc` 默认只输出计划，加 `--apply` 才执行
+回收：运行结束后，`python -m multivac_rsi.storage release|gc` 默认只输出计划，加 `--apply` 才执行
 （见 [STORAGE.md](STORAGE.md)）。在共享环境里，把计划交给负责人执行。
 
 **完成标准**：参考评测完成，Agent 至少提交一次评测并收到反馈，Monitor 里能看到轨迹，运行结束后
@@ -481,7 +481,7 @@ server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下
 按顺序推进，每一级都留下证据（命令输出、运行目录）：
 
 1. `pytest` 全部通过。
-2. `rsiplat-run <config> --check`，再加 `--check-plugins`。
+2. `multivac-rsi-run <config> --check`，再加 `--check-plugins`。
 3. 新后端的一致性测试。
 4. 单租约冒烟：申请 → 执行 → 拷贝 → 释放。
 5. 短运行：只做参考评测。
@@ -497,7 +497,7 @@ server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下
 | DSH `read_image` 报 "Unable to persist attachment" | 同上：附件存储跨目录硬链接被 ABI 1 拒绝；设 `RSI_DSH_FILE_TOOLS=shell_with_read` |
 | 离线 worker 里的库需要本地 TCP | 后端声明 `offline_loopback`，并在后端选项里显式开启 |
 | `unbound placeholders` 或 `needs the site profile's values.X` | 站点配置缺少某个字段或 `values` 名字 |
-| 启动被拒：`runs volume has … free bytes` | 可用空间低于站点下限；先查 `python -m rsiplat.storage status` |
+| 启动被拒：`runs volume has … free bytes` | 可用空间低于站点下限；先查 `python -m multivac_rsi.storage status` |
 | 运行用的是旧代码 | 启动器只归档已提交的 HEAD；先提交，再启动 |
 | 控制器机器内存不足 | 一次只启动一个运行或一个层栈，用 `free -m` 自查 |
 | worker 镜像里的平台版本与控制器不一致 | 同步 `docker/agent-runner/wheels/` 下的 wheel，或用 `agent.worker.runtime_source_root` 下发快照源码 |

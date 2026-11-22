@@ -1,12 +1,12 @@
 """The distribution metadata a source tree generates from its own pyproject.toml.
 
 A ``git archive`` snapshot and a fresh ``git worktree`` both lack
-``src/rsiplat.egg-info``, which is build output and git-ignored. Without it
-``importlib.metadata`` sees no ``rsiplat`` distribution in the tree, every
+``src/multivac_rsi.egg-info``, which is build output and git-ignored. Without it
+``importlib.metadata`` sees no ``multivac_rsi`` distribution in the tree, every
 entry-point group a run configuration selects from resolves to nothing, and the
 launch stops at its first check. Everything here is about that one file set
 being a function of the commit, because that is the only thing that tells it
-apart from the ``src/rsiplat.egg-info`` that was once written into a snapshot by
+apart from the ``src/multivac_rsi.egg-info`` that was once written into a snapshot by
 hand -- which ``scripts/launch_example.py`` refuses, and must keep refusing.
 
 The whole test suite was green while no snapshot could launch anything, so a
@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import snapshot_metadata
+from multivac_rsi import snapshot_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -68,9 +68,9 @@ def test_the_generated_entry_points_carry_every_declared_group_and_no_other():
     ``[project.entry-points."..."]`` count. That difference has been read as
     staleness; it is not, and this is where it is pinned.
 
-    The groups the platform reads but never declares -- ``rsiplat.adapters``,
-    ``rsiplat.backends``, ``rsiplat.harness_engines``,
-    ``rsiplat.layer_activations`` -- get no section. They are pure extension
+    The groups the platform reads but never declares -- ``multivac_rsi.adapters``,
+    ``multivac_rsi.backends``, ``multivac_rsi.harness_engines``,
+    ``multivac_rsi.layer_activations`` -- get no section. They are pure extension
     points for other distributions, and a generator that invented empty
     sections for them would become a second declaration of what this
     distribution ships.
@@ -82,11 +82,11 @@ def test_the_generated_entry_points_carry_every_declared_group_and_no_other():
                       if len(path) == 3 and path[:2] == ("project", "entry-points"))
     assert len(declared) == 6
     assert headers == sorted(declared + [snapshot_metadata.SCRIPTS_GROUP])
-    for undeclared in ("rsiplat.adapters", "rsiplat.backends", "rsiplat.harness_engines",
-                       "rsiplat.layer_activations"):
+    for undeclared in ("multivac_rsi.adapters", "multivac_rsi.backends", "multivac_rsi.harness_engines",
+                       "multivac_rsi.layer_activations"):
         assert undeclared not in headers
     # The role extras travel with the registration, brackets and all.
-    assert "layer = rsiplat.task_evaluations.layer:LayerEvaluation [selection]" in text
+    assert "layer = multivac_rsi.task_evaluations.layer:LayerEvaluation [selection]" in text
 
 
 def test_a_declared_group_with_no_entries_is_written_as_an_empty_section():
@@ -200,7 +200,7 @@ def test_a_tree_that_declares_no_distribution_generates_nothing(tmp_path):
 def test_this_checkout_carries_the_metadata_its_own_pyproject_generates():
     """A worktree with none of this fails roughly ninety tests on entry points.
 
-    ``python -m rsiplat.snapshot_metadata`` is what makes a fresh checkout
+    ``python -m multivac_rsi.snapshot_metadata`` is what makes a fresh checkout
     runnable. The ``pip wheel`` line that used to be the remedy still works
     here with build isolation on -- what fails silently, building
     ``UNKNOWN-0.0.0`` with no egg-info and exit status 0, is
@@ -272,21 +272,21 @@ def test_each_plugin_distribution_a_tree_carries_gets_its_own_metadata(tmp_path)
     a distribution whose metadata is generated beside the core's -- without
     naming any of them -- and a directory without a pyproject is not one."""
     tree = tmp_path / "tree"
-    (tree / "src" / "rsiplat").mkdir(parents=True)
+    (tree / "src" / "multivac_rsi").mkdir(parents=True)
     (tree / "pyproject.toml").write_text(
-        "[project]\nname = \"rsiplat\"\nversion = \"0.1.0\"\n", encoding="utf-8")
+        "[project]\nname = \"multivac-rsi\"\nversion = \"0.1.0\"\n", encoding="utf-8")
     plugin = tree / "plugins" / "someone-evals"
     (plugin / "lib" / "someone_evals").mkdir(parents=True)
     (plugin / "pyproject.toml").write_text(
         "[project]\nname = \"someone-evals\"\nversion = \"2.0\"\n\n"
-        "[project.entry-points.\"rsiplat.task_evaluations\"]\n"
+        "[project.entry-points.\"multivac_rsi.task_evaluations\"]\n"
         "someone = \"someone_evals.x:Y [scorer]\"\n\n"
         "[tool.setuptools.packages.find]\nwhere = [\"lib\"]\n", encoding="utf-8")
     (tree / "plugins" / "not-a-distribution").mkdir()
     files = snapshot_metadata.generated_files(tree)
-    assert "src/rsiplat.egg-info/PKG-INFO" in files
+    assert "src/multivac_rsi.egg-info/PKG-INFO" in files
     entry_points = files["plugins/someone-evals/lib/someone_evals.egg-info/entry_points.txt"].decode("utf-8")
-    assert "[rsiplat.task_evaluations]" in entry_points and "someone = someone_evals.x:Y [scorer]" in entry_points
+    assert "[multivac_rsi.task_evaluations]" in entry_points and "someone = someone_evals.x:Y [scorer]" in entry_points
     assert not any("not-a-distribution" in path for path in files)
     assert snapshot_metadata.write(tree)
     assert snapshot_metadata.shortfalls(tree) == []

@@ -11,14 +11,14 @@ import pytest
 
 from conftest import make_task
 from test_eval_broker_adapter import _external_package
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.host import Host
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.host import Host
 
 
 def _target(script):
-    return {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1",
+    return {"adapter": "command", "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "execution_mode": "async", "modality": "llm", "suite": "external", "candidate_kind": "code",
             "metrics": [{"id": "score"}], "feedback": "aggregate",
             "evaluator_runtime": {"command": [sys.executable, str(script), "{candidate}", "{receipt}"], "fingerprint": "eval@sha256:test"}}
@@ -118,13 +118,13 @@ def test_missing_lifecycle_capability_fails_during_configured_startup(tmp_path):
 
 
 def test_agent_cli_exposes_lifecycle_operations(tmp_path, monkeypatch, capsys):
-    from rsiplat.agent_cli import main
+    from multivac_rsi.agent_cli import main
     target = _target(_script(tmp_path, held=False))
     (tmp_path / "solver.py").write_text("0.9", encoding="utf-8")
     broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path, run_dir=tmp_path / "heval")
     host = Host.create(make_task(strict=False, train_gpu=0), LocalProcessBackend(tmp_path / "units"), tmp_path / "host")
     handler = AgentGateHandler(host.agent_context().compute, eval_broker=broker, gateway=host.gateway)
-    monkeypatch.setattr("rsiplat.agent_cli._call", lambda op, payload, **kw: handler.handle({"op": op, **payload}))
+    monkeypatch.setattr("multivac_rsi.agent_cli._call", lambda op, payload, **kw: handler.handle({"op": op, **payload}))
     try:
         assert main(["eval", "submit-attempt", "--kind", "code", "--path", "solver.py", "--async", "--rationale", "candidate", "--changed-surface", "solver"]) == 0
         aid = json.loads(capsys.readouterr().out)["attempt_id"]

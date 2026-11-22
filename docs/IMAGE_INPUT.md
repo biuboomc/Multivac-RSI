@@ -3,7 +3,7 @@
 How an image in the Agent's workspace reaches the model, and how it is metered.
 Image observations themselves (sources, channels, roles, visibility, sealing,
 the capability preflight) are the [observation module](OBSERVATION.md),
-`src/rsiplat/observation/`; this page is the half after staging.
+`src/multivac_rsi/observation/`; this page is the half after staging.
 
 ## Layers
 
@@ -109,7 +109,7 @@ Two engine-specific fixes came out of it:
 
 ### DSH under the lease boundary
 
-The rjob lease boundary (`rsiplat.compute.process_boundary`) runs on Landlock ABI 1, which refuses every
+The rjob lease boundary (`multivac_rsi.compute.process_boundary`) runs on Landlock ABI 1, which refuses every
 link or rename into another directory (EXDEV). DSH 0.1.5rc1 publishes by exactly that: `write`/`edit`
 from a sibling temp directory, and `read_image` by staging the image in `DSH_HOME/attachments/v1/tmp/`
 and hard-linking it to `attachments/v1/objects/<aa>/<sha256>`. `RSI_DSH_FILE_TOOLS` selects the composition:
@@ -159,7 +159,7 @@ image, and by default that home is `DSH_HOME`, the harness profile. On a lease t
 profile, so it belongs to the host uid, while the boundary runs the Agent as root with no capabilities.
 The first real run (`aisle-pka-smoke-20261117b`) lost its session that way: the first `read_image` made
 the profile 0700, the next session append failed with EACCES, and the native trace could not be
-exported. `shell_with_read` therefore points `attachment-local` at `<profile>/rsiplat-attachments`, which
+exported. `shell_with_read` therefore points `attachment-local` at `<profile>/multivac-rsi-attachments`, which
 the session's own process creates, and the policy module refuses `read_image` (changing nothing) if
 another uid owns the store's home. `native` mode still keeps the store in the profile, so a `native`
 session under the boundary that receives an image loses its profile the same way.
@@ -172,7 +172,7 @@ three turns, each `read_image` on a PNG and then `bash`, then the platform's nat
 | Store home | Turn 1 | Turns 2-3 | Profile after | Native trace export |
 |---|---|---|---|---|
 | the profile (before) | EACCES opening `session.v3.jsonl.zstd` | fail (profile unreadable) | 0700 | PermissionError |
-| `<profile>/rsiplat-attachments` | ok, image part sent | ok; 5 and 8 image parts (history) | 0777, unchanged | ok, 2 files |
+| `<profile>/multivac-rsi-attachments` | ok, image part sent | ok; 5 and 8 image parts (history) | 0777, unchanged | ok, 2 files |
 
 ### Which models a chat-completions engine can use on the site gateway
 

@@ -7,8 +7,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
 
 class JsonAccuracyEvaluator:

@@ -16,8 +16,8 @@
 | `miplib2017_primal` | MIP 原始启发式 | `mean_primal_gap`：MIPLIB primal gap | 120 s | 8 |
 | `iea37_wind_layout` | 风电场布局（Borssele） | `mean_aep_gap`：AEP 相对差距 | 300 s | 3 |
 
-它们共用 `solver-checker` 插件（`rsiplat_evals_solvers.solver_checker`，评测后端
-`rsiplat_evals_solvers.solver_checker_backend`），任务之间只差 run config 与 source 数据：
+它们共用 `solver-checker` 插件（`multivac_rsi_evals_solvers.solver_checker`，评测后端
+`multivac_rsi_evals_solvers.solver_checker_backend`），任务之间只差 run config 与 source 数据：
 
 - **候选**：目录 `solver/`，入口 `run.sh`，`candidate_kind=solver_program`，不得含链接，
   默认不超过 64 MB。摘要用 Broker 的 `payload_digest`，与回执的 `candidate_sha256` 一致。
@@ -50,10 +50,10 @@
 1. 下载并核验官方文件（包内脚本不下载任何东西）。
 2. `python3 examples/task_packages/<task>/prepare_source.py … --out <source>` 生成实例、checker、划分。
 3. 参考值：EPFL 与 MIPLIB 由 `prepare_source.py` 写入公开最优值；其余任务在任务镜像里用
-   baseline 求解：`python -m rsiplat_evals_solvers.solver_checker references --config … --source … --solver … --work …`。
-4. `python -m rsiplat_evals_solvers.solver_checker finalize <source> --references refs.json`
-   （`rsiplat_evals_solvers` 是评测插件发行包 `rsiplat-evals-solvers` 的包：装了它，或在 checkout 里用
-   `PYTHONPATH=src:plugins/rsiplat-evals-solvers/src`。）
+   baseline 求解：`python -m multivac_rsi_evals_solvers.solver_checker references --config … --source … --solver … --work …`。
+4. `python -m multivac_rsi_evals_solvers.solver_checker finalize <source> --references refs.json`
+   （`multivac_rsi_evals_solvers` 是评测插件发行包 `multivac-rsi-evals-solvers` 的包：装了它，或在 checkout 里用
+   `PYTHONPATH=src:plugins/multivac-rsi-evals-solvers/src`。）
    写 `references.json` 与 `SHA256SUMS` 并打印 digest，填进 run config 的
    `sources.data.files.SHA256SUMS`。
 5. 构建 `docker/cpu_tasks/<short>.Dockerfile`，推送，替换 run config 中的镜像 digest。

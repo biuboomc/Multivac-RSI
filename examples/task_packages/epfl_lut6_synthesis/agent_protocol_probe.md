@@ -22,7 +22,7 @@
 （都相对工作区根目录），而不是 `path`：
 
 ```
-rsiplat eval submit-attempt --level probe --kind solver_program \
+multivac-rsi eval submit-attempt --level probe --kind solver_program \
     --candidates scratch/cand_a --candidates scratch/cand_b
 ```
 

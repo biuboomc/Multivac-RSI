@@ -40,7 +40,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_levels import load_invocation_level
+from multivac_rsi.eval_levels import load_invocation_level
 
 REPO = Path(__file__).resolve().parents[1]
 RUN_CONFIGS = REPO / "examples" / "run_configs"
@@ -69,7 +69,7 @@ def roles(options):
     override any of them, so neither is written out here: a run that renamed a
     split would still be checked against its own names.
     """
-    from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation
+    from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
 
     declared = dict(options.get("evaluation", {}).get("options", {}))
     signature = inspect.signature(SolverCheckerEvaluation.__init__).parameters
@@ -146,10 +146,10 @@ def test_the_probe_session_is_opened_on_dev_not_on_the_run_target(name, monkeypa
     their own tests, and what is under test here is the merge in
     ``_open_probe_set`` together with the configuration feeding it.
     """
-    import rsiplat.eval_broker as eval_broker
-    import rsiplat.evaluation_runtime as evaluation_runtime
-    from rsiplat.task_package import load_task_package
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    import multivac_rsi.eval_broker as eval_broker
+    import multivac_rsi.evaluation_runtime as evaluation_runtime
+    from multivac_rsi.task_package import load_task_package
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
     package = load_task_package(PACKAGE)
     own_target = dict(package.host.run_intent.evaluation)
@@ -192,7 +192,7 @@ def test_a_dev_row_is_never_a_validation_or_test_row():
     belongs to exactly one split. Were that not enforced, a ``dev`` probe could
     be measuring gate rows under another name.
     """
-    from rsiplat.task_evaluation import load_task_evaluation
+    from multivac_rsi.task_evaluation import load_task_evaluation
 
     evaluation = options_of("val_epfl6_rsihub.json")["evaluation"]
     options = dict(evaluation["options"])

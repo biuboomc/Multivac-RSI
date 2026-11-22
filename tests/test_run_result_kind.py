@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.run_result import KIND_OF, _kind
+from multivac_rsi.run_result import KIND_OF, _kind
 
 
 def test_a_weights_selection_without_provenance_is_weights(tmp_path):
@@ -41,9 +41,9 @@ def test_an_unknown_or_missing_kind_is_unknown_not_harness(tmp_path, attempt_kin
 
 def test_the_mapping_covers_every_candidate_kind_the_platform_and_plugins_declare():
     """A new candidate kind must be mapped here, not fall through to a default."""
-    from rsiplat.task_evaluations.layer import CANDIDATE_KIND as LAYER
-    from rsiplat_evals_harbor.harbor_harness_backend import CANDIDATE_KIND as HARBOR_HARNESS
-    from rsiplat_evals_solvers.plan_harness_backend import CANDIDATE_KIND as PLAN_HARNESS
+    from multivac_rsi.task_evaluations.layer import CANDIDATE_KIND as LAYER
+    from multivac_rsi_evals_harbor.harbor_harness_backend import CANDIDATE_KIND as HARBOR_HARNESS
+    from multivac_rsi_evals_solvers.plan_harness_backend import CANDIDATE_KIND as PLAN_HARNESS
     declared = {LAYER, HARBOR_HARNESS, PLAN_HARNESS, "weights", "final_model", "solver_program",
                 "source_patch", "source_solver", "code", "answers", "checked_plans"}
     assert declared <= set(KIND_OF)
@@ -57,14 +57,14 @@ def test_the_result_names_both_the_family_and_the_attempt_kind_the_gate_used():
     said ``harness`` with nothing relating them. The result now carries the
     attempt kind beside its family, and ``KIND_OF`` is the relation.
     """
-    from rsiplat_evals_harbor.harbor_harness_backend import CANDIDATE_KIND
+    from multivac_rsi_evals_harbor.harbor_harness_backend import CANDIDATE_KIND
     assert KIND_OF[CANDIDATE_KIND] == "harness" and CANDIDATE_KIND == "agent_harness"
     for attempt_kind, family in KIND_OF.items():
         assert _kind(Path("."), {}, attempt_kind) == family
 
 
 def test_a_derived_result_relates_its_candidate_kind_to_the_attempt_kind(tmp_path):
-    from rsiplat.run_result import derive_result
+    from multivac_rsi.run_result import derive_result
     run = tmp_path / "run-id"
     (run / "control").mkdir(parents=True)
     (run / "control/monitor_result.json").write_text(json.dumps(
@@ -85,7 +85,7 @@ def test_a_receipt_summary_carries_the_mechanism_that_produced_the_score(tmp_pat
     with no record, anywhere a reader would look, that both numbers came from a
     harness rendered into the task statement.
     """
-    from rsiplat.run_result import _Paths, _receipt
+    from multivac_rsi.run_result import _Paths, _receipt
     receipt = tmp_path / "receipt.json"
     receipt.write_text(json.dumps({"evaluator_fingerprint": "harbor@sha256:ab", "metrics": {"accuracy": 0.267},
                                    "metadata": {"split": "full_30_2026", "delivery": "system_prompt",

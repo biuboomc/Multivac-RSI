@@ -14,13 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_runtime import default_evaluation_registry
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.plugin_reference import resolve
 
-GROUP = "rsiplat.adapters"
+GROUP = "multivac_rsi.adapters"
 
 TRAINER = '''
-from rsiplat.training import TrainingCapabilities
+from multivac_rsi.training import TrainingCapabilities
 
 
 class PackagedTrainer:
@@ -44,7 +44,7 @@ def create(configuration):
 '''
 
 INFERENCER = '''
-from rsiplat.inference import InferenceCapabilities
+from multivac_rsi.inference import InferenceCapabilities
 
 
 class PackagedInferencer:
@@ -75,7 +75,7 @@ def _forget_imported_packages():
     here or in another file that counts what this one loaded."""
     import sys
 
-    from rsiplat import plugin_reference
+    from multivac_rsi import plugin_reference
 
     before = set(sys.modules)
     yield
@@ -100,7 +100,7 @@ def _registry(package, selections):
 
 
 def test_a_training_adapter_may_come_from_the_task_package(package):
-    from rsiplat.training_launch import selected_training_adapter
+    from multivac_rsi.training_launch import selected_training_adapter
 
     registry = _registry(package, ("training/packaged_trainer = package:adapters/trainer.py:create",))
     assert "packaged_trainer" in registry.names("training")
@@ -109,7 +109,7 @@ def test_a_training_adapter_may_come_from_the_task_package(package):
 
 
 def test_an_inference_adapter_may_come_from_the_task_package(package):
-    from rsiplat.inference_launch import selected_inference_adapter
+    from multivac_rsi.inference_launch import selected_inference_adapter
 
     registry = _registry(package, ("inference/packaged_inferencer = package:adapters/inferencer.py:create",))
     assert "packaged_inferencer" in registry.names("inference")
@@ -119,8 +119,8 @@ def test_an_inference_adapter_may_come_from_the_task_package(package):
 
 
 def test_the_built_ins_are_still_there_when_nothing_is_selected(package):
-    from rsiplat.inference_runtime import default_inference_registry
-    from rsiplat.training_runtime import default_training_registry
+    from multivac_rsi.inference_runtime import default_inference_registry
+    from multivac_rsi.training_runtime import default_training_registry
 
     assert "vllm_batch" in default_inference_registry().names("inference")
     assert {"llamafactory", "python_method"} <= set(default_training_registry().names("training"))
@@ -130,10 +130,10 @@ def test_the_built_ins_are_still_there_when_nothing_is_selected(package):
 
 
 def test_an_adapter_that_misses_its_contract_is_refused(package, tmp_path):
-    from rsiplat.training_launch import selected_training_adapter
+    from multivac_rsi.training_launch import selected_training_adapter
 
     (package / "adapters/half.py").write_text(textwrap.dedent('''
-        from rsiplat.training import TrainingCapabilities
+        from multivac_rsi.training import TrainingCapabilities
 
 
         class Half:

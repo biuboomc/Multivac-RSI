@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import launch_readiness as readiness
-from rsiplat.launch_readiness import ITEMS, item_status, item_statuses
+from multivac_rsi import launch_readiness as readiness
+from multivac_rsi.launch_readiness import ITEMS, item_status, item_statuses
 from test_launch_example import SITE, _staged_launch, launcher
 from test_launch_readiness import CONFIGS, _check, _driver_key
 
@@ -165,7 +165,7 @@ def test_an_environment_item_that_verified_nothing_is_not_a_check_that_passed():
     never surfaced there -- but an agentless, score-only run whose plugins read
     no variable produces the empty set, and the item said "checked" over it.
     """
-    from rsiplat import launch_readiness as readiness
+    from multivac_rsi import launch_readiness as readiness
 
     out = readiness.check_environment({}, {}, providers=[("evaluation plugin 'x'", object())])
     assert readiness.item_status(out) == "unchecked"
@@ -174,7 +174,7 @@ def test_an_environment_item_that_verified_nothing_is_not_a_check_that_passed():
 
 
 def test_an_environment_item_asked_of_nobody_says_that_instead():
-    from rsiplat import launch_readiness as readiness
+    from multivac_rsi import launch_readiness as readiness
 
     out = readiness.check_environment({}, {})
     assert readiness.item_status(out) == "unchecked"
@@ -183,7 +183,7 @@ def test_an_environment_item_asked_of_nobody_says_that_instead():
 
 def test_a_declared_variable_keeps_the_finding_it_always_had():
     """The widening must not change what a real finding looks like."""
-    from rsiplat import launch_readiness as readiness
+    from multivac_rsi import launch_readiness as readiness
 
     out = readiness.check_environment({"RSI_X": ["evaluation plugin 'x'"]}, {"RSI_X": "value"})
     assert out == {"required": ["RSI_X"]}

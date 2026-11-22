@@ -16,7 +16,7 @@ plain UTF-8 text, and retain the portable OpenClaw layout (optional root
 documents plus `memory/`, `skills/`, and `hooks/`). Do not inspect platform
 source, evaluator files, benchmark tasks, or unrelated directories; do not run
 tests. Do not add credentials, model configuration, binaries, symlinks, task
-answers, benchmark data, or opaque payloads. Do not call any `rsiplat`
+answers, benchmark data, or opaque payloads. Do not call any `multivac_rsi`
 evaluation or control command: there is no interactive evaluation interface in
 this nested builder. If the edit cannot be made safely, leave the seed alone
 and end the turn rather than investigating.

@@ -5,9 +5,9 @@ from urllib.request import urlopen
 
 import pytest
 
-from rsiplat.monitoring.curves import headline, step_chart
-from rsiplat.monitoring.server import create_server
-from rsiplat.monitoring.store import RunStore
+from multivac_rsi.monitoring.curves import headline, step_chart
+from multivac_rsi.monitoring.server import create_server
+from multivac_rsi.monitoring.store import RunStore
 
 
 def write_jsonl(path, rows):

@@ -3,9 +3,9 @@ from pathlib import Path
 import tarfile
 from types import SimpleNamespace
 
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
-from rsiplat.compute.lease import ExecResult
+from multivac_rsi.compute.lease import ExecResult
 
 
 def test_binary_transfers_use_configured_staging_and_clean_packets(tmp_path,monkeypatch):

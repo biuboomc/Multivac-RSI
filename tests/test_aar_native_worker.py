@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat_evals_aar import aar_native_worker as worker
-from rsiplat_evals_aar.aar_evaluation import evaluator_fingerprint
-from rsiplat_evals_aar.aar_native_composite import BENCHMARKS, HELD_OUT, SOURCE_SHA256
-from rsiplat_evals_aar.aar_judge_rpc import AarJudgeMailbox
-from rsiplat_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+from multivac_rsi_evals_aar import aar_native_worker as worker
+from multivac_rsi_evals_aar.aar_evaluation import evaluator_fingerprint
+from multivac_rsi_evals_aar.aar_native_composite import BENCHMARKS, HELD_OUT, SOURCE_SHA256
+from multivac_rsi_evals_aar.aar_judge_rpc import AarJudgeMailbox
+from multivac_rsi_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
 
 
 def fixture(tmp_path,monkeypatch):

@@ -14,7 +14,7 @@
     "description": "Fixture profile for task package; not a Host default."
   },
   "locked_interfaces": {
-    "agent_scaffold": "rsiplat-eval-control",
+    "agent_scaffold": "multivac-rsi-eval-control",
     "checker": "exact-answer string match",
     "max_steps": 10,
     "timeout_sec": 60,

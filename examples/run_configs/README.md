@@ -4,7 +4,7 @@
 控制端可达地址和本机资产路径；模型、镜像和路由的声明不证明其当前可用。
 当前配置仅接受agent_owned，省略ownership默认Agent。任务索引中的ownership
 表示当前设计；historical_evidence_ownership描述旧证据，不能代表当前运行验收。
-检查命令是 `rsiplat-run <config.json> --check`，不导入插件、不创建worker或调用模型。
+检查命令是 `multivac-rsi-run <config.json> --check`，不导入插件、不创建worker或调用模型。
 显式 `--check-plugins` 会导入所选 task_setup/driver_service factory，通过 Python
 函数签名检查必填/未知参数，不调用构造器或Hook。它不验证资产内容、后端能力、
 网络、服务额度或模型请求上界；所选插件是用户信任的已安装代码，导入必须无运行副作用。
@@ -90,7 +90,7 @@ driver与研究Agent driver分别配置，不能因改Agent模型而隐式替换
 ## 站点绑定与启动
 
 任务行为只来自本目录的运行配置；部署差异只来自站点配置
-`$XDG_CONFIG_HOME/rsiplat/site.json`（每台机器一份，在所有 checkout 之外）：控制端地址（worker回连Gate与Driver代理）、
+`$XDG_CONFIG_HOME/multivac-rsi/site.json`（每台机器一份，在所有 checkout 之外）：控制端地址（worker回连Gate与Driver代理）、
 run与记录目录、rjob计费组、凭据文件、控制器的`no_proxy`和临时目录。
 
 ```bash
@@ -181,7 +181,7 @@ WildClawBench 上游也提供 Codex CLI、Claude Code、Hermes Agent 条件，�
 细节见 `docs/MULTILAYER_RSI.md`。
 
 站点相关的值（控制主机、存储根目录、模型网关、镜像仓库、Brainbox 项目等）只写在本地站点配置
-本机的 `$XDG_CONFIG_HOME/rsiplat/site.json` 里（默认 `~/.config/rsiplat/site.json`），不提交；
+本机的 `$XDG_CONFIG_HOME/multivac-rsi/site.json` 里（默认 `~/.config/multivac-rsi/site.json`），不提交；
 示例配置用 `{site:名称}` 引用其中的 `values`，启动器绑定，缺一个就报错。
 新站点把 `examples/sites/example.json` 复制到那个位置再填写；checkout 里遗留的
 `examples/sites/*.json` 仍会被读到，但那是迁移前的位置，不要再新建。

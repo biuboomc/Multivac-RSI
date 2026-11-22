@@ -16,11 +16,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.loop_session import (LoopSessionError, POSITION_RESULT_REL, SessionPositions,
+from multivac_rsi.loop_session import (LoopSessionError, POSITION_RESULT_REL, SessionPositions,
                                   hosts_agent_positions)
-from rsiplat.loop_structure import (LoopStructure, Operation, Performer, Position, Step,
+from multivac_rsi.loop_structure import (LoopStructure, Operation, Performer, Position, Step,
                                     parse_declared_loop)
-from rsiplat.run_config import run_from_config
+from multivac_rsi.run_config import run_from_config
 from test_loop_host import AGENT_REPORT, launch_config, total
 
 
@@ -68,10 +68,10 @@ def write_candidate(broker, name='agent-cand.txt', text='agent improved'):
 
 def mixed_config(tmp_path, monkeypatch, positions, behaviour, **loop):
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1', 'positions': positions,
+        'schema_version': 'multivac_rsi.loop_structure.v1', 'positions': positions,
         'available': ['gate'], **loop}})
     run, seen = fake_session(behaviour)
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process', run)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process', run)
     return config, seen
 
 
@@ -145,7 +145,7 @@ def test_only_agent_positions_are_walked_rather_than_skipped(tmp_path, monkeypat
 
 def test_a_session_that_ends_stops_the_loop(tmp_path, monkeypatch):
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1', 'rounds': 3,
+        'schema_version': 'multivac_rsi.loop_structure.v1', 'rounds': 3,
         'positions': {'change': [agent_change()]}}})
     # The default stand-in returns at once: the session ends before any position.
     report = run_from_config(config)
@@ -155,9 +155,9 @@ def test_a_session_that_ends_stops_the_loop(tmp_path, monkeypatch):
 
 
 def test_no_loop_key_and_all_algorithm_loops_take_their_old_paths(tmp_path):
-    from rsiplat.loop_structure import RSIHUB_STAGE_POSITIONS  # noqa: F401 -- the module loads
+    from multivac_rsi.loop_structure import RSIHUB_STAGE_POSITIONS  # noqa: F401 -- the module loads
     assert hosts_agent_positions(LoopStructure.all_free()) is True
-    plugin = parse_declared_loop({'schema_version': 'rsiplat.loop_structure.v1', 'positions': total(
+    plugin = parse_declared_loop({'schema_version': 'multivac_rsi.loop_structure.v1', 'positions': total(
         {'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
                      'outputs': ['candidate']}]})})
     assert hosts_agent_positions(plugin) is False
@@ -167,7 +167,7 @@ def test_without_a_loop_key_the_session_is_not_asked_for_positions(tmp_path, mon
     config = launch_config(tmp_path, monkeypatch, {})
     assert config.loop_hosts_agent_positions() is False
     seen = {}
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',
                         lambda host, spec: seen.setdefault('action', host._loop_action) or dict(AGENT_REPORT))
     report = run_from_config(config)
     assert seen['action'] is None and 'loop' not in report
@@ -194,7 +194,7 @@ def test_the_gate_refuses_the_agents_billing_and_selection_until_the_loop_finish
 
 
 def test_the_gate_dispatches_loop_operations_and_the_refusal():
-    from rsiplat.agent_gate import AgentGateHandler
+    from multivac_rsi.agent_gate import AgentGateHandler
 
     handler = AgentGateHandler(SimpleNamespace())
     positions = SessionPositions(workroot=None)
@@ -241,7 +241,7 @@ def test_a_position_the_session_never_takes_times_out(tmp_path):
 
 def test_the_runner_performs_activations_then_continues_as_an_owned_session(tmp_path):
     """The worker side: turns per activation, the result file forwarded, then finished."""
-    from rsiplat.runner.own_loop import run_position_session
+    from multivac_rsi.runner.own_loop import run_position_session
 
     positions = SessionPositions(workroot=tmp_path, max_turns=3)
     step, op = step_and_op()

@@ -5,8 +5,8 @@ import urllib.request
 
 import pytest
 
-from rsiplat.evaluation_backend import EvaluationExecutionError
-from rsiplat_evals_solvers.godel_lease import provider_model_call
+from multivac_rsi.evaluation_backend import EvaluationExecutionError
+from multivac_rsi_evals_solvers.godel_lease import provider_model_call
 
 
 def config(**kwargs):
@@ -60,7 +60,7 @@ def test_empty_normal_completion_is_still_provider_failure(monkeypatch):
 def flaky(monkeypatch,failures,body):
     import http.client
     import urllib.error
-    from rsiplat_evals_solvers import godel_lease
+    from multivac_rsi_evals_solvers import godel_lease
     seen,waits=[],[]
     def open_request(request,timeout):
         seen.append(json.loads(request.data))
@@ -115,7 +115,7 @@ def test_transport_retry_bound_is_validated(retries):
 
 def blocked_http(monkeypatch,blocks,body=OK):
     import urllib.error
-    from rsiplat_evals_solvers import godel_lease
+    from multivac_rsi_evals_solvers import godel_lease
     seen,waits=[],[]
     block=json.dumps({'error':{'message':'request blocked by provider: OTHER','type':'prompt_blocked','code':'prompt_blocked'}})
     def open_request(request,timeout):
@@ -135,7 +135,7 @@ def test_blocked_prompt_is_retried_then_answered_when_scoring_policy_is_set(monk
 
 
 def test_persistently_blocked_prompt_raises_provider_blocked(monkeypatch):
-    from rsiplat_evals_solvers.godel_lease import ProviderBlocked
+    from multivac_rsi_evals_solvers.godel_lease import ProviderBlocked
     seen,_=blocked_http(monkeypatch,10)
     with pytest.raises(ProviderBlocked):
         provider_model_call(config(transport_retries=2,blocked_prompts='score_wrong'),'test-key','synthetic')
@@ -143,7 +143,7 @@ def test_persistently_blocked_prompt_raises_provider_blocked(monkeypatch):
 
 
 def test_blocked_prompt_without_policy_keeps_strict_failure(monkeypatch):
-    from rsiplat_evals_solvers.godel_lease import ProviderBlocked
+    from multivac_rsi_evals_solvers.godel_lease import ProviderBlocked
     seen,_=blocked_http(monkeypatch,10)
     with pytest.raises(EvaluationExecutionError,match='provider HTTP 400') as caught:
         provider_model_call(config(transport_retries=3),'test-key','synthetic')
@@ -151,7 +151,7 @@ def test_blocked_prompt_without_policy_keeps_strict_failure(monkeypatch):
 
 
 def test_content_filter_is_blocked_but_model_refusal_still_fails(monkeypatch):
-    from rsiplat_evals_solvers.godel_lease import ProviderBlocked
+    from multivac_rsi_evals_solvers.godel_lease import ProviderBlocked
     seen=response(monkeypatch,{'choices':[{'message':{'content':None},'finish_reason':'content_filter'}]})
     with pytest.raises(ProviderBlocked):
         provider_model_call(config(transport_retries=1,blocked_prompts='score_wrong'),'test-key','synthetic')

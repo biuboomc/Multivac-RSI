@@ -5,11 +5,11 @@ import sys
 
 import pytest
 
-from rsiplat.eval_config import from_mapping
-from rsiplat.evaluation_runtime import default_evaluation_registry,evaluation_backend_from_config,evaluation_adapter_from_config
-from rsiplat.evaluation_backend import EvaluationCapabilityError
-from rsiplat.eval_broker import EvalBroker,EvalBrokerError
-from rsiplat.task_package import load_task_package
+from multivac_rsi.eval_config import from_mapping
+from multivac_rsi.evaluation_runtime import default_evaluation_registry,evaluation_backend_from_config,evaluation_adapter_from_config
+from multivac_rsi.evaluation_backend import EvaluationCapabilityError
+from multivac_rsi.eval_broker import EvalBroker,EvalBrokerError
+from multivac_rsi.task_package import load_task_package
 
 
 def config(tmp_path):
@@ -32,7 +32,7 @@ receipt.write_text(json.dumps({'metrics':{'value':value},'evaluator_fingerprint'
 
 
 def package(tmp_path,raw):
-    from rsiplat.spec import TaskSpec,BudgetSpec,ComputeMode,FeedbackGranularity,dev_open_role_table
+    from multivac_rsi.spec import TaskSpec,BudgetSpec,ComputeMode,FeedbackGranularity,dev_open_role_table
     root=tmp_path/'package';root.mkdir()
     task=TaskSpec('user-defined','group-run','Improve multiple independent objectives','custom',
         FeedbackGranularity.AGGREGATE,ComputeMode.INTERACTIVE_WORKER,BudgetSpec(wall_s=60),dev_open_role_table(train_gpu=0))
@@ -70,10 +70,10 @@ def test_all_targets_execute_without_averaging_or_private_feedback(tmp_path):
 
 def test_component_wait_timeout_observes_original_job_without_resubmission(tmp_path):
     from fakes import IdleEvaluationBackend
-    from rsiplat.adapters import AdapterRegistry, EvaluationReceipt
-    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationHandle, EvaluationStatus
-    from rsiplat.evaluation_group import GroupEvaluationAdapter
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.adapters import AdapterRegistry, EvaluationReceipt
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationHandle, EvaluationStatus
+    from multivac_rsi.evaluation_group import GroupEvaluationAdapter
+    from multivac_rsi.monitor import payload_digest
     import time
     raw = config(tmp_path)
     for child in raw['targets']: child['adapter'] = 'delayed-native'
@@ -174,7 +174,7 @@ def test_completed_group_restores_without_new_component_dispatch(tmp_path):
 
 
 def test_explicit_intent_cannot_drop_a_configured_target(tmp_path):
-    from rsiplat.task_package import TaskPackageError
+    from multivac_rsi.task_package import TaskPackageError
     raw=config(tmp_path);pkg=package(tmp_path,raw)
     intent=pkg.host.run_intent.to_dict();intent['evaluation']['adapter']='command'
     manifest=tmp_path/'package/manifest.json';document=json.loads(manifest.read_text())
@@ -214,7 +214,7 @@ def test_registered_user_plugin_participates_without_group_or_loop_changes(tmp_p
     target=from_mapping(raw).execution_target()
     registry=default_evaluation_registry()
     registry.load_entry_points(entries=[EntryPoint(name='evaluation_backend.json_accuracy',
-        value='json_accuracy:backend_factory',group='rsiplat.adapters')])
+        value='json_accuracy:backend_factory',group='multivac_rsi.adapters')])
     candidate=tmp_path/'candidate.json';candidate.write_text('{"one":"A","quality":0.8,"private_control":0.25}')
     target['execution_context']={'candidate_sha256':hashlib.sha256(candidate.read_bytes()).hexdigest()}
     backend=evaluation_backend_from_config(target,registry=registry)
@@ -227,8 +227,8 @@ def test_registered_user_plugin_participates_without_group_or_loop_changes(tmp_p
 
 def test_component_receives_host_context_and_missing_context_refuses_start(tmp_path):
     import hashlib
-    from rsiplat.evaluation_runtime import EvaluationRuntimeError,CommandEvaluationAdapter
-    from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_runtime import EvaluationRuntimeError,CommandEvaluationAdapter
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
     raw=config(tmp_path);raw['targets'][1]['adapter']='host-context-plugin'
     target=from_mapping(raw).execution_target()
     registry=default_evaluation_registry();seen=[]
@@ -252,8 +252,8 @@ def test_component_receives_host_context_and_missing_context_refuses_start(tmp_p
 
 
 def test_user_composition_factory_is_selected_by_configuration(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
-    from rsiplat.evaluation_group import GroupEvaluationAdapter
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_group import GroupEvaluationAdapter
     raw=config(tmp_path)
     raw['composition']={'adapter':'user-composition','evaluator_runtime':{'fingerprint':'user-composition-protocol-v1','policy':'user-reviewed'}}
     cfg=from_mapping(raw);pkg=package(tmp_path,raw)

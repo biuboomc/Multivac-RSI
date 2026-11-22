@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Iterator, Mapping
 
-from rsiplat.compute.backend import (
+from multivac_rsi.compute.backend import (
     BackendError,
     BackendState,
     Capabilities,
@@ -18,13 +18,13 @@ from rsiplat.compute.backend import (
     ResolvedLease,
     SessionChannel,
 )
-from rsiplat.compute.lease import ExecResult, Usage
+from multivac_rsi.compute.lease import ExecResult, Usage
 
 
 class IdleEvaluationBackend:
     """Declared backend for preflight tests that must never dispatch scoring."""
     def capabilities(self):
-        from rsiplat.evaluation_backend import EvaluationCapabilities
+        from multivac_rsi.evaluation_backend import EvaluationCapabilities
         return EvaluationCapabilities(name='preflight-fixture', modalities=frozenset({'*'}),
                                       candidate_kinds=frozenset({'*'}))
     def evaluate(self, *args, **kwargs): raise AssertionError('unexpected evaluation')
@@ -138,14 +138,14 @@ class FakeGpuBackend:
                 if str(env.get("RSI_TURN_TIMEOUT_S") or "").strip() in {"0", "-1"}
                 else 600
             ),
-            "rsiplat_file": "fake",
-            "rsiplat_version": "test",
+            "multivac_rsi_file": "fake",
+            "multivac_rsi_version": "test",
             "sys_path_0": "",
         }
         live_blob = (_json.dumps(live, ensure_ascii=False, indent=2) + "\n").encode()
         if not self.omit_live_env:
             u.files.setdefault("/workspace/.rsi/worker_live_env.json", live_blob)
-        # The runner prints the payload it dumps (rsiplat.runner.main), so a worker
+        # The runner prints the payload it dumps (multivac_rsi.runner.main), so a worker
         # that never dumped the file never printed the line either: omitting one
         # and keeping the other is a runner that cannot exist.
         marker = "" if self.omit_live_env else (

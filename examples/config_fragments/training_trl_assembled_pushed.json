@@ -24,7 +24,7 @@
             "smoke": {
               "command": [
                 "/usr/local/bin/python",
-                "/opt/rsiplat/smoke/one_step.py"
+                "/opt/multivac-rsi/smoke/one_step.py"
               ],
               "files": {
                 "one_step.py": "{config_dir}/assemble_trl_one_step.py"

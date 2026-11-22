@@ -4,12 +4,12 @@ import json
 import time
 from pathlib import Path
 
-from rsiplat.agent_cpu import run_agent_cpu_worker
-from rsiplat.compute.lease import ExecResult
-from rsiplat.runner.native_checkpoint import (STREAM_ARCHIVE_REL, STREAM_RECEIPT_REL, checkpoint_snapshot_writer,
+from multivac_rsi.agent_cpu import run_agent_cpu_worker
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.runner.native_checkpoint import (STREAM_ARCHIVE_REL, STREAM_RECEIPT_REL, checkpoint_snapshot_writer,
                                               validate_native_checkpoint)
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec
-from rsiplat.trace_retention import (CHECKPOINT_SNAPSHOT_REL, accept_native_checkpoint_snapshot,
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
+from multivac_rsi.trace_retention import (CHECKPOINT_SNAPSHOT_REL, accept_native_checkpoint_snapshot,
                                      pull_native_checkpoint_snapshot)
 from test_native_checkpoint import fixture
 
@@ -79,7 +79,7 @@ def test_a_session_whose_end_was_lost_keeps_its_streamed_checkpoint(tmp_path, mo
 
     for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox",
                  "_pull_worker_live_env"):
-        monkeypatch.setattr("rsiplat.agent_cpu." + name, lambda *args, **kwargs: None)
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *args, **kwargs: None)
     result = run_agent_cpu_worker(Compute(), image="registry.example/agent@sha256:" + "a" * 64, prompt="task",
                                   harness="dsh", workdir=str(work), host_home=tmp_path / "other", session_id="one",
                                   evidence_dir=tmp_path / "host", native_evidence=SPEC,

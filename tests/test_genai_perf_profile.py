@@ -32,10 +32,10 @@ import pytest
 
 from loopback_ports import a_port_nothing_listens_on, serve_on_a_port_of_its_own
 
-from rsiplat.evaluation_runtime import (EvaluationRuntimeError,
+from multivac_rsi.evaluation_runtime import (EvaluationRuntimeError,
                                         default_evaluation_registry,
                                         evaluation_adapter_from_config)
-from rsiplat_evals_frameworks.genai_perf import (CONTENT_ONLY, GenaiPerfConfigurationError,
+from multivac_rsi_evals_frameworks.genai_perf import (CONTENT_ONLY, GenaiPerfConfigurationError,
                                            GenaiPerfProfileAdapter, REPORTED, STREAMING_ONLY,
                                            allowed_metrics, protocol_fingerprint,
                                            read_deployment)
@@ -392,7 +392,7 @@ def test_the_receipt_records_which_proxy_variables_the_profile_ran_with(stub, tm
     shell set them, and a Host with its own proxy would turn that boolean into a
     guess wearing a measurement's clothes."""
     target = make_target(stub, env={"HTTPS_PROXY": "http://127.0.0.1:1",
-                                    "RSIPLAT_TEST_MARK": "1",
+                                    "MULTIVAC_RSI_TEST_MARK": "1",
                                     "no_proxy": "127.0.0.1,localhost"})
     adapter = GenaiPerfProfileAdapter.from_target(target)
     adapter.score(write_deployment(tmp_path, static(endpoint)), target, run_dir=tmp_path / "run")

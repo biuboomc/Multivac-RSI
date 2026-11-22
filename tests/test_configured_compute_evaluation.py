@@ -4,13 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.evaluation_backend import EvaluationExecutionError
-from rsiplat.evaluation_execution import execution_config, _identity, runtime_source_identity
-from rsiplat.evaluation_runtime import evaluation_adapter_from_config, evaluation_backend_from_config, EvaluationRuntimeContext
-from rsiplat.adapters import ComputeClientAdapter, ArtifactStoreAdapter
-from rsiplat.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.evaluation_backend import EvaluationExecutionError
+from multivac_rsi.evaluation_execution import execution_config, _identity, runtime_source_identity
+from multivac_rsi.evaluation_runtime import evaluation_adapter_from_config, evaluation_backend_from_config, EvaluationRuntimeContext
+from multivac_rsi.adapters import ComputeClientAdapter, ArtifactStoreAdapter
+from multivac_rsi.host import Host
 from test_eval_broker_adapter import _external_package
 
 
@@ -37,13 +37,13 @@ receipt.write_text(json.dumps({'metrics':{'score':.75}}))
         'timeout_s':10,'command':['python3','{asset:scorer}','{candidate}',
             *(['{results}'] if library else ['{target}','{receipt}'])],
         'execution':{'transport':'compute','lease':{'image':'cpu-protocol-label','timeout_s':30,'gpu':0,'cpu':1,'mem_gb':1},
-            # A plugin adapter ships its own package beside rsiplat, pinned by the same digest.
-            **({'runtime_packages':['rsiplat_evals_frameworks']} if library else {}),
-            'runtime_source_sha256':runtime_source_identity(['rsiplat_evals_frameworks'] if library else []),
+            # A plugin adapter ships its own package beside multivac_rsi, pinned by the same digest.
+            **({'runtime_packages':['multivac_rsi_evals_frameworks']} if library else {}),
+            'runtime_source_sha256':runtime_source_identity(['multivac_rsi_evals_frameworks'] if library else []),
             'ready_timeout_s':30,'assets':{'scorer':{'source':str(script),'sha256':_identity(script)}}}}
     return {'adapter':'lm_eval_harness' if library else 'command','candidate_kind':'final_model' if library else 'code',
         'suite':'demo','modality':'llm','split':'test','feedback':'aggregate',
-        'execution_mode':'async','backend_api_version':'rsiplat.evaluation_backend.v1',
+        'execution_mode':'async','backend_api_version':'multivac_rsi.evaluation_backend.v1',
         'metrics':[{'id':'demo.acc,none' if library else 'score','direction':'maximize'}],
         'evaluator_runtime':runtime}
 
@@ -245,12 +245,12 @@ ENV_PROBE='''import importlib.util,json,os,pathlib,sys
 candidate,target,receipt=map(pathlib.Path,sys.argv[1:])
 job=candidate.parent
 seen={name:os.environ.get(name) for name in ('TRITON_CACHE_MANAGER','TRITON_CACHE_DIR','PYTHONPATH')}
-assert seen['TRITON_CACHE_MANAGER']=='rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager',seen
+assert seen['TRITON_CACHE_MANAGER']=='multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager',seen
 cache=pathlib.Path(seen['TRITON_CACHE_DIR'])
 assert cache.is_dir() and cache.resolve().is_relative_to(job.resolve()),seen
 assert str(job/'runtime') in seen['PYTHONPATH'].split(os.pathsep),seen
 # The manager Triton will import by that name resolves from the job's runtime copy.
-spec=importlib.util.find_spec('rsiplat.runtime_adapters.triton_atomic')
+spec=importlib.util.find_spec('multivac_rsi.runtime_adapters.triton_atomic')
 assert spec is not None and pathlib.Path(spec.origin).resolve().is_relative_to((job/'runtime').resolve()),spec
 receipt.write_text(json.dumps({'metrics':{'score':.75}}))
 '''
@@ -280,7 +280,7 @@ def test_a_scorer_the_lease_starts_gets_the_runtime_and_the_triton_workaround_wi
 
 
 def test_the_evaluation_configuration_still_overrides_each_supplied_variable(tmp_path):
-    from rsiplat.evaluation_execution import TRITON_CACHE_MANAGER, scorer_environment
+    from multivac_rsi.evaluation_execution import TRITON_CACHE_MANAGER, scorer_environment
     supplied=scorer_environment(tmp_path,{})
     assert supplied=={'TRITON_CACHE_MANAGER':TRITON_CACHE_MANAGER,
                       'TRITON_CACHE_DIR':str(tmp_path/'cache'/'triton'),

@@ -8,13 +8,13 @@ running the structure you give it.
 
 - The stack activates you between the lower loop's rounds. One activation, one
   decision.
-- Your decision is normally `rsiplat layer commit-loop -m "<why>" --loop-from-inventory
+- Your decision is normally `multivac-rsi layer commit-loop -m "<why>" --loop-from-inventory
   replacement_loop` (or `--loop <file.json>` for one you wrote yourself, see
   `agent_protocol_loop.md`), which installs a structure for the round after
-  this one. `rsiplat layer pass -m "<why>"` is the other honest ending.
+  this one. `multivac-rsi layer pass -m "<why>"` is the other honest ending.
 - Evidence first: before deciding, read what the loop below actually did
-  (`rsiplat layer status|history|trajectory`, and its `loop/laps.jsonl` and
-  `loop/steps.jsonl` through `rsiplat layer files` / `read`).
+  (`multivac-rsi layer status|history|trajectory`, and its `loop/laps.jsonl` and
+  `loop/steps.jsonl` through `multivac-rsi layer files` / `read`).
 - Judge a structure by what followed it: the round scores after the round you
   changed it, against the spread those scores already show. One round's
   difference is usually not evidence of anything.

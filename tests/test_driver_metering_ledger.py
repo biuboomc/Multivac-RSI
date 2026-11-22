@@ -15,9 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.budget import Budget, Ledger, LedgerEntry, LedgerIntegrityError, LedgerKind
-from rsiplat.driver_requests import BudgetedDriverRequests, DriverClientDisconnected
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.budget import Budget, Ledger, LedgerEntry, LedgerIntegrityError, LedgerKind
+from multivac_rsi.driver_requests import BudgetedDriverRequests, DriverClientDisconnected
+from multivac_rsi.spec import BudgetSpec
 
 
 def frame(value):
@@ -158,7 +158,7 @@ def test_the_request_gateway_stamps_its_purpose_on_streams_and_plain_requests(tm
 
 
 def test_the_ledger_projection_reports_tokens_by_purpose_and_partial_settlements(tmp_path):
-    from rsiplat.monitoring.usage import project_ledger, unknown_usage
+    from multivac_rsi.monitoring.usage import project_ledger, unknown_usage
     budget, path = budget_at(tmp_path)
     _settle(budget, 'a1', 30, 'agent')
     _settle(budget, 'h1', 12, 'harness_evaluation')
@@ -173,7 +173,7 @@ def test_the_ledger_projection_reports_tokens_by_purpose_and_partial_settlements
 
 
 def test_the_run_result_carries_the_token_accounting(tmp_path):
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     budget, _ = budget_at(tmp_path)
     _settle(budget, 'a1', 30, 'agent')
     host = SimpleNamespace(run_dir=tmp_path, budget=budget, monitor_resources=lambda: [])
@@ -183,14 +183,14 @@ def test_the_run_result_carries_the_token_accounting(tmp_path):
 
 
 def test_a_configured_model_client_stamps_the_purpose_it_was_opened_for(gpu_host, monkeypatch):
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import BOUND_VERSION, configured_model_client
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import BOUND_VERSION, configured_model_client
     class Bound:
         def capabilities(self):
             return {'version': BOUND_VERSION, 'enforced_total_tokens': True, 'protocols': ['chat_completions']}
         def bound_request(self, path, payload):
             return 100
-    monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',
+    monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',
                         lambda name: SimpleNamespace(load=lambda: lambda **kwargs: Bound()))
     monkeypatch.setenv('UPSTREAM_KEY', 'upstream-secret')
     driver = AgentDriverSpec(kind='openai_compatible', base_url='http://upstream.invalid/v1', model='m',
@@ -208,7 +208,7 @@ def test_a_configured_model_client_stamps_the_purpose_it_was_opened_for(gpu_host
 # -- (a) classification ---------------------------------------------------------------
 
 def test_failure_events_name_a_client_disconnect_apart_from_upstream_failures():
-    from rsiplat.driver_proxy import failure_event
+    from multivac_rsi.driver_proxy import failure_event
     assert failure_event({'client_disconnect': True, 'response_started': True}) == 'driver_client_disconnect'
     assert failure_event({'code': 'usage_unresolved'}) == 'driver_refused_request'
     assert failure_event({'error_type': 'HTTPError', 'response_started': False}) == 'driver_upstream_failure'
@@ -217,8 +217,8 @@ def test_failure_events_name_a_client_disconnect_apart_from_upstream_failures():
 def test_the_proxy_names_a_mid_stream_client_disconnect_and_settles_it(tmp_path):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import urlsplit
-    from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
-    from rsiplat.driver_proxy import DriverStreamProxy
+    from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
     release = threading.Event()
 
     class Upstream(BaseHTTPRequestHandler):

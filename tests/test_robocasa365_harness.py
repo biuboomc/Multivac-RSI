@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.plugin_reference import resolve
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "examples/task_packages/robocasa365_harness"
@@ -19,7 +19,7 @@ CONFIG = ROOT / "examples/run_configs/robocasa365_harness_configured.json"
 
 
 def _module():
-    entry, = resolve("rsiplat.task_evaluations",
+    entry, = resolve("multivac_rsi.task_evaluations",
                      ("robocasa365_harness=package:adapters:RoboCasaHarnessEvaluation",), package_root=PACKAGE)
     factory = entry.load()
     return __import__(factory.__module__, fromlist=["*"])

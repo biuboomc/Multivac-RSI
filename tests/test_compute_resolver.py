@@ -3,11 +3,11 @@ import json
 
 import pytest
 
-from rsiplat.compute.backends import available
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.resolver import ComputeBackendResolver
-from rsiplat.run_config import RunConfig, run_from_config
-from rsiplat.task_setup import DefaultTaskSetup
+from multivac_rsi.compute.backends import available
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.resolver import ComputeBackendResolver
+from multivac_rsi.run_config import RunConfig, run_from_config
+from multivac_rsi.task_setup import DefaultTaskSetup
 from test_run_config import setup_config
 
 
@@ -48,13 +48,13 @@ def test_task_evaluator_receives_same_explicit_compute_factory_selection(tmp_pat
     class Entry:
         def __init__(self,name,value):self.name,self.value=name,value
         def load(self):loads.append(self.name);return self.value
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{
-        'rsiplat.backends':[Entry('user-cluster',factory),Entry('unused',lambda: pytest.fail('unselected factory loaded'))],
-        'rsiplat.task_setups':[Entry('user-task',Setup)]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{
+        'multivac_rsi.backends':[Entry('user-cluster',factory),Entry('unused',lambda: pytest.fail('unselected factory loaded'))],
+        'multivac_rsi.task_setups':[Entry('user-task',Setup)]})
     config=RunConfig.load(path)
     config.check()
     assert roots==loads==[]
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',lambda host,spec:{'ok':True,'stop':'agent'})
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',lambda host,spec:{'ok':True,'stop':'agent'})
     assert run_from_config(config)['ok']
     assert roots == [str(tmp_path/'run')+'/driver-units',str(tmp_path/'run')+'/eval-units']
     # Task factory arguments are checked before creating the compute backend.

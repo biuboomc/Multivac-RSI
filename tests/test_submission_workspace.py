@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from rsiplat.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
+from multivac_rsi.task_setups.submission_workspace import resolve_submission_workspace,publish_submission_workspace
 
 
 def test_public_mapping_changes_only_adapter_path_hints(tmp_path):

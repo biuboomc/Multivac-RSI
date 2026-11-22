@@ -15,7 +15,7 @@ def adapter(monkeypatch):
     package=types.ModuleType('triton');runtime=types.ModuleType('triton.runtime');cache=types.ModuleType('triton.runtime.cache')
     cache.FileCacheManager=object
     for name,value in [('triton',package),('triton.runtime',runtime),('triton.runtime.cache',cache)]:monkeypatch.setitem(sys.modules,name,value)
-    path=Path(__file__).parents[1]/'src/rsiplat/runtime_adapters/triton_atomic.py'
+    path=Path(__file__).parents[1]/'src/multivac_rsi/runtime_adapters/triton_atomic.py'
     spec=importlib.util.spec_from_file_location('atomic_cache_test',path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module
 
@@ -35,7 +35,7 @@ def test_atomic_publication_never_exposes_partial_bytes(adapter,tmp_path):
             for future in futures:future.result()  # A failed writer must fail the test.
     finally:done.set();reader.join()
     assert not errors
-    assert not list(tmp_path.glob('.rsiplat-tmp-*'))
+    assert not list(tmp_path.glob('.multivac-rsi-tmp-*'))
 
 
 def test_failed_replace_preserves_previous_entry_and_removes_temp(adapter,tmp_path,monkeypatch):
@@ -44,7 +44,7 @@ def test_failed_replace_preserves_previous_entry_and_removes_temp(adapter,tmp_pa
     monkeypatch.setattr(adapter.os,'replace',fail)
     with pytest.raises(OSError):adapter.publish(tmp_path,b'new','kernel.bin')
     assert Path(original).read_bytes()==b'old'
-    assert not list(tmp_path.glob('.rsiplat-tmp-*'))
+    assert not list(tmp_path.glob('.multivac-rsi-tmp-*'))
 
 
 @pytest.mark.parametrize('filename',['../outside.bin','/outside.bin'])

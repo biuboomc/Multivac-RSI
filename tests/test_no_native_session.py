@@ -14,11 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec, finish_session, session_report
-from rsiplat.runner.harness import HarnessCapabilities
-from rsiplat.runner.native_checkpoint import RECEIPT_REL as CHECKPOINT_RECEIPT
-from rsiplat.runner.trace_evidence import RECEIPT_REL as TRACE_RECEIPT, AgentEvidenceSpec
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec, finish_session, session_report
+from multivac_rsi.runner.harness import HarnessCapabilities
+from multivac_rsi.runner.native_checkpoint import RECEIPT_REL as CHECKPOINT_RECEIPT
+from multivac_rsi.runner.trace_evidence import RECEIPT_REL as TRACE_RECEIPT, AgentEvidenceSpec
 
 
 class Journal:
@@ -41,8 +41,8 @@ def _spec(trace="required", checkpoint="required"):
 def _layered_stdout():
     """layered2-loop-epfl6-20261109b's worker stdout by shape: the runner's own
     report, the runner's trace marker, then the Host's checkpoint marker."""
-    from rsiplat.agent_cpu import _evidence_marker
-    from rsiplat.compute.lease import ExecResult
+    from multivac_rsi.agent_cpu import _evidence_marker
+    from multivac_rsi.compute.lease import ExecResult
     runner = "\n".join([
         json.dumps({"ok": True, "harness": "dsh", "stop": "lower_finished", "turns": 0,
                     "activations": 0, "lower": {"state": "failed", "returncode": 2}}),
@@ -100,12 +100,12 @@ def _receipts(workdir):
 
 
 def test_a_runner_with_an_unknown_harness_reports_and_writes_receipts(tmp_path, monkeypatch, capsys):
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.main import _run_harness
 
     def unknown(name):
         raise ValueError(f"unknown harness {name!r}")
 
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", unknown)
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", unknown)
     args = SimpleNamespace(harness="claude-code", session_id="one")
     assert _run_harness(args, tmp_path, evidence=AgentEvidenceSpec(native_trace="required")) == 2
     report = session_report(capsys.readouterr().out, 2, session_id="one")
@@ -116,7 +116,7 @@ def test_a_runner_with_an_unknown_harness_reports_and_writes_receipts(tmp_path, 
 
 
 def test_a_harness_that_fails_to_start_reports_and_writes_receipts(tmp_path, monkeypatch, capsys):
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.main import _run_harness
     stopped = []
 
     def broken(**kwargs):
@@ -124,7 +124,7 @@ def test_a_harness_that_fails_to_start_reports_and_writes_receipts(tmp_path, mon
 
     fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("dsh", True, native_trace_export=True),
                            start=broken, stop=lambda: stopped.append(True))
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: fake)
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", lambda name: fake)
     monkeypatch.delenv("RSI_AGENT_RUNTIME_CONFIG", raising=False)
     monkeypatch.delenv("RSI_AGENT_BASE_URL", raising=False)
     args = SimpleNamespace(harness="dsh", session_id="one")
@@ -137,14 +137,14 @@ def test_a_harness_that_fails_to_start_reports_and_writes_receipts(tmp_path, mon
 
 def test_a_runner_whose_session_left_no_native_data_keeps_its_report(tmp_path, monkeypatch, capsys):
     """No native sources at the end: receipts say so, the session report is the last line."""
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.main import _run_harness
     turn = SimpleNamespace(status="ok", error=None, error_kind=None, messages=[])
     fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("dsh", True, native_trace_export=True,
                                                                     native_checkpoint_export=True),
                            start=lambda **kwargs: None, stop=lambda: None,
                            run_turn=lambda prompt, session_id=None: turn,
                            trace_sources=lambda session_id: ())
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: fake)
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", lambda name: fake)
     monkeypatch.delenv("RSI_AGENT_RUNTIME_CONFIG", raising=False)
     monkeypatch.delenv("RSI_AGENT_BASE_URL", raising=False)
     args = SimpleNamespace(harness="dsh", session_id="one", prompt="task")
@@ -158,7 +158,7 @@ def test_a_runner_whose_session_left_no_native_data_keeps_its_report(tmp_path, m
 
 @pytest.mark.parametrize("worker_receipt", ["missing", "absent"])
 def test_retention_carries_what_the_worker_said_about_the_session(tmp_path, worker_receipt):
-    from rsiplat.trace_retention import retain_worker_native_checkpoint, retain_worker_native_trace
+    from multivac_rsi.trace_retention import retain_worker_native_checkpoint, retain_worker_native_trace
     work = tmp_path / "worker"
     if worker_receipt == "absent":
         receipt = {"ok": False, "engine": "dsh", "session_id": "one", "native_session": False,

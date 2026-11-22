@@ -17,16 +17,16 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_cpu import assert_image_digest_pinned, resolve_agent_runner_image
-from rsiplat.child_runs import merge_overlay
-from rsiplat.run_config import RunConfig
-from rsiplat.site_profile import AGENT_RUNNER_IMAGE_VALUE, bind_values, load_site
+from multivac_rsi.agent_cpu import assert_image_digest_pinned, resolve_agent_runner_image
+from multivac_rsi.child_runs import merge_overlay
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.site_profile import AGENT_RUNNER_IMAGE_VALUE, bind_values, load_site
 from site_examples import SITE, example
 from test_run_config import setup_config, worker_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 #: The shared runner, as an example wrote it before this change.
-RUNNER_BY_DIGEST = "rsiplat-agent-runner@sha256:"
+RUNNER_BY_DIGEST = "multivac-rsi-agent-runner@sha256:"
 OUTSIDE_IMAGE = "registry.outside.test/mine/agent-runner@sha256:" + "b" * 64
 AN_EXAMPLE = ROOT / "examples/run_configs/rsibench_gpqa_configured.json"
 #: Fields that pin a build of the runner other than the deployment's default, on
@@ -241,7 +241,7 @@ RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 
 def engine_binaries(harness: str) -> frozenset:
     """The binaries, any one of which starts the engine ``harness`` selects."""
-    from rsiplat.harness_engine import harness_engines
+    from multivac_rsi.harness_engine import harness_engines
     engine = harness_engines().get(harness)
     assert engine is not None, f"{harness!r} is not a registered harness engine"
     return frozenset(engine.binary_candidates)
@@ -276,7 +276,7 @@ def site_profiles() -> list[Path]:
     Resolved rather than globbed, because the profile lives outside the checkout:
     one per machine, plus whatever leftover copies a checkout still carries.
     """
-    from rsiplat.site_profile import find_profiles
+    from multivac_rsi.site_profile import find_profiles
     return list(find_profiles(ROOT)[0])
 
 
@@ -290,7 +290,7 @@ def test_one_runner_build_holds_a_binary_for_every_engine_the_platform_ships():
     shipped engine whose binary the runner does not hold would reopen exactly the
     gap, so the two are compared here instead of assumed to have stayed in step.
     """
-    from rsiplat.harness_engine import BUILTIN_ENGINES
+    from multivac_rsi.harness_engine import BUILTIN_ENGINES
     held = RUNNER_BUILDS[THE_RUNNER]
     for harness in BUILTIN_ENGINES:
         candidates = engine_binaries(harness)
@@ -344,7 +344,7 @@ def test_a_configuration_that_selects_claude_code_lands_on_an_image_holding_clau
     and fifteen hand-pinned digests were the workaround. With one runner the
     inheritance is correct on its own, for this engine and for every other.
     """
-    from rsiplat.harness_engine import BUILTIN_ENGINES
+    from multivac_rsi.harness_engine import BUILTIN_ENGINES
     unbound = json.loads(AN_EXAMPLE.read_text(encoding="utf-8"))
     composed = merge_overlay(unbound, {"agent": {"harness": "claude-code"}})
     image = composed["agent"]["worker"]["image"]

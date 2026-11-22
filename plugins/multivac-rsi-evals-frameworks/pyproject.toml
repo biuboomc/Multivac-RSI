@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-frameworks"
+version = "0.1.0"
+description = "Evaluation plugins that adapt external evaluation frameworks (lm-eval-harness, inspect_ai, evalscope, lighteval, ...) to multivac_rsi, plus the lm-eval task group."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+lm-eval = "multivac_rsi_evals_frameworks.lm_eval_group:LmEvalTaskGroup [scorer]"
+
+[project.entry-points."multivac_rsi.evaluation_adapters"]
+deepeval = "multivac_rsi_evals_frameworks.registrations:deepeval"
+evalscope = "multivac_rsi_evals_frameworks.registrations:evalscope"
+genai_perf = "multivac_rsi_evals_frameworks.registrations:genai_perf"
+guidellm = "multivac_rsi_evals_frameworks.registrations:guidellm"
+inspect_ai = "multivac_rsi_evals_frameworks.registrations:inspect_ai"
+lighteval = "multivac_rsi_evals_frameworks.registrations:lighteval"
+lm_eval_harness = "multivac_rsi_evals_frameworks.registrations:lm_eval_harness"
+lmms_eval = "multivac_rsi_evals_frameworks.registrations:lmms_eval"
+opencompass = "multivac_rsi_evals_frameworks.registrations:opencompass"
+promptfoo = "multivac_rsi_evals_frameworks.registrations:promptfoo"
+ragas = "multivac_rsi_evals_frameworks.registrations:ragas"
+swebench = "multivac_rsi_evals_frameworks.registrations:swebench"
+tau_bench = "multivac_rsi_evals_frameworks.registrations:tau_bench"
+vlmevalkit = "multivac_rsi_evals_frameworks.registrations:vlmevalkit"
+
+[tool.setuptools.packages.find]
+where = ["src"]

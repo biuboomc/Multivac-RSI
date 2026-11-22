@@ -24,10 +24,10 @@ import pytest
 
 from loopback_ports import a_port_nothing_listens_on, serve_on_a_port_of_its_own
 
-from rsiplat.evaluation_runtime import (EvaluationRuntimeError,
+from multivac_rsi.evaluation_runtime import (EvaluationRuntimeError,
                                         default_evaluation_registry,
                                         evaluation_adapter_from_config)
-from rsiplat_evals_frameworks.guidellm import (GuidellmConfigurationError, REPORTED,
+from multivac_rsi_evals_frameworks.guidellm import (GuidellmConfigurationError, REPORTED,
                                          GuidellmPerfAdapter, protocol_fingerprint,
                                          read_deployment)
 

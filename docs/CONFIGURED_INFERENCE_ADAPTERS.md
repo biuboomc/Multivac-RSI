@@ -14,7 +14,7 @@ fixture；2026-10-12独立三库smoke已在H200上用真实vLLM加载LlamaFactor
 InferService统一申请INFER角色、传输候选与输入、执行runner、收集制品、释放
 和资源回执。资源观察失败继续等待原租约至配置期限；不因此创建第二个任务。
 env仍经过Gateway，不能替换策略注入变量。库依赖由所选镜像提供；启动前的
-`rsiplat-images resolve/prepare`可按配置构建或验证镜像，推理Adapter不会在
+`multivac-rsi-images resolve/prepare`可按配置构建或验证镜像，推理Adapter不会在
 运行中安装vLLM或改变Driver绑定。这个batch接口与ModelServingAdapter的长生命周期
 deploy/health/infer/handover/stop是不同能力，后者仍需配置化接入和实际验证。
 
@@ -23,7 +23,7 @@ deploy/health/infer/handover/stop是不同能力，后者仍需配置化接入�
 下面需要替换真实版本、镜像和已授权制品，没有默认MiniCPM模型或集群路径。
 
 ```python
-from rsiplat.inference_runtime import inference_adapter_from_config
+from multivac_rsi.inference_runtime import inference_adapter_from_config
 
 adapter = inference_adapter_from_config({
     "adapter": "vllm_batch", "version": "<实际固定版本>",
@@ -135,10 +135,10 @@ training_outputs=true开放本次运行内已完成且制品可验证的训练�
 上述请求文件由Agent放入工作区，使用以下命令：
 
 ```sh
-rsiplat infer describe
-rsiplat infer submit --path request.json --request-id query-001
-rsiplat infer status query-001
-rsiplat infer wait query-001 --timeout 30
+multivac-rsi infer describe
+multivac-rsi infer submit --path request.json --request-id query-001
+multivac-rsi infer status query-001
+multivac-rsi infer wait query-001 --timeout 30
 ```
 
 提交冻结请求与输入内容，输入必须位于配置开放的根目录；复制时累计内容字节

@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec, run_agent_process
-from rsiplat.runner.engines import CodexHarness
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec, run_agent_process
+from multivac_rsi.runner.engines import CodexHarness
 from test_eval_broker_adapter import _external_package
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
 
 
 def test_missing_engine_cannot_succeed_as_a_surface_diagnostic(tmp_path, monkeypatch):
@@ -30,7 +30,7 @@ def test_driver_configuration_error_does_not_fall_back_to_ambient_provider(tmp_p
 @pytest.mark.parametrize("kind", ["local_serve", "openai_compatible"])
 def test_dsh_uses_selected_driver_and_named_credential(tmp_path, monkeypatch, kind):
     import types
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     captured = {}
     class SDK:
         def __init__(self, **kwargs):
@@ -60,7 +60,7 @@ def test_dsh_uses_selected_driver_and_named_credential(tmp_path, monkeypatch, ki
 
 def test_process_launches_once_with_declared_driver_and_records_worker_report(tmp_path, monkeypatch):
     from dataclasses import replace
-    target = {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1",
+    target = {"adapter": "command", "backend_api_version": "multivac_rsi.evaluation_backend.v1",
               "modality": "llm", "suite": "test", "candidate_kind": "code", "metrics": [{"id": "score"}],
               "evaluator_runtime": {"fingerprint": "test@sha256:x", "command": ["never-run", "{receipt}"]}}
     package = _external_package(target)
@@ -73,7 +73,7 @@ def test_process_launches_once_with_declared_driver_and_records_worker_report(tm
         calls.append((argv, kwargs["env"]))
         kwargs["stdout"].write(json.dumps({"ok": True, "stop": "agent", "turns": 2, "completed_attempts": 2}) + "\n")
         return SimpleNamespace(returncode=0)
-    monkeypatch.setattr("rsiplat.agent_process.subprocess.run", run)
+    monkeypatch.setattr("multivac_rsi.agent_process.subprocess.run", run)
     spec = AgentProcessSpec("dsh", AgentDriverSpec(kind="openai_compatible", base_url="http://selected/v1", model="driver",
                                                   api_key_env="CONTROLLER_KEY", timeout_s=7200))
     try:
@@ -81,7 +81,7 @@ def test_process_launches_once_with_declared_driver_and_records_worker_report(tm
         assert report["ok"] is True
         assert len(calls) == 1
         argv, env = calls[0]
-        assert "rsiplat.runner.main" in argv
+        assert "multivac_rsi.runner.main" in argv
         assert "--prompt" not in argv  # Worker loads the initial configured brief.
         assert env["OPENAI_API_KEY"] == "selected-secret"
         assert "require_engine" not in json.loads(env["RSI_AGENT_RUNTIME_CONFIG"])
@@ -93,7 +93,7 @@ def test_process_launches_once_with_declared_driver_and_records_worker_report(tm
 
 def test_dsh_records_actual_sdk_error_and_redacts_driver_key(tmp_path, monkeypatch):
     import types
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     class SDK:
         def __init__(self, **kwargs): pass
         def __enter__(self): return self
@@ -119,7 +119,7 @@ def test_dsh_records_actual_sdk_error_and_redacts_driver_key(tmp_path, monkeypat
 @pytest.mark.parametrize('code,expected',[('budget_exhausted','budget_exhausted'),('usage_unresolved','driver_usage_unresolved')])
 def test_scoped_max_tokens_driver_uses_adapter_that_preserves_error_envelope(tmp_path,monkeypatch,code,expected):
     import types
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     captured={}
     body={'error':{'type':'platform_driver_error','scope_id':'scope-diagnostic','code':code}}
     class SDK:
@@ -137,7 +137,7 @@ def test_scoped_max_tokens_driver_uses_adapter_that_preserves_error_envelope(tmp
     harness.start(workdir=tmp_path,config={'agent_driver':{'kind':'local_serve','base_url':'http://127.0.0.1:9999/v1',
         'model':'selected-model','api_protocol':'chat_completions','output_limit_parameter':'max_tokens'}})
     result=harness.run_turn('diagnostic')
-    assert captured['provider']=='rsiplat-compatible'
+    assert captured['provider']=='multivac-rsi-compatible'
     assert captured['max_tokens']==128000
     assert result.error_kind==expected
 
@@ -155,11 +155,11 @@ def test_a_startup_failure_is_not_reported_as_an_evidence_failure(gpu_host, tmp_
     session's own report and stop, so "missing_session_report" -- the process,
     not the evidence subsystem -- is what the report points at.
     """
-    import rsiplat.trace_retention as trace_retention
+    import multivac_rsi.trace_retention as trace_retention
     from fakes import TEST_RUNNER_IMAGE
-    from rsiplat.agent_cpu import run_agent_cpu_worker
-    from rsiplat.agent_process import session_report
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError
+    from multivac_rsi.agent_cpu import run_agent_cpu_worker
+    from multivac_rsi.agent_process import session_report
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError
 
     def refuse(*args, **kwargs):
         raise TraceEvidenceError("native trace retrieval or verification failed")
@@ -186,7 +186,7 @@ def test_an_evidence_failure_keeps_the_session_own_stop_reason():
     stdout, four files away from the session end. An evidence failure is a
     second fact about the session, not a replacement for the first.
     """
-    from rsiplat.agent_process import session_report
+    from multivac_rsi.agent_process import session_report
     stdout = "\n".join([
         json.dumps({"ok": False, "stop": "driver_unavailable", "turns": 1, "activations": 1,
                     "error": "claude-code engine is not installed"}),
@@ -209,10 +209,10 @@ def test_the_session_end_row_names_the_stop_the_evidence_failure_displaced(tmp_p
     reason to open.
     """
     from dataclasses import replace
-    import rsiplat.trace_retention as trace_retention
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError
+    import multivac_rsi.trace_retention as trace_retention
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, TraceEvidenceError
 
-    target = {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1",
+    target = {"adapter": "command", "backend_api_version": "multivac_rsi.evaluation_backend.v1",
               "modality": "llm", "suite": "test", "candidate_kind": "code", "metrics": [{"id": "score"}],
               "evaluator_runtime": {"fingerprint": "test@sha256:x", "command": ["never-run", "{receipt}"]}}
     package = _external_package(target)
@@ -233,7 +233,7 @@ def test_the_session_end_row_names_the_stop_the_evidence_failure_displaced(tmp_p
             json.dumps({"ok": False, "retained": False}), encoding="utf-8")
         raise TraceEvidenceError("native trace retrieval or verification failed")
 
-    monkeypatch.setattr("rsiplat.agent_process.subprocess.run", run)
+    monkeypatch.setattr("multivac_rsi.agent_process.subprocess.run", run)
     monkeypatch.setattr(trace_retention, "retain_local_native_trace", refuse)
     spec = AgentProcessSpec("dsh", AgentDriverSpec(kind="openai_compatible", base_url="http://selected/v1",
                                                   model="driver", api_key_env="CONTROLLER_KEY", timeout_s=7200))
@@ -255,7 +255,7 @@ def test_the_session_end_row_names_the_stop_the_evidence_failure_displaced(tmp_p
 def test_the_session_end_row_carries_no_displaced_stop_when_nothing_was_displaced(tmp_path, monkeypatch):
     """A healthy session must not grow an empty "agent_stop" field."""
     from dataclasses import replace
-    target = {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1",
+    target = {"adapter": "command", "backend_api_version": "multivac_rsi.evaluation_backend.v1",
               "modality": "llm", "suite": "test", "candidate_kind": "code", "metrics": [{"id": "score"}],
               "evaluator_runtime": {"fingerprint": "test@sha256:x", "command": ["never-run", "{receipt}"]}}
     package = _external_package(target)
@@ -268,7 +268,7 @@ def test_the_session_end_row_carries_no_displaced_stop_when_nothing_was_displace
         kwargs["stdout"].write(json.dumps({"ok": True, "stop": "agent", "turns": 2}) + "\n")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr("rsiplat.agent_process.subprocess.run", run)
+    monkeypatch.setattr("multivac_rsi.agent_process.subprocess.run", run)
     spec = AgentProcessSpec("dsh", AgentDriverSpec(kind="openai_compatible", base_url="http://selected/v1",
                                                   model="driver", api_key_env="CONTROLLER_KEY", timeout_s=7200))
     try:

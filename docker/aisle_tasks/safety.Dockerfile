@@ -13,9 +13,9 @@
 # checker leases, and the worker leases the Agent requests:
 #
 #   sudo docker build -f docker/aisle_tasks/safety.Dockerfile \
-#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
+#     --build-arg BASE=<registry>/multivac-rsi-agent-runner@sha256:<digest> \
 #     --build-arg http_proxy=<proxy> --build-arg https_proxy=<proxy> \
-#     -t <registry>/rsiplat-aisle-safety:<tag> docker/aisle_tasks
+#     -t <registry>/multivac-rsi-aisle-safety:<tag> docker/aisle_tasks
 #
 # The build proxy goes in as Docker's predefined proxy build args, which RUN
 # sees in its environment but `docker history` does not record. A custom ARG

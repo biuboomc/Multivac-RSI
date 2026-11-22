@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from rsiplat.harbor_runtime import job_runner
+from multivac_rsi.harbor_runtime import job_runner
 
 
 def _alive(pid):
@@ -112,7 +112,7 @@ def test_a_controller_already_gone_is_noticed_on_the_first_comparison(monkeypatc
 
 RUNNER = """
 import os, subprocess, sys, time
-from rsiplat.harbor_runtime.job_runner import die_with_the_controller
+from multivac_rsi.harbor_runtime.job_runner import die_with_the_controller
 child = subprocess.Popen(["sleep", "120"])
 open(sys.argv[2], "w").write("%d %d" % (os.getpid(), child.pid))
 die_with_the_controller(parent_pid=int(sys.argv[1]), interval_s=0.2, grace_s=0)

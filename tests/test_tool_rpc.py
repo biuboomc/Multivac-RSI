@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from rsiplat.tool_rpc import FileToolRpcClient, FileToolRpcHost, ToolRpcError, ToolRpcObservationTimeout
+from multivac_rsi.tool_rpc import FileToolRpcClient, FileToolRpcHost, ToolRpcError, ToolRpcObservationTimeout
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="directory-descriptor transport is POSIX only")

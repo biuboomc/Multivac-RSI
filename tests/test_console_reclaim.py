@@ -12,8 +12,8 @@ by the same people. These hold the refusal list:
 """
 import pytest
 
-from rsiplat import storage
-from rsiplat.storage import CONSOLE_RECLAIM, console_reclaim_refusal, reclaim_freed_bytes
+from multivac_rsi import storage
+from multivac_rsi.storage import CONSOLE_RECLAIM, console_reclaim_refusal, reclaim_freed_bytes
 
 ROOT = "/srv/rsi/runs"
 

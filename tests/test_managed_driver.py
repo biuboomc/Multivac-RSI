@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec
-from rsiplat.managed_driver import prepare_managed_driver
-from rsiplat.run_config import RunConfig, run_from_config
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec
+from multivac_rsi.managed_driver import prepare_managed_driver
+from multivac_rsi.run_config import RunConfig, run_from_config
 from test_run_config import setup_config
 
 
@@ -24,7 +24,7 @@ def test_deployment_can_bind_endpoint_evidence_only(tmp_path,monkeypatch):
         def request(self):
             from contextlib import nullcontext
             return nullcontext()
-    monkeypatch.setattr('rsiplat.managed_driver.DriverServiceGuard',Guard)
+    monkeypatch.setattr('multivac_rsi.managed_driver.DriverServiceGuard',Guard)
     (tmp_path/'control').mkdir()
     host=SimpleNamespace(run_dir=tmp_path)
     class Service:
@@ -71,9 +71,9 @@ def test_service_failure_drains_host_and_closes_plugin(tmp_path,monkeypatch):
     class Entry:
         def __init__(self,name,factory):self.name=name;self.factory=factory
         def load(self):return self.factory
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{
-        'rsiplat.driver_services':[Entry('managed',Service)],'rsiplat.driver_bounds':[Entry('proof',object)]})
-    from rsiplat.host import Host
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{
+        'multivac_rsi.driver_services':[Entry('managed',Service)],'multivac_rsi.driver_bounds':[Entry('proof',object)]})
+    from multivac_rsi.host import Host
     original=Host.close
     def close(host):
         original(host);events.append('host_drained')

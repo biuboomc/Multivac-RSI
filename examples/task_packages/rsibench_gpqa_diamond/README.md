@@ -16,7 +16,7 @@ task_setup.model_source中必须一致；启动前检查拒绝不同起点或缺
 外层。可在已有平台Python环境中只读计算摘要：
 
 ```python
-from rsiplat.artifacts import path_identity
+from multivac_rsi.artifacts import path_identity
 print(path_identity("/path/to/materialized-model")["sha256"])
 ```
 

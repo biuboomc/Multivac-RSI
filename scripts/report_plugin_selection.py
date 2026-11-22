@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 
-from rsiplat.plugin_reference import installed
+from multivac_rsi.plugin_reference import installed
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Where a shipped configuration can select a plugin by name.
@@ -32,8 +32,8 @@ NAME_KEYS = ("plugin", "backend", "score_backend", "adapter", "eval_profile")
 LIST_KEYS = ("plugins", "compute_plugins", "evaluation_plugins", "task_setup_plugins",
              "driver_service_plugins", "driver_bound_plugins", "adapter_plugins")
 #: The groups worth reporting: these are the ones a benchmark plugs into.
-GROUPS = ("rsiplat.task_evaluations", "rsiplat.task_setups", "rsiplat.driver_services",
-          "rsiplat.driver_bounds", "rsiplat.backends", "rsiplat.adapters")
+GROUPS = ("multivac_rsi.task_evaluations", "multivac_rsi.task_setups", "multivac_rsi.driver_services",
+          "multivac_rsi.driver_bounds", "multivac_rsi.backends", "multivac_rsi.adapters")
 
 
 def configuration_files(root: Path = ROOT) -> list[Path]:

@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.wildclawbench.task-profile.v1",
+  "schema_version": "multivac_rsi.wildclawbench.task-profile.v1",
   "profile_id": "domains_n2_v1",
   "display_name": "WildClawBench OpenClaw domain-balanced smoke v1",
   "selection_rule": "Exactly two fixed tasks from each of the six upstream domains; reuse this selection for inner, outer, and joint harness-RSI comparisons.",

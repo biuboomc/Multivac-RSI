@@ -1,6 +1,6 @@
 """Waiting on the platform is progress; a turn with nothing in flight is not.
 
-v02cua-osworld-smoke-20261115e (dsh): the Agent started ``rsiplat eval wait``
+v02cua-osworld-smoke-20261115e (dsh): the Agent started ``multivac-rsi eval wait``
 as a background job at 08:02:45Z and polled ``eval attempt-status`` every ten
 minutes while the evaluation ran for 94 minutes. The wait blocked on its Gate
 socket without a byte or a tick of CPU and was the only process the turn watch
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.runner.turn_watch import (ERROR_KIND, TurnWatch, WatchedHarness, gate_activity_probe,
+from multivac_rsi.runner.turn_watch import (ERROR_KIND, TurnWatch, WatchedHarness, gate_activity_probe,
                                        platform_progress_at, watched)
 
 BOUND = 3300.0
@@ -225,7 +225,7 @@ def test_the_gate_suspends_the_clock_and_heartbeats_continue():
 # -- real processes ----------------------------------------------------------------------------
 
 class _SilentToolEngine:
-    """A turn whose only process is a silent wait, like ``rsiplat eval wait`` on its socket."""
+    """A turn whose only process is a silent wait, like ``multivac-rsi eval wait`` on its socket."""
 
     def __init__(self, seconds):
         self.seconds = seconds
@@ -233,7 +233,7 @@ class _SilentToolEngine:
     def run_turn(self, prompt, *, session_id=None):
         import subprocess
         import sys
-        from rsiplat.runner.harness import HarnessTurnResult
+        from multivac_rsi.runner.harness import HarnessTurnResult
         proc = subprocess.run([sys.executable, "-c", f"import time; time.sleep({self.seconds})"])
         if proc.returncode == 0:
             return HarnessTurnResult(messages=())
@@ -263,7 +263,7 @@ def test_a_real_silent_wait_is_stopped_when_the_gate_has_nothing():
 
 class _Engine:
     def run_turn(self, prompt, *, session_id=None):
-        from rsiplat.runner.harness import HarnessTurnResult
+        from multivac_rsi.runner.harness import HarnessTurnResult
         return HarnessTurnResult(messages=())
 
 
@@ -368,8 +368,8 @@ def test_the_probe_falls_back_to_eval_status_on_an_older_gate(short_dir):
 # -- the Gate's side ---------------------------------------------------------------------------
 
 def test_the_gate_counts_open_agent_calls_and_in_flight_evaluations(fake_backend, tmp_path, short_dir):
-    from rsiplat.agent_gate import AgentGateServer, call_gate
-    from rsiplat.host import Host
+    from multivac_rsi.agent_gate import AgentGateServer, call_gate
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     host = Host.create(make_task(strict=False), fake_backend, tmp_path / "r")

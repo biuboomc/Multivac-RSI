@@ -3,11 +3,11 @@ import json
 import shutil
 import sys
 import pytest
-from rsiplat.host import Host
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.training_launch import parse_training_launch,bind_configured_training
-from rsiplat.inference_launch import parse_inference_launch,bind_configured_inference
+from multivac_rsi.host import Host
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.training_launch import parse_training_launch,bind_configured_training
+from multivac_rsi.inference_launch import parse_inference_launch,bind_configured_inference
 from test_configured_training import prepared
 from test_vllm_batch_adapter import batch
 from test_eval_broker_adapter import _external_package
@@ -19,7 +19,7 @@ def test_configured_cold_restore_uses_retained_startup_and_original_job(prepared
     old,_,refs,_=prepared
     _,_,items,inference_config,_=batch
     target={'adapter':'command','candidate_kind':'code','suite':'startup-protocol','modality':'llm','feedback':'aggregate',
-        'backend_api_version':'rsiplat.evaluation_backend.v1','execution_mode':'async',
+        'backend_api_version':'multivac_rsi.evaluation_backend.v1','execution_mode':'async',
         'metrics':[{'id':'score','direction':'maximize'}],
         'evaluator_runtime':{'fingerprint':'fixed','command':[sys.executable,'-c','print(0)']}}
     package=_external_package(target)

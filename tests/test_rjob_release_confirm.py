@@ -23,12 +23,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute import scp_profile as profile
-from rsiplat.compute.backend import BackendState, DestroyReport, Usage
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.device_runtime import ComputeDeviceRuntime
-from rsiplat.compute.lease import ExecResult
-from rsiplat.compute.transport import CmdResult
+from multivac_rsi.compute import scp_profile as profile
+from multivac_rsi.compute.backend import BackendState, DestroyReport, Usage
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.device_runtime import ComputeDeviceRuntime
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.compute.transport import CmdResult
 
 from rjob_site import RJOB_SITE, rjob_site
 from test_rjob_rlaunch import _req
@@ -234,9 +234,9 @@ def test_the_device_journal_records_an_unconfirmed_release_not_gone(
 
 
 def test_the_gateway_leaves_a_ledger_note_naming_an_unconfirmed_unit():
-    from rsiplat.budget import LedgerKind
-    from rsiplat.compute.gateway import PolicyGateway
-    from rsiplat.compute.lease import Role
+    from multivac_rsi.budget import LedgerKind
+    from multivac_rsi.compute.gateway import PolicyGateway
+    from multivac_rsi.compute.lease import Role
 
     notes = []
     fake = SimpleNamespace(

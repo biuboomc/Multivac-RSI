@@ -11,10 +11,10 @@ import zlib
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.observation import (INNER_MODEL, OUTER_AGENT, CapabilityRefusal, ObservationError,
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.observation import (INNER_MODEL, OUTER_AGENT, CapabilityRefusal, ObservationError,
                                  evaluated_session_binding, load_declaration, preflight, resolve_plan, session_files)
-from rsiplat.observation.capabilities import EngineCapability, ModelCapability, RoleBinding
+from multivac_rsi.observation.capabilities import EngineCapability, ModelCapability, RoleBinding
 
 
 def png(width=4, height=3, seed=0):
@@ -26,7 +26,7 @@ def png(width=4, height=3, seed=0):
 
 
 def declaration(required=True, **channel):
-    return {"schema_version": "rsiplat.observations.v1",
+    return {"schema_version": "multivac_rsi.observations.v1",
             "sources": [{"id": "instance_spectra", "modality": "image", "origin": "instance_files",
                          "paths": ["spectra/*.png"], "visible_to": ["inner_model"]}],
             "channels": [{"id": "session_spectra", "role": "inner_model", "modality": "image",
@@ -171,7 +171,7 @@ def test_preflight_refuses_an_image_channel_the_sessions_request_bound_does_not_
 
 def test_a_bound_that_declares_no_modalities_admits_text_only(monkeypatch):
     from types import SimpleNamespace
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.driver_transport as driver_transport
     monkeypatch.setattr(driver_transport, "selected_bound_entry",
                         lambda name: SimpleNamespace(load=lambda: (lambda **kw: None)))
     plan = resolve_plan(load_declaration(declaration()))
@@ -182,7 +182,7 @@ def test_a_bound_that_declares_no_modalities_admits_text_only(monkeypatch):
 
 def test_the_plan_harness_declares_the_transport_its_sessions_use():
     from types import SimpleNamespace
-    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation
     agent = SimpleNamespace(driver=driver(True), driver_transport=REVIEWED)
     engine, model, transport, environment = PlanHarnessEvaluation.evaluated_session({"image_input": True}, agent)
     assert (engine, model.image_input, transport) == ("dsh", True, REVIEWED)
@@ -209,9 +209,9 @@ def test_dsh_with_shell_with_read_keeps_the_image_tool():
 
 def test_the_outer_agent_binding_reads_agent_env():
     from types import SimpleNamespace
-    from rsiplat.observation import outer_agent_binding
+    from multivac_rsi.observation import outer_agent_binding
     plan = resolve_plan(load_declaration({
-        "schema_version": "rsiplat.observations.v1",
+        "schema_version": "multivac_rsi.observations.v1",
         "channels": [{"id": "agent_frames", "role": "outer_agent", "modality": "image",
                       "delivery": "workspace_file", "paths": ["frames/*.png"], "media_types": ["image/png"],
                       "max_images": 4, "max_bytes_per_image": 65536, "required": False}]}))
@@ -225,7 +225,7 @@ def test_the_outer_agent_binding_reads_agent_env():
 
 def test_the_plan_harness_declares_its_session_environment():
     from types import SimpleNamespace
-    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation
     agent = SimpleNamespace(driver=driver(True), driver_transport=REVIEWED)
     options = {"image_input": True, "session": {"environment": {"RSI_DSH_FILE_TOOLS": "shell"}}}
     *_, environment = PlanHarnessEvaluation.evaluated_session(options, agent)

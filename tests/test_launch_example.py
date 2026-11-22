@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.site_profile import RJOB_FIELDS
+from multivac_rsi.site_profile import RJOB_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")
@@ -209,7 +209,7 @@ def test_credentials_reach_the_controller_environment_only(tmp_path):
 
 def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
     module = launcher()
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
 
     config = module.derive_launch(site(tmp_path), ROOT, "self_harness_gpqa", "gen0")
     iteration = config["self_iteration"]
@@ -222,7 +222,7 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
         "scope": "target_agent", "runtime": "openclaw",
     }
     assert openclaw["task_setup"]["options"]["baseline_before_agent"] is True
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     openclaw_path = tmp_path / "openclaw-launch.json"
     openclaw_path.write_text(json.dumps(openclaw), encoding="utf-8")
     parsed_openclaw = RunConfig.load(openclaw_path)
@@ -290,9 +290,9 @@ def test_self_iteration_launch_resolves_generation_inputs_and_parent(tmp_path):
 
 
 def test_layered_example_binds_the_base_task_and_reloads_itself_per_layer(tmp_path):
-    from rsiplat.config_snapshot import thaw_json
-    from rsiplat.run_config import RunConfig
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.config_snapshot import thaw_json
+    from multivac_rsi.run_config import RunConfig
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     module = launcher()
     config = module.derive_launch(site(tmp_path), ROOT, "layered_gpqa", "run-x")
     text = json.dumps(config)
@@ -377,8 +377,8 @@ def test_an_inline_base_patch_is_left_as_it_is(tmp_path):
 
 
 def test_fragments_patch_the_bound_example_in_order(tmp_path):
-    from rsiplat.config_snapshot import thaw_json
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.config_snapshot import thaw_json
+    from multivac_rsi.run_config import RunConfig
     module = launcher()
     config = module.derive_launch(site(tmp_path), ROOT, "layered_gpqa_base", "run-p",
                                   patches=["framework_images_vllm_minicpm", "inference_vllm_minicpm",
@@ -398,8 +398,8 @@ def test_fragments_patch_the_bound_example_in_order(tmp_path):
 
 
 def test_single_layer_aime_is_the_l0_of_the_layered_stack(tmp_path):
-    from rsiplat.child_runs import merge_overlay
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.child_runs import merge_overlay
+    from multivac_rsi.run_config import RunConfig
     layered = json.loads((ROOT / "examples/run_configs/layered_aime26.json").read_text(encoding="utf-8"))
     options = layered["task_setup"]["options"]["evaluation"]["options"]
     # The layer plugin hands its lower run base_patch plus the carved budget; the fragment is exactly that.
@@ -427,8 +427,8 @@ def test_single_layer_aime_is_the_l0_of_the_layered_stack(tmp_path):
 def test_aime_model_runs_share_one_l0_with_a_score_stop(tmp_path, agent, score_names, stack_names, harness):
     """The model and the stop are separate fragments now; together they are the
     run that one bundled fragment used to be."""
-    from rsiplat.child_runs import apply_overlays, merge_overlay
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.child_runs import apply_overlays, merge_overlay
+    from multivac_rsi.run_config import RunConfig
 
     def fragment(name):
         return json.loads((ROOT / "examples/config_fragments" / f"{name}.json").read_text(encoding="utf-8"))
@@ -522,7 +522,7 @@ def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None):
     (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(module, "load_site", lambda path: profile)
     monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
-    # The profile this launch was given is passed down now (RSIPLAT_SITE_PROFILE),
+    # The profile this launch was given is passed down now (MULTIVAC_RSI_SITE_PROFILE),
     # so the stub takes it too.
     monkeypatch.setattr(module, "controller_env", lambda given, snap, run_id, profile=None: {})
 
@@ -579,7 +579,7 @@ def test_a_real_launch_records_the_run_and_still_refuses_a_second_one(tmp_path, 
 def test_a_reused_snapshot_must_still_be_the_commit_it_names(tmp_path, monkeypatch):
     """A snapshot was reused on its name alone; existence was the whole check.
 
-    platform-snapshot-4e3e3479 had an src/rsiplat.egg-info written into it by
+    platform-snapshot-4e3e3479 had an src/multivac_rsi.egg-info written into it by
     hand as a workaround, so every later launch at that commit would have run a
     tree that is not the commit it reports, and said nothing about it.
     """
@@ -595,31 +595,31 @@ def test_a_reused_snapshot_must_still_be_the_commit_it_names(tmp_path, monkeypat
     git("config", "user.email", "test@example.invalid")
     git("config", "user.name", "test")
     (repo / "src").mkdir()
-    (repo / "src/rsiplat.py").write_text("x = 1\n", encoding="utf-8")
-    git("add", "src/rsiplat.py")
+    (repo / "src/multivac_rsi.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "src/multivac_rsi.py")
     git("-c", "commit.gpgsign=false", "commit", "-qm", "one")
     commit = git("rev-parse", "--short", "HEAD").stdout.strip()
     monkeypatch.setattr(module, "REPO", repo)
     profile = {"snapshots_root": str(tmp_path / "snapshots")}
 
     target, named = module.snapshot(profile)
-    assert named == commit and (target / "src/rsiplat.py").is_file()
+    assert named == commit and (target / "src/multivac_rsi.py").is_file()
     assert module.snapshot(profile) == (target, commit)  # an intact snapshot is reused
 
     subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
-    (target / "src/rsiplat.egg-info").mkdir()
-    (target / "src/rsiplat.egg-info/entry_points.txt").write_text("[g]\n", encoding="utf-8")
+    (target / "src/multivac_rsi.egg-info").mkdir()
+    (target / "src/multivac_rsi.egg-info/entry_points.txt").write_text("[g]\n", encoding="utf-8")
     with pytest.raises(SystemExit) as refused:
         module.snapshot(profile)
-    assert "src/rsiplat.egg-info/entry_points.txt" in str(refused.value)
+    assert "src/multivac_rsi.egg-info/entry_points.txt" in str(refused.value)
     assert "1 added" in str(refused.value) and commit in str(refused.value)
 
-    (target / "src/rsiplat.egg-info/entry_points.txt").unlink()
-    (target / "src/rsiplat.egg-info").rmdir()
-    (target / "src/rsiplat.py").write_text("x = 2\n", encoding="utf-8")
+    (target / "src/multivac_rsi.egg-info/entry_points.txt").unlink()
+    (target / "src/multivac_rsi.egg-info").rmdir()
+    (target / "src/multivac_rsi.py").write_text("x = 2\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="1 edited"):
         module.snapshot(profile)
-    (target / "src/rsiplat.py").unlink()
+    (target / "src/multivac_rsi.py").unlink()
     with pytest.raises(SystemExit, match="1 missing"):
         module.snapshot(profile)
 
@@ -659,7 +659,7 @@ def test_a_fresh_snapshot_carries_the_metadata_its_own_commit_generates(tmp_path
     without reopening that hole -- the bytes can be recomputed, so they can be
     checked, which is the whole difference.
     """
-    from rsiplat import snapshot_metadata
+    from multivac_rsi import snapshot_metadata
     module = launcher()
     repo, commit = _repo_with_a_pyproject(tmp_path)
     monkeypatch.setattr(module, "REPO", repo)
@@ -716,7 +716,7 @@ def test_a_snapshot_archived_before_this_is_completed_rather_than_refused(tmp_pa
     after ``verify_snapshot`` has proven every archived path byte-for-byte.
     """
     import subprocess
-    from rsiplat import snapshot_metadata
+    from multivac_rsi import snapshot_metadata
     module = launcher()
     repo, commit = _repo_with_a_pyproject(tmp_path)
     monkeypatch.setattr(module, "REPO", repo)

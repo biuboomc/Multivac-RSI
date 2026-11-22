@@ -5,11 +5,11 @@ from dataclasses import replace
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.run_intent import from_mapping
-from rsiplat_evals_rsibench.rsibench_gpqa_evaluation import register_gpqa_evaluation
-from rsiplat.task_package import load_task_package
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.run_intent import from_mapping
+from multivac_rsi_evals_rsibench.rsibench_gpqa_evaluation import register_gpqa_evaluation
+from multivac_rsi.task_package import load_task_package
 
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/rsibench_gpqa_diamond"
 
@@ -26,7 +26,7 @@ def test_gpqa_plugin_uses_frozen_candidate_and_public_lifecycle_without_gold_pro
     fingerprint = register_gpqa_evaluation(registry, scorer=scorer, profile=package.primary_profile, image="gpu@sha256:test")
     raw = package.host.run_intent.to_dict()
     raw["evaluation"].pop("baseline", None)  # This contract fixture tests a candidate-only protocol.
-    raw["evaluation"].update({"backend_api_version":"rsiplat.evaluation_backend.v1", "execution_mode":"async",
+    raw["evaluation"].update({"backend_api_version":"multivac_rsi.evaluation_backend.v1", "execution_mode":"async",
                              "evaluator_runtime":{"fingerprint":fingerprint}})
     package = replace(package, host=replace(package.host, run_intent=from_mapping(raw)))
     work = tmp_path / "work"
@@ -54,7 +54,7 @@ def test_plugin_rejects_wrong_protocol_before_inference(tmp_path, field, value):
     registry = default_evaluation_registry()
     calls = []
     fingerprint = register_gpqa_evaluation(registry, scorer=lambda *args: calls.append(args), profile=package.primary_profile, image="gpu@sha256:test")
-    target = {**package.host.run_intent.to_dict()["evaluation"], "backend_api_version":"rsiplat.evaluation_backend.v1",
+    target = {**package.host.run_intent.to_dict()["evaluation"], "backend_api_version":"multivac_rsi.evaluation_backend.v1",
               "evaluator_runtime":{"fingerprint":fingerprint}, field:value}
     with pytest.raises(ValueError):
         evaluation_backend_from_config(target, registry=registry)
@@ -63,9 +63,9 @@ def test_plugin_rejects_wrong_protocol_before_inference(tmp_path, field, value):
 
 @pytest.mark.parametrize("fail_first_baseline", [False, True])
 def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, fail_first_baseline):
-    from rsiplat.agent_gate import AgentGateHandler
-    from rsiplat.eval_broker import EvalBrokerError
-    from rsiplat.iteration_stop import IterationStop
+    from multivac_rsi.agent_gate import AgentGateHandler
+    from multivac_rsi.eval_broker import EvalBrokerError
+    from multivac_rsi.iteration_stop import IterationStop
     package = load_task_package(PACKAGE)
     registry = default_evaluation_registry()
     work = tmp_path / "work"
@@ -85,12 +85,12 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
     fingerprint = register_gpqa_evaluation(registry, scorer=scorer, profile=package.primary_profile,
         image="gpu@sha256:test", baseline_receipt_path=tmp_path / "heval/baseline_receipt.json")
     raw = package.host.run_intent.to_dict()["evaluation"]
-    raw.update({"backend_api_version":"rsiplat.evaluation_backend.v1", "execution_mode":"async",
+    raw.update({"backend_api_version":"multivac_rsi.evaluation_backend.v1", "execution_mode":"async",
         "evaluator_runtime":{"fingerprint": fingerprint},
         "baseline":{"required":True, "reference_id":"pristine_model", "metric":"accuracy"},
         "metrics":[{"id":"accuracy","public":True}, {"id":"accuracy_gain","public":True}]})
-    from rsiplat.adapters import ArtifactStoreAdapter
-    from rsiplat.artifacts import ArtifactStore
+    from multivac_rsi.adapters import ArtifactStoreAdapter
+    from multivac_rsi.artifacts import ArtifactStore
     broker = EvalBroker.open(package.primary_profile, workroot=work, run_dir=tmp_path / "heval",
         evaluation_target=raw, evaluation_backend=evaluation_backend_from_config(raw, registry=registry),
         artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path / "artifacts")),
@@ -172,7 +172,7 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
 
 
 def test_reference_cli_sends_id_only(monkeypatch, capsys):
-    from rsiplat import agent_cli
+    from multivac_rsi import agent_cli
     calls = []
     monkeypatch.setattr(agent_cli, "_call", lambda op, payload, **kwargs: calls.append((op,payload)) or {"ok":True,"result":{"accepted":True}})
     assert agent_cli.main(["eval","submit-reference","public-base"]) == 0
@@ -181,9 +181,9 @@ def test_reference_cli_sends_id_only(monkeypatch, capsys):
 
 def test_reference_observation_timeout_does_not_restart_and_live_resume_is_rejected(tmp_path):
     import threading
-    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat.evaluation_backend import ThreadedEvaluationBackend, EvaluationCapabilities, EvaluationCapabilityError
+    from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend, EvaluationCapabilities, EvaluationCapabilityError
     entered, release = threading.Event(), threading.Event()
     calls = []
     class Adapter:
@@ -224,12 +224,12 @@ def test_reference_observation_timeout_does_not_restart_and_live_resume_is_rejec
 
 def test_configured_command_backend_can_measure_reference_without_benchmark_plugin(tmp_path):
     import sys
-    from rsiplat.adapters import ArtifactStoreAdapter
-    from rsiplat.artifacts import ArtifactStore
+    from multivac_rsi.adapters import ArtifactStoreAdapter
+    from multivac_rsi.artifacts import ArtifactStore
     script = tmp_path / "external_evaluator.py"
     script.write_text("import json,sys\njson.dump({'metrics': {'score': 0.7}}, open(sys.argv[1], 'w'))\n")
     target = {"adapter":"command", "candidate_kind":"code", "modality":"llm",
-        "backend_api_version":"rsiplat.evaluation_backend.v1", "execution_mode":"async",
+        "backend_api_version":"multivac_rsi.evaluation_backend.v1", "execution_mode":"async",
         "metrics":[{"id":"score","public":True}], "baseline":{"reference_id":"public-base", "required":True},
         "evaluator_runtime":{"fingerprint":"command-fixed-v1", "command":[sys.executable, str(script), "{receipt}"]}}
     source = tmp_path / "solver.py"

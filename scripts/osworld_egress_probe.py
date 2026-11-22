@@ -84,7 +84,7 @@ def _compute_resolver(entries):
     """A resolver holding exactly the compute factories this run configuration selects."""
     import importlib
 
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
 
     factories = {}
     for entry in entries or ():
@@ -147,10 +147,10 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true")
     arguments = parser.parse_args()
 
-    from rsiplat.compute.lease import Role
-    from rsiplat.host import Host
-    from rsiplat.site_profile import bind_values, load_site, rjob_options
-    from rsiplat.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.host import Host
+    from multivac_rsi.site_profile import bind_values, load_site, rjob_options
+    from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                               dev_open_role_table)
 
     evaluation, runner_module, serving = _adapters(arguments.root.resolve())

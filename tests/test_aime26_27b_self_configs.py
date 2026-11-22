@@ -235,7 +235,7 @@ def test_the_weights_run_declares_the_measured_prompt_headroom():
     weights runs actually submitted -- 18314 records, each a whole packed
     episode -- measured with this run's own target checkpoint and chat template
     through the platform's own filter code (the ``Measure`` class of
-    ``rsiplat.training.LENGTH_FILTER_SOURCE``): prompt p50 689, p90 1128, p99
+    ``multivac_rsi.training.LENGTH_FILTER_SOURCE``): prompt p50 689, p90 1128, p99
     2237, max 4898, longest whole record 4995. 16384 is 3.3x that maximum.
 
     Both halves of the floor are pinned here because neither is checkable
@@ -244,7 +244,7 @@ def test_the_weights_run_declares_the_measured_prompt_headroom():
     evidence after the fact -- and a headroom nobody measured reads exactly
     like one somebody did. So the note's provenance is pinned with the number.
     """
-    from rsiplat.training import evaluation_training_bound
+    from multivac_rsi.training import evaluation_training_bound
 
     weights = load("rsibench_aime26_weights_27b_self")
     evaluation = weights["task_setup"]["options"]["evaluation"]

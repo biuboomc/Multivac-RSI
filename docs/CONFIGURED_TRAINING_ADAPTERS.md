@@ -6,7 +6,7 @@ fixture命令/metadata，不代表实际LlamaFactory、MiniCPM或GPU已验收。
 
 ## 适用范围：长度过滤与 recipe 字段拒绝只在 trl 适配器上
 
-两件事常被当成平台属性，实测**都是 `trl` 适配器的属性**（2026-11-20 核，`src/rsiplat/trainers/`）：
+两件事常被当成平台属性，实测**都是 `trl` 适配器的属性**（2026-11-20 核，`src/multivac_rsi/trainers/`）：
 
 | 适配器 | 超长样本丢弃并计数 | 拒绝会改变样本长度的 recipe 字段 |
 |---|---|---|
@@ -18,7 +18,7 @@ fixture命令/metadata，不代表实际LlamaFactory、MiniCPM或GPU已验收。
 
 机制上的分工要说清楚，否则容易误读成"平台做了一半"：`TrainingPlan.length_filter`
 这个字段、它的校验、以及启动前的下界检查 `check_training_sequence_length` 都在平台侧
-（`rsiplat/training.py`），而**把它填进计划的只有 `trl`**（`trainers/trl.py:493`）。另外四个
+（`multivac_rsi/training.py`），而**把它填进计划的只有 `trl`**（`trainers/trl.py:493`）。另外四个
 适配器构造计划时不带这个字段，于是 `TrainService._length_filter_note` 对它们返回
 `None`——**不是丢了零条，是从未度量**。
 
@@ -63,11 +63,11 @@ factory，选择已安装entry point时仍需显式加载。公共服务不包�
 ## LlamaFactory配置与调用
 
 下面是Host端Python装配示例；环境、版本及数据准备需填真实值。框架依赖可在
-启动前由 `rsiplat-images resolve/prepare` 按配置装入固定镜像并生成回执，
+启动前由 `multivac-rsi-images resolve/prepare` 按配置装入固定镜像并生成回执，
 见[镜像准备记录](FRAMEWORK_IMAGE_PREPARATION.md)；训练Adapter本身不修改镜像。
 
 ```python
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 adapter = training_adapter_from_config({
     "adapter": "llamafactory",
@@ -109,7 +109,7 @@ prepare_training_request编译Agent提交的JSON pointer改动，不接收任意
 计划记录policy摘要、改动及原始模型/数据摘要。示例：
 
 ```python
-from rsiplat.training import TrainingRecipePolicy, prepare_training_request
+from multivac_rsi.training import TrainingRecipePolicy, prepare_training_request
 
 policy = TrainingRecipePolicy(
     {"stage": "sft", "dataset": "train", "finetuning_type": "full", "learning_rate": 1e-5},
@@ -187,7 +187,7 @@ vLLM加载验证，以及三库真实组合和
 
 ## 统一启动配置与Agent CLI
 
-正式rsiplat-run配置现可包含training字段。下面是片段，占位符需要替换实际模型
+正式multivac-rsi-run配置现可包含training字段。下面是片段，占位符需要替换实际模型
 目录、ArtifactStore摘要、版本和镜像；不会在启动时自行训练。
 
 ```json
@@ -234,10 +234,10 @@ Agent写一个提交工作区相对路径的JSON文件，例如request.json：
 再由Agent执行：
 
 ```bash
-rsiplat train describe
-rsiplat train submit --path request.json --request-id trial-001
-rsiplat train status trial-001
-rsiplat train wait trial-001 --timeout 30
+multivac-rsi train describe
+multivac-rsi train submit --path request.json --request-id trial-001
+multivac-rsi train status trial-001
+multivac-rsi train wait trial-001 --timeout 30
 ```
 
 request_id必填。同一ID及同一冻结输入复用原任务；变更数据或recipe后必须用
@@ -246,7 +246,7 @@ request_id必填。同一ID及同一冻结输入复用原任务；变更数据�
 中，禁止绝对路径、越界或链接。底层文件隔离仍依赖通过验收的后端，LocalProcess
 不是对抗性沙箱。
 
-**held-out指纹检查**（`rsiplat.heldout_guard`）：评测插件冻结划分时若把held-out实例的
+**held-out指纹检查**（`multivac_rsi.heldout_guard`）：评测插件冻结划分时若把held-out实例的
 指纹写入 `control/heldout_fingerprints.json`（Host私有，Agent挂载不到），每次
 train.submit在申请训练租约之前检查数据快照：实例id等精确字符串、定义实例的数值组
 （逐个落在容差内的连续数字，格式改写也能识别）、held-out文件的字节摘要、以及图像
@@ -267,12 +267,12 @@ base_job_id作为模型来源，候选记录父版本；默认禁止。这个选
 ## Agent选择训练产物发起评测
 
 ```bash
-rsiplat train evaluate trial-001 --attempt-id eval-001 \
+multivac-rsi train evaluate trial-001 --attempt-id eval-001 \
   --rationale "选择本轮训练产物验证数据改动" --changed-surface training_data
-rsiplat eval wait eval-001 --timeout 30
-rsiplat eval last-result
+multivac-rsi eval wait eval-001 --timeout 30
+multivac-rsi eval last-result
 # 后续修改与再训练仍由Agent决定；最终选择也必须显式请求。
-rsiplat eval request-final --attempt-id eval-001
+multivac-rsi eval request-final --attempt-id eval-001
 ```
 
 training配置绑定原有Broker，不另建评分器或改变协议。evaluator必须配置为

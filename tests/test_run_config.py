@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import make_task
-from rsiplat.compute.lease import Requester
-from rsiplat.run_config import RunConfig, _initial_run_dir_available, main, run_from_config
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.run_config import RunConfig, _initial_run_dir_available, main, run_from_config
 from test_configured_training import prepared
 
 
@@ -20,12 +20,12 @@ def setup_config(tmp_path):
     script.write_text("import json,sys; json.dump({'metrics':{'score':0.75}},open(sys.argv[1],'w'))", encoding='utf-8')
     manifest = {'schema_version':'1.0.0','task_spec':'task.json','opening_brief_text':'Improve a code candidate using evaluation feedback.',
                 'evaluation_config':{'config_id':'configured','benchmark':'command-contract','ownership':'agent_owned',
-                    'targets':[{'id':'main','adapter':'command','backend_api_version':'rsiplat.evaluation_backend.v1',
+                    'targets':[{'id':'main','adapter':'command','backend_api_version':'multivac_rsi.evaluation_backend.v1',
                         'modality':'agent','suite':'command-contract','candidate_kind':'code','feedback':'aggregate',
                         'metrics':[{'id':'score','direction':'maximize'}],
                         'evaluator_runtime':{'fingerprint':'test@sha256:command','command':[sys.executable,str(script),'{receipt}']}}]}}
     (package / 'manifest.json').write_text(json.dumps(manifest),encoding='utf-8')
-    raw = {'schema_version':'rsiplat.run_config.v1','package':'package','run_dir':'run',
+    raw = {'schema_version':'multivac_rsi.run_config.v1','package':'package','run_dir':'run',
            'compute':{'backend':'local','options':{'root':'{run_dir}/units'}},
            'agent':{'transport':'local_process','harness':'dsh','timeout_s':7200,
                     'driver':{'kind':'local_serve','base_url':'http://localhost:8000/v1','model':'controller','timeout_s':7200}}}
@@ -56,11 +56,11 @@ def test_invalid_task_options_fail_before_backend_construction(tmp_path, monkeyp
     class Entry:
         name = 'user-task'
         def load(self): return factory
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
-                        lambda: {'rsiplat.task_setups': [Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
+                        lambda: {'multivac_rsi.task_setups': [Entry()]})
     def create(*args, **kwargs):
         raise AssertionError('invalid config must not construct compute backends')
-    monkeypatch.setattr('rsiplat.compute.resolver.ComputeBackendResolver.create', create)
+    monkeypatch.setattr('multivac_rsi.compute.resolver.ComputeBackendResolver.create', create)
     config = RunConfig.load(path)
     # Discovery-only checks deliberately do not import or bind plugin options.
     config.check()
@@ -82,8 +82,8 @@ def test_opt_in_plugin_check_imports_but_never_constructs(tmp_path, monkeypatch,
         def load(self):
             imports.append(self.name)
             return factory
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
-                        lambda: {'rsiplat.task_setups': [Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
+                        lambda: {'multivac_rsi.task_setups': [Entry()]})
     assert main([str(path), '--check']) == 0
     assert not imports
     assert main([str(path), '--check-plugins']) == 0
@@ -93,7 +93,7 @@ def test_opt_in_plugin_check_imports_but_never_constructs(tmp_path, monkeypatch,
 
 
 def test_task_backend_contract_rejects_before_host_or_worker(tmp_path,monkeypatch):
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.task_setup import DefaultTaskSetup
     path,raw=setup_config(tmp_path)
     raw['task_setup']={'plugin':'backend-contract','options':{}}
     path.write_text(json.dumps(raw))
@@ -106,16 +106,16 @@ def test_task_backend_contract_rejects_before_host_or_worker(tmp_path,monkeypatc
             assert host is None
             calls.append('close')
     entry=SimpleNamespace(name='backend-contract',load=lambda:Setup)
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[entry]})
-    monkeypatch.setattr('rsiplat.host.Host.from_task_package',lambda *a,**k:pytest.fail('cannot create Host'))
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',lambda *a,**k:pytest.fail('cannot launch worker'))
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[entry]})
+    monkeypatch.setattr('multivac_rsi.host.Host.from_task_package',lambda *a,**k:pytest.fail('cannot create Host'))
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',lambda *a,**k:pytest.fail('cannot launch worker'))
     with pytest.raises(ValueError,match='original execution attachment'):run_from_config(RunConfig.load(path))
     assert calls==['validate','close']
 
 
 @pytest.mark.parametrize('label', ['task_setup', 'driver_service'])
 def test_factory_option_checks_accept_user_factories_and_reject_positional_only(label):
-    from rsiplat.run_config import _load_configured_factory
+    from multivac_rsi.run_config import _load_configured_factory
     def user_factory(required, /): pass
     entry = SimpleNamespace(load=lambda: user_factory)
     with pytest.raises(ValueError, match='options do not match factory'):
@@ -127,10 +127,10 @@ def test_factory_option_checks_accept_user_factories_and_reject_positional_only(
 
 def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_close(tmp_path,monkeypatch):
     import threading
-    from rsiplat.adapters import AdapterRegistry,EvaluationReceipt
-    from rsiplat.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
-    from rsiplat.host import Host
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.adapters import AdapterRegistry,EvaluationReceipt
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities,ThreadedEvaluationBackend
+    from multivac_rsi.host import Host
+    from multivac_rsi.task_setup import DefaultTaskSetup
     path,raw=setup_config(tmp_path)
     raw['task_setup']={'plugin':'owned-resources','options':{}}
     path.write_text(json.dumps(raw))
@@ -143,8 +143,8 @@ def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_clos
     class Entry:
         name='owned-resources'
         def load(self):return Setup
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
-        lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
+        lambda:{'multivac_rsi.task_setups':[Entry()]})
     class Evaluator:
         def score(self,candidate,target,*,run_dir):
             started.set()
@@ -163,7 +163,7 @@ def test_driver_failure_drains_authorized_evaluator_before_plugin_resources_clos
         host._eval_broker.submit_attempt({'kind':'code','path':'policy.txt','async':True},requester=Requester.AGENT)
         assert started.wait(5)
         return {'ok':False,'stop':'turn_error','completed_attempts':0}
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',launch)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',launch)
     original_stop=Host.stop_unstarted_research
     def finish_external_execution(host):
         # The controller first waits for running evaluations once the Agent session ends.
@@ -182,14 +182,14 @@ def test_initial_runtime_failure_retains_value_free_diagnostics(tmp_path, monkey
     secret = 'credential-value-that-must-never-be-exported'
     def failed_launch(host, spec):
         raise ValueError(secret)
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process', failed_launch)
     config = RunConfig.load(path)
     with pytest.raises(ValueError, match=secret):
         run_from_config(config)
     diagnostic_path = tmp_path / 'run/control/runtime_failure.json'
     text = diagnostic_path.read_text()
     diagnostic = json.loads(text)
-    assert diagnostic['schema_version'] == 'rsiplat.run_failure.v1'
+    assert diagnostic['schema_version'] == 'multivac_rsi.run_failure.v1'
     assert diagnostic['error_type'] == 'ValueError'
     assert diagnostic['worker_ready'] is False
     assert all(set(frame) == {'module', 'function', 'line'} for frame in diagnostic['failure_frames'])
@@ -219,7 +219,7 @@ def test_a_structural_failure_names_what_was_missing_without_a_message(tmp_path,
     def failed_launch(host, spec):
         ConfinedSshChannel().target
 
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process', failed_launch)
     with pytest.raises(AttributeError):
         run_from_config(RunConfig.load(path))
     diagnostic = json.loads((tmp_path / 'run/control/runtime_failure.json')
@@ -247,7 +247,7 @@ def test_a_hand_raised_message_contributes_nothing_to_the_diagnostics(tmp_path, 
     def failed_launch(host, spec):
         raise AttributeError(secret)
 
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process', failed_launch)
     with pytest.raises(AttributeError, match=secret):
         run_from_config(RunConfig.load(path))
     text = (tmp_path / 'run/control/runtime_failure.json').read_text()
@@ -264,10 +264,10 @@ def test_a_structural_name_that_is_not_an_identifier_is_dropped():
     ``path`` is deliberately never read at all: a filesystem path is the
     deployment's own layout, which is exactly a site value.
     """
-    from rsiplat.run_config import _failure_detail
+    from multivac_rsi.run_config import _failure_detail
 
     assert _failure_detail(ValueError('anything at all')) == {}
-    assert _failure_detail(ImportError('x', name='rsiplat.compute')) == {}
+    assert _failure_detail(ImportError('x', name='multivac_rsi.compute')) == {}
     assert _failure_detail(ImportError('x', name='gateway')) == {'failed_name': 'gateway'}
     assert _failure_detail(ImportError('x', name='g' * 65)) == {}
     assert _failure_detail(
@@ -276,7 +276,7 @@ def test_a_structural_name_that_is_not_an_identifier_is_dropped():
 
 
 def test_diagnostic_write_failure_preserves_primary_error_and_cleanup(tmp_path, monkeypatch):
-    from rsiplat.host import Host
+    from multivac_rsi.host import Host
     path, _ = setup_config(tmp_path)
     closed = []
     close = Host.close
@@ -287,7 +287,7 @@ def test_diagnostic_write_failure_preserves_primary_error_and_cleanup(tmp_path, 
         (host.run_dir/'control/runtime_failure.json').mkdir()
         raise ValueError('primary runtime failure')
     monkeypatch.setattr(Host, 'close', observed_close)
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process', failed_launch)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process', failed_launch)
     with pytest.raises(ValueError, match='primary runtime failure'):
         run_from_config(RunConfig.load(path))
     assert closed == [tmp_path/'run']
@@ -325,7 +325,7 @@ def test_startup_freezes_config_runs_real_evaluator_and_does_not_replace_existin
         assert host._eval_broker.last_result()['aggregate'] == .75
         host._eval_broker.request_final({'attempt_id':ack['attempt_id']})
         return {'ok':True,'stop':'agent','completed_attempts':1}
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',launch)
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',launch)
     assert run_from_config(config)['ok']
     frozen = (config.run_dir / 'control/run_config.json').read_bytes()
     assert json.loads(frozen)['agent']['transport'] == 'local_process'
@@ -410,7 +410,7 @@ def test_invalid_worker_settings_fail_without_resources(tmp_path, change):
 
 def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tmp_path,monkeypatch):
     from dataclasses import replace
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.task_setup import DefaultTaskSetup
     path, raw = setup_config(tmp_path)
     raw['agent'].update(transport='compute_worker',worker=worker_settings())
     raw['task_setup'] = {'plugin':'custom','options':{'asset':'public'}}
@@ -430,10 +430,10 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
             return host.workspace
         def bind_worker(self,host,package,compute,lease):
             events.append('bind_worker')
-            from rsiplat.eval_broker import EvalBroker
+            from multivac_rsi.eval_broker import EvalBroker
             host.bind_eval_session(broker=EvalBroker.open_from_package(package,workroot=host.workspace,
                 run_dir=host.run_dir/'heval',journal=host.trajectory_journal()))
-            from rsiplat.eval_broker import EvalBrokerError
+            from multivac_rsi.eval_broker import EvalBrokerError
             with pytest.raises(EvalBrokerError, match='no eval result'):
                 host._eval_broker.last_result()
         def close(self,host):
@@ -447,7 +447,7 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
         def load(self):
             events.append('load')
             return lambda asset: Setup()
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[Entry()]})
     config=RunConfig.load(path)
     config.check()
     assert events == []
@@ -457,11 +457,11 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
         events.append('agent')
         assert host._eval_broker is not None
         marker=json.loads((host.run_dir/'control/agent_lease_ready.json').read_text())
-        assert marker=={'schema_version':'rsiplat.agent_lease_ready.v1',
+        assert marker=={'schema_version':'multivac_rsi.agent_lease_ready.v1',
                         'session_id':spec.session_id,'lease_id':'lease-test',
                         'evaluation_bound':True}
         return {'ok':True,'stop':'agent'}
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker',launch)
     assert run_from_config(config)['ok']
     assert events == ['load','prepare_package','prepare_agent','allocate','bind_worker','agent','finalize','close']
 
@@ -476,12 +476,12 @@ def test_default_compute_worker_records_lease_readiness_without_task_mount(tmp_p
         marker=json.loads((host.run_dir/'control/agent_lease_ready.json').read_text())
         assert marker['lease_id']=='lease-default' and marker['evaluation_bound'] is True
         return {'ok':True,'stop':'agent'}
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker',launch)
     assert run_from_config(RunConfig.load(path))['ok']
 
 
 def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatch):
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.task_setup import DefaultTaskSetup
     path,raw=setup_config(tmp_path)
     raw['task_setup']={'plugin':'broken'}
     path.write_text(json.dumps(raw))
@@ -496,7 +496,7 @@ def test_setup_failure_cleans_host_and_retains_configuration(tmp_path,monkeypatc
     class Entry:
         name='broken'
         def load(self): return Broken
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[Entry()]})
     with pytest.raises(RuntimeError,match='asset failure'):
         run_from_config(RunConfig.load(path))
     assert len(closed)==1
@@ -526,19 +526,19 @@ def test_only_explicit_plugin_selection_is_imported(tmp_path,monkeypatch):
     path, raw = setup_config(tmp_path)
     called = []
     class Entry:
-        group = 'rsiplat.adapters'
+        group = 'multivac_rsi.adapters'
         value = 'example:factory'
         def __init__(self,name): self.name=name
         def load(self):
             called.append(self.name)
             return lambda **kwargs: None
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.adapters':[Entry('evaluation/selected'),Entry('evaluation/unselected')]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.adapters':[Entry('evaluation/selected'),Entry('evaluation/unselected')]})
     raw['plugins'] = {'adapters':['evaluation/selected']}
     path.write_text(json.dumps(raw))
     config = RunConfig.load(path)
     config.check()
     assert called == []
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',lambda host,spec:{'ok':True,'stop':'agent'})
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',lambda host,spec:{'ok':True,'stop':'agent'})
     run_from_config(config)
     assert called == ['evaluation/selected']
 
@@ -548,7 +548,7 @@ def test_missing_or_ambiguous_plugin_fails_before_import(tmp_path,monkeypatch):
     raw['plugins']={'compute':['my-cluster']}
     raw['compute']['backend']='my-cluster'
     path.write_text(json.dumps(raw))
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{})
     with pytest.raises(ValueError,match='exactly one'):
         RunConfig.load(path).check()
     assert not (tmp_path / 'run').exists()
@@ -561,7 +561,7 @@ def _rest(declared):
     ``loop.positions`` is total, so this is what a configuration that only
     cares about one position still has to say about the other five.
     """
-    from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
+    from multivac_rsi.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
 
     return {position.value: (
                 {'framework': 'the harness evaluates the candidate'}
@@ -571,7 +571,7 @@ def _rest(declared):
 
 
 def _loop(positions=None, **extra):
-    raw = {'schema_version': 'rsiplat.loop_structure.v1'}
+    raw = {'schema_version': 'multivac_rsi.loop_structure.v1'}
     if positions is not None:
         raw['positions'] = {**positions, **_rest(positions)}
     raw.update(extra)
@@ -610,7 +610,7 @@ def test_a_run_config_without_a_loop_is_still_agent_driven(tmp_path):
     position instead of leaving it to be inferred from the absence of a block.
     `is_agent_driven` is unchanged, which is what the host reads.
     """
-    from rsiplat.loop_structure import FRAMEWORK_OWNED_POSITION, LoopStructure
+    from multivac_rsi.loop_structure import FRAMEWORK_OWNED_POSITION, LoopStructure
 
     path, raw = setup_config(tmp_path)
     config = RunConfig.load(path)
@@ -628,14 +628,14 @@ def test_a_configured_loop_may_name_stages_instead_of_positions(tmp_path):
     """The stage vocabulary stays one translation: the loaded config holds
     positions, because that is what from_stages produced."""
     path, raw = setup_config(tmp_path)
-    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+    raw['loop'] = {'schema_version': 'multivac_rsi.loop_structure.v1',
                    'stages': {'select': [{'name': 'select',
                                           'plugin': 'select = package:ops:select.greedy',
                                           'outputs': ['parents']}],
                               'mutate': [_mutate(inputs=['parents'], outputs=['candidate'])]},
                    'positions': _rest({'observe', 'change'})}
     path.write_text(json.dumps(raw), encoding='utf-8')
-    from rsiplat.loop_structure import CYCLE_ORDER
+    from multivac_rsi.loop_structure import CYCLE_ORDER
 
     config = RunConfig.load(path)
     stored = config.to_dict()['loop']['positions']
@@ -648,7 +648,7 @@ def test_a_configured_loop_may_name_stages_instead_of_positions(tmp_path):
 
 
 @pytest.mark.parametrize('loop,message', [
-    ({'schema_version': 'rsiplat.loop_structure.v1',
+    ({'schema_version': 'multivac_rsi.loop_structure.v1',
       'positions': {'change': [{'name': 'mutate', 'plugin': 'p = package:ops:m.run'}]},
       'stages': {'mutate': []}}, 'by position or by stage'),
     (_loop({'observe': [{'name': 'analyze', 'plugin': 'a = package:ops:a.run',
@@ -672,9 +672,9 @@ def test_a_loop_a_run_cannot_execute_fails_the_configuration(tmp_path, loop, mes
 
 def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path, monkeypatch):
     """An operation whose code nobody can find must fail before a run starts."""
-    from rsiplat.loop_runner import OPERATION_GROUP
+    from multivac_rsi.loop_runner import OPERATION_GROUP
     path, raw = setup_config(tmp_path)
-    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+    raw['loop'] = {'schema_version': 'multivac_rsi.loop_structure.v1',
                    'positions': {'change': [{'name': 'mutate',
                                              'plugin': 'mutate = package:ops.py:run',
                                              'outputs': ['candidate']}],
@@ -684,12 +684,12 @@ def test_check_resolves_the_loops_operations_with_the_other_selections(tmp_path,
     with pytest.raises(ValueError, match='mutate'):
         config.check()
     (config.package / 'ops.py').write_text('def run(ctx):\n    return {}\n', encoding='utf-8')
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points', lambda: {})
     assert config.check() is not None
-    from rsiplat.loop_runner import resolve_operations
+    from multivac_rsi.loop_runner import resolve_operations
     assert sorted(resolve_operations(config.loop_structure(),
                                      package_root=config.package)) == ['mutate']
-    assert OPERATION_GROUP == 'rsiplat.loop_operations'
+    assert OPERATION_GROUP == 'multivac_rsi.loop_operations'
 
 
 def test_a_configuration_failure_reports_where_and_why_with_real_secrets_redacted(tmp_path, monkeypatch, capsys):
@@ -705,7 +705,7 @@ def test_a_configuration_failure_reports_where_and_why_with_real_secrets_redacte
     reported too (``error``), because platform code wrote it -- here
     ``plugin_reference.resolve`` naming the selection nobody registered, which
     is the diagnosis -- and every real secret value the controller holds is
-    removed from it first (``rsiplat.failure_text``). The selected name stands
+    removed from it first (``multivac_rsi.failure_text``). The selected name stands
     in for a credential the configuration echoed: its value is also the value
     of a ``*_TOKEN`` variable, so it is redacted, by value.
     """
@@ -715,8 +715,8 @@ def test_a_configuration_failure_reports_where_and_why_with_real_secrets_redacte
     raw['task_setup'] = {'plugin': secret, 'options': {}}
     path.write_text(json.dumps(raw))
     # No distribution metadata at all: exactly what a git-archive snapshot
-    # without src/rsiplat.egg-info gives the controller.
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    # without src/multivac_rsi.egg-info gives the controller.
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points', lambda: {})
     assert main([str(path)]) == 2
     printed = capsys.readouterr().out
     report = json.loads(printed)
@@ -726,21 +726,21 @@ def test_a_configuration_failure_reports_where_and_why_with_real_secrets_redacte
                       # null so a reader never has to tell "no status" from
                       # "this report predates the field".
                       'http_status': None,
-                      'error': 'plugin selection requires exactly one rsiplat.task_setups:[REDACTED]; found 0 '
-                               '(nothing installed in rsiplat.task_setups has that name)',
-                      'error_raised_in': 'rsiplat.plugin_reference',
+                      'error': 'plugin selection requires exactly one multivac_rsi.task_setups:[REDACTED]; found 0 '
+                               '(nothing installed in multivac_rsi.task_setups has that name)',
+                      'error_raised_in': 'multivac_rsi.plugin_reference',
                       'message': 'configuration or run startup failed; inspect the selected '
                                  'configuration and retained run evidence'}
     assert all(set(frame) == {'module', 'function', 'line'} for frame in report['failure_frames'])
     modules = [frame['module'] for frame in report['failure_frames']]
-    assert 'rsiplat.run_config' in modules and modules[-1] == 'rsiplat.plugin_reference'
+    assert 'multivac_rsi.run_config' in modules and modules[-1] == 'multivac_rsi.plugin_reference'
     assert [frame['function'] for frame in report['failure_frames']][-2:] == ['_selected_entries', 'resolve']
     assert all(isinstance(frame['line'], int) for frame in report['failure_frames'])
     assert secret not in printed
 
 
 def test_frames_in_the_module_run_as_main_are_named_rather_than_dropped():
-    """The controller is ``python -m rsiplat.run_config``, so this file is __main__.
+    """The controller is ``python -m multivac_rsi.run_config``, so this file is __main__.
 
     A name-prefix test dropped every frame in it, which is every frame that
     says which check refused. Measured against a real snapshot with no
@@ -748,17 +748,17 @@ def test_frames_in_the_module_run_as_main_are_named_rather_than_dropped():
     immediate caller and nothing else -- the module doing the selecting was
     missing from its own diagnostic.
     """
-    import rsiplat.run_config as module_under_test
-    from rsiplat.run_config import _failure_frames, _platform_module
+    import multivac_rsi.run_config as module_under_test
+    from multivac_rsi.run_config import _failure_frames, _platform_module
 
     class Frame:
         def __init__(self, globals_):
             self.f_globals = globals_
 
     here = module_under_test.__file__
-    assert _platform_module(Frame({"__name__": "__main__", "__file__": here})) == "rsiplat.run_config"
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": here})) == "multivac_rsi.run_config"
     package = str(Path(here).parent / "__init__.py")
-    assert _platform_module(Frame({"__name__": "__main__", "__file__": package})) == "rsiplat"
+    assert _platform_module(Frame({"__name__": "__main__", "__file__": package})) == "multivac_rsi"
     # Anything outside the package stays out, however it was run.
     assert _platform_module(Frame({"__name__": "__main__", "__file__": __file__})) is None
     assert _platform_module(Frame({"__name__": "json.decoder"})) is None
@@ -771,14 +771,14 @@ def test_frames_in_the_module_run_as_main_are_named_rather_than_dropped():
 def test_package_carried_plugin_frames_reach_the_diagnostic():
     """The prefix was restated and restated wrongly, so these frames were dropped.
 
-    ``run_config`` filtered platform frames on ``_rsiplat_plugin_`` while
-    ``plugin_reference`` names those modules ``rsiplat_task_package_``, so a
+    ``run_config`` filtered platform frames on ``_multivac_rsi_plugin_`` while
+    ``plugin_reference`` names those modules ``multivac_rsi_task_package_``, so a
     failure inside a plugin the task package carries contributed no frame to
     any diagnostic ever written. The prefix now comes from the one module that
     defines it.
     """
-    from rsiplat.plugin_reference import MODULE_PREFIX
-    from rsiplat.run_config import _failure_frames
+    from multivac_rsi.plugin_reference import MODULE_PREFIX
+    from multivac_rsi.run_config import _failure_frames
     source = compile('def boom():\n    raise ValueError("x")\n', '<pkgplugin>', 'exec')
     namespace = {'__name__': MODULE_PREFIX + 'fixture_0123456789ab'}
     exec(source, namespace)
@@ -792,7 +792,7 @@ def test_package_carried_plugin_frames_reach_the_diagnostic():
 
 def test_static_check_refuses_a_budget_override_that_raises_the_package(tmp_path):
     """v02acc-b4: --check-only accepted wall_s 999999 because check() never looked."""
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     path, raw = setup_config(tmp_path)
     packaged = load_task_package(tmp_path / 'package').task_spec.budget.wall_s
     raw['task_setup'] = {'plugin': 'user-task', 'options': {'overrides': {'budget': {'wall_s': packaged + 1}}}}
@@ -803,7 +803,7 @@ def test_static_check_refuses_a_budget_override_that_raises_the_package(tmp_path
 
 def test_static_check_refuses_evaluation_options_the_plugin_cannot_take():
     """v02bfix-a3-20261112b: check_ok true, then TypeError at controller start."""
-    from rsiplat.run_config import _check_task_evaluation_options
+    from multivac_rsi.run_config import _check_task_evaluation_options
     with pytest.raises(ValueError, match="evaluator_compute"):
         _check_task_evaluation_options({"evaluation": {"plugin": "layer", "options": {
             "base_config": "x.json", "evaluator_compute": {"options": {}}}}})
@@ -813,7 +813,7 @@ def test_static_check_refuses_evaluation_options_the_plugin_cannot_take():
 def test_a_layered_childs_carved_budget_is_not_held_to_its_package(tmp_path):
     """v02bfix-a3-20261113a: the parent's carve (wall_s 259200) was refused for the
     epfl child (package 172800); the carve is bounded by the parent's own budget."""
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     path, raw = setup_config(tmp_path)
     packaged = load_task_package(tmp_path / 'package').task_spec.budget.wall_s
     raw['task_setup'] = {'plugin': 'user-task', 'options': {'overrides': {'budget': {'wall_s': packaged + 1}}}}

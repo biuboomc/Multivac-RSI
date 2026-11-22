@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.budget import (Budget, Ledger, LedgerKind, LedgerIntegrityError,
+from multivac_rsi.budget import (Budget, Ledger, LedgerKind, LedgerIntegrityError,
                            TokenBudgetRejected, TokenBoundExceeded)
-from rsiplat.driver_requests import (BudgetedDriverRequests, DriverRequestAlreadySent,
+from multivac_rsi.driver_requests import (BudgetedDriverRequests, DriverRequestAlreadySent,
                                     DriverUsageUnavailable, openai_usage_tokens)
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.spec import BudgetSpec
 
 
 def create(tmp_path, tokens=100):
@@ -239,7 +239,7 @@ def test_untrustworthy_usage_remains_reserved(tmp_path,usage):
 def test_real_loopback_driver_blocks_next_request_and_preserves_allowance(tmp_path):
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from threading import Thread
-    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
     requests=[]
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*args):pass
@@ -268,7 +268,7 @@ def test_real_loopback_driver_blocks_next_request_and_preserves_allowance(tmp_pa
 
 
 def test_usage_charged_even_when_provider_has_no_valid_output(tmp_path):
-    from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+    from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
     class Response:
         def __enter__(self):return self
         def __exit__(self,*args):pass
@@ -282,7 +282,7 @@ def test_usage_charged_even_when_provider_has_no_valid_output(tmp_path):
 
 
 def test_duplicate_provider_usage_keys_do_not_create_a_false_receipt(tmp_path):
-    from rsiplat.agent_driver import OpenAICompatibleDriver
+    from multivac_rsi.agent_driver import OpenAICompatibleDriver
     class Response:
         def __enter__(self):return self
         def __exit__(self,*args):pass
@@ -296,8 +296,8 @@ def test_duplicate_provider_usage_keys_do_not_create_a_false_receipt(tmp_path):
 
 
 def test_agent_context_does_not_add_an_estimate_to_exact_driver_usage(tmp_path):
-    from rsiplat.agent import _MeteredLLM
-    from rsiplat.agent_driver import OpenAICompatibleDriver
+    from multivac_rsi.agent import _MeteredLLM
+    from multivac_rsi.agent_driver import OpenAICompatibleDriver
     class Response:
         def __enter__(self):return self
         def __exit__(self,*args):pass
@@ -341,7 +341,7 @@ def test_unset_token_cap_still_refuses_requests_after_the_deadline(tmp_path):
 
 def test_example_task_packages_leave_the_token_cap_unset():
     from pathlib import Path
-    from rsiplat.spec import TaskSpec
+    from multivac_rsi.spec import TaskSpec
     for name in ("godel_gpqa_drop","rsibench_gpqa_diamond","posttrainbench_aime2025",
                  "anthropic_aar_sycophancy","ai4ai_dpo_preference_alignment"):
         raw=json.loads((Path(__file__).parents[1]/"examples/task_packages"/name/"task_spec.json").read_text())

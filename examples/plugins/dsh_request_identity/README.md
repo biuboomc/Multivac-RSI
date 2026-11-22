@@ -9,11 +9,11 @@ An explicit SDK patch inserts the trusted module:
 ```json
 [
   {"insert": [{
-    "id": "rsiplat-dsh-request-identity",
+    "id": "multivac-rsi-dsh-request-identity",
     "name": "/absolute/trusted/identity.mjs",
     "config": {
       "header": "Idempotency-Key", "namespace": "root-driver",
-      "provider": "rsiplat-compatible", "baseURL": "http://CONTROLLED-PROXY:PORT/v1"
+      "provider": "multivac-rsi-compatible", "baseURL": "http://CONTROLLED-PROXY:PORT/v1"
     }
   }]}
 ]

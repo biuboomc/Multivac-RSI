@@ -1,7 +1,7 @@
 """Framework-neutral authority checks for Agent-authored recipe changes."""
 import pytest
 
-from rsiplat.training import TrainingRecipePolicy, prepare_training_request
+from multivac_rsi.training import TrainingRecipePolicy, prepare_training_request
 from test_configured_training import prepared
 
 

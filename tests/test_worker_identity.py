@@ -12,11 +12,11 @@ import ctypes
 
 import pytest
 
-from rsiplat.compute.execution import ExecutionRequest
-from rsiplat.compute.execution_admission import DurableExecutionAdmission
-from rsiplat.compute.worker_control import WorkerControlServer, WorkerControlClient
-from rsiplat.compute.worker_identity import ResearchIdentityLauncher
-from rsiplat.compute.worker_supervisor import WorkerExecutionSupervisor
+from multivac_rsi.compute.execution import ExecutionRequest
+from multivac_rsi.compute.execution_admission import DurableExecutionAdmission
+from multivac_rsi.compute.worker_control import WorkerControlServer, WorkerControlClient
+from multivac_rsi.compute.worker_identity import ResearchIdentityLauncher
+from multivac_rsi.compute.worker_supervisor import WorkerExecutionSupervisor
 
 
 pytestmark = pytest.mark.skipif(not hasattr(os, 'geteuid') or os.geteuid() != 0,
@@ -92,7 +92,7 @@ print('identity-boundary-verified')
 
 
 def test_kernel_peer_uid_rejects_research_even_when_socket_path_is_exposed(tmp_path):
-    temporary = tempfile.TemporaryDirectory(prefix='rsiplat-uid-peer-')
+    temporary = tempfile.TemporaryDirectory(prefix='multivac-rsi-uid-peer-')
     tmp_path = Path(temporary.name)
     tmp_path.chmod(0o700)
     launcher = ResearchIdentityLauncher(python=sys.executable, uid=65534, gid=65534)
@@ -105,7 +105,7 @@ def test_kernel_peer_uid_rejects_research_even_when_socket_path_is_exposed(tmp_p
     tmp_path.chmod(0o755)
     (tmp_path/'control.sock').chmod(0o666)
     script = '''import json,socket,struct,sys
-body=json.dumps({'schema':'rsiplat.worker_control.v1','authority':'a'*64,
+body=json.dumps({'schema':'multivac_rsi.worker_control.v1','authority':'a'*64,
  'resource':'identity-worker','method':'lookup','payload':{'request_id':'research'}}).encode()
 with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
  s.settimeout(5);s.connect(sys.argv[1]);s.sendall(struct.pack('!I',len(body))+body)
@@ -139,7 +139,7 @@ def test_same_identity_configuration_is_rejected():
 def test_pid_namespace_terminates_detached_descendants(termination):
     unshare = shutil.which('unshare')
     assert unshare, 'privileged validation requires configured unshare'
-    with tempfile.TemporaryDirectory(prefix='rsiplat-pid-fence-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='multivac-rsi-pid-fence-') as temporary:
         root = Path(temporary)
         root.chmod(0o755)
         private = root/'control'
@@ -226,7 +226,7 @@ while True: time.sleep(.1)
 def test_identity_pid_filesystem_and_network_share_one_boundary():
     if ctypes.CDLL(None, use_errno=True).syscall(444,0,0,1)<1:
         pytest.skip('this management kernel lacks Landlock; native worker probe must prove combined boundary')
-    with tempfile.TemporaryDirectory(prefix='rsiplat-combined-boundary-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='multivac-rsi-combined-boundary-') as temporary:
         root = Path(temporary)
         root.chmod(0o777)  # DAC permits writes; Landlock must deny outside grants.
         control = root/'control'
@@ -268,7 +268,7 @@ print('combined-boundary-verified')
 
 
 def test_invalid_configured_boundary_never_executes_unconfined():
-    with tempfile.TemporaryDirectory(prefix='rsiplat-boundary-refusal-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='multivac-rsi-boundary-refusal-') as temporary:
         root = Path(temporary)
         root.chmod(0o777)
         launcher = ResearchIdentityLauncher(python=sys.executable, uid=65534, gid=65534,

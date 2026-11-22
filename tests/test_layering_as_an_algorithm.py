@@ -1,18 +1,18 @@
 """Layering as one registered algorithm object, and the configurations that select it.
 
 Every test here fails before layering stopped being a component of the
-platform: there was no entry in ``rsiplat.loop_operations``, and a layer stack
-was not expressible as a :class:`~rsiplat.loop_structure.LoopStructure` at all.
+platform: there was no entry in ``multivac_rsi.loop_operations``, and a layer stack
+was not expressible as a :class:`~multivac_rsi.loop_structure.LoopStructure` at all.
 """
 import json
 from pathlib import Path
 
 import pytest
 
-from rsiplat.loop_runner import OPERATION_GROUP, resolve_operations, selection_name
-from rsiplat.loop_structure import CYCLE_ORDER, LoopStructure, Position
-from rsiplat.plugin_reference import installed
-from rsiplat.loop_operations.layer import (CARRIED, LAYER_OPERATION, LAYER_SETTINGS, boundary_operation,
+from multivac_rsi.loop_runner import OPERATION_GROUP, resolve_operations, selection_name
+from multivac_rsi.loop_structure import CYCLE_ORDER, LoopStructure, Position
+from multivac_rsi.plugin_reference import installed
+from multivac_rsi.loop_operations.layer import (CARRIED, LAYER_OPERATION, LAYER_SETTINGS, boundary_operation,
                                            declare, layer, nested_cycle, own_level)
 
 ROOT = Path(__file__).parents[1]
@@ -42,7 +42,7 @@ def test_the_platform_registers_layering_and_nothing_else_as_an_algorithm():
     platform's convenience, which is a different decision from this one.
     """
     entries = {entry.name: entry.value for entry in installed(OPERATION_GROUP)}
-    assert entries == {LAYER_OPERATION: "rsiplat.loop_operations.layer:layer"}
+    assert entries == {LAYER_OPERATION: "multivac_rsi.loop_operations.layer:layer"}
 
 
 def test_the_registered_entry_loads_to_the_one_callable_the_contract_asks_for():
@@ -187,10 +187,10 @@ def test_the_layer_evaluation_selection_hands_the_declaration_to_the_algorithm(t
     the same experiment -- and what it does now is call ``declare`` and hand
     the result on.
     """
-    from rsiplat.plugin_reference import resolve
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.plugin_reference import resolve
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
 
-    entry, = resolve("rsiplat.task_evaluations", ("layer",))
+    entry, = resolve("multivac_rsi.task_evaluations", ("layer",))
     assert entry.load() is LayerEvaluation
 
     harness = tmp_path / "bh"

@@ -9,7 +9,7 @@ own truncation.
 """
 import json
 
-from rsiplat.monitor import LISTED_ITEMS, TRUNCATION_KEY, TrajectoryJournal
+from multivac_rsi.monitor import LISTED_ITEMS, TRUNCATION_KEY, TrajectoryJournal
 
 
 def _rows(path):
@@ -82,7 +82,7 @@ def test_the_harness_cycle_no_longer_hides_the_count_before_the_journal(tmp_path
     real count away from the declaration the journal would have made."""
     from types import SimpleNamespace
 
-    from rsiplat.monitor import note_harness_cycle
+    from multivac_rsi.monitor import note_harness_cycle
 
     journal, path = _journal(tmp_path)
     checks = [SimpleNamespace(name="c%d" % n, ok=True) for n in range(11)]

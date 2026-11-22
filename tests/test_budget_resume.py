@@ -8,12 +8,12 @@ import os
 
 import pytest
 
-from rsiplat.budget import Budget, Ledger, LedgerKind, LedgerIntegrityError
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.budget import Budget, Ledger, LedgerKind, LedgerIntegrityError
+from multivac_rsi.spec import BudgetSpec
 
 
 def _with_src_on_path(env):
-    """Child interpreters import this checkout's src/, not whatever rsiplat the host may have installed.
+    """Child interpreters import this checkout's src/, not whatever multivac_rsi the host may have installed.
 
     pyproject's ``pythonpath = ["src"]`` only reaches the pytest process itself.
     """
@@ -105,7 +105,7 @@ def test_parallel_receipt_delivery_charges_once(tmp_path):
 
 
 def test_lease_receipt_identity_prevents_double_accounting_after_restart(tmp_path):
-    from rsiplat.compute.lease import LeaseId,LeaseReceipt,Role,LeaseState,Usage
+    from multivac_rsi.compute.lease import LeaseId,LeaseReceipt,Role,LeaseState,Usage
     spec=BudgetSpec(wall_s=600,gpu_s=100,lease_count=5)
     path=tmp_path/'ledger.jsonl'
     receipt=LeaseReceipt(LeaseId('lease-fixed'),Role.TRAIN,LeaseState.RELEASED,
@@ -118,7 +118,7 @@ def test_lease_receipt_identity_prevents_double_accounting_after_restart(tmp_pat
 
 
 def test_failed_lease_diagnostic_does_not_conflict_or_count_as_second_lease(tmp_path):
-    from rsiplat.compute.lease import LeaseId, LeaseReceipt, Role, LeaseState, Usage
+    from multivac_rsi.compute.lease import LeaseId, LeaseReceipt, Role, LeaseState, Usage
     spec = BudgetSpec(wall_s=600, gpu_s=100, lease_count=5)
     path = tmp_path / 'ledger.jsonl'
     receipt = LeaseReceipt(LeaseId('failed-lease'), Role.AGENT, LeaseState.FAILED,
@@ -198,8 +198,8 @@ def test_new_controller_process_recognizes_already_recorded_request(tmp_path):
     budget=Budget(BudgetSpec(wall_s=600,llm_tokens=100),Ledger(path))
     budget.charge_tokens(13,charge_id='request-before-restart')
     program='''import json,sys
-from rsiplat.budget import Budget,Ledger,LedgerKind
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.budget import Budget,Ledger,LedgerKind
+from multivac_rsi.spec import BudgetSpec
 ledger=Ledger(sys.argv[1],load_existing=True)
 budget=Budget.resume(BudgetSpec(wall_s=600,llm_tokens=100),ledger)
 budget.charge_tokens(13,charge_id='request-before-restart')

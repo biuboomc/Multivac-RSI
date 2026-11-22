@@ -3,10 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backend import BackendError
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
-from rsiplat.compute.lease import ExecResult
+from multivac_rsi.compute.lease import ExecResult
 
 
 class Channel:
@@ -29,7 +29,7 @@ def backend(tmp_path, monkeypatch, channel, **options):
     key = tmp_path / 'identity'
     key.write_bytes(b'fixture-key')
     result = RjobRlaunchBackend(**rjob_site(identity_file=key, **options))
-    monkeypatch.setattr('rsiplat.compute.backends.rjob_rlaunch.SshSessionChannel', lambda target: channel)
+    monkeypatch.setattr('multivac_rsi.compute.backends.rjob_rlaunch.SshSessionChannel', lambda target: channel)
     return result, SimpleNamespace(ssh_host='owned-worker', ssh_user='operator', replica='owned-replica', boundary_python=None)
 
 

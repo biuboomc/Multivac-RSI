@@ -4,13 +4,13 @@ from pathlib import Path
 import json
 from conftest import make_task
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
 from test_eval_broker_adapter import _external_package
 
 
 def test_host_startup_binds_configured_backend_monitor_and_agent_goal(tmp_path):
-    target = {"adapter": "command", "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+    target = {"adapter": "command", "backend_api_version": "multivac_rsi.evaluation_backend.v1", "execution_mode": "async",
               "modality": "llm", "suite": "public", "candidate_kind": "code", "metrics": [{"id": "score"}],
               "evaluator_runtime": {"fingerprint": "eval@sha256:test", "command": ["not-executed-at-startup", "{receipt}"]}}
     package = _external_package(target)
@@ -30,13 +30,13 @@ def test_host_startup_binds_configured_backend_monitor_and_agent_goal(tmp_path):
 
 
 def test_library_task_needs_no_legacy_qa_profile_or_fake_gold_items(tmp_path):
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     package_root = tmp_path / "package"
     package_root.mkdir()
     make_task(strict=False, train_gpu=0).save(package_root / "task.json")
     evaluation = {"config_id": "external", "benchmark": "library", "targets": [{
         "id": "main", "modality": "llm", "adapter": "command", "suite": "public-library-task",
-        "candidate_kind": "code", "metrics": [{"id": "score"}], "backend_api_version": "rsiplat.evaluation_backend.v1",
+        "candidate_kind": "code", "metrics": [{"id": "score"}], "backend_api_version": "multivac_rsi.evaluation_backend.v1",
         "evaluator_runtime": {"fingerprint": "eval@sha256:test", "command": ["not-executed", "{receipt}"]},
     }]}
     manifest = {"schema_version": "1.0.0", "package_id": "external", "task_spec": "task.json", "evaluation_config": evaluation,
@@ -58,7 +58,7 @@ def test_library_task_needs_no_legacy_qa_profile_or_fake_gold_items(tmp_path):
 
 
 def test_agent_owned_stop_is_declared_once_in_evaluation_configuration(tmp_path):
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     package_root = tmp_path / "package"
     package_root.mkdir()
     make_task(strict=False, train_gpu=0).save(package_root / "task.json")
@@ -66,7 +66,7 @@ def test_agent_owned_stop_is_declared_once_in_evaluation_configuration(tmp_path)
     manifest = {"schema_version": "1.0.0", "task_spec": "task.json", "evaluation_config": {
         "config_id": "external", "benchmark": "library", "ownership": "agent_owned", "targets": [{
             "id": "main", "modality": "llm", "adapter": "command", "suite": "library", "candidate_kind": "code",
-            "metrics": [{"id": "score"}], "stop": stop, "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "metrics": [{"id": "score"}], "stop": stop, "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "evaluator_runtime": {"fingerprint": "eval@sha256:test", "command": ["not-executed", "{receipt}"]},
         }]}}
     (package_root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")

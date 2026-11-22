@@ -9,7 +9,7 @@ import pytest
 
 from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 
-from rsiplat.agent_cpu import (
+from multivac_rsi.agent_cpu import (
     _mentions_host_home,
     agent_cpu_argv,
     agent_cpu_lease_spec,
@@ -19,13 +19,13 @@ from rsiplat.agent_cpu import (
     run_agent_cpu_worker,
     stage_agent_files,
 )
-from rsiplat.agent_gate import AGENT_GATE_ENV
-from rsiplat.compute.backend import BackendState
-from rsiplat.compute.lease import ExecResult, Role
-from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
-from rsiplat.runner.main import main
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.own_loop import continuation_from_turn, run_owned_session
+from multivac_rsi.agent_gate import AGENT_GATE_ENV
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.compute.lease import ExecResult, Role
+from multivac_rsi.runner.harness import HarnessMessage, HarnessTurnResult
+from multivac_rsi.runner.main import main
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.runner.own_loop import continuation_from_turn, run_owned_session
 
 
 def test_host_home_filter_accepts_mixed_path_separators(tmp_path: Path):
@@ -127,7 +127,7 @@ def test_agent_cpu_worker_is_one_gpu0_lease(gpu_host, tmp_path: Path):
     assert provisioned[-1].requester.value == "host"
     assert "--harness dsh" in res.stdout
     assert "--own-loop" not in res.stdout
-    assert "rsiplat.runner.main" in res.stdout
+    assert "multivac_rsi.runner.main" in res.stdout
     assert "rjob" not in res.stdout
     assert all(u.state is BackendState.GONE for u in gpu_host.backend.units.values())
     argv = agent_cpu_argv(harness="dsh", prompt="improve the task metric")
@@ -185,7 +185,7 @@ def test_cpu_worker_injects_tcp_gate_not_host_home(gpu_host, tmp_path: Path, mon
     assert "sekrit-token" not in "".join(policy_env.values())
     assert all(not str(getattr(m, "src", "")).startswith(str(home)) for m in provisioned[-1].policy.mounts)
     lines = res.stdout.splitlines()
-    argv_line = next(ln for ln in lines if "rsiplat.runner.main" in ln or "--harness" in ln)
+    argv_line = next(ln for ln in lines if "multivac_rsi.runner.main" in ln or "--harness" in ln)
     env_blob = res.stdout
     assert "--own-loop" not in argv_line
     assert "--harness codex" in argv_line
@@ -277,7 +277,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     stage = home / "ws"
     (stage / "docs" / "skill").mkdir(parents=True)
     (stage / "AGENTS.md").write_bytes(b"improve the task metric\n")
-    (stage / "docs" / "skill" / "rsiplat-eval.md").write_bytes(b"eval skill\n")
+    (stage / "docs" / "skill" / "multivac-rsi-eval.md").write_bytes(b"eval skill\n")
     (stage / "eval_profiles").mkdir()
     (stage / "eval_profiles" / "secret.json").write_text('{"answer": "Keanu Reeves"}\n', encoding="utf-8")
     outside = tmp_path / "weights"
@@ -299,7 +299,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
         encoding="utf-8",
     )
     (stage / ".rsi" / "bin").mkdir(parents=True)
-    (stage / ".rsi" / "bin" / "rsiplat").write_text(
+    (stage / ".rsi" / "bin" / "multivac-rsi").write_text(
         f"#!/bin/bash\nexport PYTHONPATH={home}/ws\n", encoding="utf-8"
     )
 
@@ -317,7 +317,7 @@ def test_stage_copies_task_file_and_skips_home_and_symlink(gpu_host, tmp_path: P
     for unit in gpu_host.backend.units.values():
         files.update(unit.files)
     assert files["/workspace/AGENTS.md"] == b"improve the task metric\n"
-    assert files["/workspace/docs/skill/rsiplat-eval.md"] == b"eval skill\n"
+    assert files["/workspace/docs/skill/multivac-rsi-eval.md"] == b"eval skill\n"
     assert not any("Keanu Reeves" in str(raw) for raw in files.values())
     assert not any("eval_profiles" in key for key in files)
     assert not any(".codex" in key for key in files)
@@ -420,6 +420,6 @@ def test_missing_runner_image_refused_before_resource_allocation(gpu_host, monke
 
 
 def test_explicit_runner_image_overrides_operator_environment():
-    from rsiplat.agent_cpu import resolve_agent_runner_image
+    from multivac_rsi.agent_cpu import resolve_agent_runner_image
     explicit = "other.example/runtime@sha256:" + "d" * 64
     assert resolve_agent_runner_image(explicit) == explicit

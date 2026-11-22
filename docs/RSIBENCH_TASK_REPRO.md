@@ -4,13 +4,13 @@ Timezone notes use Asia/Shanghai (CST, UTC+8).
 
 ## BOUNDARY
 
-**BOUNDARY: Input = RSIBench-Data task entry (stem / gold / Harbor `solve.sh`+`test.sh`); execution + scoring = our platform HEVAL Host boundary (`rsiplat.heval`, Host-only). This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner reimplementation. Official E2B is NOT required.**
+**BOUNDARY: Input = RSIBench-Data task entry (stem / gold / Harbor `solve.sh`+`test.sh`); execution + scoring = our platform HEVAL Host boundary (`multivac_rsi.heval`, Host-only). This is task-contract reproduction, NOT upstream Harbor/E2B/Tinker runner reimplementation. Official E2B is NOT required.**
 
 | Layer | What we take / run |
 |---|---|
 | **Input** | Real RSIBench-Data Harbor task tree, e.g. `benchmarks/gpqa_diamond/datasets/seed23_random_100/gpqa_004` |
 | **Contract** | Stem (`instruction.md`), gold letter from `solution/solve.sh` + `tests/test.sh`, `task.toml` metadata |
-| **Execution + scoring** | `rsiplat.heval.HevalService.open(..., requester=HOST)` → `run_observe` → `final_submit` |
+| **Execution + scoring** | `multivac_rsi.heval.HevalService.open(..., requester=HOST)` → `run_observe` → `final_submit` |
 | **Optional check** | Path-adapted local Harbor `tests/test.sh` (Host filesystem; no Docker/E2B) |
 | **Out of scope** | `backend.e2b_eval`, Tinker-served terminus-2, paid APIs, fabricating sandbox scores |
 

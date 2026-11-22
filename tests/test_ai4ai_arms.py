@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.child_runs import apply_overlays
+from multivac_rsi.child_runs import apply_overlays
 
 FRAGMENTS = Path(__file__).parents[1] / "examples/config_fragments"
 CONFIGS = Path(__file__).parents[1] / "examples/run_configs"

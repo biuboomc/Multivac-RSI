@@ -1,10 +1,10 @@
 """Accounting is observed without new charges or guessed resource allocation."""
 import json
 
-from rsiplat.budget import Budget, Ledger, LedgerEntry, LedgerKind
-from rsiplat.monitoring.store import RunStore
-from rsiplat.operation_compute import encoded
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.budget import Budget, Ledger, LedgerEntry, LedgerKind
+from multivac_rsi.monitoring.store import RunStore
+from multivac_rsi.operation_compute import encoded
+from multivac_rsi.spec import BudgetSpec
 import hashlib
 
 

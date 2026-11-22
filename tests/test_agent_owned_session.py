@@ -5,9 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.own_loop import run_owned_session
-from rsiplat.runner.main import select_loop_mode
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.runner.own_loop import run_owned_session
+from multivac_rsi.runner.main import select_loop_mode
 
 
 def test_agent_owned_session_uses_only_agent_authored_next_prompt(tmp_path: Path):
@@ -83,7 +83,7 @@ def test_a_session_runs_to_its_own_stop_when_the_turn_hook_fails(tmp_path: Path)
                           after_turn=hook)
     # So the hook the runner installs swallows its own failures -- see
     # trace_evidence.snapshot_writer, which is what main.py passes here.
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
     broken = SimpleNamespace(capabilities=lambda: None,
                              trace_sources=lambda session: 1 / 0)
     spec = AgentEvidenceSpec(native_trace="required", stream_interval_s=1)
@@ -181,9 +181,9 @@ def test_attempt_cap_and_selection_do_not_mask_driver_failure(tmp_path):
 
 
 def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate(tmp_path):
-    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+    from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
     class Evaluator:
         def prepare(self, target, *, run_dir):
             return run_dir
@@ -220,7 +220,7 @@ def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate
         assert broker.selected_attempt_id == ids[0]
         # And the broker refuses everything that only means something while
         # research is open, so a session that ignored the loop could not spend more.
-        from rsiplat.compute.lease import Requester
+        from multivac_rsi.compute.lease import Requester
         agent = {'requester': Requester.AGENT}
         for call in (lambda: broker.submit_attempt({'kind': 'code', 'path': 'solver.txt'}, **agent),
                      lambda: broker.submit_reference({'reference_id': 'anything'}, **agent)):
@@ -238,18 +238,18 @@ def test_real_broker_caps_submissions_but_agent_selects_earlier_frozen_candidate
 
 @pytest.mark.parametrize('selection,expected_ok', [(None, False), ('chosen', True), ('unavailable', False)])
 def test_runner_deadline_success_requires_authoritative_selection(tmp_path, monkeypatch, capsys, selection, expected_ok):
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.main import _run_harness
     from harness_double import DoubleHarness
     class Harness(DoubleHarness):
         def start(self, *, workdir, config): pass
         def stop(self): pass
-    monkeypatch.setattr('rsiplat.runner.main.load_harness', lambda name: Harness())
-    monkeypatch.setattr('rsiplat.runner.own_loop.run_owned_session', lambda *args, **kw:
+    monkeypatch.setattr('multivac_rsi.runner.main.load_harness', lambda name: Harness())
+    monkeypatch.setattr('multivac_rsi.runner.own_loop.run_owned_session', lambda *args, **kw:
                         {'stop': 'wall_time', 'turns': 1, 'completed_attempts': 1})
     def progress():
         if selection == 'unavailable': raise RuntimeError('gate unavailable')
         return {'completed_attempts': 1, 'selected_attempt_id': selection}
-    monkeypatch.setattr('rsiplat.runner.main.owned_progress_from_gate', progress)
+    monkeypatch.setattr('multivac_rsi.runner.main.owned_progress_from_gate', progress)
     monkeypatch.setenv('RSI_AGENT_RUNTIME_CONFIG', json.dumps({'iteration_stop': {'mode': 'wall_time', 'wall_s': 60}}))
     args = SimpleNamespace(harness='double', prompt='goal', session_id='agent')
     assert _run_harness(args, tmp_path) == (0 if expected_ok else 1)
@@ -382,7 +382,7 @@ def test_session_deadline_ends_research_before_the_exec_limit(tmp_path):
 
 @pytest.mark.parametrize('selection,expected_ok', [(None, False), ('chosen', True)])
 def test_session_deadline_success_requires_selection(tmp_path, monkeypatch, capsys, selection, expected_ok):
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.main import _run_harness
     from harness_double import DoubleHarness
     class Harness(DoubleHarness):
         def start(self, *, workdir, config): pass
@@ -391,9 +391,9 @@ def test_session_deadline_success_requires_selection(tmp_path, monkeypatch, caps
     def owned(*args, **kw):
         seen.update(kw)
         return {'stop': 'session_time', 'turns': 4, 'completed_attempts': 2}
-    monkeypatch.setattr('rsiplat.runner.main.load_harness', lambda name: Harness())
-    monkeypatch.setattr('rsiplat.runner.own_loop.run_owned_session', owned)
-    monkeypatch.setattr('rsiplat.runner.main.owned_progress_from_gate',
+    monkeypatch.setattr('multivac_rsi.runner.main.load_harness', lambda name: Harness())
+    monkeypatch.setattr('multivac_rsi.runner.own_loop.run_owned_session', owned)
+    monkeypatch.setattr('multivac_rsi.runner.main.owned_progress_from_gate',
                         lambda: {'completed_attempts': 2, 'selected_attempt_id': selection})
     monkeypatch.setenv('RSI_AGENT_RUNTIME_CONFIG', json.dumps({'iteration_stop':
                        {'mode': 'attempts', 'min_attempts': 2, 'max_attempts': 3}}))
@@ -407,7 +407,7 @@ def test_session_deadline_success_requires_selection(tmp_path, monkeypatch, caps
 
 @pytest.mark.parametrize('raw', ['soon', 'nan', '-1'])
 def test_invalid_session_deadline_is_refused(monkeypatch, raw):
-    from rsiplat.runner.main import _session_deadline_at
+    from multivac_rsi.runner.main import _session_deadline_at
     monkeypatch.setenv('RSI_SESSION_DEADLINE_AT', raw)
     with pytest.raises(ValueError, match='wall-clock'):
         _session_deadline_at()
@@ -489,9 +489,9 @@ def test_a_score_stop_has_its_own_early_stop_bound(tmp_path):
 
 def test_a_score_policy_refuses_to_finalize_before_its_target(tmp_path):
     """Selecting a candidate ends research, so the policy guards it like a submit."""
-    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat.eval_broker import EvalBroker, EvalBrokerError
+    from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
 
     class Evaluator:
         def prepare(self, target, *, run_dir):
@@ -527,9 +527,9 @@ def test_a_score_policy_refuses_to_finalize_before_its_target(tmp_path):
 
 def test_an_attempts_policy_still_finalizes_freely(tmp_path):
     """Only a score policy holds research open; the others are unchanged."""
-    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat.eval_broker import EvalBroker
+    from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi.eval_broker import EvalBroker
 
     class Evaluator:
         def prepare(self, target, *, run_dir):

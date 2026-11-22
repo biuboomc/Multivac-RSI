@@ -12,7 +12,7 @@ Example target declarations (fill the Host runtime for your installed plugins):
 
 ```json
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "my-research-goals",
   "benchmark": "My configured evaluation suites",
   "targets": [

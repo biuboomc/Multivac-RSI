@@ -28,7 +28,7 @@ The usage is five steps:
 | --- | --- | --- |
 | 1 — the instruction | **running** | `instruction_breakdown.front_door_prompt()` composes the person's instruction with the format of the answer and nothing else. The harness turn itself is the platform's existing dsh adapter (`runner/engines.py`). |
 | 2 — the breakdown | **running, and unchecked** | the agent writes `.rsi/breakdown.json`; `read_breakdown()` reads it; `render()` merges it into a run configuration the loader accepts. **Nothing checks that the breakdown is faithful to the instruction.** See below. |
-| 3 — the iteration | **running (existing)** | unchanged platform machinery. What is new is only that a breakdown renders a configuration `rsiplat-run --check` accepts. |
+| 3 — the iteration | **running (existing)** | unchanged platform machinery. What is new is only that a breakdown renders a configuration `multivac-rsi-run --check` accepts. |
 | 4 — evaluation from outside | **running** | `human_step.execute_human_step()` — the path that did not exist. Both branches land here. |
 | 5 — the write-back | **running for `copy`, declared for `reference`** | `write_back.write_back()`. A copy is verified; a reference cannot be, and says so. |
 
@@ -37,7 +37,7 @@ The usage is five steps:
 `loop_structure.Performer` is a closed enum — `AGENT`, `PLUGIN`, `HUMAN`.
 `Performer(...)` coercion refuses an unknown string in
 `Operation.__post_init__`, `Operation.from_dict` refuses a configured one, and
-there is no `rsiplat.performers` entry-point group, so it is **not extensible
+there is no `multivac_rsi.performers` entry-point group, so it is **not extensible
 by configuration**
 (`test_the_performer_set_is_closed_so_outside_execution_cannot_be_a_fourth_kind`).
 
@@ -56,11 +56,11 @@ recorded in `docs/IMPROVEMENT_LOOP_STEPS.md`; it is not a prerequisite for the
 
 What was missing was the execution. `human_operation()` was defined and
 exported and had no caller outside `loop_structure.py`, so `HUMAN` was
-declarable and nothing ran it. `rsiplat/human_step.py` is that path, and
+declarable and nothing ran it. `multivac_rsi/human_step.py` is that path, and
 executing such a step can only be three moves:
 
 ```python
-from rsiplat.human_step import OutsideDesk, execute_human_step
+from multivac_rsi.human_step import OutsideDesk, execute_human_step
 
 desk = OutsideDesk(run_dir / "outside")
 result = execute_human_step(operation, step, desk=desk)
@@ -102,7 +102,7 @@ of the frozen run authority like every other override, and come back out
 through `OutsidePolicy.from_task()`:
 
 ```python
-from rsiplat.human_step import OutsidePolicy, execute_human_step
+from multivac_rsi.human_step import OutsidePolicy, execute_human_step
 
 result = execute_human_step(operation, step, desk=desk,
                             policy=OutsidePolicy.from_task(host.task))
@@ -121,10 +121,10 @@ answer, so the platform never holds a connection open to something it does not
 control.
 
 ```bash
-python -m rsiplat.human_step list <desk-root>
-python -m rsiplat.human_step report <desk-root> 'round/1/change->experiment/0' \
+python -m multivac_rsi.human_step list <desk-root>
+python -m multivac_rsi.human_step report <desk-root> 'round/1/change->experiment/0' \
     --value 1.401 --by fleet-operator --note "two racks, 48 netlists"
-python -m rsiplat.human_step report <desk-root> '<step>' --declined \
+python -m multivac_rsi.human_step report <desk-root> '<step>' --declined \
     --note "no maintenance window this quarter"
 ```
 

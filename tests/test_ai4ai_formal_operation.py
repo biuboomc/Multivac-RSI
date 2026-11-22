@@ -3,11 +3,11 @@ import json
 from types import SimpleNamespace
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.compute.lease import Role,LeaseSpec,ExecResult
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
-from rsiplat.operation_evidence import OperationEvidence
+from multivac_rsi.host import Host
+from multivac_rsi.compute.lease import Role,LeaseSpec,ExecResult
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from multivac_rsi.operation_evidence import OperationEvidence
 from dataclasses import asdict
 from conformance.test_tracked_execution_conformance import TrackingBackend
 

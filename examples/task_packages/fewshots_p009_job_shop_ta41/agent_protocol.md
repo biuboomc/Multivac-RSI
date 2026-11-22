@@ -57,7 +57,7 @@ certificate is valid — keep it there.
 ## Submitting
 
 ```
-rsiplat eval submit-attempt --kind solver_program --path solver --async
+multivac-rsi eval submit-attempt --kind solver_program --path solver --async
 ```
 
 Every attempt needs `rationale` and `changed_surface`. You get back `makespan` and `feasible_rate`

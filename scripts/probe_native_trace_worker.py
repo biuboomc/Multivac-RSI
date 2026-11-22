@@ -6,15 +6,15 @@ from pathlib import Path
 import tempfile
 import time
 
-from rsiplat.agent_cpu import container_gate_endpoint, run_agent_cpu_worker
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, configured_agent_env
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.backend import BackendState
-from rsiplat.host import Host
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec, validate_native_trace
-from rsiplat.site_profile import load_site, rjob_options
-from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from multivac_rsi.agent_cpu import container_gate_endpoint, run_agent_cpu_worker
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, configured_agent_env
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.host import Host
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, validate_native_trace
+from multivac_rsi.site_profile import load_site, rjob_options
+from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("directory", type=Path)

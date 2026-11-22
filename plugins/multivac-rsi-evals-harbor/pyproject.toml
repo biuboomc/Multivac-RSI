@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-harbor"
+version = "0.1.0"
+description = "Harbor evaluation plugins for multivac_rsi: weights and agent-harness candidates scored by Harbor jobs."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+harbor-weights = "multivac_rsi_evals_harbor.harbor:HarborWeightsEvaluation [scorer]"
+harbor-harness = "multivac_rsi_evals_harbor.harbor_harness:HarborHarnessEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

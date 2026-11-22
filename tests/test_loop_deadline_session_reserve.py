@@ -1,8 +1,8 @@
-from rsiplat.run_config import _deadline_handover_completed, _session_spent_with_reserve
+from multivac_rsi.run_config import _deadline_handover_completed, _session_spent_with_reserve
 
 
 def _session_s(timeout_s, used):
-    # rsiplat.agent_cpu.run_agent_cpu_worker: session_s = max(1, int(timeout_s - used))
+    # multivac_rsi.agent_cpu.run_agent_cpu_worker: session_s = max(1, int(timeout_s - used))
     return max(1, int(timeout_s - used))
 
 
@@ -60,10 +60,10 @@ def test_a_deadline_handover_after_the_runner_rewrote_the_stop_still_ends_ok():
 
     A session held to the deadline reserve that had completed attempts and no
     selection is reported stop ``selection_missing``, session_stop
-    ``session_time`` (rsiplat.runner.main). Matching only ``stop`` reported a
+    ``session_time`` (multivac_rsi.runner.main). Matching only ``stop`` reported a
     measured deadline hand-over as ok false.
     """
-    from rsiplat.run_config import _finalized_report
+    from multivac_rsi.run_config import _finalized_report
     report = {"ok": False, "stop": "selection_missing", "session_stop": "session_time",
               "turns": 1, "completed_attempts": 3, "loop": {"stopped": "wall_deadline"}}
     finalization = {**_handover(), "selected_attempt_id": "att-1",

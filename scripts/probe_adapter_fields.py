@@ -17,8 +17,8 @@ import sys
 
 sys.path.insert(0, "src")
 
-from rsiplat.inference_runtime import default_inference_registry
-from rsiplat.training_runtime import default_training_registry
+from multivac_rsi.inference_runtime import default_inference_registry
+from multivac_rsi.training_runtime import default_training_registry
 
 LEASE = {"image": "registry.example/x@sha256:" + "0" * 64, "timeout_s": 60,
          "gpu": 0, "cpu": 1, "mem_gb": 2, "disk_gb": 4}

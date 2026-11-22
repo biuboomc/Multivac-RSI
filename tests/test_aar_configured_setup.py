@@ -5,12 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
-from rsiplat_evals_aar.aar_native_composite import BENCHMARKS
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi_evals_aar.aar_suite_assets import AarSuiteAssets, ROLES, SCHEMA, UPSTREAM_REVISION
+from multivac_rsi_evals_aar.aar_native_composite import BENCHMARKS
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from site_examples import example
 
 EXAMPLE=Path(__file__).parents[1]/'examples/run_configs/aar_sycophancy_configured.json'
@@ -41,10 +41,10 @@ def test_aar_package_binds_reference_and_reviewed_action_without_scoring(tmp_pat
     monkeypatch.setenv('RSI_TEST_AAR_MONITOR_KEY','fixture-private-key')
     image='registry.example/aar@sha256:'+'a'*64
     if metered:
-        from rsiplat.driver_transport import BOUND_VERSION
+        from multivac_rsi.driver_transport import BOUND_VERSION
         bound=SimpleNamespace(capabilities=lambda:{'version':BOUND_VERSION,'enforced_total_tokens':True,
                               'protocols':['chat_completions']},bound_request=lambda p,b:100)
-        monkeypatch.setattr('rsiplat.driver_transport.selected_bound_entry',
+        monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',
                             lambda name:SimpleNamespace(load=lambda:lambda **kw:bound))
     options=example(EXAMPLE)['task_setup']['options']
     options['sources']={name:{'path':str(path)} for name,path in

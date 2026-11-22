@@ -5,9 +5,9 @@ import pytest
 from conftest import make_task
 from test_durable_compute_retention import RetainingFixture
 from test_tracked_execution_conformance import TrackingBackend
-from rsiplat.host import Host
-from rsiplat.compute.lease import Role,LeaseSpec,LeaseRejected,Requester
-from rsiplat.compute.service_scope import ServiceAccess,CURRENT_SERVICE_ACCESS
+from multivac_rsi.host import Host
+from multivac_rsi.compute.lease import Role,LeaseSpec,LeaseRejected,Requester
+from multivac_rsi.compute.service_scope import ServiceAccess,CURRENT_SERVICE_ACCESS
 
 
 @pytest.fixture
@@ -64,7 +64,7 @@ def test_owner_metadata_does_not_grant_runtime_access(protected):
 
 
 def test_agent_gate_cannot_inject_service_access_or_requester(protected):
-    from rsiplat.agent_gate import AgentGateHandler
+    from multivac_rsi.agent_gate import AgentGateHandler
     host,backend,_,lease=protected
     gate=AgentGateHandler(host.agent_context().compute,gateway=host.gateway)
     response=gate.handle({'op':'lease.exec','id':lease,'argv':[sys.executable,'-c','print(1)'],

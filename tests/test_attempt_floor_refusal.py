@@ -14,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.monitor import Monitor, TrajectoryJournal
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.monitor import Monitor, TrajectoryJournal
 from fakes import IdleEvaluationBackend
 
 
 def _broker(tmp_path, monkeypatch, *, minimum, journal=None):
-    from rsiplat.monitor import SubmitRecord
+    from multivac_rsi.monitor import SubmitRecord
     item = EvalBroker(profile=None, workroot=tmp_path, monitor=Monitor(journal=journal),
                       evaluation_backend=IdleEvaluationBackend(),
                       iteration_stop=IterationStop(mode='attempts', min_attempts=minimum,

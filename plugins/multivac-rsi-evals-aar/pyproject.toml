@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-aar"
+version = "0.1.0"
+description = "AAR sycophancy evaluation plugin for multivac_rsi: the native AAR suite with a Host-side judge."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+aar-sycophancy-native = "multivac_rsi_evals_aar.aar:AarSycophancyEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"multivac_rsi_evals_aar" = ["*.txt"]

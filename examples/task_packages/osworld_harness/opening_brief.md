@@ -15,7 +15,7 @@ answers, or any file outside the documented layout.
 Submit a frozen candidate with:
 
 ```text
-rsiplat eval submit-attempt --kind agent_harness --path self/harness --async
+multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async
 ```
 
 Wait for aggregate feedback before deciding on another edit. Record why the

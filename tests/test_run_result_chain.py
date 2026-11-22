@@ -1,6 +1,6 @@
 import json
 
-from rsiplat.run_result import bottom_run
+from multivac_rsi.run_result import bottom_run
 
 
 def _chain(run, generations, chain):

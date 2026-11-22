@@ -8,10 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.compute.backend import BackendError
-from rsiplat.compute.lease import LeaseRejected
-from rsiplat.evaluation_backend import (
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.compute.lease import LeaseRejected
+from multivac_rsi.evaluation_backend import (
     EvaluationCapabilities, EvaluationExecutionError, ThreadedEvaluationBackend,
 )
 

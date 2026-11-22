@@ -5,11 +5,11 @@ import json
 
 import pytest
 
-from rsiplat.budget import LedgerKind
-from rsiplat.candidate import Candidate, CandidateKind
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.spec import ComputeMode
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.candidate import Candidate, CandidateKind
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.spec import ComputeMode
 
 from conftest import make_task
 

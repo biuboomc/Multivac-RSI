@@ -12,21 +12,21 @@ from dataclasses import replace
 
 
 def run_configured_probe(run, server, observed, args):
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.agent_process import AgentProcessSpec, run_agent_process
-    from rsiplat.budget import LedgerKind
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.eval_contract import fixture_profile_path
-    from rsiplat.host import Host
-    from rsiplat.run_intent import RunIntent
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
-    from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec, run_agent_process
+    from multivac_rsi.budget import LedgerKind
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.eval_contract import fixture_profile_path
+    from multivac_rsi.host import Host
+    from multivac_rsi.run_intent import RunIntent
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
     plugin_root=run/'diagnostic_plugin';plugin_root.mkdir()
     (plugin_root/'diagnostic_bounds.py').write_text('''class Bound:
     def __init__(self, marker): self.marker=marker
     def capabilities(self):
-        return {'version':'rsiplat.driver_bound.v1','enforced_total_tokens':True,'protocols':['chat_completions']}
+        return {'version':'multivac_rsi.driver_bound.v1','enforced_total_tokens':True,'protocols':['chat_completions']}
     def bound_request(self, operation, payload):
         if operation != '/chat/completions': raise ValueError('unexpected operation')
         return 64
@@ -35,15 +35,15 @@ def run_configured_probe(run, server, observed, args):
         Path(self.marker).write_text('closed\\n')
 def create(*, driver, marker): return Bound(marker)
 ''',encoding='utf-8')
-    dist=plugin_root/'rsiplat_diagnostic_bounds-0.0.0.dist-info';dist.mkdir()
-    (dist/'METADATA').write_text('Metadata-Version: 2.1\nName: rsiplat-diagnostic-bounds\nVersion: 0.0.0\n')
-    (dist/'entry_points.txt').write_text('[rsiplat.driver_bounds]\ndiagnostic-fixed-provider = diagnostic_bounds:create\n')
+    dist=plugin_root/'multivac_rsi_diagnostic_bounds-0.0.0.dist-info';dist.mkdir()
+    (dist/'METADATA').write_text('Metadata-Version: 2.1\nName: multivac-rsi-diagnostic-bounds\nVersion: 0.0.0\n')
+    (dist/'entry_points.txt').write_text('[multivac_rsi.driver_bounds]\ndiagnostic-fixed-provider = diagnostic_bounds:create\n')
     sys.path.insert(0,str(plugin_root))
     marker=run/'diagnostic_plugin_closed.txt'
     worker=None
     backend=LocalProcessBackend(run/'units')
     if args.worker_launch_json:
-        from rsiplat.compute.resolver import ComputeBackendResolver
+        from multivac_rsi.compute.resolver import ComputeBackendResolver
         launch=json.loads(args.worker_launch_json.read_text())
         worker=dict(launch['agent']['worker'])
         worker['resources']={'cpu':2,'mem_gb':8,'disk_gb':20}
@@ -77,7 +77,7 @@ def create(*, driver, marker): return Bound(marker)
     jobs=[]
     try:
         if worker:
-            from rsiplat.agent_worker import run_configured_worker
+            from multivac_rsi.agent_worker import run_configured_worker
             transport={**dict(spec.driver_transport),'listen_host':'0.0.0.0',
                 'advertise_host':worker['gate']['advertise_host']}
             environment=dict(spec.env)

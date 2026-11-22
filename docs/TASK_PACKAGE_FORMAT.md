@@ -33,7 +33,7 @@
 根目录还允许：
 
 - `prepare_source.py`——solver/checker 家族共用的源码构建脚本；
-- `improvement_objects.json`——这个任务一轮改的是什么（`rsiplat.improvement_object` 的 declaration 列表），由 `manifest.json` 的 `improvement_objects` 指过来，run config 的 `task_setup.options.improvement_objects` 再把每个对象绑到它的根目录上；
+- `improvement_objects.json`——这个任务一轮改的是什么（`multivac_rsi.improvement_object` 的 declaration 列表），由 `manifest.json` 的 `improvement_objects` 指过来，run config 的 `task_setup.options.improvement_objects` 再把每个对象绑到它的根目录上；
 - `agent_*.md`——协议变体（`agent_infer.md`、`agent_protocol_harness.md`、
   `agent_protocol_weights_chain.md`、`agent_protocol_access_smoke.md`、`agent_access.md`、
   `agent_protocol_probe.md`），
@@ -95,11 +95,11 @@ forbid_eval_path_leak  forbid_distill_stronger  required_submission_fields
 
 没跑过但格式齐全的 `task` 包：`fewshots_p001/p002/p004/p007/p009/p010`。
 
-这张表是站点数据的快照，不是仓库事实；`python -m rsiplat.runs --list` 随时给出当前版本。
+这张表是站点数据的快照，不是仓库事实；`python -m multivac_rsi.runs --list` 随时给出当前版本。
 
 ## 镜像：包只给摘要，registry 在 run config
 
-一个包声明镜像时只写**仓库名加摘要**（`rsiplat-agent-runner@sha256:…`），不写 registry
+一个包声明镜像时只写**仓库名加摘要**（`multivac-rsi-agent-runner@sha256:…`），不写 registry
 主机、项目命名空间或账号名——那些是部署的事。真正会被 pull 的引用由 run config 用
 `{site:registry}` / `{site:user_images}` / `{site:project_images}` 给出，并在
 `task_setup.options.overrides.lease_images` 里按角色覆盖包里的声明。覆盖是**合并**的，

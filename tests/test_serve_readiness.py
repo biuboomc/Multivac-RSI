@@ -1,6 +1,6 @@
 import pytest
 
-from rsiplat import serve
+from multivac_rsi import serve
 
 
 def test_readiness_deadline_replaces_short_attempt_default(monkeypatch):
@@ -42,8 +42,8 @@ def test_failed_process_observation_is_not_treated_as_exit(monkeypatch):
 
 def test_host_distinguishes_worker_exit_from_observation_failure():
     from types import SimpleNamespace
-    from rsiplat.host import Host
-    from rsiplat.compute.lease import ExecResult
+    from multivac_rsi.host import Host
+    from multivac_rsi.compute.lease import ExecResult
     for exit_code, output, expected in [(0,'{"alive":true}',True),(0,'{"alive":false}',False),(23,'',None)]:
         commands=[]
         compute=SimpleNamespace(connect_exec=lambda lid,argv,timeout_s:commands.append(argv) or ExecResult(exit_code,output,'',0))

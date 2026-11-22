@@ -17,10 +17,10 @@ trap cleanup EXIT
 import json, os, subprocess, sys, time
 from pathlib import Path
 
-from rsiplat.agent_gate import AGENT_GATE_ENV
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from multivac_rsi.agent_gate import AGENT_GATE_ENV
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 stage = Path("$STAGE")
 run_dir = stage / "run"
@@ -39,7 +39,7 @@ os.environ[AGENT_GATE_ENV] = str(sock)
 py = sys.executable
 
 def run(args):
-    r = subprocess.run([py, "-m", "rsiplat.agent_cli", *args], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([py, "-m", "multivac_rsi.agent_cli", *args], capture_output=True, text=True, timeout=60)
     if r.returncode != 0:
         raise SystemExit(f"FAIL {args}: rc={r.returncode}\\nstdout={r.stdout}\\nstderr={r.stderr}")
     return r
@@ -62,7 +62,7 @@ r_w = run(["lease", "request", "--role", "worker", "--image", "local:smoke-w", "
 wid = json.loads(r_w.stdout)["id"]
 run(["lease", "wait", wid, "--until", "READY", "--timeout", "15"])
 r_i = subprocess.run(
-    [py, "-m", "rsiplat.agent_cli", "connect", wid],
+    [py, "-m", "multivac_rsi.agent_cli", "connect", wid],
     input="python -c \"print('interactive-ok')\"\nexit\n",
     capture_output=True, text=True, timeout=60,
 )
@@ -84,7 +84,7 @@ assert out.read_text() == "hello"
 outside = stage / "outside.txt"
 outside.write_text("nope")
 r_bad = subprocess.run(
-    [py, "-m", "rsiplat.agent_cli", "lease", "put", lid, str(outside), "/job/x"],
+    [py, "-m", "multivac_rsi.agent_cli", "lease", "put", lid, str(outside), "/job/x"],
     capture_output=True, text=True, timeout=30,
 )
 assert r_bad.returncode != 0 and "LeaseRejected" in r_bad.stderr, (r_bad.returncode, r_bad.stderr)
@@ -92,7 +92,7 @@ run(["lease", "logs", lid])
 run(["lease", "release", lid])
 # rejected path
 r = subprocess.run(
-    [py, "-m", "rsiplat.agent_cli", "lease", "request", "--role", "heval", "--image", "x", "--timeout", "5"],
+    [py, "-m", "multivac_rsi.agent_cli", "lease", "request", "--role", "heval", "--image", "x", "--timeout", "5"],
     capture_output=True, text=True, timeout=30,
 )
 assert r.returncode == 2, (r.returncode, r.stderr)

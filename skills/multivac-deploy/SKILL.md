@@ -1,6 +1,6 @@
 ---
 name: multivac-deploy
-description: Put a task onto Multivac (the recursive-self-improvement research platform, Python package `rsiplat`) on compute the user already has. Use when someone wants to run their own task, benchmark, solver or model-improvement loop on this platform; to wire their machine, container host or cluster in as a compute backend; to turn a problem of theirs into a task package, evaluation and run configuration; or when a `rsiplat` / `python3 -m rsiplat.*` command refuses and they need to know why. Covers probing the environment, choosing or writing a backend, the site file, the task bundle, `--check`, a first run, and reading the result.
+description: Put a task onto Multivac (the recursive-self-improvement research platform, Python package `multivac_rsi`) on compute the user already has. Use when someone wants to run their own task, benchmark, solver or model-improvement loop on this platform; to wire their machine, container host or cluster in as a compute backend; to turn a problem of theirs into a task package, evaluation and run configuration; or when a `multivac-rsi` / `python3 -m multivac_rsi.*` command refuses and they need to know why. Covers probing the environment, choosing or writing a backend, the site file, the task bundle, `--check`, a first run, and reading the result.
 ---
 
 # Putting your task on Multivac
@@ -17,7 +17,7 @@ until it passes.** When one fails, the step says where to look; a failure here
 costs seconds, and the same failure inside a launched run costs a budget.
 
 One name collision to get out of the way: the platform also has "skills" of its
-own, the markdown files in `src/rsiplat/runner/skills_data/` that are seeded
+own, the markdown files in `src/multivac_rsi/runner/skills_data/` that are seeded
 into a research Agent's harness profile. Those are for the Agent inside a run.
 This one is for you, outside it.
 
@@ -48,10 +48,10 @@ These hold at every step and are not yours to relax.
 
 ```bash
 cd <checkout>
-ls -d src/rsiplat/run_config.py README.md examples/run_configs
+ls -d src/multivac_rsi/run_config.py README.md examples/run_configs
 ```
 
-Success: all three paths are echoed back. The package is `rsiplat`; the product
+Success: all three paths are echoed back. The package is `multivac_rsi`; the product
 is Multivac. (`-d` matters: without it `ls` prints the *contents* of
 `examples/run_configs`, which buries the answer in 90 filenames.)
 
@@ -63,11 +63,11 @@ export PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
 ```
 
 The second one is for the reader's sake, not the platform's: without it every
-`python3 -m rsiplat.…` leaves `__pycache__` directories in the checkout, which
+`python3 -m multivac_rsi.…` leaves `__pycache__` directories in the checkout, which
 on a checkout you are only borrowing is a change you did not mean to make.
 
-An install also gives console scripts (`rsiplat-run`, `rsiplat-monitor`,
-`rsiplat`), which are the same entry points under different names. The
+An install also gives console scripts (`multivac-rsi-run`, `multivac-rsi-monitor`,
+`multivac-rsi`), which are the same entry points under different names. The
 module form works in a fresh checkout with nothing installed, so it is the one
 used here. The mapping is in
 [the user manual](../../docs/USER_MANUAL.md#appendix-a--command-names-with-and-without-an-install).
@@ -143,12 +143,12 @@ Say that before step 4, not after.
 this is already done: run the second line as the success test and write nothing.
 
 ```bash
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata .
+PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata .
 python3 -m pytest -x -p no:cacheprovider --basetemp=<a directory of your own> \
     tests/test_plugin_selection.py
 ```
 
-Success: the first writes `src/rsiplat.egg-info/entry_points.txt` and more, and
+Success: the first writes `src/multivac_rsi.egg-info/entry_points.txt` and more, and
 the second passes.
 
 The two pytest flags are the same courtesy as `PYTHONDONTWRITEBYTECODE`, for the
@@ -158,7 +158,7 @@ another suite running on the machine is already using. Use them on every pytest
 command in a checkout that is not yours, and keep the base temp path short — a
 long one has made a test fail on the path length alone.
 
-`src/rsiplat.egg-info` is build output and git-ignored, so a fresh clone or
+`src/multivac_rsi.egg-info` is build output and git-ignored, so a fresh clone or
 worktree does not have it. Without it the distribution is invisible,
 *every* entry-point group resolves to zero entries, and the full test suite
 errors during collection in a way that looks like broken code. Do not reach for
@@ -179,15 +179,15 @@ copy, not the `chmod`, not the hooks. On a machine you share, those three
 commands land on somebody else's file and somebody else's git configuration.
 
 ```bash
-mkdir -p ~/.config/rsiplat
-cp -n examples/sites/example.json ~/.config/rsiplat/site.json
-chmod 600 ~/.config/rsiplat/site.json
+mkdir -p ~/.config/multivac-rsi
+cp -n examples/sites/example.json ~/.config/multivac-rsi/site.json
+chmod 600 ~/.config/multivac-rsi/site.json
 ```
 
 `-n` matters: this file is the only copy of the machine's real values, and a
 copy that overwrites one destroys them.
 
-Fill in from the probe. Required: `schema_version` (`rsiplat.site.v1`),
+Fill in from the probe. Required: `schema_version` (`multivac_rsi.site.v1`),
 `control_host`, `snapshots_root`, `runs_root`, `records_root`, `python`,
 `tmp_root`. Everything a configuration refers to as `{site:NAME}` goes under
 `values`, whose names are `lower_snake_case` and whose values are **non-empty
@@ -202,7 +202,7 @@ adding a top-level field is a flag day; additions belong in `values`.
 Success:
 
 ```bash
-python3 -c "from rsiplat.site_profile import load_site, machine_profile; load_site(machine_profile()); print('site profile loads')"
+python3 -c "from multivac_rsi.site_profile import load_site, machine_profile; load_site(machine_profile()); print('site profile loads')"
 python3 -I scripts/site_leak_check.py
 git status --short examples/sites/
 ```
@@ -326,7 +326,7 @@ empty — do not read that as "an instance has no private part". Any task with a
 per-instance answer (a label, an expected output, a key) names those files in
 `task_setup.options.evaluation.options.checker_only`, as instance-relative globs
 (`answer.json`, `**/answer.json`, validated by
-`plugins/rsiplat-evals-solvers/.../solver_checker.py`). The Host then stages a
+`plugins/multivac-rsi-evals-solvers/.../solver_checker.py`). The Host then stages a
 copy of the instance without them for the solver lease *and* for the Agent's
 `dev` split, keeps the whole directory for the checker, and runs a re-check
 afterwards — **which cannot catch a glob that misses a nested copy of the same
@@ -466,7 +466,7 @@ Read the result, do not just read the exit status:
 Five harnesses ship: `claude-code`, `codex`, `dsh`, `opencode`, `pi`.
 
 ```bash
-python3 -m rsiplat.harness_engine
+python3 -m multivac_rsi.harness_engine
 ```
 
 Success: a JSON registry naming each one and what it needs -- the binaries its
@@ -507,8 +507,8 @@ metered proxy, so its tokens count against the run's budget; and
 
 ```bash
 export RSI_DRIVER_KEY=...                       # whatever api_key_env names
-python3 -m rsiplat.run_config ~/my-task/run_config.json --check
-python3 -m rsiplat.run_config ~/my-task/run_config.json --check-plugins
+python3 -m multivac_rsi.run_config ~/my-task/run_config.json --check
+python3 -m multivac_rsi.run_config ~/my-task/run_config.json --check-plugins
 python3 scripts/launch_example.py --config ~/my-task/run_config.json my-task-001 --check-only
 ```
 
@@ -537,7 +537,7 @@ was measured on a real configuration, not read off the code:
   environment script, so a key the site profile supplies through
   `credential_files` is present there even when your own shell has none. Do not
   read a passing `--check-only` as proof that your shell is set up to launch.
-- **`python3 -m rsiplat.run_config` does not bind `{site:NAME}`.** Only
+- **`python3 -m multivac_rsi.run_config` does not bind `{site:NAME}`.** Only
   `launch_example.py` does. So a configuration reaching for a site value is
   checkable with the third command and not with the first two — if you point
   `run_dir` or `artifact_object_store` at a site value rather than an absolute
@@ -596,10 +596,10 @@ minimal completion to prove the key works, and refuses the launch if it cannot.
 Watch it:
 
 ```bash
-python3 -m rsiplat.runs --list                  # one table, then exit
-python3 -m rsiplat.runs                         # the console
-python3 -m rsiplat.monitoring.server --runs-root <runs_root> --port 8765   # read-only, loopback
-python3 -m rsiplat.activity <run directory>     # offline, after or during a run
+python3 -m multivac_rsi.runs --list                  # one table, then exit
+python3 -m multivac_rsi.runs                         # the console
+python3 -m multivac_rsi.monitoring.server --runs-root <runs_root> --port 8765   # read-only, loopback
+python3 -m multivac_rsi.activity <run directory>     # offline, after or during a run
 ```
 
 The run console shows the text of commands **the platform** executed through the
@@ -607,7 +607,7 @@ lease sessions. The Agent's own commands are not there: a `lease.exec` goes
 straight from `ComputeGateway.exec` to the backend and never passes the session
 that writes a `session_cmd` ledger line, so a reader looking for what the Agent
 ran is looking at a screen that will never show it. Those are in the activity
-timeline (`python3 -m rsiplat.activity <run directory>`, which also reads a
+timeline (`python3 -m multivac_rsi.activity <run directory>`, which also reads a
 finished run offline), together with the arguments it passed its tools. Its
 summary also counts the blocks it inferred for those calls — observe, change,
 experiment, and `unknown` for the calls no rule fit — by rule and not recorded

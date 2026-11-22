@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 import time
-from rsiplat.evaluation_backend import EvaluationHandle,EvaluationStatus
-from rsiplat.eval_broker import EvalBroker,EvalBrokerError
-from rsiplat.monitor import Monitor
-from rsiplat.iteration_stop import IterationStop
+from multivac_rsi.evaluation_backend import EvaluationHandle,EvaluationStatus
+from multivac_rsi.eval_broker import EvalBroker,EvalBrokerError
+from multivac_rsi.monitor import Monitor
+from multivac_rsi.iteration_stop import IterationStop
 from fakes import IdleEvaluationBackend
 
 
@@ -53,7 +53,7 @@ def test_status_reports_live_reference_without_private_backend_diagnostics(monke
 # ------------------------------------------------- the invocation level asked for
 
 def test_naming_no_level_is_the_billed_round_score_this_broker_performs():
-    from rsiplat.eval_levels import GATE_LEVEL
+    from multivac_rsi.eval_levels import GATE_LEVEL
     item = broker()
     for req in (None, {}, {'level': None}, {'kind': 'answers'}):
         assert item._resolve_invocation_level(req).name == GATE_LEVEL.name
@@ -100,7 +100,7 @@ def test_a_submit_naming_an_unperformable_level_changes_nothing(monkeypatch):
 
 def _scored(item, direction='minimize'):
     """Three completed, scored attempts on a broker, newest last."""
-    from rsiplat.monitor import SubmitRecord
+    from multivac_rsi.monitor import SubmitRecord
     item.evaluation_target = {'split': 'validation',
                               'metrics': [{'id': 'mean_lut_ratio', 'direction': direction, 'public': True}]}
     for aid, score in (('att-29bbee1373', 1.19062692868011), ('att-381f6d551a', 1.1975767875321064),

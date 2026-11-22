@@ -2,7 +2,7 @@
 from pathlib import Path
 import pytest
 
-from rsiplat.artifacts import ArtifactStore,ArtifactSizeLimit,_CopyBudget
+from multivac_rsi.artifacts import ArtifactStore,ArtifactSizeLimit,_CopyBudget
 
 
 @pytest.mark.parametrize('scoped',[False,True])

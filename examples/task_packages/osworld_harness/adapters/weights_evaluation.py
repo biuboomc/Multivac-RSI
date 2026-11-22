@@ -167,7 +167,7 @@ def _sha256(path: Path) -> str:
 
 def harness_digest(path: str | Path) -> str:
     """The digest of the fixed target harness, the way the protocol records it."""
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.monitor import payload_digest
 
     return payload_digest(kind="agent_harness", answers={}, path=Path(path))
 
@@ -176,11 +176,11 @@ def evaluation_capabilities():
     """The capabilities of the backend :func:`register_osworld_weights_evaluation` registers.
 
     Declared so the launch check can refuse an impossible run before any lease
-    (``rsiplat.evaluation_preflight``): an evaluation that scores
+    (``multivac_rsi.evaluation_preflight``): an evaluation that scores
     ``agent_harness`` under a run whose training produces weights is the failure
     that otherwise appears at ``train.evaluate``, hours in.
     """
-    from rsiplat.evaluation_backend import EvaluationCapabilities
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities
 
     return EvaluationCapabilities(name=ADAPTER, modalities=frozenset({MODALITY}),
                                   candidate_kinds=frozenset({CANDIDATE_KIND}))
@@ -190,21 +190,21 @@ def evaluation_fields() -> dict[str, object]:
     """The capability fields :meth:`OsWorldWeightsEvaluation.prepare` sets on the target."""
     return {"adapter": ADAPTER, "modality": MODALITY, "candidate_kind": CANDIDATE_KIND,
             "execution_mode": "async", "required_capabilities": ["asynchronous"],
-            "backend_api_version": "rsiplat.evaluation_backend.v1"}
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1"}
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
-    from rsiplat import driver_file_bridge
-    from rsiplat.compute import containers, egress
+    from multivac_rsi import driver_file_bridge
+    from multivac_rsi.compute import containers, egress
 
     sources = {
         "weights_evaluation.py": _sha256(Path(__file__)),
         "target_serving.py": _sha256(Path(__file__).with_name("target_serving.py")),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
-        "rsiplat/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
-        "rsiplat/compute/containers.py": _sha256(Path(containers.__file__)),
-        "rsiplat/compute/egress.py": _sha256(Path(egress.__file__)),
+        "multivac_rsi/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
+        "multivac_rsi/compute/containers.py": _sha256(Path(containers.__file__)),
+        "multivac_rsi/compute/egress.py": _sha256(Path(egress.__file__)),
     }
     payload = json.dumps({"sources": sources, "protocol": dict(protocol)}, ensure_ascii=False,
                          sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -393,7 +393,7 @@ class OsWorldWeightsScorer:
         return dict(value)
 
     def candidate_digest(self, path: str | Path) -> str:
-        from rsiplat.monitor import payload_digest
+        from multivac_rsi.monitor import payload_digest
 
         weights_form(Path(path))
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
@@ -828,7 +828,7 @@ class OsWorldWeightsAdapter:
             raise ValueError("OSWorld baseline receipt has no overall_score") from error
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
 
         split = str(target.get("split") or "")
         if split not in self.splits:
@@ -950,7 +950,7 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
                                         paired_base_rounds: int = 0,
                                         paired_state_path: Path | None = None,
                                         round_validity: RoundValidity | None = None) -> str:
-    from rsiplat.evaluation_backend import ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
 
     allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
     splits = tuple(splits)
@@ -1226,7 +1226,7 @@ class OsWorldWeightsEvaluation:
     def candidate_digest(self, path):
         if self.scorer is not None:
             return self.scorer.candidate_digest(path)
-        from rsiplat.monitor import payload_digest
+        from multivac_rsi.monitor import payload_digest
 
         weights_form(Path(path))
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))

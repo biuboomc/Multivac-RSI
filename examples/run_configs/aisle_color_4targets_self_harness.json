@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/aisle_color_4targets_openloop",
   "run_dir": "{site:rsi_root}/runs/aisle-4t-self-harness-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -43,11 +43,11 @@
       "environment": {
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1",
-        "HF_HOME": "/tmp/rsiplat-hf-cache",
-        "VLLM_CACHE_ROOT": "/tmp/rsiplat-vllm-cache",
-        "TRITON_CACHE_DIR": "/tmp/rsiplat-triton-cache",
-        "TRITON_CACHE_MANAGER": "rsiplat.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
-        "TORCHINDUCTOR_CACHE_DIR": "/tmp/rsiplat-inductor-cache",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       }
     }
@@ -220,7 +220,7 @@
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "the harness you run under; reference id generation_harness",
-          "submission": "rsiplat eval submit-attempt --kind agent_harness --path self/harness --async"
+          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async"
         }
       },
       "workspace": {

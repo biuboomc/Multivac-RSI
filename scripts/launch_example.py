@@ -35,7 +35,7 @@ A self-iteration run advances its generations itself (``self_iteration.generatio
 decision selects the model or harness this run begins from.
 
 ``--from-node`` starts the new run from a recorded node of an earlier run under
-the site's runs root (``startup`` by default; see ``rsiplat.run_nodes``). The
+the site's runs root (``startup`` by default; see ``multivac_rsi.run_nodes``). The
 example, fragments and snapshot must be the ones that run used; only the run
 id differs. The site's ``storage`` limits are added to the run config, and a
 launch is refused while the runs volume has less free space than its floor.
@@ -67,12 +67,12 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-from rsiplat.agent_driver import COULD_NOT_BILL  # noqa: E402
-from rsiplat.launch_readiness import item_statuses  # noqa: E402
-from rsiplat.site_profile import bind_values, load_site, rjob_options  # noqa: E402
-from rsiplat.snapshot_metadata import differences as metadata_differences  # noqa: E402
-from rsiplat.snapshot_metadata import generated_files as metadata_files  # noqa: E402
-from rsiplat.snapshot_metadata import write as write_metadata  # noqa: E402
+from multivac_rsi.agent_driver import COULD_NOT_BILL  # noqa: E402
+from multivac_rsi.launch_readiness import item_statuses  # noqa: E402
+from multivac_rsi.site_profile import bind_values, load_site, rjob_options  # noqa: E402
+from multivac_rsi.snapshot_metadata import differences as metadata_differences  # noqa: E402
+from multivac_rsi.snapshot_metadata import generated_files as metadata_files  # noqa: E402
+from multivac_rsi.snapshot_metadata import write as write_metadata  # noqa: E402
 
 # Placeholder -> site field it is bound to (None: the run id).
 PLACEHOLDERS = {"REPLACE_WITH_CONTROL_HOST": "control_host", "REPLACE_WITH_EGRESS_PROXY": "egress_proxy",
@@ -118,12 +118,12 @@ def read_caller_config(source: str) -> str:
 def snapshot(site: dict) -> tuple[Path, str]:
     """Archive committed HEAD once per commit, make it read-only, and prove a reuse.
 
-    The archive alone is not a runnable tree. ``src/rsiplat.egg-info`` is build
+    The archive alone is not a runnable tree. ``src/multivac_rsi.egg-info`` is build
     output and is git-ignored, so ``git archive`` never writes one, so
-    ``importlib.metadata`` finds no ``rsiplat`` distribution in the tree the
+    ``importlib.metadata`` finds no ``multivac_rsi`` distribution in the tree the
     controller is mounted on and every entry-point group a configuration
     selects from resolves to nothing -- the launch stops at its first check
-    with ``plugin selection requires exactly one rsiplat.task_setups:configured;
+    with ``plugin selection requires exactly one multivac_rsi.task_setups:configured;
     found 0``, before there is a run directory to look in. Of the snapshots
     under this site's snapshots root, exactly one carried that metadata, put
     there by hand, and every run that succeeded recently ran off that one tree;
@@ -131,7 +131,7 @@ def snapshot(site: dict) -> tuple[Path, str]:
     replaced it, so a freshly archived snapshot could launch nothing at all.
 
     So the metadata is generated here instead, from the snapshot's own
-    committed ``pyproject.toml`` (:mod:`rsiplat.snapshot_metadata`), while the
+    committed ``pyproject.toml`` (:mod:`multivac_rsi.snapshot_metadata`), while the
     tree is still writable. Generated is not the same thing as hand-written:
     these bytes are a function of the commit, so ``verify_snapshot`` recomputes
     and compares them, which the workaround could never allow.
@@ -185,7 +185,7 @@ def complete_metadata(target: Path) -> list[str]:
             f"({type(reason).__name__}), so the controller would find no plugin entry points and this "
             "launch would stop at its first check with nothing to act on. Generate it from a place "
             "that can write the snapshot:\n"
-            f"  python3 -m rsiplat.snapshot_metadata {target}") from None
+            f"  python3 -m multivac_rsi.snapshot_metadata {target}") from None
     return written
 
 
@@ -216,7 +216,7 @@ def verify_snapshot(target: Path, commit: str) -> None:
 
     A snapshot is the source of record for every run launched at its commit, and
     it was reused on nothing but its name: existence was the whole check. One of
-    them had an ``src/rsiplat.egg-info`` written into it by hand as a workaround,
+    them had an ``src/multivac_rsi.egg-info`` written into it by hand as a workaround,
     which no launch would have mentioned -- the controller would simply have run
     a tree that is not the commit it reports. Added files matter as much as
     edited ones, so the comparison is both ways.
@@ -225,7 +225,7 @@ def verify_snapshot(target: Path, commit: str) -> None:
     on the terms that make it checkable. ``src/<name>.egg-info`` is what
     ``importlib.metadata`` needs to see a distribution in the tree at all, and
     ``git archive`` cannot carry it. Its bytes are recomputed from the
-    snapshot's own ``pyproject.toml`` by :mod:`rsiplat.snapshot_metadata` and
+    snapshot's own ``pyproject.toml`` by :mod:`multivac_rsi.snapshot_metadata` and
     compared, so a file under that directory which is not what the commit
     generates -- the hand-written workaround, or metadata that has drifted from
     the source beside it -- is reported like any other addition. A generated
@@ -280,7 +280,7 @@ def verify_snapshot(target: Path, commit: str) -> None:
 
 
 def _bind_rjob(section: dict, site: dict) -> None:
-    from rsiplat.placement import carded_fallback, device_defaults
+    from multivac_rsi.placement import carded_fallback, device_defaults
     options = section.setdefault("options", {})
     site_options = rjob_options(site)
     for name, value in site_options.items():
@@ -299,7 +299,7 @@ RJOB_SITE_BACKENDS = ("rjob", "rjob-container", "rjob-gpu-render")
 def _walk_compute(value, site):
     """Bind every rjob section: the run compute, any task-setup evaluator or container
     compute, and an inline lower run's. Each only fills what it left unsaid, so this
-    runs after the run's placement has been applied (``rsiplat.placement``)."""
+    runs after the run's placement has been applied (``multivac_rsi.placement``)."""
     if isinstance(value, dict):
         if value.get("backend") in RJOB_SITE_BACKENDS:
             _bind_rjob(value, site)
@@ -351,7 +351,7 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str |
     if site.get("driver_models"):
         # What this site's gateway refuses of which models, for the observation
         # capability preflight. A glob the run declares itself wins.
-        from rsiplat.observation import merge_driver_models
+        from multivac_rsi.observation import merge_driver_models
         section = config.setdefault("observation", {})
         section["driver_models"] = merge_driver_models(section.get("driver_models"), site["driver_models"])
     agent["session_id"] = run_id
@@ -428,7 +428,7 @@ def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
                   patches=(), from_node: str | None = None, config_text: str | None = None) -> dict:
-    from rsiplat.child_runs import merge_overlay
+    from multivac_rsi.child_runs import merge_overlay
     if config_text is not None:
         # A caller's config: placed, for binding only, among the examples it
         # was written against. The name never reaches the filesystem.
@@ -446,7 +446,7 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
         config = merge_overlay(config, json.loads(_bind_text(text, site, run_id)))
     # Precedence for every rjob unit: what the unit says, then the run's
     # placement (inherited by a lower run too), then the site profile.
-    from rsiplat.placement import apply_placement
+    from multivac_rsi.placement import apply_placement
     config = apply_placement(config)
     _walk_compute(config, site)
     run_dir = Path(site["runs_root"]) / run_id
@@ -475,12 +475,12 @@ def storage_check(site: dict) -> dict:
     """Refuse a launch below the site's free-space floor; report it below the warning level."""
     if "storage" not in site:
         return {}
-    from rsiplat.storage import free_bytes, parse_storage
+    from multivac_rsi.storage import free_bytes, parse_storage
     limits = parse_storage(site["storage"])
     free = free_bytes(site["runs_root"])
     if limits["min_free_bytes"] is not None and free < limits["min_free_bytes"]:
         raise SystemExit(f"runs volume has {free} free bytes, below the site floor {limits['min_free_bytes']}; "
-                         "free space first (python -m rsiplat.storage status)")
+                         "free space first (python -m multivac_rsi.storage status)")
     if limits["warn_free_bytes"] is not None and free < limits["warn_free_bytes"]:
         return {"storage_warning": f"runs volume has {free} free bytes, below {limits['warn_free_bytes']}"}
     return {}
@@ -499,7 +499,7 @@ def self_iteration_values(config: dict, config_dir: Path | None) -> dict[str, st
     raw = config.get("self_iteration")
     if not isinstance(raw, dict):
         return {}
-    from rsiplat import self_iteration as iteration
+    from multivac_rsi import self_iteration as iteration
     section = iteration.parse_section(raw, Path(config_dir) if config_dir is not None else Path.cwd())
     return iteration.placeholders(iteration.resolve_generation(section))
 
@@ -537,7 +537,7 @@ def probe_driver(config: dict, env: dict, config_dir: Path | None = None):
     their own spec, and a run whose layers name different endpoints or key
     variables is pre-flighted on one of them.
     """
-    from rsiplat.agent_driver import NOT_PROBED, AgentDriverSpec, DriverProbe, OpenAICompatibleDriver
+    from multivac_rsi.agent_driver import NOT_PROBED, AgentDriverSpec, DriverProbe, OpenAICompatibleDriver
     declared = (config.get("agent") or {}).get("driver")
     if not isinstance(declared, dict) or not declared:
         return DriverProbe(NOT_PROBED, reason="this run configuration declares no agent.driver, "
@@ -573,7 +573,7 @@ def controller_env(site: dict, snap: Path, run_id: str, profile: Path | None = N
         # profile other than the machine's default, the controller used to
         # re-discover the default and could then resolve framework packages
         # through a different deployment's egress proxy.
-        from rsiplat.site_profile import PROFILE_ENV
+        from multivac_rsi.site_profile import PROFILE_ENV
         env[PROFILE_ENV] = str(Path(profile).resolve())
     hosts = ",".join(site.get("no_proxy", []))
     if hosts:
@@ -586,8 +586,8 @@ def controller_env(site: dict, snap: Path, run_id: str, profile: Path | None = N
         env[name] = Path(path).expanduser().read_text(encoding="utf-8").strip()
     # Names only: which of these variables are credentials, so the controller
     # can redact their values from any error text it reports
-    # (rsiplat.failure_text). A name the operator exported themselves is kept.
-    from rsiplat.failure_text import CREDENTIAL_NAMES_ENV
+    # (multivac_rsi.failure_text). A name the operator exported themselves is kept.
+    from multivac_rsi.failure_text import CREDENTIAL_NAMES_ENV
     marked = {name for name in str(env.get(CREDENTIAL_NAMES_ENV) or "").split(",") if name.strip()}
     marked.update(site.get("credential_files", {}))
     if marked:
@@ -599,14 +599,14 @@ def resolve_site(explicit: Path | None, repo: Path | None = None) -> Path:
     """The profile a launch acts on: the one named, else this machine's.
 
     ``repo`` is the checkout whose leftover ``examples/sites`` is consulted last
-    (see ``rsiplat.site_profile.find_profiles``). It is an argument rather than
+    (see ``multivac_rsi.site_profile.find_profiles``). It is an argument rather than
     this file's own location so a caller can point the search at a root it
     controls -- without that seam a test of "no profile anywhere" is really a
     test of whether this particular checkout still carries a leftover copy.
     """
     if explicit is not None:
         return explicit
-    from rsiplat.site_profile import find_profiles, where_to_put_one
+    from multivac_rsi.site_profile import find_profiles, where_to_put_one
     profiles, _state, _searched = find_profiles(REPO if repo is None else repo)
     if not profiles:
         raise ValueError("no site profile for this machine, and --site names none. "
@@ -689,7 +689,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--site", type=Path,
                         help="site profile; by default this machine's own "
-                             "($XDG_CONFIG_HOME/rsiplat/site.json). A fresh worktree could not "
+                             "($XDG_CONFIG_HOME/multivac-rsi/site.json). A fresh worktree could not "
                              "launch anything while this was required and the profile lived in "
                              "the checkout: there was nothing to name until a copy was pasted in.")
     parser.add_argument("example", help="example name; with --config, the run id")
@@ -753,7 +753,7 @@ def main(argv=None) -> int:
     env = controller_env(site, snap, args.run_id, args.site)
     profile = site.get("controller_profile") or "/dev/null"
     shell = ['bash', '-c', 'source "$1" >/dev/null 2>&1 || true; shift; exec "$@"', '_', profile]
-    command = [site["python"], "-m", "rsiplat.run_config", "launch.json"]
+    command = [site["python"], "-m", "multivac_rsi.run_config", "launch.json"]
     # The pre-check runs in a staging directory beside the records, not in the
     # run's own. A run id names a run for good, and the record directory was
     # claimed before anything had decided there would be a run: --check-only and
@@ -778,7 +778,7 @@ def main(argv=None) -> int:
             caller = {"config": CALLER_CONFIG_FILE,
                       "config_sha256": hashlib.sha256(caller_text.encode("utf-8")).hexdigest()}
         (stage / "launch_inputs.json").write_text(json.dumps({
-            "schema_version": "rsiplat.launch_inputs.v1", "run_id": args.run_id,
+            "schema_version": "multivac_rsi.launch_inputs.v1", "run_id": args.run_id,
             "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
             "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
             "site": str(args.site), **caller,

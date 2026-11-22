@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.loop_runner import STATED_CHARS, LoopRunner, stated_outputs
-from rsiplat.loop_structure import LoopStructure, Position
+from multivac_rsi.loop_runner import STATED_CHARS, LoopRunner, stated_outputs
+from multivac_rsi.loop_structure import LoopStructure, Position
 
 
 def test_declared_values_are_carried_as_values():
@@ -71,7 +71,7 @@ def declares(call):
 def test_a_step_row_answers_what_the_operation_said(tmp_path):
     structure = LoopStructure.from_dict({"positions": {"change": [{
         "name": "declares",
-        "plugin": "declares = rsiplat.loop_operations.rsihub:select",
+        "plugin": "declares = multivac_rsi.loop_operations.rsihub:select",
         "outputs": ["verdict"]}]}})
     # Run the operator directly through the runner with a stub, so the row is
     # the real one the host writes.

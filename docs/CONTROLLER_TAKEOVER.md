@@ -4,7 +4,7 @@
 之后才谈得上"接着跑"：**能判定前任是不是真的没了**，以及**前任占着的算力先被交代清楚，successor 才去租新的**。
 这两件事在第 0 层之前都判定不了：
 
-* 活性靠读 `/proc/<pid>/cmdline` 里有没有 run 目录（`rsiplat.run_resume`）——控制器用相对路径启动时
+* 活性靠读 `/proc/<pid>/cmdline` 里有没有 run 目录（`multivac_rsi.run_resume`）——控制器用相对路径启动时
   argv 里根本没有 run 目录，pid 复用也骗得过去；
 * **磁盘上没有任何东西说这次运行握着哪些租约**：`ledger.jsonl` 只在租约**结算**时写行，
   `control/compute_leases/` 的哈希链日志只在 backend 声明 `retained_resources` 时才写，
@@ -15,7 +15,7 @@
 
 ## 这一层加的三件事
 
-### 1. 运行所有权凭证 + 心跳（`rsiplat.run_takeover`）
+### 1. 运行所有权凭证 + 心跳（`multivac_rsi.run_takeover`）
 
 `control/owner.json`：`{pid, host, boot_id, pid_namespace, pid_start_ticks, machine_id,
 started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
@@ -94,7 +94,7 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   晚到的原因多得是。只凭时钟判死，就会让第二个控制器在活着的运行上启动，两个进程握同一批卡。
   所以"进程还在"压过时钟——时钟只在读不到进程身份时才自己说话。
 * 进程身份不看命令行，看 **`boot_id` + `/proc/<pid>/stat` 的 start_ticks**
-  （和 `rsiplat.driver_services.process_identity` 给部署进程做指纹用的是同一套字段）。
+  （和 `multivac_rsi.driver_services.process_identity` 给部署进程做指纹用的是同一套字段）。
 * **重启后必须能直接接管**（控制机重启是这里控制器最常见的死法），而它走的是
   "心跳过期 + 同 hostname"那条路：重启之后没有任何东西再写过心跳，而 hostname 没变。
   判定里没有 `machine_rebooted` 这种理由了——没有任何可读的 id 能把这个容器和下一个区分开，
@@ -267,8 +267,8 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   episode `outcome.json` 的排他创建）要么可交错要么盖不掉。
   **健康的 teardown 是几秒，远在过期窗口之内，所以这一步只在它要管的那种情况下才起作用。**
 * **`run_control ownership` / `run_control disown`**：给运维的两个入口，命令行是
-  `python -m rsiplat.inbound ownership <run_id>` 和
-  `python -m rsiplat.inbound disown <run_id> --because "..."`（`--by` 默认当前账号）。
+  `python -m multivac_rsi.inbound ownership <run_id>` 和
+  `python -m multivac_rsi.inbound disown <run_id> --because "..."`（`--by` 默认当前账号）。
   只有 Python 接口的救援路径，等于让人在最坏的时刻现写脚本；
   强制接管那条**没有命令行**（`--force-takeover` 还在本文末尾"还没做的"里面），
   今天只能 Python 调用，而救证据并不需要它。
@@ -295,7 +295,7 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
   以及锁下的 `write_unless_taken_over`）。
   其余的拆除写入（`host.close`、`setup.close`、episode 的 `outcome.json`）还没有过所有权检查。
 
-### 2. 在册租约（`rsiplat.compute.held_leases`）
+### 2. 在册租约（`multivac_rsi.compute.held_leases`）
 
 `control/compute_leases/open/<lease_id>.json`，一个租约一个文件，原子写：
 `{lease_id, state, role, gpu, cpu, mem_gb, timeout_s, requester, backend, handle, label, image,
@@ -387,7 +387,7 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 这样测试里那些"自己调 sweep 才应该发生"的断言不受影响，也不会给每个短命 Host 挂一个线程。
 `Host.close()` 停掉它。
 
-## 第 1 层：这个目录还剩下什么值钱的（`rsiplat.run_resumability`）
+## 第 1 层：这个目录还剩下什么值钱的（`multivac_rsi.run_resumability`）
 
 `inspect_run(run_dir, *, config=None, resume_running=False)` **只读、不跑任何东西**，
 逐项（而不是整体）判定什么能续、什么得作废。动作是第 2 层的事。
@@ -427,7 +427,7 @@ tick 出错时 ledger 里记一条（只记第一次），不让线程悄悄死�
 
 ### 处置要落到磁盘：`heval/attempt_disposition.jsonl`
 
-追加写 + fsync，schema `rsiplat.attempt_disposition.v1`，一次决定一行
+追加写 + fsync，schema `multivac_rsi.attempt_disposition.v1`，一次决定一行
 （`attempt_id`、`disposition`、`reason`、`retry_attempt_id`、`decided_by`、`resume_seq`）。
 两个原因它必须持久化：
 

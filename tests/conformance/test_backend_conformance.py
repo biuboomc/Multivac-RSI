@@ -15,10 +15,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from rsiplat.compute.backend import BackendState, ComputeBackend, Mount, NetworkMode, Policy, ResolvedLease
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
-from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.compute.backend import BackendState, ComputeBackend, Mount, NetworkMode, Policy, ResolvedLease
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 from fakes import FakeGpuBackend
 
@@ -40,7 +40,7 @@ def _resolved(backend: ComputeBackend, gpu: int = 0, session: bool = False) -> R
     net = NetworkMode.NONE if NetworkMode.NONE in caps.network_modes else sorted(caps.network_modes, key=lambda m: m.value)[0]
     spec = LeaseSpec(role=Role.WORKER if session else Role.ENV, image="test-image", timeout_s=60, gpu=gpu)
     return ResolvedLease(id=new_lease_id(), spec=spec, requester=Requester.HOST, task_id="t", run_id="r",
-                         policy=Policy(network=net, env={"RSIPLAT_TEST": "1"}, allow_session=session))
+                         policy=Policy(network=net, env={"MULTIVAC_RSI_TEST": "1"}, allow_session=session))
 
 
 def test_is_protocol_instance(backend):
@@ -70,8 +70,8 @@ def test_exec_env_and_exit_code(backend):
     h = backend.provision(_resolved(backend))
     while backend.status(h) != BackendState.RUNNING:
         pass
-    r = backend.exec(h, ["python", "-c", "import os,sys;print(os.environ.get('RSIPLAT_TEST'));sys.exit(0)"],
-                     {"RSIPLAT_TEST": "1"}, timeout_s=30)
+    r = backend.exec(h, ["python", "-c", "import os,sys;print(os.environ.get('MULTIVAC_RSI_TEST'));sys.exit(0)"],
+                     {"MULTIVAC_RSI_TEST": "1"}, timeout_s=30)
     assert r.exit_code == 0 and "1" in r.stdout
     backend.destroy(h)
 

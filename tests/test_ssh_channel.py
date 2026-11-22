@@ -6,14 +6,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 
-from rsiplat.compute.ssh_channel import SshSessionChannel, SshTarget, ssh_channel_from_machine_entry
-from rsiplat.compute.ssh_channel import _transport_environment
+from multivac_rsi.compute.ssh_channel import SshSessionChannel, SshTarget, ssh_channel_from_machine_entry
+from multivac_rsi.compute.ssh_channel import _transport_environment
 
 
 def test_windows_ssh_startup_environment_preserves_profile_without_provider_keys():
     environment = {'PATH': 'ssh-bin', 'SYSTEMROOT': 'C:/Windows', 'USERPROFILE': 'C:/Users/test',
         'RSI_DRIVER_KEY': 'private-provider-key', 'RJOB_TOKEN': 'private-scheduler-key'}
-    with patch('rsiplat.compute.ssh_channel.os', SimpleNamespace(name='nt', environ=environment)):
+    with patch('multivac_rsi.compute.ssh_channel.os', SimpleNamespace(name='nt', environ=environment)):
         selected = _transport_environment()
     assert selected['SYSTEMROOT'] == 'C:/Windows' and selected['USERPROFILE'] == 'C:/Users/test'
     assert 'private-provider-key' not in selected.values() and 'private-scheduler-key' not in selected.values()
@@ -38,8 +38,8 @@ def test_ssh_channel_builds_argv_with_temp_identity():
     fake.returncode = 0
     fake.stdout = "hold-ok\n"
     fake.stderr = ""
-    with patch("rsiplat.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"):
-        with patch("rsiplat.compute.ssh_channel.subprocess.run", return_value=fake) as run:
+    with patch("multivac_rsi.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"):
+        with patch("multivac_rsi.compute.ssh_channel.subprocess.run", return_value=fake) as run:
             res = ch.run(["echo", "hold-ok"], timeout_s=10)
     assert res.exit_code == 0 and "hold-ok" in res.stdout
     cmd = run.call_args[0][0]
@@ -81,8 +81,8 @@ def test_ssh_channel_sends_secret_script_on_stdin_not_argv():
     ch = SshSessionChannel(SshTarget(host="cluster.example", user="job"))
     fake = MagicMock(returncode=0, stdout="ok\n", stderr="")
     script = "export OPENAI_API_KEY=sensitive-test-key\nexec python3 -V\n"
-    with patch("rsiplat.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"):
-        with patch("rsiplat.compute.ssh_channel.subprocess.run", return_value=fake) as run:
+    with patch("multivac_rsi.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"):
+        with patch("multivac_rsi.compute.ssh_channel.subprocess.run", return_value=fake) as run:
             result = ch.run(["bash", "-s"], timeout_s=10, stdin_text=script)
     assert result.exit_code == 0
     assert "sensitive-test-key" not in " ".join(run.call_args.args[0])
@@ -108,7 +108,7 @@ def test_the_channel_argv_carries_a_connect_and_a_dead_peer_deadline():
 
 
 def test_a_connect_failure_is_retried_because_nothing_ran_remotely():
-    from rsiplat.compute.ssh_channel import ExecResult
+    from multivac_rsi.compute.ssh_channel import ExecResult
 
     refused = ExecResult(exit_code=255, stdout="",
                          stderr="ssh: connect to host pod port 22: Connection refused",
@@ -123,7 +123,7 @@ def test_a_connect_failure_is_retried_because_nothing_ran_remotely():
 
     ch = SshSessionChannel(SshTarget(host="pod", user="root"))
     with patch.object(SshSessionChannel, "_attempt", attempt), \
-         patch("rsiplat.compute.ssh_channel.time.sleep"):
+         patch("multivac_rsi.compute.ssh_channel.time.sleep"):
         result = ch.run(["true"], 600)
     assert result is ran
     assert len(seen) == 3
@@ -132,7 +132,7 @@ def test_a_connect_failure_is_retried_because_nothing_ran_remotely():
 def test_a_failure_from_the_remote_command_is_never_retried():
     """Retrying what already ran could repeat a side effect, so the condition is
     proof that ssh never established the session -- not merely that it failed."""
-    from rsiplat.compute.ssh_channel import ExecResult
+    from multivac_rsi.compute.ssh_channel import ExecResult
 
     for outcome in (
         ExecResult(exit_code=1, stdout="", stderr="train.py: no such file", duration_s=0.2),
@@ -148,14 +148,14 @@ def test_a_failure_from_the_remote_command_is_never_retried():
 
         ch = SshSessionChannel(SshTarget(host="pod", user="root"))
         with patch.object(SshSessionChannel, "_attempt", attempt), \
-             patch("rsiplat.compute.ssh_channel.time.sleep"):
+             patch("multivac_rsi.compute.ssh_channel.time.sleep"):
             assert ch.run(["true"], 600) is outcome
         assert seen == [600], "retried %r" % (outcome.stderr,)
 
 
 def test_a_retry_never_outlives_the_wall_the_caller_asked_for():
     """A caller that asked for N seconds must not wait 2N because ssh retried."""
-    from rsiplat.compute.ssh_channel import ExecResult
+    from multivac_rsi.compute.ssh_channel import ExecResult
 
     refused = ExecResult(exit_code=255, stdout="",
                          stderr="ssh: connect to host pod port 22: Connection timed out",
@@ -169,8 +169,8 @@ def test_a_retry_never_outlives_the_wall_the_caller_asked_for():
 
     ch = SshSessionChannel(SshTarget(host="pod", user="root"))
     with patch.object(SshSessionChannel, "_attempt", attempt), \
-         patch("rsiplat.compute.ssh_channel.time.monotonic", lambda: next(clock)), \
-         patch("rsiplat.compute.ssh_channel.time.sleep"):
+         patch("multivac_rsi.compute.ssh_channel.time.monotonic", lambda: next(clock)), \
+         patch("multivac_rsi.compute.ssh_channel.time.sleep"):
         assert ch.run(["true"], 60) is refused
     assert seen == [60], "a retry started after the caller's wall was spent"
 

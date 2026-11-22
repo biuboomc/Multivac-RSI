@@ -13,8 +13,8 @@ import zlib
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec, driver_env
-from rsiplat.declared_driver_bounds import create
+from multivac_rsi.agent_driver import AgentDriverSpec, driver_env
+from multivac_rsi.declared_driver_bounds import create
 
 
 def png(width=4, height=3):
@@ -168,7 +168,7 @@ def test_without_a_declared_ceiling_messages_and_responses_images_are_refused():
 
 
 def test_an_image_over_the_transport_ceiling_is_refused(monkeypatch):
-    import rsiplat.declared_driver_bounds as module
+    import multivac_rsi.declared_driver_bounds as module
     monkeypatch.setattr(module, "_MAX_INLINE_IMAGE_BYTES", len(png()) - 1)
     with pytest.raises(ValueError):
         bound().bound_request("/chat/completions", chat(chat_image()))
@@ -212,7 +212,7 @@ def body(document):
 
 @pytest.mark.parametrize("declared", [False, True])
 def test_pi_declares_image_input_only_for_a_vision_driver(monkeypatch, declared):
-    from rsiplat.runner.engines import PiHarness
+    from multivac_rsi.runner.engines import PiHarness
     for name, value in GATEWAY.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("RSI_AGENT_IMAGE_INPUT", "1" if declared else "0")
@@ -222,7 +222,7 @@ def test_pi_declares_image_input_only_for_a_vision_driver(monkeypatch, declared)
 
 @pytest.mark.parametrize("declared", [False, True])
 def test_opencode_declares_image_modalities_only_for_a_vision_driver(monkeypatch, declared):
-    from rsiplat.runner.engines import OpenCodeHarness
+    from multivac_rsi.runner.engines import OpenCodeHarness
     for name, value in GATEWAY.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
@@ -240,7 +240,7 @@ def test_opencode_declares_image_modalities_only_for_a_vision_driver(monkeypatch
 
 @pytest.mark.parametrize("declared", [False, True])
 def test_codex_keeps_view_image_disabled_unless_the_driver_takes_images(monkeypatch, declared):
-    from rsiplat.runner.engines import _CODEX_DISABLED_FEATURES, CodexHarness
+    from multivac_rsi.runner.engines import _CODEX_DISABLED_FEATURES, CodexHarness
     monkeypatch.setenv("RSI_AGENT_IMAGE_INPUT", "1" if declared else "0")
     features = CodexHarness()._disabled_features()
     assert ("view_image" in features) is (not declared)
@@ -249,7 +249,7 @@ def test_codex_keeps_view_image_disabled_unless_the_driver_takes_images(monkeypa
 
 def test_every_shipped_engine_has_an_image_tool_switched_on_by_the_declaration(monkeypatch):
     """Each engine was run end to end on 2026-11-15 (docs/IMAGE_INPUT.md); none is text-only now."""
-    from rsiplat.harness_engine import BUILTIN_ENGINES, harness_engine_classes
+    from multivac_rsi.harness_engine import BUILTIN_ENGINES, harness_engine_classes
     tools = {"claude-code": "Read", "codex": "view_image", "dsh": "read_image", "opencode": "read", "pi": "read"}
     assert set(BUILTIN_ENGINES) == set(tools), "a new engine needs its image tool recorded here"
     classes = harness_engine_classes()
@@ -261,11 +261,11 @@ def test_every_shipped_engine_has_an_image_tool_switched_on_by_the_declaration(m
 
 
 def _dsh_patch(tmp_path, **kwargs):
-    from rsiplat.runner.engines import _dsh_compatible_provider_patch
+    from multivac_rsi.runner.engines import _dsh_compatible_provider_patch
     path = _dsh_compatible_provider_patch(tmp_path, base_url="http://127.0.0.1:9/v1", model="vision-model",
                                           max_tokens=4096, timeout_s=60, output_limit_parameter="max_tokens",
                                           **kwargs)
-    config = json.loads(path.read_text())[0]["config"]["providers"]["rsiplat-compatible"]
+    config = json.loads(path.read_text())[0]["config"]["providers"]["multivac-rsi-compatible"]
     return config["models"][0]
 
 
@@ -277,7 +277,7 @@ def test_dsh_declares_image_input_on_its_provider_model_only_when_asked(tmp_path
 
 def test_pi_image_settings_turn_auto_resize_off_and_keep_the_rest(monkeypatch, tmp_path):
     # The vendored Pi has no Photon, so resizing omits every image; see _write_image_settings.
-    from rsiplat.runner.engines import PiHarness
+    from multivac_rsi.runner.engines import PiHarness
     monkeypatch.setenv("HOME", str(tmp_path))
     harness = PiHarness()
     settings = harness._agent_dir() / "settings.json"

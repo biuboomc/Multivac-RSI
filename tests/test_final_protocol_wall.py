@@ -20,8 +20,8 @@ import json
 
 import pytest
 
-from rsiplat.compute.gateway import final_protocol, final_protocol_open
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
+from multivac_rsi.compute.gateway import final_protocol, final_protocol_open
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
 
 PAST_WALL = "admitted past the run wall for the fixed final protocol"
 
@@ -71,8 +71,8 @@ def test_the_final_protocol_closes_when_finalization_raises():
 
 
 def test_the_controller_runs_finalization_inside_the_final_protocol(tmp_path, monkeypatch):
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi.task_setup import DefaultTaskSetup
     from test_run_config import setup_config, worker_settings
     path, raw = setup_config(tmp_path)
     raw['agent'].update(transport='compute_worker', worker=worker_settings())
@@ -89,12 +89,12 @@ def test_the_controller_runs_finalization_inside_the_final_protocol(tmp_path, mo
         name = 'custom'
         def load(self):
             return lambda asset: Setup()
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
-                        lambda: {'rsiplat.task_setups': [Entry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
+                        lambda: {'multivac_rsi.task_setups': [Entry()]})
 
     def launch(host, spec, worker, *, stage_dir, on_ready):
         on_ready(host.host_compute(), 'lease-test')
         return {'ok': True, 'stop': 'agent'}
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker', launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker', launch)
     run_from_config(RunConfig.load(path))
     assert seen == [True] and not final_protocol_open()

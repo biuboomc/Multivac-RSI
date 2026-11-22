@@ -88,7 +88,7 @@ def operator_policy(ctx):
     """hyperagents: also mutate the loop's own operator configuration.
 
     The improvement object here is of kind ``operator`` -- the selection and
-    mutation policy, not the solver. ``rsiplat.improvement_object`` has the kind;
+    mutation policy, not the solver. ``multivac_rsi.improvement_object`` has the kind;
     what it has no kind for is the *decision* this policy produces (gap F1-1).
     """
     rng = _rng(ctx)

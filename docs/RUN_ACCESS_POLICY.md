@@ -10,7 +10,7 @@
 | Agent 可申请的角色 | `overrides.agent_requestable` | 角色名列表 |
 | 只能经服务使用的角色 | `overrides.service_only_roles` | 列表。列入的角色，Agent 只能经训练/推理服务使用；不在列表里的可直接申请租约 |
 | 各角色镜像 | `overrides.lease_images.<role>` | 镜像引用，或 `framework:<role>/<adapter>`：取本次运行 `framework_images` 回执中对应条目的镜像（经过版本探测的框架镜像） |
-| 推理服务 | 顶层 `inference` | 见 [CONFIGURED_INFERENCE_ADAPTERS.md](CONFIGURED_INFERENCE_ADAPTERS.md)。不配置则没有 `rsiplat infer` |
+| 推理服务 | 顶层 `inference` | 见 [CONFIGURED_INFERENCE_ADAPTERS.md](CONFIGURED_INFERENCE_ADAPTERS.md)。不配置则没有 `multivac-rsi infer` |
 | Agent 看到的评测指标 | `overrides.evaluation.metrics` | 按 `id` 合并到评测目标：已有指标更新字段，新指标追加；`public: true` 的指标进入 `last-result` 与 `task-view`。指标必须是评测器回执里有的 |
 | 反馈粒度 | `overrides.evaluation.feedback` | `aggregate` 或 `none` |
 | 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有。`overrides.budget` 是替换语义，所以在此之前一次运行可以给自己**抬高**任务包设的上限——受限的一方抬自己的天花板。现在由**任务包声明**哪些字段是硬天花板：`task_spec.json` 的 `extra.budget_ceilings` 列出字段名，列进去的只能收紧、不能抬高（被拒时报出字段、任务包的值、本次要的值）；没列的照旧替换。不声明就是一个天花板都没有，这正是预算只是模板的任务包要的——`rsi_layer` 的预算是给通用层包用的模板而不是为某个任务定的上限，若由框架一律当天花板，21 份建立在它上面的运行配置会全被拒。**设天花板的权力属于不能抬它的那一方**，所以这是任务包作者的声明，不是框架的假设。`None` 在 `llm_tokens`/`max_cpu_per_lease` 上是最松（不设上限），在 `max_concurrent_eval_gpus` 上是最紧（评测不另给 GPU 名额，计进 `max_concurrent_gpus`），两个方向都按这个判 |
@@ -88,8 +88,8 @@ WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经
 `agent.driver` 决定 Agent 用哪个模型：`base_url`、`model`、`api_key_env`（控制节点上持有密钥的环境变量名）。
 密钥只在站点 `credential_files` 指向的文件里，启动器读入控制器环境；Agent 工作单元只拿到 driver 代理的令牌。
 片段 `agent_driver_claude_opus` 把驱动换成 New API 渠道上的 `claude-opus-5-5`（Messages 协议，与 `agent_claude_code` 一起用），
-密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/claude_driver_key`。
-gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/rsiplat/gpt_driver_key`。
+密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/multivac-rsi/claude_driver_key`。
+gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/multivac-rsi/gpt_driver_key`。
 
 ```bash
 python scripts/launch_example.py rsibench_aime26_configured <run_id> \

@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.eval_levels import (
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.eval_levels import (
     AccessVolume,
     EvalLevelError,
     InvocationLevel,
@@ -56,7 +56,7 @@ class Adapter:
         return Path(run_dir) / "prepared.json"
 
     def score(self, value, target, *, run_dir):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
         self.scored.append((Path(value), Path(run_dir)))
         return EvaluationReceipt(
             adapter=self.name, evaluator_fingerprint="eval@sha256:test",
@@ -292,8 +292,8 @@ def test_an_unbilled_level_cannot_be_bound_to_a_package_that_declares_no_trainin
 # ------------------------------------------------- the certified verdict
 
 def certify_session(tmp_path, stop, *, metric_direction="minimize"):
-    from rsiplat.iteration_stop import IterationStop
-    from rsiplat.monitor import Monitor, TrajectoryJournal
+    from multivac_rsi.iteration_stop import IterationStop
+    from multivac_rsi.monitor import Monitor, TrajectoryJournal
 
     workroot = tmp_path / "work"
     (workroot / "solver").mkdir(parents=True)
@@ -364,9 +364,9 @@ def test_a_billed_level_is_not_handed_over_as_the_free_probe(module):
     """
     import importlib
 
-    from rsiplat.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
+    from multivac_rsi.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
 
-    operations = importlib.import_module(f"rsiplat.loop_operations.{module}")
+    operations = importlib.import_module(f"multivac_rsi.loop_operations.{module}")
     gate = BUILTIN_LEVELS[GATE_LEVEL.name]
 
     def level(billed: bool) -> InvocationLevel:

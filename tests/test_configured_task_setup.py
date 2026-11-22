@@ -5,13 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from site_examples import site_patch
 from test_run_config import setup_config
 
@@ -62,7 +62,7 @@ def resolvable(monkeypatch, factory, name="fake"):
         def load(self):
             return factory
 
-    monkeypatch.setattr("rsiplat.task_evaluation.resolve_task_evaluation",
+    monkeypatch.setattr("multivac_rsi.task_evaluation.resolve_task_evaluation",
                         lambda given, options=None, *, package_root=None: (Entry(), dict(options or {})))
 
 
@@ -151,7 +151,7 @@ def test_configured_lifecycle_stages_seeds_binds_and_runs_final_protocol(tmp_pat
 
 
 def test_final_protocol_carries_the_selected_handoff_provenance(tmp_path, plugin, monkeypatch):
-    from rsiplat import evaluation_runtime
+    from multivac_rsi import evaluation_runtime
     config, package = _package(tmp_path)
     setup = ConfiguredTaskSetup(**_options(tmp_path))
     package = setup.prepare_package(package)
@@ -223,10 +223,10 @@ def test_invalid_configuration_is_rejected_before_plugin_load(tmp_path, plugin, 
 
 
 def test_registered_plugins_satisfy_the_protocol():
-    from rsiplat.task_evaluation import validate_task_evaluation
-    from rsiplat_evals_posttrain.aime import AimeOfficialEvaluation
-    from rsiplat_evals_solvers.godel import GodelSolverEvaluation
-    from rsiplat_evals_rsibench.gpqa import GpqaWeightsEvaluation
+    from multivac_rsi.task_evaluation import validate_task_evaluation
+    from multivac_rsi_evals_posttrain.aime import AimeOfficialEvaluation
+    from multivac_rsi_evals_solvers.godel import GodelSolverEvaluation
+    from multivac_rsi_evals_rsibench.gpqa import GpqaWeightsEvaluation
     validate_task_evaluation(GpqaWeightsEvaluation())
     validate_task_evaluation(GodelSolverEvaluation(evaluator_compute={}, image="i", policy_model={}, datasets={},
                                                   reference_id="initial"))
@@ -235,7 +235,7 @@ def test_registered_plugins_satisfy_the_protocol():
 
 
 def test_gpqa_candidate_source_selects_which_checkpoints_are_scoreable():
-    from rsiplat_evals_rsibench.gpqa import GpqaWeightsEvaluation
+    from multivac_rsi_evals_rsibench.gpqa import GpqaWeightsEvaluation
     assert GpqaWeightsEvaluation().require_training_service is True
     assert GpqaWeightsEvaluation(candidate_source="agent").require_training_service is False
     with pytest.raises(ValueError, match="candidate_source"):
@@ -250,7 +250,7 @@ def test_gpqa_candidate_source_selects_which_checkpoints_are_scoreable():
               "gpqa_access_open_setup"], [], True),
 ])
 def test_gpqa_access_presets_prepare_the_real_package(preset, fragments, service_only, infer_ssh):
-    from rsiplat.config_snapshot import thaw_json
+    from multivac_rsi.config_snapshot import thaw_json
     root = Path(__file__).resolve().parents[1] / "examples"
     patches = [json.loads((root / "config_fragments" / (name + ".json")).read_text())
                for name in fragments]
@@ -296,17 +296,17 @@ def test_gpqa_access_presets_prepare_the_real_package(preset, fragments, service
                                   "self_adapter_gpqa_chain",
                                   "self_harness_gpqa"])
 def test_configured_examples_select_one_setup_and_a_registered_plugin(name):
-    from rsiplat.config_snapshot import thaw_json
+    from multivac_rsi.config_snapshot import thaw_json
     source = Path(__file__).resolve().parents[1] / "examples/run_configs" / (name + ".json")
     config = RunConfig.load(source, overlay=site_patch(source))
     assert config.task_setup == "configured"
     options = thaw_json(config.task_setup_options)
     setup = ConfiguredTaskSetup(**options)
     # Loaded through the entry point of the plugin distribution that registers it.
-    from rsiplat.task_evaluation import resolve_task_evaluation
+    from multivac_rsi.task_evaluation import resolve_task_evaluation
     entry, _options = resolve_task_evaluation(options["evaluation"]["plugin"], {})
     assert type(setup.plugin).__module__ == entry.value.partition(":")[0].strip()
-    assert not type(setup.plugin).__module__.startswith("rsiplat.")
+    assert not type(setup.plugin).__module__.startswith("multivac_rsi.")
     for ref in options.get("agent", {}).get("brief", ()):
         assert (config.package / ref.split(":", 1)[1]).is_file()
 
@@ -367,7 +367,7 @@ def test_restore_is_refused_for_plugins_without_resume_support(tmp_path, plugin)
 
 
 def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
-    from rsiplat_evals_solvers.godel import GodelSolverEvaluation
+    from multivac_rsi_evals_solvers.godel import GodelSolverEvaluation
     policy = {"base_url": "http://provider/v1", "model": "m", "api_key_env": "KEY", "temperature": 0.0,
               "max_tokens": 8, "timeout_s": 60, "max_calls_per_row": 1, "max_total_tokens": 100,
               "output_limit_parameter": "max_tokens"}
@@ -386,7 +386,7 @@ def test_godel_retry_and_concurrency_are_optional_validated_protocol_fields():
 
 
 def test_godel_budget_scope_is_an_optional_validated_protocol_field():
-    from rsiplat_evals_solvers.godel import GodelSolverEvaluation
+    from multivac_rsi_evals_solvers.godel import GodelSolverEvaluation
     policy = {"base_url": "http://provider/v1", "model": "m", "api_key_env": "KEY", "temperature": 0.0,
               "max_tokens": 8, "timeout_s": 60, "max_calls_per_row": 1, "max_total_tokens": 100,
               "output_limit_parameter": "max_tokens"}
@@ -531,7 +531,7 @@ def test_the_two_waiting_limits_are_settable_per_run(tmp_path, plugin):
     accept it, so the only way to set it was to edit the task package every
     run on that package shares; the outside-step deadline was not reachable
     from a run configuration at all."""
-    from rsiplat.human_step import OutsidePolicy, Unreturned
+    from multivac_rsi.human_step import OutsidePolicy, Unreturned
     config, package = _package(tmp_path)
     overrides = {"provisioning_timeout_s": 240,
                  "outside_step": {"deadline_s": 3600, "unreturned": "stop"}}

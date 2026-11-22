@@ -30,11 +30,11 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import launch_readiness as readiness
-from rsiplat.failure_text import CREDENTIAL_NAMES_ENV, REDACTED, failure_text, raising_module, secret_values
-from rsiplat.launch_readiness import LaunchRefusal
-from rsiplat.run_config import RunConfig, main
-from rsiplat.spec import BudgetSpec
+from multivac_rsi import launch_readiness as readiness
+from multivac_rsi.failure_text import CREDENTIAL_NAMES_ENV, REDACTED, failure_text, raising_module, secret_values
+from multivac_rsi.launch_readiness import LaunchRefusal
+from multivac_rsi.run_config import RunConfig, main
+from multivac_rsi.spec import BudgetSpec
 from site_examples import site_patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +47,7 @@ SECRET = "credential-value-that-must-never-be-exported"
 
 def _overlay_file(tmp_path, path, extra=None):
     """The example's site values, plus ``extra`` merged on top, as an --overlay file."""
-    from rsiplat.child_runs import merge_overlay
+    from multivac_rsi.child_runs import merge_overlay
     patch = site_patch(path)
     if extra:
         patch = merge_overlay(patch, extra) if patch else extra
@@ -98,8 +98,8 @@ def test_a_declaration_must_be_variable_names():
 
 
 def test_harbor_declares_the_credentials_it_reads_from_the_controller():
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
-    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
     for cls in (HarborWeightsEvaluation, HarborHarnessEvaluation):
         plugin = object.__new__(cls)
         plugin.credential_files = {"RSI_BRAINBOX_KEY": None, "RSI_BRAINBOX_API_BASE": None,
@@ -109,7 +109,7 @@ def test_harbor_declares_the_credentials_it_reads_from_the_controller():
 
 def test_aar_declares_the_keys_its_monitor_and_judge_read_with_or_without_a_transport():
     from types import SimpleNamespace
-    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    from multivac_rsi_evals_aar.aar import AarSycophancyEvaluation
     plugin = object.__new__(AarSycophancyEvaluation)
     plugin.monitor_spec, plugin.judge_spec = SimpleNamespace(api_key_env="MONITOR_KEY"), SimpleNamespace(api_key_env="JUDGE_KEY")
     plugin.monitor_transport = plugin.judge_transport = None
@@ -127,7 +127,7 @@ def _declare(monkeypatch, names):
     exercised through a plugin that loads; Harbor's own declaration is
     :func:`test_harbor_declares_the_credentials_it_reads_from_the_controller`.
     """
-    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation
     monkeypatch.setattr(PlanHarnessEvaluation, "required_environment", lambda self: list(names), raising=False)
 
 
@@ -172,13 +172,13 @@ def test_secret_values_are_found_by_variable_name_and_by_the_launcher_mark():
 
 
 def test_platform_text_is_kept_and_redacted_and_foreign_text_is_withheld(monkeypatch):
-    from rsiplat.plugin_reference import resolve
+    from multivac_rsi.plugin_reference import resolve
     monkeypatch.setenv("SOME_SERVICE_TOKEN", SECRET)
     with pytest.raises(ValueError) as raised:
-        resolve("rsiplat.task_setups", ("no-such-setup-" + SECRET,))
+        resolve("multivac_rsi.task_setups", ("no-such-setup-" + SECRET,))
     kept = failure_text(raised.value)
-    assert kept["error_raised_in"] == "rsiplat.plugin_reference"
-    assert "rsiplat.task_setups:no-such-setup-" + REDACTED in kept["error"] and SECRET not in kept["error"]
+    assert kept["error_raised_in"] == "multivac_rsi.plugin_reference"
+    assert "multivac_rsi.task_setups:no-such-setup-" + REDACTED in kept["error"] and SECRET not in kept["error"]
 
     def foreign():
         raise ValueError(SECRET + " from code nobody vouches for")
@@ -189,24 +189,24 @@ def test_platform_text_is_kept_and_redacted_and_foreign_text_is_withheld(monkeyp
 
 def test_a_declared_key_under_an_ordinary_name_is_redacted(tmp_path, capsys, monkeypatch):
     """``JUDGE_SK`` looks like no secret; the plugin's declaration is what marks it."""
-    from rsiplat import failure_text as module
-    from rsiplat.plugin_reference import resolve
+    from multivac_rsi import failure_text as module
+    from multivac_rsi.plugin_reference import resolve
     monkeypatch.setattr(module, "_DECLARED", set())
     monkeypatch.setenv("JUDGE_SK", SECRET)
     with pytest.raises(ValueError) as raised:
-        resolve("rsiplat.task_setups", ("echoes-" + SECRET,))
+        resolve("multivac_rsi.task_setups", ("echoes-" + SECRET,))
     assert SECRET in failure_text(raised.value)["error"], "not marked yet: kept, as before"
     _driver_key(monkeypatch, PLAN_HARNESS)
     _declare(monkeypatch, ["JUDGE_SK"])
     code, _report = _check(tmp_path, capsys, PLAN_HARNESS)
     assert code == 0 and "JUDGE_SK" in module._DECLARED
     assert failure_text(raised.value)["error"].endswith("echoes-" + REDACTED + "; found 0 "
-                                                        "(nothing installed in rsiplat.task_setups has that name)")
+                                                        "(nothing installed in multivac_rsi.task_setups has that name)")
 
 
 def test_a_run_declares_its_driver_key_for_redaction(tmp_path, monkeypatch):
-    from rsiplat import failure_text as module
-    from rsiplat.run_config import _declare_run_secrets
+    from multivac_rsi import failure_text as module
+    from multivac_rsi.run_config import _declare_run_secrets
     from test_run_config import setup_config
     monkeypatch.setattr(module, "_DECLARED", set())
     path, raw = setup_config(tmp_path)
@@ -219,7 +219,7 @@ def test_a_run_declares_its_driver_key_for_redaction(tmp_path, monkeypatch):
 
 def test_a_refusal_is_kept_whole_and_long_text_is_bounded():
     assert failure_text(LaunchRefusal("names only")) == {"error": "names only"}
-    from rsiplat.failure_text import TEXT_LIMIT
+    from multivac_rsi.failure_text import TEXT_LIMIT
     with pytest.raises(LaunchRefusal) as raised:
         readiness.check_environment({"V" + str(i): ["x" * 40] for i in range(200)}, {})
     assert len(failure_text(raised.value)["error"]) <= TEXT_LIMIT + len("... [truncated]")
@@ -227,21 +227,21 @@ def test_a_refusal_is_kept_whole_and_long_text_is_bounded():
 
 def test_a_platform_failure_at_runtime_keeps_its_text_in_the_run_records(tmp_path, monkeypatch):
     from test_run_config import setup_config
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.run_config import run_from_config
     path, _ = setup_config(tmp_path)
     monkeypatch.setenv("SOME_SERVICE_TOKEN", SECRET)
 
     def failed_launch(host, spec):
         readiness.check_environment({"RSI_SANDBOX_KEY": ["evaluation plugin 'x'"]}, {"RSI_SANDBOX_KEY": ""})
 
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process", failed_launch)
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", failed_launch)
     with pytest.raises(LaunchRefusal):
         run_from_config(RunConfig.load(path))
     diagnostic = json.loads((tmp_path / "run/control/runtime_failure.json").read_text())
     assert "RSI_SANDBOX_KEY (required by evaluation plugin 'x')" in diagnostic["error"]
-    assert diagnostic["error_raised_in"] == "rsiplat.launch_readiness"
+    assert diagnostic["error_raised_in"] == "multivac_rsi.launch_readiness"
     assert "RSI_SANDBOX_KEY" in diagnostic["abort"]["error"]
-    from rsiplat.run_result import write_result
+    from multivac_rsi.run_result import write_result
     write_result(tmp_path / "run")
     result = json.loads((tmp_path / "run/control/result.json").read_text())
     assert "RSI_SANDBOX_KEY (required by evaluation plugin" in result["verdict"]["failure_error"]
@@ -253,15 +253,15 @@ def test_a_platform_failure_at_runtime_keeps_its_text_in_the_run_records(tmp_pat
 
 def test_a_platform_failure_redacts_a_secret_the_controller_holds(tmp_path, monkeypatch):
     from test_run_config import setup_config
-    from rsiplat.plugin_reference import resolve
-    from rsiplat.run_config import run_from_config
+    from multivac_rsi.plugin_reference import resolve
+    from multivac_rsi.run_config import run_from_config
     path, _ = setup_config(tmp_path)
     monkeypatch.setenv("SOME_SERVICE_TOKEN", SECRET)
 
     def failed_launch(host, spec):
-        resolve("rsiplat.task_setups", ("echoes-" + SECRET,))
+        resolve("multivac_rsi.task_setups", ("echoes-" + SECRET,))
 
-    monkeypatch.setattr("rsiplat.run_config.run_agent_process", failed_launch)
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", failed_launch)
     with pytest.raises(ValueError):
         run_from_config(RunConfig.load(path))
     text = (tmp_path / "run/control/runtime_failure.json").read_text()
@@ -290,7 +290,7 @@ def test_a_weights_run_whose_evaluation_scores_weights_passes(tmp_path, capsys, 
 def test_a_training_run_with_a_harness_evaluation_is_refused_before_any_lease(tmp_path, capsys, monkeypatch):
     """The AISLE weights trap, in its smallest form: the same training, an evaluation that scores harnesses."""
     _driver_key(monkeypatch, GPQA_WEIGHTS)
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     original = ConfiguredTaskSetup.gate_target
     monkeypatch.setattr(ConfiguredTaskSetup, "gate_target",
                         lambda self, package, *, prepared: {**original(self, package, prepared=prepared),
@@ -306,7 +306,7 @@ def test_an_unknown_evaluation_plugin_is_refused_and_named(tmp_path, capsys, mon
     code, report = _check(tmp_path, capsys, PLAN_HARNESS,
                           {"task_setup": {"options": {"evaluation": {"plugin": "checked-plan-nothing"}}}})
     assert code == 2
-    assert "checked-plan-nothing" in report["error"] and "rsiplat.task_evaluations" in report["error"]
+    assert "checked-plan-nothing" in report["error"] and "multivac_rsi.task_evaluations" in report["error"]
 
 
 def test_an_unknown_training_library_is_refused_at_the_check(tmp_path, capsys, monkeypatch):
@@ -339,7 +339,7 @@ def test_a_lease_over_the_per_lease_ceiling_is_refused():
 
 
 def test_raising_a_package_ceiling_says_which_field_and_how_to_lift_it():
-    from rsiplat.task_setups.configured import _tighten_only_budget
+    from multivac_rsi.task_setups.configured import _tighten_only_budget
     with pytest.raises(LaunchRefusal) as refused:
         _tighten_only_budget(BudgetSpec(wall_s=10, max_concurrent_gpus=1), {"max_concurrent_gpus": 2},
                              {"max_concurrent_gpus"})
@@ -386,8 +386,8 @@ def test_a_declared_lease_must_name_whole_gpus_and_a_role_the_gateway_knows():
 
 
 def test_harbor_declares_the_lease_it_serves_each_candidate_on():
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
-    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
     for cls in (HarborWeightsEvaluation, HarborHarnessEvaluation):
         plugin = object.__new__(cls)
         plugin.serve = {"gpu": 2, "image": "x"}
@@ -399,7 +399,7 @@ def test_harbor_declares_the_lease_it_serves_each_candidate_on():
 
 
 def test_a_framework_group_declares_its_scoring_lease_only_when_it_takes_one():
-    from rsiplat_evals_frameworks.framework_group import FrameworkTaskGroup
+    from multivac_rsi_evals_frameworks.framework_group import FrameworkTaskGroup
     plugin = object.__new__(FrameworkTaskGroup)
     plugin.execution, plugin.lease = "compute", {"gpu": 1, "image": "x"}
     lease, = plugin.required_gpu_leases()
@@ -409,7 +409,7 @@ def test_a_framework_group_declares_its_scoring_lease_only_when_it_takes_one():
 
 
 def test_aar_declares_the_one_gpu_lease_its_composite_scores_in():
-    from rsiplat_evals_aar.aar import AarSycophancyEvaluation
+    from multivac_rsi_evals_aar.aar import AarSycophancyEvaluation
     lease, = object.__new__(AarSycophancyEvaluation).required_gpu_leases()
     assert lease["gpu"] == 1 and lease["role"] == "heval"
 
@@ -499,7 +499,7 @@ def test_the_check_reports_the_lease_the_gpqa_evaluation_will_take(tmp_path, cap
 
 def test_a_scoring_lease_that_cannot_fit_refuses_the_launch(tmp_path, capsys, monkeypatch):
     """The AISLE harness run holds a Driver; an evaluation asking for a GPU beside it does not fit."""
-    from rsiplat_evals_solvers.plan_harness import PlanHarnessEvaluation
+    from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation
     _driver_key(monkeypatch, PLAN_HARNESS)
     monkeypatch.setattr(PlanHarnessEvaluation, "required_gpu_leases",
                         lambda self: ({"gpu": 1, "role": "train", "label": "a scoring job"},), raising=False)
@@ -537,7 +537,7 @@ def test_weights_nothing_in_the_run_could_train_are_refused():
 
 
 def _spec(train_gpu, requestable):
-    from rsiplat.spec import ComputeMode, FeedbackGranularity, Role, TaskSpec, strict_role_table
+    from multivac_rsi.spec import ComputeMode, FeedbackGranularity, Role, TaskSpec, strict_role_table
     return TaskSpec(task_id="t", run_id="r", goal="g", domain="d", feedback=FeedbackGranularity.AGGREGATE,
                     compute_mode=ComputeMode.JOB, budget=BudgetSpec(wall_s=10),
                     roles=strict_role_table(train_gpu=train_gpu),
@@ -553,8 +553,8 @@ def test_the_agent_gpu_roles_follow_the_runs_own_access_overrides():
     that had removed it.
     """
     from types import SimpleNamespace
-    from rsiplat.run_config import _agent_gpu_roles
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.run_config import _agent_gpu_roles
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     setup = object.__new__(ConfiguredTaskSetup)
     setup.overrides = {}
     without = SimpleNamespace(task_spec=_spec(0, ["train"]))
@@ -607,8 +607,8 @@ def test_a_declared_producer_must_be_one_the_platform_knows():
 
 
 def test_harbor_and_gpqa_declare_where_their_candidates_come_from():
-    from rsiplat_evals_harbor.harbor import HarborWeightsEvaluation
-    from rsiplat_evals_rsibench.gpqa import GpqaWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_rsibench.gpqa import GpqaWeightsEvaluation
     plugin = object.__new__(HarborWeightsEvaluation)
     plugin.candidate_source = "agent"
     assert plugin.required_candidate_producer() == "agent"
@@ -661,7 +661,7 @@ def test_a_hook_on_a_plugin_class_must_be_a_classmethod():
 
 
 def test_a_driver_service_that_reads_a_variable_is_checked_too(tmp_path, capsys, monkeypatch):
-    from rsiplat.driver_services.vllm import ManagedVllmService
+    from multivac_rsi.driver_services.vllm import ManagedVllmService
     _driver_key(monkeypatch, PLAN_HARNESS)
     monkeypatch.setattr(ManagedVllmService, "required_environment",
                         classmethod(lambda cls: ["RSI_P1_SERVICE_KEY"]), raising=False)
@@ -672,7 +672,7 @@ def test_a_driver_service_that_reads_a_variable_is_checked_too(tmp_path, capsys,
 
 
 def test_a_task_setup_that_reads_a_variable_is_checked_too(tmp_path, capsys, monkeypatch):
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     _driver_key(monkeypatch, PLAN_HARNESS)
     monkeypatch.setattr(ConfiguredTaskSetup, "required_environment",
                         lambda self: ["RSI_P1_SETUP_KEY"], raising=False)
@@ -689,9 +689,9 @@ def test_a_task_setup_that_reads_a_variable_is_checked_too(tmp_path, capsys, mon
 
 # ---- 9. the budget a child run was checked against ---------------------------
 CPU_CEILINGS = CONFIGS / "fewshots_p006_labs_100_configured.json"
-#: What a parent writes into a child's overlay (``rsiplat.child_runs``).
+#: What a parent writes into a child's overlay (``multivac_rsi.child_runs``).
 CHILD = {"child_control": {"child_id": "l001-abc123", "purpose": "layer",
-                           "socket": "/tmp/rsiplat-check/control.sock", "parent_pid": 2, "ssh": False}}
+                           "socket": "/tmp/multivac-rsi-check/control.sock", "parent_pid": 2, "ssh": False}}
 #: This package declares max_concurrent_gpus a ceiling, and it is 0: a CPU task.
 RAISED = {"task_setup": {"options": {"overrides": {"budget": {"max_concurrent_gpus": 2}}}}}
 
@@ -725,7 +725,7 @@ def test_a_child_runs_gpu_and_lease_findings_name_the_ceilings_nobody_applied(
     assert "child run" in note and "max_concurrent_gpus" in note, note
     assert findings["leases"]["package_ceilings_not_applied"] == note
     # The reason sits beside the finding, not instead of it: both still passed.
-    from rsiplat.launch_readiness import item_status
+    from multivac_rsi.launch_readiness import item_status
     assert item_status(findings["gpu"]) == "checked"
     assert item_status(findings["leases"]) == "checked"
 

@@ -3,17 +3,17 @@ from dataclasses import asdict,replace
 from types import SimpleNamespace
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.compute.lease import Role,LeaseSpec
-from rsiplat.candidate import Candidate,CandidateKind
-from rsiplat.training import TrainingPlan
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.service_receipts import ReceiptCapture
-from rsiplat.operation_record import OperationRecord
-from rsiplat_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
+from multivac_rsi.host import Host
+from multivac_rsi.compute.lease import Role,LeaseSpec
+from multivac_rsi.candidate import Candidate,CandidateKind
+from multivac_rsi.training import TrainingPlan
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.service_receipts import ReceiptCapture
+from multivac_rsi.operation_record import OperationRecord
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_lease import Ai4aiDpoLeaseRunner
 from conformance.test_tracked_execution_conformance import TrackingBackend
 from test_ai4ai_dpo_evaluation import PACKAGE,receipt
-from rsiplat.task_package import load_task_package
+from multivac_rsi.task_package import load_task_package
 
 
 @pytest.fixture
@@ -81,12 +81,12 @@ def test_training_recovery_rejects_changed_protocol_before_state_repair(recovery
 def test_outer_handle_recovers_through_real_runner_and_original_cpu_settlement(recovery,monkeypatch):
     import json
     from pathlib import Path
-    from rsiplat.evaluation_backend import _digest
-    from rsiplat.evaluation_runtime import default_evaluation_registry,evaluation_backend_from_config
-    from rsiplat_evals_ai4ai.ai4ai_dpo_evaluation import register_dpo_evaluation
-    from rsiplat_evals_ai4ai import ai4ai_dpo_lease as module
+    from multivac_rsi.evaluation_backend import _digest
+    from multivac_rsi.evaluation_runtime import default_evaluation_registry,evaluation_backend_from_config
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo_evaluation import register_dpo_evaluation
+    from multivac_rsi_evals_ai4ai import ai4ai_dpo_lease as module
     from test_ai4ai_dpo_evaluation import patch,configured,IMAGE,PROTOCOL
-    from rsiplat_evals_ai4ai.ai4ai_dpo import validate_source_patch
+    from multivac_rsi_evals_ai4ai.ai4ai_dpo import validate_source_patch
     runner,compute_backend,evidence,profile,checkpoint,summary,proxy=recovery
     monkeypatch.setattr(module.uuid,'uuid4',lambda:SimpleNamespace(hex='1234567890'+'a'*22))
     runner.forbidden_agent_root=runner.host.workspace

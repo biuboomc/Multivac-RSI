@@ -6,10 +6,10 @@ import time
 import pytest
 from conftest import make_task
 from conformance.test_tracked_execution_conformance import TrackingBackend,wait_counter
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.compute.retention import ResourceAttachment,resolved_fingerprint
-from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
-from rsiplat.host import Host
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.compute.retention import ResourceAttachment,resolved_fingerprint
+from multivac_rsi.compute.lease import LeaseSpec,Role,LeaseRejected
+from multivac_rsi.host import Host
 
 
 class RetainingFixture(TrackingBackend):

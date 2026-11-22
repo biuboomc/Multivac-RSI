@@ -15,7 +15,7 @@ import sys
 from typing import Mapping
 
 
-SCHEMA_VERSION = "rsiplat.osworld.outer-builder.v1"
+SCHEMA_VERSION = "multivac_rsi.osworld.outer-builder.v1"
 
 
 class BuilderFailure(RuntimeError):
@@ -80,7 +80,7 @@ def _validate_target(path: Path) -> list[str]:
 
 
 def _copy_outer_profile(source: Path, destination: Path) -> list[str]:
-    from rsiplat.self_iteration import validate_harness
+    from multivac_rsi.self_iteration import validate_harness
 
     files = validate_harness(source, runtime="dsh", scope="outer_rsi_agent")
     _copy_files(source, destination, files)
@@ -107,7 +107,7 @@ def _write_manifest(path: Path, value: Mapping[str, object]) -> None:
 
 
 def _run(config_path: Path) -> int:
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
 
     config = _mapping(json.loads(config_path.read_text(encoding="utf-8")), "worker config")
     if config.get("schema_version") != SCHEMA_VERSION:

@@ -12,15 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import runs_web, storage
-from rsiplat.runs import (Console, GROUPS, HERE, SizeScan, cache_path, load_sizes, operator_ssh,
+from multivac_rsi import runs_web, storage
+from multivac_rsi.runs import (Console, GROUPS, HERE, SizeScan, cache_path, load_sizes, operator_ssh,
                           score_text, site_roots, web_public_base)
-from rsiplat.run_facts import FRAMEWORK_STEP, cycle, list_facts, read_facts, receipts
+from multivac_rsi.run_facts import FRAMEWORK_STEP, cycle, list_facts, read_facts, receipts
 
 
 @pytest.fixture(autouse=True)
 def _private_cache(tmp_path, monkeypatch):
-    """A size scan holds a lock in the console's cache directory (rsiplat.runs.lock_path); a test's goes
+    """A size scan holds a lock in the console's cache directory (multivac_rsi.runs.lock_path); a test's goes
     in its own temporary folder, not in the home directory of whoever runs the suite."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
 
@@ -68,7 +68,7 @@ def layered_run(root: Path, name: str = "layered-demo") -> Path:
            "task_setup": {"options": {"evaluation": {"plugin": "layer",
                                                    "options": {"base_config": base}}}}})
     write(run / "control/layer/history.json",
-          {"schema_version": "rsiplat.layer.v1", "index": 2,
+          {"schema_version": "multivac_rsi.layer.v1", "index": 2,
            "rounds": [{"round": 1, "attempt_id": "att-a", "score": 0.0192},
                       {"round": 2, "attempt_id": "att-b", "score": 0.0096}]})
     write(run / "control/monitor_result.json",
@@ -276,7 +276,7 @@ def test_the_roots_come_from_the_site_profile_so_neither_is_typed_by_hand(tmp_pa
     """Both roots are written down already; a mistyped path is a needless way to fail."""
     profile = tmp_path / "site.json"
     profile.write_text(json.dumps({
-        "schema_version": "rsiplat.site.v1",
+        "schema_version": "multivac_rsi.site.v1",
         "runs_root": "/somewhere/rsi/runs",
         "values": {"rsi_root": "/somewhere/rsi"},
     }), encoding="utf-8")
@@ -458,7 +458,7 @@ def test_a_volume_that_will_not_answer_does_not_end_the_console(tmp_path, monkey
     console = Console(runs, store, quiet_s=0.0)
     console.facts = list_facts(runs)
 
-    monkeypatch.setattr("rsiplat.runs.shutil.disk_usage",
+    monkeypatch.setattr("multivac_rsi.runs.shutil.disk_usage",
                         lambda path: (_ for _ in ()).throw(OSError(5, "Input/output error")))
     console.volume = type(console.volume)(store, every_s=0.0)
     screen = Screen()
@@ -489,7 +489,7 @@ def test_the_volume_is_never_read_on_the_drawing_path(tmp_path, monkeypatch):
         called.append(threading.current_thread().name)
         return answer
 
-    monkeypatch.setattr("rsiplat.runs.shutil.disk_usage", sample)
+    monkeypatch.setattr("multivac_rsi.runs.shutil.disk_usage", sample)
     console.volume = type(console.volume)(store, every_s=3600.0)
     for _ in range(5):
         console.draw_list(Screen())
@@ -651,7 +651,7 @@ def test_the_banner_names_the_rights_the_page_was_given(tmp_path):
 
 @pytest.mark.parametrize("extra, expected", [([], 8765), (["--web-port", "9876"], 9876)])
 def test_web_entry_uses_a_stable_port_and_prints_reconnect_help(tmp_path, monkeypatch, capsys, extra, expected):
-    from rsiplat import runs as module
+    from multivac_rsi import runs as module
     runs, store = two_tasks(tmp_path)
     monkeypatch.setenv("SSH_TTY", "/dev/pts/1")
     monkeypatch.setattr(module, "site_roots", lambda _site: (runs, store))
@@ -679,7 +679,7 @@ def test_web_entry_uses_a_stable_port_and_prints_reconnect_help(tmp_path, monkey
 
 
 def test_remote_browser_is_not_opened_on_the_control_host(monkeypatch):
-    from rsiplat import runs as module
+    from multivac_rsi import runs as module
     import webbrowser
     opened = []
     monkeypatch.setattr(webbrowser, "open", opened.append)
@@ -720,7 +720,7 @@ def test_the_trail_screen_shows_waiting_as_waiting_and_not_as_content(tmp_path):
     rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_activation_closed", "ok": True,
              "decision": "no_decision", "turns": 40, "answered_turns": 40}]
     rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
-              "schema": "rsiplat.monitor.trajectory.v1"} for _ in range(300)]
+              "schema": "multivac_rsi.monitor.trajectory.v1"} for _ in range(300)]
     journal(run / "monitor_trajectory.jsonl", rows)
     console = Console(runs, store, quiet_s=0.0)
     lines = console.trail_display(read_facts(run), 120)
@@ -777,7 +777,7 @@ def method_body(source: str, name: str) -> str:
 
 def test_the_watch_screen_advertises_every_reading_it_can_open(tmp_path):
     """A screen nothing points at is a screen nobody opens."""
-    from rsiplat import runs as module
+    from multivac_rsi import runs as module
     source = module_source(module)
     for label in ("v what happened", "b what it charged",
                   "l the loop", "m what it measured"):
@@ -832,7 +832,7 @@ def test_every_long_reading_of_a_run_shares_one_scrolling_screen(tmp_path):
     key tuple is asserted rather than the screens alone: a new reading that
     opens its own loop would still pass the first half of this test.
     """
-    from rsiplat import runs as module
+    from multivac_rsi import runs as module
     source = module_source(module)
     for name in ("trail", "journal_screen", "charges_screen", "cycle_screen",
                  "measured_screen"):
@@ -845,7 +845,7 @@ def test_every_long_reading_of_a_run_shares_one_scrolling_screen(tmp_path):
 
 # --- the loop: which of the six positions a run is in, and every step taken ---
 
-SCHEMA = "rsiplat.monitor.trajectory.v1"
+SCHEMA = "multivac_rsi.monitor.trajectory.v1"
 
 
 def step_row(ts: str, step_id: str, operation: str, performer: str = "plugin") -> dict:
@@ -1143,7 +1143,7 @@ def test_the_journal_screen_shows_every_field_a_row_carries(tmp_path):
     run = runs / "journal-demo"
     journal(run / "monitor_trajectory.jsonl", [
         {"ts": "2026-11-06T03:07:44Z", "event": "monitor_rules_layered",
-         "schema": "rsiplat.monitor.trajectory.v1", "declarations": 10,
+         "schema": "multivac_rsi.monitor.trajectory.v1", "declarations": 10,
          "forbid_patterns": 9, "sources": ["task", "user"],
          "required_submission_fields": ["rationale", "changed_surface"]},
         {"ts": "2026-11-06T03:20:04Z", "event": "submit", "ok": True,
@@ -1195,7 +1195,7 @@ def test_starting_a_run_can_continue_a_generation_or_resume_a_node(tmp_path, mon
     """``scripts/launch_example.py`` takes --parent-run and --from-node and
     ``run_control.launch`` passes both on; the console asked for neither, so a
     continuation could be started by hand and not from the console."""
-    from rsiplat import run_control
+    from multivac_rsi import run_control
 
     runs, store = tmp_path / "runs", tmp_path / "store"
     store.mkdir(parents=True, exist_ok=True)
@@ -1227,7 +1227,7 @@ def test_starting_a_run_can_continue_a_generation_or_resume_a_node(tmp_path, mon
 def test_a_launch_with_no_continuation_passes_none_and_not_an_empty_string(tmp_path,
                                                                           monkeypatch):
     """An empty answer is no answer; ``launch`` must not be handed ``""``."""
-    from rsiplat import run_control
+    from multivac_rsi import run_control
 
     runs, store = tmp_path / "runs", tmp_path / "store"
     store.mkdir(parents=True, exist_ok=True)
@@ -1367,7 +1367,7 @@ def test_a_pick_survives_a_reload_and_a_run_that_went_away_does_not(tmp_path):
 
 
 def test_a_recorded_node_can_be_pinned_with_a_reason(tmp_path, monkeypatch):
-    from rsiplat.run_nodes import NODES_DIR, PIN
+    from multivac_rsi.run_nodes import NODES_DIR, PIN
 
     runs, store = tmp_path / "runs", tmp_path / "store"
     store.mkdir(parents=True, exist_ok=True)
@@ -1416,7 +1416,7 @@ def test_pinning_a_node_that_was_never_recorded_says_so(tmp_path, monkeypatch):
 
 
 def test_every_operation_the_listing_offers_has_a_key(tmp_path):
-    from rsiplat import runs as module
+    from multivac_rsi import runs as module
     source = module_source(module)
     body = method_body(source, "loop")
     for key, what in (('ord("G")', "restore"), ('ord("c")', "pick for compare"),
@@ -1453,7 +1453,7 @@ def minimised_run(root: Path, name: str = "gap-demo", scores=(1.5, 1.2, 1.3)) ->
 def test_the_list_best_follows_the_declared_direction_and_is_the_detail_pages_best(tmp_path):
     """gepa listed best 2.116 (the largest) for a minimised metric whose detail
     page said 1.279; the list and the detail now read one attempt set."""
-    from rsiplat.run_facts import AttemptSummaries, attempt_summary, chart
+    from multivac_rsi.run_facts import AttemptSummaries, attempt_summary, chart
     run = minimised_run(tmp_path)
     curve = chart(run)
     attempts = [p["score"] for p in curve["points"] if p["kind"] != "reference"]
@@ -1475,7 +1475,7 @@ def test_the_list_best_follows_the_declared_direction_and_is_the_detail_pages_be
 def test_every_console_time_is_in_one_zone_whatever_the_process_zone(tmp_path, monkeypatch):
     """The page listed 03:07 and the terminal 11:07 for one start; the terminal's
     attempts were UTC beside a local window. One zone, printed beside it."""
-    from rsiplat.run_facts import ZONE, clock
+    from multivac_rsi.run_facts import ZONE, clock
     monkeypatch.setenv("TZ", "Asia/Shanghai")
     time.tzset()
     try:
@@ -1500,7 +1500,7 @@ def test_every_console_time_is_in_one_zone_whatever_the_process_zone(tmp_path, m
 def test_the_list_finds_a_run_launched_from_it_once_the_run_appears(tmp_path, monkeypatch):
     """The launch returns before the controller makes the run directory, so the
     one reload after it found nothing and the new run was missing until r."""
-    from rsiplat import run_control
+    from multivac_rsi import run_control
     runs, store = tmp_path / "runs", tmp_path / "store"
     store.mkdir(parents=True, exist_ok=True)
     plain_run(runs)
@@ -1541,7 +1541,7 @@ def test_keys_typed_for_a_prompt_that_never_opened_are_not_shortcuts(tmp_path, m
 def test_a_prompt_hands_the_list_back_its_refresh_pace(monkeypatch):
     """ask() left the window non-blocking with no timeout, so after any prompt
     getch returned at once and the list redrew as fast as it could."""
-    from rsiplat.runs import REFRESH_MS
+    from multivac_rsi.runs import REFRESH_MS
 
     class Window(Screen):
         def __init__(self):
@@ -1669,7 +1669,7 @@ def test_the_journal_signature_marks_a_missing_file_absent(tmp_path):
     returns an all-false signature, so the console cached a pass over files
     that were not there.
     """
-    from rsiplat import run_facts
+    from multivac_rsi import run_facts
     present = tmp_path / "present.jsonl"
     present.write_text("{}\n", encoding="utf-8")
     assert run_facts._signature([tmp_path / "missing.jsonl"]) == (None,)
@@ -1720,7 +1720,7 @@ def test_a_run_that_failed_before_it_recorded_a_stop_lists_as_failed(tmp_path):
 
 
 def test_the_list_word_is_the_verdicts_word_and_every_word_has_an_ink(tmp_path):
-    from rsiplat import run_facts
+    from multivac_rsi import run_facts
 
     assert "finished" not in run_facts.STATE_INK
     assert set(run_facts.STATE_INK) == {"running", "active", "released", "stopped",
@@ -1759,7 +1759,7 @@ def test_a_command_the_platform_ran_is_shown_with_what_it_was(tmp_path):
     whitelist of fields a ledger entry is shown with named none of the three, so
     399 of one run's 735 entries reached every screen as the kind and nothing
     else."""
-    from rsiplat.run_facts import entry_line, spend
+    from multivac_rsi.run_facts import entry_line, spend
 
     run = plain_run(tmp_path)
     journal(run / "ledger.jsonl", [
@@ -1798,7 +1798,7 @@ def test_a_command_the_platform_ran_is_shown_with_what_it_was(tmp_path):
 
 
 def test_a_shown_command_keeps_its_words_and_loses_its_credentials(monkeypatch):
-    from rsiplat.run_facts import command_text
+    from multivac_rsi.run_facts import command_text
 
     monkeypatch.setenv("RSI_DRIVER_KEY", "a-value-this-process-holds")
     shown = command_text(
@@ -1821,8 +1821,8 @@ def test_the_child_prompt_names_what_each_number_opens(tmp_path, monkeypatch):
     """With two children the prompt offered "[1-2]" and nothing said which was
     which: the names were written to the status line one over the other, and
     the prompt was asked before the screen was drawn again."""
-    from rsiplat.child_runs import child_run_id, child_runs
-    from rsiplat.runs import child_choices
+    from multivac_rsi.child_runs import child_run_id, child_runs
+    from multivac_rsi.runs import child_choices
 
     run = layered_run(tmp_path)
     for name in ("l001-abc", "l001-def"):

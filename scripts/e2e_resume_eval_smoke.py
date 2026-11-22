@@ -11,18 +11,18 @@ import argparse
 import json
 from pathlib import Path
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.spec import (
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.spec import (
     BudgetSpec,
     ComputeMode,
     FeedbackGranularity,
     TaskSpec,
     dev_open_role_table,
 )
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.iteration_stop import IterationStop
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.iteration_stop import IterationStop
 
 
 def _profile(path: Path) -> None:

@@ -1,6 +1,6 @@
 # Research protocol
 
-Read `.rsi/inventory.json` and `rsiplat eval task-view`. The inventory gives the exact solver command
+Read `.rsi/inventory.json` and `multivac-rsi eval task-view`. The inventory gives the exact solver command
 line, the time limit, the CPU and memory per instance and the checker command line.
 
 This task is **open loop**, and that is a deviation from the benchmark it comes from. Upstream AISLE
@@ -45,16 +45,16 @@ that much when one more target lands in the band. Before you read a difference b
 real, make one design stochastic over its seed and measure the spread of its split mean and of its
 violation count.
 
-First request `rsiplat eval submit-reference baseline-solver`, wait on its ID with
-`rsiplat eval wait <ID> --timeout 30`, and read the baseline metrics: it submits one recipe, the optimum
+First request `multivac-rsi eval submit-reference baseline-solver`, wait on its ID with
+`multivac-rsi eval wait <ID> --timeout 30`, and read the baseline metrics: it submits one recipe, the optimum
 of a linear-mixing prior. Submit your program with
-`rsiplat eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
-read `rsiplat eval last-result`. Later submissions need your own `--rationale` and
+`multivac-rsi eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
+read `multivac-rsi eval last-result`. Later submissions need your own `--rationale` and
 `--changed-surface solver`.
 
 There is no internet access and packages cannot be installed: the solver must be self-contained (at most
 64 MB, no links) and may use only the Python standard library. Do not look for the Host-private
 instances, the simulator dump, the upstream benchmark repository or its calibration data. Follow the
-configured stop policy and select a completed attempt with `rsiplat eval request-final --attempt-id <ID>`;
+configured stop policy and select a completed attempt with `multivac-rsi eval request-final --attempt-id <ID>`;
 the platform then scores the baseline and the selected solver on the held-out test split. After each
 harness turn write `.rsi/agent_next.json` as `{"prompt": "your next action"}` or `{"stop": true}`.

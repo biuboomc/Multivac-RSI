@@ -4,15 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.adapters import AdapterRegistry, EvaluationReceipt
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.evaluation_backend import (
+from multivac_rsi.adapters import AdapterRegistry, EvaluationReceipt
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.evaluation_backend import (
     EvaluationCapabilities, EvaluationExecutionError, EvaluationFailure, ThreadedEvaluationBackend,
 )
 from test_eval_broker_adapter import _external_package
 
 PRIVATE = 'PRIVATE_QUESTION_AND_PROVIDER_RESPONSE /control/private-path credential-content'
-TARGET = {'adapter': 'failure-contract', 'backend_api_version': 'rsiplat.evaluation_backend.v1',
+TARGET = {'adapter': 'failure-contract', 'backend_api_version': 'multivac_rsi.evaluation_backend.v1',
           'execution_mode': 'async', 'modality': 'llm', 'suite': 'failure-contract',
           'candidate_kind': 'code', 'feedback': 'aggregate', 'metrics': [{'id': 'score'}]}
 

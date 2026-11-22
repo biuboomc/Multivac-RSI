@@ -20,10 +20,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.lease import LeaseSpec, Role
-from rsiplat.candidate import ArtifactRef
-from rsiplat.config_snapshot import thaw_json
-from rsiplat.training import LENGTH_FILTER_SOURCE, TRAINING_BOOTSTRAP, TrainingPlan
+from multivac_rsi.compute.lease import LeaseSpec, Role
+from multivac_rsi.candidate import ArtifactRef
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi.training import LENGTH_FILTER_SOURCE, TRAINING_BOOTSTRAP, TrainingPlan
 
 #: One token per character for text, and the measured cost of one 1920x1080
 #: screenshot for an image part. Stands in for a checkpoint's tokenizer so the
@@ -362,7 +362,7 @@ def test_the_executor_carries_the_filter_program():
 
 # ------------------------------------ the threshold a configuration actually sets
 def adapter_from(**fields):
-    from rsiplat.training_runtime import training_adapter_from_config
+    from multivac_rsi.training_runtime import training_adapter_from_config
 
     return training_adapter_from_config({
         "adapter": "trl", "version": "1.17.1",
@@ -484,7 +484,7 @@ def _trl_configs():
 
 def _adapter_for(config):
     """Built the way a run builds it: through the registered name, not the class."""
-    from rsiplat.training_runtime import training_adapter_from_config
+    from multivac_rsi.training_runtime import training_adapter_from_config
 
     # A stub image, because which registry the lease names is not what these
     # tests measure. Every other lease field is the configuration's own, so a
@@ -495,7 +495,7 @@ def _adapter_for(config):
 
 
 def _as_adapter(config):
-    from rsiplat.training_runtime import training_adapter_from_config
+    from multivac_rsi.training_runtime import training_adapter_from_config
 
     return training_adapter_from_config(config)
 
@@ -512,7 +512,7 @@ def test_a_trl_configuration_gets_the_filter_from_its_own_recipe(case):
 
     A configuration says ``"adapter": "trl"``. Nothing in it names
     ``TrlSftAdapter``: the name goes through
-    ``rsiplat.training_runtime.trl_factory``, which constructs that class, so a
+    ``multivac_rsi.training_runtime.trl_factory``, which constructs that class, so a
     filter declared by the class is a filter every such configuration gets.
     This asserts it on the committed configurations rather than on a
     constructed one, because the ones that matter are the ones a run will use.
@@ -578,7 +578,7 @@ def test_a_recipe_whose_max_length_is_not_an_integer_is_refused():
     the filter exists to prevent -- reached by a configuration that looks as if
     it bounded its samples.
     """
-    from rsiplat.training import TrainingInputError
+    from multivac_rsi.training import TrainingInputError
 
     adapter = adapter_from()
     for value in (65536.0, "65536", 0, -1, True, None):
@@ -594,7 +594,7 @@ def test_a_recipe_that_states_no_length_is_refused_too():
     exists to prevent. Returning None for it meant the one configuration that
     most needed stopping was the one that got no filter.
     """
-    from rsiplat.training import TrainingInputError
+    from multivac_rsi.training import TrainingInputError
 
     adapter = adapter_from(max_dropped_fraction=0.0)
     for recipe in ({}, {"num_train_epochs": 1}):
@@ -613,7 +613,7 @@ def test_a_configuration_that_has_not_said_what_a_drop_means_is_refused():
     "drop and count" -- a default answering a question about someone else's
     data.
     """
-    from rsiplat.training import TrainingInputError
+    from multivac_rsi.training import TrainingInputError
 
     with pytest.raises(TrainingInputError, match="not .*max_dropped_fraction"):
         adapter_from()._length_filter({"max_length": 4096})

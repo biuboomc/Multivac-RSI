@@ -1,9 +1,9 @@
 """The run's own final/sealed measurement is issued by the evaluation module.
 
 Two paths used to write the official receipt trees without coming through
-:class:`~rsiplat.eval_broker.EvalBroker`: ``task_setups/configured.py``'s
+:class:`~multivac_rsi.eval_broker.EvalBroker`: ``task_setups/configured.py``'s
 ``finalize`` (every configured task's ``final_evaluation/``) and
-``rsiplat_evals_ai4ai/ai4ai.py``'s Formal phase (``formal_evaluation/``). Each
+``multivac_rsi_evals_ai4ai/ai4ai.py``'s Formal phase (``formal_evaluation/``). Each
 called the evaluation backend directly, so the numbers a run published had no
 attempt id, no Monitor submission check, no digest audit and no place in any
 count -- and the ``candidate_sha256`` ``finalize`` wrote into the receipt was
@@ -21,13 +21,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.adapters import EvaluationReceipt
-from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
-from rsiplat.eval_levels import OFFICIAL_RECEIPT_ROOTS, PROBE_LEVEL
-from rsiplat.evaluation_backend import API_VERSION, EvaluationCapabilities, ThreadedEvaluationBackend
-from rsiplat.monitor import Monitor, TrajectoryJournal, payload_digest
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+from multivac_rsi.eval_levels import OFFICIAL_RECEIPT_ROOTS, PROBE_LEVEL
+from multivac_rsi.evaluation_backend import API_VERSION, EvaluationCapabilities, ThreadedEvaluationBackend
+from multivac_rsi.monitor import Monitor, TrajectoryJournal, payload_digest
 
-SRC = Path(__file__).parents[1] / "src/rsiplat"
+SRC = Path(__file__).parents[1] / "src/multivac_rsi"
 ROOT = Path(__file__).parents[1]
 KIND = "code"
 NAME = "final-protocol-double"
@@ -53,7 +53,7 @@ def _attribute_calls(node: ast.AST) -> dict[str, list[ast.Call]]:
 
 
 FINAL_PATHS = ((SRC / "task_setups/configured.py", "finalize"),
-               (ROOT / "plugins/rsiplat-evals-ai4ai/src/rsiplat_evals_ai4ai/ai4ai.py", "final"))
+               (ROOT / "plugins/multivac-rsi-evals-ai4ai/src/multivac_rsi_evals_ai4ai/ai4ai.py", "final"))
 
 
 @pytest.mark.parametrize("path, function", FINAL_PATHS, ids=lambda value: getattr(value, "stem", value))
@@ -78,7 +78,7 @@ def test_the_broker_is_the_only_module_that_hands_an_evaluator_a_receipt_directo
     defect this release item closed -- it is meant to fail until someone can
     say why a new one is not one.
     """
-    from rsiplat.plugin_trees import import_roots
+    from multivac_rsi.plugin_trees import import_roots
     writers = set()
     # The evaluation plugin distributions are read too: moving code out of the
     # core does not stop it from writing an official tree.
@@ -227,7 +227,7 @@ class _LaxBackend:
                                       candidate_kinds=frozenset({KIND}))
 
     def evaluate(self, candidate, target, *, run_dir):
-        from rsiplat.evaluation_backend import EvaluationHandle, EvaluationStatus
+        from multivac_rsi.evaluation_backend import EvaluationHandle, EvaluationStatus
         import time
         run = Path(run_dir).resolve()
         run.mkdir(parents=True, exist_ok=True)
@@ -372,7 +372,7 @@ def test_the_evaluator_identity_may_differ_from_the_recorded_one(tmp_path):
     the recorded one is recomputed and compared here, the evaluator's is what
     the receipt is validated against.
     """
-    from rsiplat.artifacts import path_identity
+    from multivac_rsi.artifacts import path_identity
     path, digest = _candidate(tmp_path)
     evaluator_digest = path_identity(path)["sha256"]
     assert evaluator_digest != digest
@@ -397,7 +397,7 @@ def _reference(path, digest, label="generation_harness", **extra):
 
 def test_a_second_label_with_the_same_bytes_reuses_the_first_receipt(tmp_path):
     """WildClawBench run b evaluated ``selected`` and ``generation_harness`` separately (+2.7 h)."""
-    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+    from multivac_rsi.eval_levels import SAME_CANDIDATE_FILE
     path, digest = _candidate(tmp_path)
     final = _session(tmp_path)
     try:
@@ -458,9 +458,9 @@ def test_a_resumed_final_protocol_records_the_same_candidate_again(tmp_path):
 
 
 def test_result_and_receipt_readers_show_both_labels_as_one_measurement(tmp_path):
-    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
-    from rsiplat.run_facts import receipts
-    from rsiplat.run_result import _held_out, _Paths
+    from multivac_rsi.eval_levels import SAME_CANDIDATE_FILE
+    from multivac_rsi.run_facts import receipts
+    from multivac_rsi.run_result import _held_out, _Paths
     run = tmp_path / "run"
     selected = run / "final_evaluation/selected"
     selected.mkdir(parents=True)
@@ -510,7 +510,7 @@ def test_repeats_of_one_label_are_distinct_sealed_measurements(tmp_path):
 
 def test_two_labels_at_one_repeat_index_are_still_one_measurement(tmp_path):
     """Repeats multiply the measurements; they do not undo the same-candidate rule."""
-    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
+    from multivac_rsi.eval_levels import SAME_CANDIDATE_FILE
     path, digest = _candidate(tmp_path)
     final = _session(tmp_path)
     try:
@@ -545,9 +545,9 @@ def test_a_repeat_index_outside_its_range_is_refused(tmp_path):
 
 def test_a_repeat_that_adopted_another_label_reads_back_as_that_repeat(tmp_path):
     """The marker's receipt dir is what readers follow, so repeat k reads repeat k."""
-    from rsiplat.eval_levels import SAME_CANDIDATE_FILE
-    from rsiplat.run_facts import receipts
-    from rsiplat.run_result import _held_out, _Paths
+    from multivac_rsi.eval_levels import SAME_CANDIDATE_FILE
+    from multivac_rsi.run_facts import receipts
+    from multivac_rsi.run_result import _held_out, _Paths
     run = tmp_path / "run"
     root = run / "final_evaluation"
     for name, score in (("selected", 0.5), ("selected.repeat-2", 0.9)):
@@ -582,7 +582,7 @@ def test_a_repeat_that_adopted_another_label_reads_back_as_that_repeat(tmp_path)
 
 def test_a_repeated_label_reads_back_as_the_mean_with_every_repeat_beside_it(tmp_path):
     """What the run acted on is the mean; the repeats are the evidence for it."""
-    from rsiplat.run_result import _held_out, _Paths
+    from multivac_rsi.run_result import _held_out, _Paths
     run = tmp_path / "run"
     root = run / "final_evaluation"
     for name, score in (("selected", 0.2), ("selected.repeat-2", 0.8), ("selected.repeat-3", 0.5),
@@ -609,7 +609,7 @@ def test_a_repeated_label_reads_back_as_the_mean_with_every_repeat_beside_it(tmp
     assert baseline["metrics"] == {"score": 0.2} and baseline["repeats"] == 3
     assert baseline["repeat_metrics"] == [{"score": 0.1}, {"score": 0.3}, {"score": 0.2}]
     # and the kept-reference gain is then the two means, not two first repeats.
-    from rsiplat.run_result import _kept_outcome
+    from multivac_rsi.run_result import _kept_outcome
     kept = _kept_outcome({"kind": "reference", "reference_id": "generation_harness"}, held)
     assert kept["gain"] == {"score": pytest.approx(0.3)} and kept["gain_basis"] == "measured"
     # Without the finalization record the repeats are still read as one label.

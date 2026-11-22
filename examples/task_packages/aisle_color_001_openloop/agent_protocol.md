@@ -1,6 +1,6 @@
 # Research protocol
 
-Read `.rsi/inventory.json` and `rsiplat eval task-view`. The inventory gives the exact solver command
+Read `.rsi/inventory.json` and `multivac-rsi eval task-view`. The inventory gives the exact solver command
 line, the time limit, the CPU and memory per instance and the checker command line.
 
 This task is **open loop**, and that is a deviation from the benchmark it comes from. Upstream
@@ -42,10 +42,10 @@ checker directory, and the checker directory holds the simulator; with it, twelv
 a formality. Everything you are given about an instance is in the opening brief and in the instance file
 your program reads, and the only measurement channel is submission.
 
-First request `rsiplat eval submit-reference baseline-solver`, wait on its ID with
-`rsiplat eval wait <ID> --timeout 30`, and read the baseline metrics. Submit your program with
-`rsiplat eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
-read `rsiplat eval last-result`. Later submissions need your own `--rationale` and
+First request `multivac-rsi eval submit-reference baseline-solver`, wait on its ID with
+`multivac-rsi eval wait <ID> --timeout 30`, and read the baseline metrics. Submit your program with
+`multivac-rsi eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and
+read `multivac-rsi eval last-result`. Later submissions need your own `--rationale` and
 `--changed-surface solver`.
 
 The primary metric is `mean_best_delta_e_2000`: per target, the lowest CIEDE2000 colour difference
@@ -70,7 +70,7 @@ There is no internet access and packages cannot be installed: the solver must be
 solver directory (at most 64 MB, no links) and may use only the Python standard library. Do not look
 for the Host-private instances, the frozen tree dump or the upstream benchmark repository. Follow the
 configured stop policy and select a completed attempt with
-`rsiplat eval request-final --attempt-id <ID>`; the platform then scores the baseline and the selected
+`multivac-rsi eval request-final --attempt-id <ID>`; the platform then scores the baseline and the selected
 solver on the held-out test split, whose target colours are disjoint from the gate's: the final number
 measures whether your method transfers to colours it was not selected on. After each harness turn write `.rsi/agent_next.json` as
 `{"prompt": "your next action"}` or `{"stop": true}`.

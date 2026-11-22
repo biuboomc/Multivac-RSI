@@ -11,14 +11,14 @@ import uuid
 
 import pytest
 
-from rsiplat.evaluation_backend import (
+from multivac_rsi.evaluation_backend import (
     EvaluationBackendError, EvaluationCapabilityError, EvaluationCapabilities,
     ThreadedEvaluationBackend, negotiate_evaluation_backend,
     validate_evaluation_handle, validate_evaluation_status, validate_evaluation_receipt,
     validate_evaluation_usage,
 )
-from rsiplat.evaluation_runtime import CommandEvaluationAdapter
-from rsiplat.monitor import payload_digest
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter
+from multivac_rsi.monitor import payload_digest
 
 
 class EvaluationBackendConformance:
@@ -228,7 +228,7 @@ class TestLmEvalHarnessBackend(EvaluationBackendConformance):
 
     @pytest.fixture
     def evaluation_backend_factory(self,tmp_path):
-        from rsiplat_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter
+        from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter
         script=tmp_path/'native_results.py'
         script.write_text('''import json,pathlib,sys,time
 candidate,results=map(pathlib.Path,sys.argv[1:])

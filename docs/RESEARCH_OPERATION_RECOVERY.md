@@ -222,7 +222,7 @@ CPU测试覆盖预检查无资源调用、账本和控制记录不变，以及�
 
 ```json
 {
-  "schema_version": "rsiplat.run_resume.v2",
+  "schema_version": "multivac_rsi.run_resume.v2",
   "mode": "native_checkpoint_new_worker",
   "checkpoint": "agent_process/native_checkpoint/native_checkpoint.tar.gz",
   "workspace": "rsi-retained-workspace",
@@ -231,7 +231,7 @@ CPU测试覆盖预检查无资源调用、账本和控制记录不变，以及�
 }
 ```
 
-使用`rsiplat-run <原启动配置> --resume <恢复清单>`。terminal模式只恢复已封存
+使用`multivac-rsi-run <原启动配置> --resume <恢复清单>`。terminal模式只恢复已封存
 作业；tracked模式要求原资源和原执行仍可核验并接回。两种模式都不能绕过
 失败前驱、配置冻结、预算期限及原生checkpoint校验。
 
@@ -364,7 +364,7 @@ replay_execution.json，保存冻结patch引用/摘要、评测指纹、profile/
 
 ThreadedEvaluationBackend 可由可信插件装配 resume_callback(handle, frozen_target)，
 并显式声明 resume_running=true；两者必须一起选择。默认仍只恢复完成回执，
-不能取消运行中的评分。新私有状态使用 rsiplat.threaded_evaluation_state.v2，
+不能取消运行中的评分。新私有状态使用 multivac_rsi.threaded_evaluation_state.v2，
 包含完整冻结target与其摘要；外部生命周期API仍为v1。没有旧状态转换或缺字段
 回退。运行中恢复前核验原handle、状态/目标摘要、时间与能力要求，不调用普通
 factory或score。回调负责验证原资源/候选并收集，公共桥再核验原评测目标/候选的

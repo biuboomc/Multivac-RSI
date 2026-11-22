@@ -3,10 +3,10 @@ import json,sys
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.monitor import payload_digest
-from rsiplat_evals_harbor import harbor_harness_backend as hh
-from rsiplat_evals_harbor.harbor_evaluation import register_harbor_evaluation
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.monitor import payload_digest
+from multivac_rsi_evals_harbor import harbor_harness_backend as hh
+from multivac_rsi_evals_harbor.harbor_evaluation import register_harbor_evaluation
 
 ROOT=Path(__file__).resolve().parents[1]
 GEN0=ROOT/"examples/self_iteration/aime26_harness_gen0"
@@ -128,7 +128,7 @@ def scorer(tmp_path,delivery="instruction",**options):
 
 
 def test_one_evaluation_runs_the_harness_job_and_its_sampling_reaches_the_proxy(tmp_path):
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     subject=harness(tmp_path/"c",sampling={"temperature":0.7},tools={"max_turns":120,"parser":"xml"})
     s=scorer(tmp_path,proxy_placement="serving_lease")
     evidence=tmp_path/"ev";evidence.mkdir()
@@ -192,7 +192,7 @@ def options(tmp_path,**extra):
 
 
 def test_the_plugin_validates_its_model_and_policy(tmp_path):
-    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
     good=dict(model={"path":str(tmp_path),"sha256":"1"*64},harness={"sampling_bounds":{"temperature":[0.0,1.5]}},
               reference_id="generation_harness",delivery="system_prompt")
     plugin=HarborHarnessEvaluation(**options(tmp_path),**good)
@@ -214,7 +214,7 @@ def test_the_plugin_validates_its_model_and_policy(tmp_path):
 # ---- how a candidate harness reaches the model -------------------------------
 def test_the_delivery_mechanism_is_declared_and_never_defaulted(tmp_path):
     """No value is the platform's choice: a run states one, and a bad one is refused."""
-    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
     assert hh.DELIVERIES==("instruction","system_prompt","custom_agent")
     good=dict(model={"path":str(tmp_path),"sha256":"1"*64},harness={},reference_id="generation_harness")
     with pytest.raises(TypeError):
@@ -229,7 +229,7 @@ def test_the_delivery_mechanism_is_declared_and_never_defaulted(tmp_path):
 
 def test_the_delivery_is_part_of_the_evaluation_protocol(tmp_path):
     """Two arms are two protocols: one cannot adopt the other's baseline receipt."""
-    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
     model=tmp_path/"m";model.mkdir();(model/"config.json").write_text("{}")
     good=dict(model={"path":str(model),"sha256":"1"*64},harness={},reference_id="generation_harness")
     extras={name:HarborHarnessEvaluation(**options(tmp_path),**good,delivery=name)._protocol_extra(None)
@@ -239,7 +239,7 @@ def test_the_delivery_is_part_of_the_evaluation_protocol(tmp_path):
 
 def test_a_system_prompt_delivery_leaves_the_task_statement_untouched(tmp_path):
     """v02gpu-c2-aime26h-20261116c scored the harness inside instruction.md; this does not."""
-    import rsiplat_evals_harbor.harbor_weights as hw
+    import multivac_rsi_evals_harbor.harbor_weights as hw
     subject=harness(tmp_path/"c")
     s=scorer(tmp_path,delivery="system_prompt")
     evidence=tmp_path/"ev";evidence.mkdir()
@@ -392,10 +392,10 @@ def test_the_harness_evaluation_binds_every_split_it_declared(tmp_path):
     gate and be refused at the final protocol, which measures the held-out split.
     """
     from types import SimpleNamespace
-    from rsiplat.adapters import AdapterRegistry
-    from rsiplat_evals_harbor.harbor import tree_sha256
-    from rsiplat_evals_harbor.harbor_evaluation import evaluator_fingerprint
-    from rsiplat_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi.adapters import AdapterRegistry
+    from multivac_rsi_evals_harbor.harbor import tree_sha256
+    from multivac_rsi_evals_harbor.harbor_evaluation import evaluator_fingerprint
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
     gate, held = tmp_path / "gate", tmp_path / "held"
     for root, name in ((gate, "g1"), (held, "h1")):
         (root / name).mkdir(parents=True)

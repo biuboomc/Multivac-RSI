@@ -9,10 +9,10 @@ never started, because selecting one and running one are separate steps.
 import json
 
 import pytest
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
-from rsiplat.task_package import load_task_package
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.task_package import load_task_package
 from test_run_config import setup_config
 
 ENVIRONMENT = {"adapter": "browsergym", "task": "browsergym/miniwob.click-test",
@@ -65,7 +65,7 @@ def test_a_bad_environment_configuration_fails_before_the_run_opens(tmp_path):
 
 
 def test_an_unknown_environment_adapter_is_refused(tmp_path):
-    from rsiplat.environment_runtime import EnvironmentRuntimeError
+    from multivac_rsi.environment_runtime import EnvironmentRuntimeError
     with pytest.raises(EnvironmentRuntimeError, match="unknown environment adapter"):
         _host(tmp_path, {"adapter": "nonesuch"})
 

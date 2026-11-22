@@ -18,7 +18,7 @@
 
 ## 修复（平台侧）
 
-`CodexHarness`（`src/rsiplat/runner/engines.py`）：
+`CodexHarness`（`src/multivac_rsi/runner/engines.py`）：
 
 1. **预防**：NewAPI `config.toml` 写 `[features] remote_compaction_v2 = false`，并设  
    `model_auto_compact_token_limit = 100000000`；argv 再加  

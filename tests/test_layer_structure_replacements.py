@@ -8,9 +8,9 @@ from a replaced one's without opening the child's journal.
 import json
 from types import SimpleNamespace
 
-from rsiplat.child_runs import child_result
-from rsiplat.monitoring.runtime import RuntimeObserver
-from rsiplat.task_evaluations.layer import LayerEvaluation, structure_replacements
+from multivac_rsi.child_runs import child_result
+from multivac_rsi.monitoring.runtime import RuntimeObserver
+from multivac_rsi.task_evaluations.layer import LayerEvaluation, structure_replacements
 
 
 def _lower_run(path, replaced):

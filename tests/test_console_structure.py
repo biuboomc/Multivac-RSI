@@ -13,16 +13,16 @@ import threading
 from pathlib import Path
 from urllib.request import urlopen
 
-from rsiplat.monitoring.server import create_server
-from rsiplat.monitoring.store import RunStore
+from multivac_rsi.monitoring.server import create_server
+from multivac_rsi.monitoring.store import RunStore
 from tests.test_run_structure import _host
 from tests.test_runs_web import a_run, fetch
 
-STATIC = Path(__file__).resolve().parents[1] / "src/rsiplat/monitoring/static"
+STATIC = Path(__file__).resolve().parents[1] / "src/multivac_rsi/monitoring/static"
 
 
 def test_the_web_console_run_panel_carries_the_structure(tmp_path):
-    from rsiplat.runs_web import PAGE, serve
+    from multivac_rsi.runs_web import PAGE, serve
     runs = tmp_path / "runs"
     run = a_run(runs, "stack-demo")
     host = _host(tmp_path / "fixture")

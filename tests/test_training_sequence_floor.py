@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.training import (TrainingInputError, TrainingRecipePolicy,
+from multivac_rsi.training import (TrainingInputError, TrainingRecipePolicy,
                               check_training_sequence_length, evaluation_training_bound,
                               prepare_training_request)
 from test_trl_training import RECIPE, prepared  # noqa: F401
@@ -186,7 +186,7 @@ def test_the_bound_is_not_a_plugin_option():
     configuration that puts it in the wrong place is refused at load rather
     than at controller start -- which is where the first attempt failed.
     """
-    from rsiplat.task_setups.configured import _keys
+    from multivac_rsi.task_setups.configured import _keys
 
     _keys({"plugin": "p", "options": {}, "training_sequence_bound": {}},
           ("plugin", "options", "training_sequence_bound"), "evaluation")
@@ -296,7 +296,7 @@ def test_without_a_bound_the_submission_path_is_unchanged(prepared):
 
 
 def test_the_action_refuses_a_bound_that_carries_no_floor(prepared):
-    from rsiplat.training_action import TrainingAction
+    from multivac_rsi.training_action import TrainingAction
 
     host, adapter, refs, _ = prepared
     policy = TrainingRecipePolicy(base_recipe=RECIPE, mutable_fields=())
@@ -315,8 +315,8 @@ AISLE_WEIGHTS = CONFIGS / "aisle_color_001_self_weights.json"
 
 def _report(tmp_path, capsys, monkeypatch, path, extra):
     """``--check-plugins`` on an example, with ``extra`` overlaid."""
-    from rsiplat.child_runs import merge_overlay
-    from rsiplat.run_config import main
+    from multivac_rsi.child_runs import merge_overlay
+    from multivac_rsi.run_config import main
     from site_examples import site_patch
 
     name = (json.loads(path.read_text(encoding="utf-8"))["agent"].get("driver") or {}).get("api_key_env")
@@ -367,7 +367,7 @@ def test_the_launch_report_records_a_decline_rather_than_an_absence(tmp_path, ca
 
 # ----------------------------------------- declining the bound, in writing
 def test_a_run_may_decline_the_bound_only_in_writing():
-    from rsiplat.training_launch import parse_sequence_length_floor
+    from multivac_rsi.training_launch import parse_sequence_length_floor
 
     assert parse_sequence_length_floor({}) is None
     declined = parse_sequence_length_floor(
@@ -377,7 +377,7 @@ def test_a_run_may_decline_the_bound_only_in_writing():
 
 def test_declining_without_a_reason_is_refused():
     """A run that switches off a check has to say why, where a reader will find it."""
-    from rsiplat.training_launch import parse_sequence_length_floor
+    from multivac_rsi.training_launch import parse_sequence_length_floor
 
     for body in ({"applies": False}, {"applies": False, "reason": ""},
                  {"applies": False, "reason": "   "}, {"applies": False, "reason": 7},
@@ -393,7 +393,7 @@ def test_there_is_no_form_that_supplies_a_number():
     measured against, which is the same shape of mistake as a subject setting
     its own passing mark.
     """
-    from rsiplat.training_launch import parse_sequence_length_floor
+    from multivac_rsi.training_launch import parse_sequence_length_floor
 
     for body in ({"applies": True, "reason": "x"}, {"applies": False, "reason": "x", "value": 4096},
                  {"value": 4096}):
@@ -408,7 +408,7 @@ def test_the_agent_cannot_be_given_the_power_to_decline_it():
     max_length at all -- it would turn off the check instead, and every receipt
     would still look correct.
     """
-    from rsiplat.training_launch import parse_sequence_length_floor
+    from multivac_rsi.training_launch import parse_sequence_length_floor
 
     for pointer in ("/sequence_length_floor", "/sequence_length_floor/applies",
                     "/sequence_length_floor/reason"):
@@ -420,7 +420,7 @@ def test_the_agent_cannot_be_given_the_power_to_decline_it():
 
 def test_the_committed_configuration_that_declines_gives_its_reason():
     """``val_gpqa_two_training_libraries`` is the one that declines, and says why."""
-    from rsiplat.training_launch import parse_sequence_length_floor
+    from multivac_rsi.training_launch import parse_sequence_length_floor
 
     declining = {}
     for path in sorted(CONFIGS.glob("*.json")):
@@ -465,7 +465,7 @@ def test_a_declining_run_resolves_to_no_bound_at_the_bind_sites():
     ``check_examples`` runs only ``launch_readiness``, so a sweep of every
     committed configuration could not show this.
     """
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     from site_examples import site_patch
 
     path = CONFIGS / "val_gpqa_two_training_libraries.json"
@@ -483,7 +483,7 @@ def test_a_declining_run_resolves_to_no_bound_at_the_bind_sites():
 
 def test_a_run_that_does_not_decline_resolves_its_bound_through_the_same_method():
     """The positive half: the method still resolves a bound when one applies."""
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     from site_examples import site_patch
 
     path = CONFIGS / "aisle_color_001_self_weights.json"
@@ -505,7 +505,7 @@ def test_a_run_that_does_not_decline_resolves_its_bound_through_the_same_method(
 
 # ------------- a recipe the adapter refuses is refused at launch, not at submit
 def _aisle():
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     from site_examples import site_patch
 
     path = CONFIGS / "aisle_color_001_self_weights.json"
@@ -520,7 +520,7 @@ def test_the_trl_adapter_really_refuses_a_recipe_without_a_drop_threshold():
     the first sample that does not fit, a positive fraction drops those samples
     and trains on the rest, and the platform cannot pick between them.
     """
-    from rsiplat.trainers.trl import TrlSftAdapter
+    from multivac_rsi.trainers.trl import TrlSftAdapter
 
     adapter = _trl_adapter_without_threshold()
     with pytest.raises(TrainingInputError, match="max_dropped_fraction"):
@@ -530,7 +530,7 @@ def test_the_trl_adapter_really_refuses_a_recipe_without_a_drop_threshold():
 
 def _trl_adapter_without_threshold():
     """The committed AISLE adapter configuration, minus its drop threshold."""
-    from rsiplat.training_runtime import training_adapter_from_config
+    from multivac_rsi.training_runtime import training_adapter_from_config
 
     _, body = _aisle()
     config = {key: value for key, value in body["training"]["adapter_config"].items()
@@ -549,7 +549,7 @@ def test_a_recipe_the_adapter_refuses_is_refused_at_launch(monkeypatch):
     Recorded rather than raised inside the method, because its value is also
     read where a raise would crash a bind site, which is what F1 was.
     """
-    from rsiplat import launch_readiness as readiness
+    from multivac_rsi import launch_readiness as readiness
 
     config, body = _aisle()
     refusing = _trl_adapter_without_threshold()
@@ -591,8 +591,8 @@ def test_every_committed_trl_configuration_states_its_bound_or_declines_it():
     neither cannot launch, and which ones those are belongs in a test rather
     than in a surprised reading of a red example sweep.
     """
-    from rsiplat.training import TrainingInputError, evaluation_training_bound
-    from rsiplat.training_launch import parse_sequence_length_floor
+    from multivac_rsi.training import TrainingInputError, evaluation_training_bound
+    from multivac_rsi.training_launch import parse_sequence_length_floor
     from test_training_length_filter import _trl_configs
 
     undeclared, declared, declining = {}, {}, []

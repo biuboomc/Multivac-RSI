@@ -11,10 +11,10 @@ What this file is now
 ---------------------
 
 It is the acceptance harness's *Host*. It opens the epfl_lut6_synthesis task
-package's own registered evaluation (``rsiplat_evals_solvers.solver_checker``
+package's own registered evaluation (``multivac_rsi_evals_solvers.solver_checker``
 -- the same plugin, protocol, fingerprint and receipt shape a configured
-platform run uses), stands up a :class:`~rsiplat.host.Host` for it, and opens
-one :class:`~rsiplat.eval_broker.EvalBroker` per *evaluation collection*. Every
+platform run uses), stands up a :class:`~multivac_rsi.host.Host` for it, and opens
+one :class:`~multivac_rsi.eval_broker.EvalBroker` per *evaluation collection*. Every
 score an algorithm sees comes back from ``broker.submit_attempt``:
 
 * the **gate** collection (the ``gate`` split, billed) answers the round score.
@@ -23,7 +23,7 @@ score an algorithm sees comes back from ``broker.submit_attempt``:
   and the anti-cheat digest audit sees the resubmission.
 * the **train** collection (the ``train`` split) performs only the *unbilled*
   invocation levels the algorithm's configuration declared
-  (``rsiplat.eval_levels.load_invocation_level``). This is the inner loop's
+  (``multivac_rsi.eval_levels.load_invocation_level``). This is the inner loop's
   probe: its receipts go to the level's own root, nothing bills it, and the
   collection cannot serve a billed level at all -- so a probe can neither reach
   the gate set nor the sealed one.
@@ -79,7 +79,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-#: The per-task row fields ``rsiplat.eval_broker`` validates: the instance's own
+#: The per-task row fields ``multivac_rsi.eval_broker`` validates: the instance's own
 #: figure and the record it is measured against.
 MEASURED, RECORD = "measured_value", "record_value"
 
@@ -172,7 +172,7 @@ class SplitResult:
 
 def _metrics_for(protocol, split):
     """The metric list a target for *split* must declare, in the adapter's order."""
-    from rsiplat_evals_solvers.solver_checker_backend import extra_metrics
+    from multivac_rsi_evals_solvers.solver_checker_backend import extra_metrics
     metric = protocol["metric"]
     return [{"id": metric["id"], "direction": "minimize", "public": True},
             {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
@@ -193,7 +193,7 @@ class Epfl6Bench:
                  options=None, monitor_rules=None, journal=None, describe=None,
                  time_limit_s: int = 600, grace_s: int = 60,
                  checker_timeout_s: int = 900):
-        from rsiplat.eval_levels import GATE_LEVEL
+        from multivac_rsi.eval_levels import GATE_LEVEL
         self.source = Path(source_root)
         self.package_root = Path(package_root)
         self.run_dir = Path(run_dir)
@@ -231,12 +231,12 @@ class Epfl6Bench:
         from dataclasses import replace
         from types import SimpleNamespace
 
-        from rsiplat.compute.resolver import ComputeBackendResolver
-        from rsiplat.evaluation_runtime import default_evaluation_registry
-        from rsiplat.host import Host
-        from rsiplat.spec import dev_open_role_table
-        from rsiplat.task_evaluation import TaskContext
-        from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation
+        from multivac_rsi.compute.resolver import ComputeBackendResolver
+        from multivac_rsi.evaluation_runtime import default_evaluation_registry
+        from multivac_rsi.host import Host
+        from multivac_rsi.spec import dev_open_role_table
+        from multivac_rsi.task_evaluation import TaskContext
+        from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
 
         setup = dict(self.options.get("evaluation") or {})
         compute = dict(setup.get("evaluator_compute") or {"backend": "local", "options": {}})
@@ -286,7 +286,7 @@ class Epfl6Bench:
                     "infeasible_score": float(setup.get("infeasible_score", INFEASIBLE_SCORE))})
         self.evaluation.configure_compute(ComputeBackendResolver())
 
-        from rsiplat.task_package import load_task_package
+        from multivac_rsi.task_package import load_task_package
         self.package = load_task_package(self.package_root)
         task = self.package.task_spec
         # The local backend offers no isolation and says so, which is why a
@@ -351,11 +351,11 @@ class Epfl6Bench:
         """The broker bound to one collection, opened the first time it is used."""
         if collection in self._sessions:
             return self._sessions[collection]
-        from rsiplat.adapters import ArtifactStoreAdapter
-        from rsiplat.artifacts import ArtifactStore
-        from rsiplat.eval_broker import EvalBroker
-        from rsiplat.evaluation_runtime import evaluation_backend_from_config
-        from rsiplat.iteration_stop import IterationStop
+        from multivac_rsi.adapters import ArtifactStoreAdapter
+        from multivac_rsi.artifacts import ArtifactStore
+        from multivac_rsi.eval_broker import EvalBroker
+        from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+        from multivac_rsi.iteration_stop import IterationStop
 
         split = self.splits[collection]
         target = self._target(split)
@@ -411,7 +411,7 @@ class Epfl6Bench:
         evaluated a subset by running the checker itself, which is the bypass
         this file no longer has.
         """
-        from rsiplat.eval_broker import EvalBrokerError
+        from multivac_rsi.eval_broker import EvalBrokerError
 
         collection = self._collection_of.get(split)
         if collection is None:
@@ -519,7 +519,7 @@ class Epfl6Bench:
         billed submission is that same path against the sealed set -- which is
         why the sealed set gets a session of its own rather than a second level.
         """
-        from rsiplat.compute.lease import Requester
+        from multivac_rsi.compute.lease import Requester
         answer = broker.submit_attempt(
             {"kind": self.protocol["candidate_kind"], "path": rel, "async": False, **meta},
             requester=Requester.HOST)
@@ -537,7 +537,7 @@ class Epfl6Bench:
                             receipt_dir=broker._run_root() / "evaluation_runs" / aid)
 
     def _probe_result(self, broker, collection, split, rel, level, meta):
-        from rsiplat.compute.lease import Requester
+        from multivac_rsi.compute.lease import Requester
         answer = broker.submit_attempt(
             {"kind": self.protocol["candidate_kind"], "path": rel, "level": level, **meta},
             requester=Requester.HOST)
@@ -581,7 +581,7 @@ class Epfl6Bench:
     # ------------------------------------------------------------- finalisation
     def request_final(self, attempt_id: str) -> dict:
         """Ask the gate collection to record which candidate was selected."""
-        from rsiplat.eval_broker import EvalBrokerError
+        from multivac_rsi.eval_broker import EvalBrokerError
         broker = self._sessions.get(GATE)
         if broker is None:
             return {"selected": False, "reason": "no gate evaluation was made"}

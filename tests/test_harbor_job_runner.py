@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import pytest
 pytest.importorskip("harbor")
-from rsiplat.harbor_runtime.job_runner import (SCORED_EXCEPTIONS,build_job_config,extract_scores,runtime_executor,
+from multivac_rsi.harbor_runtime.job_runner import (SCORED_EXCEPTIONS,build_job_config,extract_scores,runtime_executor,
                                                summarize_attempts)
 
 

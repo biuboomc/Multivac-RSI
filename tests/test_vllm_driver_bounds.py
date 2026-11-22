@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 
 import pytest
-from rsiplat.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_driver import AgentDriverSpec
 
-from rsiplat.driver_services import vllm_bounds as module
+from multivac_rsi.driver_services import vllm_bounds as module
 
 
 def bound(tmp_path,**changes):
@@ -14,7 +14,7 @@ def bound(tmp_path,**changes):
     evidence=tmp_path/'evidence.json';evidence.write_text('{"contract_fixture_only":true}')
     artifact={'path':str(evidence.resolve()),'sha256':hashlib.sha256(evidence.read_bytes()).hexdigest()}
     receipt=tmp_path/'receipt.json'
-    receipt.write_text(json.dumps({'schema_version':'rsiplat.vllm_context_bound.v1','base_url':driver.base_url,
+    receipt.write_text(json.dumps({'schema_version':'multivac_rsi.vllm_context_bound.v1','base_url':driver.base_url,
         'model':driver.model,'max_model_len':262144,'single_sequence_prompt_limit_verified':True,
         'completion_limit_verified':True,'implementation':artifact,'negative_test':artifact,**changes}))
     return module.create(driver=driver,receipt=receipt,receipt_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest())
@@ -78,7 +78,7 @@ def vision_bound(tmp_path, *, image_input=True, **changes):
     evidence=tmp_path/'evidence.json';evidence.write_text('{"contract_fixture_only":true}')
     artifact={'path':str(evidence.resolve()),'sha256':hashlib.sha256(evidence.read_bytes()).hexdigest()}
     receipt=tmp_path/'receipt.json'
-    receipt.write_text(json.dumps({'schema_version':'rsiplat.reviewed_context_bound.v1','base_url':driver.base_url,
+    receipt.write_text(json.dumps({'schema_version':'multivac_rsi.reviewed_context_bound.v1','base_url':driver.base_url,
         'model':driver.model,'max_model_len':262144,'single_sequence_prompt_limit_verified':True,
         'completion_limit_verified':True,'implementation':artifact,'negative_test':artifact,**changes}))
     return module.create(driver=driver,receipt=receipt,receipt_sha256=hashlib.sha256(receipt.read_bytes()).hexdigest())

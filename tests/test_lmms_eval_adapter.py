@@ -22,7 +22,7 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.lmms_eval import (DISTRIBUTION, LmmsEvalAdapter, LmmsEvalRuntimeError,
+from multivac_rsi_evals_frameworks.lmms_eval import (DISTRIBUTION, LmmsEvalAdapter, LmmsEvalRuntimeError,
                                           render_pair_option, task_source_digest)
 
 #: A pin the dependency probe can actually satisfy in this test run.
@@ -323,7 +323,7 @@ def test_an_executed_split_that_disagrees_with_the_target_is_refused(
 
 def test_the_receipt_carries_the_candidate_digest_and_the_executed_split(
         tmp_path, stub_site, checkpoint):
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.monitor import payload_digest
     target = make_target(stub_site)
     adapter = LmmsEvalAdapter.from_target(target)
     receipt = adapter.score(checkpoint, target, run_dir=tmp_path / "run")
@@ -358,14 +358,14 @@ def test_a_nonzero_exit_is_reported_with_the_librarys_own_output(tmp_path, check
 # ------------------------------------------------------------ the registration
 
 def test_the_platform_registry_offers_it_as_both_an_evaluation_and_a_backend():
-    from rsiplat.evaluation_runtime import default_evaluation_registry
+    from multivac_rsi.evaluation_runtime import default_evaluation_registry
     registry = default_evaluation_registry()
     assert "lmms_eval" in registry.names("evaluation")
     assert "lmms_eval" in registry.names("evaluation_backend")
 
 
 def test_a_configuration_selects_it_by_name(stub_site):
-    from rsiplat.evaluation_runtime import evaluation_adapter_from_config
+    from multivac_rsi.evaluation_runtime import evaluation_adapter_from_config
     adapter = evaluation_adapter_from_config(make_target(stub_site))
     assert type(adapter).__name__ == "LmmsEvalAdapter"
 

@@ -1,16 +1,16 @@
 from pathlib import Path
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.runner import (
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.runner import (
     ensure_all_surfaces,
     list_harnesses,
     load_harness,
     restore_surface,
     snapshot_surface,
 )
-from rsiplat.runner.engines import KNOWN_ENGINES
-from rsiplat.runner.main import main
-from rsiplat.runner.workspace import HarnessSurface
+from multivac_rsi.runner.engines import KNOWN_ENGINES
+from multivac_rsi.runner.main import main
+from multivac_rsi.runner.workspace import HarnessSurface
 
 
 def test_known_engines_include_opencode_pi():

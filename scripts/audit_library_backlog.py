@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from rsiplat import library_catalog  # noqa: E402
+from multivac_rsi import library_catalog  # noqa: E402
 
 LOCKS = ROOT / "docs/evidence/2026-10-31-library-locks.json"
 IMAGES = ROOT / "docs/evidence/2026-10-31-framework-images-pushed.json"

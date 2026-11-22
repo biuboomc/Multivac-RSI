@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.client import ComputeClient
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
-from rsiplat.eval_contract import default_profile_path, load_eval_profile
-from rsiplat.task_package import TaskPackageError, assert_no_host_leak
-from rsiplat.heval import AGENT_VISIBLE_RESULT_FIELDS, AGENT_VISIBLE_TASK_FIELDS, BOUNDARY_NOTE, HevalAccessDenied, reject_agent_heval_call, require_host, sanitize_task_view
-from rsiplat.targets import TargetCatalog, TargetMode, TargetScope
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.client import ComputeClient
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
+from multivac_rsi.eval_contract import default_profile_path, load_eval_profile
+from multivac_rsi.task_package import TaskPackageError, assert_no_host_leak
+from multivac_rsi.heval import AGENT_VISIBLE_RESULT_FIELDS, AGENT_VISIBLE_TASK_FIELDS, BOUNDARY_NOTE, HevalAccessDenied, reject_agent_heval_call, require_host, sanitize_task_view
+from multivac_rsi.targets import TargetCatalog, TargetMode, TargetScope
 
 
 def test_require_host_rejects_agent():
@@ -52,7 +52,7 @@ def test_agent_task_view_exposes_stems_not_gold():
 
 
 def test_agent_gate_rejects_role_heval(fake_backend, tmp_path):
-    from rsiplat.host import Host
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     task = make_task(strict=False)
@@ -75,7 +75,7 @@ def test_agent_gate_rejects_role_heval(fake_backend, tmp_path):
 
 
 def test_agent_gate_rejects_heval_ops(fake_backend, tmp_path):
-    from rsiplat.host import Host
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     task = make_task(strict=False)
@@ -98,7 +98,7 @@ def test_agent_gate_rejects_heval_ops(fake_backend, tmp_path):
 
 
 def test_agent_context_cannot_request_heval_role(fake_backend, tmp_path):
-    from rsiplat.host import Host
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     task = make_task(strict=False)
@@ -137,7 +137,7 @@ def test_agent_task_view_boundary_passes_no_host_leak():
 def test_legacy_read_gold_answers_boundary_fails_leak_scan():
     """Old HEVAL disclaimer 'read gold answers' must fail assert_no_host_leak."""
     legacy = (
-        "BOUNDARY: rsiplat.heval is Host/platform-only. AgentGate, AgentContext, "
+        "BOUNDARY: multivac_rsi.heval is Host/platform-only. AgentGate, AgentContext, "
         "and harness main loop cannot call the scorer, read gold answers, or "
         "request Role.HEVAL."
     )

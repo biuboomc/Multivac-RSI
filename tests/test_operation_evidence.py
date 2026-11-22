@@ -2,9 +2,9 @@
 from dataclasses import asdict,replace
 import json
 import pytest
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.operation_evidence import OperationEvidence
-from rsiplat.operation_jobs import OperationJobs
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.operation_evidence import OperationEvidence
+from multivac_rsi.operation_jobs import OperationJobs
 from test_operation_jobs import Journal
 
 

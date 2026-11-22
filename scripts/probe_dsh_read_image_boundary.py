@@ -12,7 +12,7 @@ Site values are read from the site profile and never printed.
 turns of read_image and bash in ``shell_with_read``, then the native trace
 export) with its harness surface in a folder the host creates in the lease's
 shared mount, as it does for a real Agent. ``--before REF`` runs the same
-session first on ``src/rsiplat`` at that git ref, so one lease shows the
+session first on ``src/multivac_rsi`` at that git ref, so one lease shows the
 failure and its absence.
 """
 import argparse
@@ -25,21 +25,21 @@ import tarfile
 import time
 import traceback
 
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.lease import LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.site_profile import bind_values, load_site, rjob_options
-from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.lease import LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.site_profile import bind_values, load_site, rjob_options
+from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("directory", type=Path)
-parser.add_argument("--site", type=Path, default=Path.home() / ".config/rsiplat/site.json")
+parser.add_argument("--site", type=Path, default=Path.home() / ".config/multivac-rsi/site.json")
 parser.add_argument("--lease-timeout-s", type=int, default=3000)
 parser.add_argument("--agent-like", action="store_true")
 parser.add_argument("--escalation-fields", default="disabled", choices=("disabled", "native"),
                     help="RSI_DSH_ESCALATION_FIELDS of the Agent-like session (the configured Agent: disabled)")
-parser.add_argument("--before", help="git ref whose src/rsiplat runs the Agent-like session first")
+parser.add_argument("--before", help="git ref whose src/multivac_rsi runs the Agent-like session first")
 args = parser.parse_args()
 out = args.directory.resolve()
 out.mkdir(parents=True, exist_ok=False)
@@ -65,10 +65,10 @@ receipt = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "cpu":
            "lease_timeout_s": args.lease_timeout_s, "ok": False}
 bundle = out / "probe.tgz"
 with tarfile.open(bundle, "w:gz") as tar:
-    tar.add(ROOT / "src/rsiplat", "src/rsiplat", filter=lambda m: None if "__pycache__" in m.name else m)
+    tar.add(ROOT / "src/multivac_rsi", "src/multivac_rsi", filter=lambda m: None if "__pycache__" in m.name else m)
     tar.add(ROOT / "scripts/probe_dsh_read_image_lease.py", "probe_dsh_read_image_lease.py")
     if args.before:
-        archive = subprocess.run(["git", "-C", str(ROOT), "archive", args.before, "src/rsiplat"],
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", args.before, "src/multivac_rsi"],
                                  check=True, capture_output=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as before:
             for member in before.getmembers():

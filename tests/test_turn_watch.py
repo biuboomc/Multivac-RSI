@@ -16,13 +16,13 @@ import time
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec, configured_agent_env
-from rsiplat.runner.cli_glue import CliHarnessGlue
-from rsiplat.runner.harness import HarnessTurnResult
-from rsiplat.runner.own_loop import _failure_stop
-from rsiplat.runner.session_liveness import SCHEMA, heartbeat_writer
-from rsiplat.runner.turn_watch import ENV, ERROR_KIND, turn_bound_for, watched
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec, configured_agent_env
+from multivac_rsi.runner.cli_glue import CliHarnessGlue
+from multivac_rsi.runner.harness import HarnessTurnResult
+from multivac_rsi.runner.own_loop import _failure_stop
+from multivac_rsi.runner.session_liveness import SCHEMA, heartbeat_writer
+from multivac_rsi.runner.turn_watch import ENV, ERROR_KIND, turn_bound_for, watched
 
 pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
 
@@ -114,11 +114,11 @@ def test_the_runner_turn_bound_comes_from_the_session_bound_and_is_shorter():
 
 
 def test_the_runner_puts_every_turn_under_the_bound(tmp_path, monkeypatch, capsys):
-    """rsiplat.runner.main wires the watch around the harness it loaded."""
+    """multivac_rsi.runner.main wires the watch around the harness it loaded."""
     from argparse import Namespace
-    from rsiplat.runner import main as runner_main
-    from rsiplat.runner.harness import HarnessCapabilities
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.runner import main as runner_main
+    from multivac_rsi.runner.harness import HarnessCapabilities
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
 
     monkeypatch.setenv(ENV, "2")
     engine = PtyEngine(tmp_path, SILENT_READ)

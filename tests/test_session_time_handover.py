@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
 BEST = {"attempt_id": "att-edc05e7f48", "score": 1.4319610123507471, "scored_attempts": 7,
         "completed_attempts": 7, "direction": "minimize", "metric": "mean_lut_ratio",
@@ -67,8 +67,8 @@ class _Broker:
 @pytest.fixture
 def final_session(monkeypatch):
     session = _Final()
-    import rsiplat.eval_broker as broker_module
-    import rsiplat.evaluation_runtime as runtime_module
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
     monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
     monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
     return session
@@ -213,7 +213,7 @@ def test_handover_triggers_is_a_declared_list(tmp_path):
 
 
 def test_a_measured_session_handover_is_its_own_stop():
-    from rsiplat.run_config import _deadline_handover_completed, _session_handover_completed
+    from multivac_rsi.run_config import _deadline_handover_completed, _session_handover_completed
     finalization = {"ok": True, "selected_attempt_id": "att-edc05e7f48", "selected_by": "host_fallback",
                     "fallback": {"select": "best_scored", "trigger": "session_time",
                                  "agent_stop": "selection_missing", "session_stop": "session_time"}}
@@ -234,7 +234,7 @@ def test_a_measured_session_handover_is_its_own_stop():
 
 
 def test_the_session_ending_is_a_structured_record():
-    from rsiplat.monitoring.runtime import agent_session_record
+    from multivac_rsi.monitoring.runtime import agent_session_record
     failed = {**TIMED_OUT, "ok": False, "agent_stop": "selection_missing", "stop": "task_finalization_failed"}
     assert agent_session_record(failed) == {
         "agent_stop": "selection_missing", "session_stop": "session_time", "turns": 1,
@@ -247,7 +247,7 @@ def test_the_session_ending_is_a_structured_record():
 
 
 def test_the_monitor_result_carries_the_session_ending(tmp_path):
-    from rsiplat.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
     host = SimpleNamespace(run_dir=tmp_path, monitor_resources=lambda: [])
     observer = RuntimeObserver(host, interval_s=60).start()
     observer.close(report={**TIMED_OUT, "agent_stop": "selection_missing",
@@ -269,7 +269,7 @@ def test_the_result_file_reads_a_session_hand_over_whose_final_failed(tmp_path):
     """
     from test_budget_handover import _failed_final_after_handover
     from test_inbound import _jsonl
-    from rsiplat.run_result import derive_result
+    from multivac_rsi.run_result import derive_result
     run, rows = _failed_final_after_handover(tmp_path)
     _jsonl(run / "monitor_trajectory.jsonl", rows + [
         {"event": "session_handover_designated", "attempt_id": "att-1", "select": "best_scored",

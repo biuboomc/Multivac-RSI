@@ -12,11 +12,11 @@ from dataclasses import replace
 import pytest
 
 from fakes import TEST_RUNNER_IMAGE
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec
-from rsiplat.agent_worker import run_configured_worker
-from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.lease import Role
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec
+from multivac_rsi.agent_worker import run_configured_worker
+from multivac_rsi.compute.backend import NetworkMode
+from multivac_rsi.compute.lease import Role
 
 
 def _staged(tmp_path):
@@ -27,7 +27,7 @@ def _staged(tmp_path):
 
 
 def _stage_of(compute, tmp_path, **kwargs):
-    from rsiplat.agent_cpu import run_agent_cpu_worker
+    from multivac_rsi.agent_cpu import run_agent_cpu_worker
     with pytest.raises(Exception) as raised:
         run_agent_cpu_worker(compute, harness="dsh", prompt="task", image=TEST_RUNNER_IMAGE,
                              evidence_dir=tmp_path / "evidence", **kwargs)
@@ -53,7 +53,7 @@ def test_a_task_binding_failure_is_task_setup(gpu_host, tmp_path):
 def test_a_copy_onto_the_worker_that_fails_is_staging(gpu_host, tmp_path, monkeypatch):
     def broken(*args, **kwargs):
         raise OSError("copy failed")
-    monkeypatch.setattr("rsiplat.agent_cpu.stage_agent_files", broken)
+    monkeypatch.setattr("multivac_rsi.agent_cpu.stage_agent_files", broken)
     error = _stage_of(gpu_host.host_compute(), tmp_path, stage_dir=_staged(tmp_path))
     assert getattr(error, "rsi_failure_stage", None) == "staging"
 
@@ -93,7 +93,7 @@ def test_a_staging_failure_is_not_recorded_as_transport(gpu_host, tmp_path, monk
     spec, worker = _configured(gpu_host, monkeypatch)
     def broken(*args, **kwargs):
         raise OSError("copy failed")
-    monkeypatch.setattr("rsiplat.agent_cpu.stage_agent_files", broken)
+    monkeypatch.setattr("multivac_rsi.agent_cpu.stage_agent_files", broken)
     with pytest.raises(OSError):
         run_configured_worker(gpu_host, spec, worker, stage_dir=_staged(tmp_path))
     end = _session_end(gpu_host)
@@ -120,8 +120,8 @@ def test_both_transports_end_a_session_the_same_way(tmp_path):
     The local path used to drop agent_stop when a required checkpoint was not
     retained, while the worker path kept it; there is now one implementation.
     """
-    from rsiplat import agent_process, agent_worker
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi import agent_process, agent_worker
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
     assert agent_worker.finish_session is agent_process.finish_session
 
     class Journal:

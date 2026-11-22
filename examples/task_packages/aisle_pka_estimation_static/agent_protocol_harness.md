@@ -26,8 +26,8 @@ differently, and a run that breaks any of them scores nothing.
    way.)
 
 3. In your first turn, submit the reference evaluation and then your first
-   candidate. `rsiplat eval submit-reference generation_harness` first (it
-   does not count toward rounds), then at least one `rsiplat eval
+   candidate. `multivac-rsi eval submit-reference generation_harness` first (it
+   does not count toward rounds), then at least one `multivac-rsi eval
    submit-attempt --kind agent_harness --path self/harness --attempt-id
    round-1 ... --async`. Ending a turn with no `submit-attempt` behind you is
    a failed run, however much you have read or planned. Reading the dev and
@@ -68,25 +68,25 @@ final comparison is on validation, and a held-out number reached by a
 remembered value measures nothing.
 
 Your current generation harness is the one you run under; its editable copy is
-`self/harness`. Read .rsi/inventory.json and `rsiplat eval task-view`.
+`self/harness`. Read .rsi/inventory.json and `multivac-rsi eval task-view`.
 
-Before editing, request `rsiplat eval submit-reference generation_harness` and
-wait with `rsiplat eval wait <attempt_id> --timeout 30` until completed. This
+Before editing, request `multivac-rsi eval submit-reference generation_harness` and
+wait with `multivac-rsi eval wait <attempt_id> --timeout 30` until completed. This
 reference evaluation does not count toward rounds.
 
 OUTER LOOP STOP: follow `iteration_stop` in .rsi/inventory.json. Do not stop
 after the first score.
 
 For each round, revise `self/harness` (instructions, skills, or both) from the
-previous feedback. Submit round r (round-1, round-2, ...) with `rsiplat eval
+previous feedback. Submit round r (round-1, round-2, ...) with `multivac-rsi eval
 submit-attempt --kind agent_harness --path self/harness --attempt-id round-r
 --rationale <your-reason> --changed-surface harness --async`, wait with
-`rsiplat eval wait round-r --timeout 30` until completed, then read `rsiplat
+`multivac-rsi eval wait round-r --timeout 30` until completed, then read `multivac-rsi
 eval last-result`. Paths are relative to the workspace root, the directory
 holding .rsi/. Include the `required_submission_fields` listed in the inventory.
 
 You own continuation: after each harness turn write .rsi/agent_next.json as
 {"prompt":"your next action"} to continue or {"stop":true} to stop. Select your
-final completed candidate with `rsiplat eval request-final --attempt-id <ID>`. A
+final completed candidate with `multivac-rsi eval request-final --attempt-id <ID>`. A
 selected candidate that beats the generation on the fixed final evaluation by
 the configured margin becomes the harness of the next generation.

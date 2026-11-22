@@ -4,10 +4,10 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backend import BackendError
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
 from rjob_site import rjob_site
-from rsiplat.compute.lease import ExecResult
+from multivac_rsi.compute.lease import ExecResult
 from test_rjob_rlaunch import FakeTransport
 
 

@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from rsiplat.compute.backend import (
+from multivac_rsi.compute.backend import (
     BackendError,
     BackendState,
     Mount,
@@ -20,8 +20,8 @@ from rsiplat.compute.backend import (
     Policy,
     ResolvedLease,
 )
-from rsiplat.compute.backends import get_backend
-from rsiplat.compute.backends.docker import (
+from multivac_rsi.compute.backends import get_backend
+from multivac_rsi.compute.backends.docker import (
     DEFAULT_RUNNER_IMAGE,
     DockerSiblingBackend,
     build_cp_in_argv,
@@ -35,7 +35,7 @@ from rsiplat.compute.backends.docker import (
     map_docker_status,
     resolve_lease_image,
 )
-from rsiplat.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 
 # ---------------------------------------------------------------------------
@@ -46,12 +46,12 @@ def test_build_run_argv_drops_caps_no_privileged_no_host_net():
     argv = build_run_argv(
         sleep_s=3600,
         docker_bin=["docker"],
-        name="rsiplat-abc",
-        image="rsiplat-agent-runner:full",
+        name="multivac-rsi-abc",
+        image="multivac-rsi-agent-runner:full",
         mem_gb=4,
         cpu=1.5,
         network=NetworkMode.NONE,
-        env={"RSIPLAT_ROLE": "worker"},
+        env={"MULTIVAC_RSI_ROLE": "worker"},
         mounts=(Mount("/tmp/data", "/job/data", True),),
         gpu=0,
     )
@@ -63,9 +63,9 @@ def test_build_run_argv_drops_caps_no_privileged_no_host_net():
     assert "--security-opt" in argv and "no-new-privileges" in argv
     assert "--entrypoint" in argv and argv[argv.index("--entrypoint") + 1] == "sleep"
     # The placeholder is finite: the sleep the caller bounded it to.
-    assert argv[-2:] == ["rsiplat-agent-runner:full", "3600"]
+    assert argv[-2:] == ["multivac-rsi-agent-runner:full", "3600"]
     assert "--restart" not in argv
-    assert "-e" in argv and "RSIPLAT_ROLE=worker" in argv
+    assert "-e" in argv and "MULTIVAC_RSI_ROLE=worker" in argv
     assert "-v" in argv and "/tmp/data:/job/data:ro" in argv
     joined = " ".join(argv)
     assert "docker.sock" not in joined
@@ -173,12 +173,12 @@ def test_get_backend_docker_factory():
 # State machine with mocked CLI
 # ---------------------------------------------------------------------------
 
-def _resolved(image: str = "rsiplat-agent-runner:full", network=NetworkMode.OPEN) -> ResolvedLease:
+def _resolved(image: str = "multivac-rsi-agent-runner:full", network=NetworkMode.OPEN) -> ResolvedLease:
     spec = LeaseSpec(role=Role.WORKER, image=image, timeout_s=60, cpu=1.0, mem_gb=2, gpu=0)
     return ResolvedLease(
         id=new_lease_id(),
         spec=spec,
-        policy=Policy(network=network, env={"RSIPLAT_TEST": "1"}, allow_session=True),
+        policy=Policy(network=network, env={"MULTIVAC_RSI_TEST": "1"}, allow_session=True),
         requester=Requester.HOST,
         task_id="t",
         run_id="r",
@@ -205,7 +205,7 @@ def test_provision_exec_destroy_state_machine_mocked():
             return MagicMock(returncode=0, stdout="logline\n", stderr="")
         return MagicMock(returncode=1, stdout="", stderr="unexpected")
 
-    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", side_effect=fake_run):
         h = backend.provision(_resolved())
         assert h.startswith("docker-")
         assert backend.status(h) == BackendState.RUNNING
@@ -226,7 +226,7 @@ def test_provision_failure_raises_backend_error():
     def fake_run(argv, **kwargs):
         return MagicMock(returncode=125, stdout="", stderr="image not found")
 
-    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", side_effect=fake_run):
         with pytest.raises(BackendError, match="docker run failed"):
             backend.provision(_resolved())
 
@@ -251,7 +251,7 @@ def test_provision_binds_retained_host_workspace_for_configured_worker(tmp_path)
             return MagicMock(returncode=0, stdout="", stderr="")
         return MagicMock(returncode=1, stdout="", stderr="unexpected")
 
-    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", side_effect=fake_run):
         handle = backend.provision(_resolved())
         workspace = backend.host_mount_path(handle)
         assert workspace.parent == run_dir.resolve()
@@ -272,8 +272,8 @@ def test_workspace_mapping_rejects_relative_host_root():
 def test_copy_out_missing_maps_to_file_not_found(tmp_path):
     backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
     # Seed a fake unit without going through provision.
-    from rsiplat.compute.backend import Handle
-    from rsiplat.compute.backends.docker import _Unit
+    from multivac_rsi.compute.backend import Handle
+    from multivac_rsi.compute.backends.docker import _Unit
     import time
 
     h = Handle("docker-test")
@@ -286,7 +286,7 @@ def test_copy_out_missing_maps_to_file_not_found(tmp_path):
             return MagicMock(returncode=1, stdout="", stderr="Error: No such container:path: cid:/missing")
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", side_effect=fake_run):
         with pytest.raises(FileNotFoundError):
             backend.copy_out(h, "/missing", str(tmp_path / "out"))
 
@@ -300,8 +300,8 @@ def test_detect_docker_argv_tries_sudo(monkeypatch):
             return MagicMock(returncode=0, stdout="24.0\n", stderr="")
         raise FileNotFoundError("docker")
 
-    with patch("rsiplat.compute.backends.docker.subprocess.run", side_effect=fake_run):
-        from rsiplat.compute.backends.docker import detect_docker_argv
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        from multivac_rsi.compute.backends.docker import detect_docker_argv
 
         assert detect_docker_argv() == ["sudo", "-n", "docker"]
     assert calls[0][0] == "docker"
@@ -310,8 +310,8 @@ def test_detect_docker_argv_tries_sudo(monkeypatch):
 
 def test_open_channel_runs_via_exec():
     backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
-    from rsiplat.compute.backend import Handle
-    from rsiplat.compute.backends.docker import _Unit
+    from multivac_rsi.compute.backend import Handle
+    from multivac_rsi.compute.backends.docker import _Unit
     import time
 
     h = Handle("docker-ch")
@@ -325,7 +325,7 @@ def test_open_channel_runs_via_exec():
     )
 
     with patch.object(backend, "exec") as ex:
-        from rsiplat.compute.lease import ExecResult
+        from multivac_rsi.compute.lease import ExecResult
 
         ex.return_value = ExecResult(0, "hi\n", "", 0.01)
         ch = backend.open_channel(h)

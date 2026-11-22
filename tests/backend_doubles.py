@@ -6,7 +6,7 @@ they are not registered platform backends.
 """
 from __future__ import annotations
 
-from rsiplat.compute.backend import Capabilities, NetworkMode
+from multivac_rsi.compute.backend import Capabilities, NetworkMode
 
 
 class DeclaredOnlyBackend:

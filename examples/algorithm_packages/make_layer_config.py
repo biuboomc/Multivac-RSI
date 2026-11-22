@@ -5,7 +5,7 @@ but this same structure applied to another kind of object, with ``newloop`` as
 the operation and ``depth`` as the count. This config is one kind of layer: a
 whole algorithmic cycle nested inside another, both walked by one runner in one
 process. The other kind -- a stack of Agent runs, one process per layer -- is
-``rsiplat.loop_operations.layer``, which declares itself the same way and is
+``multivac_rsi.loop_operations.layer``, which declares itself the same way and is
 registered in the same group. It is a separate object because its nested cycle
 is walked by another Agent in another process, not because the platform needs
 two mechanisms.
@@ -52,14 +52,14 @@ config["rounds"] = 2
 config["final_split"] = None
 
 lower = {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "note": "the whole rsihub.hill_climb cycle, unchanged, as the newloop of one "
             "operation above it.",
     "positions": config["loop"]["positions"],
 }
 
 config["loop"] = {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "note": "an upper cycle of one lap per round. Both cycles declare all six "
             "positions; the lower one is hill_climb's declaration unchanged. "
             "Its change fill holds one "

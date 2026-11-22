@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import practice_carryover as carryover
-from rsiplat.monitor import TrajectoryJournal
+from multivac_rsi import practice_carryover as carryover
+from multivac_rsi.monitor import TrajectoryJournal
 
-SRC = Path(__file__).resolve().parents[1] / "src/rsiplat"
+SRC = Path(__file__).resolve().parents[1] / "src/multivac_rsi"
 P01, P02, T01, F01 = [52.35, 10.78, 5.61], [56.29, 1.04, -9.86], [64.62, -43.16, 39.6], [53.43, 18.83, 13.52]
 ROLES = {"dev": {"agent_visible": True}, "practice": {"agent_visible": True, "feedback": True},
          "validation": {"final": True}, "test": {}}

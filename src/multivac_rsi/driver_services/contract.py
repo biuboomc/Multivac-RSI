@@ -1,0 +1,543 @@
+"""The managed model service contract, independent of any serving library.
+
+A weights location, a pinned image and a resource declaration go in; an
+OpenAI-compatible endpoint comes out. The service takes its compute through the
+device layer's lease mechanism, is subject to the run's budget and to the Host
+process-identity guard, and is reclaimed on a time to live. It does not train,
+it does not evaluate and it does not select candidates.
+
+This module is the contract, and it holds everything that is true whichever
+library serves: the DEPLOY lease, the weights transfer, the optional adapter
+transfer, the staged platform runtime, the address observation, the readiness wait, the process-identity
+binding, the request-bound probe, the fixed one-token settlement and the
+reviewed receipt. What is left to an implementation is the part that really is
+the library's own -- the argv that starts its server, how its model listing
+confirms the context it was given, and the probe that proves it enforces that
+bound -- plus whatever parameters only that library has.
+
+So registering a second serving library is a *library registration*: one more
+``multivac_rsi.driver_services`` entry point naming a subclass of
+:class:`ManagedModelService`. It needs no new registration kind and no change
+here. Nothing in this module names a serving library, and
+``tests/test_model_service_contract.py`` holds it to that by reading this
+module's own source and this class's own signature -- the check exists because
+the first implementation wrote its own flag spellings, its free-form server
+arguments and its tool-parser selection into what everyone read as the general
+interface, and there was then no way to tell the contract from that one
+library.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+import urllib.request
+
+from multivac_rsi.driver_services.process_identity import LinuxProcessIdentityObserver
+from multivac_rsi.serve import serve_pid_path
+
+#: Where the contract puts the weights inside the deployment. The weights
+#: location a configuration gives is the Host's; this is the deployment's, and
+#: it is the platform's choice rather than any library's, so every
+#: implementation serves from the same path.
+WEIGHTS_TARGET = '/job/model'
+
+#: Where an adapter goes, for the same reason. A service that is given one
+#: serves the base weights *with* the adapter applied, under one served model
+#: name, so a generation chain that trains adapters never moves its base.
+ADAPTER_TARGET = '/job/adapter'
+
+#: Where a merged base-plus-adapter tree is written when the serving library
+#: cannot apply the adapter itself. It is the deployment's own scratch: it is
+#: built inside the lease, served from there, and removed with the lease. It is
+#: never taken into the run's storage, because what a generation of an adapter
+#: chain keeps is the adapter.
+MERGED_TARGET = '/job/merged_model'
+
+#: How an adapter reaches the weights it modifies.
+#:
+#: ``native`` -- the serving library applies the adapter itself, which is what
+#: a LoRA-capable server is for. ``merge_on_serve`` -- the adapter is merged
+#: into a copy of the base inside the lease and the merged weights are served
+#: with no adapter at all, for an image whose library cannot do the former for
+#: this architecture.
+ADAPTER_SERVING_MODES = ('native', 'merge_on_serve')
+
+#: The merge itself, in the staged platform runtime.
+MERGE_SCRIPT = 'multivac_rsi/runtime_adapters/merge_lora_adapter.py'
+
+#: Where the contract stages the implementation's request-bound probe, and
+#: where that probe writes the two artifacts the receipt then freezes.
+PROBE_TARGET = '/job/service_bound_probe.py'
+PROBE_OUTPUT = '/job/service_bounds'
+
+#: The binding name a configured managed Driver is registered under. One
+#: managed service per run, so this is fixed rather than configured.
+SERVICE_BINDING = 'configured-driver'
+
+
+def environment_argv(environment):
+    """``env K=V ...`` -- how the contract hands a deployment its environment.
+
+    An implementation prefixes its own server command with this instead of
+    inventing a second way to pass environment into the lease.
+    """
+    return ['env', *[key + '=' + value for key, value in environment.items()]]
+
+
+STATUS_TOOL = {'type': 'function', 'function': {'name': 'status', 'description': 'Return the service status.',
+                                                 'parameters': {'type': 'object', 'properties': {
+                                                     'detail': {'type': 'string', 'description': 'Which status.'}},
+                                                     'required': ['detail']}}}
+
+
+def tool_call_round_trip(measured, model, max_tokens):
+    """One structured tool call and its result, as an Agent harness sends them; returns usage and what came back.
+
+    The first request must come back with ``tool_calls`` naming ``status``
+    with JSON-object arguments (not the call written out as text); the second
+    replays that call with a tool result and must be answered. Thinking is
+    switched off where the chat template has the switch, so the probe stays
+    short; it is settled like every infrastructure request.
+    """
+    usage = measured.usage()
+    messages = [{'role': 'user', 'content': 'Call the status tool with detail set to "ready". Do not reply in text.'}]
+    first = measured.request_json('/chat/completions', {
+        'model': model, 'messages': messages, 'tools': [STATUS_TOOL], 'tool_choice': 'auto',
+        'max_tokens': max_tokens, 'chat_template_kwargs': {'enable_thinking': False}})
+    message = ((first.get('choices') or [{}])[0] or {}).get('message') or {}
+    calls = message.get('tool_calls') or []
+    function = (calls[0].get('function') or {}) if calls and isinstance(calls[0], dict) else {}
+    try:
+        arguments = json.loads(function.get('arguments') or '')
+    except ValueError:
+        arguments = None
+    if function.get('name') != 'status' or not isinstance(arguments, dict):
+        raise RuntimeError('the served model returned no structured tool call: check the tool-call parser '
+                           'against the model chat template')
+    call_id = calls[0].get('id') or 'probe-status'
+    messages += [{'role': 'assistant', 'content': None, 'tool_calls': [
+                     {'id': call_id, 'type': 'function', 'function': {'name': 'status',
+                                                                      'arguments': function['arguments']}}]},
+                 {'role': 'tool', 'tool_call_id': call_id, 'content': 'ready'}]
+    second = measured.request_json('/chat/completions', {
+        'model': model, 'messages': messages, 'tools': [STATUS_TOOL], 'max_tokens': max_tokens,
+        'chat_template_kwargs': {'enable_thinking': False}})
+    if not ((second.get('choices') or [{}])[0] or {}).get('message'):
+        raise RuntimeError('the served model did not answer a tool result')
+    after = measured.usage()
+    delta = {key: after[key] - usage[key] for key in ('prompt_tokens', 'completion_tokens')}
+    return {**delta, 'total_tokens': sum(delta.values()), 'tool': 'status', 'arguments': arguments}
+
+
+def probe_image_data_url(size=32):
+    """A plain ``size`` x ``size`` PNG as a data URL: the image a vision probe sends.
+
+    Large enough for vision processors that refuse tiny images (patch size 14,
+    merge 2), small enough to cost a handful of tokens.
+    """
+    import base64, struct, zlib
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+    rows = b''.join(b'\x00' + b'\xff\xff\xff' * size for _ in range(size))
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', size, size, 8, 2, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+    return 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
+
+
+class ManagedModelService:
+    """One registered serving library, managed by the platform.
+
+    A subclass declares its receipt schema and its evidence kind, states where
+    its request-bound probe lives, and implements :meth:`server_argv` and
+    :meth:`endpoint_serves`. It declares its own constructor keywords in full
+    and forwards the contract's to ``super().__init__``: the run configuration
+    layer binds the configured options against that signature, so a subclass
+    that swallowed options in ``**kwargs`` would throw away the check that a
+    configuration names only parameters its service really has.
+    """
+
+    #: ``schema_version`` of the receipt this implementation writes. The
+    #: reviewed-context bounds plugin accepts the schemas it knows.
+    receipt_schema_version = None
+
+    #: What the receipt's evidence is, for a reader of the bound's
+    #: capabilities. One string per implementation.
+    evidence_kind = None
+
+    #: Whether this library serves from a directory of weights. A single-file
+    #: format (GGUF, for one) sets this False.
+    weights_are_a_directory = True
+
+    #: The sub-path the endpoint answers OpenAI requests on.
+    api_path = '/v1'
+
+    def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
+                 ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
+                 python='/usr/bin/python3.12', port=8000, identity_profile='executable',
+                 environment=None, adapter_source=None, adapter_serving='native',
+                 native_adapter_unsupported_architectures=(), base_revision=None):
+        from multivac_rsi.agent_cpu import assert_image_digest_pinned
+        self.image = assert_image_digest_pinned(image)
+        self.model_source = Path(model_source)
+        # An empty adapter means the bare base: that is what generation 0 of an
+        # adapter chain serves, and the chain's configuration is one document
+        # for every generation, so the absence has to be expressible in it.
+        self.adapter_source = Path(adapter_source) if adapter_source else None
+        self.adapter = None
+        if self.adapter_source is not None:
+            from multivac_rsi.self_iteration import validate_adapter
+            self.adapter = validate_adapter(self.adapter_source)
+        if adapter_serving not in ADAPTER_SERVING_MODES:
+            raise ValueError('adapter_serving must be one of ' + ', '.join(ADAPTER_SERVING_MODES))
+        # A capability declaration about the *image*: the architectures whose
+        # adapters its serving library cannot apply itself. It names
+        # architectures, never a model this platform would have to know about,
+        # and it is stated by whoever pinned the image. An adapter chain's one
+        # configuration serves every generation, so it is accepted in
+        # generation 0 too, where there is no adapter yet.
+        declared = tuple(native_adapter_unsupported_architectures or ())
+        if any(not isinstance(name, str) or not name for name in declared):
+            raise ValueError('a declared unsupported architecture must be a non-empty string')
+        if base_revision is not None and (not isinstance(base_revision, str) or not base_revision):
+            raise ValueError('a base revision must be a non-empty string')
+        self.adapter_serving_option = adapter_serving
+        self.native_adapter_unsupported_architectures = declared
+        self.base_revision = base_revision
+        #: Resolved in :meth:`prepare`; None until then, and None without an adapter.
+        self.adapter_serving = None
+        self.adapter_serving_reason = None
+        #: The merge report, while a merged tree exists inside the lease.
+        self.merged = None
+        self.runtime = Path(runtime_source_root)
+        for value in (context, output_allowance, ttl_s, ready_timeout_s, cpu, mem_gb, port):
+            if type(value) is not int or value <= 0:
+                raise ValueError('service resources and limits must be positive integers')
+        served = self.model_source.is_dir() if self.weights_are_a_directory else self.model_source.is_file()
+        if port > 65535 or not served or not self.runtime.is_dir():
+            raise ValueError('invalid managed service assets or port')
+        if identity_profile not in {'executable','lifecycle'}:
+            raise ValueError('invalid process identity profile')
+        # A serving library that runs on CPU asks for no accelerator, so this is
+        # a count and not a flag; it is the only resource that may be zero.
+        if type(gpu) is not int or gpu < 0:
+            raise ValueError('service GPU count must be a non-negative integer')
+        self.context=context; self.output=output_allowance; self.ttl=ttl_s
+        self.ready_timeout=ready_timeout_s; self.gpu=gpu; self.cpu=cpu; self.mem=mem_gb
+        self.python=python; self.port=port; self.identity_profile=identity_profile
+        self.environment=dict(environment or {})
+        if any(not isinstance(k,str) or not isinstance(v,str) for k,v in self.environment.items()):
+            raise ValueError('service environment must be strings')
+        if self.receipt_schema_version is None or self.evidence_kind is None:
+            raise TypeError('a managed model service must declare its receipt schema and evidence kind')
+        self.lease=None
+        self.proxy_environment=None
+
+    def base_architectures(self):
+        """What the base checkpoint says it is, for a declaration to match.
+
+        Both spellings a checkpoint uses -- ``model_type`` and
+        ``architectures`` -- and the same two in a multimodal checkpoint's text
+        sub-config, because an image's LoRA support is a property of the layers
+        the adapter touches.
+        """
+        config = self.model_source / 'config.json' if self.model_source.is_dir() else None
+        if config is None or not config.is_file():
+            return ()
+        try:
+            document = json.loads(config.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return ()
+        if not isinstance(document, dict):
+            return ()
+        names = [document.get('model_type'), *(document.get('architectures') or [])]
+        nested = document.get('text_config')
+        if isinstance(nested, dict):
+            names += [nested.get('model_type'), *(nested.get('architectures') or [])]
+        return tuple(name for name in names if isinstance(name, str) and name)
+
+    def resolve_adapter_serving(self):
+        """How this adapter reaches its weights, decided before any lease.
+
+        ``(mode, reason)``, or None when there is no adapter to serve.
+        ``native`` is the default. A deployment whose image cannot apply an
+        adapter to this architecture says so in
+        ``native_adapter_unsupported_architectures``, and the adapter is merged
+        into the base inside the lease instead -- so the fallback is chosen by
+        a declaration about the image, not by this platform recognising a model.
+        """
+        if self.adapter_source is None:
+            return None
+        if self.adapter_serving_option == 'merge_on_serve':
+            return 'merge_on_serve', 'configured'
+        matched = sorted(set(self.native_adapter_unsupported_architectures)
+                         .intersection(self.base_architectures()))
+        if matched:
+            return 'merge_on_serve', 'declared_unsupported:' + ','.join(matched)
+        return 'native', 'configured'
+
+    def merge_adapter(self, environment):
+        """Merge base and adapter inside the lease, and digest what was written."""
+        argv = [*environment_argv(environment), self.python,
+                environment['PYTHONPATH'] + '/' + MERGE_SCRIPT,
+                WEIGHTS_TARGET, ADAPTER_TARGET, MERGED_TARGET]
+        merge = self.compute.connect_exec(self.lease, argv, timeout_s=self.ready_timeout)
+        if merge.exit_code or merge.timed_out:
+            raise RuntimeError('merging the adapter into the base failed')
+        report = json.loads(merge.stdout.strip().splitlines()[-1])
+        if report.get('ok') is not True or not report.get('sha256'):
+            raise RuntimeError('the merge produced no merged weights')
+        return report
+
+    # -- what an implementation supplies ----------------------------------
+
+    def server_argv(self, *, driver, weights, adapter, environment, runtime):
+        """The command that starts this library's OpenAI-compatible server.
+
+        ``weights`` is the deployment path the weights were put at, ``adapter``
+        the path an adapter was put at or None, ``runtime`` is what
+        ``stage_platform_runtime`` returned, and ``environment`` is the
+        environment the contract resolved -- prefix it with
+        :func:`environment_argv`. The server must bind ``0.0.0.0:self.port``,
+        answer as ``driver.model``, and enforce ``self.context``. With an
+        adapter, ``driver.model`` must be the name that reaches the base *with*
+        the adapter applied, so that the name a generation's Agent requests
+        does not change when the weights behind it do.
+        """
+        raise NotImplementedError
+
+    def endpoint_serves(self, models, driver):
+        """Whether this model listing shows the model and context asked for.
+
+        OpenAI's ``/v1/models`` carries no context field, so how an
+        implementation confirms the bound it was given is the library's own.
+        """
+        raise NotImplementedError
+
+    def bound_probe_source(self):
+        """The local file this implementation's request-bound probe lives in."""
+        raise NotImplementedError
+
+    def parses_tool_calls(self):
+        """Whether the server was started to return structured ``tool_calls``.
+
+        When it was, :meth:`prepare` proves it with one tool-call round trip
+        before the service is bound: an Agent harness whose tool calls came
+        back as text would run a whole generation without acting once.
+        """
+        return False
+
+    # -- the contract -----------------------------------------------------
+
+    def prepare(self, host, driver):
+        from multivac_rsi.agent_cpu import stage_platform_runtime
+        from multivac_rsi.compute.lease import LeaseSpec,Role
+        from multivac_rsi.driver_service import register_driver_service,DriverServiceGuard
+        from multivac_rsi.agent_driver import OpenAICompatibleDriver
+        from dataclasses import replace
+        if driver.kind!='local_serve' or driver.api_protocol!='chat_completions' or driver.output_limit_parameter!='max_tokens' or driver.api_key_env:
+            raise ValueError('this service supports a credential-free local chat Driver')
+        self.compute=host.host_compute()
+        self.lease=self.compute.request(LeaseSpec(Role.DEPLOY,self.image,self.ttl,gpu=self.gpu,cpu=self.cpu,mem_gb=self.mem,label='configured-driver'))
+        from multivac_rsi.compute.readiness import wait_compute_ready
+        wait_compute_ready(self.compute,self.lease,self.ready_timeout)
+        self.compute.put(self.lease,self.model_source,WEIGHTS_TARGET)
+        adapter=None
+        if self.adapter_source is not None:
+            self.compute.put(self.lease,self.adapter_source,ADAPTER_TARGET)
+            adapter=ADAPTER_TARGET
+        env=stage_platform_runtime(self.compute,self.lease,self.runtime)
+        served_weights=WEIGHTS_TARGET
+        resolved=self.resolve_adapter_serving()
+        if resolved is not None:
+            self.adapter_serving,self.adapter_serving_reason=resolved
+            if self.adapter_serving=='merge_on_serve':
+                # The library cannot apply this adapter, so the lease merges it
+                # into a copy of the base and serves that, with no adapter and
+                # under the same served name. The merged tree is the
+                # deployment's scratch: it never enters the run's storage and
+                # it goes when the lease does.
+                self.merged=self.merge_adapter({'PYTHONPATH':env['PYTHONPATH'],**self.environment})
+                served_weights=MERGED_TARGET
+                adapter=None
+        address=self.compute.connect_exec(self.lease,['python3','-c','import socket;print(socket.gethostbyname(socket.gethostname()))'],timeout_s=30)
+        if address.exit_code or address.timed_out:
+            raise RuntimeError('cannot observe service address')
+        # The name the Agent requests. With an adapter it is what reaches the
+        # base *with* the adapter applied, which is the whole point of serving
+        # one: a generation changes behind a name that does not change.
+        self.served_name=driver.model
+        environment={'PYTHONPATH':env['PYTHONPATH'],**self.environment}
+        argv=self.server_argv(driver=driver,weights=served_weights,adapter=adapter,
+                              environment=environment,runtime=env)
+        endpoint=host.launch_model_service(self.lease,weight_dir=served_weights,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
+        # Host transport must reach the internal service directly even when
+        # its control shell inherits a download proxy. Preserve both dialects.
+        self.proxy_environment={key:os.environ.get(key) for key in ('NO_PROXY','no_proxy')}
+        bypass=','.join(filter(None,[os.environ.get('NO_PROXY',''),os.environ.get('no_proxy',''),address.stdout.strip()]))
+        os.environ['NO_PROXY']=bypass
+        os.environ['no_proxy']=bypass
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline=time.monotonic()+self.ready_timeout
+        while True:
+            try:
+                models=json.load(opener.open(endpoint+'/models',timeout=5))
+                if not self.endpoint_serves(models,driver):
+                    raise ValueError('unexpected service model metadata')
+                break
+            except (OSError,ValueError):
+                if host.serve_process_alive(self.lease,port=self.port) is False:
+                    raise RuntimeError('Driver exited during startup')
+                if time.monotonic()>=deadline:
+                    raise TimeoutError('Driver did not become ready')
+                time.sleep(5)
+        pid_file=serve_pid_path(self.port)
+        observer=LinuxProcessIdentityObserver(self.compute,self.lease,pid_file=pid_file,python=self.python,identity_profile=self.identity_profile)
+        identity_before=observer()
+        self.compute.put(self.lease,self.bound_probe_source(),PROBE_TARGET)
+        proof=self.compute.connect_exec(self.lease,[self.python,PROBE_TARGET,f'http://127.0.0.1:{self.port}',
+            driver.model,str(self.context),str(self.output),pid_file,PROBE_OUTPUT],timeout_s=300)
+        if proof.exit_code or proof.timed_out or observer()!=identity_before:
+            raise RuntimeError('fresh Driver bounds verification failed')
+        probe=json.loads(proof.stdout.strip().splitlines()[-1])
+        if probe.get('ok') is not True:
+            raise RuntimeError('Driver proof is not successful')
+        binding=register_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer)
+        if binding.process_identity!=identity_before:
+            raise RuntimeError('Driver identity changed before binding')
+        # Fixed infrastructure inference follows the same reservation/settlement
+        # and process guard as research calls. The negative test has no generation.
+        live_driver=replace(driver,base_url=endpoint)
+        guard=DriverServiceGuard(host,SERVICE_BINDING,live_driver,require_process_identity=True)
+        measured=OpenAICompatibleDriver(live_driver,opener=opener.open,budget=host.budget,
+            request_token_bound=lambda path,payload:self.context+1,request_context=guard.request)
+        measured.request_json('/chat/completions',{'model':driver.model,
+            'messages':[{'role':'user','content':'Reply OK.'}],'max_tokens':1})
+        usage=measured.usage()
+        short_usage={key:usage[key] for key in ('prompt_tokens','completion_tokens')}
+        short_usage['total_tokens']=sum(short_usage.values())
+        if not 0 < short_usage['completion_tokens'] <= 1:
+            raise ValueError('service did not enforce completion allowance')
+        replay_usage={}
+        for field in ('reasoning_content','reasoning'):
+            before=measured.usage()
+            measured.request_json('/chat/completions',{'model':driver.model,'messages':[
+                {'role':'user','content':'Inspect a tool status, then reply OK.'},
+                {'role':'assistant','content':None,field:'Inspect the status before replying.',
+                 'tool_calls':[{'id':'fixed-status','type':'function','function':{'name':'status','arguments':'{}'}}]},
+                {'role':'tool','tool_call_id':'fixed-status','content':'running'}],
+                'tools':[{'type':'function','function':{'name':'status','description':'Return a fixed status',
+                          'parameters':{'type':'object','properties':{}}}}],'max_tokens':1})
+            delta={key:measured.usage()[key]-before[key] for key in ('prompt_tokens','completion_tokens')}
+            delta['total_tokens']=sum(delta.values())
+            if not 0 < delta['completion_tokens'] <= 1:
+                raise ValueError('service did not enforce replay completion allowance')
+            replay_usage[field]=delta
+        tool_round_trip=None
+        if self.parses_tool_calls():
+            tool_round_trip=tool_call_round_trip(measured,driver.model,min(self.output,2048))
+        modalities=['text']
+        if getattr(driver,'image_input',False):
+            # The driver says the served model takes images: prove it on the
+            # running server before the receipt lets the bound admit one.
+            before=measured.usage()
+            measured.request_json('/chat/completions',{'model':driver.model,'messages':[{'role':'user','content':[
+                {'type':'text','text':'Reply OK.'},{'type':'image_url','image_url':{'url':probe_image_data_url()}}]}],
+                'max_tokens':1})
+            delta={key:measured.usage()[key]-before[key] for key in ('prompt_tokens','completion_tokens')}
+            if not 0 < delta['completion_tokens'] <= 1:
+                raise ValueError('service did not enforce the image request completion allowance')
+            replay_usage['image_input']={**delta,'total_tokens':sum(delta.values())}
+            modalities.append('image')
+        evidence=host.run_dir/'control/driver_service'
+        evidence.mkdir()
+        manifest={'schema_version':self.receipt_schema_version,'base_url':endpoint,'model':driver.model,
+            'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
+            'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True,
+            'input_modalities':modalities,**({'tool_call_round_trip_verified':True} if tool_round_trip else {})}
+        if self.adapter_source is not None:
+            from multivac_rsi.artifacts import path_identity
+            # What was really served, for a reader of the generation's lineage:
+            # the adapter and the base it modifies, how it reached them, and --
+            # when it was merged -- the digest of the tree that was served and
+            # the statement that the tree was not kept.
+            manifest['adapter_serving']={'mode':self.adapter_serving,'reason':self.adapter_serving_reason,
+                'adapter_dir':str(self.adapter_source),
+                'adapter_sha256':path_identity(self.adapter_source)['sha256'],
+                'base_dir':str(self.model_source),'base_revision':self.base_revision,
+                'merged_weight_dir':None if self.merged is None else MERGED_TARGET,
+                'merged_tree_sha256':None if self.merged is None else self.merged['sha256'],
+                'merged_tree_persisted':False}
+        for name in ('implementation','negative_test'):
+            artifact=self.compute.get(self.lease,PROBE_OUTPUT+'/'+name+'.json')
+            path=evidence/(name+'.json')
+            path.write_bytes(host.artifacts.resolve(artifact).read_bytes())
+            if name=='negative_test':
+                negative=json.loads(path.read_text())
+                negative['short_usage']=short_usage
+                negative['reasoning_replay_usage']=replay_usage
+                if tool_round_trip:negative['tool_call_round_trip']=tool_round_trip
+                path.write_text(json.dumps(negative,indent=2)+'\n')
+            manifest[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+        receipt=evidence/'reviewed_receipt.json'
+        receipt.write_text(json.dumps(manifest,indent=2)+'\n')
+        if self.adapter_source is not None:
+            host.trajectory_journal().append('driver_service_adapter_served',lease_id=str(self.lease),
+                model=driver.model,**{key:value for key,value in manifest['adapter_serving'].items()
+                                      if key!='adapter_dir'})
+        host.trajectory_journal().append('driver_service_prepared',lease_id=str(self.lease),model=driver.model,
+            infrastructure_tokens=short_usage['total_tokens']+sum(row['total_tokens'] for row in replay_usage.values())
+                +(tool_round_trip or {}).get('total_tokens',0),
+            gpu=self.gpu,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
+        self.endpoint=endpoint
+        return {'base_url':endpoint,'service_binding':SERVICE_BINDING,'bounds_options':
+            {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
+
+    def served_model(self):
+        """The weights and endpoint this service actually serves, after prepare."""
+        if self.lease is None or getattr(self,'endpoint',None) is None:
+            raise ValueError('managed Driver is not prepared')
+        return {'lease_id':self.lease,'weight_dir':str(self.model_source),'serve_url':self.endpoint,
+                'adapter_dir':None if self.adapter_source is None else str(self.adapter_source),
+                'adapter_rank':(self.adapter or {}).get('rank'),
+                'adapter_serving':self.adapter_serving,
+                'merged_tree_sha256':None if self.merged is None else self.merged['sha256'],
+                'served_model_name':getattr(self,'served_name',None)}
+
+    def close(self, host):
+        # Host.close drains fixed evaluations and releases all its own leases.
+        # This is safe even after partially failed prepare; no external job exists.
+        if self.merged is not None and self.lease is not None:
+            # The merged weights die with the lease in any case; removing them
+            # here states it, and makes the end of their life observable.
+            try:
+                self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+            except Exception:
+                # A lease already gone has already taken its scratch with it.
+                pass
+            self.merged=None
+        if self.proxy_environment is not None:
+            for key,value in self.proxy_environment.items():
+                if value is None:
+                    os.environ.pop(key,None)
+                else:
+                    os.environ[key]=value
+            self.proxy_environment=None
+
+
+def reserved_server_args(args, reserved, *, message='server args cannot override service identity or bounds'):
+    """Refuse extra server arguments that would move what the contract fixed.
+
+    Which spellings those are is the library's -- ``--max-model-len`` and
+    ``--context-length`` are the same bound under two names -- so each
+    implementation passes its own set and this only applies it.
+    """
+    values=list(args or [])
+    if any(not isinstance(a,str) or a.split('=',1)[0] in reserved for a in values):
+        raise ValueError(message)
+    return values
+
+
+__all__ = ['ADAPTER_SERVING_MODES', 'ADAPTER_TARGET', 'MERGED_TARGET', 'MERGE_SCRIPT',
+           'ManagedModelService', 'PROBE_OUTPUT', 'PROBE_TARGET', 'SERVICE_BINDING',
+           'WEIGHTS_TARGET', 'environment_argv', 'reserved_server_args']

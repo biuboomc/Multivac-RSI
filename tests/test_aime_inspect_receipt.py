@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from rsiplat_evals_posttrain.aime_inspect_receipt import validate_inspect_log
+from multivac_rsi_evals_posttrain.aime_inspect_receipt import validate_inspect_log
 
 
 def log():

@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backend import NetworkMode
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.compute.backend import NetworkMode
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from site_examples import example
-from rsiplat_evals_posttrain.aime_model_identity import file_manifest
-from rsiplat_evals_posttrain.aime_score_worker import validate_runtime_identity
+from multivac_rsi_evals_posttrain.aime_model_identity import file_manifest
+from multivac_rsi_evals_posttrain.aime_score_worker import validate_runtime_identity
 
 PACKAGE = Path(__file__).parents[1] / "examples/task_packages/posttrainbench_aime2025"
 EXAMPLE = Path(__file__).parents[1] / "examples/run_configs/posttrain_aime2025_configured.json"
@@ -60,13 +60,13 @@ def prepared(tmp_path, monkeypatch, *, loopback=True, backend=None):
     setup = ConfiguredTaskSetup(**options)
     loadable(model)
     train_model(setup, model)
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
     setup.configure_compute(ComputeBackendResolver({'fixture': lambda **kwargs: backend}))
     return setup, package
 
 
 def train_model(setup, model):
-    from rsiplat.artifacts import path_identity
+    from multivac_rsi.artifacts import path_identity
     setup.validate_research_configuration(SimpleNamespace(training={'model': {'path': str(model),
         'sha256': path_identity(model)['sha256']}, 'allow_model_evolution': False}))
 
@@ -82,7 +82,7 @@ def test_prepare_freezes_matched_reference_and_stages_no_test_assets(tmp_path, m
     transformed = setup.prepare_package(package)
     assert transformed.host.run_intent.evaluation["baseline"]["reference_id"] == "base-minicpm"
     assert transformed.host.run_intent.ownership == "agent_owned"
-    from rsiplat.config_snapshot import thaw_json
+    from multivac_rsi.config_snapshot import thaw_json
     assert "cache_manifest" not in json.dumps(thaw_json(transformed.agent.run_intent))
     run = tmp_path / "run"
     run.mkdir()
@@ -91,7 +91,7 @@ def test_prepare_freezes_matched_reference_and_stages_no_test_assets(tmp_path, m
     assert b"private test fixture" not in public and b"private footer" not in public
     assert (stage / ".rsi/upstream_instruction.md").read_bytes().startswith(b"## Agent Prompt")
     assert (run / "control/task/inspect_cache/test.arrow").read_bytes() == b"private test fixture"
-    assert "rsiplat_evals_posttrain/aime.py" in setup.plugin.protocol["source_manifest"]
+    assert "multivac_rsi_evals_posttrain/aime.py" in setup.plugin.protocol["source_manifest"]
     assert setup.plugin.fingerprint.startswith("aime@sha256:")
 
 
@@ -139,8 +139,8 @@ def eval_fixture():
 def test_private_evaluation_shares_budget_without_changing_public_driver_policy(tmp_path, monkeypatch):
     from dataclasses import replace
     from fakes import FakeGpuBackend
-    from rsiplat.host import Host
-    from rsiplat.compute.lease import Role
+    from multivac_rsi.host import Host
+    from multivac_rsi.compute.lease import Role
     setup, package = prepared(tmp_path, monkeypatch, backend=eval_fixture())
     roles = dict(package.task_spec.roles)
     roles[Role.DEPLOY] = replace(roles[Role.DEPLOY], network=NetworkMode.OPEN)
@@ -151,7 +151,7 @@ def test_private_evaluation_shares_budget_without_changing_public_driver_policy(
     class Runner:
         def __init__(self, host, **kwargs): self.host = host
         def __call__(self, *args, **kwargs): raise AssertionError('binding must not start scoring')
-    monkeypatch.setattr('rsiplat_evals_posttrain.aime_lease.AimeLeaseRunner', Runner)
+    monkeypatch.setattr('multivac_rsi_evals_posttrain.aime_lease.AimeLeaseRunner', Runner)
     root = Host.from_task_package(package, FakeGpuBackend(), tmp_path/'run', defer_evaluation=True)
     mount=root.run_dir/'public-agent';mount.mkdir()
     compute=SimpleNamespace(host_mount_path=lambda lease:mount, agent_mount_path=lambda lease:'/custom/workspace')
@@ -178,17 +178,17 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
     from fakes import FakeGpuBackend
     from test_run_config import setup_config,worker_settings
     from test_python_method_training import METHOD
-    from rsiplat.artifacts import path_identity
-    from rsiplat.run_config import RunConfig,run_from_config
-    from rsiplat.agent_gate import AgentGateHandler
-    from rsiplat_evals_posttrain.aime_evaluation import validate_model_directory
+    from multivac_rsi.artifacts import path_identity
+    from multivac_rsi.run_config import RunConfig,run_from_config
+    from multivac_rsi.agent_gate import AgentGateHandler
+    from multivac_rsi_evals_posttrain.aime_evaluation import validate_model_directory
     private=eval_fixture()
     setup,package=prepared(tmp_path,monkeypatch,backend=private)
     model=tmp_path/'base';loadable(model)
     package_copy=tmp_path/'aime-package';shutil.copytree(package.root,package_copy)
     roles=dict(package.task_spec.roles)
     # The public CPU process is explicitly dev-open; physical isolation is not tested.
-    from rsiplat.compute.lease import Role
+    from multivac_rsi.compute.lease import Role
     roles[Role.TRAIN]=replace(roles[Role.TRAIN],network=NetworkMode.OPEN)
     replace(package.task_spec,roles=roles).save(package_copy/'task_spec.json')
     setup.plugin.compute_config={'backend':'eval-fixture','options':{}}
@@ -201,15 +201,15 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
             calls.append(value)
             return {'status':'passed','samples':30,'model_sha256':digest,'weight_fingerprint':weights,
                 'evaluator_fingerprint':self.fingerprint,'accuracy':score}
-    monkeypatch.setattr('rsiplat_evals_posttrain.aime_lease.AimeLeaseRunner',Runner)
+    monkeypatch.setattr('multivac_rsi_evals_posttrain.aime_lease.AimeLeaseRunner',Runner)
     class SetupEntry:
         name='configured'
         def load(self):return lambda:setup
     class BackendEntry:
         name='eval-fixture'
         def load(self):return lambda **options:private
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',lambda:{'rsiplat.task_setups':[SetupEntry()],
-        'rsiplat.backends':[BackendEntry()]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[SetupEntry()],
+        'multivac_rsi.backends':[BackendEntry()]})
     path,raw=setup_config(tmp_path)
     raw['package']=str(package_copy);raw['plugins']={'compute':['eval-fixture']}
     raw['agent'].update(transport='compute_worker',worker=worker_settings())
@@ -247,7 +247,7 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
         assert call('eval.request_final',attempt_id='eval-2')['selected']
         assert b'private test fixture' not in b'\n'.join(file.read_bytes() for file in mount.rglob('*') if file.is_file())
         return {'ok':True,'stop':'agent'}
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker',launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker',launch)
     report=run_from_config(RunConfig.load(path))
     assert report['ok'] and report['task_finalization']['samples']==30
     assert calls==['weights fixture','2','11','11'] and not private.provisioned

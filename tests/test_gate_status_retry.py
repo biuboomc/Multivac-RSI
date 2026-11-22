@@ -2,9 +2,9 @@
 
 import pytest
 
-import rsiplat.agent_gate as agent_gate
-from rsiplat.agent_gate import GateNoReply
-from rsiplat.runner.main import owned_progress_from_gate
+import multivac_rsi.agent_gate as agent_gate
+from multivac_rsi.agent_gate import GateNoReply
+from multivac_rsi.runner.main import owned_progress_from_gate
 
 
 def _gate(monkeypatch, replies):
@@ -19,7 +19,7 @@ def _gate(monkeypatch, replies):
 
     monkeypatch.setattr(agent_gate, "call_gate", call_gate)
     monkeypatch.setattr(agent_gate, "gate_endpoint_from_env", lambda: "tcp://gate:1")
-    monkeypatch.setattr("rsiplat.runner.main.time.sleep", lambda s: None)
+    monkeypatch.setattr("multivac_rsi.runner.main.time.sleep", lambda s: None)
     return calls
 
 

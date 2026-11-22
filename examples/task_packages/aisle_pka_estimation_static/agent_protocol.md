@@ -1,6 +1,6 @@
 # Research protocol
 
-Read `.rsi/inventory.json`, `.rsi/observations.json` and `rsiplat eval task-view`. The inventory gives the
+Read `.rsi/inventory.json`, `.rsi/observations.json` and `multivac-rsi eval task-view`. The inventory gives the
 exact solver command line, the time limit, the CPU and memory per instance and the checker command line.
 
 **The observations are images.** `.rsi/observations.json` lists every spectrum image staged for you: its
@@ -31,11 +31,11 @@ not name or look up the indicator, use literature pKa values or hard-code a valu
 held-out instances are the same indicator, so a hard-coded constant would score well and measure nothing,
 and a reviewer reads the solver.
 
-First request `rsiplat eval submit-reference prior-only`, wait on its ID with
-`rsiplat eval wait <ID> --timeout 30`, and read its metrics: it answers the median buffer pH without opening
+First request `multivac-rsi eval submit-reference prior-only`, wait on its ID with
+`multivac-rsi eval wait <ID> --timeout 30`, and read its metrics: it answers the median buffer pH without opening
 an image, so it is the floor that reading the images has to beat. Submit your program with
-`rsiplat eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and read
-`rsiplat eval last-result`. Later submissions need your own `--rationale` and `--changed-surface solver`.
+`multivac-rsi eval submit-attempt --kind solver_program --path solver --async`, wait on the returned ID and read
+`multivac-rsi eval last-result`. Later submissions need your own `--rationale` and `--changed-surface solver`.
 Follow the configured stop policy and select a completed attempt with
-`rsiplat eval request-final --attempt-id <ID>`. After each harness turn write `.rsi/agent_next.json` as
+`multivac-rsi eval request-final --attempt-id <ID>`. After each harness turn write `.rsi/agent_next.json` as
 `{"prompt": "your next action"}` or `{"stop": true}`.

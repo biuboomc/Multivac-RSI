@@ -118,7 +118,7 @@ DEFAULT_TARGET_GIB = 8
 DEFAULT_MATMUL_N = 8192
 DEFAULT_CHUNK_MIB = 512
 
-DEFAULT_STATE_DIR = os.environ.get("KEEPALIVE_STATE_DIR", "/var/tmp/rsiplat-gpu-keepalive")
+DEFAULT_STATE_DIR = os.environ.get("KEEPALIVE_STATE_DIR", "/var/tmp/multivac-rsi-gpu-keepalive")
 PID_FILE = "gpu_keepalive.pid"
 LOG_FILE = "gpu_keepalive.log"
 

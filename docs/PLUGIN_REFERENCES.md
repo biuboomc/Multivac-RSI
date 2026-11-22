@@ -48,7 +48,7 @@
 - `package:` 引用 → 等到 `bind_package_root`，仍然在 Agent 启动之前；
 - 在 bind 之前读 `setup.plugin` 会报错，而不是静悄悄跳过那个插件的 hook。
 
-任务设置若要声明这个 hook，`rsiplat.task_setup.validate_setup` 会检查它可调用。
+任务设置若要声明这个 hook，`multivac_rsi.task_setup.validate_setup` 会检查它可调用。
 
 ## 不适用的地方
 
@@ -102,7 +102,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 其中 GPU 评测是 `aar-sycophancy-native`（11 个文件 2138 行，要判分端点加一次 reviewed train）、
 `godel-solver`（6 个 1167 行）、`posttrain-aime-official`（7 个 682 行）、
 `rsibench-gpqa-harness`（2 个 339 行）；其余 13 个是框架适配器，各自只被一个评测目标选，
-它们留在 `rsiplat-evals-frameworks` 里更合适，"可以搬"只是计数规则的结论。
+它们留在 `multivac-rsi-evals-frameworks` 里更合适，"可以搬"只是计数规则的结论。
 唯一能在纯 CPU 上跑出结果的 `solver_checker`，恰恰在共用那一桶里，不该搬。
 
 **顺带量出来的两个文件**：`godel_reference_replay`（113 行）和 `rsibench_gpqa_projection`
@@ -123,7 +123,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 ## 代码与测试
 
-- `src/rsiplat/plugin_reference.py` —— 语法、解析、包内约束、按路径 import。
+- `src/multivac_rsi/plugin_reference.py` —— 语法、解析、包内约束、按路径 import。
 - `scripts/report_plugin_selection.py`、`scripts/report_benchmark_code.py` 与
   `tests/test_plugin_selection.py` —— 11 条，量并钉住出厂配置到底选了什么、以及哪些代码只属于一个 benchmark。
 - `tests/test_plugin_reference.py` —— 16 条，含逃出任务包的三种写法、

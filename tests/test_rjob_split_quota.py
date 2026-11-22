@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.backend import BackendError
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.compute.lease import ExecResult
-from rsiplat.site_profile import OPTIONAL_RJOB_FIELDS
+from multivac_rsi.compute.backend import BackendError
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.site_profile import OPTIONAL_RJOB_FIELDS
 
 from rjob_site import RJOB_SITE, rjob_site
 from test_rjob_rlaunch import FakeTransport, _req
@@ -153,7 +153,7 @@ def test_a_site_may_declare_the_selector_for_its_uncarded_leases():
     selector and the worker lease never schedules -- so the deployment has to
     be able to say so, and a site that says nothing keeps what it had.
     """
-    from rsiplat.site_profile import RJOB_FIELDS, rjob_options
+    from multivac_rsi.site_profile import RJOB_FIELDS, rjob_options
 
     site = {name: "fixture-" + option for name, option in RJOB_FIELDS.items()}
     assert OPTIONAL_RJOB_FIELDS["rjob_private_machine"] == "private_machine"

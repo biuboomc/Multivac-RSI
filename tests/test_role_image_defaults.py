@@ -3,9 +3,9 @@ from dataclasses import replace
 import pytest
 from conftest import make_task
 from fakes import FakeGpuBackend
-from rsiplat.host import Host
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.agent_cli import main
+from multivac_rsi.host import Host
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.agent_cli import main
 
 PIN='registry.example/user/train@sha256:'+'a'*64
 OTHER='registry.example/user/other@sha256:'+'b'*64
@@ -13,7 +13,7 @@ OTHER='registry.example/user/other@sha256:'+'b'*64
 
 def test_cli_leaves_omitted_image_to_host_and_preserves_explicit_override(monkeypatch,capsys):
     seen=[]
-    monkeypatch.setattr('rsiplat.agent_cli._call',lambda op,req,**kwargs:(seen.append(req) or {'ok':True,'result':{'id':'fixture'}}))
+    monkeypatch.setattr('multivac_rsi.agent_cli._call',lambda op,req,**kwargs:(seen.append(req) or {'ok':True,'result':{'id':'fixture'}}))
     monkeypatch.setenv('RSI_TRAIN_IMAGE',OTHER)
     assert main(['lease','request','--role','train','--gpu','1','--cpu','8','--mem','128'])==0
     assert 'image' not in seen[0]
@@ -25,7 +25,7 @@ def test_cli_leaves_omitted_image_to_host_and_preserves_explicit_override(monkey
 def test_missing_image_resolves_configured_train_pin_before_remote_allocation(tmp_path,extra):
     task=replace(make_task(strict=False,train_gpu=1),extra=extra)
     backend=FakeGpuBackend();host=Host.create(task,backend,tmp_path/'run')
-    from rsiplat.compute.client import ComputeClient
+    from multivac_rsi.compute.client import ComputeClient
     handler=AgentGateHandler(ComputeClient(host.gateway),gateway=host.gateway)
     try:
         response=handler.handle({'op':'lease.request','role':'train','gpu':1,'cpu':8,'mem_gb':128})

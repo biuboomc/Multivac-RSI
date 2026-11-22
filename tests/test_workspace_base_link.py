@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.serve import copy_model_tree, link_model_tree
+from multivac_rsi.serve import copy_model_tree, link_model_tree
 from test_configured_task_setup import plugin  # noqa: F401  (a fixture)
 from test_deploy_handover import _host
 
@@ -100,7 +100,7 @@ def test_the_host_materializes_a_generation_either_way(tmp_path):
 
 def test_a_linked_tree_has_the_same_identity_as_a_copy(tmp_path):
     """``verify: training_model`` digests the seeded tree, so it must agree."""
-    from rsiplat.artifacts import path_identity
+    from multivac_rsi.artifacts import path_identity
 
     source = model(tmp_path / 'assets')
     linked = link_model_tree(source, tmp_path / 'linked')
@@ -118,7 +118,7 @@ def test_a_linked_tree_has_the_same_identity_as_a_copy(tmp_path):
 def test_a_configuration_cannot_ask_for_an_unusable_materialization(tmp_path, plugin, seed,
                                                                     message):
     """Refused while reading the configuration, before any plugin is loaded."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     from test_configured_task_setup import _options
 
     options = _options(tmp_path)

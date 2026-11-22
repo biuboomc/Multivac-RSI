@@ -10,7 +10,7 @@ record of why was ``"error": "exit 1"``.
 
 import subprocess
 
-from rsiplat.runner.cli_glue import _ERROR_OUTPUT_CHARS, _why_it_stopped
+from multivac_rsi.runner.cli_glue import _ERROR_OUTPUT_CHARS, _why_it_stopped
 
 
 def test_a_clean_exit_has_nothing_to_explain():
@@ -34,7 +34,7 @@ class _Glue:
     """Only the one method under test; the engines duck-type it the same way."""
     engine_id = "probe"
 
-    from rsiplat.runner.cli_glue import CliHarnessGlue as _real
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue as _real
     _result_from_process = _real._result_from_process
 
 

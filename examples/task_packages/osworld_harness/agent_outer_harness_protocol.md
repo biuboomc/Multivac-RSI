@@ -19,7 +19,7 @@ improvement to the downstream-builder behavior in `self/harness/AGENTS.md`.
 Preserve the flat profile contract and submit immediately:
 
 ```text
-rsiplat eval submit-attempt --kind agent_harness --path self/harness --async
+multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async
 ```
 
 Wait for aggregate feedback, record the changed outer behavior and rationale,

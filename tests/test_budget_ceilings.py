@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.spec import BudgetSpec
-from rsiplat.task_setups.configured import (
+from multivac_rsi.spec import BudgetSpec
+from multivac_rsi.task_setups.configured import (
     _budget_ceiling,
     _tighten_only_budget,
     declared_budget_ceilings,

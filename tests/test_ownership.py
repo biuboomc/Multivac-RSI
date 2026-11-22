@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from rsiplat.ownership import audit_agent_owned_run
+from multivac_rsi.ownership import audit_agent_owned_run
 
 
 def _write(path: Path, value: object) -> None:

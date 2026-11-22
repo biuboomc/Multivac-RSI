@@ -5,8 +5,8 @@ from pathlib import Path
 import re
 
 import pytest
-from rsiplat import library_catalog
-from rsiplat.eval_config import OPEN_SOURCE_ADAPTERS
+from multivac_rsi import library_catalog
+from multivac_rsi.eval_config import OPEN_SOURCE_ADAPTERS
 
 DOC = Path(__file__).parents[1] / "docs/LIBRARY_SUPPORT.md"
 DELIVERY = Path(__file__).parents[1] / "docs/DELIVERY_STATE.md"
@@ -43,7 +43,7 @@ def test_a_catalog_row_names_a_plugin_by_its_registration_not_by_its_module():
         if not value or value.startswith((library_catalog.TASK_PACKAGE_PREFIX,
                                           library_catalog.REGISTERED_PREFIX)):
             continue
-        assert value.partition(".")[0] == "rsiplat", (item.id, value)
+        assert value.partition(".")[0] == "multivac_rsi", (item.id, value)
 
 
 ALGORITHM_PACKAGE = Path(__file__).parents[1] / "examples/algorithm_packages"
@@ -73,7 +73,7 @@ def test_an_algorithm_entry_point_the_task_package_carries_really_resolves():
     configurations rather than out of a list written here, which is what makes
     this fail if a configuration is renamed out from under the catalog -- and
     then require that each algorithm row's own entry point is one of them."""
-    from rsiplat import plugin_reference
+    from multivac_rsi import plugin_reference
 
     selections = {}
     for config in sorted(ALGORITHM_PACKAGE.glob("*.json")):
@@ -83,7 +83,7 @@ def test_an_algorithm_entry_point_the_task_package_carries_really_resolves():
     for value, selection in sorted(selections.items()):
         # One call each: resolve() refuses a group that selects one name twice,
         # and two recipes legitimately name the same operator.
-        entry, = plugin_reference.resolve("rsiplat.loop_operations", [selection],
+        entry, = plugin_reference.resolve("multivac_rsi.loop_operations", [selection],
                                           package_root=ALGORITHM_PACKAGE)
         assert callable(entry.load()), value
 
@@ -106,8 +106,8 @@ def test_every_built_in_adapter_has_a_catalog_row():
     is a registered entry point with no row at all, so nothing in this catalog
     says it exists. Hold the other direction for the two registries a run
     configuration selects a library by name out of."""
-    from rsiplat.inference_runtime import default_inference_registry
-    from rsiplat.training_runtime import default_training_registry
+    from multivac_rsi.inference_runtime import default_inference_registry
+    from multivac_rsi.training_runtime import default_training_registry
 
     rows = {item.id: item for item in library_catalog.CATALOG}
     for role, kind, registry in (("train", "training", default_training_registry()),
@@ -294,7 +294,7 @@ def test_a_mirrored_image_claims_a_mirror_and_not_a_lock():
     package versions, and nothing about whether the image could be rebuilt, so
     the record must not carry the fields a lock earns."""
     record = json.loads((MIRRORED).read_text(encoding="utf-8"))
-    assert record["schema_version"] == "rsiplat.mirrored_images.v1"
+    assert record["schema_version"] == "multivac_rsi.mirrored_images.v1"
     assert record["images"], "an evidence file with no evidence in it"
     for entry in record["images"]:
         item = library_catalog.entry(entry["library"])

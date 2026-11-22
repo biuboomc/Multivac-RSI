@@ -68,7 +68,7 @@ operating rules as part of every problem, pushes the problem further from the
 generation point, and spends the context and the wall clock the trial is scored
 within. No deployed system delivers a harness that way.
 
-`rsiplat_evals_harbor.harbor_harness_backend.DELIVERIES` now names three
+`multivac_rsi_evals_harbor.harbor_harness_backend.DELIVERIES` now names three
 mechanisms, and a run declares one. There is no default: the mechanism decides
 what is measured.
 
@@ -78,7 +78,7 @@ What the harness says becomes the **token proxy's system message**, which heads
 every conversation of the evaluation. The task statement is the configured
 dataset's bytes, untouched, and no copy of the dataset is made.
 
-The token proxy (`rsiplat.harbor_runtime.token_sampling_proxy`) is the one place
+The token proxy (`multivac_rsi.harbor_runtime.token_sampling_proxy`) is the one place
 in this pipeline where the conversation sent to the model is assembled: the
 Harbor agent posts OpenAI-shaped `messages`, and the proxy normalizes them with
 the pinned codec and renders them with the model's own chat template. A `system`
@@ -131,7 +131,7 @@ reproducible. It is not a way to measure a harness, for the reasons above.
 ### What this is not
 
 The Agent's *own* engine has a separate, unrelated option with a similar name:
-`rsiplat.harness_engine`'s per-engine `prompt_delivery` (commit `845fd5f`) says
+`multivac_rsi.harness_engine`'s per-engine `prompt_delivery` (commit `845fd5f`) says
 whether a CLI engine takes its prompt on argv, on stdin or through an SDK. That
 is about keeping the Agent's prompt out of `/proc`. `delivery` here is about the
 *evaluated* model, two layers down. They are declared in different places
@@ -160,7 +160,7 @@ It lands in four places a reader can check afterwards:
   configuration the trials actually ran against.
 
 Nothing about AIME or Harbor is hard-coded in the platform for this. The
-delivery is a concept of the `rsiplat-evals-harbor` plugin; what the platform
+delivery is a concept of the `multivac-rsi-evals-harbor` plugin; what the platform
 runtime gained is two neutral capabilities — an OpenAI-compatible proxy can be
 configured with a system message, and a Harbor agent protocol can name skill
 directories.

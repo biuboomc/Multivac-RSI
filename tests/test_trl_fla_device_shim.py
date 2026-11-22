@@ -51,7 +51,7 @@ def cold_shim_trigger():
         if saved is not None:
             os.environ[trigger] = saved
 
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 def adapter(**fields):
@@ -196,9 +196,9 @@ def _fla_module(tmp_path, name="sitecustomize_under_test"):
     """Load the shipped hook under another name, so importing it runs nothing."""
     import pathlib
 
-    import rsiplat
+    import multivac_rsi
 
-    source = pathlib.Path(rsiplat.__file__).parent / "runtime_compat" / "fla_device.py"
+    source = pathlib.Path(multivac_rsi.__file__).parent / "runtime_compat" / "fla_device.py"
     target = tmp_path / "hook" / "sitecustomize.py"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(source.read_bytes())

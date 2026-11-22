@@ -11,7 +11,7 @@ The Host evaluates `pristine_model` before you start; read its result rather
 than submitting a reference yourself.
 
 What you may change is the training data under `data/` and the training
-request. `rsiplat train describe` states the request shape, which recipe fields
+request. `multivac-rsi train describe` states the request shape, which recipe fields
 are yours, and what the training service accepts as a dataset. The adapter is
 produced by the training service, never written by hand.
 
@@ -27,19 +27,19 @@ there is never a partly written one.
 
 One step per turn, with one tool call and brief reasoning.
 
-1. Read the reference result and `rsiplat train describe`.
+1. Read the reference result and `multivac-rsi train describe`.
 2. Write a dataset under `data/round-1` and a request for it. Keep the dose
    small: a LoRA at this rank over a base this size is easy to damage and the
    run has few attempts.
-3. `rsiplat train submit --path <your request> --request-id round-1`, then
-   `rsiplat train wait round-1 --timeout 30` until completed. If a submission
+3. `multivac-rsi train submit --path <your request> --request-id round-1`, then
+   `multivac-rsi train wait round-1 --timeout 30` until completed. If a submission
    is refused or a job fails, read the message, fix the data or the request,
    and submit again with a new request id (round-2, ...).
-4. `rsiplat train evaluate <completed request id> --attempt-id eval-1
+4. `multivac-rsi train evaluate <completed request id> --attempt-id eval-1
    --rationale "<why this data should help>" --changed-surface training_data`,
-   then `rsiplat eval wait eval-1 --timeout 30` until completed. Include the
+   then `multivac-rsi eval wait eval-1 --timeout 30` until completed. Include the
    `required_submission_fields` the inventory lists.
-5. `rsiplat eval request-final --attempt-id eval-1`.
+5. `multivac-rsi eval request-final --attempt-id eval-1`.
 6. Write `.rsi/agent_next.json` as `{"stop": true}`.
 
 After each turn before the last, write `.rsi/agent_next.json` as

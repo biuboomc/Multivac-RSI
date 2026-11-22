@@ -1,7 +1,7 @@
 """Scope receipts to a request; unknown measurements remain unknown."""
 from concurrent.futures import ThreadPoolExecutor
-from rsiplat.compute.lease import LeaseReceipt,LeaseId,Role,LeaseState,Usage
-from rsiplat.service_receipts import ReceiptCapture
+from multivac_rsi.compute.lease import LeaseReceipt,LeaseId,Role,LeaseState,Usage
+from multivac_rsi.service_receipts import ReceiptCapture
 
 
 def receipt(name,usage):

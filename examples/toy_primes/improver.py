@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat import AgentContext, Candidate, LeaseSpec, Role
-from rsiplat.archive import score_children
-from rsiplat.candidate import CandidateKind
-from rsiplat.compute.lease import LeaseRejected
+from multivac_rsi import AgentContext, Candidate, LeaseSpec, Role
+from multivac_rsi.archive import score_children
+from multivac_rsi.candidate import CandidateKind
+from multivac_rsi.compute.lease import LeaseRejected
 import random
 
 HERE = Path(__file__).parent

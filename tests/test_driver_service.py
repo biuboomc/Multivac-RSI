@@ -4,10 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
-from rsiplat.compute.backend import BackendState
-from rsiplat.compute.lease import LeaseSpec,Role
-from rsiplat.driver_service import register_driver_service,DriverServiceGuard,DriverServiceUnavailable
+from multivac_rsi.agent_driver import AgentDriverSpec,OpenAICompatibleDriver
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.compute.lease import LeaseSpec,Role
+from multivac_rsi.driver_service import register_driver_service,DriverServiceGuard,DriverServiceUnavailable
 
 
 def service(host):

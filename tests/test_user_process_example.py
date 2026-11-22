@@ -6,9 +6,9 @@ import sys
 
 import pytest
 
-from rsiplat.compute.backend import BackendState, NetworkMode, Policy, ResolvedLease
-from rsiplat.compute.lease import LeaseId, LeaseSpec, Requester, Role
-from rsiplat.task_package import load_task_package
+from multivac_rsi.compute.backend import BackendState, NetworkMode, Policy, ResolvedLease
+from multivac_rsi.compute.lease import LeaseId, LeaseSpec, Requester, Role
+from multivac_rsi.task_package import load_task_package
 
 
 @pytest.fixture

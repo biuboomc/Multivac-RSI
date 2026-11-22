@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.wildclawbench.task-profile.v1",
+  "schema_version": "multivac_rsi.wildclawbench.task-profile.v1",
   "profile_id": "all_tasks_v1",
   "display_name": "WildClawBench OpenClaw full task set v1",
   "selection_rule": "Every non-template task markdown at the pinned upstream commit; task workspaces come from the pinned dataset revision.",

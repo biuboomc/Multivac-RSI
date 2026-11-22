@@ -18,20 +18,20 @@ import pytest
 from fakes import TEST_RUNNER_IMAGE
 from loopback_ports import spawn_listening_on_a_port_it_owns
 
-from rsiplat.agent_cli import ssh_setup
-from rsiplat.agent_gate import call_gate
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import ProcessTunnel
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.direct_ssh import (
+from multivac_rsi.agent_cli import ssh_setup
+from multivac_rsi.agent_gate import call_gate
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import ProcessTunnel
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.direct_ssh import (
     DIRECT_SSH_RELAY,
     direct_ssh_authorized_line,
     direct_ssh_install_script,
     direct_ssh_revoke_script,
 )
-from rsiplat.compute.gateway import ssh_public_key
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
-from rsiplat.host import Host
+from multivac_rsi.compute.gateway import ssh_public_key
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
+from multivac_rsi.host import Host
 
 from conftest import make_task
 
@@ -39,7 +39,7 @@ _KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb0nJ3ZK0bZ1W8ZcV0h8n8a0bq3o5m9rZQy
 
 
 def _with_src_on_path(env):
-    """Child interpreters import this checkout's src/, not whatever rsiplat the host may have installed.
+    """Child interpreters import this checkout's src/, not whatever multivac_rsi the host may have installed.
 
     pyproject's ``pythonpath = ["src"]`` only reaches the pytest process itself.
     """
@@ -135,13 +135,13 @@ def test_install_record_and_revoke_scripts(tmp_path):
     (home / ".ssh" / "authorized_keys").write_text("ssh-ed25519 AAAAexisting cluster\n")
     key = ssh_public_key(_KEY)
     line = direct_ssh_authorized_line("ssh-0123456789abcdef", key)
-    assert line.startswith('command="/bin/sh $HOME/.ssh/rsiplat/record ssh-0123456789abcdef",pty,')
+    assert line.startswith('command="/bin/sh $HOME/.ssh/multivac-rsi/record ssh-0123456789abcdef",pty,')
     for _ in range(2):  # idempotent
         assert _sh(direct_ssh_install_script(line), home).returncode == 0
     keys = (home / ".ssh" / "authorized_keys").read_text().splitlines()
     assert keys == ["ssh-ed25519 AAAAexisting cluster", line]
     assert oct((home / ".ssh" / "authorized_keys").stat().st_mode & 0o777) == "0o600"
-    ran = _sh(f'/bin/sh "$HOME/.ssh/rsiplat/record" ssh-0123456789abcdef', home,
+    ran = _sh(f'/bin/sh "$HOME/.ssh/multivac-rsi/record" ssh-0123456789abcdef', home,
               SSH_ORIGINAL_COMMAND="echo from-agent")
     assert ran.stdout == "from-agent\n"
     revoked = _sh(direct_ssh_revoke_script("ssh-0123456789abcdef"), home)
@@ -175,17 +175,17 @@ def test_tunnel_relays_bytes_and_release_revokes(ssh_host):
     assert grant["ok"], grant
     grant_id = grant["result"]["grant_id"]
     assert grant["result"]["user"] == getpass.getuser()
-    assert f"rsiplat:{grant_id}" in (home / ".ssh" / "authorized_keys").read_text()
+    assert f"multivac-rsi:{grant_id}" in (home / ".ssh" / "authorized_keys").read_text()
     env = _with_src_on_path(os.environ)
-    proxy = subprocess.run([sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lid, grant_id],
+    proxy = subprocess.run([sys.executable, "-m", "multivac_rsi.agent_cli", "ssh-proxy", lid, grant_id],
                            input=b"ping over the gate", capture_output=True, env=env, timeout=30)
     assert proxy.returncode == 0, proxy.stderr
     assert proxy.stdout == b"PING OVER THE GATE"
-    bad = subprocess.run([sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lid, "ssh-ffffffffffffffff"],
+    bad = subprocess.run([sys.executable, "-m", "multivac_rsi.agent_cli", "ssh-proxy", lid, "ssh-ffffffffffffffff"],
                          input=b"", capture_output=True, env=env, timeout=30)
     assert bad.returncode == 2 and b"unknown ssh grant" in bad.stderr
     assert call_gate(sock, {"op": "lease.release", "id": lid})["ok"]
-    assert f"rsiplat:{grant_id}" not in (home / ".ssh" / "authorized_keys").read_text()
+    assert f"multivac-rsi:{grant_id}" not in (home / ".ssh" / "authorized_keys").read_text()
     notes = [(e.note, e.data) for e in host.ledger.of_kind(LedgerKind.SESSION_CMD)]
     assert [note for note, _ in notes] == ["ssh_grant", "ssh_connection", "ssh_revoke"]
     assert notes[1][1]["bytes_in"] == len(b"ping over the gate") and notes[1][1]["bytes_out"] == 18
@@ -193,7 +193,7 @@ def test_tunnel_relays_bytes_and_release_revokes(ssh_host):
 
 def test_tunnel_through_the_worker_gate_relay(tmp_path):
     """Agent workers reach the gate through the unix relay, which forwards the first line."""
-    from rsiplat.gate_relay import WorkerGateRelay
+    from multivac_rsi.gate_relay import WorkerGateRelay
 
     home = tmp_path / "unit-home"
     home.mkdir()
@@ -209,7 +209,7 @@ def test_tunnel_through_the_worker_gate_relay(tmp_path):
             assert grant["ok"], grant
             env = _with_src_on_path({**os.environ, "RSI_AGENT_GATE": path})
             env.pop("RSI_AGENT_GATE_TOKEN", None)
-            proxy = subprocess.run([sys.executable, "-m", "rsiplat.agent_cli", "ssh-proxy", lid,
+            proxy = subprocess.run([sys.executable, "-m", "multivac_rsi.agent_cli", "ssh-proxy", lid,
                                     grant["result"]["grant_id"]],
                                    input=b"via relay", capture_output=True, env=env, timeout=30)
             assert proxy.returncode == 0, proxy.stderr
@@ -263,7 +263,7 @@ def test_real_sshd_session_through_the_gate(tmp_path, monkeypatch):
         # like a missing sshd.
         pytest.skip("sshd cannot run here: %s" % why)
     try:
-        monkeypatch.setenv("RSIPLAT_SSH_DIR", str(tmp_path / "agent-ssh"))
+        monkeypatch.setenv("MULTIVAC_RSI_SSH_DIR", str(tmp_path / "agent-ssh"))
         monkeypatch.setenv("PYTHONPATH", _with_src_on_path(os.environ)["PYTHONPATH"])  # ssh's ProxyCommand
         host = Host.create(_task(), SshLocalBackend(tmp_path / "units", home, port), tmp_path / "run")
         try:

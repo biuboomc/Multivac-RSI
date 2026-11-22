@@ -6,11 +6,11 @@
 
 ## 一、各契约里适配的库的数量
 
-2026-11-10 新增：`swebench` 的评分路径有了适配器（`rsiplat_evals_frameworks.swebench:SwebenchAdapter`，在默认评测注册表里以 `swebench` 之名登记），所以运行配置现在可以按名字选它。它只适配**评分**：产生日志要容器，那是运行的工作；把日志变成数字是这个库的工作。标准答案（FAIL_TO_PASS / PASS_TO_PASS）只从数据集或指定的本地副本来，**绝不从候选来**——否则候选在给自己判分。
+2026-11-10 新增：`swebench` 的评分路径有了适配器（`multivac_rsi_evals_frameworks.swebench:SwebenchAdapter`，在默认评测注册表里以 `swebench` 之名登记），所以运行配置现在可以按名字选它。它只适配**评分**：产生日志要容器，那是运行的工作；把日志变成数字是这个库的工作。标准答案（FAIL_TO_PASS / PASS_TO_PASS）只从数据集或指定的本地副本来，**绝不从候选来**——否则候选在给自己判分。
 
 "适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
 `adapter_unverified` / `smoke_verified` / `implemented` 三者之一
-（`rsiplat.library_catalog.CLAIMS_CODE`，`tests/test_library_catalog.py`
+（`multivac_rsi.library_catalog.CLAIMS_CODE`，`tests/test_library_catalog.py`
 强制这三种状态的 entrypoint 必须真的能解析）。
 
 | 契约 | 有适配器 | 该契约登记的库 |
@@ -75,7 +75,7 @@ deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
 不是 GPU（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
 
 `lmms_eval` 是 2026-11-04 写的第五个，当天就跑成了，是 `smoke_verified`：
-代码在 `rsiplat_evals_frameworks.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
+代码在 `multivac_rsi_evals_frameworks.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
 35 个测试用一个放在 worker `PYTHONPATH` 上的 stub 覆盖了它的契约。
 它**不是**文本 harness 那个桥的子类，因为 lmms-eval 0.7.4 的命令行有五处不一样是要命的，
 每一处都是从 wheel 里读出来的而不是继承来的：`--model_args`／`--gen_kwargs` 是逗号分隔的
@@ -283,11 +283,11 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 | 合计（不含 1 行的 `__init__.py`） | **69** | **19535** |
 
 "可以再搬"的 42 个文件 10846 行里，13 个是各只被一个评测目标选的框架适配器，留在
-`rsiplat-evals-frameworks` 更合适；其余是四个 GPU benchmark 的代码，搬之前都要那个 benchmark
+`multivac-rsi-evals-frameworks` 更合适；其余是四个 GPU benchmark 的代码，搬之前都要那个 benchmark
 自己的一次运行来证明。共用的 24 个文件分成几组：`solver_checker*`（两个评测都能到）、
 `ai4ai*` 七个文件（2 份配置）、`harbor*` 五个（两个评测）、`rsibench_gpqa_*` 与 `gpqa`、
 `plan_harness*`（`checked-plan-harness`，4 份 AISLE 配置）、`dsh_harness_worker` 和
-`harness_session_evidence`（`rsiplat-evals-harness-support`，`rsibench-gpqa-harness` 和
+`harness_session_evidence`（`multivac-rsi-evals-harness-support`，`rsibench-gpqa-harness` 和
 `checked-plan-harness` 两个评测都用），以及框架发行包的 `registrations` 和 `lm_eval_harness`、
 `lmms_eval`——它们不是写死的任务配置，而是多个任务按名字选的插件能力。
 脚本自己对账：桶里的文件数和行数必须等于目录里的，因为它一度只覆盖了 35 个文件里的 34 个而没有任何提示。
@@ -312,7 +312,7 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
   成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
   它已经过期了 **12** 条：`browsergym`、`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`mlx_lm`、`opencompass`、`ragas`、`swebench`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
-  回执是证据，不改；当前状态只看 `rsiplat.library_catalog` 里那一行的 `status`。
+  回执是证据，不改；当前状态只看 `multivac_rsi.library_catalog` 里那一行的 `status`。
   这 17 条里有 **12** 条已经拿到适配器代码、**5** 条还没有；
   `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
   会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
@@ -345,13 +345,13 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 - 控制机 `/tmp` 是 7 GiB tmpfs、只有约 25.5 万 inode 且已用满，全是反复跑测试留下的
   `/tmp/pytest-of-account`。这会让 `tests/test_child_runs.py` 的控制 socket 建不起来
   （那个 fixture 用 `/tmp` 是对的，socket 路径必须短）。清理：`rm -rf /tmp/pytest-of-account`。
-- `rsiplat-storage reclaim` 从未 `--apply` 过。
+- `multivac-rsi-storage reclaim` 从未 `--apply` 过。
 - 另外 5 个能 push 的 checkout 没装 pre-push 钩子，它们的 HEAD 仍带 358–612 个含站点值的文件；
   装法 `cd <checkout> && scripts/install_git_hooks.sh`（见[部署指南](DEPLOYMENT_GUIDE.md) §3.1）。
 
 ## 五、2026-11-19 改了训练引导程序（一次，两个原因）：改动之前保留的训练计划读不回来
 
-`TrainingPlan.executor_sha256` 是 `TRAINING_BOOTSTRAP` 全文的 sha256（`src/rsiplat/training.py`）。
+`TrainingPlan.executor_sha256` 是 `TRAINING_BOOTSTRAP` 全文的 sha256（`src/multivac_rsi/training.py`）。
 那段引导程序是**框架无关的一份**，每个训练适配器的单元跑的都是它。所以对它的任何一次改动——
 无论多小、无论是为哪个适配器改的——都会改掉这个摘要，而 `TrainingPlan.from_dict` 会用
 `retained training executor differs` 拒绝**改动之前**保留下来的每一份计划。
@@ -544,7 +544,7 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 这条登记为后续；AIME 的多轮 episode 是同一个形状，两者值得一起设计。`assumes` 是在那之前
 把这个假定变成**看得见、可被推翻**的东西，而不是留一个「对一条臂成立、对另一条臂静悄悄错」的数。
 
-**两条路径调用同一个函数**。`rsiplat.training.evaluation_training_bound` 解析出下界，
+**两条路径调用同一个函数**。`multivac_rsi.training.evaluation_training_bound` 解析出下界，
 `check_training_sequence_length` 比较并拒绝。`RunConfig.launch_readiness` 在任何东西被租用之前
 跑它；`prepare_training_request` 在 `policy.apply(changes)` **之后**跑同一个函数——那里才是
 `mutable_fields` 生效的地方，提交时刻，而它从不经过启动校验。少了后者，下界只对运行启动时的那个

@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat import runs
-from rsiplat.run_facts import read_facts
-from rsiplat.runs import (EIGHT, Console, Glyphs, Palette, card_lines, list_columns, nearest_xterm, put,
+from multivac_rsi import runs
+from multivac_rsi.run_facts import read_facts
+from multivac_rsi.runs import (EIGHT, Console, Glyphs, Palette, card_lines, list_columns, nearest_xterm, put,
                           thousandths, tick_labels, unicode_terminal, xterm_rgb)
 from tests.test_runs_console import Screen, _consoles_closed, plain_run  # noqa: F401 - autouse
 

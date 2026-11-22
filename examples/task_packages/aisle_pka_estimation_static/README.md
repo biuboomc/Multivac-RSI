@@ -2,7 +2,7 @@
 
 The pKa task from **AISLE (AI Scientists' Last Exam)**,
 <https://github.com/MasterAI-EAM/ai-scientists-last-exam> (Apache-2.0), packaged as the first consumer of the
-platform's **image observations** (`src/rsiplat/observations.py`).
+platform's **image observations** (`src/multivac_rsi/observations.py`).
 
 Upstream `tasks/chemistry/pka-estimation` asks an agent to estimate the pKa of an unknown acid-base indicator
 from UV-vis absorption spectra that come back as PNG plots, choosing buffers and indicator volumes under a

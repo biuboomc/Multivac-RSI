@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.containers import LeaseContainers
-from rsiplat.compute.egress import DEFAULT_NO_PROXY, PROXY_VARIABLES, EgressProxy, host_of, merge_environment
+from multivac_rsi.compute.containers import LeaseContainers
+from multivac_rsi.compute.egress import DEFAULT_NO_PROXY, PROXY_VARIABLES, EgressProxy, host_of, merge_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 PROXY = "http://192.0.2.10:3128"  # TEST-NET-1, never a real site address

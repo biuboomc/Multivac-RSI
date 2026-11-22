@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.training import TRAINING_BOOTSTRAP
+from multivac_rsi.training import TRAINING_BOOTSTRAP
 
 #: A tokenizer for the pre-scan: one token per character. See
 #: ``tests/test_training_length_filter.py`` for the same stub's longer form.
@@ -92,7 +92,7 @@ def run_bootstrap(tmp_path, rows, *, max_length, fraction):
     recipe.write_text(json.dumps({"dataset_name": "{input:data}"}), encoding="utf-8")
 
     plan = {
-        "schema_version": "rsiplat.training_plan.v3", "adapter": "probe", "algorithm": "sft",
+        "schema_version": "multivac_rsi.training_plan.v3", "adapter": "probe", "algorithm": "sft",
         "inputs": {name: reference(inputs / name) for name in ("model", "data", "stub")},
         "command": [sys.executable, "-c", COMMAND, "{output}", "{config:recipe}"],
         "lease": {}, "json_inputs": ["recipe"], "python": sys.executable,
@@ -146,7 +146,7 @@ def test_nothing_dropped_leaves_both_on_the_verified_input(tmp_path):
 
 def test_the_note_is_written_where_the_service_fetches_it(tmp_path):
     """/job/training/length_filter.json, which is what _length_filter_note asks the lease for."""
-    from rsiplat.training import _FILTER_NOTE, _FILTERED_DIR
+    from multivac_rsi.training import _FILTER_NOTE, _FILTERED_DIR
 
     completed, _, note, root = run_bootstrap(tmp_path, [SHORT], max_length=64, fraction=0.0)
     assert completed.returncode == 0, completed.stderr[-2000:]

@@ -20,9 +20,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.compute.lease import LeaseState, Role
-from rsiplat.op_definitions import OpDefError, OpDefStore, path_flags, read_definition
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.compute.lease import LeaseState, Role
+from multivac_rsi.op_definitions import OpDefError, OpDefStore, path_flags, read_definition
 from tests.test_adapted_algorithms import HELPER, RUN_SH, Evaluator, services, world  # noqa: F401
 
 SWEEP_PY = r'''
@@ -45,7 +45,7 @@ else:
 pathlib.Path(a.out).write_text(json.dumps(out))
 '''
 
-SWEEP = {"schema_version": "rsiplat.opdef.v1", "name": "flag_sweep", "kind": "script",
+SWEEP = {"schema_version": "multivac_rsi.opdef.v1", "name": "flag_sweep", "kind": "script",
          "files": {"sweep.py": SWEEP_PY}, "entry": "sweep.py", "argv": ["--flag", "-K 6"],
          "inputs": ["candidate"], "outputs": ["candidate", "report"],
          "cpu": 2, "mem_gb": 4, "timeout_s": 600, "max_evaluations": 2,
@@ -90,7 +90,7 @@ def test_a_script_naming_an_evaluator_side_path_is_flagged_and_refused(planted):
 
 def test_a_clean_script_and_a_prose_mention_are_not_flagged():
     assert path_flags(SWEEP) == []
-    prose = {"schema_version": "rsiplat.opdef.v1", "name": "judge", "kind": "prompt",
+    prose = {"schema_version": "multivac_rsi.opdef.v1", "name": "judge", "kind": "prompt",
              "template": "The checker rejected {{input:candidate}}; say why.",
              "inputs": ["candidate"], "outputs": ["why"], "max_tokens": 100,
              "output_schema": {"type": "object", "required": ["why"],
@@ -131,7 +131,7 @@ class FakeCompute:
         self.puts.append((dst, src.sha256))
 
     def exec(self, lease, argv, timeout_s, env=None, *, inactivity_timeout_s=0):
-        from rsiplat.compute.lease import ExecResult
+        from multivac_rsi.compute.lease import ExecResult
         self.execs.append(list(argv))
         if self.fail_exec:
             return ExecResult(exit_code=1, stdout="", stderr="boom", duration_s=0.1)
@@ -157,11 +157,11 @@ class Journal:
 
 
 def _runner(tmp_path, *, fail_exec=False):
-    from rsiplat.script_lease import ScriptLeases
+    from multivac_rsi.script_lease import ScriptLeases
     artifacts = ArtifactStore(tmp_path / "artifacts", object_store=None)
     compute = FakeCompute(tmp_path, artifacts, fail_exec=fail_exec)
     journal = Journal()
-    from rsiplat.spec import strict_role_table
+    from multivac_rsi.spec import strict_role_table
     runner = ScriptLeases(compute, artifacts, image="registry.example/agent-runner:1",
                           run_dir=tmp_path / "run", journal=journal,
                           policy=strict_role_table()[Role.ENV])
@@ -183,7 +183,7 @@ def _scores(name):
 
 
 def test_the_lease_is_cpu_only_offline_and_mounts_nothing_from_the_evaluator(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import script
+    from multivac_rsi.loop_operations.declared import script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
     runner, compute, journal = _runner(tmp_path)
     script(_call(world, tmp_path, ref, runner, evaluate=Evaluator(_scores)))
@@ -205,15 +205,15 @@ def test_the_lease_is_cpu_only_offline_and_mounts_nothing_from_the_evaluator(wor
 
 
 def test_the_env_role_has_no_network_and_no_mounts():
-    from rsiplat.compute.backend import NetworkMode
-    from rsiplat.spec import strict_role_table
+    from multivac_rsi.compute.backend import NetworkMode
+    from multivac_rsi.spec import strict_role_table
     env = strict_role_table()[Role.ENV]
     assert env.network is NetworkMode.NONE and env.ro_mounts == () and env.rw_mounts == ()
     assert env.max_gpu == 0 and env.secret_names == ()
 
 
 def test_a_script_cannot_ask_for_more_than_4_cpu_at_run_time_either(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, script
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, script
     store = OpDefStore(tmp_path / "run/loop/opdefs")
     ref, _ = store.put(REPORT_ONLY, author="L1", round_=1)
     runner, compute, _journal = _runner(tmp_path)
@@ -224,7 +224,7 @@ def test_a_script_cannot_ask_for_more_than_4_cpu_at_run_time_either(world, tmp_p
 
 
 def test_outputs_are_read_back_and_checked_against_the_definition(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, script
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, script
     store = OpDefStore(tmp_path / "run/loop/opdefs")
     ref, _ = store.put(REPORT_ONLY, author="L1", round_=1)
     runner, compute, _journal = _runner(tmp_path)
@@ -245,7 +245,7 @@ def test_outputs_are_read_back_and_checked_against_the_definition(world, tmp_pat
 
 
 def test_a_failed_script_is_refused_and_its_lease_released(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, script
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(REPORT_ONLY, author="L1", round_=1)
     runner, compute, journal = _runner(tmp_path, fail_exec=True)
     with pytest.raises(DeclaredOpRefused, match="exit"):
@@ -255,7 +255,7 @@ def test_a_failed_script_is_refused_and_its_lease_released(world, tmp_path):  # 
 
 
 def test_the_candidate_is_one_file_rewritten_and_staged_like_any_other(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import script
+    from multivac_rsi.loop_operations.declared import script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
     runner, _compute, _journal = _runner(tmp_path)
     out = script(_call(world, tmp_path, ref, runner, evaluate=Evaluator(_scores)))
@@ -268,7 +268,7 @@ def test_the_candidate_is_one_file_rewritten_and_staged_like_any_other(world, tm
 
 
 def test_evaluate_requests_go_through_the_unbilled_level_capped_and_billed_nowhere(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import script
+    from multivac_rsi.loop_operations.declared import script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
     runner, _compute, _journal = _runner(tmp_path)
     evaluator = Evaluator(_scores)
@@ -285,7 +285,7 @@ def test_evaluate_requests_go_through_the_unbilled_level_capped_and_billed_nowhe
 
 
 def test_a_billed_or_undeclared_level_is_refused_before_anything_runs(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, script
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
     for level, levels in (("gate", ("gate", "probe")), ("probe", ("gate",)), (None, ("gate", "probe"))):
         runner, compute, _journal = _runner(tmp_path)
@@ -296,7 +296,7 @@ def test_a_billed_or_undeclared_level_is_refused_before_anything_runs(world, tmp
 
 
 def test_a_level_reported_billed_is_refused_whatever_its_name(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, script
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
     runner, compute, _journal = _runner(tmp_path)
     billed = {"gate": SimpleNamespace(access=SimpleNamespace(billed=True)),
@@ -308,7 +308,7 @@ def test_a_level_reported_billed_is_refused_whatever_its_name(world, tmp_path): 
 
 
 def test_a_run_without_script_leases_refuses_rather_than_running_in_the_controller(world, tmp_path):  # noqa: F811
-    from rsiplat.loop_operations.declared import DeclaredOpRefused, script
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, script
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(REPORT_ONLY, author="L1", round_=1)
     call = _call(world, tmp_path, ref, None, level=None)
     call.pop("script_leases")
@@ -317,16 +317,16 @@ def test_a_run_without_script_leases_refuses_rather_than_running_in_the_controll
 
 
 def test_script_is_a_registered_interpreter_on_the_allow_list():
-    from rsiplat.loop_operations import REGISTERED_OPERATIONS
-    from rsiplat.loop_patch import interpreter_of
-    from rsiplat.op_definitions import INTERPRETERS
+    from multivac_rsi.loop_operations import REGISTERED_OPERATIONS
+    from multivac_rsi.loop_patch import interpreter_of
+    from multivac_rsi.op_definitions import INTERPRETERS
     assert "script" in INTERPRETERS
-    assert REGISTERED_OPERATIONS["script"] == "rsiplat.loop_operations.declared:script"
+    assert REGISTERED_OPERATIONS["script"] == "multivac_rsi.loop_operations.declared:script"
     assert interpreter_of("script") == "script"
 
 
 def test_every_stored_definition_is_reviewed_on_the_journal(tmp_path):
-    from rsiplat.loop_host import store_definitions
+    from multivac_rsi.loop_host import store_definitions
     journal = Journal()
     store = OpDefStore(tmp_path / "opdefs")
     refs = store_definitions(store, journal, {"x": SWEEP}, author="L1", round_=1)
@@ -335,8 +335,8 @@ def test_every_stored_definition_is_reviewed_on_the_journal(tmp_path):
 
 
 def test_the_run_handle_takes_the_env_policy_and_the_run_cpu_cap(tmp_path):
-    from rsiplat.script_lease import for_host
-    from rsiplat.spec import strict_role_table
+    from multivac_rsi.script_lease import for_host
+    from multivac_rsi.spec import strict_role_table
     journal = Journal()
     host = SimpleNamespace(
         host_compute=lambda: "compute", artifacts="artifacts", run_dir=tmp_path,
@@ -356,8 +356,8 @@ def test_the_run_handle_takes_the_env_policy_and_the_run_cpu_cap(tmp_path):
 
 def test_the_script_lease_runs_on_the_run_s_configured_env_image(tmp_path):
     """A package's default_image need not be pullable; the run's lease_images are."""
-    from rsiplat.script_lease import for_host
-    from rsiplat.spec import strict_role_table
+    from multivac_rsi.script_lease import for_host
+    from multivac_rsi.spec import strict_role_table
 
     def host(extra):
         return SimpleNamespace(
@@ -375,8 +375,8 @@ def test_the_lease_outlives_the_evaluations_it_waits_on(world, tmp_path):  # noq
     """The lease is held while the run measures what phase 1 asked for; in
     v02lay-s67 three probe evaluations took ~22 min each, longer than a lease
     sized for the script's own two phases, so phase 2 found its lease gone."""
-    from rsiplat.loop_operations.declared import script
-    from rsiplat.script_lease import EVALUATION_ALLOWANCE_S, READY_TIMEOUT_S
+    from multivac_rsi.loop_operations.declared import script
+    from multivac_rsi.script_lease import EVALUATION_ALLOWANCE_S, READY_TIMEOUT_S
     ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(SWEEP, author="L1", round_=1)
     runner, compute, _journal = _runner(tmp_path)
     script(_call(world, tmp_path, ref, runner, evaluate=Evaluator(_scores)))

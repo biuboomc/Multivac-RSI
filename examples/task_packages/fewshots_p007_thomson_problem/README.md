@@ -27,7 +27,7 @@ in it, so the lease needs no network. `prepare_source.py` downloads nothing.
 ```
 SRC=$RSI_ROOT/source/sources/fewshots_p007_thomson_problem
 python3.12 prepare_source.py --repo /var/tmp/few-shots --out $SRC   # needs Python 3.11+
-python -m rsiplat_evals_solvers.solver_checker finalize $SRC --references $SRC/references.input.json
+python -m multivac_rsi_evals_solvers.solver_checker finalize $SRC --references $SRC/references.input.json
 ```
 
 `finalize` prints the `SHA256SUMS` digest; put it into

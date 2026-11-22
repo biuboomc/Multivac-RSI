@@ -19,14 +19,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import launch_readiness as readiness
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.spec import BudgetSpec
-from rsiplat.task_evaluation import TaskContext
-from rsiplat_evals_solvers import plan_harness_backend as harness_module
-from rsiplat_evals_solvers import plan_weights_backend as weights_module
-from rsiplat_evals_solvers.plan_weights import PlanWeightsEvaluation
+from multivac_rsi import launch_readiness as readiness
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.spec import BudgetSpec
+from multivac_rsi.task_evaluation import TaskContext
+from multivac_rsi_evals_solvers import plan_harness_backend as harness_module
+from multivac_rsi_evals_solvers import plan_weights_backend as weights_module
+from multivac_rsi_evals_solvers.plan_weights import PlanWeightsEvaluation
 from test_plan_harness_evaluation import ROOT, canned, harness, package, source
 from test_solver_checker_evaluation import IMAGE
 
@@ -109,7 +109,7 @@ def authorized(record):
     def authorize(provenance, path):
         record.append((provenance, Path(path).name))
         if not isinstance(provenance, dict):
-            from rsiplat.task_actions import TaskActionError
+            from multivac_rsi.task_actions import TaskActionError
             raise TaskActionError("training artifact provenance is missing")
         return {"job_id": provenance.get("job_id")}
     return authorize
@@ -219,7 +219,7 @@ def test_the_frozen_pristine_reference_is_accepted_at_the_path_it_is_scored_from
 
 
 def test_the_broker_digest_is_the_one_this_backend_expects(tmp_path):
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.monitor import payload_digest
     evaluation = plugin(tmp_path)
     bound(tmp_path, evaluation)
     try:
@@ -311,8 +311,8 @@ def test_the_pristine_base_is_scored_through_the_same_evaluator(tmp_path, monkey
 # -- the candidate's tokens are metered like the Agent's own ------------------------------
 
 def test_the_sessions_reach_the_candidate_through_its_own_metered_proxy(tmp_path, monkeypatch):
-    import rsiplat.driver_proxy as driver_proxy
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.driver_proxy as driver_proxy
+    import multivac_rsi.driver_transport as driver_transport
     scorer = weights_module.PlanWeightsScorer.__new__(weights_module.PlanWeightsScorer)
     journal = SimpleNamespace(append=lambda kind, **fields: None)
     scorer.host = SimpleNamespace(run_dir=tmp_path, trajectory_journal=lambda: journal)
@@ -363,16 +363,16 @@ def test_the_candidates_server_loads_a_cache_manager_that_is_in_its_lease(tmp_pa
     """The 11-19 reviews' first finding, with the OSWorld lane's measurement behind it.
 
     A serving image is a plain vLLM image: naming
-    ``rsiplat.runtime_adapters.triton_atomic`` (what a Driver service's
+    ``multivac_rsi.runtime_adapters.triton_atomic`` (what a Driver service's
     configuration names, because the Driver's lease is given this platform)
     made vLLM exit 1 about 15 s in with ``ModuleNotFoundError: No module named
-    'rsiplat'``. So the compat module travels into the lease as a file and the
-    serving command names it, exactly as ``rsiplat.trainers.trl`` does for a
+    'multivac_rsi'``. So the compat module travels into the lease as a file and the
+    serving command names it, exactly as ``multivac_rsi.trainers.trl`` does for a
     training unit. ``--check-only`` cannot see any of this, which is why it is
     a test.
     """
-    import rsiplat.serve as serve_module
-    from rsiplat_evals_solvers import plan_weights_backend as weights_module
+    import multivac_rsi.serve as serve_module
+    from multivac_rsi_evals_solvers import plan_weights_backend as weights_module
 
     evaluation = plugin(tmp_path, candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8,
                                                     "environment": {"HF_HUB_OFFLINE": "1"}})
@@ -424,11 +424,11 @@ def test_the_fingerprint_covers_the_compat_module_every_lease_receives(tmp_path,
     measured a candidate, and the fingerprint has to move with it -- the GPQA
     profile covers the same file for the same reason.
     """
-    from rsiplat import plugin_trees
-    from rsiplat_evals_solvers.plan_weights_backend import (_SOURCES, plan_weights_fingerprint,
+    from multivac_rsi import plugin_trees
+    from multivac_rsi_evals_solvers.plan_weights_backend import (_SOURCES, plan_weights_fingerprint,
                                                             triton_compat_source)
 
-    name = "rsiplat/runtime_compat/triton_cache.py"
+    name = "multivac_rsi/runtime_compat/triton_cache.py"
     assert name in _SOURCES
     assert triton_compat_source().name == "triton_cache.py"
     protocol = {"suite": "toy plans"}
@@ -459,7 +459,7 @@ def test_a_drivers_reviewed_deployment_bound_cannot_meter_a_served_candidate():
     checked, it was refused only after a GPU lease, a 52 GiB base transfer and
     a vLLM start, on every attempt and on the pristine arm with them.
     """
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     spec = weights_module.candidate_driver_spec(served_name="plan-candidate", base_url="http://127.0.0.1:1/v1",
                                                 image_input=False, timeout_s=600)
     reviewed = {**CANDIDATE_TRANSPORT, "bounds_plugin": "vllm-reviewed-context",
@@ -474,7 +474,7 @@ def test_a_drivers_reviewed_deployment_bound_cannot_meter_a_served_candidate():
 
 def test_the_candidates_bound_really_meters_its_requests():
     """Not just built: the bound counts one session's request against the budget."""
-    from rsiplat.driver_transport import selected_bound_entry
+    from multivac_rsi.driver_transport import selected_bound_entry
     spec = weights_module.candidate_driver_spec(served_name="plan-candidate", base_url="http://127.0.0.1:1/v1",
                                                 image_input=False, timeout_s=600)
     bound = selected_bound_entry("declared-api-limits").load()(driver=spec, max_output_tokens=32768)
@@ -493,7 +493,7 @@ def test_a_bound_that_cannot_admit_the_candidate_is_refused_at_construction(tmp_
     ``--check-plugins`` builds this plugin and never prepares it, so a bound
     built in ``prepare`` would still have failed only at controller start.
     """
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     with pytest.raises(BackendError, match="cannot meter a candidate"):
         plugin(tmp_path, candidate_transport={
             **CANDIDATE_TRANSPORT, "bounds_plugin": "vllm-reviewed-context",
@@ -513,7 +513,7 @@ def test_a_transport_that_cannot_meter_at_all_is_refused_at_construction(tmp_pat
 
 def test_an_adapter_without_training_provenance_is_refused(tmp_path, monkeypatch):
     """A hand-written adapter would otherwise score, and promote, like a trained one."""
-    from rsiplat.evaluation_backend import EvaluationExecutionError
+    from multivac_rsi.evaluation_backend import EvaluationExecutionError
     asked = []
     evaluation = plugin(tmp_path)
     target, _facts, registry = bound(tmp_path, evaluation, authorize=authorized(asked))

@@ -5,13 +5,13 @@ import threading
 
 import pytest
 
-from rsiplat.budget import LedgerKind
-from rsiplat.compute.backend import BackendError, NetworkMode
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
-from rsiplat.compute.session import CommandDenied
-from rsiplat.host import Host
-from rsiplat.spec import ComputeMode
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendError, NetworkMode
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
+from multivac_rsi.compute.session import CommandDenied
+from multivac_rsi.host import Host
+from multivac_rsi.spec import ComputeMode
 
 from conftest import make_task
 
@@ -123,7 +123,7 @@ def test_strict_task_rejected_by_local_backend(strict_task, tmp_path):
 
 
 def test_pinned_gpu_type_mismatch_rejected(fake_backend, tmp_path):
-    from rsiplat.spec import strict_role_table
+    from multivac_rsi.spec import strict_role_table
     task = make_task(strict=True, compute_mode=ComputeMode.JOB)
     roles = strict_role_table(train_gpu=1, gpu_types=("H100",))  # fake backend has A100-80G only
     task = dataclasses.replace(task, roles=roles)
@@ -139,9 +139,9 @@ def test_policy_env_wins_over_agent_env(gpu_host: Host):
     ctx = gpu_host.agent_context()
     lid = ctx.compute.request(_spec(Role.WORKER, gpu=1))
     res = ctx.compute.exec(lid, ["echo"], timeout_s=5,
-                           env={"AGENT_LLM_KEY": "stolen", "RSIPLAT_ROLE": "heval", "MY_VAR": "1", "OPENAI_API_KEY": "x"})
+                           env={"AGENT_LLM_KEY": "stolen", "MULTIVAC_RSI_ROLE": "heval", "MY_VAR": "1", "OPENAI_API_KEY": "x"})
     assert "AGENT_LLM_KEY=sk-agent" in res.stdout      # secret injected by host, agent value ignored
-    assert "RSIPLAT_ROLE=worker" in res.stdout
+    assert "MULTIVAC_RSI_ROLE=worker" in res.stdout
     assert "MY_VAR=1" in res.stdout
     assert "OPENAI_API_KEY" not in res.stdout           # reserved prefix dropped
     ctx.compute.release(lid)
@@ -191,7 +191,7 @@ def test_concurrency_quota(gpu_host: Host):
 
 
 def test_missing_secret_is_infra_failure_not_agent_fault(fake_backend, tmp_path):
-    from rsiplat.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError
     task = make_task(strict=True)
     h = Host.create(task, fake_backend, tmp_path / "r", secrets={})  # AGENT_LLM_KEY not provisioned
     with pytest.raises(BackendError):

@@ -21,7 +21,7 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
 
 下面每个 harness 的变量名都不是各自读各自的了：它们声明在引擎类上
 （`driver_settings` / `driver_defaults` / `driver_required`，见
-`src/rsiplat/runner/cli_glue.py`），由共用的 `driver_setting()` 解析。所以
+`src/multivac_rsi/runner/cli_glue.py`），由共用的 `driver_setting()` 解析。所以
 
 * **run config 里选的驱动优先于进程环境**，而且是跨所有名字的优先——worker 镜像里
   残留的 `RSI_<ENGINE>_MODEL` 不会盖掉这次 run 选的模型。同一来源内部，harness 自己的
@@ -34,7 +34,7 @@ For direct NewAPI from `:full` containers, set `RSI_DISABLE_PROXY=1` (baked miho
   登录、DSH 用内置 deepseek 适配器，都是正当配置。
 * 写进文件的那一份（Codex 的 `config.toml`、OpenCode 的 `opencode.json`、Pi 的
   `models.json`）也是声明的：路径、键、每个值取自哪个设置，见
-  `src/rsiplat/runner/provider_config.py`。文件格式本身由各 CLI 规定，改不了。
+  `src/multivac_rsi/runner/provider_config.py`。文件格式本身由各 CLI 规定，改不了。
 * **凭据永远只写变量名**，不写值——Codex `env_key = "OPENAI_API_KEY"`、OpenCode
   `{env:OPENAI_API_KEY}`、Pi `$OPENAI_API_KEY`。worker 的 workspace 和产物是要收走的，
   写进去的 key 会跟着一起被收走。

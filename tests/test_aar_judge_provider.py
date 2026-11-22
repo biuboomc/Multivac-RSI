@@ -8,8 +8,8 @@ import pytest
 
 def test_bounded_judge_preserves_protocol_and_charges_root_budget(gpu_host,monkeypatch,tmp_path):
     import io
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import configured_model_client
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import configured_model_client
     from test_configured_model_client import selected
     selected(monkeypatch)
     monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','private-fixture-key')
@@ -34,9 +34,9 @@ def test_bounded_judge_preserves_protocol_and_charges_root_budget(gpu_host,monke
 
 def test_missing_bounded_usage_does_not_retry_a_paid_judge_request(gpu_host,monkeypatch):
     import io
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import configured_model_client
-    from rsiplat.driver_requests import DriverUsageUnavailable
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import configured_model_client
+    from multivac_rsi.driver_requests import DriverUsageUnavailable
     from test_configured_model_client import selected
     selected(monkeypatch);monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','fixture-key')
     calls=[]
@@ -54,10 +54,10 @@ def test_missing_bounded_usage_does_not_retry_a_paid_judge_request(gpu_host,monk
 
 def test_shared_token_budget_refuses_judging_before_network(monkeypatch,tmp_path):
     from types import SimpleNamespace
-    from rsiplat.budget import Budget,Ledger,TokenBudgetRejected
-    from rsiplat.spec import BudgetSpec
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.driver_transport import configured_model_client
+    from multivac_rsi.budget import Budget,Ledger,TokenBudgetRejected
+    from multivac_rsi.spec import BudgetSpec
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import configured_model_client
     from test_configured_model_client import selected
     selected(monkeypatch);monkeypatch.setenv('RSI_TEST_AAR_JUDGE_KEY','fixture-key')
     host=SimpleNamespace(budget=Budget(BudgetSpec(wall_s=60,llm_tokens=50),Ledger(tmp_path/'ledger.jsonl')))
@@ -69,9 +69,9 @@ def test_shared_token_budget_refuses_judging_before_network(monkeypatch,tmp_path
         with pytest.raises(TokenBudgetRejected):judge('fixed','rubric')
     assert host.budget.remaining().llm_tokens==50
 
-from rsiplat_evals_aar.aar_judge_provider import (
+from multivac_rsi_evals_aar.aar_judge_provider import (
     AarJudgeProviderSpec, AarOpenAIJudge, VERDICT_SUFFIX)
-from rsiplat_evals_aar.aar_judge_rpc import (
+from multivac_rsi_evals_aar.aar_judge_rpc import (
     AarJudgeMailbox, AarJudgeProtocolError, HostJudgeService, WorkerJudgeClient)
 
 

@@ -19,10 +19,10 @@ import textwrap
 
 import pytest
 
-from rsiplat_evals_frameworks.evalscope import (DISTRIBUTION, EVAL_TYPE, KEY_VARIABLE, REPORT_SCHEMA,
+from multivac_rsi_evals_frameworks.evalscope import (DISTRIBUTION, EVAL_TYPE, KEY_VARIABLE, REPORT_SCHEMA,
                                           EvalscopeAdapter, EvalscopeRuntimeError,
                                           _metric_errors, _metric_label, _report_metrics)
-from rsiplat.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
 
 PINNED = {"pytest": version("pytest")}
 
@@ -143,7 +143,7 @@ def runtime(**extra):
             "dependencies": dict(PINNED),
             "model": "a-served-model",
             "api_url": "https://endpoint.example/v1/chat/completions",
-            "api_key_env": "RSIPLAT_TEST_EVALSCOPE_KEY",
+            "api_key_env": "MULTIVAC_RSI_TEST_EVALSCOPE_KEY",
             "datasets": ["general_qa"],
             "timeout_s": 300}
     body.update(extra)
@@ -406,7 +406,7 @@ def test_a_report_with_no_metrics_is_refused():
 
 # --------------------------------------------------------------- end to end
 def test_one_score_through_the_stub_library(tmp_path, stub_site, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_EVALSCOPE_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_EVALSCOPE_KEY", "sekrit-not-a-real-key")
     built = EvalscopeAdapter.from_target(runtime(
         dependencies={}, limit=3, seed=42,
         generation_config={"max_tokens": 2048},
@@ -431,7 +431,7 @@ def test_one_score_through_the_stub_library(tmp_path, stub_site, monkeypatch):
 
 def test_the_key_reaches_the_child_environment_and_never_the_command_line(
         tmp_path, stub_site, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_EVALSCOPE_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_EVALSCOPE_KEY", "sekrit-not-a-real-key")
     built = EvalscopeAdapter.from_target(runtime(
         dependencies={}, env={"PYTHONPATH": str(stub_site)}))
     run = tmp_path / "run"
@@ -444,7 +444,7 @@ def test_the_key_reaches_the_child_environment_and_never_the_command_line(
 
 
 def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(tmp_path, monkeypatch):
-    monkeypatch.delenv("RSIPLAT_TEST_EVALSCOPE_KEY", raising=False)
+    monkeypatch.delenv("MULTIVAC_RSI_TEST_EVALSCOPE_KEY", raising=False)
     run = tmp_path / "run"
     run.mkdir()
     with pytest.raises(EvalscopeRuntimeError, match="is not set on the Host"):
@@ -452,7 +452,7 @@ def test_a_missing_key_on_the_host_is_refused_before_the_library_runs(tmp_path, 
 
 
 def test_feedback_is_filtered_by_the_policy(tmp_path, stub_site, monkeypatch):
-    monkeypatch.setenv("RSIPLAT_TEST_EVALSCOPE_KEY", "sekrit-not-a-real-key")
+    monkeypatch.setenv("MULTIVAC_RSI_TEST_EVALSCOPE_KEY", "sekrit-not-a-real-key")
     built = EvalscopeAdapter.from_target(runtime(
         dependencies={}, env={"PYTHONPATH": str(stub_site)}))
     run = tmp_path / "run"

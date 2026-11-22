@@ -126,7 +126,7 @@ def test_the_generator_refuses_to_write_an_unsupported_citation(monkeypatch, tmp
     payload = {
         "ts": "2026-01-01T00:00:00Z",
         "generator": "scripts/harness_availability_probe.py",
-        "registry_module": "src/rsiplat/harness_engine.py",
+        "registry_module": "src/multivac_rsi/harness_engine.py",
         "entry_point_group": probe.ENTRY_POINT_GROUP,
         "engines": ["fake"],
         "live_model": "0",
@@ -168,8 +168,8 @@ def test_the_generator_refuses_to_write_an_unsupported_citation(monkeypatch, tmp
 def test_the_document_states_the_proprietary_gate():
     """Naming a non-open-source engine without naming its gate is the old fault."""
     probe = probe_module()
-    from rsiplat.harness_engine import harness_engines
-    from rsiplat.runner.harness import ACCEPTED_PROPRIETARY_ENV
+    from multivac_rsi.harness_engine import harness_engines
+    from multivac_rsi.runner.harness import ACCEPTED_PROPRIETARY_ENV
 
     text = DOC.read_text(encoding="utf-8")
     proprietary = [name for name, engine in harness_engines().items() if not engine.open_source]
@@ -178,7 +178,7 @@ def test_the_document_states_the_proprietary_gate():
         assert name in text
     assert ACCEPTED_PROPRIETARY_ENV in text
     assert "require_open_source" in text
-    assert "src/rsiplat/runner/harness.py" in text
+    assert "src/multivac_rsi/runner/harness.py" in text
     assert probe.check_citations(text, REPO) == ()
 
 
@@ -189,8 +189,8 @@ def test_the_document_names_the_registry_and_no_engine_the_registry_lacks():
     ``harness_engine_names()``: the suite's autouse fixture adds a test double
     to the live registry, and the generator never runs with that fixture.
     """
-    from rsiplat.harness_engine import BUILTIN_ENGINES, ENTRY_POINT_GROUP
-    from rsiplat.plugin_reference import installed
+    from multivac_rsi.harness_engine import BUILTIN_ENGINES, ENTRY_POINT_GROUP
+    from multivac_rsi.plugin_reference import installed
 
     text = DOC.read_text(encoding="utf-8")
     registered = sorted(set(BUILTIN_ENGINES)

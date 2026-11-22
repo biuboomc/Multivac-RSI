@@ -13,13 +13,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import inbound, script_lease
-from rsiplat.compute.lease import LeaseState
-from rsiplat.evaluation_timing import (EVALUATION_OVERHEAD_S, SCRIPT_EVALUATION_ALLOWANCE_S,
+from multivac_rsi import inbound, script_lease
+from multivac_rsi.compute.lease import LeaseState
+from multivac_rsi.evaluation_timing import (EVALUATION_OVERHEAD_S, SCRIPT_EVALUATION_ALLOWANCE_S,
                                        check_allowances, evaluation_overhead_s, package_extra,
                                        script_evaluation_allowance_s)
-from rsiplat.spec import strict_role_table
-from rsiplat.task_setups import configured
+from multivac_rsi.spec import strict_role_table
+from multivac_rsi.task_setups import configured
 
 ROOT = Path(__file__).resolve().parents[1]
 EPFL6 = "epfl_lut6_synthesis_configured"

@@ -5,7 +5,7 @@ question: **who sees what, when, and in what form**. Before it had a name, the a
 task package's stage held the files the Agent could read. An adapter plugin decided that the OSWorld
 model under test gets one screenshot per step. Evaluation feedback chose its own fields.
 
-Code: `src/rsiplat/observation/`. The old name `rsiplat.observations` re-exports it, so existing imports
+Code: `src/multivac_rsi/observation/`. The old name `multivac_rsi.observations` re-exports it, so existing imports
 keep working. How an image in the workspace reaches the driver model and how it is metered is covered in
 [image input](IMAGE_INPUT.md).
 
@@ -15,7 +15,7 @@ keep working. How an image in the workspace reaches the driver model and how it 
 |---|---|---|---|
 | **Source** | A raw observable: a staged file, an environment's per-step screenshot or accessibility tree. It has a modality, an origin and a visibility ceiling (`visible_to`: the roles that may ever read it). | task package, benchmark adapter | `observation/sources.py` |
 | **Channel** | What one role actually perceives: one or more sources, a transform, a delivery and a budget (image count, bytes per image and in total, pixels, history length). | package default; the run may narrow it | `observation/channels.py` |
-| **Transform** | The program that turns a channel's sources into what the role receives. A package's channels run `identity`; a derived channel runs `agent_script`. | registered plugin (`rsiplat.observation_transforms`), or the Agent for a derived channel | `observation/transforms.py` |
+| **Transform** | The program that turns a channel's sources into what the role receives. A package's channels run `identity`; a derived channel runs `agent_script`. | registered plugin (`multivac_rsi.observation_transforms`), or the Agent for a derived channel | `observation/transforms.py` |
 | **Delivery** | How a channel reaches its role: `workspace_file` (the platform stages it), `step_request` (the benchmark adapter puts it into each model request), `session_inline` (the platform gives an evaluated session its instance's files with the opening turn). `tool_result` is reserved. | platform | `observation/delivery.py` |
 | **Capability matrix** | Engine × model × modality, plus request features a model or gateway rejects. The launch preflight is built on it. | engine classes, driver presets, site profile | `observation/capabilities.py` |
 | Sealing | Material no role may hold, recognised by content. | run (`agent.observations.sealed`) | `observation/sealing.py` |
@@ -46,7 +46,7 @@ The two roles follow different rules:
 
 ## How a task declares
 
-`manifest.json` names `"observations": "observations.json"`. The schema is `rsiplat.observations.v1`.
+`manifest.json` names `"observations": "observations.json"`. The schema is `multivac_rsi.observations.v1`.
 A declaration written before roles and sources existed still means what it meant then: each channel is
 an `outer_agent` channel, and its `paths` declare a source under the channel's own id.
 
@@ -101,13 +101,13 @@ instance gets that instance's nine spectra.
 
 `session_inline` is static (no `history`). On the Host, `session_files` checks one instance's matching
 files against the channel's budget before anything leaves it. The worker
-(`rsiplat_evals_harness_support/dsh_harness_worker.py`) places them in the session's own working directory before the
+(`multivac_rsi_evals_harness_support/dsh_harness_worker.py`) places them in the session's own working directory before the
 session starts, and the Host names them in the opening prompt. The session's engine shows each file to its
 model with the engine's image tool, which sends it as an inline image part, as for any image an engine
 reads (see [image input](IMAGE_INPUT.md)). Nothing else in the instance directory is placed: the plugin's
 own prompt allowlist decides which text files the prompt carries.
 
-What each evaluated session did is kept with the evaluation (`rsiplat_evals_harness_support/harness_session_evidence.py`,
+What each evaluated session did is kept with the evaluation (`multivac_rsi_evals_harness_support/harness_session_evidence.py`,
 both `checked_plan_harness` and `rsibench_gpqa_harness`). The worker lists the session's native traces
 (`qNNNN/harness/dsh/profile/sessions/<cwd>/<session>/session.v3.jsonl.zstd` -- DSH names a
 directory for the session's cwd above the session's own) and sums the model usage they record
@@ -186,7 +186,7 @@ every run. It resolves the plan and checks each role against the engine and mode
 
 | Side | Declares | Where |
 |---|---|---|
-| engine | `observation_modalities`: `text`, plus `image` when the engine class names an `image_file_tool` | engine class; listed by `python -m rsiplat.harness_engine` under `observation` |
+| engine | `observation_modalities`: `text`, plus `image` when the engine class names an `image_file_tool` | engine class; listed by `python -m multivac_rsi.harness_engine` under `observation` |
 | engine as configured | `image_tool_removed_by(env)`: the option in the role's own environment that removes the image tool, or nothing | engine class; read with the Agent's `agent.env`, and with an evaluated session's environment as its plugin declares it |
 | engine | `driver_request_features`: what its requests carry (`system_message`, `tool_role`) | `CliHarnessGlue` for the five built-ins |
 | model | `image_input` | `agent.driver.image_input` (driver presets, see [image input](IMAGE_INPUT.md)) |
@@ -271,10 +271,10 @@ annotated image. Code: `observation/derived.py`.
 
 ### Definition
 
-The definition (`rsiplat.observation_channel.v1`) is data:
+The definition (`multivac_rsi.observation_channel.v1`) is data:
 
 ```json
-{"schema_version": "rsiplat.observation_channel.v1",
+{"schema_version": "multivac_rsi.observation_channel.v1",
  "id": "peak_table", "modality": "text", "description": "what the files are",
  "inputs": ["dev_spectra"],
  "transform": {"files": {"main.py": "..."}, "entry": "main.py", "argv": [],
@@ -295,7 +295,7 @@ Field rules:
 
 ### The one path
 
-A definition always travels as a loop patch (`rsiplat.loop_patch.v1`) whose ops are all
+A definition always travels as a loop patch (`multivac_rsi.loop_patch.v1`) whose ops are all
 `{"op": "define_channel", "channel": {...}}`. Its `base_version` is the receiving run's **observation-plan
 digest**, not a loop structure's.
 
@@ -303,22 +303,22 @@ There are two ways to send it:
 
 | Sender | Command | Gate operation |
 |---|---|---|
-| The run's own Agent | `rsiplat observation define --channel <file.json> -m "<why>"`, or `--patch <file.json>` for a whole patch. `--base-version` defaults to the current digest. | `observation.patch` |
-| The layer above | `rsiplat layer commit-patch -m "<why>" --patch <file.json>`. This ends the activation, like any commit. | `layer.commit_patch`, which the lower run receives as `layer_apply_patch` |
+| The run's own Agent | `multivac-rsi observation define --channel <file.json> -m "<why>"`, or `--patch <file.json>` for a whole patch. `--base-version` defaults to the current digest. | `observation.patch` |
+| The layer above | `multivac-rsi layer commit-patch -m "<why>" --patch <file.json>`. This ends the activation, like any commit. | `layer.commit_patch`, which the lower run receives as `layer_apply_patch` |
 
 Both reach `DerivedChannels.install`, the one place a definition is checked.
 
 A patch carries either `define_channel` ops or loop ops, never both. `apply_patch` refuses `define_channel`,
 because a loop structure has no observation plan.
 
-`rsiplat observation status` (gate `observation.status`) shows:
+`multivac-rsi observation status` (gate `observation.status`) shows:
 
 - the plan version and digest;
 - the visible sources;
 - each derived channel and its state (`pending`, `delivered`, `refused`, `failed`, `superseded`);
 - the definition template, the script protocol and the limits.
 
-From above, `rsiplat layer status` carries the same view as `observation`.
+From above, `multivac-rsi layer status` carries the same view as `observation`.
 
 ### What is checked
 
@@ -327,7 +327,7 @@ From above, `rsiplat layer status` carries the same view as `observation`.
 | Patch shape, and `base_version` equal to the current plan digest | `invalid`, `conflict` |
 | Every input is in the receiver's `outer_agent` visible set and is a `workspace_files` source. The reason names the inputs and the visible set. | `not_visible` |
 | A layer's patch names only a strictly lower layer (author `L<k>`, target `< k`). A run's own Agent may define channels only for itself. | `not_allowed` |
-| The script, as an `rsiplat.opdef.v1` definition of kind `script`, passes the closed key set, CPU ≤ 4, `mem_gb`, `timeout_s` and the evaluator-side path scan (`opdef-path-scan`). | `invalid`, `review` |
+| The script, as an `multivac_rsi.opdef.v1` definition of kind `script`, passes the closed key set, CPU ≤ 4, `mem_gb`, `timeout_s` and the evaluator-side path scan (`opdef-path-scan`). | `invalid`, `review` |
 
 Every refusal is journaled as `observation_channel_refused`, with its code and reason. One refused op
 refuses the whole patch, and nothing changes.
@@ -350,7 +350,7 @@ When a new version is recorded:
 
 ### Running the transform
 
-The transform runs in an `env` script lease (`rsiplat.script_lease`) with these limits:
+The transform runs in an `env` script lease (`multivac_rsi.script_lease`) with these limits:
 
 - no GPU;
 - the definition's CPU (≤ 4, and ≤ the run's `max_cpu_per_lease`) and memory;

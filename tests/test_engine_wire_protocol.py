@@ -24,10 +24,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.agent_process import AgentProcessSpec
-from rsiplat.harness_engine import fixed_api_protocol, harness_engine_names
-from rsiplat.runner.engines import CodexHarness
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec
+from multivac_rsi.harness_engine import fixed_api_protocol, harness_engine_names
+from multivac_rsi.runner.engines import CodexHarness
 
 ROOT = Path(__file__).parents[1]
 

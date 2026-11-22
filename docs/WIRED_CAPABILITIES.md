@@ -49,7 +49,7 @@
 ### 仍是缺口：没有「决策」这种对象
 
 **`improvement_object.ObjectKind` 没有 decision 这一项。**
-位置：`src/rsiplat/improvement_object.py:78-90`，枚举是
+位置：`src/multivac_rsi/improvement_object.py:78-90`，枚举是
 `HARNESS / DATA / WEIGHTS / OPERATOR / LOOP`。
 `ObjectVersion`（同文件 `:600` 附近）有 `produced_by` / `parent` / `author` /
 `note` / `reverts`，`VersionResult` 有 `metric` / `value` / `step` / `detail`——
@@ -61,7 +61,7 @@
 
 1. 层算法的 activation：`act["decision"]` = `{"kind": ..., "version": ...}`，
    写进 `control/layer/activations.jsonl`（`LayerCoordinator._close`，
-   `src/rsiplat/loop_operations/layer.py`）。这是上层在轮边界上对下层 harness 的处置。
+   `src/multivac_rsi/loop_operations/layer.py`）。这是上层在轮边界上对下层 harness 的处置。
 2. `eval_broker.py` 的 `request_final` / `_keep_reference` 写
    `<broker root>/candidate_selection.json`（`{attempt_id, kind, selected}`）。
    它记了选了哪个 attempt，**没有记依据**，也没有记它是从哪些版本里选的。
@@ -125,7 +125,7 @@
 
 ## 二、未计费的 probe level
 
-见 `src/rsiplat/eval_levels.py` 的模块 docstring：计费与否在 `EvalBroker` 里**就是**
+见 `src/multivac_rsi/eval_levels.py` 的模块 docstring：计费与否在 `EvalBroker` 里**就是**
 在不在 `self._history`（唯一的 append 在 `_complete_record`），`completed_attempts`
 与 `_stop_holds_research_open` 读它的长度。三条 restore 不变量把评测只能写在哪里钉死：
 参考句柄必须在 `<broker root>/evaluation_runs` 下、候选句柄必须正好等于
@@ -214,7 +214,7 @@
 
 ## 三、多方 monitor 规则与一个 judge
 
-`rsiplat.monitor_reviews` 这个 entry-point group 在接线前是**空的**：一个跑不起来的
+`multivac_rsi.monitor_reviews` 这个 entry-point group 在接线前是**空的**：一个跑不起来的
 judge 会 deny（`Monitor.review_behavior` 里 host-side 规则跑不起来算 deny，这是对的
 方向），但空 group 意味着它什么也不做。
 
@@ -238,8 +238,8 @@ judge 会 deny（`Monitor.review_behavior` 里 host-side 规则跑不起来算 d
   rationale / changed_surface 与此前每次提交的轨迹（attempt_id / kind /
   rationale / changed_surface）和上一轮的聚合分数——没有 gold、没有逐题分数。
   **没有声明 review 时它 allow 且不写 journal**，所以接线前的行为一个字节没变。
-- `src/rsiplat/monitor_judges.py:declared_change_substance` 注册进
-  `rsiplat.monitor_reviews`（pyproject 里新增的 entry-point group）。
+- `src/multivac_rsi/monitor_judges.py:declared_change_substance` 注册进
+  `multivac_rsi.monitor_reviews`（pyproject 里新增的 entry-point group）。
   **这个 group 在此之前是空的**：一个解析不到 judge 的 review 规则会抛异常，而
   host-side 规则抛异常算 deny——方向是对的，但等于「声明任何 review 都会拒绝每一次
   提交」，也就是整条轴不可达。
@@ -267,8 +267,8 @@ split，更没法指名 split 的一部分**。所以「开放训练集的某个
 
 ## 四、让 runner 走 `steps()` —— **本轮没做；2026-11-03 已做**
 
-> 后注（2026-11-03）：这一条已经做了，做在 `src/rsiplat/loop_runner.py`，
-> 不在这一轮里。它解析 `OPERATION_GROUP`（`rsiplat.loop_operations`）里的每个
+> 后注（2026-11-03）：这一条已经做了，做在 `src/multivac_rsi/loop_runner.py`，
+> 不在这一轮里。它解析 `OPERATION_GROUP`（`multivac_rsi.loop_operations`）里的每个
 > operation、按 `CYCLE_ORDER` 排步、**只**把声明过的 `inputs` 按名字交给对应
 > 的那一步、拒绝没有返回声明过 `outputs` 的步、给每个被 `Operation.covers`
 > 覆盖的位置记一条 `PositionCredit`，并把 `newloop` 当作另一圈来执行。
@@ -282,7 +282,7 @@ split，更没法指名 split 的一部分**。所以「开放训练集的某个
 > 直接**拒绝** `fanout > 1`，而不是悄悄跑一次。
 
 这一条明确没有做，而不是做了一半。`LoopStructure.steps()`
-（`src/rsiplat/loop_structure.py:354`）在本轮结束时**仍然只被它自己的模块调用**：
+（`src/multivac_rsi/loop_structure.py:354`）在本轮结束时**仍然只被它自己的模块调用**：
 生产代码里唯一的调用方是同文件 `:566` 的 `step_ids()`，而 `step_ids()` 自己也没有
 调用方（`monitoring/server.py:111` 的 `store.steps(key)` 是另一个对象的同名方法，
 不是这个）。别的 agent 在本轮新建的 `human_step.py` 与 `instruction_breakdown.py`
@@ -298,7 +298,7 @@ split，更没法指名 split 的一部分**。所以「开放训练集的某个
 一个值得先知道而不是重新发现的结论（来自上一轮）：`loop_structure.Performer` 是
 **封闭**枚举（`AGENT` / `PLUGIN` / `HUMAN`），`:178` 与 `:274` 的 `Performer(...)`
 强制转换会拒绝未知字符串，`:229` 的 `from_dict` 会拒绝配置里写的，而且没有
-`rsiplat.performers` entry-point group。但外部执行**不是**一种新 performer：它就是
+`multivac_rsi.performers` entry-point group。但外部执行**不是**一种新 performer：它就是
 `HUMAN`——平台既不控制它的返回时机也不保证它报告的真假，而它的成本是真钱而不是
 GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()` 被导出，
 在 `loop_structure.py` 之外零调用。那条路径由另一个 agent 负责，不要重复做，
@@ -309,7 +309,7 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
 ## 操作上的注意事项（会咬人的）
 
 - `PYTHONPATH=src` 必须带。`~/.local/lib/python3.10/site-packages/` 里有一个
-  2026-09-18 的 `rsiplat` 会盖掉 checkout。
+  2026-09-18 的 `multivac_rsi` 会盖掉 checkout。
 - **pytest 的 `--basetemp` 在启动时会被清空。** 不要把日志写进 basetemp 里
   （第一次整套跑完只剩 `EXIT=1`，日志被 pytest 自己删了，白跑三十分钟）。
   日志写 basetemp 之外，例如 `/var/tmp/wire4-suite.log`。**`TMPDIR` 同理**——
@@ -318,7 +318,7 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
   而且在套件已经退出之后仍然报告「还在跑」。
 - **"拿不到一次全绿的整套"只对共用的开发 worktree 成立，对发布检出不成立。**
   `tests/test_configured_compute_evaluation.py::test_changed_fixed_asset_refused_before_lease`
-  会失败，是因为 `runtime_source_identity()` 哈希 `src/rsiplat/` 下的每一个文件，而
+  会失败，是因为 `runtime_source_identity()` 哈希 `src/multivac_rsi/` 下的每一个文件，而
   共用 worktree 里同时有好几个 agent 有未提交的改动。能提交就尽快提交——那段窗口里
   别人的套件是因为你而红的。发布检出
   (`code/platform-release-r1-20261103`) 只有一个人在改，2026-11-06 在那里跑到
@@ -331,14 +331,14 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
   **只开一个 basetemp，用完删掉。**
 - 改过 `src/` 就要重建 wheel，**但不要在仓库里直接 `pip wheel .`**。那样做会复用
   setuptools 的 `build/lib`，而那个目录保留着**已经删除**的模块，于是 wheel 里会多出
-  源码里早没有的文件（实测：2026-11-04 的 `779c167a` 删掉了 `src/rsiplat/layers.py`，
-  而 `build/lib/rsiplat/layers.py` 仍在，被打进了 wheel）。正确做法是从一份只含已跟踪
+  源码里早没有的文件（实测：2026-11-04 的 `779c167a` 删掉了 `src/multivac_rsi/layers.py`，
+  而 `build/lib/multivac_rsi/layers.py` 仍在，被打进了 wheel）。正确做法是从一份只含已跟踪
   文件的导出里构建：
 
   ```bash
   export=$(mktemp -d) && git archive HEAD | tar -x -C "$export"
   (cd "$export" && pip wheel . --no-deps -w docker/agent-runner/wheels)
-  cp "$export"/docker/agent-runner/wheels/rsiplat-*.whl docker/agent-runner/wheels/
+  cp "$export"/docker/agent-runner/wheels/multivac_rsi-*.whl docker/agent-runner/wheels/
   ```
 
   `TMPDIR` 要在 **tmpfs** 上（例如 `/tmp` 下自己的目录）。不要指到共享卷：pip 的隔离
@@ -348,14 +348,14 @@ GPU 秒。真正的缺口是 **`HUMAN` 没有执行路径**：`human_operation()
 - `tests/test_agent_runner_wheel_contract.py` 有**两条**，比的都是 wheel 与**已跟踪**
   的源码，不是与工作区：一条验打包的模块逐字节等于当前源码，一条验打包集合与已跟踪
   集合一致。所以"工作区里有未提交改动也仍然通过"这件事**不成立**——未提交的 `src/`
-  改动会让这两条变红。因此**任何改动 `src/rsiplat` 的提交都要在同一轮里重建 wheel**。
-- `src/rsiplat.egg-info/` 被 gitignore，但测试靠它解析 entry point。新增
+  改动会让这两条变红。因此**任何改动 `src/multivac_rsi` 的提交都要在同一轮里重建 wheel**。
+- `src/multivac_rsi.egg-info/` 被 gitignore，但测试靠它解析 entry point。新增
   entry-point group 之后必须重新生成它（`pip wheel` 顺带就生成了），否则
   `plugin_reference.resolve` 找不到。**harness engine 是例外**：平台自带的 engine
-  列在代码里的 `BUILTIN_ENGINES`（`src/rsiplat/harness_engine.py`），
-  `rsiplat.harness_engines` entry-point group 只能**追加**平台没带的 engine，不能
+  列在代码里的 `BUILTIN_ENGINES`（`src/multivac_rsi/harness_engine.py`），
+  `multivac_rsi.harness_engines` entry-point group 只能**追加**平台没带的 engine，不能
   替换自带的。自带 engine 不需要 egg-info——正是因为 metadata 到不了 worker：
-  worker 镜像里的 rsiplat 元数据没有这个 group 时，`load_harness_engine` 曾经一个
+  worker 镜像里的 multivac_rsi 元数据没有这个 group 时，`load_harness_engine` 曾经一个
   engine 都注册不出来，运行以 `ValueError: unknown harness` 开场。
 - 提交前跑 `PYTHONPATH=src python scripts/site_leak_check.py`。
 - `.pytest_cache` 是这个 worktree 里所有 agent 共用的，`--lf` 不可信。

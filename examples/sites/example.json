@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.site.v1",
+  "schema_version": "multivac_rsi.site.v1",
   "description": "Template only. Copy to examples/sites/<name>.json (git-ignored) and fill in this deployment's values. Optional rjob_* fields are omitted on purpose: absent means the feature is off, and a template value for one would switch it on with a placeholder. A deployment that must bill carded and 0-card jobs to different quota groups adds rjob_gpu_charged_group (and optionally rjob_gpu_namespace, rjob_gpu_private_machine, rjob_gpu_ssh_namespace); one whose 0-card quota group has no private machines adds rjob_private_machine (\"no\"), without which its 0-card leases match no node and never schedule; a run configuration can set the same names under compute.options instead.",
   "control_host": "10.0.0.10",
   "snapshots_root": "/srv/storage/rsi/source/code",
@@ -15,7 +15,7 @@
   "rjob_gpfs_uri_base": "gpfs://gpfs1/example-user",
   "rjob_direct_ssh_port": 22,
   "credential_files": {
-    "RSI_DRIVER_KEY": "~/.config/rsiplat/driver_key"
+    "RSI_DRIVER_KEY": "~/.config/multivac-rsi/driver_key"
   },
   "controller_profile": "/etc/profile.d/site-env.sh",
   "no_proxy": [
@@ -30,9 +30,9 @@
     "warn_free_bytes": 536870912000
   },
   "values": {
-    "agent_runner_image": "registry.example.org/project/rsiplat-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "aisle_pka_image": "registry.example.org/project/rsiplat-aisle-pka@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "aisle_safety_image": "registry.example.org/project/rsiplat-aisle-safety@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "agent_runner_image": "registry.example.org/project/multivac-rsi-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "aisle_pka_image": "registry.example.org/project/multivac-rsi-aisle-pka@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "aisle_safety_image": "registry.example.org/project/multivac-rsi-aisle-safety@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "rsi_root": "/srv/storage/rsi",
     "llm_gateway": "http://10.0.0.20:3888/v1",
     "registry": "registry.example.org/project",
@@ -54,7 +54,7 @@
     "container_device_namespace": "example-container-namespace",
     "container_device_private_machine": "group",
     "container_device_ssh_namespace": "example-container-ssh-namespace",
-    "container_device_image": "registry.example.org/project/rsiplat-container-device@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "container_device_image": "registry.example.org/project/multivac-rsi-container-device@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "container_device_registry_credential": "/home/operator/.docker/config.json",
     "rjob_avoid_nodes": "example-node-1,example-node-2",
     "base_model_qwen3_8_27b": "/srv/storage/rsi/source/assets/models/models--vendor--example-27b/snapshots/0000000000000000000000000000000000000000",

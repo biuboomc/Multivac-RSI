@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 import pytest
-from rsiplat.runner.dsh_tool_capabilities import standing_tool_patch
+from multivac_rsi.runner.dsh_tool_capabilities import standing_tool_patch
 
 
 def test_standing_tool_selection_and_changed_patch_fail_closed(tmp_path):
@@ -23,7 +23,7 @@ def test_standing_tool_selection_and_changed_patch_fail_closed(tmp_path):
 def test_node_scoped_projection_retains_executor_identity_output_and_denials():
     node = shutil.which('node')
     if not node: pytest.skip('Node runtime unavailable')
-    module = Path(__file__).parents[1]/'src/rsiplat/runner/dsh_tool_capabilities.mjs'
+    module = Path(__file__).parents[1]/'src/multivac_rsi/runner/dsh_tool_capabilities.mjs'
     config = {'mode': 'disabled', 'module_sha256': hashlib.sha256(module.read_bytes()).hexdigest()}
     script = '''
 import {apply} from MODULE;

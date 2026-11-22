@@ -35,14 +35,14 @@ from pathlib import Path
 import time
 import traceback
 
-from rsiplat.candidate import Candidate, CandidateKind
-from rsiplat.compute.backends.rjob_rlaunch import RjobRlaunchBackend
-from rsiplat.host import Host
-from rsiplat.inference_runtime import inference_adapter_from_config
-from rsiplat.site_profile import bind_values, load_site, rjob_options
-from rsiplat.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
+from multivac_rsi.candidate import Candidate, CandidateKind
+from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi.host import Host
+from multivac_rsi.inference_runtime import inference_adapter_from_config
+from multivac_rsi.site_profile import bind_values, load_site, rjob_options
+from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                           dev_open_role_table)
-from rsiplat.training_runtime import training_adapter_from_config
+from multivac_rsi.training_runtime import training_adapter_from_config
 
 
 def arguments():

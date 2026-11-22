@@ -3,13 +3,13 @@ import time
 from dataclasses import asdict
 import pytest
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.operation_record import OperationRecord
-from rsiplat.operation_evidence import OperationEvidence
-from rsiplat.service_receipts import ReceiptCapture
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.compute.lease import Role,LeaseSpec,LeaseRejected
-from rsiplat.compute.backend import BackendObservationError
+from multivac_rsi.host import Host
+from multivac_rsi.operation_record import OperationRecord
+from multivac_rsi.operation_evidence import OperationEvidence
+from multivac_rsi.service_receipts import ReceiptCapture
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.compute.lease import Role,LeaseSpec,LeaseRejected
+from multivac_rsi.compute.backend import BackendObservationError
 from conformance.test_durable_compute_retention import RetainingFixture
 
 

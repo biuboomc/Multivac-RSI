@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.monitor import payload_digest
-from rsiplat_evals_solvers.solver_checker_backend import instance_score
-from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
-from rsiplat.task_evaluation import TaskContext
-from rsiplat_evals_solvers.solver_checker import SolverCheckerEvaluation, reference_values, write_checksums
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.monitor import payload_digest
+from multivac_rsi_evals_solvers.solver_checker_backend import instance_score
+from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from multivac_rsi.task_evaluation import TaskContext
+from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation, reference_values, write_checksums
 
 IMAGE = "registry.example/toy@sha256:" + "0" * 64
 # Toy task: pick item indices whose values reach the target; fewer items is better.

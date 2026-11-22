@@ -57,7 +57,7 @@ def load_profile(name: str) -> dict:
 
 def backend_capabilities():
     """What the evaluation backend accepts: evaluation.json's targets are ``embodied`` / ``agent_harness``."""
-    from rsiplat.evaluation_backend import EvaluationCapabilities
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities
     return EvaluationCapabilities(name=ADAPTER, modalities=frozenset({"embodied"}),
                                   candidate_kinds=frozenset({CANDIDATE_KIND}), feedback_modes=frozenset(FEEDBACK_MODES))
 
@@ -172,7 +172,7 @@ def aggregate(results: Mapping, plan: list[dict]) -> tuple[dict, dict]:
 
 @contextmanager
 def render_lease(compute, unit: Mapping[str, object], network, label: str):
-    from rsiplat.compute.lease import LeaseSpec, Role
+    from multivac_rsi.compute.lease import LeaseSpec, Role
     lease = compute.request_ready(LeaseSpec(Role.HEVAL, str(unit["image"]), int(unit["wall_s"]), gpu=1,
                                             cpu=unit["cpu"], mem_gb=unit["mem_gb"], label=label),
                                   timeout_s=float(unit["ready_timeout_s"]))
@@ -272,7 +272,7 @@ class RoboCasaHarnessAdapter:
         return self.receipts_root / ("reference_receipt_" + split + ".json")
 
     def score(self, candidate, target, *, run_dir: Path):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
         self.prepare(target, run_dir=run_dir)
         context = target.get("execution_context", {})
         reference = isinstance(context, Mapping) and context.get("purpose") == "reference"
@@ -320,13 +320,13 @@ class RoboCasaHarnessAdapter:
 
 
 def candidate_digest(path) -> str:
-    from rsiplat.monitor import payload_digest
+    from multivac_rsi.monitor import payload_digest
     validate_harness(path)
     return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
 
 
 def register_robocasa_evaluation(registry, *, scorer: RoboCasaScorer, fingerprint: str, receipts_root: Path) -> None:
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
     def adapter(target):
         instance = RoboCasaHarnessAdapter(scorer, fingerprint=fingerprint, receipts_root=receipts_root)
@@ -393,19 +393,19 @@ class RoboCasaHarnessEvaluation:
         self.resolver = resolver
 
     def evaluation_capabilities(self):
-        """The registered backend's capabilities, checked before any lease (``rsiplat.evaluation_preflight``)."""
+        """The registered backend's capabilities, checked before any lease (``multivac_rsi.evaluation_preflight``)."""
         return backend_capabilities()
 
     def evaluation_fields(self):
         """The capability fields :meth:`prepare` sets; ``modality`` stays the package's (``embodied``)."""
         return {"adapter": ADAPTER, "candidate_kind": CANDIDATE_KIND, "feedback": self.feedback,
-                "backend_api_version": "rsiplat.evaluation_backend.v1", "execution_mode": "async",
+                "backend_api_version": "multivac_rsi.evaluation_backend.v1", "execution_mode": "async",
                 "required_capabilities": ["asynchronous"]}
 
     def prepare(self, context):
-        from rsiplat.agent_cpu import assert_image_digest_pinned
-        from rsiplat.compute.devices import require_devices
-        from rsiplat.compute.resolver import ComputeBackendResolver
+        from multivac_rsi.agent_cpu import assert_image_digest_pinned
+        from multivac_rsi.compute.devices import require_devices
+        from multivac_rsi.compute.resolver import ComputeBackendResolver
 
         self.unit["image"] = assert_image_digest_pinned(self.unit["image"])
         if self.source not in context.sources:
@@ -466,9 +466,9 @@ class RoboCasaHarnessEvaluation:
                 "harness_contract": "harness.py defines Harness(policy, config) with reset(instruction) and act(observation)"}
 
     def bind(self, context, registry, workspace):
-        from rsiplat.compute.lease import Role
-        from rsiplat.execution_accounting import record_private_scope
-        from rsiplat.host import Host
+        from multivac_rsi.compute.lease import Role
+        from multivac_rsi.execution_accounting import record_private_scope
+        from multivac_rsi.host import Host
 
         task = context.package.task_spec
         roles = dict(task.roles)

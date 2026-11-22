@@ -13,8 +13,8 @@ import json
 
 import pytest
 
-from rsiplat.agent_process import session_report
-from rsiplat.runner.session_liveness import SCHEMA, at_rest, heartbeat_writer
+from multivac_rsi.agent_process import session_report
+from multivac_rsi.runner.session_liveness import SCHEMA, at_rest, heartbeat_writer
 
 
 def test_a_waiting_session_puts_a_line_on_its_own_channel():
@@ -106,9 +106,9 @@ def test_no_hooks_means_no_hook_at_all():
 
 def test_the_runner_installs_a_heartbeat_and_a_snapshot_at_every_rest(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from rsiplat.runner.main import _at_rest_hooks
-    from rsiplat.runner.harness import HarnessCapabilities
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, STREAM_ARCHIVE_REL, TraceSource
+    from multivac_rsi.runner.main import _at_rest_hooks
+    from multivac_rsi.runner.harness import HarnessCapabilities
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, STREAM_ARCHIVE_REL, TraceSource
 
     file = tmp_path / "events.jsonl"
     file.write_text(json.dumps({"event": "sdk_event", "session_id": "one",
@@ -132,8 +132,8 @@ def test_the_runner_installs_a_heartbeat_and_a_snapshot_at_every_rest(tmp_path, 
 @pytest.mark.parametrize("value,expected", [("0", False), ("60", True)])
 def test_the_heartbeat_interval_is_a_run_configured_knob(tmp_path, monkeypatch, value, expected):
     from types import SimpleNamespace
-    from rsiplat.runner.main import _at_rest_hooks
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.runner.main import _at_rest_hooks
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
 
     monkeypatch.setenv("RSI_SESSION_HEARTBEAT_S", value)
     printed = []

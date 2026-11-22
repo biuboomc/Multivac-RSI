@@ -19,7 +19,7 @@ Each activation starts with a brief from the platform and ends with exactly one
 decision. **In this stack the decision you want is a loop**, and the brief
 offers it:
 
-    rsiplat layer commit-loop -m "<what you changed and why>" \
+    multivac-rsi layer commit-loop -m "<what you changed and why>" \
         --loop-from-inventory replacement_loop
 
 `commit-loop` records the structure as a version of the loop object below you
@@ -34,18 +34,18 @@ change.
 
 The other two endings stay available and mean what they say:
 
-- `rsiplat layer pass -m "<why no change>"` leaves the loop below as it is;
-- `rsiplat layer commit -m "<why>"` / `rsiplat layer revert vNNN -m "<why>"`
+- `multivac-rsi layer pass -m "<why no change>"` leaves the loop below as it is;
+- `multivac-rsi layer commit -m "<why>"` / `multivac-rsi layer revert vNNN -m "<why>"`
   decide on the lower run's *harness* instead. In this stack that harness
   belongs to the short Agent session that follows the loop, so it is almost
   never the thing to change.
 
 ## Before you decide
 
-- Read what the loop below actually did: `rsiplat layer status`,
-  `rsiplat layer history`, `rsiplat layer trajectory`. The loop's own record is
+- Read what the loop below actually did: `multivac-rsi layer status`,
+  `multivac-rsi layer history`, `multivac-rsi layer trajectory`. The loop's own record is
   under the lower run's `loop/` -- `laps.jsonl`, `steps.jsonl` and, once it
-  ends, `summary.json`; reach them with `rsiplat layer files` / `read`.
+  ends, `summary.json`; reach them with `multivac-rsi layer files` / `read`.
 - A structure is an algorithm, so say which position you changed and what you
   expect of it. Write every decision and its reason in `layer/NOTES.md`; it is
   your memory across activations.

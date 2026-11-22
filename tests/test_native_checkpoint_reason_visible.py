@@ -10,14 +10,14 @@ runs opted into ``native_checkpoint``.
 
 import json
 
-from rsiplat.monitor import TrajectoryJournal
+from multivac_rsi.monitor import TrajectoryJournal
 
 
 def _finish(tmp_path, *, policy, checkpoint, trace=None, report=None):
     """One ended session, the way every transport ends one."""
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.agent_process import AgentProcessSpec, finish_session
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec, finish_session
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
     journal = TrajectoryJournal(tmp_path / 'monitor_trajectory.jsonl')
     evidence = tmp_path / 'agent_process'
     evidence.mkdir(parents=True, exist_ok=True)
@@ -54,7 +54,7 @@ def test_a_checkpoint_retention_that_failed_says_why_in_the_host_record(tmp_path
 
 def test_an_engine_with_no_checkpoint_export_is_not_a_failure(tmp_path):
     """``not_applicable`` says so plainly; only DSH declares the export."""
-    from rsiplat.harness_engine import CHECKPOINT_NOT_APPLICABLE
+    from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE
     done, journal = _finish(tmp_path, policy='optional', checkpoint={
         'ok': True, 'retained': False, 'status': CHECKPOINT_NOT_APPLICABLE,
         'reason': 'this engine declares no native checkpoint export'})

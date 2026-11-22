@@ -42,15 +42,15 @@ GENERIC_FIELDS = {"schema_version", "description", "tmp_root", "controller_profi
 
 
 #: A checkout with no profile of its own names one here:
-#: ``git config rsiplat.siteprofile /path/to/site.json``. Several are allowed,
+#: ``git config multivac-rsi.siteprofile /path/to/site.json``. Several are allowed,
 #: one per --add. It names a path inside another checkout on this host, which is
 #: how the per-checkout copies came about; the per-machine profile below is what
 #: replaces it.
-PROFILE_CONFIG = "rsiplat.siteprofile"
+PROFILE_CONFIG = "multivac-rsi.siteprofile"
 
 # ------------------------------------------------------- where the profile is
 #
-# Deliberately a copy of the names and the search in ``rsiplat.site_profile``,
+# Deliberately a copy of the names and the search in ``multivac_rsi.site_profile``,
 # because this script has to run with nothing importable: ``install_git_hooks.sh
 # --vendor`` copies it beside the hook, inside the git dir and outside every
 # branch, where there is no ``src`` on the path and the checked-out branch may
@@ -58,12 +58,12 @@ PROFILE_CONFIG = "rsiplat.siteprofile"
 # implementations to the same answers so they cannot drift apart unnoticed.
 
 #: The per-machine directory: the profile, beside the credential files it names.
-CONFIG_DIR_NAME = "rsiplat"
+CONFIG_DIR_NAME = "multivac-rsi"
 PROFILE_FILE = "site.json"
 #: Written by an operator who has decided this machine holds no site values.
 NO_PROFILE_FILE = "no-site-profile"
 #: Names profiles explicitly, os.pathsep-separated; set and empty means "none".
-PROFILE_ENV = "RSIPLAT_SITE_PROFILE"
+PROFILE_ENV = "MULTIVAC_RSI_SITE_PROFILE"
 LEGACY_DIR = "examples/sites"
 FOUND = "found"
 DECLARED_NONE = "declared-none"
@@ -269,7 +269,7 @@ EXAMPLE_PRIVATE = ("10.0.0.", "172.16.0.", "192.168.0.",
 #: Addresses that name no host: loopback, "any", and broadcast.
 NON_HOSTS = ("127.", "0.0.0.0", "255.255.255.255")
 #: A range written with its own canonical prefix length names the range itself,
-#: not a host in it -- ``src/rsiplat/compute/egress.py`` lists exactly these as
+#: not a host in it -- ``src/multivac_rsi/compute/egress.py`` lists exactly these as
 #: the networks that never go through a proxy.
 CANONICAL_RANGES = {
     "0.0.0.0/0", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
@@ -280,7 +280,7 @@ CANONICAL_RANGES = {
 #: Each one needs its reason here, in this one place, or it does not belong.
 ALLOWED_ADDRESSES = {
     # The "which of my addresses would be used to reach the world" idiom in
-    # rsiplat_evals_harbor: a UDP connect that sends no packet, whose target
+    # multivac_rsi_evals_harbor: a UDP connect that sends no packet, whose target
     # only decides which route the kernel consults. Changing it changes which
     # interface a multi-homed worker reports, so it stays as it is.
     "10.255.255.255",
@@ -633,7 +633,7 @@ def main(argv: list[str]) -> int:
     shapes = 0 if history else report_shapes(root, quiet)
     _profiles, state, searched = find_profiles(root)
     if state == UNKNOWN:
-        # Fail closed. This machine has an rsiplat directory, so it was set up as
+        # Fail closed. This machine has a multivac-rsi directory, so it was set up as
         # a deployment, and its profile is not there -- so there are values and
         # this check cannot see them. Reporting the tree clean would be an answer
         # reached by reading nothing, which is what it used to do.

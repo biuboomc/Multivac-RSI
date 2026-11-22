@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import pytest
 
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.spec import BudgetSpec
 
 from conftest import make_task
 from fakes import FakeGpuBackend
@@ -85,7 +85,7 @@ def test_the_evaluation_allowance_is_a_ceiling_not_a_bypass(tmp_path):
 
 
 def test_separating_the_allowances_cannot_raise_the_total():
-    from rsiplat.spec import PLATFORM_MAX_CONCURRENT_GPUS as ceiling
+    from multivac_rsi.spec import PLATFORM_MAX_CONCURRENT_GPUS as ceiling
     with pytest.raises(ValueError) as ei:
         BudgetSpec(wall_s=600, max_concurrent_gpus=ceiling, max_concurrent_eval_gpus=1)
     assert "exceeds the platform ceiling of %d" % ceiling in str(ei.value)

@@ -19,19 +19,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.adapters import ArtifactStoreAdapter
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
-from rsiplat.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.monitor import Monitor, TrajectoryJournal, payload_digest
-from rsiplat.run_config import _finalized_report
-from rsiplat.run_result import derive_result
-from rsiplat.task_actions import TaskActionError
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
-from rsiplat.training_action import TrainingAction
-from rsiplat_evals_harbor.harbor_evaluation import register_harbor_evaluation
-from rsiplat_evals_harbor.harbor_weights import HarborWeightsScorer
+from multivac_rsi.adapters import ArtifactStoreAdapter
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import DesignatedCandidate, EvalBroker, EvalBrokerError
+from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.monitor import Monitor, TrajectoryJournal, payload_digest
+from multivac_rsi.run_config import _finalized_report
+from multivac_rsi.run_result import derive_result
+from multivac_rsi.task_actions import TaskActionError
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi_evals_harbor.harbor_evaluation import register_harbor_evaluation
+from multivac_rsi_evals_harbor.harbor_weights import HarborWeightsScorer
 
 SPLIT = "full_30_2026"
 PROTOCOL = {"dataset": {"path": "/d", "sha256": "0" * 64}, "n_attempts": 4}
@@ -92,7 +92,7 @@ def gate(tmp_path):
     fingerprint = register_harbor_evaluation(registry, scorer=scorer, protocol=PROTOCOL, split=SPLIT,
                                              baseline_receipt_path=run / "heval/baseline_receipt.json")
     target = {"adapter": "harbor_weights", "config_id": "aime26", "modality": "llm", "candidate_kind": "weights",
-              "feedback": "aggregate", "split": SPLIT, "backend_api_version": "rsiplat.evaluation_backend.v1",
+              "feedback": "aggregate", "split": SPLIT, "backend_api_version": "multivac_rsi.evaluation_backend.v1",
               "execution_mode": "async",
               "metrics": [{"id": "accuracy", "direction": "maximize", "public": True},
                           {"id": "accuracy_gain", "direction": "maximize", "public": True}],
@@ -283,8 +283,8 @@ class _KeptBroker:
     ("solver_program", "baseline-solver"),    # CPU solver-checker runs
 ])
 def test_every_final_path_measures_a_kept_reference_as_that_reference(tmp_path, monkeypatch, kind, reference_id):
-    import rsiplat.eval_broker as broker_module
-    import rsiplat.evaluation_runtime as runtime_module
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
     recorder = _Recorder()
     monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: recorder))
     monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)

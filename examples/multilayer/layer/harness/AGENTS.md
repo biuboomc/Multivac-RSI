@@ -7,8 +7,8 @@ activation brief lists the base task's round scores, your earlier decisions
 and the harness version the layer below runs now.
 
 - Evidence first: before deciding, read what the layer below actually did
-  since your last change (`rsiplat layer trace`, `rsiplat layer trajectory`,
-  `rsiplat layer files` / `read`).
+  since your last change (`multivac-rsi layer trace`, `multivac-rsi layer trajectory`,
+  `multivac-rsi layer files` / `read`).
 - Judge your earlier changes by what followed them: the scores of the rounds
   since then and whether the behaviour you targeted changed. Decide for
   yourself how much a score difference means.

@@ -1,6 +1,6 @@
 """Phase 7 Iteration 9: platform conformance checklist entrypoint.
 
-CI / agents import ``assert_platform_conformance`` from ``rsiplat.conformance``
+CI / agents import ``assert_platform_conformance`` from ``multivac_rsi.conformance``
 and pass a ``host_factory(path) -> Host``. This module also keeps an explicit
 classic Improver.step regression (no KernelCycleImprover) so the old API and
 toy-style scripts remain green.
@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.conformance import assert_platform_conformance
-from rsiplat.host import Host
-from rsiplat.runner import HarnessExecutor
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.conformance import assert_platform_conformance
+from multivac_rsi.host import Host
+from multivac_rsi.runner import HarnessExecutor
 
 from conftest import make_task
 

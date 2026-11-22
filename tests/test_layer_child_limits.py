@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.child_runs import ChildLimits
-from rsiplat.task_evaluations.layer import CONFIGURED_CHILD_LIMITS, LayerEvaluation
+from multivac_rsi.child_runs import ChildLimits
+from multivac_rsi.task_evaluations.layer import CONFIGURED_CHILD_LIMITS, LayerEvaluation
 
 ROOT = Path(__file__).parents[1]
 CONFIGS = ROOT / "examples/run_configs"
@@ -64,7 +64,7 @@ def test_the_configurable_set_is_derived_from_child_limits():
 
 def evaluation(**limits):
     """The evaluation with nothing configured but the limits under test."""
-    return LayerEvaluation(base_config={"schema_version": "rsiplat.run_config.v1"},
+    return LayerEvaluation(base_config={"schema_version": "multivac_rsi.run_config.v1"},
                            layers=[{"activation": {"plugin": "schedule"}}],
                            limits=limits or None)
 

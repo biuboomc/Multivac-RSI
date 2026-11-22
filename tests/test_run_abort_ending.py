@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.loop_operations.part_edit import PartEditRefused
+from multivac_rsi.loop_operations.part_edit import PartEditRefused
 
 
 def _host(noted):
@@ -33,7 +33,7 @@ def _setup(completed=0):
 
 
 def test_an_abort_in_the_configured_loop_ends_with_its_stop_type_and_no_session():
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.run_config import _abort_ending
     noted = []
     report = _abort_ending(_host(noted), _setup(), None, error_type="PartEditRefused",
                            failure_stage="configured_loop")
@@ -53,7 +53,7 @@ def test_an_abort_in_the_configured_loop_ends_with_its_stop_type_and_no_session(
                                          ("task_setup", "task_setup_error"),
                                          ("staging", "staging_error")])
 def test_every_stage_before_the_session_says_the_session_never_started(stage, stop):
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.run_config import _abort_ending
     report = _abort_ending(_host([]), _setup(), None, error_type="ValueError", failure_stage=stage)
     assert report["stop"] == stop and report["abort"]["failure_stage"] == stage
     assert report["agent_stop"] == "not_started" and report["abort"]["session_started"] is False
@@ -63,7 +63,7 @@ def test_every_stage_before_the_session_says_the_session_never_started(stage, st
                                          ("evidence", "evidence_retrieval_error"),
                                          ("release", "release_error")])
 def test_an_abort_during_or_after_the_session_says_it_was_cut_off(stage, stop):
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.run_config import _abort_ending
     report = _abort_ending(_host([]), _setup(3), None, error_type="OSError", failure_stage=stage)
     assert report["stop"] == stop
     assert (report["agent_stop"], report["session_stop"]) == ("aborted", stop)
@@ -74,7 +74,7 @@ def test_an_abort_after_the_session_reported_keeps_how_the_session_ended():
     """The session returned and the controller's own work after it failed
     (the final protocol, say): the run stop names that, and the session's own
     stop survives as agent_stop rather than being reported as the run's."""
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.run_config import _abort_ending
     prior = {"ok": True, "stop": "selected", "completed_attempts": 5, "turns": 12}
     report = _abort_ending(_host([]), _setup(9), prior, error_type="TypeError", failure_stage=None)
     assert report["ok"] is False and report["stop"] == "post_session_error"
@@ -86,7 +86,7 @@ def test_an_abort_after_the_session_reported_keeps_how_the_session_ended():
 
 
 def test_an_abort_with_no_stage_and_no_report_says_unknown_rather_than_guessing():
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.run_config import _abort_ending
     report = _abort_ending(_host([]), _setup(), None, error_type="RuntimeError", failure_stage=None)
     assert report["stop"] == "unclassified_error"
     assert report["abort"] == {"failure_stage": None, "error_type": "RuntimeError", "session_started": None}
@@ -94,15 +94,15 @@ def test_an_abort_with_no_stage_and_no_report_says_unknown_rather_than_guessing(
 
 
 def test_an_abort_before_there_is_a_host_never_started_a_session():
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.run_config import _abort_ending
     report = _abort_ending(None, None, None, error_type="ValueError", failure_stage=None)
     assert report["stop"] == "unclassified_error" and report["agent_stop"] == "not_started"
     assert "completed_attempts" not in report
 
 
 def test_the_monitor_result_carries_the_stop_the_abort_and_the_session(tmp_path):
-    from rsiplat.monitoring.runtime import RuntimeObserver
-    from rsiplat.run_config import _abort_ending
+    from multivac_rsi.monitoring.runtime import RuntimeObserver
+    from multivac_rsi.run_config import _abort_ending
     report = _abort_ending(_host([]), _setup(), None, error_type="PartEditRefused",
                            failure_stage="configured_loop")
     # Constructed, not hand-built. This was a ``__new__`` with the four
@@ -134,8 +134,8 @@ def test_the_agent_lease_held_through_a_configured_loop_abort_is_on_the_ledger(g
     """The lease a worker session held when its loop aborted is released and
     accounted on the root ledger, like any other lease."""
     from fakes import TEST_RUNNER_IMAGE
-    from rsiplat.agent_cpu import mark_failure_stage, run_agent_cpu_worker
-    from rsiplat.budget import LedgerKind
+    from multivac_rsi.agent_cpu import mark_failure_stage, run_agent_cpu_worker
+    from multivac_rsi.budget import LedgerKind
 
     held = []
 
@@ -154,8 +154,8 @@ def test_the_agent_lease_held_through_a_configured_loop_abort_is_on_the_ledger(g
 
 
 RSIHUB_LOOP = {
-    "schema_version": "rsiplat.loop_structure.v1",
-    "positions": {"observe": [{"name": "select", "plugin": "select = rsiplat.loop_operations.rsihub:select",
+    "schema_version": "multivac_rsi.loop_structure.v1",
+    "positions": {"observe": [{"name": "select", "plugin": "select = multivac_rsi.loop_operations.rsihub:select",
                                "outputs": ["parent"]}]},
 }
 
@@ -166,8 +166,8 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
     on a package that declares no improvement object."""
     from test_loop_host import total
     from test_run_config import setup_config, worker_settings
-    from rsiplat.run_config import RunConfig, run_from_config
-    from rsiplat.run_facts import verdict
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    from multivac_rsi.run_facts import verdict
 
     path, raw = setup_config(tmp_path)
     raw["agent"].update(transport="compute_worker", worker=worker_settings())
@@ -175,7 +175,7 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
     loop["positions"] = total(loop["positions"])
     raw.update(loop=loop)
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {})
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
     config = RunConfig.load(path)
     started = []
 
@@ -183,7 +183,7 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
         on_ready(host.host_compute(), "lease-loop")
         started.append(True)  # the Agent session would start here
         return {"ok": True, "stop": "agent"}
-    monkeypatch.setattr("rsiplat.agent_worker.run_configured_worker", launch)
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
 
     with pytest.raises(PartEditRefused, match="declared no improvement object"):
         run_from_config(config)
@@ -194,10 +194,10 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
     assert failure["stop"] == "configured_loop_error"
     assert failure["abort"] == {"failure_stage": "configured_loop", "error_type": "PartEditRefused",
                                 "session_started": False,
-                                # The refusal's own text, which platform code wrote (rsiplat.failure_text).
+                                # The refusal's own text, which platform code wrote (multivac_rsi.failure_text).
                                 "error": "this run declared no improvement object, so there is no part to "
                                          "read or change; declare one in the run's improvement objects",
-                                "error_raised_in": "rsiplat.loop_operations.part_edit"}
+                                "error_raised_in": "multivac_rsi.loop_operations.part_edit"}
     assert [frame["function"] for frame in failure["failure_frames"]][-2:] == ["select", "declaration_of"]
     result = json.loads((config.run_dir / "control/monitor_result.json").read_text())
     assert result["ok"] is False and result["stop"] == "configured_loop_error"

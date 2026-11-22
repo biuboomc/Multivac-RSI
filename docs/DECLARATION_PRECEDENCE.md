@@ -1,6 +1,6 @@
 # Precedence between declarations
 
-`src/rsiplat/declarations.py`. Tests: `tests/test_declarations.py`.
+`src/multivac_rsi/declarations.py`. Tests: `tests/test_declarations.py`.
 
 Four parties declare things about a run: the **platform**, the **task**, the
 **algorithm**, and — in unrestricted mode — the **user**. The algorithm has to

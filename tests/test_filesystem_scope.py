@@ -8,12 +8,12 @@ import subprocess
 import pytest
 
 from conftest import make_task
-from rsiplat.compute.backend import BackendError, Mount, NetworkMode, Policy, ResolvedLease
-from rsiplat.compute.backends.docker import DockerSiblingBackend, build_run_argv
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Requester, Role, new_lease_id
-from rsiplat.host import Host
-from rsiplat.spec import RolePolicySpec
+from multivac_rsi.compute.backend import BackendError, Mount, NetworkMode, Policy, ResolvedLease
+from multivac_rsi.compute.backends.docker import DockerSiblingBackend, build_run_argv
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.host import Host
+from multivac_rsi.spec import RolePolicySpec
 
 
 def test_local_backend_rejects_required_filesystem_scope_before_execution(tmp_path):

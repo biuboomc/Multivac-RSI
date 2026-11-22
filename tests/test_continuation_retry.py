@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.harness import HarnessTurnResult
-from rsiplat.runner.own_loop import run_owned_session
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.runner.harness import HarnessTurnResult
+from multivac_rsi.runner.own_loop import run_owned_session
 
 STOP = {'mode': 'attempts', 'min_attempts': 1, 'max_attempts': 3}
 

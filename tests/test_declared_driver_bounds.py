@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.declared_driver_bounds import create
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.declared_driver_bounds import create
 
 
 def driver(**kwargs):
@@ -23,7 +23,7 @@ def request(**changes):
 def test_bound_is_request_bytes_plus_template_allowance_plus_requested_output():
     bound = create(driver=driver(), max_output_tokens=65536)
     caps = bound.capabilities()
-    assert caps["version"] == "rsiplat.driver_bound.v1" and caps["enforced_total_tokens"] is True
+    assert caps["version"] == "multivac_rsi.driver_bound.v1" and caps["enforced_total_tokens"] is True
     assert caps["protocols"] == ["chat_completions"]
     payload = request(max_tokens=4096)
     assert bound.bound_request("/chat/completions", payload) == len(payload) + 1024 + 2 * 32 + 4096
@@ -297,7 +297,7 @@ def test_an_image_refusal_names_the_failed_check_and_never_the_content(url, chec
 
 
 def test_an_oversized_image_is_refused_by_size(monkeypatch):
-    import rsiplat.declared_driver_bounds as module
+    import multivac_rsi.declared_driver_bounds as module
 
     monkeypatch.setattr(module, "_MAX_INLINE_IMAGE_BYTES", 10)
     bound = create(driver=driver(), max_output_tokens=65536)

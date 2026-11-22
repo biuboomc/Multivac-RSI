@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backend import (
+from multivac_rsi.compute.backend import (
     BackendError,
     BackendState,
     Mount,
@@ -14,11 +14,11 @@ from rsiplat.compute.backend import (
     Policy,
     ResolvedLease,
 )
-from rsiplat.compute.backends import available, get_backend
-from rsiplat.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi.compute.backends import available, get_backend
+from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from backend_doubles import declared_only
-from rsiplat.compute.lease import LeaseId, LeaseSpec, Requester, Role, new_lease_id
-from rsiplat.plan_compile import (
+from multivac_rsi.compute.lease import LeaseId, LeaseSpec, Requester, Role, new_lease_id
+from multivac_rsi.plan_compile import (
     ExecutionMedium,
     LogicalCycleIntent,
     MediumUnsupportedError,
@@ -43,7 +43,7 @@ def _req(
         run_id="r",
         policy=Policy(
             network=network,
-            env={"RSIPLAT_TEST": "1"},
+            env={"MULTIVAC_RSI_TEST": "1"},
             mounts=mounts,
             allow_session=allow_session,
         ),
@@ -93,8 +93,8 @@ def test_rjob_provision_exec_copy_destroy(tmp_path: Path):
     _wait_running(b, h)
     r = b.exec(
         h,
-        ["python", "-c", "import os;print(os.environ.get('RSIPLAT_TEST'))"],
-        {"RSIPLAT_TEST": "1"},
+        ["python", "-c", "import os;print(os.environ.get('MULTIVAC_RSI_TEST'))"],
+        {"MULTIVAC_RSI_TEST": "1"},
         30,
     )
     assert r.exit_code == 0 and "1" in r.stdout

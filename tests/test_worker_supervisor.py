@@ -4,10 +4,10 @@ import subprocess
 import sys
 import time
 import pytest
-from rsiplat.compute.execution_admission import DurableExecutionAdmission
-from rsiplat.compute.worker_supervisor import WorkerExecutionSupervisor
-from rsiplat.compute.execution import ExecutionRequest
-from rsiplat.compute.backend import BackendObservationError
+from multivac_rsi.compute.execution_admission import DurableExecutionAdmission
+from multivac_rsi.compute.worker_supervisor import WorkerExecutionSupervisor
+from multivac_rsi.compute.execution import ExecutionRequest
+from multivac_rsi.compute.backend import BackendObservationError
 
 
 @pytest.fixture

@@ -4,12 +4,12 @@ import pytest
 from test_tracked_execution_conformance import TrackingBackend
 from test_configured_training import prepared,plan_for
 from conftest import make_task
-from rsiplat.host import Host
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.candidate import Candidate,CandidateKind
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.compute.lease import Role,LeaseRejected,LeaseSpec
+from multivac_rsi.host import Host
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.candidate import Candidate,CandidateKind
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.compute.lease import Role,LeaseRejected,LeaseSpec
 
 
 def configured_task(task):
@@ -80,7 +80,7 @@ def test_invalid_execution_policy_is_refused(configuration):
 
 def test_long_queue_window_does_not_extend_execution_timeout(monkeypatch):
     from types import SimpleNamespace
-    import rsiplat.compute.readiness as readiness
+    import multivac_rsi.compute.readiness as readiness
     now=[0.0]
     monkeypatch.setattr(readiness.time,'monotonic',lambda:now[0])
     monkeypatch.setattr(readiness.time,'sleep',lambda seconds:now.__setitem__(0,now[0]+seconds))
@@ -102,7 +102,7 @@ def test_long_queue_window_does_not_extend_execution_timeout(monkeypatch):
 
 
 def test_queue_window_expires_without_replacement_request(monkeypatch):
-    import rsiplat.compute.readiness as readiness
+    import multivac_rsi.compute.readiness as readiness
     now=[0.0];observed=[]
     monkeypatch.setattr(readiness.time,'monotonic',lambda:now[0])
     monkeypatch.setattr(readiness.time,'sleep',lambda seconds:now.__setitem__(0,now[0]+seconds))

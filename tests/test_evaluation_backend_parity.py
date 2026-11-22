@@ -10,7 +10,7 @@ a run is already underway.
 That happened: the swebench bridge landed with an ``evaluation`` registration
 and no backend, and nothing noticed because no test compared the two sets.
 """
-from rsiplat.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
 
 #: ``command`` is the generic bridge and ``evaluation_group`` composes others;
 #: both are registered on both sides, so nothing is exempt today.

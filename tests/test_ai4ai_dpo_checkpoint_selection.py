@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat_evals_ai4ai.ai4ai_dpo_score_checkpoints import main
+from multivac_rsi_evals_ai4ai.ai4ai_dpo_score_checkpoints import main
 
 
 def execute(tmp_path, monkeypatch, *, invalid=(), infrastructure=None, scoring_error=None, count=4):

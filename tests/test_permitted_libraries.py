@@ -10,15 +10,15 @@ import hashlib, json, sys
 import pytest
 from conftest import make_task
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.framework_images import verify_run_images
-from rsiplat.host import Host
-from rsiplat.inference_launch import configured_inference_adapters, parse_inference_launch
-from rsiplat.task_actions import TaskActionError
-from rsiplat.training_action import TrainingAction
-from rsiplat.training_launch import (configured_training_adapters, configured_training_policies,
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.framework_images import verify_run_images
+from multivac_rsi.host import Host
+from multivac_rsi.inference_launch import configured_inference_adapters, parse_inference_launch
+from multivac_rsi.task_actions import TaskActionError
+from multivac_rsi.training_action import TrainingAction
+from multivac_rsi.training_launch import (configured_training_adapters, configured_training_policies,
                                      parse_training_launch)
-from rsiplat.training_runtime import default_training_registry
+from multivac_rsi.training_runtime import default_training_registry
 
 
 METHOD = '''import argparse,json,pathlib
@@ -195,7 +195,7 @@ def test_inference_permitted_set_builds_every_configured_library(tmp_path):
     parsed = parse_inference_launch(launch, tmp_path)
     assert [item['adapter_config']['adapter']
             for item in parsed['alternative_adapters']] == ['sglang', 'lmdeploy']
-    from rsiplat.inference_runtime import default_inference_registry
+    from multivac_rsi.inference_runtime import default_inference_registry
     adapters = configured_inference_adapters(parsed, default_inference_registry())
     assert sorted(adapters) == ['lmdeploy', 'sglang', 'vllm_batch']
     assert all(name == adapter.capabilities().name for name, adapter in adapters.items())
@@ -248,7 +248,7 @@ def test_every_permitted_library_is_checked_against_its_own_prepared_image():
 
 
 def test_permitted_adapters_requires_the_default_and_honest_keys():
-    from rsiplat.adapters import permitted_adapters
+    from multivac_rsi.adapters import permitted_adapters
 
     class Fake:
         def __init__(self, name):

@@ -13,15 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat.heval import _contains_gold_leak
-from rsiplat_evals_rsibench.rsibench_gpqa_projection import (
+from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi.heval import _contains_gold_leak
+from multivac_rsi_evals_rsibench.rsibench_gpqa_projection import (
     RSIBENCH_AGENT_VISIBLE_RESULT_FIELDS,
     RSIBENCH_FORBIDDEN_SUBSTRINGS,
     is_rsibench_gpqa_profile,
 )
-from rsiplat.task_package import assert_no_host_leak, load_task_package
+from multivac_rsi.task_package import assert_no_host_leak, load_task_package
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "examples" / "task_packages" / "rsibench_gpqa_diamond"

@@ -1,18 +1,18 @@
 # Reviewed single-sequence driver bounds (pending live acceptance)
 
-This plugin uses the existing `rsiplat.driver_bounds` entry-point API and ships
+This plugin uses the existing `multivac_rsi.driver_bounds` entry-point API and ships
 in the core package. Select `vllm-reviewed-context` in
 `agent.driver_transport.bounds_plugin`. Kernel changes are not needed.
 
 Nothing it checks is particular to a serving library, so its code lives
-neutrally at `rsiplat.driver_services.reviewed_bounds`;
-`rsiplat.driver_services.vllm_bounds` is the import path the entry point names.
+neutrally at `multivac_rsi.driver_services.reviewed_bounds`;
+`multivac_rsi.driver_services.vllm_bounds` is the import path the entry point names.
 The registered name is historical and was deliberately left alone rather than
 renamed or given a synonym; see
 [managed model services](MANAGED_DRIVER_SERVICES.md) for why. Two
-receipt schemas are accepted -- `rsiplat.vllm_context_bound.v1`, which
+receipt schemas are accepted -- `multivac_rsi.vllm_context_bound.v1`, which
 `managed-vllm` has always written and still writes, and
-`rsiplat.reviewed_context_bound.v1`, which a later implementation writes. See
+`multivac_rsi.reviewed_context_bound.v1`, which a later implementation writes. See
 [managed model services](MANAGED_DRIVER_SERVICES.md).
 
 It covers local-serve Chat Completions, one textual chat sequence and ordinary
@@ -42,7 +42,7 @@ receipt digest). The receipt format is:
 
 ```json
 {
-  "schema_version": "rsiplat.vllm_context_bound.v1",
+  "schema_version": "multivac_rsi.vllm_context_bound.v1",
   "base_url": "http://CONTROLLED_SERVICE:8000/v1",
   "model": "local-qwen3-rsi-driver",
   "max_model_len": 262144,

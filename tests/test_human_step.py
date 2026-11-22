@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from rsiplat.evidence_kind import EvidenceKind, EvidenceKindError, kind_of, one_kind
+from multivac_rsi.evidence_kind import EvidenceKind, EvidenceKindError, kind_of, one_kind
 from types import SimpleNamespace
 
-from rsiplat.human_step import (
+from multivac_rsi.human_step import (
     DEFAULT_DEADLINE_S,
     DEFAULT_RE_ASKS,
     DEFAULT_UNRETURNED,
@@ -28,14 +28,14 @@ from rsiplat.human_step import (
     report,
     request_from_operation,
 )
-from rsiplat.improvement_object import (
+from multivac_rsi.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
     PartRole,
     VersionLedger,
 )
-from rsiplat.loop_structure import (
+from multivac_rsi.loop_structure import (
     LoopStructure,
     Operation,
     Performer,

@@ -47,14 +47,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from rsiplat.evidence_kind import (  # noqa: E402
+from multivac_rsi.evidence_kind import (  # noqa: E402
     EvidenceKind,
     EvidenceKindError,
     kind_of,
     mark,
     one_kind,
 )
-from rsiplat.human_step import (  # noqa: E402
+from multivac_rsi.human_step import (  # noqa: E402
     DEFAULT_DEADLINE_S,
     Outcome,
     OutsideDesk,
@@ -62,27 +62,27 @@ from rsiplat.human_step import (  # noqa: E402
     execute_outside_step,
     report,
 )
-from rsiplat.loop_structure import (  # noqa: E402
+from multivac_rsi.loop_structure import (  # noqa: E402
     Performer,
     Position,
     Step,
     agent_operation,
 )
-from rsiplat.improvement_object import (  # noqa: E402
+from multivac_rsi.improvement_object import (  # noqa: E402
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
     PartRole,
     VersionLedger,
 )
-from rsiplat.instruction_breakdown import (  # noqa: E402
+from multivac_rsi.instruction_breakdown import (  # noqa: E402
     FAITHFULNESS_COMPARISONS,
     FAITHFULNESS_UNCHECKED,
     Breakdown,
     front_door_prompt,
     read_breakdown,
 )
-from rsiplat.write_back import (  # noqa: E402
+from multivac_rsi.write_back import (  # noqa: E402
     WriteBackLog,
     WriteBackMode,
     WriteBackTarget,
@@ -226,7 +226,7 @@ def step_three(out: Path, breakdown: Breakdown, journal: Journal) -> None:
     config = out / f"{USAGE}-run-config.json"
     config.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
     checked = subprocess.run(
-        [sys.executable, "-m", "rsiplat.run_config", str(config), "--check"],
+        [sys.executable, "-m", "multivac_rsi.run_config", str(config), "--check"],
         capture_output=True, text=True, cwd=str(ROOT),
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, check=False)
     # Only named keys are kept: a check's full output can carry resolved
@@ -244,7 +244,7 @@ def step_three(out: Path, breakdown: Breakdown, journal: Journal) -> None:
     journal.step(3, "the platform runs its iteration", "ran" if checked.returncode == 0
                  else "not_reached",
                  config=relative(config),
-                 check="rsiplat.run_config --check returned "
+                 check="multivac_rsi.run_config --check returned "
                        f"{checked.returncode}",
                  launched="no: this script asks for no compute and starts no run",
                  note="step 3 is the platform's existing machinery; what is new "

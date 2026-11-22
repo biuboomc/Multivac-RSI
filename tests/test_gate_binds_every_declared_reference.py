@@ -11,12 +11,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.host import Host
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.host import Host
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import FakeEvaluation, _options, _package
 
 

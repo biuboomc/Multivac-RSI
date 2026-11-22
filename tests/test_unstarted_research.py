@@ -2,8 +2,8 @@
 from types import SimpleNamespace
 
 import pytest
-from rsiplat.compute.backend import BackendState
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
+from multivac_rsi.compute.backend import BackendState
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, LeaseState, Role
 
 
 def waiting_lease(host, monkeypatch):

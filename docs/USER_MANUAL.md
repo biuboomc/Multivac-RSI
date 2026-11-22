@@ -18,7 +18,7 @@ device, a library, an algorithm ([the three kinds](REGISTRATIONS.md)).
 the same path as a decision flow with a success test per step, plus three
 scripts that probe a machine, generate a working task bundle, and check one.
 That is a skill for whoever is *operating* the platform; the platform's own
-skills, in `src/rsiplat/runner/skills_data/`, are seeded into a research Agent's
+skills, in `src/multivac_rsi/runner/skills_data/`, are seeded into a research Agent's
 harness profile inside a run, and are a different thing with the same word.
 
 ## How this page relates to the others
@@ -31,7 +31,7 @@ harness profile inside a run, and are a different thing with the same word.
 | [configuration reference](../examples/run_configs/README.md) | every committed example run configuration and what it is for |
 
 Where those two pages give a command, they give the installed form
-(`rsiplat-run`, `rsiplat-monitor`, `pip install -e .[dev]`). This page gives the
+(`multivac-rsi-run`, `multivac-rsi-monitor`, `pip install -e .[dev]`). This page gives the
 module form, which works in a fresh checkout with nothing installed;
 [appendix A](#appendix-a--command-names-with-and-without-an-install) maps them
 one to one. Both are real. For detail beyond this page, follow the links rather
@@ -48,7 +48,7 @@ defects with their symptoms — several of which look exactly like broken code.
 git clone <this repository> && cd <it>
 pip install 'pytest>=8'
 export PYTHONPATH=src
-python3 -m rsiplat.snapshot_metadata .
+python3 -m multivac_rsi.snapshot_metadata .
 python3 -m pytest
 ```
 
@@ -56,11 +56,11 @@ Four things about those five lines.
 
 **The package is run from the checkout, not installed.** `PYTHONPATH=src` is how
 every command on this page finds it. `pip install .` copies the source into
-`site-packages`, after which `import rsiplat` anywhere hits that copy instead of
+`site-packages`, after which `import multivac_rsi` anywhere hits that copy instead of
 your checkout; `pip install -e .[dev]` is fine and additionally gives you the
 console scripts.
 
-**The `snapshot_metadata` line cannot be skipped.** `src/rsiplat.egg-info` is
+**The `snapshot_metadata` line cannot be skipped.** `src/multivac_rsi.egg-info` is
 build output and is git-ignored, so a fresh clone or a fresh worktree does not
 have it. Without it the distribution is invisible to `importlib.metadata`,
 *every* entry-point group resolves to zero entries, and the test suite errors
@@ -97,7 +97,7 @@ Then check a committed configuration. This one needs no site values at all,
 which makes it the right first command on a machine that has nothing set up:
 
 ```bash
-python3 -m rsiplat.run_config examples/run_configs/library_arc_cpu.json --check
+python3 -m multivac_rsi.run_config examples/run_configs/library_arc_cpu.json --check
 ```
 
 ```json
@@ -120,9 +120,9 @@ registries, quota groups, credential paths — live in **one file per machine,
 outside every checkout**:
 
 ```bash
-mkdir -p ~/.config/rsiplat
-cp -n examples/sites/example.json ~/.config/rsiplat/site.json
-chmod 600 ~/.config/rsiplat/site.json
+mkdir -p ~/.config/multivac-rsi
+cp -n examples/sites/example.json ~/.config/multivac-rsi/site.json
+chmod 600 ~/.config/multivac-rsi/site.json
 ```
 
 `-n` is not a nicety. That file is the only copy of those values, and a `cp`
@@ -134,7 +134,7 @@ fields:
 
 | Field | What it is |
 |---|---|
-| `schema_version` | `rsiplat.site.v1` |
+| `schema_version` | `multivac_rsi.site.v1` |
 | `control_host` | the address a worker dials to reach the Gate and the Driver proxy |
 | `snapshots_root` | where read-only source snapshots are archived |
 | `runs_root` | where run directories are written |
@@ -160,7 +160,7 @@ refuses the **entire** profile rather than ignoring that key.
 Check it:
 
 ```bash
-python3 -c "from rsiplat.site_profile import load_site, machine_profile; load_site(machine_profile()); print('site profile loads')"
+python3 -c "from multivac_rsi.site_profile import load_site, machine_profile; load_site(machine_profile()); print('site profile loads')"
 python3 -I scripts/site_leak_check.py
 git status --short examples/sites/
 ```
@@ -170,10 +170,10 @@ nothing: a site file inside the checkout is the pre-2026-11 location, still
 read so that old checkouts keep working, but not a place to create a new one.
 
 On a machine with no deployment values — someone who just cloned the repository
-to run the tests — there is nothing to do: if `~/.config/rsiplat` does not
+to run the tests — there is nothing to do: if `~/.config/multivac-rsi` does not
 exist, the leak check passes. On a machine that *has* that directory but no
 profile, it refuses rather than passing, and
-`touch ~/.config/rsiplat/no-site-profile` is how you state "deliberately none".
+`touch ~/.config/multivac-rsi/no-site-profile` is how you state "deliberately none".
 That marker satisfies the leak check. It does **not** satisfy
 `scripts/launch_example.py`, which reads only whether a profile was found, even
 though its refusal text offers the marker as a third way out.
@@ -257,7 +257,7 @@ with `NetworkMode.NONE`, and manages Host-copied files without that capability.
 
 When your environment is something else — Slurm, Kubernetes, a cloud API, an ssh
 machine pool, an instrument — implement the protocol in
-`src/rsiplat/compute/backend.py`: `capabilities`, `provision`, `status`, `exec`,
+`src/multivac_rsi/compute/backend.py`: `capabilities`, `provision`, `status`, `exec`,
 `copy_in`, `copy_out`, `logs`, `usage`, `destroy`, and optionally
 `open_channel`. The hard rules
 ([contract](ADAPTER_CONTRACT.md), [guide](DEPLOYMENT_GUIDE.md) §4):
@@ -281,7 +281,7 @@ Register it in your own distribution; the platform ships nothing in this group,
 so it needs no change:
 
 ```toml
-[project.entry-points."rsiplat.backends"]
+[project.entry-points."multivac_rsi.backends"]
 my-cluster = "my_package.compute:backend_factory"
 ```
 
@@ -292,7 +292,7 @@ my-cluster = "my_package.compute:backend_factory"
 
 Only the entry points named in `plugins.compute` are imported, a missing or
 ambiguous name fails before import, and a plugin may not take a built-in name.
-In-process registration (`rsiplat.compute.backends.register`) also works, for a
+In-process registration (`multivac_rsi.compute.backends.register`) also works, for a
 test or an embedded host.
 
 Prove it with the conformance tests — provision → status → exec → copy
@@ -317,7 +317,7 @@ automatically.
 ### Devices that are not compute
 
 A compute backend is for things that run commands and move files. Anything else
-goes through its own adapter kind, registered in `rsiplat.adapters` as
+goes through its own adapter kind, registered in `multivac_rsi.adapters` as
 `kind/name` ([registrations](REGISTRATIONS.md),
 [deployment guide](DEPLOYMENT_GUIDE.md) §6):
 
@@ -328,7 +328,7 @@ goes through its own adapter kind, registered in `rsiplat.adapters` as
 | an evaluation system | `evaluation_backend/<name>` | see §4 |
 | artifact storage | `artifact/<name>` | `freeze`, `fingerprint`, `store`, `restore` |
 
-The Agent never calls a device. It asks the gate (`rsiplat lease …`), the request
+The Agent never calls a device. It asks the gate (`multivac-rsi lease …`), the request
 passes permission, budget and capability checks, and only then does something
 run — leaving a record. Evaluation roles (`heval`, `judge`) can never be
 requested by the Agent at all.
@@ -365,7 +365,7 @@ my_task/
 ```
 
 ```bash
-python3 -c "from rsiplat.task_package import load_task_package; print(load_task_package('examples/task_packages/demo_control').agent.to_dict()['package_id'])"
+python3 -c "from multivac_rsi.task_package import load_task_package; print(load_task_package('examples/task_packages/demo_control').agent.to_dict()['package_id'])"
 ```
 
 Two parts of `task_spec.json` decide more than their size suggests. **`roles`**
@@ -393,12 +393,12 @@ likely to be refused.
 
 ### The evaluation configuration
 
-`evaluation.json`, schema `rsiplat.evaluation_config.v1`. The Host reads all of
+`evaluation.json`, schema `multivac_rsi.evaluation_config.v1`. The Host reads all of
 it; the Agent gets `agent_projection()`.
 
 ```json
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "my-task",
   "benchmark": "My benchmark",
   "ownership": "agent_owned",
@@ -535,7 +535,7 @@ no model and running no candidate code. `examples/plugins/user_process` goes
 further, registering both a compute backend and a source-program evaluator.
 
 ```toml
-[project.entry-points."rsiplat.adapters"]
+[project.entry-points."multivac_rsi.adapters"]
 "evaluation_backend/my-evaluator" = "my_package.evaluation:backend_factory"
 ```
 
@@ -568,7 +568,7 @@ Three path rules cause most first-time failures:
 - `{run_dir}` and `{config_dir}` expand inside `compute.options` and
   `task_setup.options`. `{site:NAME}` is bound **only** by
   `scripts/launch_example.py`, so a configuration using it cannot be checked
-  with `python3 -m rsiplat.run_config`.
+  with `python3 -m multivac_rsi.run_config`.
 - `launch_example --config <file>` copies that file into the snapshot as
   `examples/run_configs/caller_config.json`, so a relative `package` resolves
   *inside the snapshot* and the launch refuses with
@@ -625,14 +625,14 @@ Five ship: `claude-code`, `codex`, `dsh`, `opencode`, `pi`. One image carries
 all five.
 
 ```bash
-python3 -m rsiplat.harness_engine
+python3 -m multivac_rsi.harness_engine
 ```
 
 prints the registry: what each one needs in its image, which settings it reads,
 which protocol it defaults to. An id outside it stops the run on its first line
 with `unknown harness 'x'; known open-source adapters: claude-code, codex, dsh,
 opencode, pi`. Another distribution can add an engine through
-`rsiplat.harness_engines`, but may not take a built-in name. Swapping harness
+`multivac_rsi.harness_engines`, but may not take a built-in name. Swapping harness
 is a configuration fragment, not a task change
 ([agent drivers](AGENT_DRIVERS.md), [availability](HARNESS_AVAILABILITY.md)):
 
@@ -714,8 +714,8 @@ backend's `max_gpu_per_lease`. An over-limit lease request is rejected with
 
 ```bash
 export RSI_DRIVER_KEY=...
-python3 -m rsiplat.run_config ~/my-task/run_config.json --check
-python3 -m rsiplat.run_config ~/my-task/run_config.json --check-plugins
+python3 -m multivac_rsi.run_config ~/my-task/run_config.json --check
+python3 -m multivac_rsi.run_config ~/my-task/run_config.json --check-plugins
 python3 scripts/launch_example.py --config ~/my-task/run_config.json my-run-001 --check-only
 python3 scripts/launch_example.py --config ~/my-task/run_config.json my-run-001
 ```
@@ -725,7 +725,7 @@ Before the last line:
 ```bash
 free -m
 df -h <runs_root>
-python3 -m rsiplat.storage status --runs-root <runs_root> --store <store>
+python3 -m multivac_rsi.storage status --runs-root <runs_root> --store <store>
 ```
 
 One controller per layer, so a layered stack needs memory in proportion. Free
@@ -761,16 +761,16 @@ Useful arguments: `--site` for another profile, `--check-only`, `--patch
 Launching a committed example instead of your own file is the same command with
 the example's name in place of `--config`.
 
-`python3 -m rsiplat.run_config <file>` with no flag also starts a run, directly
+`python3 -m multivac_rsi.run_config <file>` with no flag also starts a run, directly
 from the file — no snapshot, no launch record, no site binding. Convenient; it
 gives up the provenance the snapshot provides.
 
 ## 7. Watching a run
 
 ```bash
-python3 -m rsiplat.runs --list      # one table, then exit
-python3 -m rsiplat.runs             # the terminal console
-python3 -m rsiplat.runs --web       # the same facts as a page, loopback only
+python3 -m multivac_rsi.runs --list      # one table, then exit
+python3 -m multivac_rsi.runs             # the terminal console
+python3 -m multivac_rsi.runs --web       # the same facts as a page, loopback only
 ```
 
 Without `--runs-root` these read the site profile's `runs_root`; pointed at a
@@ -783,7 +783,7 @@ lease sessions. A command the Agent asked for with `lease.exec` is handed to the
 backend by `ComputeGateway.exec` and never passes the session that writes a
 `session_cmd` ledger line, so it never appears there: looking for what the Agent
 ran on a console is looking at a screen that will not show it. For that, read
-the activity timeline (§8, `python3 -m rsiplat.activity <run directory>`), which
+the activity timeline (§8, `python3 -m multivac_rsi.activity <run directory>`), which
 also carries the arguments the Agent passed to its tools.
 
 **Treat whatever is on either screen as carrying sensitive material.** That text
@@ -814,7 +814,7 @@ evaluation curves and receipts, the improvement ladder, budget and lease
 observations:
 
 ```bash
-python3 -m rsiplat.monitoring.server --config examples/monitor_config.json \
+python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json \
     --runs-root <runs_root> --port 8765
 ssh -L 8765:127.0.0.1:8765 <control host>
 ```
@@ -840,11 +840,11 @@ each gives away: [deployment guide](DEPLOYMENT_GUIDE.md) §8.1.
 ### Reading what a run did, offline
 
 ```bash
-python3 -m rsiplat.activity <run directory>                  # one summary object
-python3 -m rsiplat.activity --survey <runs_root>              # every run under a root
-python3 -m rsiplat.activity --rows --kind tool <run directory>   # one JSON object per row
-python3 -m rsiplat.activity --rows --show-output <run directory>  # and what the tools returned
-python3 -m rsiplat.activity --inferred <run directory>   # the inferred calls, one JSON object per line
+python3 -m multivac_rsi.activity <run directory>                  # one summary object
+python3 -m multivac_rsi.activity --survey <runs_root>              # every run under a root
+python3 -m multivac_rsi.activity --rows --kind tool <run directory>   # one JSON object per row
+python3 -m multivac_rsi.activity --rows --show-output <run directory>  # and what the tools returned
+python3 -m multivac_rsi.activity --inferred <run directory>   # the inferred calls, one JSON object per line
 ```
 
 No site profile, no key, no running controller: it reads the records a finished
@@ -877,7 +877,7 @@ observe, change or experiment — as judged by a rule table (action-block v3), o
 cannot tell. The summary carries its counts rather than its answers: how many calls were inferred, how
 many were left unknown, and which engines with calls are off. `--inferred` prints the calls themselves,
 one per line, each pointing at its row by `seq` of that same read. It prints them alone: combined with
-`--rows`, `--survey` or `--no-inferred` it refuses with `python -m rsiplat.activity: error: --inferred
+`--rows`, `--survey` or `--no-inferred` it refuses with `python -m multivac_rsi.activity: error: --inferred
 prints the inferred calls alone; not with --rows, --survey or --no-inferred`, exit 2. `--no-inferred`
 leaves inference out. They are inferred, not recorded: no row changes, and a view must draw them apart
 from recorded steps. The rules were checked on a sample before being turned on. Where they cannot tell
@@ -890,7 +890,7 @@ could not be labelled — with the numbers and what they cannot tell, is in
 [activity](ACTIVITY.md#推断上线前核对了什么) under 推断上线前核对了什么.
 
 Two measured behaviours worth knowing before you trust an empty result. A path
-that does not exist refuses — `python -m rsiplat.activity: error: not a
+that does not exist refuses — `python -m multivac_rsi.activity: error: not a
 directory: <path>`, exit 2 — but **a directory that is not a run does not**: it
 exits 0 with `rows: 0` and an empty `unread`, which is indistinguishable from a
 run that did nothing. Check the path before you conclude a run was idle. And the
@@ -924,7 +924,7 @@ happened.
 
 Reclaiming space is deliberately a two-permission, typed-confirmation affair:
 `d` in the terminal console, or `--web-allow-release` for the page, and
-`python3 -m rsiplat.storage release|gc` prints a plan and does nothing without
+`python3 -m multivac_rsi.storage release|gc` prints a plan and does nothing without
 `--apply`. On a shared machine, hand the plan to whoever owns the data rather
 than running it ([storage](STORAGE.md)).
 
@@ -996,18 +996,18 @@ nothing installed; the script form needs `pip install -e .`.
 
 | Module form (this page) | Console script | What it does |
 |---|---|---|
-| `python3 -m rsiplat.run_config` | `rsiplat-run` | check or launch a run configuration |
-| `python3 -m rsiplat.monitoring.server` | `rsiplat-monitor` | the read-only Monitor console |
-| `python3 -m rsiplat.agent_cli` | `rsiplat` | the Agent-side CLI, which talks only to the Host's gate |
-| `python3 -m rsiplat.framework_images` | `rsiplat-images` | prepare configured framework images offline |
-| `python3 -m rsiplat.runs` | — | the runs console, terminal or web |
-| `python3 -m rsiplat.storage` | — | inspect and reclaim run storage |
-| `python3 -m rsiplat.snapshot_metadata` | — | generate the distribution metadata a fresh checkout lacks |
-| `python3 -m rsiplat.harness_engine` | — | print the harness registry |
-| `python3 -m rsiplat.inbound` | — | submit / status / fetch, for calling the platform from your own harness |
-| `python3 -m rsiplat.human_step` | — | answer an improvement-loop step the platform cannot perform |
+| `python3 -m multivac_rsi.run_config` | `multivac-rsi-run` | check or launch a run configuration |
+| `python3 -m multivac_rsi.monitoring.server` | `multivac-rsi-monitor` | the read-only Monitor console |
+| `python3 -m multivac_rsi.agent_cli` | `multivac-rsi` | the Agent-side CLI, which talks only to the Host's gate |
+| `python3 -m multivac_rsi.framework_images` | `multivac-rsi-images` | prepare configured framework images offline |
+| `python3 -m multivac_rsi.runs` | — | the runs console, terminal or web |
+| `python3 -m multivac_rsi.storage` | — | inspect and reclaim run storage |
+| `python3 -m multivac_rsi.snapshot_metadata` | — | generate the distribution metadata a fresh checkout lacks |
+| `python3 -m multivac_rsi.harness_engine` | — | print the harness registry |
+| `python3 -m multivac_rsi.inbound` | — | submit / status / fetch, for calling the platform from your own harness |
+| `python3 -m multivac_rsi.human_step` | — | answer an improvement-loop step the platform cannot perform |
 
-The Agent-side CLI (`rsiplat` / `python3 -m rsiplat.agent_cli`) and the
+The Agent-side CLI (`multivac-rsi` / `python3 -m multivac_rsi.agent_cli`) and the
 operator-side commands are for two different people: the first speaks only to
 the Host's agent gate through `RSI_AGENT_GATE` and never to a scheduler. Mixing
 the two is the single most common misuse.

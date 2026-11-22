@@ -16,10 +16,10 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 
-from rsiplat.agent import AgentContext
-from rsiplat.agent_driver import AgentDriverSpec, OpenAICompatibleDriver, driver_env
-from rsiplat.budget import Budget, Ledger, LedgerKind
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.agent import AgentContext
+from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver, driver_env
+from multivac_rsi.budget import Budget, Ledger, LedgerKind
+from multivac_rsi.spec import BudgetSpec
 
 SECRET = "real-credential-value-7c1e"
 OK = {"choices": [{"message": {"content": "next step"}}],
@@ -245,7 +245,7 @@ def test_unmetered_driver_under_an_agent_budget_records_its_retries(tmp_path, ca
     sleeps = []
     opener = scripted(http_error(502, body=SECRET.encode()), OK)
     llm = AgentContext.wrap_llm(driver(opener, sleeps=sleeps), budget)
-    with caplog.at_level(logging.WARNING, logger="rsiplat.agent_driver"):
+    with caplog.at_level(logging.WARNING, logger="multivac_rsi.agent_driver"):
         assert llm.complete("hello") == "next step"
     (note,) = retries_in(budget.ledger)
     assert note.ref == "llm"

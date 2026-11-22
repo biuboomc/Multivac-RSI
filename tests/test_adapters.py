@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from rsiplat.adapters import (
+from multivac_rsi.adapters import (
     AdapterRegistry,
     ArtifactStoreAdapter,
     EnvironmentAdapterBridge,
     EvaluationReceipt,
     ModelServingAdapterBridge,
 )
-from rsiplat.agent_driver import OpenAICompatibleDriver
-from rsiplat.runner.harness import HarnessAdapterBridge, HarnessCapabilities, HarnessTurnResult
-from rsiplat.artifacts import ArtifactStore
+from multivac_rsi.agent_driver import OpenAICompatibleDriver
+from multivac_rsi.runner.harness import HarnessAdapterBridge, HarnessCapabilities, HarnessTurnResult
+from multivac_rsi.artifacts import ArtifactStore
 
 
 def test_adapter_registry_is_explicit_and_metadata_is_host_side():

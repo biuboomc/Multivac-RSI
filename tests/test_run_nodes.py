@@ -4,16 +4,16 @@ from pathlib import Path
 import time
 
 import pytest
-from rsiplat.budget import Budget, Ledger, LedgerKind
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, LeaseState, Requester, Role, Usage
-from rsiplat.eval_broker import EvalBrokerError
-from rsiplat.host import Host
-from rsiplat import run_nodes
-from rsiplat.run_config import RunConfig, run_from_config
-from rsiplat.spec import BudgetSpec
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.budget import Budget, Ledger, LedgerKind
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseId, LeaseReceipt, LeaseSpec, LeaseState, Requester, Role, Usage
+from multivac_rsi.eval_broker import EvalBrokerError
+from multivac_rsi.host import Host
+from multivac_rsi import run_nodes
+from multivac_rsi.run_config import RunConfig, run_from_config
+from multivac_rsi.spec import BudgetSpec
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import FakeEvaluation, _options, plugin, resolvable  # noqa: F401
 from test_run_config import setup_config, worker_settings
 
@@ -134,7 +134,7 @@ def _package(tmp_path):
 def _run(tmp_path, name, options):
     """A Host with a bound configured setup, as a worker lease leaves it before the Agent starts."""
     from types import SimpleNamespace
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     setup = ConfiguredTaskSetup(**options)
     package = setup.prepare_package(load_task_package(_package(tmp_path)))
     host = Host.from_task_package(package, LocalProcessBackend(tmp_path / ("units-" + name)), tmp_path / name,
@@ -176,7 +176,7 @@ def test_baseline_before_agent_then_adoption_gives_the_same_reference(tmp_path, 
         fork.close()
         fork_setup.close(fork)
     # A resumed fork restores the adopted evaluation like any other.
-    from rsiplat.eval_broker import EvalBroker
+    from multivac_rsi.eval_broker import EvalBroker
     resumed = EvalBroker.open_from_package(fork_package, workroot=fork.run_dir / "agent-child", run_dir=fork.run_dir / "heval",
                                            adapter_registry=fork_setup.registry, resume=True)
     assert resumed.attempt_status({"attempt_id": original["attempt_id"]})["metrics"] == {"score": 0.75}
@@ -243,8 +243,8 @@ def whole_runs(tmp_path, monkeypatch, adopting):
         name = "configured"
         def load(self):
             return ConfiguredTaskSetup
-    monkeypatch.setattr("rsiplat.plugin_reference.metadata.entry_points", lambda: {"rsiplat.task_setups": [Entry()]})
-    monkeypatch.setattr("rsiplat.compute.resolver.ComputeBackendResolver.create",
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {"multivac_rsi.task_setups": [Entry()]})
+    monkeypatch.setattr("multivac_rsi.compute.resolver.ComputeBackendResolver.create",
                         lambda _, raw: Backend(raw["options"]["root"]))
     seen = []
     def launch(host, spec, worker, *, stage_dir, on_ready, continuation=None):
@@ -266,7 +266,7 @@ def whole_runs(tmp_path, monkeypatch, adopting):
             return {"ok": True, "stop": "agent"}
         finally:
             compute.release(lease)
-    monkeypatch.setattr("rsiplat.agent_worker.run_configured_worker", launch)
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
     return seen
 
 
@@ -332,14 +332,14 @@ def test_a_fork_that_would_not_continue_the_same_run_is_refused_before_compute(t
         fork = replace(fork, worker={**dict(fork.worker), "runtime_source_root": "/opt/another-snapshot"})
     def unexpected(*args, **kwargs):
         raise AssertionError("a refused fork must not create compute")
-    monkeypatch.setattr("rsiplat.compute.resolver.ComputeBackendResolver.create", unexpected)
+    monkeypatch.setattr("multivac_rsi.compute.resolver.ComputeBackendResolver.create", unexpected)
     with pytest.raises(ValueError, match=message):
         run_from_config(fork)
     assert not (fork.run_dir / "ledger.jsonl").exists()
 
 
 def test_node_is_skipped_when_it_could_not_be_continued_exactly(tmp_path, monkeypatch, whole_runs):
-    monkeypatch.setattr("rsiplat.storage.free_bytes", lambda path: 1)
+    monkeypatch.setattr("multivac_rsi.storage.free_bytes", lambda path: 1)
     straight = _config(tmp_path, "run-a", storage={"min_free_bytes": 10, "warn_free_bytes": 10})
     assert run_from_config(straight)["ok"] is True
     assert not (straight.run_dir / "control/nodes/startup").exists()
@@ -360,14 +360,14 @@ def test_node_retention_keeps_startup_pinned_and_latest(tmp_path):
 
 
 def test_session_time_counts_lease_startup_and_inherited_node_time(gpu_host, tmp_path, monkeypatch):
-    from rsiplat.agent_cpu import run_agent_cpu_worker
+    from multivac_rsi.agent_cpu import run_agent_cpu_worker
     home = tmp_path / "home"
     home.mkdir()
     backend = gpu_host.backend
     original = backend.exec
     seen = {}
     def capture(handle, argv, env, timeout_s):
-        if "rsiplat.runner.main" in " ".join(argv):
+        if "multivac_rsi.runner.main" in " ".join(argv):
             seen.update(timeout=timeout_s, deadline=float(env["RSI_SESSION_DEADLINE_AT"]))
         return original(handle, argv, env, timeout_s)
     monkeypatch.setattr(backend, "exec", capture)

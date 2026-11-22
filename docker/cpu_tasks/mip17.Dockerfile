@@ -3,9 +3,9 @@
 # its worker leases and the evaluator leases of this task:
 #
 #   sudo docker build -f docker/cpu_tasks/mip17.Dockerfile \
-#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
+#     --build-arg BASE=<registry>/multivac-rsi-agent-runner@sha256:<digest> \
 #     --build-arg http_proxy=<proxy> --build-arg https_proxy=<proxy> \
-#     -t <registry>/rsiplat-cpu-mip17:<tag> docker/cpu_tasks
+#     -t <registry>/multivac-rsi-cpu-mip17:<tag> docker/cpu_tasks
 #
 # Package mirrors are reached through the site proxy at build time only; the
 # run itself has no network.

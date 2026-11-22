@@ -1,7 +1,7 @@
 """Generate a portable user task using installed Compute and Evaluation plugins.
 
 This prepares fixed public inputs and scoring assets, never research candidates
-or follow-up Agent instructions. A real driver is required by rsiplat-run.
+or follow-up Agent instructions. A real driver is required by multivac-rsi-run.
 """
 import argparse
 from importlib import metadata
@@ -11,7 +11,7 @@ import sys
 import uuid
 
 import source_solver_accuracy
-from rsiplat.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
+from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 
 BRIEF = '''Write and improve a source program for the public triangular-number task.
@@ -23,23 +23,23 @@ The evaluator will execute the frozen source as:
 python /job/solver.py /job/inputs.json /job/answers.json
 Choose and implement the algorithm yourself. Do not invoke schedulers directly.
 
-Start by reading .rsi/inventory.json and running rsiplat eval --help in the bash
+Start by reading .rsi/inventory.json and running multivac-rsi eval --help in the bash
 tool. These are real installed platform operations; do not simulate them or
 replace them with a local mock. Write your own source file under this workspace.
-Submit that source, not precomputed answers, with rsiplat eval submit-attempt
+Submit that source, not precomputed answers, with multivac-rsi eval submit-attempt
 --kind code --path <your-source.py> --rationale <your reason> --changed-surface <your change>.
 The fixed evaluator requests a Host HEVAL CPU lease through the selected user
 Compute plugin, transfers your frozen program and public inputs, runs it and
 retrieves its actual output. This is scoring requested by your submission, not
 a Host-authored research method. You may also request role env CPU leases for
-your own public tests using rsiplat lease request/put/exec/get/release.
-Wait for its actual result and read rsiplat eval last-result. Based on that
+your own public tests using multivac-rsi lease request/put/exec/get/release.
+Wait for its actual result and read multivac-rsi eval last-result. Based on that
 feedback, decide and implement a useful second revision or verification of your
 method and submit the next source version. Distinct source versions may have
 identical answers/scores; identical source retries do not count as new attempts.
 Do not invent feedback or append meaningless nonce fields to force an attempt.
 After two completed evaluations, read feedback and explicitly select a completed
-candidate with rsiplat eval request-final --attempt-id <id>. Write your own
+candidate with multivac-rsi eval request-final --attempt-id <id>. Write your own
 continuation state using the runtime protocol if another Agent turn is needed.
 The exact continuation file is .rsi/agent_next.json, containing valid JSON
 {"prompt": "your own next input"} to continue or {"stop": true} to stop.
@@ -65,7 +65,7 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
     if type(max_tokens) is not int or max_tokens < 1:
         raise ValueError('max_tokens must be a positive integer supported by your driver')
     versions = {name: metadata.version(name) for name in
-                ('rsiplat', 'rsiplat-example-json-accuracy', 'rsiplat-example-user-process')}
+                ('multivac_rsi', 'multivac-rsi-example-json-accuracy', 'multivac-rsi-example-user-process')}
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)  # Never overwrite an earlier task/run.
     package = output/'package'; package.mkdir()
@@ -94,11 +94,11 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
         ''.join(f'{name}=={version}\n' for name, version in versions.items()), encoding='utf-8')
     write(package/'manifest.json', {'schema_version': '1.0.0', 'package_id': task_id,
         'task_spec': 'task_spec.json', 'opening_brief': 'opening_brief.md',
-        'evaluation_config': {'schema_version': 'rsiplat.evaluation_config.v1',
+        'evaluation_config': {'schema_version': 'multivac_rsi.evaluation_config.v1',
             'config_id': task_id, 'benchmark': 'User triangular-number example',
             'ownership': 'agent_owned', 'baseline': {'required': False}, 'targets': [{
                 'id': 'triangular', 'adapter': 'source_solver_accuracy',
-                'backend_api_version': 'rsiplat.evaluation_backend.v1',
+                'backend_api_version': 'multivac_rsi.evaluation_backend.v1',
                 'execution_mode': 'async', 'required_capabilities': ['asynchronous'],
                 'modality': 'llm', 'suite': 'user-triangular', 'candidate_kind': 'code',
                 'feedback': 'aggregate', 'metrics': [{'id': 'accuracy', 'direction': 'maximize'}],
@@ -106,7 +106,7 @@ def prepare(output, *, base_url, model, driver_kind='local_serve', max_tokens=12
                     'entrypoint': 'source_solver_accuracy:backend_factory',
                     'dependency_lock': 'requirements-evaluator.txt'}}]}})
     launch = output/'launch.json'
-    write(launch, {'schema_version': 'rsiplat.run_config.v1', 'package': 'package', 'run_dir': 'run',
+    write(launch, {'schema_version': 'multivac_rsi.run_config.v1', 'package': 'package', 'run_dir': 'run',
         'compute': {'backend': 'user-process', 'options': {'root': '{run_dir}/units', 'python': sys.executable}},
         'plugins': {'compute': ['user-process'], 'adapters': ['evaluation_backend.source_solver_accuracy']},
         'agent': {'transport': 'local_process', 'harness': 'dsh', 'timeout_s': 7200,

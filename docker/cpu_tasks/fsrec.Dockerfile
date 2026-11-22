@@ -6,9 +6,9 @@
 # its worker leases and the evaluator leases of this task:
 #
 #   sudo docker build -f docker/cpu_tasks/fsrec.Dockerfile \
-#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
+#     --build-arg BASE=<registry>/multivac-rsi-agent-runner@sha256:<digest> \
 #     --build-arg PIP_PROXY=<proxy> \
-#     -t <registry>/rsiplat-cpu-fsrec:<tag> docker/cpu_tasks
+#     -t <registry>/multivac-rsi-cpu-fsrec:<tag> docker/cpu_tasks
 #
 # PIP_PROXY, not the usual http_proxy build args: the runner image carries its own
 # proxy in ENV, which overrides those, so the working proxy is set on the RUN line

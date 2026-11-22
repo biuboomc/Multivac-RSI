@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rsiplat import outcome_classes
-from rsiplat.run_compare import compare, measurements, outcomes
-from rsiplat.run_facts import receipts, split_reuse
-from rsiplat.run_result import _held_out, _Paths
-from rsiplat.runs import Console
+from multivac_rsi import outcome_classes
+from multivac_rsi.run_compare import compare, measurements, outcomes
+from multivac_rsi.run_facts import receipts, split_reuse
+from multivac_rsi.run_result import _held_out, _Paths
+from multivac_rsi.runs import Console
 
 from test_runs_console import loop_run, whole_lap, write
 
@@ -75,7 +75,7 @@ def test_both_compare_views_carry_the_counts_and_neither_changes_the_curves(tmp_
     assert "how the measured items came out" in text
     assert "held-out: over 1 of 2 receipts: 3 items: 2 scored, 1 timeout" in text
     assert "held-out: the one receipt does not report outcome classes (unclassified)" in text
-    page = (Path(__file__).resolve().parents[1] / "src/rsiplat/runs_web.py").read_text(encoding="utf-8")
+    page = (Path(__file__).resolve().parents[1] / "src/multivac_rsi/runs_web.py").read_text(encoding="utf-8")
     assert "how the measured items came out" in page and "o.final_line" in page
 
 
@@ -150,10 +150,10 @@ def test_both_consoles_say_it_above_the_receipts(tmp_path):
     runs, store = tmp_path / "runs", tmp_path / "store"
     store.mkdir(parents=True)
     run = _aime_like(runs, "aime-a")
-    from rsiplat.run_facts import read_facts
+    from multivac_rsi.run_facts import read_facts
     lines = Console(runs, store, quiet_s=0.0).measured_display(read_facts(run), 200)
     assert lines[0] == ("held-out split full_30_2026 is the split the run practised on:"
                         " the final score is a practice score, not a held-out one", "warn")
-    page = (Path(__file__).resolve().parents[1] / "src/rsiplat/runs_web.py").read_text(encoding="utf-8")
+    page = (Path(__file__).resolve().parents[1] / "src/multivac_rsi/runs_web.py").read_text(encoding="utf-8")
     assert "measuredPanel(data.receipts, data.split_reuse)" in page
     assert all("split" in row for row in receipts(run))

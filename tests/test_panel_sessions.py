@@ -4,7 +4,7 @@ The claim a multi-agent algorithm makes is about **what each of its sessions
 did**, so what is asserted here is the two records that make that claim
 checkable afterwards, and the one thing that must stay untrue of it:
 
-* every seat is opened through :meth:`rsiplat.agent._MeteredLLM.session`, and
+* every seat is opened through :meth:`multivac_rsi.agent._MeteredLLM.session`, and
   its charges and its provider errors land in the ledger under its own
   ``llm/<name>`` ref -- never the bare ``llm`` that four hundred rows of one
   name cannot answer a question about;
@@ -13,7 +13,7 @@ checkable afterwards, and the one thing that must stay untrue of it:
   submission would measure the same numbers and attribute nothing;
 * the sessions **share one budget**. Three seats buy no more inference than
   one. The handles are the same wrapping the Agent's own handle gets, over the
-  same :class:`~rsiplat.budget.Budget` object and the same ledger.
+  same :class:`~multivac_rsi.budget.Budget` object and the same ledger.
 
 Beside those, the order: the baseline is measured on the unbilled level
 *before* any seat proposes and every seat is shown the figures it returned, and
@@ -34,18 +34,18 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.agent import AgentContext
-from rsiplat.budget import Budget, BudgetSpec, Ledger, LedgerKind
-from rsiplat.improvement_object import (
+from multivac_rsi.agent import AgentContext
+from multivac_rsi.budget import Budget, BudgetSpec, Ledger, LedgerKind
+from multivac_rsi.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
     PartRole,
     VersionLedger,
 )
-from rsiplat.loop_operations import panel
-from rsiplat.loop_operations.part_edit import PartEditRefused, STAGED_DIGESTS
-from rsiplat.loop_structure import Position, parse_declared_loop
+from multivac_rsi.loop_operations import panel
+from multivac_rsi.loop_operations.part_edit import PartEditRefused, STAGED_DIGESTS
+from multivac_rsi.loop_structure import Position, parse_declared_loop
 
 REPO = Path(__file__).resolve().parents[1]
 CONFIG = REPO / "examples" / "run_configs" / "val_epfl6_panel.json"
@@ -231,7 +231,7 @@ def test_the_published_config_declares_all_six_and_seats_a_real_panel():
     assert structure.agent_positions == (), (
         "this arm exists to measure the panel, so the Agent is declared nowhere")
     operation = structure.at(Position.CHANGE)[0]
-    assert operation.plugin.endswith("rsiplat.loop_operations.panel:deliberate")
+    assert operation.plugin.endswith("multivac_rsi.loop_operations.panel:deliberate")
     # The two positions nobody is declared at are accounted for by covers,
     # which is what keeps "empty" from meaning both *nobody is here* and
     # *this is being done from somewhere else*.
@@ -402,7 +402,7 @@ def test_a_seats_rationale_becomes_that_seats_own_method_row(world):
     this" answerable after the run, and what one batched submission would
     reduce to a single row saying only "the panel".
     """
-    from rsiplat.monitor import MethodSubmission, Monitor
+    from multivac_rsi.monitor import MethodSubmission, Monitor
 
     _, _, evaluator = three_seat_run(world)
     journal = Journal()

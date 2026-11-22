@@ -7,14 +7,14 @@ from conftest import make_task
 from test_configured_training import prepared,plan_for
 from test_trl_training import prepared as trl_prepared,plan_for as trl_plan_for
 from test_durable_compute_retention import RetainingFixture
-from rsiplat.host import Host
-from rsiplat.operation_evidence import OperationEvidence
-from rsiplat.operation_execution_recovery import OperationExecutionRecovery
-from rsiplat.compute.lease import LeaseSpec,Role,LeaseRejected
-from rsiplat.training import TRAINING_BOOTSTRAP,prepare_training_request
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.compute.execution import ExecutionObservation
-from rsiplat.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
+from multivac_rsi.host import Host
+from multivac_rsi.operation_evidence import OperationEvidence
+from multivac_rsi.operation_execution_recovery import OperationExecutionRecovery
+from multivac_rsi.compute.lease import LeaseSpec,Role,LeaseRejected
+from multivac_rsi.training import TRAINING_BOOTSTRAP,prepare_training_request
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.compute.execution import ExecutionObservation
+from multivac_rsi.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
 
 
 def prepare(host,kind,payload,inputs):
@@ -207,7 +207,7 @@ def test_the_count_lands_in_the_field_a_run_s_own_files_carry(trl_prepared, tmp_
     """
     from types import SimpleNamespace
 
-    from rsiplat.training_action import TrainingAction
+    from multivac_rsi.training_action import TrainingAction
 
     previous, adapter, refs, _ = trl_prepared
     plan = trl_plan_for(previous, adapter, refs)
@@ -239,7 +239,7 @@ def test_the_field_the_receipt_reads_is_one_a_rename_cannot_hide():
     """
     import dataclasses
 
-    from rsiplat.services import TrainResult
+    from multivac_rsi.services import TrainResult
 
     fields = {field.name: field for field in dataclasses.fields(TrainResult)}
     assert "data_filter" in fields, (
@@ -263,7 +263,7 @@ def test_a_failed_job_carries_the_count_that_explains_it(trl_prepared, tmp_path)
     import json as _json
     from types import SimpleNamespace
 
-    from rsiplat.training_action import TrainingAction
+    from multivac_rsi.training_action import TrainingAction
 
     previous, adapter, refs, _ = trl_prepared
     plan = trl_plan_for(previous, adapter, refs)
@@ -305,7 +305,7 @@ def test_a_job_whose_plan_declared_no_filter_carries_no_such_field(trl_prepared)
     """Absent, not zero: a job that measured nothing must not claim it dropped nothing."""
     from types import SimpleNamespace
 
-    from rsiplat.training_action import TrainingAction
+    from multivac_rsi.training_action import TrainingAction
 
     previous, adapter, refs, _ = trl_prepared
     plan = trl_plan_for(previous, adapter, refs)
@@ -325,8 +325,8 @@ def test_a_restored_job_carries_the_count_its_state_file_still_holds(trl_prepare
     write that absence back over it. The field would be gone, from a file that
     had it, with nothing failing.
     """
-    from rsiplat.training_action import TrainingAction
-    from rsiplat.training import TrainingRecipePolicy
+    from multivac_rsi.training_action import TrainingAction
+    from multivac_rsi.training import TrainingRecipePolicy
     from test_trl_training import RECIPE
 
     previous, adapter, refs, _ = trl_prepared
@@ -359,8 +359,8 @@ def test_a_restored_job_carries_the_count_its_state_file_still_holds(trl_prepare
 
 def test_a_restored_job_that_never_had_a_count_still_has_none(trl_prepared):
     """Absent stays absent: a restore must not invent a filter that never ran."""
-    from rsiplat.training_action import TrainingAction
-    from rsiplat.training import TrainingRecipePolicy
+    from multivac_rsi.training_action import TrainingAction
+    from multivac_rsi.training import TrainingRecipePolicy
     from test_trl_training import RECIPE
 
     previous, adapter, refs, _ = trl_prepared

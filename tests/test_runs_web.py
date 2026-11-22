@@ -10,14 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat import runs_web
-from rsiplat.runs_web import PAGE, Catalog, describe, serve
-from rsiplat.run_facts import read_facts
+from multivac_rsi import runs_web
+from multivac_rsi.runs_web import PAGE, Catalog, describe, serve
+from multivac_rsi.run_facts import read_facts
 
 
 @pytest.fixture(autouse=True)
 def _private_cache(tmp_path, monkeypatch):
-    """A size scan holds a lock in the console's cache directory (rsiplat.runs.lock_path); a test's goes
+    """A size scan holds a lock in the console's cache directory (multivac_rsi.runs.lock_path); a test's goes
     in its own temporary folder, not in the home directory of whoever runs the suite."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
 
@@ -76,7 +76,7 @@ def fetch(url: str, payload=None, *, header: bool = True):
     if payload is not None:
         request.add_header("Content-Type", "application/json")
         if header:
-            request.add_header("X-Rsiplat-Console", "1")
+            request.add_header("X-Multivac-Rsi-Console", "1")
         request.data = json.dumps(payload).encode()
     def decode(status, body):
         try:
@@ -124,7 +124,7 @@ def test_a_listing_served_before_the_summary_lands_says_so(tmp_path, monkeypatch
     with runs enough to matter. ``summarised`` separates them, and the page
     now prints an ellipsis in every column the summary fills.
     """
-    from rsiplat import run_facts
+    from multivac_rsi import run_facts
 
     a_run(tmp_path / "runs")
     (tmp_path / "store").mkdir()
@@ -299,7 +299,7 @@ def test_describe_reports_the_same_facts_the_terminal_console_shows(tmp_path):
 def test_the_page_has_a_pill_for_every_state_a_run_can_be_listed_in():
     """The pill's class is the state word. A word with no rule of its own was
     drawn like any other, which is how ``finished`` came to look like success."""
-    from rsiplat.run_facts import STATE_INK
+    from multivac_rsi.run_facts import STATE_INK
 
     for word in STATE_INK:
         assert f".pill.{word}" in PAGE, word
@@ -517,7 +517,7 @@ def test_waiting_arrives_collapsed_so_a_decision_is_not_pushed_out_of_view(tmp_p
     rows = [{"ts": "2026-11-07T14:00:00Z", "event": "layer_activation_closed", "ok": True,
              "decision": "apply", "round": 1}]
     rows += [{"ts": "2026-11-07T14:00:01Z", "event": "layer.await", "ok": True,
-              "schema": "rsiplat.monitor.trajectory.v1"} for _ in range(400)]
+              "schema": "multivac_rsi.monitor.trajectory.v1"} for _ in range(400)]
     rows += [{"ts": "2026-11-07T23:00:00Z", "event": "child_run_finished", "ok": True,
               "returncode": 0, "state": "completed"}]
     (run / "monitor_trajectory.jsonl").write_text(
@@ -565,7 +565,7 @@ def test_the_detail_carries_every_charge_and_the_leases_the_ledger_records(servi
 
 # --- the loop, and what the run measured ------------------------------------
 
-SCHEMA = "rsiplat.monitor.trajectory.v1"
+SCHEMA = "multivac_rsi.monitor.trajectory.v1"
 
 
 def with_a_loop(root: Path, name: str = "web-loop") -> Path:
@@ -675,7 +675,7 @@ def test_the_loop_and_receipt_panels_ask_the_host_what_a_field_is(service):
     axis label and by the attempts list -- and a blanket search would pass only
     by accident of which names happen to collide.
     """
-    from rsiplat.run_facts import SCALE, STEPPED
+    from multivac_rsi.run_facts import SCALE, STEPPED
     panels = PAGE.split("function loopPanel(")[1].split("function drawDetail(")[0]
     assert "s.about" in panels and "r.scale" in panels
     for name in STEPPED + SCALE:
@@ -694,7 +694,7 @@ def test_the_storage_view_reports_the_volume_without_walking_it(service):
     """``storage status`` reads every file to attribute bytes to runs; this does
     not, because the number an operator reclaims against is the free space and
     that must not be behind a walk that takes minutes."""
-    from rsiplat import storage
+    from multivac_rsi import storage
 
     status, payload = fetch(service.url + "api/storage")
     assert status == 200, payload
@@ -829,8 +829,8 @@ def test_a_child_id_never_builds_a_path_by_itself(tmp_path):
 
 def _ask_on_the_desk(run, step="deploy-and-measure"):
     """Put one open outside request under a run, where a loop puts it."""
-    from rsiplat.human_step import EvidenceKind, OutsideRequest, desk_for_run
-    from rsiplat.loop_structure import Performer
+    from multivac_rsi.human_step import EvidenceKind, OutsideRequest, desk_for_run
+    from multivac_rsi.loop_structure import Performer
     desk_for_run(run).open(OutsideRequest(
         step=step, operation="evaluate", performer=Performer.HUMAN,
         asks="run the candidate against the live fleet and report p95",
@@ -864,7 +864,7 @@ def test_a_read_only_page_may_read_the_desk_but_not_answer_it(tmp_path):
         status, body = fetch(running.url + "api/desk",
                              {"run": "waiting", "step": "deploy-and-measure", "value": 1.0})
         assert status == 403 and "web-allow-desk" in body["error"]
-        from rsiplat.human_step import pending_for_run
+        from multivac_rsi.human_step import pending_for_run
         assert len(pending_for_run(run)) == 1
     finally:
         running.stop()
@@ -872,7 +872,7 @@ def test_a_read_only_page_may_read_the_desk_but_not_answer_it(tmp_path):
 
 def test_the_page_answers_an_outside_step_and_the_run_stops_waiting(tmp_path):
     """The hole this closes: a console could watch a run ask and not reply."""
-    from rsiplat.human_step import desk_for_run, pending_for_run
+    from multivac_rsi.human_step import desk_for_run, pending_for_run
     run = a_run(tmp_path / "runs", "waiting")
     _ask_on_the_desk(run)
     running = serve(tmp_path / "runs", tmp_path / "store", allow_desk=True)
@@ -891,7 +891,7 @@ def test_the_page_answers_an_outside_step_and_the_run_stops_waiting(tmp_path):
 
 
 def test_the_page_may_decline_a_request_too(tmp_path):
-    from rsiplat.human_step import desk_for_run, pending_for_run
+    from multivac_rsi.human_step import desk_for_run, pending_for_run
     run = a_run(tmp_path / "runs", "waiting")
     _ask_on_the_desk(run)
     running = serve(tmp_path / "runs", tmp_path / "store", allow_desk=True)
@@ -1021,7 +1021,7 @@ def test_the_journal_shows_a_row_whose_fields_the_narrative_has_no_name_for(tmp_
     run = a_run(tmp_path / "runs", "web-steps")
     (run / "monitor_trajectory.jsonl").write_text(json.dumps(
         {"ts": "2026-11-06T03:07:44Z", "event": "monitor_rules_layered",
-         "schema": "rsiplat.monitor.trajectory.v1", "declarations": 10,
+         "schema": "multivac_rsi.monitor.trajectory.v1", "declarations": 10,
          "forbid_patterns": 9, "sources": ["task", "user"],
          "required_submission_fields": ["rationale", "changed_surface"]}) + "\n",
         encoding="utf-8")
@@ -1071,7 +1071,7 @@ def test_a_launch_can_continue_a_generation_or_start_from_a_recorded_node(tmp_pa
     """``scripts/launch_example.py`` takes --parent-run and --from-node, and
     ``run_control.launch`` has always passed both on. The page sent neither, so
     a continuation could be started from a terminal and not from a browser."""
-    from rsiplat import run_control
+    from multivac_rsi import run_control
 
     seen = {}
 
@@ -1096,7 +1096,7 @@ def test_a_launch_can_continue_a_generation_or_start_from_a_recorded_node(tmp_pa
 
 
 def test_the_launcher_is_told_which_runs_have_a_node_to_start_from(tmp_path):
-    from rsiplat.run_nodes import NODES_DIR
+    from multivac_rsi.run_nodes import NODES_DIR
 
     run = a_run(tmp_path / "runs")
     node = run / NODES_DIR / "node-7"
@@ -1121,7 +1121,7 @@ def test_the_launcher_is_told_which_runs_have_a_node_to_start_from(tmp_path):
 
 
 def a_node(run: Path, node_id: str = "node-7", **extra) -> Path:
-    from rsiplat.run_nodes import NODES_DIR
+    from multivac_rsi.run_nodes import NODES_DIR
 
     node = run / NODES_DIR / node_id
     node.mkdir(parents=True)
@@ -1189,7 +1189,7 @@ def test_the_detail_lists_the_nodes_a_run_recorded(tmp_path):
 
 
 def test_a_recorded_node_is_pinned_and_unpinned_through_the_same_route(tmp_path):
-    from rsiplat.run_nodes import PIN
+    from multivac_rsi.run_nodes import PIN
 
     run = a_run(tmp_path / "runs")
     node = a_node(run)
@@ -1251,8 +1251,8 @@ def test_a_read_only_console_does_not_pin_or_unpin_anything(tmp_path):
     with no rights printed "read-only" and still wrote the pin marker into the
     run directory for whoever clicked, and removed one the same way -- and an
     unpin is what lets a later release take the run."""
-    from rsiplat import storage
-    from rsiplat.run_nodes import PIN
+    from multivac_rsi import storage
+    from multivac_rsi.run_nodes import PIN
 
     run = a_run(tmp_path / "runs")
     node = a_node(run)
@@ -1349,7 +1349,7 @@ def test_a_page_stop_records_who_stopped_and_the_run_reads_as_stopped(tmp_path, 
     (records / "controller.json").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
     site = {"runs_root": str(tmp_path / "runs"), "records_root": str(tmp_path / "records")}
     sent = []
-    monkeypatch.setattr("rsiplat.run_control.os.kill", lambda pid, sig: sent.append(sig))
+    monkeypatch.setattr("multivac_rsi.run_control.os.kill", lambda pid, sig: sent.append(sig))
     running = serve(tmp_path / "runs", tmp_path / "store", cache=tmp_path / "sizes.json",
                     allow_launch=True)
     monkeypatch.setattr(running.catalog, "site", lambda: (tmp_path / "site.json", site))

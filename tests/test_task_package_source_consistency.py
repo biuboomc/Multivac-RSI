@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from rsiplat_evals_solvers.solver_checker import is_bytecode
+from multivac_rsi_evals_solvers.solver_checker import is_bytecode
 
 ROOT = Path(__file__).parents[1]
 PACKAGES = ROOT / "examples" / "task_packages"

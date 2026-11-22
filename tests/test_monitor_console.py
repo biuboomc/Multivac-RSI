@@ -12,10 +12,10 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from rsiplat.monitoring.runtime import RuntimeObserver
-from rsiplat.monitoring.server import create_server
-from rsiplat.monitoring.store import RunStore
-from rsiplat.runner.trace_evidence import AgentEvidenceSpec, TraceSource, export_native_trace, validate_native_trace
+from multivac_rsi.monitoring.runtime import RuntimeObserver
+from multivac_rsi.monitoring.server import create_server
+from multivac_rsi.monitoring.store import RunStore
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, TraceSource, export_native_trace, validate_native_trace
 
 
 def put(path, value):

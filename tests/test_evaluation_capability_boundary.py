@@ -2,12 +2,12 @@
 import pytest
 
 from fakes import IdleEvaluationBackend
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.eval_config import from_mapping as evaluation_config
-from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
-from rsiplat.evaluation_runtime import evaluation_backend_from_config
-from rsiplat.run_intent import from_mapping as run_intent
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.eval_config import from_mapping as evaluation_config
+from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+from multivac_rsi.run_intent import from_mapping as run_intent
 from test_run_intent import _raw
 
 
@@ -89,7 +89,7 @@ def test_direct_injection_does_not_bypass_backend_contract(tmp_path, backend):
 
 
 @pytest.mark.parametrize('declaration', [{'execution_mode': 'async'}, {'required_capabilities': ['asynchronous']},
-    {'backend_api_version': 'rsiplat.evaluation_backend.v1'}, {'feedback': 'per_item'}])
+    {'backend_api_version': 'multivac_rsi.evaluation_backend.v1'}, {'feedback': 'per_item'}])
 def test_direct_scorer_cannot_bypass_lifecycle_or_feedback_requirements(tmp_path, declaration):
     class Scorer:
         def score(self, *args, **kwargs): pytest.fail('unsupported requirements must not score')

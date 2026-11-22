@@ -56,8 +56,8 @@ stages = {
     "record": [absorb["record"]],
 }
 config["loop"] = {
-    "schema_version": "rsiplat.loop_structure.v1",
-    "note": "stage-named, so rsiplat.loop_structure.from_stages decides every "
+    "schema_version": "multivac_rsi.loop_structure.v1",
+    "note": "stage-named, so multivac_rsi.loop_structure.from_stages decides every "
             "position the nine stages reach, through RSIHUB_STAGE_POSITIONS. "
             "Nothing is hand-placed. The two positions no stage name reaches "
             "are declared in the position vocabulary beside the stages, with "

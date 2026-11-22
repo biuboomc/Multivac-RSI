@@ -6,10 +6,10 @@ import pytest
 
 from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 
-from rsiplat.agent_gate import AgentGateHandler
-from rsiplat.compute.client import ComputeClient
-from rsiplat.compute.lease import Requester
-from rsiplat.host import Host
+from multivac_rsi.agent_gate import AgentGateHandler
+from multivac_rsi.compute.client import ComputeClient
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.host import Host
 
 from conftest import make_task
 

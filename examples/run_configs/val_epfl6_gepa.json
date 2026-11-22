@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.run_config.v1",
+  "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/epfl_lut6_synthesis",
   "run_dir": "{site:rsi_root}/runs/val-epfl6-gepa-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
@@ -162,7 +162,7 @@
           "candidate_kind": "solver_program",
           "source": "/workspace/mount_space/solver",
           "scratch": "/workspace/mount_space/scratch",
-          "submission": "rsiplat eval submit-attempt --kind solver_program --path solver --async"
+          "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
         }
       },
       "workspace": {
@@ -190,7 +190,7 @@
       },
       "monitor_rules": {
         "user": {
-          "schema_version": "rsiplat.monitor_rules.v1",
+          "schema_version": "multivac_rsi.monitor_rules.v1",
           "reviews": [
             {
               "name": "declared-change-substance",
@@ -205,7 +205,7 @@
       },
       "invocation_levels": [
         {
-          "schema_version": "rsiplat.eval_levels.v1",
+          "schema_version": "multivac_rsi.eval_levels.v1",
           "name": "probe",
           "receipt_root": "probe_evaluation",
           "openness": {
@@ -249,7 +249,7 @@
     }
   },
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "rounds": 4,
     "driver": {
       "kind": "openai_compatible",
@@ -266,7 +266,7 @@
       "observe": [
         {
           "name": "pareto_select",
-          "plugin": "pareto_select = rsiplat.loop_operations.gepa:pareto_select",
+          "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select",
           "outputs": [
             "parent",
             "frontier"
@@ -280,7 +280,7 @@
         },
         {
           "name": "rollout",
-          "plugin": "rollout = rsiplat.loop_operations.gepa:rollout",
+          "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout",
           "inputs": [
             "parent"
           ],
@@ -301,7 +301,7 @@
       "change": [
         {
           "name": "reflect_mutate",
-          "plugin": "reflect_mutate = rsiplat.loop_operations.gepa:reflect_mutate",
+          "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate",
           "inputs": [
             "parent",
             "evidence"
@@ -321,7 +321,7 @@
       "change->experiment": [
         {
           "name": "accept_child",
-          "plugin": "accept_child = rsiplat.loop_operations.gepa:accept_child",
+          "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child",
           "inputs": [
             "candidate",
             "evidence"
@@ -345,7 +345,7 @@
       "experiment->observe": [
         {
           "name": "pool_update",
-          "plugin": "pool_update = rsiplat.loop_operations.gepa:pool_update",
+          "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update",
           "inputs": [
             "gate",
             "candidate",

@@ -23,10 +23,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.budget import Budget, BudgetSpec, Ledger, LedgerKind
-from rsiplat.loop_host import NoModelConfigured, loop_services
-from rsiplat.loop_runner import LoopRunError
-from rsiplat.run_config import RunConfig, run_from_config
+from multivac_rsi.budget import Budget, BudgetSpec, Ledger, LedgerKind
+from multivac_rsi.loop_host import NoModelConfigured, loop_services
+from multivac_rsi.loop_runner import LoopRunError
+from multivac_rsi.run_config import RunConfig, run_from_config
 from test_loop_host import AGENT_REPORT, launch_config
 
 
@@ -138,7 +138,7 @@ def test_an_invalid_declared_driver_is_refused_when_the_config_loads(tmp_path, m
     """Before the run spends anything, not at the step that calls it."""
     with pytest.raises(ValueError, match="base_url"):
         launch_config(tmp_path, monkeypatch, {
-            "loop": {"schema_version": "rsiplat.loop_structure.v1",
+            "loop": {"schema_version": "multivac_rsi.loop_structure.v1",
                      "driver": {"kind": "openai_compatible", "model": "m"},
                      "positions": {"change": [
                          {"name": "noop", "plugin": "noop = package:ops.py:noop"}]}}})
@@ -148,7 +148,7 @@ def test_the_declared_driver_survives_the_config_round_trip(tmp_path, monkeypatc
     declared = {"kind": "openai_compatible", "base_url": "http://127.0.0.1:9/v1",
                 "model": "a-model", "api_key_env": "RSI_DRIVER_KEY"}
     config = launch_config(tmp_path, monkeypatch, {
-        "loop": {"schema_version": "rsiplat.loop_structure.v1",
+        "loop": {"schema_version": "multivac_rsi.loop_structure.v1",
                  "driver": dict(declared),
                  "positions": {"change": [
                      {"name": "noop", "plugin": "noop = package:ops.py:noop"}]}}})
@@ -172,7 +172,7 @@ def test_a_declared_operation_reaches_the_model_on_the_main_path(tmp_path, monke
     """End to end: a configured lap whose operation calls the loop's model."""
     monkeypatch.setenv("RSI_DRIVER_KEY", "a-test-key")
     config = launch_config(tmp_path, monkeypatch, {
-        "loop": {"schema_version": "rsiplat.loop_structure.v1",
+        "loop": {"schema_version": "multivac_rsi.loop_structure.v1",
                  "driver": {"kind": "openai_compatible",
                             "base_url": "http://127.0.0.1:9/v1",
                             "model": "a-model", "api_key_env": "RSI_DRIVER_KEY"},
@@ -185,7 +185,7 @@ def test_a_declared_operation_reaches_the_model_on_the_main_path(tmp_path, monke
     # The declared endpoint is unreachable on purpose: what is asserted is that
     # the operation got a model handle and called it, which a refusal to build
     # one would not reach at all.
-    monkeypatch.setattr("rsiplat.agent_driver.OpenAICompatibleDriver.complete",
+    monkeypatch.setattr("multivac_rsi.agent_driver.OpenAICompatibleDriver.complete",
                         lambda self, prompt, **kw: "improved")
     report = run_from_config(config)
     assert {key: report.get(key) for key in AGENT_REPORT} == AGENT_REPORT

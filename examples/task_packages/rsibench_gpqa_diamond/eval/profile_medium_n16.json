@@ -25,7 +25,7 @@
   },
   "locked_interfaces": {
     "agent_scaffold": "rsibench-data-gpqa-terminal-agent",
-    "checker": "Harbor GPQA Diamond exact answer-file verifier (letter A-D) + rsiplat.heval",
+    "checker": "Harbor GPQA Diamond exact answer-file verifier (letter A-D) + multivac_rsi.heval",
     "max_steps": 200,
     "timeout_sec": 3600,
     "serving_protocol": "openai-compatible"

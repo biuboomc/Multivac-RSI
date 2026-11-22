@@ -341,7 +341,7 @@ def _task_and_runner(tmp_path):
 
 
 def test_a_trajectory_is_copied_out_before_the_work_directory_is_removed(tmp_path):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     module, source, task, settings, line = _task_and_runner(tmp_path)
     device = TrajectoryDevice("noise\n" + line + "\n", steps=2)
@@ -366,7 +366,7 @@ def test_a_trajectory_is_copied_out_before_the_work_directory_is_removed(tmp_pat
 
 
 def test_the_unit_is_asked_for_a_trajectory_only_when_the_host_wants_one(tmp_path):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     module, source, task, settings, line = _task_and_runner(tmp_path)
     device = TrajectoryDevice("noise\n" + line + "\n")
@@ -386,7 +386,7 @@ def test_the_unit_is_asked_for_a_trajectory_only_when_the_host_wants_one(tmp_pat
 
 def test_an_export_that_fails_its_check_is_counted_not_raised(tmp_path):
     """A trajectory is never worth failing a scored task for, on the Host side either."""
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     module, source, task, settings, line = _task_and_runner(tmp_path)
 

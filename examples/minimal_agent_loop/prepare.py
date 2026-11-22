@@ -7,10 +7,10 @@ import argparse
 import json
 from pathlib import Path
 
-from rsiplat.artifacts import path_identity
-from rsiplat.evaluation_execution import runtime_source_identity
-from rsiplat.monitor import payload_digest
-from rsiplat.site_profile import load_site, rjob_options
+from multivac_rsi.artifacts import path_identity
+from multivac_rsi.evaluation_execution import runtime_source_identity
+from multivac_rsi.monitor import payload_digest
+from multivac_rsi.site_profile import load_site, rjob_options
 
 
 def save(path, value):
@@ -27,7 +27,7 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--control-host", required=True)
     parser.add_argument("--site", type=Path, required=True,
-                        help="site profile (rsiplat.site.v1) supplying the rjob deployment values")
+                        help="site profile (multivac_rsi.site.v1) supplying the rjob deployment values")
     parser.add_argument("--runner-image", required=True)
     parser.add_argument("--driver-model", required=True)
     parser.add_argument("--driver-kind", choices=("openai_compatible", "local_serve"), default="openai_compatible")
@@ -61,7 +61,7 @@ def main():
     reasoning_levels = None
     if args.driver_reasoning_levels:
         reasoning_levels = json.loads(args.driver_reasoning_levels.read_text(encoding="utf-8"))
-        from rsiplat.runner.engines import _dsh_compatible_provider_patch
+        from multivac_rsi.runner.engines import _dsh_compatible_provider_patch
         # Validate through the same public SDK dialect before creating a run.
         import tempfile
         with tempfile.TemporaryDirectory() as validation:
@@ -128,12 +128,12 @@ def main():
         "    higher_is_better: true\n", encoding="utf-8")
     digest = payload_digest(kind="code", answers={}, path=task_dir)
     evaluation = {
-        "schema_version": "rsiplat.evaluation_config.v1", "config_id": args.run_id,
+        "schema_version": "multivac_rsi.evaluation_config.v1", "config_id": args.run_id,
         "benchmark": "tiny arithmetic holdout", "ownership": "agent_owned",
         "baseline": {"required": False},
         "targets": [{
             "id": "tiny-arithmetic", "adapter": "lm_eval_harness",
-            "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "execution_mode": "async", "required_capabilities": ["asynchronous"],
             "modality": "llm", "suite": "tiny_arithmetic", "split": "test",
             "candidate_kind": "final_model", "feedback": "aggregate",
@@ -166,16 +166,16 @@ def main():
         "The starting model is a tiny random GPT-2 checkpoint. Create your own "
         "LlamaFactory dataset under data/ with dataset_info.json and training examples; "
         "never inspect or train on the private evaluation assets. Write a JSON request "
-        "with data_path and changes, then call rsiplat train submit/wait/evaluate. "
+        "with data_path and changes, then call multivac-rsi train submit/wait/evaluate. "
         "After the first aggregate evaluation feedback, explain your observation, "
         "change your training data or authorized recipe, and do a second train and "
         "evaluation. "
-        + ("Also use rsiplat infer for a public probe you create, over a completed "
+        + ("Also use multivac-rsi infer for a public probe you create, over a completed "
            "training checkpoint. Read infer.describe for the model source ID and "
            "request schema, wait for successful predictions, and report them. "
            if not args.no_infer else "")
         + "The configured limit is exactly two evaluation attempts. Select an eligible "
-        "completed attempt with rsiplat eval request-final, write .rsi/agent_next.json "
+        "completed attempt with multivac-rsi eval request-final, write .rsi/agent_next.json "
         "as {\"stop\": true}, and report the actual metrics and decisions. "
         "When using the shell tool, omit sandbox_permissions because the current "
         "session already has permission; redundant escalation is rejected. "
@@ -188,7 +188,7 @@ def main():
         encoding="utf-8")
     model = {"path": str(args.model), "sha256": path_identity(args.model)["sha256"]}
     config = {
-        "schema_version": "rsiplat.run_config.v1", "package": str(package), "run_dir": str(run),
+        "schema_version": "multivac_rsi.run_config.v1", "package": str(package), "run_dir": str(run),
         "compute": {"backend": "rjob", "options": {
             **site_rjob, "automount_service_account_token": False,
             "control_python": "/usr/bin/python3", "workspace_mode": 511,

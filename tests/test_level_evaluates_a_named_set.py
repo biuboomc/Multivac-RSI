@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.eval_levels import (
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.eval_levels import (
     AccessVolume,
     EvalLevelError,
     InvocationLevel,
@@ -63,7 +63,7 @@ class Adapter:
         return Path(run_dir) / "prepared.json"
 
     def score(self, value, target, *, run_dir):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
         self.calls.append((Path(value), str(target.get("split")), Path(run_dir)))
         return EvaluationReceipt(
             adapter=self.name, evaluator_fingerprint="eval@sha256:" + self.tag,

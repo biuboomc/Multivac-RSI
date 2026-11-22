@@ -72,7 +72,7 @@ PENALTY_REASONS = ("timeout", "no_output", "exit_code", "checker_failed")
 #: child still has your network access and your filesystem permissions -- it
 #: only keeps the one class of value that has no business in a solver.
 #:
-#: These two lists are copies of ``rsiplat.redaction.CREDENTIAL_WORDS`` and
+#: These two lists are copies of ``multivac_rsi.redaction.CREDENTIAL_WORDS`` and
 #: ``GLUED_WORDS``, because this script imports nothing from the platform (that
 #: is what lets ``python3 -I`` run it in a checkout with no metadata yet).
 #: Copies drift, so ``tests/test_user_manual_and_skill.py`` asserts the two
@@ -116,7 +116,7 @@ def child_env():
 def solver_view(instance, patterns, into):
     """What the candidate side may see of one instance: a copy without the checker-only files.
 
-    Mirrors ``rsiplat_evals_solvers.solver_checker_backend.solver_view``, and
+    Mirrors ``multivac_rsi_evals_solvers.solver_checker_backend.solver_view``, and
     deliberately **not** its post-copy re-check. That check asks whether any
     file under the copy matches a ``checker_only`` glob, using the same
     predicate on the same instance-relative paths that decided what to drop --
@@ -260,7 +260,7 @@ def expand(token, values):
 
 
 def instance_score(result, reference, metric):
-    """What the Host would score. Mirrors rsiplat_evals_solvers.solver_checker_backend."""
+    """What the Host would score. Mirrors multivac_rsi_evals_solvers.solver_checker_backend."""
     penalty = float(metric["infeasible_score"])
     objective = result.get("objective")
     if (result.get("feasible") is not True or isinstance(objective, bool)

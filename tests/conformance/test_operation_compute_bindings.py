@@ -3,13 +3,13 @@ import json,sys
 import pytest
 from conftest import make_task
 from test_tracked_execution_conformance import TrackingBackend
-from rsiplat.host import Host
-from rsiplat.operation_evidence import OperationEvidence
-from rsiplat.operation_compute import OperationComputeBindings
-from rsiplat.compute.lease import LeaseSpec,Role
-from rsiplat.compute.backend import BackendObservationError
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.service_receipts import ReceiptCapture
+from multivac_rsi.host import Host
+from multivac_rsi.operation_evidence import OperationEvidence
+from multivac_rsi.operation_compute import OperationComputeBindings
+from multivac_rsi.compute.lease import LeaseSpec,Role
+from multivac_rsi.compute.backend import BackendObservationError
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.service_receipts import ReceiptCapture
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def root_path(evidence):return evidence.control_directory_for('job')
 
 def test_host_owned_operation_records_original_ids_without_opening_agent_route(owned,monkeypatch):
     host,backend,_,evidence,sha=owned
-    from rsiplat.compute.lease import LeaseRejected,Requester
+    from multivac_rsi.compute.lease import LeaseRejected,Requester
     capture=ReceiptCapture(host.host_compute())
     ref=host.artifacts.add_text('host operation input','host-input.txt')
     sha=evidence.commit('host-job','a'*64,{'purpose':'Host-owned CPU conformance'},{'input':ref})

@@ -1,8 +1,8 @@
 """The configured loop on the main path: scheduled laps, broker-only evaluation.
 
 Three statements are verified here. The empty structure is byte-for-byte the
-agent-driven path -- ``rsiplat.loop_host`` is not even imported. A non-empty
-structure executes through ``rsiplat.loop_runner`` before the Agent session,
+agent-driven path -- ``multivac_rsi.loop_host`` is not even imported. A non-empty
+structure executes through ``multivac_rsi.loop_runner`` before the Agent session,
 with its services built from the run's registered resources, and every
 evaluation an operation makes -- the unbilled probe included -- goes through
 the run's EvalBroker: the probe lands in the level's own receipt tree, billed
@@ -16,8 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.eval_broker import EvalBrokerError
-from rsiplat.run_config import RunConfig, run_from_config
+from multivac_rsi.eval_broker import EvalBrokerError
+from multivac_rsi.run_config import RunConfig, run_from_config
 from test_run_config import setup_config
 
 AGENT_REPORT = {'ok': True, 'stop': 'session_end', 'completed_attempts': 0}
@@ -83,7 +83,7 @@ def total(positions):
     test rather than pretending to be about an algorithm; a published
     configuration's reasons are about what its algorithm does.
     """
-    from rsiplat.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
+    from multivac_rsi.loop_structure import CYCLE_ORDER, FRAMEWORK_OWNED_POSITION
 
     rows = dict(positions)
     for position in CYCLE_ORDER:
@@ -105,8 +105,8 @@ def launch_config(tmp_path, monkeypatch, raw_extra):
         raw_extra['loop']['positions'] = total(raw_extra['loop']['positions'])
     raw.update(raw_extra)
     path.write_text(json.dumps(raw), encoding='utf-8')
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
-    monkeypatch.setattr('rsiplat.run_config.run_agent_process',
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points', lambda: {})
+    monkeypatch.setattr('multivac_rsi.run_config.run_agent_process',
                         lambda host, spec: dict(AGENT_REPORT))
     return RunConfig.load(path)
 
@@ -115,12 +115,12 @@ def test_an_empty_structure_keeps_the_agent_driven_path_untouched(tmp_path, monk
     """No loop configured: nothing is scheduled, nothing is recorded, and the
     loop host is never even imported -- freedom is the absence of operations."""
     config = launch_config(tmp_path, monkeypatch, {})
-    sys.modules.pop('rsiplat.loop_host', None)
+    sys.modules.pop('multivac_rsi.loop_host', None)
     report = run_from_config(config)
     assert {key: report.get(key) for key in AGENT_REPORT} == AGENT_REPORT
     assert 'loop' not in report
     assert not (config.run_dir / 'loop').exists()
-    assert 'rsiplat.loop_host' not in sys.modules
+    assert 'multivac_rsi.loop_host' not in sys.modules
 
 
 def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, monkeypatch):
@@ -128,7 +128,7 @@ def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, mon
     EXPERIMENT goes through the run's broker as a billed gate attempt, and the
     free positions stay the Agent's."""
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {
             'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
                         'outputs': ['candidate']}],
@@ -167,7 +167,7 @@ def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, mon
 #: its candidate at OBSERVE_TO_CHANGE under the name ``restage``, where the
 #: declared loop stages one at CHANGE under the name ``mutate``. Both differ,
 #: because matching either one alone is what the defect below did by accident.
-REPLACEMENT = {'schema_version': 'rsiplat.loop_structure.v1',
+REPLACEMENT = {'schema_version': 'multivac_rsi.loop_structure.v1',
                'positions': {'observe->change': [
                    {'name': 'restage',
                     'plugin': 'restage = package:ops.py:restage',
@@ -192,7 +192,7 @@ def test_a_replaced_loop_bills_the_gate_at_its_own_candidate_position(
     from the declaration, round 2 from the replacement.
     """
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'rounds': 2,
         'positions': {
             'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
@@ -204,7 +204,7 @@ def test_a_replaced_loop_bills_the_gate_at_its_own_candidate_position(
         return {'loop': {'loop': REPLACEMENT, 'version': 'gepa-1',
                          'note': 'the layer above swapped the algorithm'}}
 
-    monkeypatch.setattr('rsiplat.loop_host.await_the_layer_above', hand_down)
+    monkeypatch.setattr('multivac_rsi.loop_host.await_the_layer_above', hand_down)
     report = run_from_config(config)
     assert report['ok'] is True
     assert boundaries == [1], 'one boundary, held for the round that finished'
@@ -224,7 +224,7 @@ def test_a_replaced_loop_bills_the_gate_at_its_own_candidate_position(
 
 def test_loop_rounds_are_declared_with_the_loop_and_survive_the_round_trip(tmp_path):
     path, raw = setup_config(tmp_path)
-    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+    raw['loop'] = {'schema_version': 'multivac_rsi.loop_structure.v1',
                    'rounds': 3,
                    'positions': total({'change': [
                        {'name': 'noop',
@@ -284,13 +284,13 @@ def agent_loop(tmp_path, monkeypatch, said):
     steps to the run's Agent session (tests/test_loop_session.py), and the desk
     answered by ``loop.driver`` is what ``run_configured_loop`` does without one.
     """
-    monkeypatch.setattr('rsiplat.run_config.RunConfig.loop_hosts_agent_positions',
+    monkeypatch.setattr('multivac_rsi.run_config.RunConfig.loop_hosts_agent_positions',
                         lambda self: False)
-    monkeypatch.setattr('rsiplat.loop_host._model_handle',
+    monkeypatch.setattr('multivac_rsi.loop_host._model_handle',
                         lambda host, declared=None: SimpleNamespace(
                             complete=lambda prompt, max_tokens=None: said))
     return launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {
             'observe': [dict(AGENT_POSITION)],
             'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
@@ -354,18 +354,18 @@ def test_a_position_declared_a_persons_is_not_answered_by_the_loops_model(
     run's own ``OutsidePolicy``, which the host path passed nothing for, so
     every request took the module default of a day whatever the run said.
     """
-    from rsiplat.human_step import OutsidePolicy
+    from multivac_rsi.human_step import OutsidePolicy
 
-    monkeypatch.setattr('rsiplat.loop_host.outside_policy',
+    monkeypatch.setattr('multivac_rsi.loop_host.outside_policy',
                         lambda host: OutsidePolicy(deadline_s=0.05))
     # A driver that *would* answer, so that what is asserted below is the
     # impersonation itself and not the absence of a model: without the guard
     # this reports 7.0 for the person, as 'loop.driver'.
-    monkeypatch.setattr('rsiplat.loop_host._model_handle',
+    monkeypatch.setattr('multivac_rsi.loop_host._model_handle',
                         lambda host, declared=None: SimpleNamespace(
                             complete=lambda prompt, max_tokens=None: '7'))
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {
             'observe': [dict(HUMAN_POSITION)],
             'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
@@ -390,8 +390,8 @@ def test_a_position_declared_a_persons_is_not_answered_by_the_loops_model(
 
 def test_the_outside_step_policy_comes_from_the_runs_own_authority():
     """One place states it, and it is the run's frozen spec -- not this caller."""
-    from rsiplat.human_step import DEFAULT_DEADLINE_S, OutsidePolicy
-    from rsiplat.loop_host import outside_policy
+    from multivac_rsi.human_step import DEFAULT_DEADLINE_S, OutsidePolicy
+    from multivac_rsi.loop_host import outside_policy
 
     assert outside_policy(SimpleNamespace()) == OutsidePolicy()
     said_nothing = SimpleNamespace(task=SimpleNamespace(extra={}))
@@ -426,7 +426,7 @@ def test_a_driver_that_answers_in_prose_declines_rather_than_inventing_a_number(
 
 def selecting_loop(tmp_path, monkeypatch, selection):
     return launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'selection': selection,
         'positions': {
             'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
@@ -448,7 +448,7 @@ def test_an_undeclared_selection_reads_back_as_nothing_said(tmp_path):
     the host's to say, and it still leaves the choice with the Agent.
     """
     path, raw = setup_config(tmp_path)
-    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+    raw['loop'] = {'schema_version': 'multivac_rsi.loop_structure.v1',
                    'positions': total({'change': [
                        {'name': 'noop', 'plugin': 'noop = package:ops.py:noop'}]})}
     path.write_text(json.dumps(raw), encoding='utf-8')
@@ -499,7 +499,7 @@ def test_the_host_records_an_undeclared_selection_as_undeclared(tmp_path, monkey
     ``{"performer": "agent"}`` is the same behaviour with ``declared: True``.
     """
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {
             'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
                         'outputs': ['candidate']}]}}})
@@ -599,7 +599,7 @@ def test_until_stop_is_refused_when_no_policy_can_end_the_research(tmp_path, mon
     shape of failure this stage exists to remove.
     """
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'rounds': 'until_stop',
         'positions': {'change': [{'name': 'mutate',
                                   'plugin': 'mutate = package:ops.py:mutate',
@@ -614,10 +614,10 @@ def test_the_broker_answers_when_research_is_closed(tmp_path):
     One method, so a lap the loop runs and a submit the Agent makes cannot
     disagree about whether research is over.
     """
-    from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-    from rsiplat.artifacts import ArtifactStore
-    from rsiplat.eval_broker import EvalBroker
-    from rsiplat.iteration_stop import IterationStop
+    from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+    from multivac_rsi.artifacts import ArtifactStore
+    from multivac_rsi.eval_broker import EvalBroker
+    from multivac_rsi.iteration_stop import IterationStop
 
     class Evaluator:
         def prepare(self, target, *, run_dir):
@@ -665,7 +665,7 @@ def test_run_services_may_not_take_reserved_keys_or_replace_the_broker(
         tmp_path, monkeypatch, extra, message):
     """A service named like a reserved call key would shadow the hand-over, and
     a substitute 'evaluate' would be the evaluator bypass this wiring ends."""
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.task_setup import DefaultTaskSetup
 
     class Setup(DefaultTaskSetup):
         def loop_services(self, host):
@@ -673,18 +673,18 @@ def test_run_services_may_not_take_reserved_keys_or_replace_the_broker(
 
     config = launch_config(tmp_path, monkeypatch, {
         'task_setup': {'plugin': 'loop-services', 'options': {}},
-        'loop': {'schema_version': 'rsiplat.loop_structure.v1',
+        'loop': {'schema_version': 'multivac_rsi.loop_structure.v1',
                  'positions': {'change': [{'name': 'noop',
                                            'plugin': 'noop = package:ops.py:noop'}]}}})
     entry = SimpleNamespace(name='loop-services', load=lambda: Setup)
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
-                        lambda: {'rsiplat.task_setups': [entry]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
+                        lambda: {'multivac_rsi.task_setups': [entry]})
     with pytest.raises(ValueError, match=message):
         run_from_config(config)
 
 
 def probe_loop():
-    return {'schema_version': 'rsiplat.loop_structure.v1',
+    return {'schema_version': 'multivac_rsi.loop_structure.v1',
             'positions': {'observe': [{'name': 'sweep',
                                        'plugin': 'sweep = package:ops.py:sweep',
                                        'outputs': ['observation']}]}}
@@ -760,13 +760,13 @@ def test_the_worker_transport_runs_the_laps_once_the_lease_is_ready(tmp_path, mo
     path, raw = setup_config(tmp_path)
     (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
     raw['agent'].update(transport='compute_worker', worker=worker_settings())
-    raw['loop'] = {'schema_version': 'rsiplat.loop_structure.v1',
+    raw['loop'] = {'schema_version': 'multivac_rsi.loop_structure.v1',
                    'positions': total({'change': [
                        {'name': 'mutate',
                         'plugin': 'mutate = package:ops.py:mutate',
                         'outputs': ['candidate']}]})}
     path.write_text(json.dumps(raw), encoding='utf-8')
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points', lambda: {})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points', lambda: {})
     config = RunConfig.load(path)
     seen = {}
 
@@ -779,7 +779,7 @@ def test_the_worker_transport_runs_the_laps_once_the_lease_is_ready(tmp_path, mo
             (config.run_dir / 'loop/summary.json').read_text(encoding='utf-8'))
         return {'ok': True, 'stop': 'agent'}
 
-    monkeypatch.setattr('rsiplat.agent_worker.run_configured_worker', launch)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker', launch)
     report = run_from_config(config)
     assert report['loop']['rounds_run'] == 1
     assert seen['summary']['rounds_run'] == 1
@@ -798,7 +798,7 @@ def test_a_configured_loop_refuses_to_resume_rather_than_replay_billed_laps(
     configured structure is refused a continuation instead."""
     from dataclasses import replace
 
-    from rsiplat.loop_structure import parse_declared_loop
+    from multivac_rsi.loop_structure import parse_declared_loop
     from test_run_resume import frozen
 
     config, resume = frozen(tmp_path, monkeypatch)
@@ -806,7 +806,7 @@ def test_a_configured_loop_refuses_to_resume_rather_than_replay_billed_laps(
     # is judged, so the package has to hold the module they name.
     (tmp_path / 'package' / 'ops.py').write_text(OPS, encoding='utf-8')
     structure = parse_declared_loop(
-        {'schema_version': 'rsiplat.loop_structure.v1',
+        {'schema_version': 'multivac_rsi.loop_structure.v1',
          'positions': total({'change': [
              {'name': 'noop', 'plugin': 'noop = package:ops.py:noop'}]})})
     config = replace(config, loop=structure.to_dict())
@@ -821,7 +821,7 @@ def test_a_worker_bound_evaluator_takes_its_levels_in_the_setup_not_the_run(
     """A task setup that binds evaluation itself owns the level list: the run
     configuration declaring one beside it would be two sources for a single
     statement, with only one of them reaching the evaluator."""
-    from rsiplat.task_setup import DefaultTaskSetup
+    from multivac_rsi.task_setup import DefaultTaskSetup
 
     class Setup(DefaultTaskSetup):
         evaluation_binding = 'worker_ready'
@@ -830,8 +830,8 @@ def test_a_worker_bound_evaluator_takes_its_levels_in_the_setup_not_the_run(
         'task_setup': {'plugin': 'worker-bound', 'options': {}},
         'invocation_levels': [PROBE_LEVEL], 'loop': probe_loop()})
     entry = SimpleNamespace(name='worker-bound', load=lambda: Setup)
-    monkeypatch.setattr('rsiplat.plugin_reference.metadata.entry_points',
-                        lambda: {'rsiplat.task_setups': [entry]})
+    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
+                        lambda: {'multivac_rsi.task_setups': [entry]})
     with pytest.raises(ValueError,
                        match='declare invocation levels in its task_setup options'):
         run_from_config(config)
@@ -848,7 +848,7 @@ def test_the_framework_will_not_invent_a_required_submission_field(tmp_path, mon
     may be a mapping, which is where the operation says it.
     """
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {'change': [{'name': 'mutate',
                                   'plugin': 'mutate = package:ops.py:mutate',
                                   'outputs': ['candidate']}]}}})
@@ -882,7 +882,7 @@ def mutate_stating_surface(call):
     return {"candidate": {"path": "cand.txt", "changed_surface": "solver"}}
 '''
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {'change': [{'name': 'mutate',
                                   'plugin': 'mutate = package:ops.py:mutate_stating_surface',
                                   'outputs': ['candidate']}]}}})
@@ -921,7 +921,7 @@ def mutate_repeating(call):
     return {"candidate": {"path": "cand.txt", "repeats_earlier": True}}
 '''
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {'change': [{'name': 'mutate',
                                   'plugin': 'mutate = package:ops.py:mutate_repeating',
                                   'outputs': ['candidate']}]}}})
@@ -972,7 +972,7 @@ def validate_refusing(call):
                                      "better": False}}}
 '''
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {
             'change': [{'name': 'mutate',
                         'plugin': 'mutate = package:ops.py:mutate_then_judged',
@@ -1015,7 +1015,7 @@ def validate_passing(call):
     return {"validation": {"ok": True, "checks": {"non_empty": True}}}
 '''
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {
             'change': [{'name': 'mutate',
                         'plugin': 'mutate = package:ops.py:mutate_then_ok',
@@ -1038,7 +1038,7 @@ def validate_passing(call):
 def test_a_candidate_that_does_not_say_so_is_submitted_as_before(tmp_path, monkeypatch):
     """The field is an answer, and its absence must not become a refusal."""
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'positions': {'change': [{'name': 'mutate',
                                   'plugin': 'mutate = package:ops.py:mutate',
                                   'outputs': ['candidate']}]}}})
@@ -1072,7 +1072,7 @@ def validate_refusing_the_first_round_only(call):
     return {"validation": {"ok": True, "checks": {"non_empty": True}}}
 '''
     config = launch_config(tmp_path, monkeypatch, {'loop': {
-        'schema_version': 'rsiplat.loop_structure.v1',
+        'schema_version': 'multivac_rsi.loop_structure.v1',
         'rounds': 2,
         'positions': {
             'change': [{'name': 'mutate',

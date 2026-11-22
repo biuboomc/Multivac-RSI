@@ -26,23 +26,23 @@ import collections
 import importlib.util
 from pathlib import Path
 
-import rsiplat  # noqa: F401 -- puts this tree's plugin distributions on sys.path
-from rsiplat.plugin_reference import installed
-from rsiplat.plugin_trees import import_roots
+import multivac_rsi  # noqa: F401 -- puts this tree's plugin distributions on sys.path
+from multivac_rsi.plugin_reference import installed
+from multivac_rsi.plugin_trees import import_roots
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
 #: Where modules are imported from: the core's ``src`` and each plugin distribution's roots.
 SOURCES = (SOURCE, *import_roots(ROOT))
 PLUGIN_SOURCES = SOURCES[1:]
-GROUP = "rsiplat.task_evaluations"
+GROUP = "multivac_rsi.task_evaluations"
 #: Evaluation adapters a plugin registers for an evaluation group to drive.
-ADAPTER_GROUP = "rsiplat.evaluation_adapters"
+ADAPTER_GROUP = "multivac_rsi.evaluation_adapters"
 
 
 def _selection_report():
     spec = importlib.util.spec_from_file_location(
-        "rsiplat_plugin_selection_report", ROOT / "scripts/report_plugin_selection.py")
+        "multivac_rsi_plugin_selection_report", ROOT / "scripts/report_plugin_selection.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -67,7 +67,7 @@ def plugin_files() -> list[Path]:
 
 
 def _packages() -> set[str]:
-    return {"rsiplat"} | {entry.name for source in PLUGIN_SOURCES for entry in source.iterdir()
+    return {"multivac_rsi"} | {entry.name for source in PLUGIN_SOURCES for entry in source.iterdir()
                           if (entry / "__init__.py").is_file()}
 
 

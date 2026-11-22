@@ -2,7 +2,7 @@
 
 The platform does not know how to train anything, so it does not own this
 script: an assemble block names it (``smoke.files``), the platform mounts it
-read-only at ``/opt/rsiplat/smoke`` and runs it in the image it just built, and
+read-only at ``/opt/multivac-rsi/smoke`` and runs it in the image it just built, and
 the exit code decides whether the run starts. Copy it, change it, or write a
 different one -- what matters is that it exercises the library the way the run
 will.

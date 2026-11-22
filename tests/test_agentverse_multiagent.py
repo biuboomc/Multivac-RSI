@@ -23,7 +23,7 @@ here is the thing that is new, and only that:
   round's recruitment.
 
 The last test runs the shipped configuration's own structure on a real
-:class:`~rsiplat.loop_runner.LoopRunner` for two laps, so the hand-offs between
+:class:`~multivac_rsi.loop_runner.LoopRunner` for two laps, so the hand-offs between
 the roles are the platform's rather than this file's. The evaluator is stubbed
 the way ``tests/test_adapted_algorithms.py`` stubs it: what is under test is
 the control structure, and
@@ -46,15 +46,15 @@ if str(HARNESS) not in sys.path:
 from library import abc_recipe as rep  # noqa: E402
 from library import agentverse as av  # noqa: E402
 
-from rsiplat.eval_levels import (  # noqa: E402
+from multivac_rsi.eval_levels import (  # noqa: E402
     AccessVolume,
     InvocationLevel,
     Openness,
     ProfilePurpose,
     ScoreGranularity,
 )
-from rsiplat.loop_runner import LoopRunner  # noqa: E402
-from rsiplat.loop_structure import Position, parse_declared_loop  # noqa: E402
+from multivac_rsi.loop_runner import LoopRunner  # noqa: E402
+from multivac_rsi.loop_structure import Position, parse_declared_loop  # noqa: E402
 
 CONFIG = HARNESS / "agentverse_multiagent.json"
 

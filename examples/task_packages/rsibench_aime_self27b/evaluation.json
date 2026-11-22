@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "rsibench-aime-self27b",
   "benchmark": "RSIBench-Data AIME (Harbor terminus-2): 2025 practice, 2026 held out",
   "ownership": "agent_owned",

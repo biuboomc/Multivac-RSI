@@ -6,7 +6,7 @@ import json
 import pytest
 from pathlib import Path
 
-from rsiplat.monitor import (
+from multivac_rsi.monitor import (
     MethodSubmission,
     Monitor,
     MonitorDecision,
@@ -123,7 +123,7 @@ def test_evidence_requires_rationale_and_last_result():
 
 def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path, monkeypatch):
     # The Agent's rationale is redacted by the controller's real secret values
-    # (rsiplat.failure_text), not by an ``sk-`` prefix: the key below is one.
+    # (multivac_rsi.failure_text), not by an ``sk-`` prefix: the key below is one.
     monkeypatch.setenv("JUDGE_API_KEY", "sk-abcdefghijklmnopqrstuvwxyz")
     journal = TrajectoryJournal(tmp_path / "monitor_trajectory.jsonl")
     banner = "Reading additional input from stdin...\n" + ("x" * 400)
@@ -142,7 +142,7 @@ def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path, monkeypatch):
     assert "sk-super" not in blob
     assert "abcdefghijklmnopqrstuvwxyz" not in blob
     row = journal.load()[-1]
-    assert row["schema"] == "rsiplat.monitor.trajectory.v1"
+    assert row["schema"] == "multivac_rsi.monitor.trajectory.v1"
     assert "timed out" in row["error"]
     assert not row["error"].startswith("Reading")
     assert "per_item" not in row
@@ -154,8 +154,8 @@ def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path, monkeypatch):
 
 
 def test_gate_trajectory_records_argv_head_not_stdout(fake_backend, tmp_path: Path):
-    from rsiplat.agent_gate import AgentGateServer
-    from rsiplat.host import Host
+    from multivac_rsi.agent_gate import AgentGateServer
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     host = Host.create(make_task(strict=False), fake_backend, tmp_path / "r")

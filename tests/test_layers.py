@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.child_runs import ChildRunError
-from rsiplat.layer_link import (AgentProfile, BaseLayerAction, LayerAction, LayerError, LayerLink,
+from multivac_rsi.child_runs import ChildRunError
+from multivac_rsi.layer_link import (AgentProfile, BaseLayerAction, LayerAction, LayerError, LayerLink,
                                 base_notice, round_scores)
-from rsiplat.loop_operations.layer import (HarnessVersions, LayerCoordinator, ScheduleActivation,
+from multivac_rsi.loop_operations.layer import (HarnessVersions, LayerCoordinator, ScheduleActivation,
                                            StalledActivation, declare, harness_diff, load_activation)
 
 
@@ -123,12 +123,12 @@ def test_profile_install_replaces_only_harness_files(tmp_path):
     profile = AgentProfile(host, "dsh", initial)
     root = host.workspace / "harness/dsh/profile"
     (root / "skills").mkdir(parents=True)
-    for name in ("old", "keep", "rsiplat-startup"):
+    for name in ("old", "keep", "multivac-rsi-startup"):
         (root / "skills" / f"{name}.md").write_text(name)
     (root / "sessions").mkdir()
     files = profile.install(_harness(tmp_path / "h1", "# new", skills={"keep": "z"}), "v001")
     assert files == ["AGENTS.md", "skills/keep.md"] and profile.version == "v001"
-    assert sorted(p.name for p in (root / "skills").iterdir()) == ["keep.md", "rsiplat-startup.md"]
+    assert sorted(p.name for p in (root / "skills").iterdir()) == ["keep.md", "multivac-rsi-startup.md"]
     assert (root / "AGENTS.md").read_text() == "# new" and (root / "sessions").is_dir()
 
 
@@ -383,7 +383,7 @@ def test_a_layer_reads_its_childs_verdict_after_it_stopped_watching(tmp_path):
     run ends. ``ac001-val-ai4ai-double-20261109b`` lost its verdict exactly
     there: the child recorded ``ok: true`` / ``stop: selected`` and a held-out
     score, and the layer sealed ``ok: false`` with ``lower`` all nulls."""
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     base = _Host(tmp_path / "L0", broker=_Broker())
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     host = _Host(tmp_path / "L1")
@@ -419,7 +419,7 @@ def test_the_accepted_layer_is_L0_and_what_is_below_it_is_negative(tmp_path):
     accepted at its base is today's L1 over L0; accepted at its top it is L0
     over L-1, and the verdict moves with the numbering. The height is the same
     stack either way, so ``index`` does not move."""
-    from rsiplat.task_evaluations.layer import ACCEPTED, LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import ACCEPTED, LayerEvaluation
     base_h = _harness(tmp_path / "bh2")
     base = {"agent": {"harness_profile": str(base_h)}}
     layers = [{"activation": {"plugin": "schedule"}}]
@@ -588,8 +588,8 @@ class _Harness:
 
 
 def test_base_runner_carries_the_layer_notice_into_the_next_turn(tmp_path):
-    from rsiplat.iteration_stop import IterationStop
-    from rsiplat.runner.own_loop import run_owned_session
+    from multivac_rsi.iteration_stop import IterationStop
+    from multivac_rsi.runner.own_loop import run_owned_session
     harness = _Harness(tmp_path, [{"prompt": "next A"}, {"prompt": "next B"}, {"stop": True}])
     holds = iter(["[layer notice] harness v001", None])
     report = run_owned_session(harness, prompt="start", workdir=tmp_path, stop=IterationStop(mode="agent_decides"),
@@ -600,7 +600,7 @@ def test_base_runner_carries_the_layer_notice_into_the_next_turn(tmp_path):
 
 
 def test_layer_runner_turns_happen_only_inside_activations(tmp_path):
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
     harness = _Harness(tmp_path, [{"prompt": "keep looking"}, {}, {}])
     replies = iter([
         {"ok": True, "result": {"state": "waiting"}},
@@ -641,7 +641,7 @@ def test_an_unanswered_turn_tells_the_host_why(tmp_path):
     engine's own native trace -- went with the session's transport. Ten GPU
     hours left nothing to diagnose.
     """
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
     harness = _FailingHarness([
         SimpleNamespace(status="error", error_kind="driver_http_error", error="HTTP 400: bad request"),
         SimpleNamespace(status="error", error_kind="driver_shape_error", error="no choices in response")])
@@ -668,7 +668,7 @@ def test_an_unanswered_turn_tells_the_host_why(tmp_path):
 
 def test_an_answered_turn_carries_no_reason_at_all(tmp_path):
     """A reason is written only for a turn that produced no reply."""
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
     harness = _Harness(tmp_path, [{}])
     replies = iter([
         {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
@@ -822,7 +822,7 @@ def test_a_layer_that_did_read_the_round_is_not_accused_of_silence(tmp_path):
 
 def test_the_layer_is_told_its_turn_budget_and_what_is_left_of_it(tmp_path):
     """a001 was closed for spending 40 turns it was never told it had."""
-    from rsiplat.runner.own_loop import LAYER_DECISION_NOTICE, layer_decision_notice
+    from multivac_rsi.runner.own_loop import LAYER_DECISION_NOTICE, layer_decision_notice
 
     coordinator, action, host = _one_layer(tmp_path, max_turns=40)
     try:
@@ -848,7 +848,7 @@ def test_a_layer_session_offers_its_trace_while_it_waits_not_only_after_turns(tm
     The hook is offered on every pass of the wait as well, and the turn count it
     carries is what lets a reader see which turns a copy can contain.
     """
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
     harness = _Harness(tmp_path, [{"prompt": "keep looking"}, {}])
     replies = iter([
         {"ok": True, "result": {"state": "waiting"}},
@@ -868,8 +868,8 @@ def test_a_layer_session_offers_its_trace_while_it_waits_not_only_after_turns(tm
 
 def test_a_layer_session_reaches_its_own_stop_when_a_snapshot_cannot_be_written(tmp_path):
     """Evidence taken beside a session is never a gate on it."""
-    from rsiplat.runner.own_loop import run_layer_session
-    from rsiplat.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
+    from multivac_rsi.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, snapshot_writer
     harness = _Harness(tmp_path, [{}])
     replies = iter([
         {"ok": True, "result": {"state": "activation", "prompt": "brief 1", "round": 1}},
@@ -887,7 +887,7 @@ def test_a_layer_session_reaches_its_own_stop_when_a_snapshot_cannot_be_written(
 
 def test_layer_runner_finishes_when_its_driver_never_answers(tmp_path):
     """A revoked key must end the stack, not have it wait on every activation."""
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
 
     class Dead:
         prompts: list = []
@@ -910,7 +910,7 @@ def test_layer_runner_finishes_when_its_driver_never_answers(tmp_path):
 
 def test_layer_runner_forgets_a_stall_once_a_turn_answers(tmp_path):
     """One bad activation between good ones must not end a healthy stack."""
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
     outcomes = iter([SimpleNamespace(status="error", error_kind="driver_upstream_failed", error="HTTP 502"),
                      SimpleNamespace(status="ok", error_kind=None, error=None),
                      SimpleNamespace(status="error", error_kind="driver_upstream_failed", error="HTTP 502")])
@@ -931,7 +931,7 @@ def test_layer_runner_forgets_a_stall_once_a_turn_answers(tmp_path):
 
 # ------------------------------------------------------------ plugin
 def test_layer_plugin_options_lower_layer_and_final(tmp_path):
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     base_h = _harness(tmp_path / "bh")
     base = {"agent": {"harness_profile": str(base_h)}}
     layers = [{"activation": {"plugin": "schedule", "options": {"every": 1}}}, {"max_turns_per_activation": 3}]
@@ -993,7 +993,7 @@ def test_layer_plugin_options_lower_layer_and_final(tmp_path):
 
 
 def test_configured_finalize_reports_a_selection_free_layer(tmp_path):
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
     setup.plugin = SimpleNamespace(selection_free=True, final=lambda context, broker: {"ok": True, "layer": 2})
     setup.context = setup.broker = None
@@ -1029,7 +1029,7 @@ def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path
     driver_stall_activations ended it -- 120 model-less turns, and three
     activations recorded as decisions. The condition is known at turn one.
     """
-    from rsiplat.runner.own_loop import run_layer_session
+    from multivac_rsi.runner.own_loop import run_layer_session
 
     class NoEngine:
         def run_turn(self, prompt, session_id=None):
@@ -1089,7 +1089,7 @@ def test_a_stalled_activation_cannot_be_recorded_as_a_decision(tmp_path):
     apart by reading the ledger alone: no activations.jsonl, no agent stdout,
     no trajectory.
     """
-    from rsiplat.improvement_object import DecisionOutcome, VersionLedger
+    from multivac_rsi.improvement_object import DecisionOutcome, VersionLedger
     coordinator = _bare_coordinator(tmp_path, max_turns=3)
 
     # One activation in which the layer never speaks: the Host closes it.
@@ -1122,7 +1122,7 @@ def test_a_stalled_activation_cannot_be_recorded_as_a_decision(tmp_path):
 
 def test_a_commit_selects_a_version_out_of_the_set_that_existed(tmp_path):
     """A commit is a selection, and its record says over which candidate set."""
-    from rsiplat.improvement_object import DecisionOutcome
+    from multivac_rsi.improvement_object import DecisionOutcome
     coordinator = _bare_coordinator(tmp_path)
     act = _open_activation("a001", round_=1)
     decision = coordinator._decision_record(
@@ -1141,7 +1141,7 @@ def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
     attempts. Selecting stays the Agent's decision -- this reports, it does
     not select.
     """
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     best = {"attempt_id": "att-29bbee1373", "score": 1.19062692868011, "scored_attempts": 3,
             "completed_attempts": 3, "direction": "minimize", "metric": "mean_lut_ratio"}
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
@@ -1170,8 +1170,8 @@ def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkey
     is still incomplete -- ok stays false and nothing is selected -- but what was
     measured is named as measured.
     """
-    from rsiplat.eval_broker import EvalBrokerError
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.eval_broker import EvalBrokerError
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
     class _Final:
         def __init__(self):
@@ -1187,8 +1187,8 @@ def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkey
             self.closed = True
 
     session = _Final()
-    import rsiplat.eval_broker as broker_module
-    import rsiplat.evaluation_runtime as runtime_module
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
     monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
     monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
 
@@ -1220,7 +1220,7 @@ def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkey
 
 def test_finalize_reports_a_label_evaluated_once_as_another(tmp_path, monkeypatch):
     """``selected`` and ``generation_harness`` with the same bytes: one measurement, both labels."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
     class _Final:
         def submit_attempt(self, request, designated=None):
@@ -1232,8 +1232,8 @@ def test_finalize_reports_a_label_evaluated_once_as_another(tmp_path, monkeypatc
         def close(self):
             pass
 
-    import rsiplat.eval_broker as broker_module
-    import rsiplat.evaluation_runtime as runtime_module
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
     monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: _Final()))
     monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
     identity = {"path": str(tmp_path), "attempt_id": "round-3", "kind": "agent_harness",
@@ -1257,7 +1257,7 @@ def test_finalize_reports_a_label_evaluated_once_as_another(tmp_path, monkeypatc
 
 
 def test_finalize_without_a_broker_reports_no_scores_rather_than_failing():
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
     setup.plugin = SimpleNamespace(selection_free=False)
     setup.context = setup.broker = None
@@ -1344,7 +1344,7 @@ def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
     The layer's work at a boundary is one lap of its own cycle -- registered
     ``layer.*`` operations around the lower run, which is a ``placement:
     process`` newloop -- executed through the one operation contract: each
-    operation is resolved out of ``rsiplat.loop_operations``, handed exactly
+    operation is resolved out of ``multivac_rsi.loop_operations``, handed exactly
     its declared inputs, and checked for the outputs it declared. The lap is
     recorded the way every other configured loop records one.
     """
@@ -1387,8 +1387,8 @@ def test_each_boundary_is_one_lap_of_the_declared_cycle(tmp_path):
                               "history_row", "lower_result", "lower_rounds", "lower_version",
                               "propagated", "validated", "view"]
     # The executed structure is versioned like any configured loop's, from v0000.
-    from rsiplat.loop_patch import StructureChain
-    from rsiplat.loop_operations.stack import is_stack
+    from multivac_rsi.loop_patch import StructureChain
+    from multivac_rsi.loop_operations.stack import is_stack
     chain = StructureChain(host.run_dir / "loop/structures")
     assert [row["version"] for row in chain.records()] == ["v0000"]
     assert is_stack(chain.structure("v0000"))
@@ -1445,7 +1445,7 @@ def test_an_activation_open_when_the_lower_run_dies_is_closed_as_no_decision(tmp
     It is closed as the absence of a decision, naming why -- which is not a
     ``pass``, so it cannot be read as a layer that looked and declined.
     """
-    from rsiplat.improvement_object import DecisionOutcome
+    from multivac_rsi.improvement_object import DecisionOutcome
 
     coordinator, base, host, broker, done = _stack_of_one(
         tmp_path, ended="failed", returncode=1, settings={"activation_timeout_s": 3600})
@@ -1473,7 +1473,7 @@ def test_a_fallback_without_a_final_protocol_selects_nothing(tmp_path):
     anyone. Designating a candidate there would add a selection claim and no
     number, which is the one thing this must not do.
     """
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     best = {"attempt_id": "att-89e8f9a1b5", "score": 1.1656666328980632, "scored_attempts": 1,
             "completed_attempts": 1, "direction": "minimize", "metric": "mean_lut_ratio",
             "split": "validation", "measured_on": "gate_session"}
@@ -1507,7 +1507,7 @@ def test_a_configured_fallback_designates_the_best_attempt_and_still_measures_it
     held-out score on test -- because the whole point is that the first may
     never stand in for the second.
     """
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 
     class _Final:
         def __init__(self):
@@ -1547,8 +1547,8 @@ def test_a_configured_fallback_designates_the_best_attempt_and_still_measures_it
                     "kind": "solver", "recorded_sha256": "0" * 64, "provenance": {}}
 
     session = _Final()
-    import rsiplat.eval_broker as broker_module
-    import rsiplat.evaluation_runtime as runtime_module
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
     monkeypatch.setattr(broker_module.EvalBroker, "open_final", classmethod(lambda cls, *a, **k: session))
     monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
 
@@ -1590,11 +1590,11 @@ def test_a_fallback_run_keeps_the_sessions_own_verdict(tmp_path, monkeypatch):
     """A measured fallback does not turn a failed session into a finished run.
 
     finalize reporting ok True means the protocol completed. The session's own
-    ok stays what it was, which is how rsiplat.run_config decides the run's
+    ok stays what it was, which is how multivac_rsi.run_config decides the run's
     stop reason, so a fallback adds a number without claiming the Agent
     finished.
     """
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
     setup.plugin = SimpleNamespace(selection_free=False,
                                    final=lambda context, broker: {"ok": True, "metrics": {"m": 1.0}})
@@ -1616,8 +1616,8 @@ def test_a_fallback_run_keeps_the_sessions_own_verdict(tmp_path, monkeypatch):
 
 def test_a_refused_designation_leaves_the_bare_reason_and_says_why(tmp_path):
     """A fallback that cannot designate must not report a selection."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
-    from rsiplat.eval_broker import EvalBrokerError
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.eval_broker import EvalBrokerError
 
     def refuse(attempt_id):
         raise EvalBrokerError("att-0 is already the final candidate", "policy")
@@ -1645,7 +1645,7 @@ def test_a_refused_designation_leaves_the_bare_reason_and_says_why(tmp_path):
 def _loop_declaration():
     """A total loop declaration, as a configuration writes one."""
     return {
-        "schema_version": "rsiplat.loop_structure.v1",
+        "schema_version": "multivac_rsi.loop_structure.v1",
         "positions": {
             "change": [{"name": "mutate", "plugin": "mutate = package:ops.py:mutate",
                         "outputs": ["candidate"]}],
@@ -1690,7 +1690,7 @@ def _loop_committer(tmp_path, *, lower_object="base-harness", cycle="configured_
 def test_a_layer_commits_the_cycle_below_as_a_loop_object(tmp_path):
     """The output ObjectKind.LOOP exists for: the version is a loop object that
     names the object of the cycle below it, and the lower run has the structure."""
-    from rsiplat.improvement_object import ObjectKind
+    from multivac_rsi.improvement_object import ObjectKind
 
     base, coordinator = _loop_committer(tmp_path)
     answer = coordinator.commit_loop("one operation at change", _loop_declaration())
@@ -1739,7 +1739,7 @@ def test_a_loop_the_configuration_language_would_refuse_is_refused_here(tmp_path
     it rather than arriving as a socket reply."""
     base, coordinator = _loop_committer(tmp_path)
     with pytest.raises(LayerError, match="loop rejected"):
-        coordinator.commit_loop("x", {"schema_version": "rsiplat.loop_structure.v1",
+        coordinator.commit_loop("x", {"schema_version": "multivac_rsi.loop_structure.v1",
                                       "positions": {"change": []}})
     with pytest.raises(LayerError, match="loop rejected"):
         coordinator.commit_loop("x", {})
@@ -1764,8 +1764,8 @@ def test_the_gate_offers_commit_loop_and_delegates_it(tmp_path):
 # ------------------------------- reaching commit_loop through the shipped CLI
 
 def _cli(monkeypatch):
-    """The CLI with its gate call captured: what ``rsiplat layer ...`` would send."""
-    from rsiplat import agent_cli
+    """The CLI with its gate call captured: what ``multivac-rsi layer ...`` would send."""
+    from multivac_rsi import agent_cli
     sent = []
     monkeypatch.setattr(agent_cli, "_call",
                         lambda op, payload=None, timeout_s=120.0: sent.append((op, payload, timeout_s))
@@ -1867,10 +1867,10 @@ def test_a_layer_over_a_configured_loop_is_offered_commit_loop(tmp_path):
     leads with is the loop -- not the harness of an Agent that is not there."""
     coordinator, brief = _brief_over(tmp_path, cycle="configured_loop")
     assert coordinator.lower_is_loop
-    assert "rsiplat layer commit-loop" in brief and "--loop-from-inventory" in brief
+    assert "multivac-rsi layer commit-loop" in brief and "--loop-from-inventory" in brief
     assert "a configured loop" in brief and "the base task Agent" not in brief
     # The harness endings stay reachable, and say what they decide on.
-    assert "rsiplat layer commit -m" in brief and "rsiplat layer pass -m" in brief
+    assert "multivac-rsi layer commit -m" in brief and "multivac-rsi layer pass -m" in brief
     assert "belongs to the Agent session that follows the loop" in brief
 
 
@@ -1878,7 +1878,7 @@ def test_a_layer_over_an_agent_session_is_offered_what_it_always_was(tmp_path):
     coordinator, brief = _brief_over(tmp_path, cycle="agent_session")
     assert not coordinator.lower_is_loop
     assert "L0, the base task Agent" in brief and "commit-loop" not in brief
-    assert "rsiplat layer commit -m" in brief and "currently runs harness v000" in brief
+    assert "multivac-rsi layer commit -m" in brief and "currently runs harness v000" in brief
     # The number comes from the declared origin, like the two sibling branches:
     # accepted "top" makes this layer L0 and the Agent session below it L-1, and
     # this branch used to be the one that still said "(L0)" either way.
@@ -1902,7 +1902,7 @@ def test_the_lower_run_says_what_its_rounds_are_and_the_layer_reads_it(tmp_path)
     base.layer_link.declare_cycle("configured_loop")
     coordinator._observe(base.layer_link.status())
     assert coordinator.lower_cycle == "configured_loop" and coordinator.lower_is_loop
-    # And the Agent's own `rsiplat layer describe` carries it.
+    # And the Agent's own `multivac-rsi layer describe` carries it.
     assert LayerAction(coordinator).describe()["lower_cycle"] == "configured_loop"
     with pytest.raises(ValueError, match="one of"):
         base.layer_link.declare_cycle("something else")
@@ -1912,7 +1912,7 @@ def test_a_layered_finalization_counts_the_structure_replacements_below_it(tmp_p
     """v02bfix-a3-20261113c: two loop_structure_replaced events in the child's
     trajectory and no count in the layer's task_finalization. The count is read
     from the lower run's own events, through the record the layer keeps."""
-    from rsiplat.task_evaluations.layer import LayerEvaluation
+    from multivac_rsi.task_evaluations.layer import LayerEvaluation
     base = _Host(tmp_path / "L0", broker=_Broker())
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     host = _Host(tmp_path / "L1")
@@ -1946,7 +1946,7 @@ def test_a_loop_is_refused_when_the_cycle_below_is_not_a_configured_loop(tmp_pat
         assert not coordinator.lower_is_loop and coordinator.lower_object
         with pytest.raises(LayerError, match="not a configured loop") as refused:
             coordinator.commit_loop("one operation at change", _loop_declaration())
-        assert "rsiplat layer commit -m" in str(refused.value)
+        assert "multivac-rsi layer commit -m" in str(refused.value)
         assert base.layer_link._pending_loop is None
         assert coordinator.ledger.versions("L1-lower-loop") == []
         assert coordinator.current["state"] == "open"
@@ -1975,7 +1975,7 @@ def _with_layer_operation(nested):
 def test_a_loop_that_selects_the_layer_operation_is_refused_at_commit(tmp_path):
     """It passed every check and failed in the lower run at the round it took
     effect: "a layer with nothing below it"."""
-    from rsiplat.loop_structure import parse_declared_loop, require_total
+    from multivac_rsi.loop_structure import parse_declared_loop, require_total
     for nested in (False, True):
         declaration = _with_layer_operation(nested)
         require_total(parse_declared_loop(declaration))  # the language itself accepts it

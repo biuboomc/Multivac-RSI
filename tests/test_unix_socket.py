@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat import unix_socket
+from multivac_rsi import unix_socket
 
 
 def test_the_limit_leaves_room_under_the_kernels_bound():
@@ -103,7 +103,7 @@ def test_the_error_names_every_directory_that_refused(tmp_path, monkeypatch):
 
 def test_child_runs_still_raises_its_own_error_type(tmp_path, monkeypatch):
     """The move kept the name and the error the callers there already expect."""
-    from rsiplat import child_runs
+    from multivac_rsi import child_runs
     long_tmp = tmp_path / ("d" * 90)
     long_tmp.mkdir()
     # tempfile caches the directory it resolved, so the env var is not the
@@ -116,8 +116,8 @@ def test_child_runs_still_raises_its_own_error_type(tmp_path, monkeypatch):
 
 def _host(run_dir):
     """A Host whose run directory is exactly the one under test."""
-    from rsiplat.compute.backends.local import LocalProcessBackend
-    from rsiplat.host import Host
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.host import Host
     from conftest import make_task
     return Host.create(make_task(strict=False, train_gpu=0),
                        LocalProcessBackend(run_dir / "units"), run_dir)
@@ -184,7 +184,7 @@ def test_a_short_run_directory_keeps_the_socket_where_it_always_was(tmp_path):
 
 def test_an_explicit_socket_path_is_the_callers_decision(tmp_path, monkeypatch):
     """A caller that names a path gets it, long or short: only the default is guarded."""
-    from rsiplat import host as host_module
+    from multivac_rsi import host as host_module
     moved = []
     monkeypatch.setattr(unix_socket, "private_folder",
                         lambda *a, **k: moved.append(a) or tmp_path)

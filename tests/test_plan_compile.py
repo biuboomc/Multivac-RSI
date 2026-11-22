@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backend import NetworkMode
-from rsiplat.compute.backends.docker import DockerSiblingBackend
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.plan_compile import (
+from multivac_rsi.compute.backend import NetworkMode
+from multivac_rsi.compute.backends.docker import DockerSiblingBackend
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.plan_compile import (
     ExecutionMedium,
     LogicalCycleIntent,
     MediumUnsupportedError,
@@ -19,7 +19,7 @@ from rsiplat.plan_compile import (
     compile_cycle_plan,
     normalize_medium,
 )
-from rsiplat.runner import HarnessExecutor
+from multivac_rsi.runner import HarnessExecutor
 
 from backend_doubles import declared_only
 from conftest import make_task
@@ -82,13 +82,13 @@ def test_local_plan_compiles(tmp_path: Path):
 def test_docker_plan_when_docker_sibling(tmp_path: Path):
     docker = DockerSiblingBackend(detect=False, docker_bin=["docker"])
     plan = compile_cycle_plan(
-        LogicalCycleIntent(preferred_medium="docker", image="rsiplat-agent-runner:full"),
+        LogicalCycleIntent(preferred_medium="docker", image="multivac-rsi-agent-runner:full"),
         [docker],
     )
     assert plan.backend_id == "docker-sibling"
     assert plan.medium == ExecutionMedium.DOCKER.value
     assert "open_work" in plan.kinds()
-    assert plan.steps[0].meta.get("image") == "rsiplat-agent-runner:full"
+    assert plan.steps[0].meta.get("image") == "multivac-rsi-agent-runner:full"
 
 
 def test_refuse_rjob_when_backend_cannot_run(tmp_path: Path):

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.host import Host
+from multivac_rsi.host import Host
 
 KEY = "sk-osworld-" + "7" * 32
 

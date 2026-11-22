@@ -1,0 +1,589 @@
+"""Agent-authored continuation loop.
+
+The Agent-owned product path sends one initial prompt and then follows only
+the Agent's workspace intent. A turn continues when the harness writes
+``.rsi/agent_next.json`` (``{"prompt": "..."}``) or sets
+``message.meta["next_prompt"]``. Configured sessions report missing/malformed
+continuation as protocol failure. ``{"stop": true}`` stops even if a next
+prompt is also present. Every session requires an explicit stop policy.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from typing import Callable, Mapping
+
+from multivac_rsi.iteration_stop import IterationStop
+
+# Infrastructure status only: it re-delivers no research content and does not
+# choose the Agent's next action. It is sent when a provider ended a turn with
+# a refusal-coded finish (for example an OpenAI-compatible gateway reporting
+# ``content_filter``) so the same native session can continue.
+PROVIDER_REFUSAL_NOTICE = (
+    "[platform notice] The previous model request ended with a provider refusal "
+    "finish ({error}) before your turn completed. No platform state was changed. "
+    "Continue from where you left off."
+)
+
+# Infrastructure status only: one upstream model request failed (gateway or
+# connection fault) and the platform proxy did not resend it.
+DRIVER_RETRY_NOTICE = (
+    "[platform notice] One model request in your previous turn failed in the "
+    "model provider (a transient infrastructure fault). Work you already did "
+    "in that turn stands. Continue from where you left off."
+)
+
+# Protocol status only, like the refusal notice: it names the missing
+# decision and the file format, never the content of the next step.
+CONTINUATION_NOTICE = (
+    "[platform notice] Your previous turn ended without a usable continuation "
+    "decision ({error}). No platform state was changed. Write "
+    ".rsi/agent_next.json with {{\"prompt\": \"<your next step>\"}} to continue, "
+    "or {{\"stop\": true}} to finish the session."
+)
+
+
+# Protocol status only: an upper layer activation ends with a decision.
+# A ``score`` stop policy ends research at the target or a cap, not at the
+# Agent's word; an earlier stop is answered with this notice.
+SCORE_STOP_NOTICE = (
+    "[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode score) "
+    "keeps research going until a candidate's primary metric reaches {threshold}{caps}. "
+    "That has not happened yet, so the session continues: write .rsi/agent_next.json with "
+    "{{\"prompt\": \"<your next step>\"}} and keep improving the candidate."
+)
+
+LAYER_DECISION_NOTICE = (
+    "[platform notice] Your activation is still open. End it with "
+    "`multivac-rsi layer commit -m \"<what you changed and why>\"` or "
+    "`multivac-rsi layer pass -m \"<why no change>\"`."
+)
+
+
+def layer_decision_notice(turns_left) -> str:
+    """The still-open notice, saying how many turns are left when the Host knows.
+
+    A layer that is never told its budget cannot spend it: a001 of
+    v02acc-ai4ai-double-20261111a answered forty turns and was closed as "no
+    decision within 40 turns" without ever having seen the number 40.
+    """
+    try:
+        left = int(turns_left)
+    except (TypeError, ValueError):
+        return LAYER_DECISION_NOTICE
+    if left <= 0:
+        return LAYER_DECISION_NOTICE
+    return LAYER_DECISION_NOTICE[:-1] + (
+        f" You have {left} turn{'s' if left != 1 else ''} left in it; when they run out the platform "
+        "closes the activation as no decision.")
+
+
+def _failure_stop(result):
+    kind=getattr(result,'error_kind',None)
+    return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable',
+        'driver_request_already_sent','driver_upstream_failed','turn_inactive'} else 'turn_error'
+
+
+def _text(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+@dataclass(frozen=True)
+class AgentContinuation:
+    state: str
+    prompt: str | None = None
+    error: str | None = None
+
+
+def continuation_from_turn(result: Any, workdir: Path) -> AgentContinuation:
+    """Read an explicit Agent decision; protocol failure is not a stop decision."""
+    path = Path(workdir) / ".rsi" / "agent_next.json"
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return AgentContinuation("invalid", error="cannot read Agent continuation JSON")
+        try:
+            path.unlink()
+        except OSError:
+            return AgentContinuation("invalid", error="cannot consume Agent continuation")
+        if not isinstance(raw, dict):
+            return AgentContinuation("invalid", error="Agent continuation must be an object")
+        if raw.get("stop") is True:
+            return AgentContinuation("stop")
+        prompt = _text(raw.get("prompt"))
+        return AgentContinuation("continue", prompt) if prompt is not None else AgentContinuation("invalid", error="Agent continuation requires prompt or stop=true")
+    for msg in getattr(result, "messages", ()) or ():
+        meta = getattr(msg, "meta", None) or {}
+        if not isinstance(meta, dict):
+            continue
+        if meta.get("stop") is True:
+            return AgentContinuation("stop")
+        nxt = _text(meta.get("next_prompt"))
+        if nxt is not None:
+            return AgentContinuation("continue", nxt)
+    return AgentContinuation("missing", error="Agent did not provide a next action")
+
+
+def _record_retry(workdir: Path, event: str, session_id: str, turn: int, retry: int, error: Any) -> None:
+    """Append an observational record; failure to record never alters control flow."""
+    try:
+        trace = Path(workdir) / ".rsi" / "harness_trajectory.jsonl"
+        trace.parent.mkdir(exist_ok=True)
+        with trace.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"event": event, "session_id": session_id,
+                                     "turn": turn, "retry": retry, "error": str(error)[:500]}) + "\n")
+    except OSError:
+        pass
+
+
+def run_owned_session(
+    harness: Any,
+    *,
+    prompt: str,
+    workdir: Path,
+    session_id: str = "agent",
+    max_turns: int | None = None,
+    stop: IterationStop,
+    progress_reader: Callable[[], Mapping[str, Any]] | None = None,
+    deadline_at: float | None = None,
+    budget_deadline_at: float | None = None,
+    session_deadline_at: float | None = None,
+    wall_clock: Callable[[], float] | None = None,
+    provider_refusal_retries: int = 0,
+    continuation_retries: int = 0,
+    score_stop_retries: int | None = None,
+    driver_retries: int = 0,
+    driver_backoff_s: float = 5,
+    driver_backoff_cap_s: float = 60,
+    sleep: Callable[[float], None] = time.sleep,
+    layer_hold: Callable[[], str | None] | None = None,
+    after_turn: Callable[[int], None] | None = None,
+) -> dict[str, Any]:
+    """Follow Agent-authored continuation under the configured stop policy.
+
+    ``layer_hold`` (a base task run in a layer stack) is called before each
+    continued turn; it returns once the layers above released a finished
+    round, with their notice for the next prompt, if any.
+
+    ``provider_refusal_retries`` bounds how many refusal-coded provider finishes
+    the session tolerates; each one continues the same session with
+    ``PROVIDER_REFUSAL_NOTICE``. ``continuation_retries`` likewise bounds
+    turns that end without a valid ``agent_next.json``; each one continues
+    with ``CONTINUATION_NOTICE``. ``driver_retries`` bounds turns ended by
+    a transient upstream model failure reported by the platform proxy; each
+    waits briefly and continues with ``DRIVER_RETRY_NOTICE``. Zero keeps the
+    strict stop. Each bound applies to consecutive retries: a turn that ends
+    with a valid continuation resets all three, so a long session is not
+    stopped by isolated faults that it already recovered from.
+    ``score_stop_retries`` (default ``continuation_retries``) bounds the
+    consecutive early stops a ``score`` policy answers with ``SCORE_STOP_NOTICE``.
+
+    ``after_turn`` is called with the turn number once each turn has returned,
+    for work that belongs beside the session rather than in it -- today the
+    snapshot of the native trace the Host pulls as the session goes. It is
+    called inside the loop deliberately, because the loop is the only place
+    that knows a turn has ended; what it must not do is fail a turn, so the
+    caller swallows its own errors and this loop does not guard it.
+    """
+    if not isinstance(stop, IterationStop):
+        raise TypeError('Agent session requires an explicit IterationStop')
+    if type(provider_refusal_retries) is not int or provider_refusal_retries < 0:
+        raise ValueError('provider refusal retries must be a non-negative integer')
+    if type(continuation_retries) is not int or continuation_retries < 0:
+        raise ValueError('continuation retries must be a non-negative integer')
+    if score_stop_retries is None:
+        score_stop_retries = continuation_retries
+    if type(score_stop_retries) is not int or score_stop_retries < 0:
+        raise ValueError('score stop retries must be a non-negative integer')
+    if type(driver_retries) is not int or driver_retries < 0:
+        raise ValueError('driver retries must be a non-negative integer')
+
+    def progress() -> dict[str, Any]:
+        if progress_reader is not None:
+            return dict(progress_reader())
+        for candidate in (
+            Path(workdir) / "mount_space" / ".rsi_iteration_status.json",
+            Path(workdir) / ".rsi_iteration_status.json",
+        ):
+            if not candidate.is_file():
+                continue
+            try:
+                value = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(value, dict):
+                return value
+        return {}
+
+    started = time.monotonic()
+    for deadline in (deadline_at,budget_deadline_at,session_deadline_at):
+        if deadline is not None and (type(deadline) not in (int,float)
+            or not math.isfinite(deadline) or deadline<0):
+            raise ValueError('session deadlines must be finite wall-clock timestamps')
+    if deadline_at is not None and stop.wall_s is None:
+        raise ValueError('iteration deadline requires a stop policy with wall_s')
+    clock=wall_clock or time.time
+    deadlines=[(value,reason) for value,reason in
+        ((deadline_at,'wall_time'),(budget_deadline_at,'budget_exhausted'),
+         (session_deadline_at,'session_time')) if value is not None]
+    deadlines.sort(key=lambda item:item[0])
+    def time_stop():
+        if deadlines and clock()>=deadlines[0][0]:
+            return deadlines[0][1]
+        if stop.wall_s is not None and deadline_at is None and time.monotonic()-started>=float(stop.wall_s):
+            return 'wall_time'
+        return None
+    current = prompt
+    turn = 0
+    safety_cap = max_turns
+    refusals_retried = 0
+    continuations_retried = 0
+    driver_retried = 0
+    early_stops = 0
+    while True:
+        reason=time_stop()
+        if reason:
+            report={'stop':reason,'turns':turn}
+            try:report['completed_attempts']=int(progress().get('completed_attempts') or 0)
+            except Exception:report['completed_attempts']=None
+            return report
+        if safety_cap is not None and turn >= safety_cap:
+            report: dict[str, Any] = {"stop": "max_turns", "turns": turn}
+            report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
+            return report
+        result = harness.run_turn(current, session_id=session_id)
+        turn += 1
+        if after_turn is not None:
+            after_turn(turn)
+
+        if getattr(result,"error_kind",None)=="provider_refusal":
+            if refusals_retried < provider_refusal_retries:
+                refusals_retried += 1
+                _record_retry(workdir, "provider_refusal_retry", session_id, turn, refusals_retried, getattr(result, "error", None))
+                current = PROVIDER_REFUSAL_NOTICE.format(error=getattr(result, "error", None) or "unknown")
+                continue
+            report = {"stop":"provider_refusal","turns":turn,"error":getattr(result,"error",None)}
+            if refusals_retried:
+                report["provider_refusal_retries"] = refusals_retried
+            try:
+                report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
+            except Exception:
+                report["completed_attempts"] = None
+            return report
+
+        if getattr(result,"error_kind",None)=="driver_upstream_failed" and driver_retried < driver_retries:
+            driver_retried += 1
+            _record_retry(workdir, "driver_retry", session_id, turn, driver_retried, getattr(result, "error", None))
+            sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
+            current = DRIVER_RETRY_NOTICE
+            continue
+
+        try:
+            state = progress()
+        except Exception as exc:
+            return {"stop": "progress_error", "turns": turn, "error": str(exc)}
+        completed = int(state.get("completed_attempts") or 0)
+        feedback_read = state.get("feedback_read") is True
+        if getattr(result, "status", None) != "ok":
+            # A turn the deadline ended (turn_deadline) is the deadline's stop.
+            reason = time_stop()
+            if reason:
+                return {"stop": reason, "turns": turn, "completed_attempts": completed,
+                        "turn_error": getattr(result, "error", None)}
+            return {
+                "stop": _failure_stop(result),
+                "turns": turn,
+                "completed_attempts": completed,
+                "error": getattr(result, "error", None),
+            }
+        reason=time_stop()
+        if reason:
+            return {'stop':reason,'turns':turn,'completed_attempts':completed}
+        # The turn that selects a candidate is allowed to finish, and then
+        # research is over: the selection is irreversible, the final protocol is
+        # the Host's, and the broker refuses everything else. A session that
+        # went on taking turns here spent ten hours polling eval.status.
+        if state.get("selected_attempt_id"):
+            return {"stop": "selected", "turns": turn, "completed_attempts": completed}
+        decision = continuation_from_turn(result, workdir)
+        if decision.state in {"missing", "invalid"}:
+            if continuations_retried < continuation_retries:
+                continuations_retried += 1
+                _record_retry(workdir, "continuation_retry", session_id, turn, continuations_retried, decision.error)
+                current = CONTINUATION_NOTICE.format(error=decision.error)
+                continue
+            report = {"stop": f"continuation_{decision.state}", "turns": turn,
+                      "completed_attempts": completed, "error": decision.error}
+            if continuations_retried:
+                report["continuation_retries"] = continuations_retried
+            return report
+        if decision.prompt is None:
+            # Under a score stop the Agent may not end research before the target or a cap;
+            # score_stop_retries bounds how often in a row it is told so.
+            reached = state.get("target_attempt_id") and completed >= stop.min_attempts
+            capped = stop.max_attempts is not None and completed >= stop.max_attempts
+            if stop.mode == "score" and not (reached or capped) and early_stops < score_stop_retries:
+                early_stops += 1
+                _record_retry(workdir, "score_stop_continue", session_id, turn, early_stops, None)
+                caps = "".join(text for value, text in (
+                    (stop.max_attempts, f", or {stop.max_attempts} evaluations complete"),
+                    (stop.wall_s, f", or {stop.wall_s} s of research pass")) if value is not None)
+                current = SCORE_STOP_NOTICE.format(threshold=f"{stop.threshold:g}", caps=caps)
+                continue
+            if completed > 0 and not state.get("selected_attempt_id"):
+                return {"stop": "selection_missing", "turns": turn, "completed_attempts": completed}
+            report = {"stop": "agent", "turns": turn}
+            report["completed_attempts"] = completed
+            return report
+        refusals_retried = continuations_retried = driver_retried = early_stops = 0
+        current = decision.prompt
+        if layer_hold is not None:
+            notice = layer_hold()
+            if notice:
+                current = notice + "\n\n[your own continuation]\n" + current
+
+
+def run_layer_session(
+    harness: Any,
+    *,
+    prompt: str,
+    workdir: Path,
+    call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    session_id: str = "agent",
+    session_deadline_at: float | None = None,
+    driver_retries: int = 0,
+    driver_backoff_s: float = 5,
+    driver_backoff_cap_s: float = 60,
+    driver_stall_activations: int = 0,
+    after_turn: Callable[[int], None] | None = None,
+    wall_clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """An upper layer Agent's session: turns happen only inside activations.
+
+    The session waits (without model calls) until the stack activates this
+    layer, then runs turns until the activation is closed by the Agent's
+    decision or by the Host, and waits again. It ends when the lower layer has
+    finished and its final review is done. ``prompt`` (the opening brief) leads
+    the first activation; the session stays one native session throughout.
+
+    ``after_turn`` is called with the turn count whenever this session's native
+    trace is at rest: after each turn, and on every pass of the wait between
+    activations. The wait is the important one. A layer session spends almost
+    all of its life there -- in ac001-val-ai4ai-double-20261107a the remote host
+    closed L1's channel after 7h26m of it -- and a hook called only after turns
+    would lose any turns taken since the last copy, because a rate-limited
+    writer may have skipped them and no turn follows to trigger another.
+
+    ``driver_retries`` is spent per activation, so a driver that never answers
+    would otherwise be retried afresh at every activation for as long as the
+    stack runs. ``driver_stall_activations`` ends the session once that many
+    activations in a row produce no turn at all; zero keeps waiting. The run
+    then finalizes on its own rather than holding its controllers and leases
+    until an operator ends it.
+    """
+    clock = wall_clock or time.time
+    turns = activations = stalled = 0
+    opening = prompt
+    while True:
+        if session_deadline_at is not None and clock() >= session_deadline_at:
+            return {"stop": "session_time", "turns": turns, "activations": activations}
+        if after_turn is not None:
+            after_turn(turns)
+        response = call({"op": "layer.await", "timeout": 45})
+        if not response.get("ok"):
+            sleep(10)
+            continue
+        state = response["result"]
+        if state.get("state") == "finished":
+            return {"stop": "lower_finished", "turns": turns, "activations": activations,
+                    "lower": state.get("lower")}
+        if state.get("state") != "activation":
+            continue
+        activations += 1
+        current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
+        opening = None
+        driver_retried = 0
+        answered = False
+        while True:
+            result = harness.run_turn(current, session_id=session_id)
+            turns += 1
+            if after_turn is not None:
+                after_turn(turns)
+            this_turn_answered = getattr(result, "status", None) == "ok"
+            answered = answered or this_turn_answered
+            if getattr(result, "error_kind", None) == "harness_not_installed":
+                # The engine is absent from this worker's image. That is true
+                # at the first turn and no later turn can change it, so the
+                # session ends here instead of spending max_turns on every
+                # activation the stack opens. epfl6-layered-20261102b ran 120
+                # turns and three activations this way, recorded all three as
+                # ordinary passes, and looked like a layered run.
+                call({"op": "layer.turn_end", "answered": False,
+                      "error_kind": "harness_not_installed",
+                      "error": getattr(result, "error", None)})
+                return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
+                        "stalled_activations": stalled + 1, "harness_installed": False,
+                        "error": getattr(result, "error", None)}
+            if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
+                driver_retried += 1
+                _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
+                sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
+                current = DRIVER_RETRY_NOTICE
+                continue
+            # A turn that did not answer says why, because the Host has no other
+            # way to learn it: see LayerCoordinator._record_turn_failure.
+            ending = {"op": "layer.turn_end", "answered": this_turn_answered}
+            if not this_turn_answered:
+                ending["error_kind"] = getattr(result, "error_kind", None)
+                ending["error"] = getattr(result, "error", None)
+            ended = call(ending)
+            # Between turns of one activation as well as between activations:
+            # a turn that ran to the deadline must not be followed by another.
+            if session_deadline_at is not None and clock() >= session_deadline_at:
+                return {"stop": "session_time", "turns": turns, "activations": activations}
+            if getattr(result, "status", None) != "ok" and getattr(result, "error_kind", None) in {
+                    "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable"}:
+                return {"stop": _failure_stop(result), "turns": turns, "activations": activations,
+                        "error": getattr(result, "error", None)}
+            if not ended.get("ok") or not ended["result"].get("activation_open"):
+                break
+            decision = continuation_from_turn(result, workdir)
+            current = (decision.prompt if decision.state == "continue" and decision.prompt
+                       else layer_decision_notice(ended["result"].get("turns_left")))
+        stalled = 0 if answered else stalled + 1
+        if driver_stall_activations and stalled >= driver_stall_activations:
+            return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
+                    "stalled_activations": stalled, "error": getattr(result, "error", None)}
+
+
+#: Where the Agent writes what it returns for a loop position (mixed mode).
+#: Same path as ``multivac_rsi.loop_session.POSITION_RESULT_REL``; repeated here so
+#: the runner does not import controller modules.
+POSITION_RESULT_REL = ".rsi/position_result.json"
+
+POSITION_NOTICE = (
+    "[platform notice] The loop position you were given is still open. When you are done, "
+    "write " + POSITION_RESULT_REL + " as {{\"outputs\": {{...}}}} or {{\"declined\": \"<why>\"}}.{problem}"
+)
+
+#: Sent once the configured loop has finished, when the session continues.
+LOOP_FINISHED_NOTICE = (
+    "[platform notice] The configured loop of this run has finished its laps. From here the "
+    "research is yours as the opening brief describes: you may submit at the gate and you "
+    "select the final candidate. Follow the configured stop policy."
+)
+
+
+def _position_result(workdir: Path) -> Any:
+    """The Agent's returned position, consumed; None when it wrote none."""
+    path = Path(workdir) / POSITION_RESULT_REL
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raw = {"unreadable": True}
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return raw
+
+
+def run_position_session(
+    harness: Any,
+    *,
+    prompt: str,
+    workdir: Path,
+    call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
+    session_id: str = "agent",
+    session_deadline_at: float | None = None,
+    driver_retries: int = 0,
+    driver_backoff_s: float = 5,
+    driver_backoff_cap_s: float = 60,
+    after_turn: Callable[[int], None] | None = None,
+    wall_clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Mixed mode: perform the configured loop's Agent positions, then return.
+
+    The same shape as :func:`run_layer_session`: the session waits (no model
+    calls) on ``loop.await`` while the loop runs algorithm steps, and when the
+    loop hands it a position it runs turns -- the opening brief leads the first
+    one -- until the Agent writes :data:`POSITION_RESULT_REL` or the Host
+    closes the activation. Every turn is reported with ``loop.turn_end``,
+    carrying the result file when there is one. It returns once the loop has
+    finished (``stop: "loop_finished"``), so the caller can continue the same
+    native session as an ordinary agent-owned one.
+    """
+    clock = wall_clock or time.time
+    turns = activations = 0
+    opening: str | None = prompt
+    while True:
+        if session_deadline_at is not None and clock() >= session_deadline_at:
+            return {"stop": "session_time", "turns": turns, "activations": activations,
+                    "opening_delivered": opening is None}
+        response = call({"op": "loop.await", "timeout": 45})
+        if not response.get("ok"):
+            sleep(10)
+            continue
+        state = response["result"]
+        if state.get("state") == "finished":
+            return {"stop": "loop_finished", "turns": turns, "activations": activations,
+                    "selected": bool(state.get("selected")), "loop_stopped": state.get("stopped") or "",
+                    "loop_error": state.get("error") or "", "opening_delivered": opening is None}
+        if state.get("state") != "activation":
+            if after_turn is not None:
+                after_turn(turns)
+            continue
+        activations += 1
+        activation = state.get("activation")
+        current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
+        opening = None
+        _position_result(workdir)  # a stale file from an earlier position is not this one's answer
+        driver_retried = 0
+        while True:
+            result = harness.run_turn(current, session_id=session_id)
+            turns += 1
+            if after_turn is not None:
+                after_turn(turns)
+            if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
+                driver_retried += 1
+                _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
+                sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
+                current = DRIVER_RETRY_NOTICE
+                continue
+            answered = getattr(result, "status", None) == "ok"
+            ending: dict[str, Any] = {"op": "loop.turn_end", "activation": activation, "answered": answered}
+            returned = _position_result(workdir)
+            if returned is not None:
+                ending["result"] = returned
+            if not answered:
+                ending["error_kind"] = getattr(result, "error_kind", None)
+            ended = call(ending)
+            if session_deadline_at is not None and clock() >= session_deadline_at:
+                return {"stop": "session_time", "turns": turns, "activations": activations,
+                        "opening_delivered": True}
+            if not answered and getattr(result, "error_kind", None) in {
+                    "budget_exhausted", "driver_usage_unresolved", "driver_service_unavailable",
+                    "harness_not_installed"}:
+                return {"stop": _failure_stop(result), "turns": turns, "activations": activations,
+                        "error": getattr(result, "error", None), "opening_delivered": True}
+            decision = continuation_from_turn(result, workdir)  # consumed either way
+            if not ended.get("ok") or not ended["result"].get("activation_open"):
+                break
+            notice = ended["result"].get("notice")
+            if decision.state == "continue" and decision.prompt and not notice:
+                current = decision.prompt
+            else:
+                current = POSITION_NOTICE.format(problem=(" Problem: " + str(notice)) if notice else "")

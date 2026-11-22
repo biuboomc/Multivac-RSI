@@ -1,6 +1,6 @@
 from pathlib import Path
 import pytest
-from rsiplat.agent_runner_gate import assert_source_tip_semantics,AgentRunnerImageGateError
+from multivac_rsi.agent_runner_gate import assert_source_tip_semantics,AgentRunnerImageGateError
 
 
 def test_source_snapshot_probe_selects_agent_owned_runtime():
@@ -9,7 +9,7 @@ def test_source_snapshot_probe_selects_agent_owned_runtime():
     assert payload['agent_owned_mode'] is True
     assert payload['resolved_turn_timeout_s'] is None
     assert payload['augment_has_four_step'] is False
-    assert Path(payload['rsiplat_file']).resolve()==root/'src/rsiplat/__init__.py'
+    assert Path(payload['multivac_rsi_file']).resolve()==root/'src/multivac_rsi/__init__.py'
 
 
 def test_source_selection_cannot_fall_back_to_installed_image_package(tmp_path):

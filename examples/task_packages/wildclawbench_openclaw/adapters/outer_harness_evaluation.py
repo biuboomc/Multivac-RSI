@@ -40,8 +40,8 @@ from .evaluation import (
     evaluator_fingerprint as inner_evaluator_fingerprint,
     task_outcomes,
 )
-from rsiplat.deadline import DEADLINE as DEADLINE_OWN
-from rsiplat.deadline import OK, deadline_verdict
+from multivac_rsi.deadline import DEADLINE as DEADLINE_OWN
+from multivac_rsi.deadline import OK, deadline_verdict
 
 from .runner import RunnerSettings, TaskResult, TaskSpec, aggregate_task_results, parse_task, task_input_manifest
 
@@ -50,7 +50,7 @@ ADAPTER = "wildclawbench_outer_harness"
 CANDIDATE_KIND = "agent_harness"
 OUTER_RUNTIME = "dsh"
 TARGET_RUNTIME = "openclaw"
-_WORKER_SCHEMA = "rsiplat.wildclawbench.outer-builder.v1"
+_WORKER_SCHEMA = "multivac_rsi.wildclawbench.outer-builder.v1"
 _RESERVED_WORKER_ENV = frozenset({
     "PYTHONPATH", "NO_PROXY", "no_proxy", "RSI_DRIVER_PROXY_SCOPE_ID", "RSI_AGENT_DRIVER_API_KEY",
     "OPENAI_API_KEY", "DSH_API_KEY", "DEEPSEEK_API_KEY", "RSI_LLM_API_KEY",
@@ -80,8 +80,8 @@ def _transport_protocol(transport: Mapping[str, object]) -> dict[str, object]:
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     """Fingerprint all nested semantics without a credential or local path."""
-    from rsiplat import self_iteration
-    from rsiplat.runner import engines
+    from multivac_rsi import self_iteration
+    from multivac_rsi.runner import engines
 
     sources = {
         "outer_harness_evaluation.py": _sha256(Path(__file__)),
@@ -139,7 +139,7 @@ class OuterWorkerSettings:
             "cpu": self.cpu,
             "mem_gb": self.mem_gb,
             "environment": dict(self.environment or {}),
-            "runtime": "staged-rsiplat-source",
+            "runtime": "staged-multivac-rsi-source",
         }
 
 
@@ -208,8 +208,8 @@ class WildClawBenchOuterHarnessScorer:
         )
 
     def candidate_digest(self, path: str | Path) -> str:
-        from rsiplat.monitor import payload_digest
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.monitor import payload_digest
+        from multivac_rsi.self_iteration import validate_harness
 
         candidate = Path(path)
         validate_harness(candidate, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
@@ -218,10 +218,10 @@ class WildClawBenchOuterHarnessScorer:
     @contextmanager
     def _outer_session_driver(self):
         """Yield a DSH driver plus its one scoped, file-only credential."""
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.agent_process import DRIVER_CREDENTIAL_ENV
-        from rsiplat.driver_proxy import DriverStreamProxy
-        from rsiplat.driver_transport import SCOPE_ENV, configured_model_client
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.agent_process import DRIVER_CREDENTIAL_ENV
+        from multivac_rsi.driver_proxy import DriverStreamProxy
+        from multivac_rsi.driver_transport import SCOPE_ENV, configured_model_client
 
         spec = AgentDriverSpec(**self.outer_driver)
         transport = self.outer_driver_transport
@@ -258,11 +258,11 @@ class WildClawBenchOuterHarnessScorer:
                 raise RuntimeError("outer builder attempted to place a scoped credential in the target harness")
 
     def _build_inner_harness(self, candidate: Path, *, run_dir: Path) -> tuple[Path, Mapping[str, object]]:
-        from rsiplat.agent_cpu import stage_platform_runtime
-        from rsiplat.compute.lease import LeaseSpec, Role
-        from rsiplat.compute.readiness import wait_compute_ready
-        from rsiplat.driver_transport import _worker_proxy_bypass_env
-        from rsiplat.evaluation_backend import EvaluationExecutionError
+        from multivac_rsi.agent_cpu import stage_platform_runtime
+        from multivac_rsi.compute.lease import LeaseSpec, Role
+        from multivac_rsi.compute.readiness import wait_compute_ready
+        from multivac_rsi.driver_transport import _worker_proxy_bypass_env
+        from multivac_rsi.evaluation_backend import EvaluationExecutionError
         from .openclaw_harness import validate_openclaw_harness
 
         compute = self.host.host_compute()
@@ -361,7 +361,7 @@ class WildClawBenchOuterHarnessScorer:
                     + "\n",
                     encoding="utf-8",
                 )
-                # Whose deadline ended the builder session (``rsiplat.deadline``),
+                # Whose deadline ended the builder session (``multivac_rsi.deadline``),
                 # by the same rule the target runner uses. The outer profile
                 # declares its own session deadline; the Host's execution bound
                 # is this evaluator's. A session that used all the time the
@@ -405,7 +405,7 @@ class WildClawBenchOuterHarnessScorer:
             compute.release(lease)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path) -> OuterHarnessScore:
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.self_iteration import validate_harness
 
         candidate = Path(candidate).resolve()
         validate_harness(candidate, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
@@ -464,7 +464,7 @@ class WildClawBenchOuterHarnessAdapter:
             raise ValueError("outer WildClaw baseline receipt has no overall_score") from error
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
 
         if target.get("split") != self.split:
             raise ValueError("configured outer WildClaw split differs from the bound task set")
@@ -569,7 +569,7 @@ def register_wildclawbench_outer_harness_evaluation(
     split: str,
     baseline_receipt_path: Path,
 ) -> str:
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
     allowed_metrics = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
                        "agent_error_rate"}
@@ -683,8 +683,8 @@ class WildClawBenchOuterHarnessEvaluation:
             raise ValueError("outer WildClaw evaluator supports only target_runtime=openclaw")
         if outer_runtime != OUTER_RUNTIME:
             raise ValueError("outer WildClaw evaluator supports only outer_runtime=dsh")
-        from rsiplat.agent_driver import AgentDriverSpec
-        from rsiplat.driver_transport import validate_transport
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.driver_transport import validate_transport
 
         target_spec = AgentDriverSpec(**dict(driver))
         outer_spec = AgentDriverSpec(**dict(outer_driver))
@@ -771,8 +771,8 @@ class WildClawBenchOuterHarnessEvaluation:
         self.resolver = resolver
 
     def prepare(self, context):
-        from rsiplat.agent_cpu import assert_image_digest_pinned
-        from rsiplat.artifacts import path_identity
+        from multivac_rsi.agent_cpu import assert_image_digest_pinned
+        from multivac_rsi.artifacts import path_identity
 
         from .openclaw_harness import openclaw_harness_manifest
 
@@ -782,8 +782,8 @@ class WildClawBenchOuterHarnessEvaluation:
             **{**self.target_settings.__dict__, "image": assert_image_digest_pinned(self.target_settings.image)}
         )
         self.worker = replace(self.worker, image=assert_image_digest_pinned(self.worker.image))
-        if not (self.worker.runtime_source_root / "src" / "rsiplat").is_dir():
-            raise ValueError("outer harness runtime_source_root must contain src/rsiplat")
+        if not (self.worker.runtime_source_root / "src" / "multivac_rsi").is_dir():
+            raise ValueError("outer harness runtime_source_root must contain src/multivac_rsi")
         source = Path(context.sources[self.source_name]).resolve()
         inner_seed = Path(context.sources[self.inner_seed_source]).resolve()
         if not (source / "tasks").is_dir():
@@ -857,7 +857,7 @@ class WildClawBenchOuterHarnessEvaluation:
             "adapter": ADAPTER,
             "split": self.split,
             "candidate_kind": CANDIDATE_KIND,
-            "backend_api_version": "rsiplat.evaluation_backend.v1",
+            "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "execution_mode": "async",
             "required_capabilities": ["asynchronous"],
             "metrics": metrics,
@@ -947,8 +947,8 @@ class WildClawBenchOuterHarnessEvaluation:
     def candidate_digest(self, path):
         if self.scorer is not None:
             return self.scorer.candidate_digest(path)
-        from rsiplat.monitor import payload_digest
-        from rsiplat.self_iteration import validate_harness
+        from multivac_rsi.monitor import payload_digest
+        from multivac_rsi.self_iteration import validate_harness
 
         validate_harness(path, runtime=OUTER_RUNTIME, scope="outer_rsi_agent")
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))

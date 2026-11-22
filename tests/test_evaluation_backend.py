@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.evaluation_runtime import CommandEvaluationAdapter
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter
 
 
 def _factory(script):
@@ -32,7 +32,7 @@ def _wait_file(path):
 
 
 def test_evaluation_returns_handle_and_wait_timeout_keeps_live_run(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     script = tmp_path / "evaluate.py"
     script.write_text(
         "import pathlib,time,json,sys\n"
@@ -66,7 +66,7 @@ def test_evaluation_returns_handle_and_wait_timeout_keeps_live_run(tmp_path):
 
 
 def test_backend_capability_requirements_reject_before_evaluator_execution(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError, ThreadedEvaluationBackend
     script = tmp_path / "must-not-run.py"
     script.write_text("raise AssertionError('evaluator must not start')", encoding="utf-8")
     backend = ThreadedEvaluationBackend(_factory(script), EvaluationCapabilities(name="command", modalities=frozenset({"llm"}), candidate_kinds=frozenset({"code"})))
@@ -85,7 +85,7 @@ def test_backend_capability_requirements_reject_before_evaluator_execution(tmp_p
 
 
 def test_completed_receipt_resumes_without_new_evaluation_and_rejects_tampering(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationBackendError, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationBackendError, ThreadedEvaluationBackend
     script = tmp_path / "evaluate.py"
     script.write_text("import json,sys; json.dump({'metrics': {'score': 0.8}},open(sys.argv[2],'w'))", encoding="utf-8")
     candidate = tmp_path / "candidate"
@@ -117,7 +117,7 @@ def test_completed_receipt_resumes_without_new_evaluation_and_rejects_tampering(
 
 
 def test_bridge_does_not_claim_running_cancel_or_live_resume(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationCapabilityError, ThreadedEvaluationBackend
     script = tmp_path / "evaluate.py"
     script.write_text(
         "import pathlib,time,json,sys\n"
@@ -147,7 +147,7 @@ def test_bridge_does_not_claim_running_cancel_or_live_resume(tmp_path):
 
 
 def test_failed_evaluator_is_terminal_and_has_no_completed_receipt(tmp_path):
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     script = tmp_path / "evaluate.py"
     script.write_text("import sys; sys.exit(7)", encoding="utf-8")
     candidate = tmp_path / "candidate"
@@ -165,8 +165,8 @@ def test_failed_evaluator_is_terminal_and_has_no_completed_receipt(tmp_path):
 
 def test_queued_cancellation_is_terminal_without_starting_second_evaluator(tmp_path):
     import threading
-    from rsiplat.adapters import EvaluationReceipt
-    from rsiplat.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
+    from multivac_rsi.adapters import EvaluationReceipt
+    from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     started = threading.Event()
     release = threading.Event()
     class Adapter:

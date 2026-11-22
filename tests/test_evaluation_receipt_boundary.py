@@ -5,15 +5,15 @@ import time
 
 import pytest
 
-from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.evaluation_backend import (
+from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.evaluation_backend import (
     EvaluationExecutionError, EvaluationHandle, EvaluationStatus,
     ThreadedEvaluationBackend, EvaluationCapabilities, validate_evaluation_receipt,
 )
-from rsiplat.evaluation_runtime import evaluation_backend_from_config, CommandEvaluationAdapter
-from rsiplat.adapters import AdapterRegistry
+from multivac_rsi.evaluation_runtime import evaluation_backend_from_config, CommandEvaluationAdapter
+from multivac_rsi.adapters import AdapterRegistry
 
 
 def target():

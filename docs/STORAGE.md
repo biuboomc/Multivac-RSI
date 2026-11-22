@@ -1,9 +1,9 @@
 # 运行存储：上限与回收
 
-日期：2026-10-22。代码：`src/rsiplat/storage.py`。
+日期：2026-10-22。代码：`src/multivac_rsi/storage.py`。
 
 运行产物保存在各自的运行目录下。模型、检查点等大文件在共享 object store
-（`rsiplat.artifacts.ObjectStore`）中只存一份，以硬链接放进各运行，因此只有当
+（`multivac_rsi.artifacts.ObjectStore`）中只存一份，以硬链接放进各运行，因此只有当
 没有任何运行再链接它时，空间才会释放。
 
 ## 上限
@@ -21,16 +21,16 @@
 
 ## 回收
 
-`python -m rsiplat.storage`，不加 `--apply` 时只输出计划，不改动任何文件，也不在
+`python -m multivac_rsi.storage`，不加 `--apply` 时只输出计划，不改动任何文件，也不在
 store 中创建锁文件或目录。
 
 ```bash
-python -m rsiplat.storage reclaim --runs-root RUNS_ROOT --store STORE --keep trajectories
-python -m rsiplat.storage status --runs-root RUNS_ROOT --store STORE
-python -m rsiplat.storage release RUNS_ROOT/RUN --level payload --store STORE
-python -m rsiplat.storage gc --store STORE
-python -m rsiplat.storage gc --store STORE --restore SHA256
-python -m rsiplat.storage pin RUNS_ROOT/RUN [--node startup] --reason "..."
+python -m multivac_rsi.storage reclaim --runs-root RUNS_ROOT --store STORE --keep trajectories
+python -m multivac_rsi.storage status --runs-root RUNS_ROOT --store STORE
+python -m multivac_rsi.storage release RUNS_ROOT/RUN --level payload --store STORE
+python -m multivac_rsi.storage gc --store STORE
+python -m multivac_rsi.storage gc --store STORE --restore SHA256
+python -m multivac_rsi.storage pin RUNS_ROOT/RUN [--node startup] --reason "..."
 ```
 
 `reclaim`：一条命令做完整套——遍历 runs root 下每个运行、按 `--keep` 释放，再
@@ -85,7 +85,7 @@ store 索引与每个文件的摘要全程只算一次，而不是每个运行�
 整根回收是这里唯一一件**不是针对某个运行**的存储操作：`d` 释放一个运行或一个分组，
 确认的是那个运行/分组自己的名字；整根走的是整个 runs root，同一个手滑就是底下所有运行。
 两个控制台也不是同一批人到得了的——终端已经是主机上的 shell，网页是谁拿到地址谁就能开。
-所以 `rsiplat.storage.CONSOLE_RECLAIM` 规定各自能要什么：
+所以 `multivac_rsi.storage.CONSOLE_RECLAIM` 规定各自能要什么：
 
 | | `keep=trajectories` / `selected` | `keep=nothing` | `--strays` | `--now` |
 |---|---|---|---|---|
@@ -107,16 +107,16 @@ store 索引与每个文件的摘要全程只算一次，而不是每个运行�
 
 ## 终端控制台
 
-`python -m rsiplat.runs` 是上面这些操作的交互式入口，一屏列出全部运行，选中一个
+`python -m multivac_rsi.runs` 是上面这些操作的交互式入口，一屏列出全部运行，选中一个
 可以观察或回收。两个根目录默认从站点配置读（`runs_root` 与 `values.rsi_root`），
 不需要手写。它不绕过任何守卫：删除仍然经由 `storage.release`，仍然拒绝被 pin 的
 运行、控制器还活着的运行、以及证据在静默期内变动过的运行。
 
 ```bash
-python -m rsiplat.runs                      # 列出运行；不读任何体积
-python -m rsiplat.runs --sizes              # 同时测量体积（会扫全卷，数十分钟）
-python -m rsiplat.runs --list               # 打印一次表格后退出
-python -m rsiplat.runs --runs-root R --store S   # 不用站点配置时显式指定
+python -m multivac_rsi.runs                      # 列出运行；不读任何体积
+python -m multivac_rsi.runs --sizes              # 同时测量体积（会扫全卷，数十分钟）
+python -m multivac_rsi.runs --list               # 打印一次表格后退出
+python -m multivac_rsi.runs --runs-root R --store S   # 不用站点配置时显式指定
 ```
 
 | 键 | 作用 |
@@ -154,9 +154,9 @@ python -m rsiplat.runs --runs-root R --store S   # 不用站点配置时显式�
 `storage.release`——不是另写一套。
 
 ```bash
-python -m rsiplat.runs --web                     # 只开页面
-python -m rsiplat.runs --web --web-port 8700      # 覆盖默认端口 8765
-python -m rsiplat.runs --web --web-allow-release  # 允许从页面回收
+python -m multivac_rsi.runs --web                     # 只开页面
+python -m multivac_rsi.runs --web --web-port 8700      # 覆盖默认端口 8765
+python -m multivac_rsi.runs --web --web-allow-release  # 允许从页面回收
 ```
 
 服务只监听 `127.0.0.1`，默认端口固定为 **8765**。启动后输出完整地址
@@ -220,7 +220,7 @@ traceback。现在它由后台线程最多每 10 秒取一次，保留上一次�
 把能给的 example 和 fragment 列出来、把它跑起来、再把它记下的东西读回来。
 
 ```bash
-python -m rsiplat.runs --web --web-allow-launch    # 页面上也能启停
+python -m multivac_rsi.runs --web --web-allow-launch    # 页面上也能启停
 ```
 
 三件事都是"先看后做"：
@@ -260,7 +260,7 @@ python -m rsiplat.runs --web --web-allow-launch    # 页面上也能启停
 
 测量一个满卷要读遍每个运行的每个文件，是数十分钟的事，所以**默认既不扫盘也不显示
 体积列**，由 `--sizes` 或 `z` 要求。要求之后它们随扫描逐个填入，并从上次扫完的结果
-起步；结果写在 `$XDG_CACHE_HOME/rsiplat/sizes-*.json`，表头标出它的新旧程度，缓存
+起步；结果写在 `$XDG_CACHE_HOME/multivac-rsi/sizes-*.json`，表头标出它的新旧程度，缓存
 丢失或损坏不影响使用。
 
 两个体积列的含义不同：`size` 是该运行目录下的全部字节，`reclaim` 是释放它真正能
@@ -269,7 +269,7 @@ python -m rsiplat.runs --web --web-allow-launch    # 页面上也能启停
 
 ### 观察一个运行
 
-`Enter` 打开的那一屏复用 Monitor 的研究曲线（`rsiplat.monitoring.curves.step_chart`），
+`Enter` 打开的那一屏复用 Monitor 的研究曲线（`multivac_rsi.monitoring.curves.step_chart`），
 所以终端和 Monitor 看到的是同一条曲线，而不是两份各自算的：每次提交的分数对着
 **整个层栈**当时已花的 token，加上最好成绩、哪几次是改进、以及 Agent 自己写的改动
 理由。高度表示“更好”——最小化的指标会被上下翻转绘制，否则进步会画成退步——坐标轴

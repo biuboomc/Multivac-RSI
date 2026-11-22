@@ -11,7 +11,7 @@ import pytest
 
 from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 
-from rsiplat.agent_cpu import (
+from multivac_rsi.agent_cpu import (
     WORKER_POLICY_NAIL_KEYS,
     _live_env_from_stdout,
     _pull_worker_live_env,
@@ -19,17 +19,17 @@ from rsiplat.agent_cpu import (
     resolve_agent_runner_image,
     run_agent_cpu_worker,
 )
-from rsiplat.agent_gate import AGENT_GATE_ENV
-from rsiplat.compute.gateway import PolicyGateway
-from rsiplat.compute.lease import LeaseSpec, Role
-from rsiplat.runner.cli_glue import CliHarnessGlue
-from rsiplat.runner.engines import CodexHarness
-from rsiplat.agent_runner_gate import (
+from multivac_rsi.agent_gate import AGENT_GATE_ENV
+from multivac_rsi.compute.gateway import PolicyGateway
+from multivac_rsi.compute.lease import LeaseSpec, Role
+from multivac_rsi.runner.cli_glue import CliHarnessGlue
+from multivac_rsi.runner.engines import CodexHarness
+from multivac_rsi.agent_runner_gate import (
     assert_committed_wheel_tip_semantics,
     rjob_style_exec_export,
     wheel_contains_dump_helper,
 )
-from rsiplat.runner.main import (
+from multivac_rsi.runner.main import (
     assert_pack1_nails_effective,
     assert_timeout_nail_matches_glue,
     dump_worker_live_env,
@@ -40,7 +40,7 @@ from rsiplat.runner.main import (
 
 def test_merge_env_nails_and_rsi_key_survive_openai_drop():
     """OPENAI_* reserved-dropped; RSI nails + RSI_LLM_API_KEY survive."""
-    policy = {"RSIPLAT_ROLE": "worker", AGENT_GATE_ENV: "tcp://10.0.0.1:9"}
+    policy = {"MULTIVAC_RSI_ROLE": "worker", AGENT_GATE_ENV: "tcp://10.0.0.1:9"}
     agent = {
         "RSI_TURN_TIMEOUT_S": "0",
         "RSI_CODEX_COMPUTE_HINT": "0",
@@ -165,7 +165,7 @@ def test_dump_worker_live_env_and_fail_closed(tmp_path: Path, monkeypatch):
     assert body["api_key_set"] is True
     assert body["resolved_turn_timeout_s"] is None
     assert "sk-secret" not in path.read_text(encoding="utf-8")
-    assert "rsiplat_file" in body and body["rsiplat_file"]
+    assert "multivac_rsi_file" in body and body["multivac_rsi_file"]
     assert "sys_path_0" in body
     # Fail-closed passes when glue agrees with nail.
     assert_timeout_nail_matches_glue()
@@ -179,7 +179,7 @@ def test_fail_closed_stale_glue(monkeypatch):
             return 1  # pre-tip / max(1,0) footgun
 
     monkeypatch.setattr(
-        "rsiplat.runner.cli_glue.CliHarnessGlue",
+        "multivac_rsi.runner.cli_glue.CliHarnessGlue",
         lambda: _Stale(),
     )
     with pytest.raises(RuntimeError, match="fail-closed|stale"):
@@ -190,7 +190,7 @@ def test_main_writes_live_env_before_harness(tmp_path: Path, monkeypatch, capsys
     monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "0")
     monkeypatch.setenv("RSI_CODEX_COMPUTE_HINT", "0")
     monkeypatch.setattr(
-        "rsiplat.runner.main.PLATFORM_MOUNT_ROOT",
+        "multivac_rsi.runner.main.PLATFORM_MOUNT_ROOT",
         tmp_path / "mount-absent",
     )
     rc = main(
@@ -232,10 +232,10 @@ def test_pack1_fail_closed_stale_augment(monkeypatch):
 
     class _StaleCodex:
         def _augment_prompt(self, prompt: str) -> str:
-            return prompt + "\n[rsiplat-compute] FIRST tool actions: lease"
+            return prompt + "\n[multivac-rsi-compute] FIRST tool actions: lease"
 
     monkeypatch.setattr(
-        "rsiplat.runner.engines.CodexHarness",
+        "multivac_rsi.runner.engines.CodexHarness",
         lambda: _StaleCodex(),
     )
     with pytest.raises(RuntimeError, match="four-step|stale engines|fail-closed"):
@@ -244,8 +244,8 @@ def test_pack1_fail_closed_stale_augment(monkeypatch):
 
 def test_merge_and_rjob_export_carry_nails_and_gate():
     """Nails + GATE survive policy merge and rjob-style export string."""
-    from rsiplat.agent_cpu import agent_cpu_container_env
-    from rsiplat.compute.gateway import PolicyGateway
+    from multivac_rsi.agent_cpu import agent_cpu_container_env
+    from multivac_rsi.compute.gateway import PolicyGateway
 
     gate_env = agent_cpu_container_env(
         gate_endpoint="tcp://0.0.0.0:9400",
@@ -312,14 +312,14 @@ def test_committed_wheel_tip_gate_and_dump_marker():
     """Pre-launch wheel hard gate (no docker): tip TIMEOUT/HINT/dump semantics."""
     assert wheel_contains_dump_helper()
     whl = assert_committed_wheel_tip_semantics()
-    assert whl.name.startswith("rsiplat-")
+    assert whl.name.startswith("multivac-rsi-")
 
 def test_assert_image_digest_pinned_rejects_floating_tag():
     """Pure :root_v2 (no @sha256:) must fail-closed before lease."""
     with pytest.raises(ValueError, match="@sha256"):
         assert_image_digest_pinned(
             "registry.example/project-gpu/"
-            "rsiplat-agent-runner:root_v2"
+            "multivac-rsi-agent-runner:root_v2"
         )
     with pytest.raises(ValueError, match="required"):
         assert_image_digest_pinned("")
@@ -337,13 +337,13 @@ def test_assert_image_digest_pinned_accepts_digest():
 def test_resolve_agent_runner_image_env_override_must_pin(monkeypatch):
     monkeypatch.setenv(
         "RSI_AGENT_RUNNER_IMAGE",
-        "registry.example/rsiplat-agent-runner:root_v2",
+        "registry.example/multivac-rsi-agent-runner:root_v2",
     )
     with pytest.raises(ValueError, match="@sha256"):
         resolve_agent_runner_image(None)
     monkeypatch.setenv(
         "RSI_AGENT_RUNNER_IMAGE",
-        "registry.example/rsiplat-agent-runner@sha256:deadbeef",
+        "registry.example/multivac-rsi-agent-runner@sha256:deadbeef",
     )
     assert resolve_agent_runner_image(None).endswith("@sha256:deadbeef")
 
@@ -358,7 +358,7 @@ def test_agent_cpu_lease_refuses_unpinned_image_before_lease(gpu_host, tmp_path:
             harness="dsh", prompt="no pin",
             timeout_s=60,
             image="registry.example/project-gpu/"
-            "rsiplat-agent-runner:root_v2",
+            "multivac-rsi-agent-runner:root_v2",
             host_home=home,
             env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0"},
         )
@@ -391,7 +391,7 @@ def test_live_env_pull_failure_dumps_exec_stdout(gpu_host, tmp_path: Path):
     out = evid / "exec_stdout.txt"
     assert out.is_file(), "evidence_dir must receive exec_stdout.txt on live_env miss"
     body = out.read_text(encoding="utf-8")
-    assert "WORKER_LIVE_ENV_JSON=" in body or "rsiplat.runner.main" in body
+    assert "WORKER_LIVE_ENV_JSON=" in body or "multivac_rsi.runner.main" in body
     assert (evid / "exec_stderr.txt").is_file()
     # Fake still echoes WORKER_LIVE_ENV_JSON= on stdout even when file omitted
     line = evid / "worker_live_env_stdout_line.txt"
@@ -408,7 +408,7 @@ def configured_test_runner_image(monkeypatch):
 
 def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, tmp_path: Path, monkeypatch):
     """A runner killed at the exec limit never dumps live env; report, do not crash."""
-    from rsiplat.compute.lease import ExecResult
+    from multivac_rsi.compute.lease import ExecResult
     home = tmp_path / "home"
     home.mkdir()
     backend = gpu_host.backend
@@ -418,7 +418,7 @@ def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, 
 
     def killed_at_limit(handle, argv, env, timeout_s):
         result = original(handle, argv, env, timeout_s)
-        if "rsiplat.runner.main" in " ".join(argv):
+        if "multivac_rsi.runner.main" in " ".join(argv):
             seen["deadline"] = float(env["RSI_SESSION_DEADLINE_AT"])
             return ExecResult(result.exit_code or 124, result.stdout, result.stderr, result.duration_s, timed_out=True)
         return result
@@ -437,7 +437,7 @@ def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, 
 
 
 def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: Path, monkeypatch):
-    from rsiplat.agent_process import AgentProcessSpec
+    from multivac_rsi.agent_process import AgentProcessSpec
     home = tmp_path / "home"
     home.mkdir()
     backend = gpu_host.backend
@@ -445,7 +445,7 @@ def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: P
     seen = {}
 
     def capture(handle, argv, env, timeout_s):
-        if "rsiplat.runner.main" in " ".join(argv):
+        if "multivac_rsi.runner.main" in " ".join(argv):
             seen["deadline"] = float(env["RSI_SESSION_DEADLINE_AT"])
         return original(handle, argv, env, timeout_s)
 

@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.initialization import (
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.initialization import (
     CHECKS_REL,
     CYCLES_REL,
     INITIAL_PLAN_REL,
@@ -18,8 +18,8 @@ from rsiplat.initialization import (
     WorkplaceInitializer,
     default_workplace_initializer,
 )
-from rsiplat.runner import HarnessExecutor
-from rsiplat.targets import TargetDescriptor
+from multivac_rsi.runner import HarnessExecutor
+from multivac_rsi.targets import TargetDescriptor
 
 from conftest import make_task
 
@@ -116,7 +116,7 @@ def test_idempotent_reinit_does_not_clobber_cycles(tmp_path: Path):
 
 
 def test_noop_initializer_still_works(tmp_path: Path):
-    from rsiplat.initialization import NoopInitializer
+    from multivac_rsi.initialization import NoopInitializer
 
     host = _host(tmp_path)
     result = host.initialize_agent(NoopInitializer())

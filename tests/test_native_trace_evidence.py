@@ -10,15 +10,15 @@ import tarfile
 
 import pytest
 
-from rsiplat.agent_cpu import run_agent_cpu_worker
-from rsiplat.agent_process import session_report
-from rsiplat.compute.lease import ExecResult
-from rsiplat.runner.harness import HarnessCapabilities
-from rsiplat.runner.trace_evidence import (
+from multivac_rsi.agent_cpu import run_agent_cpu_worker
+from multivac_rsi.agent_process import session_report
+from multivac_rsi.compute.lease import ExecResult
+from multivac_rsi.runner.harness import HarnessCapabilities
+from multivac_rsi.runner.trace_evidence import (
     ARCHIVE_REL, RECEIPT_REL, AgentEvidenceSpec, TraceEvidenceError, TraceSource,
     export_native_trace, validate_native_trace,
 )
-from rsiplat.trace_retention import retain_local_native_trace
+from multivac_rsi.trace_retention import retain_local_native_trace
 
 
 def harness(root):
@@ -187,9 +187,9 @@ def test_worker_gets_native_archive_before_release_and_preserves_agent_outcome(t
             if not Path(path).is_file():
                 raise FileNotFoundError()
             return Path(path)
-    monkeypatch.setattr("rsiplat.agent_cpu.ensure_workspace_git_for_codex_sandbox", lambda *args, **kw: None)
-    monkeypatch.setattr("rsiplat.agent_cpu.ensure_workspace_agents_for_codex_sandbox", lambda *args, **kw: None)
-    monkeypatch.setattr("rsiplat.agent_cpu._pull_worker_live_env", lambda *args, **kw: None)
+    monkeypatch.setattr("multivac_rsi.agent_cpu.ensure_workspace_git_for_codex_sandbox", lambda *args, **kw: None)
+    monkeypatch.setattr("multivac_rsi.agent_cpu.ensure_workspace_agents_for_codex_sandbox", lambda *args, **kw: None)
+    monkeypatch.setattr("multivac_rsi.agent_cpu._pull_worker_live_env", lambda *args, **kw: None)
     result = run_agent_cpu_worker(Compute(),image="registry.example/agent@sha256:"+"a"*64, prompt="task", harness="dsh", workdir=str(work), host_home=tmp_path / "different-home",
         evidence_dir=tmp_path / "host", native_evidence=spec, session_id="one", artifacts_resolve=lambda path: path)
     assert calls[-1] == "release"
@@ -226,9 +226,9 @@ def test_invalid_evidence_configuration_rejected(value):
 
 @pytest.mark.parametrize("source_name", ["OPENAI_API_KEY", "MY_CREDENTIAL"])
 def test_driver_credential_alias_survives_gateway_without_forwarding_custom_source(tmp_path, monkeypatch, source_name):
-    from rsiplat.agent_driver import AgentDriverSpec
-    from rsiplat.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, configured_agent_env
-    from rsiplat.compute.gateway import PolicyGateway
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, configured_agent_env
+    from multivac_rsi.compute.gateway import PolicyGateway
     monkeypatch.setenv(source_name, "configured-driver-credential")
     spec = AgentProcessSpec(harness="dsh", driver=AgentDriverSpec(
         kind="local_serve", base_url="http://local-model/v1", model="controller", api_key_env=source_name))
@@ -242,11 +242,11 @@ def test_driver_credential_alias_survives_gateway_without_forwarding_custom_sour
 
 
 def test_required_native_capability_fails_before_running_harness(tmp_path, monkeypatch, capsys):
-    from rsiplat.runner.main import _run_harness
+    from multivac_rsi.runner.main import _run_harness
     called = []
     fake = SimpleNamespace(capabilities=lambda: HarnessCapabilities("custom", True),
         start=lambda **kwargs: called.append("start"))
-    monkeypatch.setattr("rsiplat.runner.main.load_harness", lambda name: fake)
+    monkeypatch.setattr("multivac_rsi.runner.main.load_harness", lambda name: fake)
     args = SimpleNamespace(harness="custom")
     assert _run_harness(args, tmp_path, evidence=AgentEvidenceSpec(native_trace="required")) == 2
     assert called == []

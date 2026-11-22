@@ -6,11 +6,11 @@
 其真实评分、候选摘要和能力拒绝测试已通过；需要资源的后端通过
 Host 注入的 `EvaluationRuntimeContext` 使用 Compute 接口，不持有调度器凭据。
 
-平台的统一入口是 `rsiplat.evaluation_config.v1`。任务启动时，Task Package 可以在 manifest 中声明 `evaluation_config`；Host 读取完整配置，Agent 只收到 `agent_projection()` 生成的初始目标。
+平台的统一入口是 `multivac_rsi.evaluation_config.v1`。任务启动时，Task Package 可以在 manifest 中声明 `evaluation_config`；Host 读取完整配置，Agent 只收到 `agent_projection()` 生成的初始目标。
 
 ```json
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "my-vlm-run",
   "benchmark": "My VLM benchmark",
   "ownership": "agent_owned",
@@ -86,7 +86,7 @@ Broker 不依据 benchmark 名分支；现代 EvaluationBackend 的候选验证�
 最终 ownership 仍必须通过 AgentHarness、AgentGate、Monitor 和 evaluator
 receipt 的 closing gate。
 
-通用 adapter protocol 位于 `rsiplat.adapters`：
+通用 adapter protocol 位于 `multivac_rsi.adapters`：
 
 - `ComputeAdapter`：资源 provision、lease、wait、exec、put/get、logs、release、usage；
 - `EnvironmentAdapter`：reset、observe、act、snapshot、restore、close；

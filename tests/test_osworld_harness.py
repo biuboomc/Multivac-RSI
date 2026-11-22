@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.plugin_reference import resolve
+from multivac_rsi.plugin_reference import resolve
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +25,7 @@ PACKAGE = ROOT / "examples/task_packages/osworld_harness"
 
 
 def _adapter_module():
-    entry, = resolve("rsiplat.task_evaluations", ("osworld=package:adapters:OsWorldHarnessEvaluation",),
+    entry, = resolve("multivac_rsi.task_evaluations", ("osworld=package:adapters:OsWorldHarnessEvaluation",),
                      package_root=PACKAGE)
     factory = entry.load()
     return __import__(factory.__module__, fromlist=["*"])
@@ -97,8 +97,8 @@ def _device_options(tmp_path: Path, **overrides):
 
 
 def _resolver(devices=("container", "kvm")):
-    from rsiplat.compute.backend import Capabilities
-    from rsiplat.compute.resolver import ComputeBackendResolver
+    from multivac_rsi.compute.backend import Capabilities
+    from multivac_rsi.compute.resolver import ComputeBackendResolver
 
     created = []
 
@@ -315,7 +315,7 @@ def test_outer_builder_returns_only_a_target_harness_manifest(tmp_path, monkeypa
         def stop(self):
             pass
 
-    import rsiplat.runner.engines as engines
+    import multivac_rsi.runner.engines as engines
     monkeypatch.setattr(engines, "DshHarness", FakeHarness)
     config = {
         "schema_version": worker.SCHEMA_VERSION,
@@ -343,7 +343,7 @@ def test_osworld_target_runtime_is_not_an_outer_profile_runtime(tmp_path):
 
 def test_the_vm_runs_on_a_container_device_with_kvm_never_the_control_host(tmp_path):
     """Refused at prepare -- before any source, proxy or lease -- when the device lacks KVM."""
-    from rsiplat.compute.devices import DeviceRequirementError
+    from multivac_rsi.compute.devices import DeviceRequirementError
 
     evaluation = _adapter_module()
     plugin = evaluation.OsWorldHarnessEvaluation(source="osworld", split="domains_n3_v1", driver=_driver(),
@@ -385,7 +385,7 @@ class _RecordingDevice:
 
 
 def test_a_task_runs_in_a_fresh_vm_container_beside_the_loop(tmp_path):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     runner, source, entry, _ = _source_and_profile(tmp_path)
     task = runner.parse_task(source, entry)
@@ -417,13 +417,13 @@ def test_a_task_runs_in_a_fresh_vm_container_beside_the_loop(tmp_path):
                               if arguments["argv"][-1].endswith("/request.json")))
     assert request["model"] is None and request["scripted_actions"] == [{"action": "click", "x": 3, "y": 4}]
     # The loop checks screenshots against the endpoint bound's own image limit.
-    from rsiplat.declared_driver_bounds import MAX_INLINE_IMAGE_BYTES
+    from multivac_rsi.declared_driver_bounds import MAX_INLINE_IMAGE_BYTES
     assert request["screenshot_limits"] == {"max_bytes": MAX_INLINE_IMAGE_BYTES}
     assert (tmp_path / "first.png").read_bytes().startswith(b"\x89PNG")
 
 
 def test_a_scored_task_reaches_the_model_only_through_the_loop_relay(tmp_path):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     runner, source, entry, _ = _source_and_profile(tmp_path)
     task = runner.parse_task(source, entry)
@@ -693,7 +693,7 @@ _EGRESS = {"proxy": "http://192.0.2.10:3128"}
 
 
 def test_egress_reaches_the_loop_container_and_the_vm_guest_only(tmp_path):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     runner, source, entry, _ = _source_and_profile(tmp_path)
     task = runner.parse_task(source, entry)
@@ -717,7 +717,7 @@ def test_egress_reaches_the_loop_container_and_the_vm_guest_only(tmp_path):
 
 
 def test_without_egress_nothing_carries_a_proxy(tmp_path):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     runner, source, entry, _ = _source_and_profile(tmp_path)
     task = runner.parse_task(source, entry)
@@ -798,7 +798,7 @@ def _loop_line(runner, **fields):
 
 
 def _unit(tmp_path, device):
-    from rsiplat.compute.containers import LeaseContainers
+    from multivac_rsi.compute.containers import LeaseContainers
 
     runner, source, entry, _ = _source_and_profile(tmp_path)
     settings = runner.RunnerSettings(vm_image=VM_IMAGE, env_image=ENV_IMAGE, path_to_vm="/data/vms/Ubuntu.qcow2")
@@ -1339,7 +1339,7 @@ def test_a_reference_round_on_the_gate_split_has_both_gains_at_zero(tmp_path):
 
 def _outer_scorer(outer, monkeypatch, *, generated, split="held-out"):
     """An outer scorer with only what its ``__call__`` touches, so the call site is the test."""
-    import rsiplat.self_iteration as self_iteration
+    import multivac_rsi.self_iteration as self_iteration
 
     monkeypatch.setattr(self_iteration, "validate_harness", lambda *a, **k: None)
     scorer = object.__new__(outer.OsWorldOuterHarnessScorer)

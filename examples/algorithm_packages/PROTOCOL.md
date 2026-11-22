@@ -1,13 +1,13 @@
 # The operator call contract — superseded by the platform's own
 
 **This document is superseded.** The contract it describes is now
-`src/rsiplat/loop_runner.py`, and this file is kept for the one thing it still
+`src/multivac_rsi/loop_runner.py`, and this file is kept for the one thing it still
 says that the module cannot: that the contract had to be invented here first,
 and what it cost to invent it.
 
 ## What this document was for
 
-`rsiplat.loop_structure.Operation` carried a `plugin` string, declared `inputs`
+`multivac_rsi.loop_structure.Operation` carried a `plugin` string, declared `inputs`
 and `outputs`, a `fanout`, a placement and a `performer`. What it did not
 carry — and what nothing else in the platform stated — was **what a
 loop-operation plugin is called with and what it must return**. There was no
@@ -31,7 +31,7 @@ fields, a subprocess contract over environment variables (`EVOLVE_WORKSPACE`,
 
 ## What the platform adopted, and why key for key
 
-`rsiplat.loop_runner` adopts the contract below **unchanged in its key names**.
+`multivac_rsi.loop_runner` adopts the contract below **unchanged in its key names**.
 That was deliberate rather than lazy: by the time the platform had a runner,
 this contract was already executing real operators against a real objective in
 five completed CPU jobs, so renaming its keys would have been a second
@@ -55,7 +55,7 @@ invention rather than the adoption of the first.
 | `record_result` | bind one evaluator result to one version | the run |
 | `stage_candidate` | materialise, version and surface-check a candidate | the run |
 
-The six platform-owned keys are `rsiplat.loop_runner.RESERVED_CALL_KEYS`, and a
+The six platform-owned keys are `multivac_rsi.loop_runner.RESERVED_CALL_KEYS`, and a
 run may not take one of those names for a handle of its own. Everything in the
 second group is passed through untouched, which is why the contract has a
 pass-through at all: the platform cannot know what an algorithm needs, and must
@@ -140,5 +140,5 @@ sessions rather than one session with three levels.
   coordinate for the *n*-th sibling of a fanned-out operation, so eight
   siblings would record the same `produced_by` — gap **F1-6**.
 * `Performer.HUMAN` and `Performer.AGENT` are executed through
-  `rsiplat.human_step` when a desk is given, and recorded as **not performed**
+  `multivac_rsi.human_step` when a desk is given, and recorded as **not performed**
   when it is not. Credited positions come only from work that happened.

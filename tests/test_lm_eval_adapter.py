@@ -4,8 +4,8 @@ import json
 import sys
 from pathlib import Path
 
-from rsiplat_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter
-from rsiplat.monitor import payload_digest
+from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter
+from multivac_rsi.monitor import payload_digest
 
 
 def test_lm_eval_adapter_parses_results_and_projects_metrics(tmp_path: Path):
@@ -73,7 +73,7 @@ def test_lm_eval_can_build_official_cli_from_task_configuration(tmp_path):
 
 def test_native_library_receipt_verifies_split_and_keeps_actual_sample_counts(tmp_path):
     import pytest
-    from rsiplat_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
+    from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
     script = (
         "import json,sys; json.dump({'results': {'arc_easy': {'acc,none': .5}}, "
         "'configs': {'arc_easy': {'test_split': 'test'}}, 'versions': {'arc_easy': 1}, "
@@ -102,7 +102,7 @@ def test_failed_library_run_preserves_host_diagnostics(tmp_path):
 
 def test_native_lm_eval_receipt_binds_complete_candidate_and_rejects_mutation(tmp_path):
     import pytest
-    from rsiplat_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
+    from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
 
     candidate = tmp_path / "final_model"
     candidate.mkdir()
@@ -129,7 +129,7 @@ def test_native_lm_eval_receipt_binds_complete_candidate_and_rejects_mutation(tm
 
 def test_declared_versions_use_selected_python_environment_before_scoring(tmp_path):
     import pytest
-    from rsiplat_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
+    from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
     packages=tmp_path/'packages';metadata=packages/'rsi_version_fixture-1.2.3.dist-info'
     metadata.mkdir(parents=True)
     (metadata/'METADATA').write_text('Metadata-Version: 2.1\nName: rsi-version-fixture\nVersion: 1.2.3\n')
@@ -163,8 +163,8 @@ def test_native_configuration_carries_explicit_library_and_dependency_versions()
 
 def test_backend_rejects_conflicting_pins_before_starting_lifecycle():
     import pytest
-    from rsiplat.evaluation_runtime import evaluation_backend_from_config
-    from rsiplat_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
+    from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
+    from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalRuntimeError
     target={'adapter':'lm_eval_harness','suite':'arc_easy','modality':'llm','candidate_kind':'weights',
         'evaluator_runtime':{'fingerprint':'lm-eval@sha256:'+'c'*64,
             'version':'0.4.9.2','dependencies':{'lm_eval':'0.4.0'}}}

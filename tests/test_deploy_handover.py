@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
+from multivac_rsi.compute.backends.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
 from rjob_site import RJOB_SITE, rjob_site
-from rsiplat.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
-from rsiplat.generation import PLATFORM_MOUNT_ROOT, GenerationRegistry
-from rsiplat.host import Host
-from rsiplat.runner import load_harness
-from rsiplat.runner.workspace import HarnessSurface, resolve_harness_base
-from rsiplat.spec import BudgetSpec
+from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
+from multivac_rsi.generation import PLATFORM_MOUNT_ROOT, GenerationRegistry
+from multivac_rsi.host import Host
+from multivac_rsi.runner import load_harness
+from multivac_rsi.runner.workspace import HarnessSurface, resolve_harness_base
+from multivac_rsi.spec import BudgetSpec
 
 from conftest import make_task
 from fakes import FakeGpuBackend
@@ -200,8 +200,8 @@ def test_generation_served_is_platform_not_model(tmp_path):
 
 # --------------------------------------------------------------------------- deploy remount
 def _deploy_req(**kw):
-    from rsiplat.compute.backend import NetworkMode, Policy, ResolvedLease
-    from rsiplat.compute.lease import new_lease_id
+    from multivac_rsi.compute.backend import NetworkMode, Policy, ResolvedLease
+    from multivac_rsi.compute.lease import new_lease_id
 
     return ResolvedLease(
         id=new_lease_id(),
@@ -252,8 +252,8 @@ def test_deploy_second_machine_remounts_existing_not_new_child(tmp_path):
 
 
 def test_agent_still_cannot_pass_mount_path_on_deploy(tmp_path):
-    from rsiplat.compute.backend import BackendError, Mount, NetworkMode, Policy, ResolvedLease
-    from rsiplat.compute.lease import new_lease_id
+    from multivac_rsi.compute.backend import BackendError, Mount, NetworkMode, Policy, ResolvedLease
+    from multivac_rsi.compute.lease import new_lease_id
 
     identity = tmp_path / "id_ed25519"
     identity.write_text("fake\n", encoding="utf-8")
@@ -375,7 +375,7 @@ def test_new_weight_dir_under_self_does_not_overwrite_live(tmp_path):
 
 # --------------------------------------------------------------------------- Host model copy + serve health gate + harness serve_url
 def test_copy_base_model_into_allocated_weight_dir(tmp_path):
-    from rsiplat.serve import copy_model_tree
+    from multivac_rsi.serve import copy_model_tree
 
     src = tmp_path / "models--openbmb--MiniCPM5-2B"
     src.mkdir()
@@ -500,7 +500,7 @@ def test_copy_base_model_into_requires_explicit_source(tmp_path, monkeypatch):
 
 
 def test_launch_vllm_serve_uses_injectable_exec_and_builds_url(tmp_path):
-    from rsiplat.serve import build_vllm_serve_argv
+    from multivac_rsi.serve import build_vllm_serve_argv
 
     h = _host(tmp_path)
     try:
@@ -531,7 +531,7 @@ def test_launch_vllm_serve_uses_injectable_exec_and_builds_url(tmp_path):
 
 def test_worker_local_health_argv_has_no_curl_or_wget():
     """Worker denylist blocks curl/wget; probe must be python3+urllib only."""
-    from rsiplat.serve import worker_local_health_argv
+    from multivac_rsi.serve import worker_local_health_argv
 
     argv = worker_local_health_argv(port=8000)
     assert isinstance(argv, list)
@@ -561,8 +561,8 @@ def test_snapshot_includes_serve_url(tmp_path):
 def test_gateway_wait_raises_on_terminal_failure(tmp_path):
     """PolicyGateway.wait must raise (not silently return) on FAILED before READY."""
     from fakes import FakeGpuBackend
-    from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     be = FakeGpuBackend()
@@ -586,8 +586,8 @@ def test_gateway_wait_raises_on_terminal_failure(tmp_path):
 def test_gateway_wait_raises_on_poll_timeout(tmp_path):
     """PolicyGateway.wait must raise on poll timeout while still provisioning."""
     from fakes import FakeGpuBackend
-    from rsiplat.compute.lease import LeaseSpec, LeaseState, Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     be = FakeGpuBackend(queue_polls=10_000)
@@ -610,8 +610,8 @@ def test_gateway_wait_raises_on_poll_timeout(tmp_path):
 def test_request_deploy_raises_when_wait_fails(tmp_path, monkeypatch):
     """Host.request_deploy must not bind/continue when wait leaves lease non-READY."""
     from fakes import FakeGpuBackend
-    from rsiplat.compute.lease import LeaseState, Role
-    from rsiplat.host import Host
+    from multivac_rsi.compute.lease import LeaseState, Role
+    from multivac_rsi.host import Host
     from conftest import make_task
 
     be = FakeGpuBackend(queue_polls=10_000)

@@ -16,13 +16,13 @@ from pathlib import Path
 sys.path.insert(0,str(Path(sys.argv[1])/'tests'))
 from conftest import make_task
 from conformance.test_durable_compute_retention import RetainingFixture
-from rsiplat.host import Host
-from rsiplat.operation_evidence import OperationEvidence
-from rsiplat.operation_record import OperationRecord
-from rsiplat.service_receipts import ReceiptCapture
-from rsiplat.service_execution import ServiceExecutionPolicy
-from rsiplat.compute.lease import LeaseSpec,Role
-from rsiplat.candidate import ArtifactRef
+from multivac_rsi.host import Host
+from multivac_rsi.operation_evidence import OperationEvidence
+from multivac_rsi.operation_record import OperationRecord
+from multivac_rsi.service_receipts import ReceiptCapture
+from multivac_rsi.service_execution import ServiceExecutionPolicy
+from multivac_rsi.compute.lease import LeaseSpec,Role
+from multivac_rsi.candidate import ArtifactRef
 root=Path(sys.argv[2]);phase=sys.argv[3];window=sys.argv[4]
 backend=RetainingFixture(root/'units')
 host=Host.create(make_task(strict=False,train_gpu=0),backend,root/'run',resume=phase=='restore')

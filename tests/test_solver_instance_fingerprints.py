@@ -12,9 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.practice_carryover import RECORD, scan_candidate
-from rsiplat.task_evaluation import TaskContext
-from rsiplat_evals_solvers.solver_checker import fingerprint_declaration, instance_fingerprints
+from multivac_rsi.practice_carryover import RECORD, scan_candidate
+from multivac_rsi.task_evaluation import TaskContext
+from multivac_rsi_evals_solvers.solver_checker import fingerprint_declaration, instance_fingerprints
 import test_plan_harness_evaluation as plan
 from test_solver_checker_evaluation import plugin, source, task
 

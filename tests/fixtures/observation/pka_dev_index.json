@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.observation_index.v1",
+  "schema_version": "multivac_rsi.observation_index.v1",
   "how_to_read": "Each path is an image file in this workspace, relative to its root. Open it with your harness's own image-reading tool; reading it as text shows only bytes.",
   "channels": [
     {

@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.compute.lease import LeaseState, Role
-from rsiplat.eval_contract import load_eval_profile
-from rsiplat_evals_harness_support import dsh_harness_worker
-from rsiplat_evals_rsibench import rsibench_gpqa_harness
-from rsiplat_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
+from multivac_rsi.compute.lease import LeaseState, Role
+from multivac_rsi.eval_contract import load_eval_profile
+from multivac_rsi_evals_harness_support import dsh_harness_worker
+from multivac_rsi_evals_rsibench import rsibench_gpqa_harness
+from multivac_rsi_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
 
 SKILL = "---\nname: careful\ndescription: Careful answers.\n---\nCheck units.\n"
 PROTOCOL = {"python": "python3", "concurrency": 2, "session_timeout_s": 60, "request_timeout_s": 60,
@@ -63,7 +63,7 @@ MANAGED_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "vllm-reviewed-c
 
 
 def _host(tmp_path, compute, *, state=LeaseState.RUNNING, managed=True):
-    from rsiplat.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_driver import AgentDriverSpec
     binding = SimpleNamespace(lease_id="D1", base_url="http://10.0.0.2:8000/v1", model="minicpm-driver")
     host = SimpleNamespace(run_dir=tmp_path / "run", host_compute=lambda: compute,
                            _driver_service_bindings={"configured-driver": binding},
@@ -84,8 +84,8 @@ def _host(tmp_path, compute, *, state=LeaseState.RUNNING, managed=True):
 def metered(monkeypatch):
     """configured_model_client and DriverStreamProxy doubles; records what each was given."""
     import contextlib
-    import rsiplat.driver_proxy as driver_proxy
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.driver_proxy as driver_proxy
+    import multivac_rsi.driver_transport as driver_transport
     seen = {"clients": [], "proxies": []}
 
     @contextlib.contextmanager
@@ -113,8 +113,8 @@ def metered(monkeypatch):
 
 @pytest.fixture
 def staged(monkeypatch):
-    import rsiplat.agent_cpu as agent_cpu
-    import rsiplat.compute.readiness as readiness
+    import multivac_rsi.agent_cpu as agent_cpu
+    import multivac_rsi.compute.readiness as readiness
     monkeypatch.setattr(agent_cpu, "stage_platform_runtime", lambda compute, lease, root, packages=(): {"PYTHONPATH": "/opt/rt/src"})
     monkeypatch.setattr(readiness, "wait_compute_ready", lambda compute, lease, deadline: None)
 
@@ -142,7 +142,7 @@ def test_scorer_sends_questions_only_and_scores_on_host(tmp_path, staged, metere
     assert compute.specs[0].role is Role.ENV and compute.specs[0].gpu == 0
     assert "NO_PROXY=localhost,127.0.0.1,10.0.0.4" in compute.argv
     assert not any("10.0.0.2" in part for part in compute.argv)
-    assert compute.argv[-2:] == ["rsiplat_evals_harness_support.dsh_harness_worker", "/job/config.json"]
+    assert compute.argv[-2:] == ["multivac_rsi_evals_harness_support.dsh_harness_worker", "/job/config.json"]
     assert compute.released == ["L1"]
     evidence = next((host.run_dir / "heval").glob("gpqa-harness-*"))
     rows = [json.loads(line) for line in (evidence / "sessions.jsonl").read_text().splitlines()]
@@ -280,8 +280,8 @@ EXTERNAL_TRANSPORT = {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-l
 
 def test_external_driver_sessions_go_through_a_scoped_host_proxy(tmp_path, staged, monkeypatch):
     import contextlib
-    import rsiplat.driver_proxy as driver_proxy
-    import rsiplat.driver_transport as driver_transport
+    import multivac_rsi.driver_proxy as driver_proxy
+    import multivac_rsi.driver_transport as driver_transport
     proxies, clients = [], []
 
     @contextlib.contextmanager
@@ -349,7 +349,7 @@ def test_worker_exports_the_session_credential_from_its_file(tmp_path, monkeypat
 
 
 def test_session_runs_one_dsh_turn_with_the_candidate_profile(tmp_path, monkeypatch, capsys):
-    import rsiplat.runner.engines as engines
+    import multivac_rsi.runner.engines as engines
     seen = {}
 
     class FakeDsh:
@@ -383,8 +383,8 @@ def test_session_runs_one_dsh_turn_with_the_candidate_profile(tmp_path, monkeypa
 
 
 def test_plugin_declares_harness_candidates_and_generation_baseline(tmp_path):
-    from rsiplat_evals_rsibench.gpqa_harness import GpqaHarnessEvaluation
-    (tmp_path / "src/rsiplat").mkdir(parents=True)
+    from multivac_rsi_evals_rsibench.gpqa_harness import GpqaHarnessEvaluation
+    (tmp_path / "src/multivac_rsi").mkdir(parents=True)
     plugin = GpqaHarnessEvaluation(worker_image="img@sha256:" + "1" * 64, runtime_source_root=str(tmp_path),
                                    reference_id="generation_harness")
     fields = plugin.prepare(SimpleNamespace(package=SimpleNamespace(primary_profile=_profile())))

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import json
 
-from rsiplat.agent_process import session_report
-from rsiplat.runner.session_liveness import SCHEMA, heartbeat_writer
+from multivac_rsi.agent_process import session_report
+from multivac_rsi.runner.session_liveness import SCHEMA, heartbeat_writer
 
 
 def heartbeats(count: int, *, session_id: str = "s", first_at: float = 1000.0,

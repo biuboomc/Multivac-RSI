@@ -15,7 +15,7 @@ standard library::
         --out <new source folder>
 
 Reference objectives come afterwards from
-``python -m rsiplat_evals_solvers.solver_checker references`` with
+``python -m multivac_rsi_evals_solvers.solver_checker references`` with
 ``baseline/``, and ``finalize`` then pins the source, as for every
 solver-checker task.
 

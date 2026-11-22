@@ -3,14 +3,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import Requester
-from rsiplat.evaluation_runtime import default_evaluation_registry
-from rsiplat.adapters import AdapterRegistry
-from rsiplat.host import Host
-from rsiplat.run_config import RunConfig
-from rsiplat.task_package import load_task_package
-from rsiplat.task_setups.workspace_evaluation import WorkspaceEvaluationTaskSetup
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import Requester
+from multivac_rsi.evaluation_runtime import default_evaluation_registry
+from multivac_rsi.adapters import AdapterRegistry
+from multivac_rsi.host import Host
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.task_package import load_task_package
+from multivac_rsi.task_setups.workspace_evaluation import WorkspaceEvaluationTaskSetup
 from test_run_config import setup_config
 
 

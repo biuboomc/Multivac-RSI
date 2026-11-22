@@ -30,11 +30,11 @@ import time
 
 import pytest
 
-from rsiplat.adapters import ArtifactStoreAdapter, EvaluationReceipt
-from rsiplat.artifacts import ArtifactStore
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError, EvaluationProjectionError
-from rsiplat.monitor import TrajectoryJournal
-from rsiplat.evaluation_backend import (
+from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError, EvaluationProjectionError
+from multivac_rsi.monitor import TrajectoryJournal
+from multivac_rsi.evaluation_backend import (
     EvaluationCapabilities, EvaluationHandle, EvaluationStatus,
 )
 
@@ -242,7 +242,7 @@ def test_the_finalization_error_is_written_beside_the_receipt(tmp_path):
         path = tmp_path / "eval/evaluation_runs" / ack["attempt_id"] / "finalization_error.json"
         assert path.exists(), "a finalization failure has to be readable after the run"
         recorded = json.loads(path.read_text(encoding="utf-8"))
-        assert recorded["schema_version"] == "rsiplat.evaluation_finalization_error.v1"
+        assert recorded["schema_version"] == "multivac_rsi.evaluation_finalization_error.v1"
         assert recorded["attempt_id"] == ack["attempt_id"]
         assert recorded["reference_id"] == "base" and recorded["purpose"] == "reference"
         assert recorded["backend_state"] == "completed" and recorded["accepted"] is False

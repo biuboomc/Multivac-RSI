@@ -6,14 +6,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.observations import (INDEX_PATH, ObservationError, ObservationHistory, apply_run_overrides,
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.observations import (INDEX_PATH, ObservationError, ObservationHistory, apply_run_overrides,
                                   index_observations, load_declaration, sealed_digests, sniff_image)
-from rsiplat.run_config import RunConfig
-from rsiplat.task_package import TaskPackageError, load_task_package
-from rsiplat.task_setups import configured
-from rsiplat.task_setups.configured import ConfiguredTaskSetup
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.task_package import TaskPackageError, load_task_package
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
 from test_configured_task_setup import FakeEvaluation, _options
 from test_run_config import setup_config
 
@@ -47,7 +47,7 @@ def channel(**overrides):
 
 
 def declaration(*channels):
-    return load_declaration({"schema_version": "rsiplat.observations.v1", "channels": list(channels) or [channel()]})
+    return load_declaration({"schema_version": "multivac_rsi.observations.v1", "channels": list(channels) or [channel()]})
 
 
 def stage_with(tmp_path, files):
@@ -197,7 +197,7 @@ def test_a_stepped_channel_keeps_exactly_its_window(tmp_path):
     for step in range(5):
         history.append(step, png(seed=step))
     assert [p.name for p in history.frames()] == ["00000002.png", "00000003.png", "00000004.png"]
-    assert index_observations(tmp_path, {"schema_version": "rsiplat.observations.v1", "channels": [screen]}
+    assert index_observations(tmp_path, {"schema_version": "multivac_rsi.observations.v1", "channels": [screen]}
                               )["channels"][0]["count"] == 3
     with pytest.raises(ObservationError, match="already has a frame"):
         history.append(4, png(seed=99))
@@ -234,7 +234,7 @@ def _declare(config, **override):
     manifest["observations"] = "observations.json"
     (config.package / "manifest.json").write_text(json.dumps(manifest))
     (config.package / "observations.json").write_text(json.dumps(
-        {"schema_version": "rsiplat.observations.v1", "channels": [channel(**override)]}))
+        {"schema_version": "multivac_rsi.observations.v1", "channels": [channel(**override)]}))
 
 
 def _lifecycle(tmp_path, options, **override):
@@ -261,8 +261,8 @@ def test_an_agent_with_no_channel_is_not_told_it_may_derive_observations(tmp_pat
     declines the only channel it is offered -- describing a capability built on
     observations it does not receive.
     """
-    from rsiplat.observation import load_package_declaration, parse_run_section, resolve_plan
-    from rsiplat.observation.derived import brief_line
+    from multivac_rsi.observation import load_package_declaration, parse_run_section, resolve_plan
+    from multivac_rsi.observation.derived import brief_line
     setup, host, package = _lifecycle(tmp_path, _options(tmp_path))
     declared = load_package_declaration(package.root, package.host.manifest)
     setup.bind_observation(resolve_plan(declared, parse_run_section(

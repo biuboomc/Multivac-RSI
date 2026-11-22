@@ -194,10 +194,10 @@ Agent 决定研究改动、执行请求、下一轮和最终候选；Host 执行
 
 | 问题 | 优先入口 |
 | --- | --- |
-| 配置与权威 | `src/rsiplat/run_config.py`、`task_package.py`、`run_intent.py`、`spec.py` |
+| 配置与权威 | `src/multivac_rsi/run_config.py`、`task_package.py`、`run_intent.py`、`spec.py` |
 | Agent 自主继续/停止 | `runner/main.py`、`runner/own_loop.py`、`iteration_stop.py` |
 | Driver 协议/工具调用 | `agent_driver.py`、`runner/engines.py`、`driver_transport.py` |
-| 初始技能交付 | `initialization.py:prepare_turn_prompt`、`runner/skills.py`、`runner/skills_data/rsiplat-startup.md` |
+| 初始技能交付 | `initialization.py:prepare_turn_prompt`、`runner/skills.py`、`runner/skills_data/multivac-rsi-startup.md` |
 | 请求 schema 与执行 | `agent_cli.py`、`agent_gate.py`、`training_action.py`、`inference_action.py` |
 | 训练/推理库适配 | `training.py`、`inference.py`、`trainers/`、`inferencers/` |
 | 框架进入镜像 | `framework_images.py`、`runtime_adapters/`、镜像配置与 receipt |

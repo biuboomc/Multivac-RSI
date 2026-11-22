@@ -1,7 +1,7 @@
 """Plugin output cannot forge operation identity; observing does not redispatch."""
 import threading
 import pytest
-from rsiplat.operation_jobs import OperationJobs
+from multivac_rsi.operation_jobs import OperationJobs
 
 
 class Journal:

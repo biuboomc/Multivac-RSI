@@ -45,7 +45,7 @@
   "primary_object": "epfl6.solver",
   "objects": [
     {
-      "schema_version": "rsiplat.improvement_object.v1",
+      "schema_version": "multivac_rsi.improvement_object.v1",
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
@@ -55,7 +55,7 @@
       ]
     },
     {
-      "schema_version": "rsiplat.improvement_object.v1",
+      "schema_version": "multivac_rsi.improvement_object.v1",
       "object_id": "agentverse.group",
       "kind": "operator",
       "declared_by": "algorithm",
@@ -119,7 +119,7 @@
      "note": "the chair stamps the author into the candidate's moves as by:<role>, and the evaluator's role credit is read back out of exactly that. So the field the attribution depends on is one the Monitor requires on every submission rather than one this package hopes is there."}
   ],
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
+    "schema_version": "multivac_rsi.loop_structure.v1",
     "note": "sixteen operations over five positions, each role its own step. The hand-offs are the declared inputs: the analyst's observation is what the recruiter conditions on, the roster is what each specialist checks before proposing, the four proposals are what the reviewer vetoes, the reviews are what the executor is allowed to measure, the measurements are what the chair decides on, and the certified verdict is what the evaluator attributes. experiment is FRAMEWORK_OWNED_POSITION and no operation sits there. The one channel that is not a declared input is the evaluator's feedback to the recruiter, and library/agentverse.py says why: the first lap begins with an empty carried pool and a lap that ends in StopLap hands on a partial one, so a cross-lap declared input would make round one and every guard rejection a crashed run.",
     "positions": {
       "observe": [

@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.compute.lease import ExecResult, LeaseRejected, LeaseSpec, Role
-from rsiplat.host import Host
-from rsiplat.initialization import InitializationResult
-from rsiplat.kernel import ThreeBlockKernel
-from rsiplat.runner import CheckSpec, HarnessExecutor, ImprovementPlan, Observation, WorkspaceObserver, load_harness
-from rsiplat.runner.harness import HarnessMessage, HarnessTurnResult
-from rsiplat.runner.loop_exec import PassThroughObserver
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.compute.lease import ExecResult, LeaseRejected, LeaseSpec, Role
+from multivac_rsi.host import Host
+from multivac_rsi.initialization import InitializationResult
+from multivac_rsi.kernel import ThreeBlockKernel
+from multivac_rsi.runner import CheckSpec, HarnessExecutor, ImprovementPlan, Observation, WorkspaceObserver, load_harness
+from multivac_rsi.runner.harness import HarnessMessage, HarnessTurnResult
+from multivac_rsi.runner.loop_exec import PassThroughObserver
 
 from conftest import make_task
 
@@ -182,7 +182,7 @@ def test_execute_uses_work_exec_when_container_present(tmp_path: Path, monkeypat
     assert "[double]" in result.messages[-1].content
     assert calls, "expected work.exec to be invoked"
     argv = calls[0]
-    assert argv[:3] == ["python", "-m", "rsiplat.runner.main"]
+    assert argv[:3] == ["python", "-m", "multivac_rsi.runner.main"]
     assert "--harness" in argv and "double" in argv
     assert "--prompt" in argv and any("via-container" in a for a in argv)
     assert ex._mode == "work"

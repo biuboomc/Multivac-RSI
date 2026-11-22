@@ -6,8 +6,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from rsiplat.observations import index_observations, load_package_declaration, sealed_digests, ObservationError
-from rsiplat.task_package import load_task_package
+from multivac_rsi.observations import index_observations, load_package_declaration, sealed_digests, ObservationError
+from multivac_rsi.task_package import load_task_package
 from test_image_observations import png
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -216,7 +216,7 @@ SELF_HARNESS = ROOT / "examples/run_configs/aisle_pka_estimation_self_harness.js
 
 def _self_harness(file_tools=None, declines=None):
     from site_examples import site_patch
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     overlay = site_patch(SELF_HARNESS)
     if file_tools is not None:
         overlay.setdefault("agent", {}).setdefault("env", {})["RSI_DSH_FILE_TOOLS"] = file_tools
@@ -253,7 +253,7 @@ def test_the_self_harness_run_keeps_the_images_for_its_sessions_and_takes_them_f
 
 def test_the_self_harness_run_is_refused_if_it_keeps_the_channel_without_an_image_tool():
     """The declining is what makes the configuration consistent, not a loosened preflight."""
-    from rsiplat.observation import CapabilityRefusal
+    from multivac_rsi.observation import CapabilityRefusal
     config = _self_harness(declines=[])
     with pytest.raises(CapabilityRefusal, match="RSI_DSH_FILE_TOOLS=shell removes DSH's file tools"):
         config.observation_preflight(load_task_package(config.package))
@@ -268,7 +268,7 @@ def test_the_solver_program_run_still_takes_the_dev_spectra_channel():
     makes a text-only pair a refusal rather than a report.
     """
     from site_examples import site_patch
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     declaration = load_package_declaration(PACKAGE, json.loads((PACKAGE / "manifest.json").read_text()))
     assert declaration["channels"][0]["required"] is True
     raw = json.loads(CONFIG.read_text())

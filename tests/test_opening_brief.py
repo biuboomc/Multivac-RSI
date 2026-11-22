@@ -7,24 +7,24 @@ import json
 from types import SimpleNamespace
 import pytest
 
-from rsiplat.compute.backends.local import LocalProcessBackend
-from rsiplat.host import Host
-from rsiplat.initialization import (
+from multivac_rsi.compute.backends.local import LocalProcessBackend
+from multivac_rsi.host import Host
+from multivac_rsi.initialization import (
     INVENTORY_REL,
     OPENING_BRIEF_INJECTED_REL,
     OPENING_BRIEF_REL,
     build_opening_brief,
     prepare_turn_prompt,
 )
-from rsiplat.runner.loop_exec import HarnessExecutor
-from rsiplat.targets import TargetDescriptor
+from multivac_rsi.runner.loop_exec import HarnessExecutor
+from multivac_rsi.targets import TargetDescriptor
 
 from conftest import make_task
 
 
 @pytest.mark.parametrize("engine", ["double", "dsh", "codex", "opencode", "pi", "custom-plugin"])
 def test_startup_skill_delivered_with_custom_brief_once(tmp_path, engine):
-    from rsiplat.runner.skills import PLATFORM_STARTUP_SKILL, load_platform_skill
+    from multivac_rsi.runner.skills import PLATFORM_STARTUP_SKILL, load_platform_skill
 
     (tmp_path / ".rsi").mkdir()
     task = "User-selected research objective."
@@ -41,7 +41,7 @@ def test_startup_skill_delivered_with_custom_brief_once(tmp_path, engine):
 
 
 def test_custom_dsh_brief_carries_continuation_examples_accepted_by_runtime(tmp_path):
-    from rsiplat.runner.own_loop import continuation_from_turn
+    from multivac_rsi.runner.own_loop import continuation_from_turn
     workspace = tmp_path/'custom'
     (workspace/'.rsi').mkdir(parents=True)
     (workspace/OPENING_BRIEF_REL).write_text('User-defined task without runtime boilerplate.')
@@ -134,7 +134,7 @@ def test_dsh_tool_protocol_does_not_rewrite_agent_continuation_or_task(tmp_path)
 
 
 def test_runner_main_injects_brief(tmp_path: Path, capsys):
-    from rsiplat.runner.main import main
+    from multivac_rsi.runner.main import main
 
     ws = tmp_path / "ws"
     ws.mkdir()

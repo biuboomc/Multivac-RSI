@@ -1,7 +1,7 @@
 """The managed model service is a contract, not one serving library.
 
 Before the split these would all have failed, and that is the point of them:
-``managed-vllm`` was the only entry in ``rsiplat.driver_services``, the
+``managed-vllm`` was the only entry in ``multivac_rsi.driver_services``, the
 constructor everyone read as the general interface carried ``server_args``,
 ``tool_parser`` and a hard ``gpu=1``, the receipt schema and the flag spellings
 were written into the shared path, and there was no second implementation to
@@ -20,13 +20,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.agent_driver import AgentDriverSpec
-from rsiplat.driver_services import contract as contract_module
-from rsiplat.driver_services.contract import ManagedModelService
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.driver_services import contract as contract_module
+from multivac_rsi.driver_services.contract import ManagedModelService
 
 #: The two implementations this distribution registers. Read out of the group
 #: rather than written here, so a third one is covered the day it is added.
-GROUP = 'rsiplat.driver_services'
+GROUP = 'multivac_rsi.driver_services'
 
 IMAGE = 'registry.example/project@sha256:' + '1'*64
 
@@ -37,7 +37,7 @@ LIBRARY_PARAMETERS = ('server_args', 'tool_parser', 'engine_args', 'tensor_paral
 
 
 def registered():
-    from rsiplat.plugin_reference import resolve
+    from multivac_rsi.plugin_reference import resolve
     from importlib.metadata import entry_points
     names = sorted(entry.name for entry in entry_points().select(group=GROUP))
     assert names, GROUP + ' registers nothing at all'
@@ -165,11 +165,11 @@ class Example(ManagedModelService):
     either shipped implementation.
     """
 
-    receipt_schema_version = 'rsiplat.reviewed_context_bound.v1'
+    receipt_schema_version = 'multivac_rsi.reviewed_context_bound.v1'
     evidence_kind = 'contract-test-only'
 
     def server_argv(self, *, driver, weights, adapter, environment, runtime):
-        from rsiplat.driver_services.contract import environment_argv
+        from multivac_rsi.driver_services.contract import environment_argv
         assert adapter is None, 'this library serves no adapter'
         return [*environment_argv(environment), self.python, '-m', 'example.serve',
                 '--weights', weights, '--name', driver.model, '--listen',
@@ -221,16 +221,16 @@ def _doubles(monkeypatch, tmp_path, service, driver):
         return 'http://10.0.0.7:' + str(port)
     host.launch_model_service = launch
 
-    monkeypatch.setattr('rsiplat.agent_cpu.stage_platform_runtime',
+    monkeypatch.setattr('multivac_rsi.agent_cpu.stage_platform_runtime',
                         lambda *args, **kwargs: {'PYTHONPATH': '/job/runtime'})
-    monkeypatch.setattr('rsiplat.compute.readiness.wait_compute_ready', lambda *args, **kwargs: None)
-    monkeypatch.setattr('rsiplat.driver_service.register_driver_service',
+    monkeypatch.setattr('multivac_rsi.compute.readiness.wait_compute_ready', lambda *args, **kwargs: None)
+    monkeypatch.setattr('multivac_rsi.driver_service.register_driver_service',
                         lambda host, **kwargs: (calls['bound'].update(kwargs),
                                                 SimpleNamespace(process_identity='identity'))[1])
-    monkeypatch.setattr('rsiplat.driver_service.DriverServiceGuard',
+    monkeypatch.setattr('multivac_rsi.driver_service.DriverServiceGuard',
                         lambda *args, **kwargs: SimpleNamespace(request=lambda: __import__(
                             'contextlib').nullcontext()))
-    monkeypatch.setattr('rsiplat.driver_services.contract.LinuxProcessIdentityObserver',
+    monkeypatch.setattr('multivac_rsi.driver_services.contract.LinuxProcessIdentityObserver',
                         lambda *args, **kwargs: (lambda: 'identity'))
 
     class Opener:
@@ -250,7 +250,7 @@ def _doubles(monkeypatch, tmp_path, service, driver):
                            'completion_tokens': self._usage['completion_tokens'] + 1}
         def usage(self):
             return dict(self._usage)
-    monkeypatch.setattr('rsiplat.agent_driver.OpenAICompatibleDriver', Driver)
+    monkeypatch.setattr('multivac_rsi.agent_driver.OpenAICompatibleDriver', Driver)
     return host, calls
 
 
@@ -294,7 +294,7 @@ def test_the_contract_carries_an_implementation_that_is_not_vllm(tmp_path, monke
     assert all(payload['max_tokens'] == 1 for _path, payload in calls['requests'])
     # The receipt is the contract's document with this implementation's schema.
     receipt = json.loads(Path(result['bounds_options']['receipt']).read_text())
-    assert receipt['schema_version'] == 'rsiplat.reviewed_context_bound.v1'
+    assert receipt['schema_version'] == 'multivac_rsi.reviewed_context_bound.v1'
     assert receipt['base_url'] == result['base_url'] and receipt['max_model_len'] == 4096
     assert receipt['single_sequence_prompt_limit_verified'] is True
     assert set(receipt['implementation']) == {'path', 'sha256'}
@@ -316,14 +316,14 @@ def test_the_bound_that_reads_the_receipt_is_not_tied_to_one_implementation(tmp_
     that select it; the module behind it is neutral.
     """
     import hashlib
-    from rsiplat.plugin_reference import resolve
+    from multivac_rsi.plugin_reference import resolve
     driver = AgentDriverSpec(kind='local_serve', base_url='http://reviewed/v1', model='reviewed')
     evidence = tmp_path/'evidence.json'; evidence.write_text('{"contract_fixture_only":true}')
     artifact = {'path': str(evidence.resolve()),
                 'sha256': hashlib.sha256(evidence.read_bytes()).hexdigest()}
-    create = resolve('rsiplat.driver_bounds', ['vllm-reviewed-context'])[0].load()
-    assert create.__module__ == 'rsiplat.driver_services.reviewed_bounds'
-    for schema in ('rsiplat.reviewed_context_bound.v1', 'rsiplat.vllm_context_bound.v1'):
+    create = resolve('multivac_rsi.driver_bounds', ['vllm-reviewed-context'])[0].load()
+    assert create.__module__ == 'multivac_rsi.driver_services.reviewed_bounds'
+    for schema in ('multivac_rsi.reviewed_context_bound.v1', 'multivac_rsi.vllm_context_bound.v1'):
         receipt = tmp_path/'receipt.json'
         receipt.write_text(json.dumps({'schema_version': schema, 'base_url': driver.base_url,
             'model': driver.model, 'max_model_len': 4096,
@@ -333,7 +333,7 @@ def test_the_bound_that_reads_the_receipt_is_not_tied_to_one_implementation(tmp_
         bound = create(driver=driver, receipt=receipt, receipt_sha256=digest)
         assert bound.context == 4096, schema
         assert 'vllm' not in bound.capabilities()['evidence_kind']
-    receipt.write_text(json.dumps({'schema_version': 'rsiplat.invented.v9', 'base_url': driver.base_url,
+    receipt.write_text(json.dumps({'schema_version': 'multivac_rsi.invented.v9', 'base_url': driver.base_url,
         'model': driver.model, 'max_model_len': 4096,
         'single_sequence_prompt_limit_verified': True, 'completion_limit_verified': True,
         'implementation': artifact, 'negative_test': artifact}))
@@ -351,7 +351,7 @@ def test_no_platform_module_names_the_second_implementation():
     modules, the entry point, the library catalogue and the tests."""
     root = Path(__file__).parents[1]
     service = {'sglang.py', 'sglang_bound_probe.py'}
-    named = sorted(path.name for path in (root/'src/rsiplat/driver_services').rglob('*.py')
+    named = sorted(path.name for path in (root/'src/multivac_rsi/driver_services').rglob('*.py')
                    if 'sglang' in path.read_text(encoding='utf-8').lower())
     assert set(named) == service, sorted(set(named) ^ service)
     # Nowhere on the managed-service path, and nowhere in src does anything
@@ -359,9 +359,9 @@ def test_no_platform_module_names_the_second_implementation():
     # pyproject.toml is the only thing that reaches it. (SGLang is mentioned in
     # prose elsewhere -- it is also an inference adapter in this repository --
     # which is why this asks about imports and the service path, not the word.)
-    for module in ('src/rsiplat/driver_services/contract.py', 'src/rsiplat/managed_driver.py',
-                   'src/rsiplat/driver_service.py', 'src/rsiplat/run_config.py',
-                   'src/rsiplat/host.py', 'src/rsiplat/serve.py'):
+    for module in ('src/multivac_rsi/driver_services/contract.py', 'src/multivac_rsi/managed_driver.py',
+                   'src/multivac_rsi/driver_service.py', 'src/multivac_rsi/run_config.py',
+                   'src/multivac_rsi/host.py', 'src/multivac_rsi/serve.py'):
         assert 'sglang' not in (root/module).read_text(encoding='utf-8').lower(), module
     # library_catalog.py is the documentation table, not code on any path: it
     # names every library a configuration may ask for, so a row mentioning this
@@ -378,7 +378,7 @@ def test_a_configuration_selects_the_second_implementation_with_no_code_change(t
     """The committed managed-Driver example, with its plugin name changed and
     nothing else, resolves and binds its options -- which is the whole claim
     that a second serving library is a configuration choice."""
-    from rsiplat.run_config import RunConfig
+    from multivac_rsi.run_config import RunConfig
     source = Path(__file__).parents[1]/'examples/run_configs/self_weights_gpqa.json'
     raw = json.loads(source.read_text(encoding='utf-8'))
     options = dict(raw['driver_service']['options'])
@@ -389,13 +389,13 @@ def test_a_configuration_selects_the_second_implementation_with_no_code_change(t
     options['image'] = IMAGE
     options['model_source'] = str(tmp_path)
     options['runtime_source_root'] = str(tmp_path)
-    from rsiplat.run_config import _selected_entries, _load_configured_factory
+    from multivac_rsi.run_config import _selected_entries, _load_configured_factory
     for plugin in ('managed-vllm', 'managed-sglang'):
-        entry, = _selected_entries('rsiplat.driver_services', (plugin,))
+        entry, = _selected_entries('multivac_rsi.driver_services', (plugin,))
         factory = _load_configured_factory(entry, options, 'driver_service')
         assert factory.__name__.startswith('Managed')
     # And the vLLM arguments are refused by the service that has no such flags.
-    entry, = _selected_entries('rsiplat.driver_services', ('managed-sglang',))
+    entry, = _selected_entries('multivac_rsi.driver_services', ('managed-sglang',))
     with pytest.raises(ValueError, match='do not match factory'):
         _load_configured_factory(entry, {**options, 'tool_parser': 'minicpm5'}, 'driver_service')
 
@@ -408,11 +408,11 @@ def test_a_shipped_configuration_selects_the_second_implementation():
     import importlib.util
     root = Path(__file__).parents[1]
     spec = importlib.util.spec_from_file_location(
-        'rsiplat_r8_plugin_selection', root/'scripts/report_plugin_selection.py')
+        'multivac_rsi_r8_plugin_selection', root/'scripts/report_plugin_selection.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     for group, name, packages, configurations, chose in module.report():
-        if group == 'rsiplat.driver_services':
+        if group == 'multivac_rsi.driver_services':
             assert max(packages, configurations), name + ' is registered and nothing selects it'
             if name == 'managed-sglang':
                 assert chose, name
@@ -424,24 +424,24 @@ def test_a_shipped_configuration_selects_the_second_implementation():
     assert 'REPLACE_WITH' in options['image'], 'no pushed image carries SGLang, so say so'
     assert 'tool_parser' not in options, "tool_parser is vLLM's"
     # Every option it names is one this service really has.
-    from rsiplat.driver_services.sglang import ManagedSglangService
+    from multivac_rsi.driver_services.sglang import ManagedSglangService
     assert not set(options) - set(inspect.signature(ManagedSglangService).parameters)
 
 
 def test_the_committed_configurations_keep_resolving_to_the_same_code():
     """Every option these two files name is still a parameter ``managed-vllm``
     has, and the bounds plugin they select still resolves."""
-    from rsiplat.run_config import _selected_entries
+    from multivac_rsi.run_config import _selected_entries
     root = Path(__file__).parents[1]/'examples/run_configs'
     for name in ('self_weights_gpqa.json', 'self_weights_gpqa_chain.json'):
         raw = json.loads((root/name).read_text(encoding='utf-8'))
-        entry, = _selected_entries('rsiplat.driver_services', (raw['driver_service']['plugin'],))
+        entry, = _selected_entries('multivac_rsi.driver_services', (raw['driver_service']['plugin'],))
         service = entry.load()
         assert service.__module__ + ':' + service.__name__ == \
-            'rsiplat.driver_services.vllm:ManagedVllmService', name
+            'multivac_rsi.driver_services.vllm:ManagedVllmService', name
         unknown = set(raw['driver_service']['options']) - set(inspect.signature(service).parameters)
         assert not unknown, (name, sorted(unknown))
-        bounds, = _selected_entries('rsiplat.driver_bounds',
+        bounds, = _selected_entries('multivac_rsi.driver_bounds',
                                     (raw['agent']['driver_transport']['bounds_plugin'],))
         assert callable(bounds.load()), name
 
@@ -450,7 +450,7 @@ def test_the_vllm_implementation_keeps_the_argv_and_receipt_it_had(tmp_path):
     """The split must be invisible to a configuration that already works, so
     pin the two things such a configuration can observe: the command line the
     deployment runs, and the schema its reviewed receipt is written under."""
-    from rsiplat.driver_services.vllm import ManagedVllmService
+    from multivac_rsi.driver_services.vllm import ManagedVllmService
     weights = tmp_path/'weights'; weights.mkdir()
     service = ManagedVllmService(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
                                  context=131072, output_allowance=32768, ttl_s=259200,
@@ -467,8 +467,8 @@ def test_the_vllm_implementation_keeps_the_argv_and_receipt_it_had(tmp_path):
                     '--gpu-memory-utilization', '0.85',
                     '--enable-auto-tool-choice', '--tool-call-parser', 'minicpm5',
                     '--tool-parser-plugin',
-                    '/job/runtime/rsiplat/runtime_adapters/minicpm5_tool_parser.py']
-    assert service.receipt_schema_version == 'rsiplat.vllm_context_bound.v1'
+                    '/job/runtime/multivac_rsi/runtime_adapters/minicpm5_tool_parser.py']
+    assert service.receipt_schema_version == 'multivac_rsi.vllm_context_bound.v1'
     assert service.gpu == 1, 'the lease this service asked for was always one GPU'
     assert service.endpoint_serves({'data': [{'id': 'gen0', 'max_model_len': 131072}]}, driver)
     assert not service.endpoint_serves({'data': [{'id': 'gen0', 'max_model_len': 4096}]}, driver)
@@ -490,7 +490,7 @@ def test_the_vllm_implementation_keeps_the_argv_and_receipt_it_had(tmp_path):
 #: guarantee really is this and not a check further down. The fourth -- that a
 #: service cannot return research instructions or move the selected model, the
 #: generation allowance or the timeouts -- is enforced on ``prepare``'s result
-#: in ``rsiplat.managed_driver`` and tested in ``tests/test_managed_driver.py``.
+#: in ``multivac_rsi.managed_driver`` and tested in ``tests/test_managed_driver.py``.
 FORBIDDEN_HOST_SURFACE = ('bind_training_action', 'training_action', 'bind_inference_action',
                           'evaluation_session', 'bind_eval_session', 'bind_task_actions',
                           'generations', 'register_generation', 'mark_generation_served',
@@ -570,7 +570,7 @@ def test_the_contract_trains_nothing_evaluates_nothing_and_selects_no_candidate(
 
 
 def test_a_vision_driver_is_proved_on_the_running_server_before_the_receipt_admits_images(tmp_path, monkeypatch):
-    from rsiplat.driver_services.reviewed_bounds import create
+    from multivac_rsi.driver_services.reviewed_bounds import create
     weights = tmp_path/'weights'; weights.mkdir()
     service = Example(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
                       context=4096, output_allowance=256, ttl_s=900, gpu=0, cpu=2, mem_gb=8,
@@ -622,7 +622,7 @@ def _tool_driver(monkeypatch, calls, *, structured=True):
             return {'choices': [{'message': {'role': 'assistant', 'content': 'OK'}}]}
         def usage(self):
             return dict(self._usage)
-    monkeypatch.setattr('rsiplat.agent_driver.OpenAICompatibleDriver', Driver)
+    monkeypatch.setattr('multivac_rsi.agent_driver.OpenAICompatibleDriver', Driver)
 
 
 def _tool_service(tmp_path):
@@ -664,7 +664,7 @@ def test_a_tool_call_returned_as_text_stops_the_service_before_it_is_used(tmp_pa
 
 
 def test_vllm_ships_qwen_parsers_by_name_with_no_plugin_file(tmp_path):
-    from rsiplat.driver_services.vllm import BUILTIN_TOOL_PARSERS, ManagedVllmService
+    from multivac_rsi.driver_services.vllm import BUILTIN_TOOL_PARSERS, ManagedVllmService
     assert 'qwen3_coder' in BUILTIN_TOOL_PARSERS and 'hermes' in BUILTIN_TOOL_PARSERS
     service = ManagedVllmService(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path, context=16,
                                  output_allowance=8, ttl_s=60, tool_parser='qwen3_coder')

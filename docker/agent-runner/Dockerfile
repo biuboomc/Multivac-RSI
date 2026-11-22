@@ -1,9 +1,9 @@
 # RSI Agent Runner — lean (:dev) or multi-harness (:full).
 #
-#   docker build -f docker/agent-runner/Dockerfile --target lean -t rsiplat-agent-runner:dev .
-#   docker build -f docker/agent-runner/Dockerfile --target full -t rsiplat-agent-runner:full .
+#   docker build -f docker/agent-runner/Dockerfile --target lean -t multivac-rsi-agent-runner:dev .
+#   docker build -f docker/agent-runner/Dockerfile --target full -t multivac-rsi-agent-runner:full .
 #
-# rsiplat always installs from docker/agent-runner/wheels/ (offline).
+# multivac_rsi always installs from docker/agent-runner/wheels/ (offline).
 # :full additionally COPY docker/agent-runner/vendor/{bin,pi,wheels}/ which
 # must be prepared on a networked machine (see docs/AGENT_RUNNER_IMAGE.md).
 # No apt/npm at build time — control-host typically cannot reach Debian/npm.
@@ -11,13 +11,13 @@
 # :full holds a binary for every engine in BUILTIN_ENGINES, claude-code
 # included, so selecting a harness no longer also selects an image. Carrying
 # claude does not permit it: it is not open source, and require_open_source
-# (src/rsiplat/runner/harness.py) refuses the engine unless the operator's
+# (src/multivac_rsi/runner/harness.py) refuses the engine unless the operator's
 # RSI_ACCEPTED_PROPRIETARY_HARNESSES names it. Image and permission stay
 # separate — this build makes the engine startable, not allowed.
 
 FROM python:3.12-slim AS base
 
-LABEL org.opencontainers.image.title="rsiplat-agent-runner"
+LABEL org.opencontainers.image.title="multivac-rsi-agent-runner"
 LABEL org.opencontainers.image.description="Pluggable open-source harness runner for rsi-platform"
 # Stamp Host tip sha at rebuild (override: --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD))
 ARG RSI_TIP_SHA=unknown
@@ -32,14 +32,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/harness/bin:${PATH}"
 
 RUN useradd --create-home --uid 10001 --shell /bin/bash rsi \
- && mkdir -p /workspace /opt/rsiplat /opt/harness/bin \
- && chown -R rsi:rsi /workspace /opt/rsiplat /opt/harness
+ && mkdir -p /workspace /opt/multivac-rsi /opt/harness/bin \
+ && chown -R rsi:rsi /workspace /opt/multivac-rsi /opt/harness
 
-WORKDIR /opt/rsiplat
+WORKDIR /opt/multivac-rsi
 
 COPY docker/agent-runner/wheels/ /opt/wheels/
-RUN pip install --no-cache-dir --no-index --find-links=/opt/wheels rsiplat \
- && printf '%s\n' '#!/bin/sh' 'exec python -m rsiplat.runner.main "$@"' > /usr/local/bin/rsi-agent-runner \
+RUN pip install --no-cache-dir --no-index --find-links=/opt/wheels multivac-rsi \
+ && printf '%s\n' '#!/bin/sh' 'exec python -m multivac_rsi.runner.main "$@"' > /usr/local/bin/rsi-agent-runner \
  && chmod +x /usr/local/bin/rsi-agent-runner \
  && rm -rf /opt/wheels
 
@@ -102,7 +102,7 @@ RUN chmod +x /opt/harness/bin/claude /opt/harness/bin/codex /opt/harness/bin/ope
  && rm -rf /opt/wheels-dsh \
  && chown -R rsi:rsi /opt/harness
 ENV LD_LIBRARY_PATH="/opt/harness/lib:${LD_LIBRARY_PATH}"
-LABEL org.rsiplat.claude-code.version="${CLAUDE_CODE_VERSION}"
+LABEL org.multivac-rsi.claude-code.version="${CLAUDE_CODE_VERSION}"
 
 USER root
 WORKDIR /workspace

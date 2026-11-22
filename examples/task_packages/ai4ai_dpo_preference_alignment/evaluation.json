@@ -1,5 +1,5 @@
 {
-  "schema_version": "rsiplat.evaluation_config.v1",
+  "schema_version": "multivac_rsi.evaluation_config.v1",
   "config_id": "ai4ai-dpo-formal",
   "benchmark": "AI4AI DPO Preference Alignment",
   "ownership": "agent_owned",

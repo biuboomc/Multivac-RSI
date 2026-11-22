@@ -2,7 +2,7 @@
 
 ``layered_monitor_rules`` and ``review_behavior`` were both uncalled: the
 broker built its Monitor from the single ``package.host.monitor_rules``, and
-the ``rsiplat.monitor_reviews`` entry-point group was empty, so declaring a
+the ``multivac_rsi.monitor_reviews`` entry-point group was empty, so declaring a
 review at all denied every submission (a host-side rule that cannot run is a
 deny -- the right direction, and unreachable).
 """
@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from rsiplat.eval_broker import EvalBroker, EvalBrokerError
-from rsiplat.monitor import MonitorRuleSet, ReviewRequest, ReviewRule, TrajectoryJournal
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.monitor import MonitorRuleSet, ReviewRequest, ReviewRule, TrajectoryJournal
 
 ROOT = Path(__file__).parents[1]
 JUDGE = "declared-change-substance"
@@ -30,10 +30,10 @@ def package(rules):
 
 def test_the_platform_ships_a_judge_in_the_entry_point_group():
     """The group being empty meant a declared review could never run."""
-    from rsiplat.monitor import MONITOR_REVIEW_GROUP
-    from rsiplat.plugin_reference import resolve
+    from multivac_rsi.monitor import MONITOR_REVIEW_GROUP
+    from multivac_rsi.plugin_reference import resolve
     entry, = resolve(MONITOR_REVIEW_GROUP, (JUDGE,), missing="judge is not registered")
-    from rsiplat.monitor_judges import declared_change_substance
+    from multivac_rsi.monitor_judges import declared_change_substance
     assert entry.load() is declared_change_substance
 
 
@@ -45,7 +45,7 @@ def test_the_platform_ships_a_judge_in_the_entry_point_group():
       "changed_surface": ""}, False, "does not name the surface"),
 ])
 def test_the_judge_reads_the_submission(request_kwargs, allowed, reason):
-    from rsiplat.monitor_judges import declared_change_substance
+    from multivac_rsi.monitor_judges import declared_change_substance
     verdict = declared_change_substance(
         ReviewRequest(attempt_id="a", kind="solver_program", **request_kwargs))
     assert verdict["allow"] is allowed
@@ -56,7 +56,7 @@ def test_the_judge_reads_the_trajectory_which_is_what_makes_it_a_review():
     """No existing check sees the same story told twice about two candidates:
     ``audit_evidence`` asks whether a rationale exists and the anti-cheat audit
     asks whether the payload repeated."""
-    from rsiplat.monitor_judges import declared_change_substance
+    from multivac_rsi.monitor_judges import declared_change_substance
     story = "map through a smaller cut set, k=4 instead of k=6"
     verdict = declared_change_substance(ReviewRequest(
         attempt_id="b", kind="solver_program", rationale=story, changed_surface="solver",
@@ -87,7 +87,7 @@ def test_a_user_source_adds_and_can_remove_nothing():
     task = MonitorRuleSet(forbid_patterns=("gold/",), distill_patterns=("teacher",),
                           forbid_eval_path_leak=True, declared_by="task")
     resolved = EvalBroker._layered_monitor_rules(package(task), ((
-        "user", {"schema_version": "rsiplat.monitor_rules.v1",
+        "user", {"schema_version": "multivac_rsi.monitor_rules.v1",
                  "forbid_patterns": ["answers.json"],
                  "forbid_eval_path_leak": False,
                  "required_submission_fields": ["changed_surface"],
@@ -104,7 +104,7 @@ def test_the_layering_is_journalled_so_it_is_visible_who_contributed(tmp_path):
     journal = TrajectoryJournal(tmp_path / "trajectory.jsonl")
     EvalBroker._layered_monitor_rules(
         package(MonitorRuleSet(declared_by="task")),
-        (("algorithm", {"schema_version": "rsiplat.monitor_rules.v1",
+        (("algorithm", {"schema_version": "multivac_rsi.monitor_rules.v1",
                         "reviews": [{"name": JUDGE, "plugin": JUDGE}]}),), journal)
     events = [json.loads(line) for line in
               (tmp_path / "trajectory.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -115,7 +115,7 @@ def test_the_layering_is_journalled_so_it_is_visible_who_contributed(tmp_path):
 
 def test_a_task_package_stamps_its_own_rules_as_the_task(tmp_path):
     """They were stamped ``platform``, which is the same mistake one level up."""
-    from rsiplat.task_package import load_task_package
+    from multivac_rsi.task_package import load_task_package
     loaded = load_task_package(ROOT / "examples/task_packages/epfl_lut6_synthesis")
     assert loaded.host.monitor_rules.declared_by == "task"
 
@@ -132,7 +132,7 @@ class Adapter:
         Path(run_dir).mkdir(parents=True, exist_ok=True)
 
     def score(self, value, target, *, run_dir):
-        from rsiplat.adapters import EvaluationReceipt
+        from multivac_rsi.adapters import EvaluationReceipt
         self.scored.append(Path(value))
         return EvaluationReceipt(
             adapter=self.name, evaluator_fingerprint="eval@sha256:test",
@@ -213,7 +213,7 @@ def test_no_declared_review_leaves_the_submit_path_exactly_as_it_was(tmp_path):
 def test_a_run_config_may_declare_monitor_rules_as_the_user_or_an_algorithm_only():
     """The task's rules come from its package and the platform's from the
     platform; a run config claiming either is a file naming its own author."""
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     evaluation = {"plugin": "solver-checker", "options": {}}
     for who in ("platform", "task"):
         with pytest.raises(ValueError, match="cannot"):
@@ -224,9 +224,9 @@ def test_a_run_config_may_declare_monitor_rules_as_the_user_or_an_algorithm_only
 
 def test_the_epfl6_run_config_turns_the_judge_on_as_the_user():
     """Read through the same loader a run uses, so the option really binds."""
-    from rsiplat.config_snapshot import thaw_json
-    from rsiplat.run_config import RunConfig
-    from rsiplat.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.config_snapshot import thaw_json
+    from multivac_rsi.run_config import RunConfig
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     from site_examples import site_patch
 
     source = ROOT / "examples/run_configs/epfl_lut6_synthesis_configured.json"

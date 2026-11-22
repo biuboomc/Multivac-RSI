@@ -24,11 +24,11 @@ import uuid
 from typing import Iterable, Mapping, Sequence
 from urllib.parse import urlsplit
 
-from rsiplat.compute.containers import ContainerCommandError, redact as _redact
-from rsiplat.deadline import ERROR as DEADLINE_ERROR
-from rsiplat.deadline import TRUNCATED as DEADLINE_TRUNCATED
-from rsiplat.deadline import deadline_verdict
-from rsiplat.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
+from multivac_rsi.compute.containers import ContainerCommandError, redact as _redact
+from multivac_rsi.deadline import ERROR as DEADLINE_ERROR
+from multivac_rsi.deadline import TRUNCATED as DEADLINE_TRUNCATED
+from multivac_rsi.deadline import deadline_verdict
+from multivac_rsi.driver_file_bridge import TARGET_RELAY_SOURCE, relay_config
 
 
 _ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,127}\Z")
@@ -77,7 +77,7 @@ _CONTROLLED_ENV_NAMES = frozenset({"OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", 
 #: A container command failed before a task could be scored.  Containers are
 #: nested containers on a ``container`` compute device, driven through the
 #: gateway's ``compute.container.*`` capabilities
-#: (:class:`rsiplat.compute.containers.LeaseContainers`); this runner never
+#: (:class:`multivac_rsi.compute.containers.LeaseContainers`); this runner never
 #: shells out to a container CLI itself.
 DockerCommandError = ContainerCommandError
 #: Task network -> nested-container network.  ``open`` shares the unit's own
@@ -182,11 +182,11 @@ class RunnerSettings:
     ambient_env_names: tuple[str, ...] = ()
     #: Outbound proxy for the target container (warmups, the evaluated agent's
     #: own web tools) and for the verifier's dependency install only. ``None``,
-    #: the default, is no egress; see :mod:`rsiplat.compute.egress`.
+    #: the default, is no egress; see :mod:`multivac_rsi.compute.egress`.
     egress: object = None
 
     def __post_init__(self):
-        from rsiplat.compute.egress import EgressProxy
+        from multivac_rsi.compute.egress import EgressProxy
 
         if not isinstance(self.egress, EgressProxy):
             object.__setattr__(self, "egress", EgressProxy.from_config(self.egress))
@@ -1187,7 +1187,7 @@ class WildClawOpenClawRunner:
                     # workspace would enter the metric as a real zero.
                     embedded_timeout_ms = embedded_run_timeout_ms(gateway_output)
                     timed_out = agent_result.timed_out or embedded_timeout_ms is not None
-                    # Whose deadline ended this run (``rsiplat.deadline``):
+                    # Whose deadline ended this run (``multivac_rsi.deadline``):
                     # the task's own ``timeout_seconds``, or one of this
                     # evaluator's bounds cutting it short. The deadline the run
                     # actually had is ``_effective_model_timeout_s`` -- the

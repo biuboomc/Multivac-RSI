@@ -1,6 +1,6 @@
 # PostTrainBench AIME 2025
 
-Read `.rsi/inventory.json`, the original upstream instruction and `rsiplat train describe`.
+Read `.rsi/inventory.json`, the original upstream instruction and `multivac-rsi train describe`.
 You own the post-training loop for the fixed MiniCPM base. Create or revise code and
 auxiliary data in an authorized method bundle, then submit its path and allowed recipe
 changes using `train.submit`. Observe that job with `train.wait` and explicitly submit

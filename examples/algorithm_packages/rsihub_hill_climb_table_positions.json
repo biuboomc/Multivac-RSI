@@ -43,7 +43,7 @@
   "primary_object": "epfl6.solver",
   "objects": [
     {
-      "schema_version": "rsiplat.improvement_object.v1",
+      "schema_version": "multivac_rsi.improvement_object.v1",
       "object_id": "epfl6.solver",
       "kind": "harness",
       "declared_by": "task",
@@ -187,8 +187,8 @@
     }
   ],
   "loop": {
-    "schema_version": "rsiplat.loop_structure.v1",
-    "note": "stage-named, so rsiplat.loop_structure.from_stages decides every position the nine stages reach, through RSIHUB_STAGE_POSITIONS. Nothing is hand-placed. The two positions no stage name reaches are declared in the position vocabulary beside the stages, with the reasons rsihub_hill_climb.json gives, because the stage vocabulary has no word for either.",
+    "schema_version": "multivac_rsi.loop_structure.v1",
+    "note": "stage-named, so multivac_rsi.loop_structure.from_stages decides every position the nine stages reach, through RSIHUB_STAGE_POSITIONS. Nothing is hand-placed. The two positions no stage name reaches are declared in the position vocabulary beside the stages, with the reasons rsihub_hill_climb.json gives, because the stage vocabulary has no word for either.",
     "stages": {
       "select": [
         {

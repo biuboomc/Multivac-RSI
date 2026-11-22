@@ -41,7 +41,7 @@ Two facts worth knowing before you pick:
 
 ## Writing one
 
-Implement the protocol in `src/rsiplat/compute/backend.py`. Nine methods and one
+Implement the protocol in `src/multivac_rsi/compute/backend.py`. Nine methods and one
 declaration:
 
 | Method | Requirement |
@@ -75,7 +75,7 @@ Register it in your own distribution; the platform ships nothing in this group
 and needs no change:
 
 ```toml
-[project.entry-points."rsiplat.backends"]
+[project.entry-points."multivac_rsi.backends"]
 my-cluster = "my_package.compute:backend_factory"
 ```
 
@@ -90,7 +90,7 @@ ambiguous name fails before import, and a plugin may not take a built-in name.
 In-process registration also works, for a test or an embedded host:
 
 ```python
-from rsiplat.compute.backends import register, get_backend
+from multivac_rsi.compute.backends import register, get_backend
 register("my-backend", MyBackend)
 backend = get_backend("my-backend", **kwargs)
 ```
@@ -112,7 +112,7 @@ Do it against a mock or `local` first, then against the real thing.
 ## Other kinds of device
 
 A compute backend is for things that execute commands and move files. Anything
-else goes through its own adapter kind, registered in `rsiplat.adapters` under
+else goes through its own adapter kind, registered in `multivac_rsi.adapters` under
 the name `kind/name`:
 
 | The thing | Adapter | Methods |
@@ -126,7 +126,7 @@ the name `kind/name`:
 before anything uses it. Registration is explicit: a module name appearing in a
 task manifest never causes an import.
 
-The Agent never calls a device. It asks the gate (`rsiplat lease …`), the request
+The Agent never calls a device. It asks the gate (`multivac-rsi lease …`), the request
 is checked against permission, budget and capability, and only then does
 something execute -- leaving a record in `<run_dir>/compute_device.jsonl`.
 

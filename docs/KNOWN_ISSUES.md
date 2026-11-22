@@ -17,7 +17,7 @@
 写着改了什么，以及读**这次改动之前**写下的轨迹时仍然要注意什么。
 
 原来的第 9 条（"位置可以声明给 Agent，但没有任何桌子去执行它"）已经修掉，不再列在
-这里：`rsiplat.loop_host` 现在在主路径上给 `LoopRunner` 传一个
+这里：`multivac_rsi.loop_host` 现在在主路径上给 `LoopRunner` 传一个
 `OutsideDesk(<run>/loop/desk)`，并且声明为 Agent 的位置由循环自己声明的驱动来答，
 所以这样的位置会真的执行、真的记下一个数或者一次拒答。
 
@@ -25,7 +25,7 @@
 
 **影响。** 一次 activation 开着、上层 Agent 既没 commit 也没 pass 的时候，唯一
 会结束它的东西是 `activation_timeout_s`（默认 21600 秒，即 6 小时，见
-`src/rsiplat/loop_operations/layer.py` 里的 `DEFAULT_ACTIVATION_TIMEOUT_S`）。
+`src/multivac_rsi/loop_operations/layer.py` 里的 `DEFAULT_ACTIVATION_TIMEOUT_S`）。
 这段时间里上层 Agent 的 lease 一直占着。最常见的原因是它的 driver 一直在报
 upstream 失败——这种 activation 实际上答不上来，但平台无法把"答不上来"和
 "这一轮 review 本来就要想很久"区分开。
@@ -44,7 +44,7 @@ upstream 失败——这种 activation 实际上答不上来，但平台无法�
 就没有答过。
 
 **这条证据里已经修掉的部分。** "下层死了没人发现"从来不是问题——
-`ChildRunService._reap()`（`src/rsiplat/child_runs.py`，轮询
+`ChildRunService._reap()`（`src/multivac_rsi/child_runs.py`，轮询
 `child.process.poll()`）和层协调器的轮询循环 **8 秒内就发现了**。真正的缺口在
 activation 的等待循环只看 deadline。现在它还看下层：
 
@@ -73,7 +73,7 @@ Agent 只是答得慢、而下层还活着的时候，该等多久。
 
 **影响。** 一个连上了、但始终不产生任何进展的 pod 会把运行**无限期**挂住，并且
 一直占着它的 lease（GPU 任务里就是一张卡）。连接超时和 keepalive 都抓不到它：
-`src/rsiplat/compute/ssh_channel.py` 里的 `connect_timeout_s`(:86) 只管连接阶段，
+`src/multivac_rsi/compute/ssh_channel.py` 里的 `connect_timeout_s`(:86) 只管连接阶段，
 `ServerAliveInterval` / `ServerAliveCountMax`(:163-167) 只管对端还在不在——而这个
 pod 既在、也回话，只是不干活。真正缺的是一个**无进展超时**：多久没有一个 turn、
 没有一次 gate 调用，就判定这条通道没救了。
@@ -105,10 +105,10 @@ pod 既在、也回话，只是不干活。真正缺的是一个**无进展超�
 或 `gate_audit.jsonl` 的最后一条）而不是只盯进程还在不在；长时间没有新 turn 就手工停
 掉它，把 lease 放回去。
 
-## 3. 新 checkout 没有 `src/rsiplat.egg-info`，测试跑不起来，看起来像代码坏了
+## 3. 新 checkout 没有 `src/multivac_rsi.egg-info`，测试跑不起来，看起来像代码坏了
 
 **影响。** 一个刚 `git clone` 或刚 `git worktree add` 出来的工作区里没有
-`src/rsiplat.egg-info`。它是构建 wheel 的副产物，并且在 `.gitignore` 里，所以不会
+`src/multivac_rsi.egg-info`。它是构建 wheel 的副产物，并且在 `.gitignore` 里，所以不会
 跟着仓库来。没有它，平台按组名读的 entry point 一个都解析不出来，整条测试套件
 **在收集阶段就中断，一个测试都跑不了**；把中断那一个文件跳过让它继续跑，则有
 **107 个测试失败**。失败信息指向插件、注册和加载，**看起来像是这些代码坏了**。
@@ -138,18 +138,18 @@ commit 上量的，因为这三行不是同一次测量：
 **这几个总数不要当成跨机器可比的基线。**
 `tests/test_site_values_stay_local.py::test_no_tracked_file_carries_a_site_value`
 按 `scripts/site_leak_check.py` 在**这台机器**上找到的站点 profile 逐个参数化，
-而那个查找会读 `git config --get-all rsiplat.siteprofile`——git 配置是所有 worktree 共用的，
+而那个查找会读 `git config --get-all multivac-rsi.siteprofile`——git 配置是所有 worktree 共用的，
 于是一个新 worktree 会把**另一个 checkout** 的 profile 也算进来，多出一个用例。
 在 `a4d591de` 的一份干净导出上 `--collect-only` 是 4114 个用例，在一个带着那条 git 配置的
 worktree 里是 4115。所以"N passed"这种写法只有连同机器和 checkout 一起说才有意义。
 
 中断来自 `tests/test_model_service_contract.py`：它在模块导入时就断言
-`rsiplat.driver_services` 必须注册了东西，于是这一个断言把整次收集拦下来。
+`multivac_rsi.driver_services` 必须注册了东西，于是这一个断言把整次收集拦下来。
 
 **同一个缺口还卡住过启动，不只是测试。** 控制器跑的是 `git archive HEAD` 的快照，
-那里同样没有 `src/rsiplat.egg-info`，于是运行配置按名字选的插件一条都解析不出来，
+那里同样没有 `src/multivac_rsi.egg-info`，于是运行配置按名字选的插件一条都解析不出来，
 启动在第一道检查上就停在
-`plugin selection requires exactly one rsiplat.task_setups:configured; found 0`。
+`plugin selection requires exactly one multivac_rsi.task_setups:configured; found 0`。
 本部署 snapshots 根下 130 个 `platform-snapshot-*` 目录里只有一个带着它（手工写进去
 的），最近每一次
 成功的运行都跑在那一棵树上。现在它由快照自己的 `pyproject.toml` 生成，并且被
@@ -159,36 +159,36 @@ worktree 里是 4115。所以"N passed"这种写法只有连同机器和 checkou
 **现在应该怎么做。** 在新工作区里生成一次：
 
 ```bash
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata          # 生成
-PYTHONPATH=src python3 -m rsiplat.snapshot_metadata --check   # 只报告差异，不写
-ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
+PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata          # 生成
+PYTHONPATH=src python3 -m multivac_rsi.snapshot_metadata --check   # 只报告差异，不写
+ls src/multivac_rsi.egg-info      # 应当出现 entry_points.txt
 ```
 
 这件事**整条测试套件看不见**：在 4508 passed 的绿灯下，没有一个快照能启动运行。
 所以给它配的单元测试是必要而不充分的，端到端的那一步不能省——新建一个快照，确认
-`importlib.metadata` 在它里面解析得出 `rsiplat.task_setups`，再用
-`python -m rsiplat.run_config launch.json --check-plugins` 对着它跑一次。
+`importlib.metadata` 在它里面解析得出 `multivac_rsi.task_setups`，再用
+`python -m multivac_rsi.run_config launch.json --check-plugins` 对着它跑一次。
 
 两件事别做错：
 
 - **不要用 `pip install -e .` 去生成它**，也不要 `pip install .`。理由要说准：
   editable 装出来的是一个指回 `src/` 的转发器，它指向的就是这个 checkout，不会盖住它；
   会盖住的是**非 editable 的那一份**——`pip install .` 或装一个 wheel 会把源码复制进
-  `site-packages`，那份副本属于当时那个 checkout，之后在任何目录里 `import rsiplat`
-  都先命中它。这台控制机现在就有一份，`~/.local/lib/python3.10/site-packages/rsiplat/`，
+  `site-packages`，那份副本属于当时那个 checkout，之后在任何目录里 `import multivac_rsi`
+  都先命中它。这台控制机现在就有一份，`~/.local/lib/python3.10/site-packages/multivac_rsi/`，
   日期 2026-09-18。`python -m pytest` 不受影响，因为 `pyproject.toml` 的
   `pythonpath = ["src"]` 会把 checkout 的 `src/` 放在最前面；受影响的是
-  `python3 -c "import rsiplat"` 和直接跑的脚本，所以那两种场合要 `PYTHONPATH=src`。
+  `python3 -c "import multivac_rsi"` 和直接跑的脚本，所以那两种场合要 `PYTHONPATH=src`。
 - **不要再用 `pip wheel --no-deps .`**（这里原来写的就是它，`--no-build-isolation`
   那条警告也是为它写的）。这台控制机上的系统 `setuptools` 是 59.6.0，读不到
   `pyproject.toml` 的 `[project]` 段，于是会**静默**构建出一个 `UNKNOWN-0.0.0` 的
   wheel、**不生成 egg-info**，而且退出码是 0。
   **但"pip 在这台机器上构建不出来"不是换掉它的理由**：2026-11-05 实测，**开着**构建
   隔离从一个干净的 `git archive` 展开目录里 `pip wheel --no-deps .` 是成功的，产出
-  `rsiplat-0.1.0`（`/etc/pip.conf` 指向的内网 index 能提供新版 setuptools）。真正的
+  `multivac_rsi-0.1.0`（`/etc/pip.conf` 指向的内网 index 能提供新版 setuptools）。真正的
   理由是用途：`verify_snapshot` 要在**只读**的快照上、启动时、不联网、不跑构建地重算
   一遍期望字节，而且每次都得到同一个答案。一次构建不满足其中任何一条。
-  `python -m rsiplat.snapshot_metadata` 不经过 setuptools，只读 TOML 写三个文件，
+  `python -m multivac_rsi.snapshot_metadata` 不经过 setuptools，只读 TOML 写三个文件，
   因此同一段代码既能生成也能校验。
 
 生成好之后不要提交它——它是 gitignore 的，而且受保护的运行时包按设计装不下它
@@ -198,10 +198,10 @@ ls src/rsiplat.egg-info      # 应当出现 entry_points.txt
 egg-info 提交进来，就等于把一份构建产物钉在某个 `pyproject.toml` 的版本上；而让测试
 自己去生成它，等于让测试在被测的工作区里跑一次构建"。那两个选项各自的理由都对，但
 它们不是全部——第三个选项是把**生成这件事本身**写成代码。
-`rsiplat.snapshot_metadata` 既没有提交构建产物（目录仍然是 gitignore 的，每次从当前
+`multivac_rsi.snapshot_metadata` 既没有提交构建产物（目录仍然是 gitignore 的，每次从当前
 `pyproject.toml` 重算），也没有跑构建（它不碰 setuptools）。所以这一条现在是**已经
-修掉的**，剩下要记住的只有"别用 pip 装 rsiplat"那一半。
-[CONTRIBUTING](../CONTRIBUTING.md#the-first-failure-in-a-fresh-checkout-no-srcrsiplategg-info) 里也写了同一件事。
+修掉的**，剩下要记住的只有"别用 pip 装 multivac_rsi"那一半。
+[CONTRIBUTING](../CONTRIBUTING.md#the-first-failure-in-a-fresh-checkout-no-srcmultivac_rsiegg-info) 里也写了同一件事。
 
 ## 4. `experiment` 块上的那次评测没有执行者，它的步骤 id 还会撞号
 
@@ -231,8 +231,8 @@ visible" 一节，取自 hill-climb、layered 和 OPRO 三次运行自己的 `st
 ## 5. `Placement.PROCESS` 可以声明，但到了那一步会被拒
 
 **影响。** 一个操作可以在配置里声明 `placement: process`，配置加载和校验都会通过；
-真正跑到这一步时 `rsiplat.loop_runner` 拒绝它，理由是只有 `inline` 有实现
-（`src/rsiplat/loop_runner.py`，`LoopRunner.perform`）。也就是说这个错不是在
+真正跑到这一步时 `multivac_rsi.loop_runner` 拒绝它，理由是只有 `inline` 有实现
+（`src/multivac_rsi/loop_runner.py`，`LoopRunner.perform`）。也就是说这个错不是在
 `--check` 的时候报，而是在那一圈跑到那个位置的时候报。拒绝本身是对的——接受它就等于
 声称一个不存在的能力——问题只在于它报得晚。
 
@@ -250,7 +250,7 @@ visible" 一节，取自 hill-climb、layered 和 OPRO 三次运行自己的 `st
 已关闭的记录，而不是把它删掉再把后面的往前挪。
 
 **改了什么。** 上限本身是对的——轨迹的一行是一份脱敏后的摘要，不是一份副本。错的是
-它**什么都不说**。`src/rsiplat/monitor.py` 现在在剪过之后写一个
+它**什么都不说**。`src/multivac_rsi/monitor.py` 现在在剪过之后写一个
 `truncated_fields`：`{"<字段名>": {"total": 真实条数, "shown": 写下来的条数}}`，
 形状照 `loop_runner.STATED_CHARS`（它早就宣告自己截过）。两处上限都收敛到一个常量
 `monitor.LISTED_ITEMS`，`note_harness_cycle` 不再自己先把 checks 剪到 8 项——那样做
@@ -267,7 +267,7 @@ visible" 一节，取自 hill-climb、layered 和 OPRO 三次运行自己的 `st
 2026-11-05 的 RSIHub 配置循环，`resolve_operations` 从 worktree 和从冻结快照都返回
 九条，`loop_started` 写了八条，**读到八条的人把它当成了解析失败**。
 
-## 7. 没有任何东西要求 `rsiplat.driver_services` 里注册的条目真的是一个 `ManagedModelService`
+## 7. 没有任何东西要求 `multivac_rsi.driver_services` 里注册的条目真的是一个 `ManagedModelService`
 
 **影响。** `_load_configured_factory` 加载 entry point 指向的任何东西，
 `prepare_managed_driver` 对 `prepare` / `close` 做 duck-type。所以往这个组里注册一个
@@ -291,14 +291,14 @@ hook（`server_argv`、`endpoint_serves`、`bound_probe_source`）的参数集�
 
 ## 8. 评测的角色检查归结为类上的一个 `selection_free` 声明
 
-**影响。** `src/rsiplat/task_evaluation.py` 的 `check_entry_role` 读
+**影响。** `src/multivac_rsi/task_evaluation.py` 的 `check_entry_role` 读
 `getattr(plugin, "selection_free", False) is True`，再要求"角色是 `selection`"与
 "它什么都不打分"这两件事一致。于是一个注册成 `[scorer]`、而 `bind()` 其实什么都
 没注册的插件，没有 `selection_free` 这个属性，`scores_nothing` 为假，角色相符，
 **现有的每一个测试都会放它过**。
 
 **这个洞今天是空的，但那是审出来的，不是由一条常设测试守住的。**
-`pyproject.toml` 的 `rsiplat.task_evaluations` 有九条：八条 `[scorer]` 都真的注册了
+`pyproject.toml` 的 `multivac_rsi.task_evaluations` 有九条：八条 `[scorer]` 都真的注册了
 各自 benchmark 的评测适配器与评分后端，一条 `[selection]`（`layer`）确实什么都不
 打分，也确实在类上声明了 `selection_free = True`。这九条是逐条读过的；没有任何测试
 在每次运行时重新证明"一个 `[scorer]` 真的注册了东西"。（11-17 起多了第十条
@@ -425,7 +425,7 @@ seed 间散布是 0.0775,所以这是一次正常幅度的有效改进,不是方
 **影响。** `is_agent_driven` 只读 `operations`，也就是"有没有排好的工作"。一个声明里
 没有任何操作列表——`LoopStructure.all_free()` 是这样，只写 `nobody` 和
 `{"performer": "agent"}` 的声明也是这样——它的 `operations` 是 `{}`，于是
-`is_agent_driven` 为真，而 `rsiplat.run_config` 在那种情况下**直接跳过整个循环**
+`is_agent_driven` 为真，而 `multivac_rsi.run_config` 在那种情况下**直接跳过整个循环**
 （`if not loop_structure.is_agent_driven: run_configured_loop(...)`）。所以那些**已经
 声明出来**的位置连一行都不会被记下来，桌子也不会被用到——桌子只对"真的会跑的循环"
 起作用。
@@ -454,7 +454,7 @@ seed 间散布是 0.0775,所以这是一次正常幅度的有效改进,不是方
 的凭据，而这个文件和运行目录一起被读、被拷、被贴。代价是只拿到运行目录的人看不到
 "到底报了什么"，那句话只在控制器的日志里。
 
-**证据。** `src/rsiplat/run_config.py` 里写失败记录的那段自己说明了理由（"Exception
+**证据。** `src/multivac_rsi/run_config.py` 里写失败记录的那段自己说明了理由（"Exception
 messages can contain credentials or data"），`_failure_frames` 的文档也说了同一件事：
 消息在**任何**报告失败的地方都被扣住，所以这三样是那个文件原本就有的内容。
 
@@ -519,13 +519,13 @@ messages can contain credentials or data"），`_failure_frames` 的文档也说
 是模型在反复重试永远起不来的工具调用）；`gate_audit.jsonl` 全程**只有** `layer.await`
 与 `layer.turn_end` 两种 op、全部 `ok`、`error_type` 全空；pod 里层自己最后写下的
 `/workspace/.rsi-last-message.txt` 说：`bwrap: setting up uid map: Operation not permitted`、
-`failed to openpty: Permission denied`、"所有命令都失败，包括 `ls`、`pwd`、`rsiplat`"、
-"我无法运行 `rsiplat layer commit` / `pass`"、"**我不会在没有证据的情况下猜一个决定**"。
+`failed to openpty: Permission denied`、"所有命令都失败，包括 `ls`、`pwd`、`multivac_rsi`"、
+"我无法运行 `multivac-rsi layer commit` / `pass`"、"**我不会在没有证据的情况下猜一个决定**"。
 它是拒绝盲决，不是没想法。
 
 **为什么指标全绿**：`layer.await` 与 `layer.turn_end` 由 pod 里的 runner 进程发出，
 那是普通的受限 Python，不需要 shell；而读下层和结束激活的那些 op **只能**从模型
-shell 里的 `rsiplat` CLI 发出——恰恰是死掉的那条路。`answered` 的判据是
+shell 里的 `multivac-rsi` CLI 发出——恰恰是死掉的那条路。`answered` 的判据是
 `result.status == "ok"`，**一次"我做不了"也满足**。
 
 **直接起因是配置，而且是一类可复制的错**：`examples/run_configs/val_ai4ai_double_codex.json`
@@ -557,15 +557,15 @@ shell 里的 `rsiplat` CLI 发出——恰恰是死掉的那条路。`answered` 
 
 ## 14. 运行控制台显示的命令原文只做了按值和按名字的脱敏，这不是一道保证
 
-**影响。** 运行控制台（终端里的 `python3 -m rsiplat.runs` 和它的网页版）把账本里 `session_cmd` 的 `cmd`
-显示出来：平台在租约会话里执行的命令原文。活动时间线（`rsiplat.activity`）还显示 Agent 调用工具时给的参数原文。
+**影响。** 运行控制台（终端里的 `python3 -m multivac_rsi.runs` 和它的网页版）把账本里 `session_cmd` 的 `cmd`
+显示出来：平台在租约会话里执行的命令原文。活动时间线（`multivac_rsi.activity`）还显示 Agent 调用工具时给的参数原文。
 Agent 经 `lease.exec` 请求执行的命令**不在**这些账本行里：`lease.exec` 由 `ComputeGateway.exec` 直接交给后端执行，
 不经过写 `session_cmd` 的会话（`compute/gateway.py` 的 `_on_session_cmd` 只挂在 `Session` 上）；
 本站点 Agent 发出过 228 次 `lease.exec`（219 次在同一个运行），它们所在运行的账本里一行 `session_cmd` 都没有。
 所以控制台上的命令全是平台自己执行的；Agent 自己的命令只出现在时间线里（来自引擎自己的会话记录）。
 Monitor 的原始记录页（平台事件、原生会话存档）**不经过下面这一层**，按存下来的原样显示；原生存档在留存时默认只按值替换运行传入的已知凭据，显式选 `sanitized` 时另有一条只看 JSON 字段键名的规则（见 [Monitor 控制台](MONITOR_CONSOLE.md#命令原文与脱敏屏幕上的内容不能当作可以外传的)）。
 
-上屏之前，文本经过 `rsiplat.redaction.shown`，它只做两件事：
+上屏之前，文本经过 `multivac_rsi.redaction.shown`，它只做两件事：
 
 - **按值**：去掉**渲染进程自己**的环境里持有的密钥值。控制台不是控制器，通常并不持有那次运行的密钥，
   所以这条规则对那次运行自己的密钥基本不起作用。运行启动时登记的密钥变量名（`run_config._declare_run_secrets`）
@@ -589,7 +589,7 @@ Monitor 的原始记录页（平台事件、原生会话存档）**不经过下�
 - 名字只是 `proxy` 一个词时，值要像一个地址才遮：`PROXY=http://proxy.example:3128` 被遮，`PROXY=dev-128-cluster` 不遮。
 - 值只是一个 `$` 引用（`API_KEY=$DRIVER_KEY`）：不遮，它说的是密钥从哪里来，本身不是密钥。
 - `key` / `token` 前面那个词在已知无害名单里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在
-  `rsiplat.redaction.BENIGN_BEFORE`）、且名字里别的段没说秘密：无论值是什么都不遮。名字里别的段是 `secret`、`private`、`password`、`api`、`access` 这类词时
+  `multivac_rsi.redaction.BENIGN_BEFORE`）、且名字里别的段没说秘密：无论值是什么都不遮。名字里别的段是 `secret`、`private`、`password`、`api`、`access` 这类词时
   名单不放行（`secret_cache_key` 被遮）。最后一段是 `key` / `token`、而前一段不在名单里的一律遮，
   包括 `RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY` 和任何没人列过的名字；复数 `*_keys` / `*_tokens` 不在此列（见下表）。
 - 名字整个是「目录词 + `pwd`」（`OLD_PWD`、`PREV_PWD` 等 12 个词，在 `PWD_PLACES`），或单独的 `PWD`、`OLDPWD`：当作目录，不遮。

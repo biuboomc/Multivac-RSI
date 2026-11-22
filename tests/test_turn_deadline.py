@@ -12,8 +12,8 @@ import time
 import types
 from types import SimpleNamespace
 
-from rsiplat.iteration_stop import IterationStop
-from rsiplat.runner.own_loop import run_layer_session, run_owned_session
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.runner.own_loop import run_layer_session, run_owned_session
 
 
 def _deadline_in(monkeypatch, seconds):
@@ -21,14 +21,14 @@ def _deadline_in(monkeypatch, seconds):
 
 
 def test_a_cli_turn_is_capped_to_the_time_left(tmp_path, monkeypatch):
-    from rsiplat.runner.cli_glue import CliHarnessGlue
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
     seen = {}
 
     def run(argv, **kwargs):
         seen["timeout"] = kwargs["timeout"]
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr("rsiplat.runner.cli_glue.subprocess.run", run)
+    monkeypatch.setattr("multivac_rsi.runner.cli_glue.subprocess.run", run)
     monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "3600")
     monkeypatch.setenv("RSI_HARNESS_PTY", "0")
     _deadline_in(monkeypatch, 120)
@@ -44,7 +44,7 @@ def test_a_cli_turn_is_capped_to_the_time_left(tmp_path, monkeypatch):
 
 def test_the_turn_timeout_nail_is_not_changed_by_the_deadline(monkeypatch):
     """The startup nail check compares turn_timeout_s() with RSI_TURN_TIMEOUT_S."""
-    from rsiplat.runner.cli_glue import CliHarnessGlue
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
     monkeypatch.setenv("RSI_TURN_TIMEOUT_S", "3600")
     _deadline_in(monkeypatch, 120)
     assert CliHarnessGlue().turn_timeout_s() == 3600
@@ -75,7 +75,7 @@ def _blocking_sdk(monkeypatch, tmp_path):
 
 
 def test_a_dsh_turn_ends_at_the_session_deadline_and_the_session_reports(tmp_path, monkeypatch):
-    from rsiplat.runner.engines import DshHarness
+    from multivac_rsi.runner.engines import DshHarness
     observed = _blocking_sdk(monkeypatch, tmp_path)
     deadline = time.time() + 0.5
     monkeypatch.setenv("RSI_SESSION_DEADLINE_AT", repr(deadline))
@@ -122,7 +122,7 @@ def _runtime(**fields):
 
 def test_a_turn_is_also_bounded_by_the_budget_deadline():
     """inb-e4-epfl6-20261112b: a turn ran past run_deadline_at into the final reserve."""
-    from rsiplat.runner.turn_deadline import capped_limit, seconds_left
+    from multivac_rsi.runner.turn_deadline import capped_limit, seconds_left
     clock = lambda: 1000.0
     env = {"RSI_AGENT_RUNTIME_CONFIG": _runtime(run_deadline_at=1100.0)}
     assert seconds_left(env, clock) == 100.0
@@ -134,7 +134,7 @@ def test_a_turn_is_also_bounded_by_the_budget_deadline():
 
 
 def test_without_a_budget_deadline_the_session_deadline_alone_counts():
-    from rsiplat.runner.turn_deadline import seconds_left
+    from multivac_rsi.runner.turn_deadline import seconds_left
     clock = lambda: 1000.0
     for runtime in (_runtime(), "not json", json.dumps([1]), _runtime(run_deadline_at="soon"),
                     _runtime(run_deadline_at=float("nan"))):
@@ -144,7 +144,7 @@ def test_without_a_budget_deadline_the_session_deadline_alone_counts():
 
 
 def test_a_dsh_turn_is_interrupted_at_the_budget_deadline(monkeypatch):
-    from rsiplat.runner.turn_deadline import TurnDeadline, raise_at_deadline
+    from multivac_rsi.runner.turn_deadline import TurnDeadline, raise_at_deadline
     monkeypatch.delenv("RSI_SESSION_DEADLINE_AT", raising=False)
     monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", _runtime(run_deadline_at=time.time() + 0.2))
     started = time.monotonic()

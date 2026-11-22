@@ -7,8 +7,8 @@ the reader's next command failing, with no way to tell whether the page is wrong
 or their machine is.
 
 So this pins five kinds of reference: relative links resolve (and an anchor
-names a heading that is really in the target), every ``python3 -m rsiplat.X``
-and every ``from rsiplat.X import`` names a module in ``src/``, every
+names a heading that is really in the target), every ``python3 -m multivac_rsi.X``
+and every ``from multivac_rsi.X import`` names a module in ``src/``, every
 repository script a page tells the reader to run is there, every flag a command
 line passes is declared by the module ``-m`` runs, and every refusal the
 pages quote is still raised by the tree they attribute it to -- for the one a
@@ -86,7 +86,7 @@ REFUSALS = (
 NOT_OURS = {
     "mkdir: cannot create directory": "coreutils inside the unit, not our text",
     "resource_limit": "a rejection code, not a message",
-    "python -m rsiplat.activity: error: not a directory": "argparse's own wording",
+    "python -m multivac_rsi.activity: error: not a directory": "argparse's own wording",
     "RSI_DSH_FILE_TOOLS": "a variable to set, not a refusal",
     "score: objective": "a configuration combination nothing refuses -- that is the row",
 }
@@ -110,12 +110,12 @@ SCRIPTS = own((SKILL / "scripts").glob("*.py"))
 EXTERNAL = ("http://", "https://", "mailto:")
 #: ``python3 -I skills/.../x.py`` and ``scripts/x.py`` as a page spells them.
 SCRIPT = re.compile(r"(?:^|[\s`(])((?:skills|scripts)/[\w./-]+\.(?:py|sh))")
-MODULE = re.compile(r"(?:python3? -m |from )(rsiplat(?:\.[a-z_][a-z_0-9]*)+)")
+MODULE = re.compile(r"(?:python3? -m |from )(multivac_rsi(?:\.[a-z_][a-z_0-9]*)+)")
 #: Placeholders a page writes inside a path on purpose.
 PLACEHOLDER = re.compile(r"<[^>]+>|\{[^}]+\}|\.\.\.|…|REPLACE_WITH")
-#: ``python3 -m rsiplat.X ...`` as a page spells it: the module, and the rest of
+#: ``python3 -m multivac_rsi.X ...`` as a page spells it: the module, and the rest of
 #: that command line, which is where its flags are.
-COMMAND = re.compile(r"python3? -m (rsiplat(?:\.[a-z_][a-z_0-9]*)+)([^\n`]*)")
+COMMAND = re.compile(r"python3? -m (multivac_rsi(?:\.[a-z_][a-z_0-9]*)+)([^\n`]*)")
 #: A long flag as a command line passes it.
 FLAG = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
 
@@ -154,7 +154,7 @@ def test_the_skill_declares_a_name_and_a_description():
     # Long enough to say when to use it: a description that only names the
     # subject cannot be matched against a request.
     assert len(description) > 120, description
-    assert "rsiplat" in description
+    assert "multivac_rsi" in description
 
 
 def relative_links(page):
@@ -207,7 +207,7 @@ def test_the_pages_carry_enough_references_to_have_checked_something():
 
 @pytest.mark.parametrize("page", PAGES)
 def test_every_platform_module_named_exists(page):
-    """``python3 -m rsiplat.X`` has to be a module, not a module that moved."""
+    """``python3 -m multivac_rsi.X`` has to be a module, not a module that moved."""
     source = REPO / page
     missing, looked_at = [], 0
     for dotted in MODULE.findall(source.read_text(encoding="utf-8")):
@@ -223,8 +223,8 @@ def test_every_platform_module_named_exists(page):
 def test_the_manual_names_the_modules_a_reader_needs():
     """The no-install command forms are the manual's reason to exist."""
     named = set(MODULE.findall((REPO / "docs/USER_MANUAL.md").read_text(encoding="utf-8")))
-    for dotted in ("rsiplat.run_config", "rsiplat.snapshot_metadata", "rsiplat.runs",
-                   "rsiplat.monitoring.server", "rsiplat.harness_engine", "rsiplat.storage"):
+    for dotted in ("multivac_rsi.run_config", "multivac_rsi.snapshot_metadata", "multivac_rsi.runs",
+                   "multivac_rsi.monitoring.server", "multivac_rsi.harness_engine", "multivac_rsi.storage"):
         assert dotted in named, dotted
     assert len(named) >= 10, sorted(named)
 
@@ -363,13 +363,13 @@ def test_the_scripts_credential_words_match_the_platforms():
     """A copy of a list in a file that may not import it needs something to hold it.
 
     ``check_task_bundle.py`` keeps the environment-variable word lists as
-    literals, because importing ``rsiplat.redaction`` would cost it
+    literals, because importing ``multivac_rsi.redaction`` would cost it
     ``python3 -I`` and so cost a reader the one checkout where the script
     matters most. A test can import both and compare, which is the only reason
     the copy is allowed: the first version of it was missing ``secrets`` and
     ``passwords``, so ``MY_SECRETS`` was handed to the bundle's own programs.
     """
-    from rsiplat.redaction import CREDENTIAL_WORDS, GLUED_WORDS
+    from multivac_rsi.redaction import CREDENTIAL_WORDS, GLUED_WORDS
 
     source = (SKILL / "scripts/check_task_bundle.py").read_text(encoding="utf-8")
     namespace = {}
@@ -692,7 +692,7 @@ def test_each_skill_script_runs_under_python3_dash_i(script):
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             imported.add(node.module.split(".")[0])
-    assert "rsiplat" not in imported, f"{script.name} imports rsiplat, so -I cannot run it"
+    assert "multivac_rsi" not in imported, f"{script.name} imports multivac_rsi, so -I cannot run it"
     assert not imported - set(__import__("sys").stdlib_module_names), \
         f"{script.name} needs a third-party package: {sorted(imported - set(__import__('sys').stdlib_module_names))}"
     assert ast.get_docstring(tree), f"{script.name} has no docstring saying what it does"
@@ -738,7 +738,7 @@ def flag_claims_in(text):
     line that ends in a backslash is joined with the next one first, because one
     of the manual's commands carries two of its flags there and a one-line
     reader skipped that line in silence. And a match whose rest begins with a
-    colon is dropped: the pages also quote ``python -m rsiplat.activity: error:
+    colon is dropped: the pages also quote ``python -m multivac_rsi.activity: error:
     --inferred ...``, which is a refusal and not a command line, and reading it
     as one took four flags out of a message and counted them as something a
     reader was told to pass.
@@ -766,14 +766,14 @@ def test_what_the_extractor_reads_and_what_it_refuses_to_read():
     continue after a backslash, and the manual and the refusals table both
     quote a refusal that begins with the same words a command line does.
     """
-    assert list(flag_claims_in("python3 -m rsiplat.monitoring.server --config x.json \\\n"
+    assert list(flag_claims_in("python3 -m multivac_rsi.monitoring.server --config x.json \\\n"
                                "    --runs-root <runs_root> --port 8765\n")) == [
-        ("rsiplat.monitoring.server", ("--config", "--runs-root", "--port"))]
+        ("multivac_rsi.monitoring.server", ("--config", "--runs-root", "--port"))]
     assert list(flag_claims_in(
-        "`python -m rsiplat.activity: error: --inferred prints the inferred calls alone;"
+        "`python -m multivac_rsi.activity: error: --inferred prints the inferred calls alone;"
         " not with --rows, --survey or --no-inferred`")) == []
-    assert list(flag_claims_in("python3 -m rsiplat.activity --rows --kind tool <run directory>")) == [
-        ("rsiplat.activity", ("--rows", "--kind"))]
+    assert list(flag_claims_in("python3 -m multivac_rsi.activity --rows --kind tool <run directory>")) == [
+        ("multivac_rsi.activity", ("--rows", "--kind"))]
 
 
 @pytest.mark.parametrize("page", PAGES)
@@ -818,8 +818,8 @@ def test_the_flags_checked_are_every_one_the_pages_pass():
     assert flags >= 23, ("flags compared: %d of 23. Lower this on purpose if a page really dropped"
                          " one." % flags)
     assert {dotted for _page, dotted, _named in found} == {
-        "rsiplat.activity", "rsiplat.monitoring.server", "rsiplat.run_config",
-        "rsiplat.runs", "rsiplat.storage"}
+        "multivac_rsi.activity", "multivac_rsi.monitoring.server", "multivac_rsi.run_config",
+        "multivac_rsi.runs", "multivac_rsi.storage"}
 
 
 def test_the_activity_flag_the_manual_names_only_in_prose_is_real():
@@ -830,7 +830,7 @@ def test_the_activity_flag_the_manual_names_only_in_prose_is_real():
     starts explaining a flag in prose: name it here, or the only thing holding
     it is that someone reread the paragraph.
     """
-    declared = declared_flags(entry_file("rsiplat.activity"))
+    declared = declared_flags(entry_file("multivac_rsi.activity"))
     for flag in ("--inferred", "--no-inferred"):
         assert flag in declared, f"{flag} is not declared in the module that runs it"
     text = prose("docs/USER_MANUAL.md")
@@ -974,7 +974,7 @@ def test_the_refusal_the_pages_quote_is_the_one_the_command_prints(tmp_path, cap
     # Imported here, not at the top: nothing else in this file imports the
     # platform, and collecting these tests should not depend on a checkout
     # whose generated metadata is in place.
-    from rsiplat.activity.__main__ import main
+    from multivac_rsi.activity.__main__ import main
     quoted = sorted({fragment for _, fragment in quoted_messages()
                      if "prints the inferred calls alone" in fragment})
     assert len(quoted) == 1, ("the pages quote this refusal in %d wordings, so there is no one"
