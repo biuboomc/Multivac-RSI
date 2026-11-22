@@ -551,6 +551,26 @@ def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
         pass
 
 
+#: From this many columns a run's screen sets its step chart beside what the run did; narrower, above it.
+SIDE_BY_SIDE = 100
+
+
+class Region:
+    """Columns ``x0 .. x0 + width`` of a window, drawn into as if they were the whole of it.
+
+    :func:`put` clips to the region's own width, so a line written into the left never runs into the
+    right."""
+
+    def __init__(self, window, x0: int, width: int):
+        self.window, self.x0, self.width = window, x0, max(0, width)
+
+    def getmaxyx(self):
+        return self.window.getmaxyx()[0], self.width
+
+    def addnstr(self, y, x, text, n, attr=0):
+        self.window.addnstr(y, self.x0 + x, text, max(0, min(n, self.width - x - 1)), attr)
+
+
 def put_pieces(window, y: int, x: int, pieces) -> int:
     """Write ``(text, attr)`` pieces one after another from ``x``; returns the column after the last.
 
@@ -1915,39 +1935,54 @@ class Console:
             line += 1
 
         line += 1
+        # From SIDE_BY_SIDE columns the step chart and the attempts take the left and what the run did the
+        # right, both from this line down, and the ledger runs the whole width below the longer of the two;
+        # narrower, everything is stacked in that order.
+        left = right = window
+        top = line
+        if width >= SIDE_BY_SIDE:
+            split = width // 2
+            left, right = Region(window, 0, split), Region(window, split + 1, width - split - 1)
+        left_width, right_width = left.getmaxyx()[1], right.getmaxyx()[1]
+
         if height - line > 12:
             from rsiplat.run_facts import attempt_summary
-            line = self.draw_curve(window, line, curve, width, min(5, (height - line) // 4),
+            line = self.draw_curve(left, line, curve, left_width, min(5, (height - line) // 4),
                                    summary=attempt_summary(facts.path)) + 1
 
         activations = facts.activations
         room = height - line - 2 - (len(activations[-4:]) + 2 if activations else 0) - 4
         if room > 3:
-            line = self.draw_attempts(window, line, curve, width, min(room, 10)) + 1
+            line = self.draw_attempts(left, line, curve, left_width, min(room, 10)) + 1
 
         if activations and height - line > 4:
-            line = self.pane(window, line, "layer activations")
+            line = self.pane(left, line, "layer activations")
             for item in activations[-4:]:
                 decision = item.get("decision") or {}
                 kind = str(decision.get("kind") or "")
-                put(window, line, 2, f"{str(item.get('id') or ''):<6}{str(item.get('kind') or ''):<7}"
-                                     f"{kind:<11} {str(decision.get('note') or '')[:max(0, width - 30)]}",
+                put(left, line, 2, f"{str(item.get('id') or ''):<6}{str(item.get('kind') or ''):<7}"
+                                   f"{kind:<11} {str(decision.get('note') or '')[:max(0, left_width - 30)]}",
                     self.ink("good" if kind == "commit" else "muted"))
                 line += 1
             line += 1
 
-        said = self.activity().feed(facts.path).recent(max(0, min(8, (height - line) // 3)))
+        left_end = line
+        if right is not window:
+            line = top
+        said = self.activity().feed(facts.path).recent(
+            max(0, min(8, (height - line) // 3) if right is window else min(16, (height - line - 4) // 2)))
         if said and height - line > 6:
-            line = self.pane(window, line, "what it did", "\u2502 recorded  \u2506 inferred")
+            line = self.pane(right, line, "what it did", "\u2502 recorded  \u2506 inferred")
             for item in said:
                 block, known = item["block"], item["how_known"]
                 mark = "\u2506" if known == "inferred" else "\u2502" if block else " "
-                put(window, line, 2, mark, self.ink(block if block in Palette.COLOURS else "muted", curses.A_BOLD))
-                put(window, line, 4, f"{clock(item['at'], '%H:%M:%S'):<10}{block[:12]:<13}"
-                                     f"{item['text'][:max(0, width - 30)]}",
+                put(right, line, 2, mark, self.ink(block if block in Palette.COLOURS else "muted", curses.A_BOLD))
+                put(right, line, 4, f"{clock(item['at'], '%H:%M:%S'):<9}{block[:10]:<11}"
+                                    f"{item['text'][:max(0, right_width - 25)]}",
                     self.ink("muted" if not block else ""))
                 line += 1
             line += 1
+        line = max(line, left_end)
 
         if height - line > 3:
             line = self.pane(window, line, "recent", ZONE)

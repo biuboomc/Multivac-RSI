@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from rsiplat import runs
+from rsiplat.run_facts import read_facts
 from rsiplat.runs import (EIGHT, Console, Glyphs, Palette, card_lines, list_columns, nearest_xterm, put,
                           thousandths, tick_labels, unicode_terminal, xterm_rgb)
 from tests.test_runs_console import Screen, plain_run
@@ -193,3 +194,72 @@ def test_a_curve_that_moved_in_the_fifth_digit_is_labelled_so(tmp_path):
     console.draw_curve(screen, 0, curve, 100, 4)
     labels = [screen.lines[y][:9].strip() for y in range(1, 5)]
     assert labels[0] == "0.40004" and labels[-1] == "0.40001", labels
+
+
+# ---------------------------------------------------------------- run screen
+class OverlayScreen(Screen):
+    """A window that keeps what is already on a line when something is written further along it, as curses
+    does; the list's Screen cuts the line at the write, which hides one column drawn over the other."""
+
+    def addnstr(self, y, x, text, n, attr=0):
+        line, text = self.lines.get(y, "").ljust(x), text[:n]
+        self.lines[y] = line[:x] + text + line[x + len(text):]
+
+
+class SaidTwelve:
+    """An activity reader whose every run did the same twelve things."""
+
+    def feed(self, _path):
+        return self
+
+    def recent(self, count):
+        said = [{"text": f"bash step {index} " + "x" * 80, "at": f"2026-11-21T19:00:{index:02d}Z",
+                 "block": ("observe", "change", "experiment")[index % 3], "how_known": "inferred"}
+                for index in range(12)]
+        return said[-count:] if count else []
+
+
+def a_run_screen(tmp_path, monkeypatch, width: int) -> list[str]:
+    curve = {"metric": "gap", "direction": "minimize", "total_tokens": 6_000_000, "points": [
+        {"index": index, "kind": "candidate", "stack_tokens": index * 1_000_000, "score": 0.3 - index / 100,
+         "best": 0.3 - index / 100, "improved": True, "label": "tuned the solver " + "y" * 60}
+        for index in range(1, 7)]}
+    monkeypatch.setattr(runs, "chart", lambda _path: curve)
+    run = plain_run(tmp_path / "runs")
+    console = Console(tmp_path / "runs", tmp_path, quiet_s=0.0)
+    console.message, console.live = "", set()
+    monkeypatch.setattr(console, "activity", SaidTwelve)
+    screen = OverlayScreen(height=44, width=width)
+    console.draw_run(screen, read_facts(run))
+    return [screen.lines.get(y, "") for y in range(44)]
+
+
+def test_below_100_columns_the_chart_is_above_what_the_run_did(tmp_path, monkeypatch):
+    lines = a_run_screen(tmp_path, monkeypatch, 99)
+    chart = next(y for y, line in enumerate(lines) if line.startswith("\u2500\u2500 gap"))
+    did = next(y for y, line in enumerate(lines) if "\u2500\u2500 what it did" in line)
+    recent = next(y for y, line in enumerate(lines) if "\u2500\u2500 recent" in line)
+    assert chart < did < recent
+    assert lines[did].startswith("\u2500\u2500 what it did")
+
+
+@pytest.mark.parametrize("width", [100, 140])
+def test_from_100_columns_the_chart_and_what_the_run_did_sit_side_by_side(tmp_path, monkeypatch, width):
+    lines = a_run_screen(tmp_path, monkeypatch, width)
+    split = width // 2
+    chart = next(y for y, line in enumerate(lines) if line.startswith("\u2500\u2500 gap"))
+    did = next(y for y, line in enumerate(lines) if "\u2500\u2500 what it did" in line)
+    recent = next(y for y, line in enumerate(lines) if "\u2500\u2500 recent" in line)
+    # Both start on the same line, the conversation in the right half.
+    assert did == chart and lines[did].index("\u2500\u2500 what it did") == split + 1
+    steps = [y for y, line in enumerate(lines) if "bash step" in line]
+    assert len(steps) > 8, "the right column is taller than the stacked pane's eight"
+    attempts = [y for y, line in enumerate(lines) if "tuned the" in line]
+    assert attempts and set(attempts) & set(steps), "attempts and steps share lines"
+    # Nothing on the left runs into the right: two blank columns part them on every shared line.
+    for y in range(chart, recent):
+        assert lines[y].ljust(width)[split - 1:split + 1] == "  ", (y, lines[y])
+        assert len(lines[y]) <= width
+    # The ledger runs the whole width below the longer column.
+    assert recent > max(steps + attempts) and lines[recent].startswith("\u2500\u2500 recent")
+    assert len(lines[recent].rstrip()) >= width - 2
