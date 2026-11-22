@@ -68,7 +68,9 @@ printed; names under the deployment's run root are the deployment's and may not
 
 The declaration is per field, and ``notes`` is the one printable field whose
 contents are put together while the probe runs -- so there it is per value, by
-declared prefix (:data:`NOTE_PREFIXES`).
+declared prefix (:data:`NOTE_PREFIXES`) and by declared interpolation
+(:data:`NOTE_VALUES`), since a legitimate prefix with any tail at all was
+otherwise enough to print whatever the tail read off the machine.
 
 Regenerating it
 ---------------
@@ -595,13 +597,36 @@ ROW_FIELDS_FROM_THE_REPOSITORY = (
 #: prefix to be one of these, and requires every prefix here to be used by one
 #: of them -- so a new note has to be declared, a note with no literal prefix
 #: at all (``append(proc.stderr)``) fails, and a prefix left here after its
-#: note is gone fails too.
+#: note is gone fails too.  The prefix is not the whole note, so what a note
+#: interpolates is declared as well: :data:`NOTE_VALUES`.
 NOTE_PREFIXES = (
     "caps=",
     "skills_seeded=",
     "binary not on this host",
     "non-live:",
     "refused by require_open_source",
+)
+
+#: The only expressions a note may interpolate, written the way
+#: ``ast.unparse`` prints them, because declaring the prefix is not enough: a
+#: declared prefix with an undeclared *tail* was the way onto the page that was
+#: left.  A review put this host's node name there with
+#: ``f"caps=... on {os.uname().nodename}"`` and every test stayed green -- the
+#: prefix is legitimate, the run-time filter can only see a prefix, and a node
+#: name is not path-shaped, so the absolute-path scan has nothing to find.  On
+#: this deployment the pod's hostname *is* the cluster login name that
+#: ``docs/CONTROLLER_TAKEOVER.md`` had to stop printing, so that one line would
+#: have put it straight back on a committed page.
+#:
+#: Each is here by provenance: ``caps.name`` and ``caps.open_source`` are the
+#: engine's own declaration out of the registry, and the third is the names of
+#: the *platform's* own staged files out of the installed wheel.  Prose typed
+#: into this file is the repository's own words and is not declared here; what
+#: has to be declared is what comes from outside it.
+NOTE_VALUES = (
+    "caps.name",
+    "caps.open_source",
+    "str(sorted((p.name for p in skills.iterdir()))[:3])",
 )
 
 

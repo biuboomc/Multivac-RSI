@@ -316,11 +316,16 @@ def test_a_note_the_generator_did_not_write_does_not_reach_the_page(tmp_path):
 
 
 def _note_append_sites(probe):
-    """Every ``row["notes"].append(...)`` in the generator, with its literal prefix.
+    """Every ``row["notes"].append(...)``: its literal prefix and what it interpolates.
 
     Read out of the source rather than out of a run: a note only reached by a
     live turn or by an engine that is not installed here would otherwise never
     be examined at all.
+
+    ``interpolated`` is every part of the appended expression that is not a
+    string literal, written as ``ast.unparse`` prints it -- the values of an
+    f-string, the right-hand side of a concatenation, or the whole expression
+    when it is not built out of literals at all.
     """
     import ast
 
@@ -335,6 +340,17 @@ def _note_append_sites(probe):
             return literal_prefix(node.left)
         return None
 
+    def interpolated(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return []
+        if isinstance(node, ast.JoinedStr):
+            return [part for value in node.values for part in interpolated(value)]
+        if isinstance(node, ast.FormattedValue):
+            return [ast.unparse(node.value)]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return interpolated(node.left) + interpolated(node.right)
+        return [ast.unparse(node)]
+
     sites = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -344,7 +360,10 @@ def _note_append_sites(probe):
         if not (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
                 and target.slice.value == "notes"):
             continue
-        sites.append((node.lineno, literal_prefix(node.args[0]) if node.args else None))
+        argument = node.args[0] if node.args else None
+        sites.append((node.lineno,
+                      literal_prefix(argument) if argument is not None else None,
+                      interpolated(argument) if argument is not None else []))
     return sites
 
 
@@ -362,7 +381,7 @@ def test_every_note_the_probe_can_append_starts_with_a_declared_prefix():
     print("notes.append sites examined: %d" % len(sites))
     assert len(sites) >= 5, "the scan found fewer appends than this file has; it stopped matching"
 
-    for lineno, prefix in sites:
+    for lineno, prefix, _ in sites:
         assert prefix is not None, (
             "the note appended at line %d does not begin with a literal, so nothing can"
             " say where its text comes from" % lineno)
@@ -370,10 +389,47 @@ def test_every_note_the_probe_can_append_starts_with_a_declared_prefix():
             "the note appended at line %d starts with %r, which is not declared in"
             " NOTE_PREFIXES" % (lineno, prefix[:40]))
 
-    used = {declared for _, prefix in sites for declared in probe.NOTE_PREFIXES
+    used = {declared for _, prefix, _ in sites for declared in probe.NOTE_PREFIXES
             if prefix and prefix.startswith(declared)}
     assert used == set(probe.NOTE_PREFIXES), (
         "declared but unused: %s" % sorted(set(probe.NOTE_PREFIXES) - used))
+
+
+def test_a_note_may_interpolate_only_a_declared_expression():
+    """The prefix was never the whole note, and the tail was the way in.
+
+    A declared prefix with an undeclared tail passes everything else here: the
+    run-time filter in ``page_row`` can only see a prefix, and the page-level
+    tests above build their own notes. A review measured it -- one line,
+    ``f"caps=... on {os.uname().nodename}"``, put this host's node name on the
+    generated page with all sixteen tests green and the absolute-path scan
+    finding nothing, because a node name is not path-shaped. On this deployment
+    that node name is the cluster login the takeover document had just been
+    corrected to stop printing, so the two guards were blind in the same place.
+
+    So every part of a note that is not a string literal has to be declared,
+    and -- the other direction -- every declared expression has to be in use.
+    Prose typed into the generator is the repository's own words and is not
+    declared: what is declared is what comes from outside it.
+    """
+    probe = probe_module()
+    sites = _note_append_sites(probe)
+    interpolations = [(lineno, part) for lineno, _, parts in sites for part in parts]
+    print("notes.append sites examined: %d, interpolated expressions: %d"
+          % (len(sites), len(interpolations)))
+    assert len(interpolations) >= 3, (
+        "the scan found fewer interpolations than this file has, so it is not reading"
+        " what it is supposed to read")
+
+    for lineno, part in interpolations:
+        assert part in probe.NOTE_VALUES, (
+            "the note at line %d interpolates %r, which is not declared in NOTE_VALUES:"
+            " say where its text comes from, or keep it out of the note"
+            % (lineno, part[:60]))
+
+    used = {part for _, part in interpolations}
+    assert used == set(probe.NOTE_VALUES), (
+        "declared but unused: %s" % sorted(set(probe.NOTE_VALUES) - used))
 
 
 def test_every_field_on_a_probed_row_is_declared_on_one_side_or_the_other(tmp_path):
