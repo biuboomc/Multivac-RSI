@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from rsiplat import storage
-from rsiplat.run_compare import compare, rollup
+from rsiplat.run_compare import TaskRollup, compare
 from rsiplat.run_facts import (ZONE, AttemptSummaries, budget, chart, clock, counts, cycle,
                                human, leases, list_facts, live_runs, highlights, narrative,
                                read_facts, receipts, spend, split_reuse, stream_lines, structure)
@@ -50,6 +50,8 @@ RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 OBJECT_ID = re.compile(r"[0-9a-f]{64}")
 #: How stale a listing may be before a request pays for a fresh one.
 MIN_REFRESH_S = 1.5
+#: How old the task roll-up may be before a request starts a newer one (in the background).
+ROLLUP_FRESH_S = 60.0
 #: How many trajectory entries a run's detail carries. Waiting collapses,
 #: so this counts things that happened rather than rows that were written.
 TRAJECTORY_ENTRIES = 200
@@ -102,6 +104,8 @@ def describe(facts, live: set) -> dict:
         "best": best,
         "first": first,
         "delta": summary.get("gain"),
+        # At most 32 [stack_tokens, best] points of the step chart, for the list's small chart.
+        "steps": summary.get("steps") or [],
         "verdict": dict(facts.verdict),
         "children": facts.children,
         "activations": len(facts.activations),
@@ -260,9 +264,8 @@ class Catalog:
 
     def __init__(self, runs_root: Path, store: Path, *, quiet_s: float = 3600.0,
                  cache: Path | None = None, sizes: bool = False):
-        from rsiplat.runs import SizeScan, load_sizes
+        from rsiplat.runs import ScanGuard, SizeScan, load_sizes
 
-        self._scan_class = SizeScan
         self._load_sizes = load_sizes
         self.runs_root, self.store = Path(runs_root), Path(store)
         self.quiet_s = quiet_s
@@ -273,9 +276,16 @@ class Catalog:
         self.at = 0.0
         self.scan = None
         self.summaries = AttemptSummaries()
+        #: The per-task roll-up, computed off the request path (run_compare.TaskRollup).
+        self.rollups = TaskRollup()
         self.remembered = load_sizes(cache) if (cache and sizes) else {}
         self.show_sizes = False
+        #: Whether a scan may start now: one at a time here and across consoles, 10 minutes apart.
+        self.guard = ScanGuard(self.runs_root, self.store, cache=cache, scan_class=SizeScan)
+        #: What the guard said the last time sizes were turned on.
+        self.scan_note = ""
         self._site = None
+        self._feeds = None
         if sizes:
             self.measure(True)
         else:
@@ -308,9 +318,29 @@ class Catalog:
                 return
             self.remembered = self._load_sizes(self.cache) if self.cache else {}
             if self.scan is None or self.scan.finished:
-                self.scan = self._scan_class(self.runs_root, self.store, cache=self.cache)
-                self.scan.start()
+                scan, self.scan_note = self.guard.start()
+                if scan is not None:
+                    self.scan = scan
             self.refresh(force=True)
+
+    def activity(self):
+        """The activity feeds (:mod:`rsiplat.activity.feed`) the pages read a run's timeline from.
+
+        Started on first use. One background thread reads them; a request only takes a feed's
+        current answer, so opening a run's conversation never reads its files on the request path.
+        """
+        with self.lock:
+            if self._feeds is None:
+                from rsiplat.activity.feed import Feeds
+                self._feeds = Feeds()
+                self._feeds.start()
+            return self._feeds
+
+    def close(self) -> None:
+        with self.lock:
+            if self._feeds is not None:
+                self._feeds.stop()
+                self._feeds = None
 
     def site(self):
         """The site profile a launch acts on, loaded once and kept.
@@ -333,6 +363,9 @@ class Catalog:
                 "zone": ZONE,
                 "roots": {"runs": str(self.runs_root), "store": str(self.store)},
                 "sizes": {"on": self.show_sizes,
+                          # Why no scan is running when one was asked for: another console holds
+                          # the volume's scan, or the last one finished less than 10 minutes ago.
+                          "note": self.scan_note if self.show_sizes else "",
                           "progress": self.scan.progress() if self.scan else "",
                           "store": self.scan.summary() if self.scan else {}},
                 "quiet_s": self.quiet_s,
@@ -461,6 +494,7 @@ class Service:
     def stop(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.catalog.close()
 
 
 def _handler(service: Service):
@@ -585,8 +619,16 @@ def _handler(service: Service):
                                  "can_answer": service.allow_desk})
                 return
             if route == "/api/tasks":
+                # Every run's curve, read by a worker: the answer is the last
+                # roll-up, marked computing while a newer one is read.
                 self.catalog.refresh()
-                self._json(200, {"tasks": rollup(self.catalog.facts)})
+                with self.catalog.lock:
+                    found = list(self.catalog.facts)
+                self.catalog.rollups.request(found, older_than=ROLLUP_FRESH_S)
+                state = self.catalog.rollups.answer()
+                self._json(200, {"tasks": state["tasks"] or [], "computing": state["computing"],
+                                 "ready": state["tasks"] is not None, "at": state["at"],
+                                 "error": state["error"]})
                 return
             if route == "/api/launch/options":
                 if not service.allow_launch:
@@ -647,6 +689,38 @@ def _handler(service: Service):
                                            limit=number("limit", JOURNAL_ROWS),
                                            event=asked("event"))})
                 return
+            if route == "/api/overview":
+                self._json(200, overview(self.catalog))
+                return
+            if route.startswith("/api/activity/"):
+                # What the run did, row by row, for a page that stays open: the
+                # first answer (since=0) is every row, later ones only what
+                # changed since the generation the page holds. The rows are
+                # read_run's, already redacted; see rsiplat.activity.feed for
+                # how a page applies an answer.
+                name = unquote(route[len("/api/activity/"):])
+                facts = self.catalog.find(name) if RUN_NAME.fullmatch(name) else None
+                if facts is None:
+                    self._json(404, {"error": "no such run"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                child_id = (query.get("child") or [""])[0]
+                where = facts.path
+                if child_id:
+                    # Matched against the children found under the run, as
+                    # /api/journal does: the id never builds a path.
+                    from rsiplat.child_runs import child_run_path
+                    where = child_run_path(facts.path, child_id)
+                    if where is None:
+                        self._json(404, {"error": "no such child run"})
+                        return
+                try:
+                    since = max(0, int((query.get("since") or ["0"])[0]))
+                except ValueError:
+                    since = 0
+                answer = self.catalog.activity().feed(where).answer(since)
+                self._json(200, {"child": child_id, **answer})
+                return
             if route.startswith("/api/run/"):
                 name = unquote(route[len("/api/run/"):])
                 facts = self.catalog.find(name) if RUN_NAME.fullmatch(name) else None
@@ -673,7 +747,8 @@ def _handler(service: Service):
                     # are what /api/journal/<run>?child=<id> takes.
                     "children": _child_rows(facts.path),
                     "counts": counts(facts.path), "budget": budget(facts.path),
-                    "chart": chart(facts.path),
+                    "token_limit": token_limit(facts.path),
+                    "chart": shown_chart(chart(facts.path)),
                     "controller": control,
                     # Only the inputs, never the bound configuration: that one
                     # carries the site's paths and endpoints.
@@ -748,7 +823,8 @@ def _handler(service: Service):
             payload = self._body()
             if route == "/api/sizes":
                 self.catalog.measure(bool(payload.get("on")))
-                self._json(200, {"ok": True, "on": self.catalog.show_sizes})
+                self._json(200, {"ok": True, "on": self.catalog.show_sizes,
+                                 "note": self.catalog.scan_note if self.catalog.show_sizes else ""})
                 return
             if route == "/api/pin" and not service.allow_release:
                 # A pin is a write into the run directory, and unpinning one is
@@ -1094,6 +1170,111 @@ def _child_rows(run_dir) -> list:
     return out
 
 
+def shown_chart(value, *, secrets=None, site=None):
+    """``value`` (a run's step chart) with every string in it passed through :func:`rsiplat.redaction.shown`.
+
+    A chart carries words an Agent wrote -- an attempt's label and rationale, the surface it says it changed,
+    an upper layer's note on a decision -- and the page draws them. They are redacted here, the way the
+    activity rows are when they are read, rather than trusted to have been clean when they were written.
+    Keys are left as they are; the secrets and the site's addresses are read once for the whole chart.
+    """
+    from rsiplat import failure_text
+    from rsiplat.redaction import machine_site_addresses, shown
+    held = failure_text.secret_values() if secrets is None else secrets
+    where = machine_site_addresses() if site is None else site
+
+    def walk(item):
+        if isinstance(item, str):
+            return shown(item, secrets=held, site=where)
+        if isinstance(item, dict):
+            return {key: walk(inner) for key, inner in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [walk(inner) for inner in item]
+        return item
+    return walk(value)
+
+
+def token_limit(run: Path) -> int | None:
+    """The run's declared cap on LLM tokens (``budget.llm_tokens`` in its ``task_spec.json``), or None.
+
+    None when it declares none, or one that is not a positive whole number: a card then shows what was spent
+    and draws no bar, rather than a share of a denominator nobody declared.
+    """
+    try:
+        spec = json.loads((Path(run) / "task_spec.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = (spec.get("budget") or {}).get("llm_tokens") if isinstance(spec, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def ring(run: Path, feeds) -> dict | None:
+    """Where a running run is in the loop, and how that is known.
+
+    A configured loop records its place (``run_facts.cycle``): ``recorded``. A run with none -- an
+    Agent-driven run, a layer above one -- gets the block of its latest tool call that a rule placed:
+    ``inferred``, from the activity feed, and drawn as such. Neither: None.
+    """
+    loop = cycle(Path(run))
+    if loop.get("configured") and loop.get("at"):
+        block = next((item["block"] for item in loop.get("positions") or () if item["position"] == loop["at"]), "")
+        return {"position": loop["at"], "block": block, "how_known": "recorded", "lap": loop.get("at_round"),
+                "step": loop.get("at_step"), "of": loop.get("of"), "at": None}
+    placed = feeds.feed(Path(run)).last_inferred()
+    if placed is None:
+        return None
+    return {"position": placed["block"], "block": placed["block"], "how_known": "inferred", "lap": None,
+            "step": None, "of": None, "at": placed["at"]}
+
+
+def last_step(run: Path, feeds) -> dict | None:
+    """The latest thing done or said in the run or any of its children (``rsiplat.activity.feed``), read
+    from rows that were redacted when they were read. A layered run does its work in a child."""
+    from rsiplat.child_runs import child_runs
+    found = [feeds.feed(place).last() for place in [Path(run), *child_runs(Path(run))]]
+    found = [item for item in found if item]
+    return max(found, key=lambda item: item.get("at") or "") if found else None
+
+
+def card(facts, feeds) -> dict:
+    """One running run, as the overview's card draws it. Every word on it comes from the run's facts or from
+    read_run's redacted rows; nothing from its configuration."""
+    summary = facts.attempts or {}
+    return {
+        "run": facts.name, "task": facts.task, "driver": f"{facts.harness} / {facts.model}",
+        "layers": facts.layers, "lap": len(facts.rounds),
+        "best": summary.get("best"), "direction": summary.get("direction"), "metric": summary.get("metric"),
+        "attempts": summary.get("attempts"), "summarised": facts.attempts is not None,
+        "steps": summary.get("steps") or [],
+        "ring": ring(facts.path, feeds),
+        "tokens": {"spent": budget(facts.path).get("tokens"), "limit": token_limit(facts.path)},
+        "last": last_step(facts.path, feeds),
+    }
+
+
+def overview(catalog) -> dict:
+    """The all-runs page's top: four counts, the volume, a card per running run, the open requests.
+
+    Only the runs a controller is working on now get a card, so the work done here is bounded by what is
+    running, not by how many runs the root holds.
+    """
+    catalog.refresh()
+    with catalog.lock:
+        found = list(catalog.facts)
+        live = set(catalog.live)
+        catalog.summaries.apply_to(found)
+    running = [item for item in found if item.path.resolve() in live]
+    waiting = _desk_rows(found)
+    feeds = catalog.activity()
+    return {
+        "counts": {"running": len(running), "waiting": len(waiting), "runs": len(found),
+                   "tasks": len({item.task for item in found})},
+        "volume": storage_report(catalog.runs_root, catalog.store)["volume"],
+        "running": [card(item, feeds) for item in running],
+        "waiting": waiting,
+    }
+
+
 def _desk_rows(found) -> list:
     """Every open outside request across these runs.
 
@@ -1133,28 +1314,24 @@ PAGE = r"""<!doctype html>
 <title>rsiplat runs</title>
 <style>
 :root {
-  color-scheme: light dark;
-  --bg: #fbfbfa; --panel: #ffffff; --line: #e4e2dd; --ink: #1c1b19;
-  --soft: #6a6861; --faint: #9b9892; --accent: #2f6f4f; --warn: #9a5b12;
-  --bad: #9a2f2f; --live: #1f6feb; --grid: #efeeea;
+  /* The README's eight colours and no others: one dark theme, night under
+     cream. There is no red and no green -- something that failed is drawn in
+     cream and bold, so the difference never rests on hue. */
+  color-scheme: dark;
+  --bg: #1B2C56; --panel: #1B2C56; --line: #4D7298; --ink: #F3EAD0;
+  --soft: #B5D2EC; --faint: #93A8C7; --accent: #F2C94C; --warn: #C89F32;
+  --bad: #F3EAD0; --live: #B5D2EC; --grid: #243D6C;
+  /* The three blocks of the ring: observe, change, experiment. */
+  --observe: #B5D2EC; --change: #F2C94C; --experiment: #F3EAD0;
   /* The sticky header's height, measured rather than guessed: a hardcoded
      offset under-shoots when the header wraps and leaves rows showing
      through it. */
   --head: 53px;
-  /* Series colours for a comparison, in fixed order and never cycled: an
-     eighth run would get a hue someone has already read as another run, so
-     the page refuses a ninth instead. */
-  --s0: #2f6f4f; --s1: #1f6feb; --s2: #9a5b12; --s3: #7a3fa0;
-  --s4: #0d7d7d; --s5: #9a2f2f; --s6: #4a6b1f; --s7: #a04070;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #14151a; --panel: #1b1d23; --line: #2b2e36; --ink: #e8e6e1;
-    --soft: #a2a09a; --faint: #6f6d68; --accent: #6cc295; --warn: #e0a24a;
-    --bad: #e07a7a; --live: #6ea8fe; --grid: #23262d;
-    --s0: #6cc295; --s1: #6ea8fe; --s2: #e0a24a; --s3: #c08ee0;
-    --s4: #5ec8c8; --s5: #e07a7a; --s6: #a8c86a; --s7: #e08ab4;
-  }
+  /* Series colours for a comparison, in fixed order and never cycled. Six
+     are hues; the seventh and eighth repeat the first two dashed, so no two
+     runs are drawn alike, and the page refuses a ninth. */
+  --s0: #F2C94C; --s1: #B5D2EC; --s2: #F3EAD0; --s3: #93A8C7;
+  --s4: #C89F32; --s5: #4D7298; --s6: #F2C94C; --s7: #B5D2EC;
 }
 * { box-sizing: border-box; }
 body {
@@ -1166,7 +1343,9 @@ header {
   padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
   position: sticky; top: 0; z-index: 3;
 }
-h1 { font-size: 14px; margin: 0; letter-spacing: .08em; text-transform: uppercase; }
+/* The name as the README sets it: serif, weight 900, spaced 1.5; no font is fetched. */
+h1 { font: 900 15px 'Noto Serif SC', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
+     margin: 0; letter-spacing: 1.5px; }
 nav { display: flex; gap: 4px; }
 nav button { border-color: transparent; color: var(--soft); }
 nav button[aria-current="true"] { color: var(--ink); border-color: var(--line); background: var(--bg); }
@@ -1182,6 +1361,7 @@ button:hover { border-color: var(--soft); }
 button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
 button.danger { color: var(--bad); border-color: var(--bad); }
 button:disabled { opacity: .45; cursor: default; }
+.error, .down, .pill.failed, button.danger, ol.raw li.failed .what { font-weight: 700; }
 main { display: grid; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 1100px) {
   main.open { grid-template-columns: minmax(0, 1fr) minmax(0, 560px); }
@@ -1282,7 +1462,10 @@ footer { color: var(--faint); padding: 0 16px 24px; white-space: normal; }
 .card h2 { font-size: 13px; margin: 0 0 2px; }
 .bar { height: 8px; border-radius: 2px; background: var(--grid); position: relative; min-width: 60px; }
 .bar > i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--accent); }
-.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: baseline; }
+.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: baseline;
+          background: var(--c); }
+.swatch.dashed { width: 16px; height: 0; border-radius: 0; background: none;
+                 border-top: 2px dashed var(--c); vertical-align: middle; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0; color: var(--soft); }
 fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 10px 0; padding: 8px 12px; }
 legend { color: var(--soft); padding: 0 4px; }
@@ -1318,11 +1501,58 @@ button.link { background: none; border: none; padding: 0; font: inherit; cursor:
               color: var(--accent); text-align: left; overflow: hidden;
               text-overflow: ellipsis; white-space: nowrap; }
 button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline; }
+.hide { display: none !important; }
+#logo svg { width: 22px; height: 22px; display: inline-block; vertical-align: -5px; margin-right: 6px; }
+/* The overview: four counts, a card per running run, the tasks. */
+.strip { display: flex; flex-wrap: wrap; gap: 6px 22px; padding: 12px 0 8px; color: var(--soft); }
+.strip b { color: var(--ink); font-size: 15px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.runcard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--grid);
+           display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 12px; cursor: pointer; }
+.runcard:hover, .runcard:focus { border-color: var(--accent); outline: none; }
+.runcard svg.mini { width: 72px; height: 72px; grid-row: span 3; }
+.runcard .said { grid-column: 1 / -1; color: var(--soft); white-space: normal; overflow-wrap: anywhere;
+                 font-size: 11px; border-top: 1px solid var(--line); padding-top: 4px; margin-top: 4px; }
+.runcard .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.tok { height: 4px; background: var(--bg); border-radius: 2px; position: relative; margin-top: 3px; }
+.tok > i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--accent); }
+.tasks-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 4px; }
+.tasks-row button { border-radius: 999px; }
+svg.spark { width: 90px; height: 18px; display: inline-block; vertical-align: middle; }
+.runcard svg.spark { width: 120px; height: 22px; }
+/* One run: the ring and its numbers beside what it did, row by row. */
+.conv { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 18px; }
+@media (max-width: 900px) { .conv { grid-template-columns: minmax(0, 1fr); } }
+.conv-side svg { max-width: 360px; }
+ol.laps { list-style: none; margin: 0; padding: 0; font-size: 11px; color: var(--soft); }
+ol.laps li { padding: 1px 0; border-bottom: 1px solid var(--grid); }
+.stream { max-height: calc(100vh - var(--head) - 110px); overflow: auto; padding-right: 6px; }
+.stream .row { display: grid; grid-template-columns: 4px minmax(0, 1fr); gap: 10px; margin: 0;
+               padding: 5px 0; align-items: stretch; flex-wrap: nowrap; }
+.stream .gutter { background: var(--c); border-radius: 2px; }
+.stream .gutter.inf { background: none; border-left: 2px dashed var(--c); }
+.stream .who { color: var(--faint); font-size: 11px; }
+.stream .who time { margin-left: 8px; }
+.stream .who .tag { margin-left: 8px; border: 1px dashed var(--faint); border-radius: 999px; padding: 0 6px; }
+.stream .say { white-space: pre-wrap; overflow-wrap: anywhere; }
+.stream .quiet { color: var(--faint); white-space: pre-wrap; overflow-wrap: anywhere; }
+.stream details.tool summary { cursor: pointer; display: flex; gap: 10px; min-width: 0; }
+.stream .tname { color: var(--accent); }
+.stream .targs { color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                 flex: 1 1 auto; min-width: 0; }
+.stream .tres { color: var(--faint); white-space: nowrap; }
+.stream .tres.bad { color: var(--bad); font-weight: 700; }
+.stream pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--soft); background: var(--grid);
+              padding: 6px 8px; margin: 4px 0; max-height: 300px; overflow: auto; }
+.stream .host.row { display: block; color: var(--faint); font-size: 11px; text-align: center;
+                    border-top: 1px dashed var(--line); margin: 4px 0; padding: 2px 0; }
+.stream .divider { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; margin: 14px 0 4px;
+                   border-bottom: 1px solid currentColor; }
 </style>
 </head>
 <body>
 <header>
-  <h1>rsiplat runs</h1>
+  <h1><span id="logo"></span>rsiplat runs</h1>
   <nav>
     <button data-view="runs" aria-current="true">runs</button>
     <button data-view="tasks">tasks</button>
@@ -1344,6 +1574,7 @@ button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline
 </header>
 <main id="main">
   <section id="view-runs">
+    <div id="overview"></div>
     <div id="desk"></div>
     <div id="launcher"></div>
     <div id="bulk"></div>
@@ -1356,10 +1587,13 @@ button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline
   <section id="view-tasks" hidden></section>
   <section id="view-compare" hidden></section>
   <section id="view-storage" hidden></section>
+  <section id="view-run" hidden></section>
   <aside id="detail" hidden></aside>
 </main>
 <script>
 "use strict";
+// The ring, the conversation and the step chart (monitoring/static/ring_components.js), written in here.
+/*@RING_COMPONENTS@*/
 const BASE = location.pathname.replace(/\/?$/, "/");
 const SERIES = 8;
 // The three score columns are filled from a summary a worker reads off the
@@ -1389,6 +1623,9 @@ const COLUMNS = [
   { key: "delta", label: "Δ", num: true, cell: r => !r.summarised ? READING
       : r.delta == null ? ""
       : `<span class="${r.delta > 0 ? "up" : r.delta < 0 ? "down" : "dim"}">${signed(r.delta)}</span>` },
+  // The best-so-far line, from at most 32 of its corners (run_facts.summary_steps).
+  { key: "spark", label: "curve", low: true, cell: r => !r.summarised ? READING
+      : r.steps && r.steps.length ? `<svg class="spark" data-spark-run="${esc(r.name)}"></svg>` : "" },
   { key: "total_bytes", label: "size", num: true, sizes: true, cell: r => r.total_human },
   { key: "reclaim_bytes", label: "free", num: true, sizes: true, cell: r => r.reclaim_human },
 ];
@@ -1498,6 +1735,11 @@ function drawRows() {
           + `>${c.cell(run)}</td>`).join("") + "</tr>";
   }).join("");
   document.getElementById("rows").innerHTML = html;
+  const byName = new Map(state.runs.map(run => [run.name, run]));
+  for (const svg of document.querySelectorAll("#rows svg[data-spark-run]")) {
+    const run = byName.get(svg.dataset.sparkRun);
+    if (run) MultivacUI.spark(svg, run.steps, 90, 18);
+  }
 }
 
 function drawSummary(data) {
@@ -1534,11 +1776,15 @@ function plot(lines, { metric, direction, width = 560, height = 210 }) {
   const X = v => L + (width - L - R) * (v / x1);
   const Y = v => T + (height - T - B) * (minimize ? (v - y0) / (y1 - y0) : 1 - (v - y0) / (y1 - y0));
   const grid = [];
-  for (let i = 0; i <= 4; i += 1) {
-    const v = y0 + (y1 - y0) * i / 4, y = Y(v);
+  // Ticks a reader can tell apart: on a narrow range two ticks rounded to the
+  // same few digits would claim the line is flat where it is not.
+  const ticks = [0, 1, 2, 3, 4].map(i => y0 + (y1 - y0) * i / 4);
+  const tickText = MultivacUI.labels(ticks, 2);
+  ticks.forEach((v, i) => {
+    const y = Y(v);
     grid.push(`<line class="gridline" x1="${L}" y1="${y.toFixed(1)}" x2="${width - R}" y2="${y.toFixed(1)}"/>`
-      + `<text class="tick" x="${L - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end">${esc(fmt(v))}</text>`);
-  }
+      + `<text class="tick" x="${L - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end">${esc(tickText[i])}</text>`);
+  });
   const paths = drawn.map((line, i) => {
     let d = "";
     line.points.forEach((p, n) => {
@@ -1559,7 +1805,8 @@ function plot(lines, { metric, direction, width = 560, height = 210 }) {
       + `><title>${esc((line.name ? line.name + " — " : "") + (ref ? "reference " : "")
           + (p.label || "") + " " + fmt(p.score != null ? p.score : p.best))}</title></circle>`;
     }).join("");
-    return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="1.5"/>${dots}`;
+    const dash = line.dashed ? ` stroke-dasharray="6 4"` : "";
+    return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="1.5"${dash}/>${dots}`;
   }).join("");
   return `<svg viewBox="0 0 ${width} ${height}" role="img"
       aria-label="best ${esc(metric || "score")} against stack tokens">
@@ -1806,6 +2053,7 @@ function drawDetail(data) {
       : '<li class="dim">none scored yet</li>'}</ol>
     <h3>run</h3>
     <div class="row" id="actions">
+      <button data-act="conversation">conversation</button>
       ${data.can_release ? `<button data-act="pin">${f.pinned ? "unpin" : "pin"}</button>` : ""}
       <button data-act="compare">${state.picked.has(f.name) ? "unpick" : "pick for compare"}</button>
       ${data.can_launch ? `<button data-act="clone">clone</button>` : ""}
@@ -2007,6 +2255,7 @@ async function act(what, name) {
   // page. holding() keeps the panel while one is in flight.
   state.acting += 1;
   try {
+    if (what === "conversation") { openConversation(name); return; }
     if (what === "pin") { await api("api/pin", { run: name }); await openRun(name); return; }
     if (what === "compare") { pick(name, !state.picked.has(name)); await openRun(name); return; }
     if (what === "stop") {
@@ -2170,9 +2419,11 @@ async function drawCompare() {
   }
   const data = state.comparison;
   const scored = data.series.filter(s => s.status === "ok");
-  const lines = scored.map((s, i) => ({ ...s, name: s.run, colour: `var(--s${i % SERIES})` }));
+  // Six hues, then the first two again dashed: the seventh and eighth runs
+  // differ from the first and second by the line, not by a ninth colour.
+  const lines = scored.map((s, i) => ({ ...s, name: s.run, colour: `var(--s${i % SERIES})`, dashed: i >= 6 }));
   const legend = lines.map((s, i) =>
-    `<span><span class="swatch" style="background:var(--s${i % SERIES})"></span>
+    `<span><span class="swatch${s.dashed ? " dashed" : ""}" style="--c:var(--s${i % SERIES})"></span>
      ${esc(s.run)} <span class="dim">L${s.layers}</span></span>`).join("")
     + `<span class="dim">a hollow ring is where that run started</span>`;
   view.innerHTML = `
@@ -2476,6 +2727,244 @@ async function releaseGroup(apply) {
   }
 }
 
+// --- overview: what is running, above the list --------------------------------
+
+// Every word on a card is the host's: /api/overview reads the run's facts and
+// its already-redacted activity rows, and says how the place on the ring is
+// known. The page only lays it out.
+function cardHTML(card, i) {
+  const t = card.tokens || {};
+  const share = t.limit && t.spent != null ? Math.min(1, t.spent / t.limit) : null;
+  const arrow = card.direction === "minimize" ? " ↓" : card.direction === "maximize" ? " ↑" : "";
+  const where = card.ring
+    ? `${esc(card.ring.block || card.ring.position)} · ${card.ring.how_known === "inferred" ? "inferred" : "recorded"}`
+    : "no place known";
+  return `<div class="runcard" data-open="${esc(card.run)}" tabindex="0">
+    <svg class="mini" data-mini="${i}" role="img" aria-label="${where}"></svg>
+    <div><span class="name" title="${esc(card.run)}">${esc(card.run)}</span>
+      <div class="dim">${esc(card.task)} · ${esc(card.driver)} · L${card.layers}</div></div>
+    <div>${!card.summarised ? READING : card.best == null ? '<span class="dim">no score yet</span>'
+      : `best <b>${esc(fmt(card.best))}</b>${arrow} <span class="dim">${card.attempts || 0} scored</span>`}
+      <span class="dim">· ${where}</span></div>
+    <div><svg class="spark" data-spark="${i}"></svg>
+      <span class="dim">${t.spent == null ? "tokens -" : esc(MultivacUI.tokens(t.spent))
+        + (t.limit ? " of " + esc(MultivacUI.tokens(t.limit)) : "") + " tokens"}</span>
+      ${share == null ? "" : `<div class="tok"><i style="width:${(100 * share).toFixed(1)}%"></i></div>`}</div>
+    <div class="said">${card.last ? `<span class="dim">${esc(isoWhen(card.last.at))}</span> ${esc(card.last.text)}`
+      : '<span class="dim">nothing read yet</span>'}</div>
+  </div>`;
+}
+
+function drawOverview() {
+  const box = document.getElementById("overview");
+  const data = state.overview;
+  if (!data) { box.innerHTML = ""; return; }
+  const c = data.counts, v = data.volume || {};
+  const tasks = new Map();
+  for (const run of state.runs) tasks.set(run.task, (tasks.get(run.task) || 0) + 1);
+  box.innerHTML = `<div class="strip">
+      <span><b>${c.running}</b> running</span>
+      <span><b>${c.waiting}</b> waiting on an answer</span>
+      <span><b>${c.runs}</b> runs</span>
+      <span><b>${c.tasks}</b> tasks</span>
+      <span>${v.unreadable ? `volume unreadable (${esc(v.unreadable)})`
+        : `<b>${esc(v.free_human)}</b> free of ${esc(v.total_human)}`}</span></div>`
+    + (data.running.length ? `<div class="cards">${data.running.map(cardHTML).join("")}</div>`
+       : `<p class="note">nothing is running</p>`)
+    + `<div class="tasks-row">${[...tasks].sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1)
+        .map(([task, n]) => `<button data-task="${esc(task)}" aria-pressed="${state.filter === task}">`
+          + `${esc(task)} <span class="dim">${n}</span></button>`).join("")}</div>`;
+  for (const svg of box.querySelectorAll("svg[data-mini]")) {
+    const card = data.running[Number(svg.dataset.mini)];
+    MultivacUI.miniRing(svg, card.ring, card.ring && card.ring.lap != null ? card.ring.lap : card.lap);
+  }
+  for (const svg of box.querySelectorAll("svg[data-spark]")) {
+    MultivacUI.spark(svg, data.running[Number(svg.dataset.spark)].steps, 120, 22);
+  }
+}
+
+async function loadOverview() {
+  try { state.overview = await api("api/overview"); } catch (error) { state.overview = null; }
+  drawOverview();
+}
+
+// --- one run: the ring, the step chart and the conversation ------------------
+
+// The conversation is /api/activity applied answer after answer (the
+// Conversation component), so a call that ends changes its row where it
+// stands. The ring's place is the loop's recorded one when the run has a
+// configured loop, else the block of the latest tool call a rule placed,
+// drawn dashed and called inferred.
+const conv = { name: "", child: null, gen: 0, ui: null, detail: null, filter: null, busy: false,
+               note: "", picked: null, asked: 0 };
+
+function convPlace() {
+  const loop = conv.detail && conv.detail.cycle;
+  if (loop && loop.configured && loop.at) {
+    const at = (loop.positions || []).find(item => item.position === loop.at);
+    return at && at.block ? { block: at.block, how_known: "recorded", position: loop.at } : null;
+  }
+  return conv.ui ? conv.ui.lastPlace() : null;
+}
+
+function drawConversationSide() {
+  const data = conv.detail;
+  if (!data) return;
+  const f = data.facts, loop = data.cycle || {};
+  const rounds = data.rounds || [];
+  const lap = loop.at_round != null ? loop.at_round : rounds.length || null;
+  const place = convPlace();
+  MultivacUI.ring(document.getElementById("conv-ring"), {
+    ring: place, lap, filter: conv.filter,
+    laps: rounds.map((item, n) => ({ n: item.round || n + 1, scored: item.score != null })),
+    onBlock: block => setConversationFilter(conv.filter === block ? null : block) });
+  const spent = data.budget && data.budget.tokens, limit = data.token_limit;
+  document.getElementById("conv-stats").innerHTML = `
+    <dt>task</dt><dd>${esc(f.task)}</dd>
+    <dt>driver</dt><dd>${esc(f.driver)} · ${f.layers} layer${f.layers === 1 ? "" : "s"}</dd>
+    <dt>state</dt><dd><span class="pill ${f.state}">${f.state}</span></dd>
+    <dt>best</dt><dd>${f.best == null ? "-" : `${esc(fmt(f.best))} ${esc(f.metric || "")} (${esc(f.direction)})`}
+      · ${f.attempts || 0} scored</dd>
+    <dt>tokens</dt><dd>${spent == null ? "-" : esc(big(spent))}${limit ? " of " + esc(big(limit)) : ""}</dd>
+    <dt>place</dt><dd>${!place ? "no place known" : esc(place.block) + (place.how_known === "inferred"
+      ? " · inferred from the kind of tool call" : " · recorded by the platform")}</dd>`;
+  MultivacUI.stepChart(document.getElementById("conv-chart"), data.chart, {
+    budget: limit, selected: conv.picked,
+    onPoint: point => { conv.picked = point.index; drawConversationSide(); } });
+  const picked = ((data.chart && data.chart.points) || []).find(item => item.index === conv.picked);
+  document.getElementById("conv-point").textContent = picked
+    ? `#${picked.index} · ${MultivacUI.labels([picked.score], 4)[0]} · ${picked.label || ""}` : "";
+  document.getElementById("conv-laps").innerHTML = rounds.length
+    ? rounds.map((item, n) => `<li>lap ${esc(item.round || n + 1)}${item.score != null
+        ? " · " + esc(fmt(item.score)) : ""}</li>`).join("")
+    : `<li class="dim">no lap recorded</li>`;
+}
+
+function setConversationFilter(block) {
+  conv.filter = block;
+  if (conv.ui) conv.ui.setFilter(block);
+  for (const button of document.querySelectorAll("#conv-filters button")) {
+    button.setAttribute("aria-pressed", String((button.dataset.block || null) === block));
+  }
+  drawConversationSide();
+}
+
+function drawChildChoice() {
+  const select = document.getElementById("conv-child");
+  const children = (conv.detail && conv.detail.children) || [];
+  select.innerHTML = `<option value="">this run</option>` + children.map(child =>
+    `<option value="${esc(child.id)}">${esc(child.id)}</option>`).join("");
+  select.value = conv.child || "";
+  select.parentElement.hidden = !children.length;
+}
+
+function startReading(child) {
+  conv.child = child;
+  conv.gen = 0;
+  conv.asked += 1;
+  const stream = document.getElementById("conv-stream");
+  stream.innerHTML = "";
+  conv.ui = new MultivacUI.Conversation(stream);
+  conv.ui.setFilter(conv.filter);
+  pollConversation();
+}
+
+async function refreshConversationDetail() {
+  const name = conv.name;
+  try {
+    const data = await api("api/run/" + encodeURIComponent(name));
+    if (conv.name !== name) return;
+    conv.detail = data;
+    if (conv.child === null) {
+      // A layered run does its work in a child, so the deepest one is read first.
+      const deepest = (data.children || []).reduce((a, b) => !a || b.depth > a.depth ? b : a, null);
+      drawChildChoice();
+      startReading(deepest ? deepest.id : "");
+      drawChildChoice();
+    }
+    drawConversationSide();
+  } catch (error) {
+    document.getElementById("conv-note").innerHTML = `<span class="error">${esc(error.message)}</span>`;
+  }
+}
+
+async function pollConversation() {
+  if (state.view !== "run" || !conv.name || conv.child === null || conv.busy || document.hidden) return;
+  conv.busy = true;
+  const asked = conv.asked;
+  try {
+    const answer = await api(`api/activity/${encodeURIComponent(conv.name)}?since=${conv.gen}`
+      + (conv.child ? `&child=${encodeURIComponent(conv.child)}` : ""));
+    if (asked !== conv.asked) return;
+    conv.ui.apply(answer);
+    conv.gen = conv.ui.gen;
+    const kinds = (answer.summary && answer.summary.kinds) || {};
+    const rows = Object.values(kinds).reduce((a, b) => a + b, 0);
+    document.getElementById("conv-note").innerHTML = answer.error
+      ? `<span class="error">${esc(answer.error)}</span>`
+      : answer.pending ? "reading this run…"
+      : `${rows} rows · read ${esc(isoWhen(answer.read_at))}. A dashed edge is a place inferred from the
+         kind of tool call; a solid one was recorded by the platform.`;
+    drawConversationSide();
+  } catch (error) {
+    if (asked === conv.asked) {
+      document.getElementById("conv-note").innerHTML = `<span class="error">${esc(error.message)}</span>`;
+    }
+  } finally {
+    conv.busy = false;
+  }
+}
+
+function openConversation(name) {
+  if (conv.ui) conv.ui.stop();
+  Object.assign(conv, { name, child: null, gen: 0, ui: null, detail: null, filter: null, picked: null });
+  conv.asked += 1;
+  showView("run");
+  const view = document.getElementById("view-run");
+  view.innerHTML = `<div class="row"><button class="link" id="conv-back">← all runs</button>
+      <span class="name" id="conv-name"></span><span class="grow"></span>
+      <label class="dim" hidden>read <select id="conv-child"></select></label>
+      <button id="conv-replay">replay</button></div>
+    <div class="conv">
+      <div class="conv-side">
+        <svg id="conv-ring" role="img" aria-label="where the run is in its loop"></svg>
+        <dl id="conv-stats"></dl>
+        <h3>score against tokens</h3>
+        <svg id="conv-chart" role="img" aria-label="score against tokens"></svg>
+        <p class="note" id="conv-point"></p>
+        <h3>laps</h3>
+        <ol class="laps" id="conv-laps"></ol>
+      </div>
+      <div>
+        <div class="row" id="conv-filters">
+          <button data-block="" aria-pressed="true">all</button>
+          <button data-block="observe" aria-pressed="false">observe</button>
+          <button data-block="change" aria-pressed="false">change</button>
+          <button data-block="experiment" aria-pressed="false">experiment</button>
+        </div>
+        <p class="note" id="conv-note">reading this run…</p>
+        <div class="stream" id="conv-stream"></div>
+      </div>
+    </div>`;
+  document.getElementById("conv-name").textContent = name;
+  document.getElementById("conv-back").addEventListener("click", () => { if (conv.ui) conv.ui.stop(); showView("runs"); });
+  document.getElementById("conv-filters").addEventListener("click", event => {
+    const button = event.target.closest("button[data-block]");
+    if (button) setConversationFilter(button.dataset.block || null);
+  });
+  document.getElementById("conv-child").addEventListener("change", event => startReading(event.target.value));
+  document.getElementById("conv-replay").addEventListener("click", () => {
+    if (!conv.ui) return;
+    conv.ui.replay((row, place) => {
+      if (!conv.detail) return;
+      MultivacUI.ring(document.getElementById("conv-ring"), {
+        ring: place.block ? { block: place.block, how_known: place.how_known === "inferred" ? "inferred" : "recorded" }
+          : null, lap: (row.where || {}).round, filter: conv.filter });
+    }, 250);
+  });
+  refreshConversationDetail();
+}
+
 // --- views ------------------------------------------------------------------
 
 function drawDesk() {
@@ -2554,14 +3043,31 @@ function showView(name) {
   document.getElementById("view-tasks").hidden = name !== "tasks";
   document.getElementById("view-compare").hidden = name !== "compare";
   document.getElementById("view-storage").hidden = name !== "storage";
+  document.getElementById("view-run").hidden = name !== "run";
+  if (name === "run") drawDetail(null);
   if (name === "tasks") {
     drawTasks();
-    if (!state.tasks) api("api/tasks").then(data => { state.tasks = data.tasks; drawTasks(); })
-      .catch(error => { document.getElementById("view-tasks").innerHTML =
-        `<p class="error">${esc(error.message)}</p>`; });
+    if (!state.tasks) loadTasks();
   }
   if (name === "compare") drawCompare();
   if (name === "storage") drawStorage();
+}
+
+// The roll-up is read by a worker; until it has one, the answer says so and
+// the page asks again rather than waiting on a request that reads every run.
+async function loadTasks() {
+  try {
+    const data = await api("api/tasks");
+    if (!data.ready) {
+      if (data.error) throw new Error(data.error);
+      if (state.view === "tasks") setTimeout(loadTasks, 1500);
+      return;
+    }
+    state.tasks = data.tasks;
+    drawTasks();
+  } catch (error) {
+    document.getElementById("view-tasks").innerHTML = `<p class="error">${esc(error.message)}</p>`;
+  }
 }
 
 function measureHeader() {
@@ -2585,6 +3091,7 @@ async function load() {
     drawRows();
     drawSummary(data);
     loadDesk();
+    loadOverview();
   } catch (error) {
     document.getElementById("summary").innerHTML = `<span class="error">${esc(error.message)}</span>`;
   } finally {
@@ -2614,6 +3121,22 @@ document.getElementById("rows").addEventListener("click", event => {
   } else {
     openRun(row.dataset.run);
   }
+});
+document.getElementById("overview").addEventListener("click", event => {
+  const task = event.target.closest("button[data-task]");
+  if (task) {
+    state.filter = state.filter === task.dataset.task ? "" : task.dataset.task;
+    document.getElementById("filter").value = state.filter;
+    drawRows();
+    drawOverview();
+    return;
+  }
+  const card = event.target.closest("[data-open]");
+  if (card) openConversation(card.dataset.open);
+});
+document.getElementById("overview").addEventListener("keydown", event => {
+  const card = event.target.closest("[data-open]");
+  if (card && event.key === "Enter") openConversation(card.dataset.open);
 });
 document.getElementById("desk").addEventListener("click", event => {
   const answer = event.target.closest("button[data-desk-answer]");
@@ -2664,6 +3187,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "4") showView("storage");
 });
 
+document.getElementById("logo").appendChild(MultivacUI.logo(22));
 measureHeader();
 addEventListener("resize", measureHeader);
 load();
@@ -2690,9 +3214,19 @@ setInterval(() => {
   load();
   if (state.selected) openRun(state.selected);
 }, 4000);
+setInterval(pollConversation, 3000);
+setInterval(() => {
+  if (!document.hidden && state.view === "run" && conv.name) refreshConversationDetail();
+}, 15000);
 </script>
 </body>
 </html>
 """
+
+# The ring, the conversation and the step chart (monitoring/static/ring_components.js), written into the
+# page: the page's policy runs only scripts that are in it, and the same file is what another page -- the
+# project homepage, a saved replay -- loads on its own.
+RING_COMPONENTS = (Path(__file__).parent / "monitoring" / "static" / "ring_components.js").read_text(encoding="utf-8")
+PAGE = PAGE.replace("/*@RING_COMPONENTS@*/", RING_COMPONENTS, 1)
 
 __all__ = ["Catalog", "Service", "describe", "journal", "serve", "storage_report"]

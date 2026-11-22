@@ -15,6 +15,13 @@ from rsiplat.runs_web import PAGE, Catalog, describe, serve
 from rsiplat.run_facts import read_facts
 
 
+@pytest.fixture(autouse=True)
+def _private_cache(tmp_path, monkeypatch):
+    """A size scan holds a lock in the console's cache directory (rsiplat.runs.lock_path); a test's goes
+    in its own temporary folder, not in the home directory of whoever runs the suite."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+
 def a_run(root: Path, name: str = "web-demo") -> Path:
     """One scored run: the fields a listing reads, the journals a curve needs,
     and a credential in its configuration that neither may carry."""
@@ -314,8 +321,14 @@ def test_a_catalog_answers_from_one_snapshot_rather_than_a_walk_per_request(tmp_
 
 
 def test_the_task_rollup_is_served_from_the_same_listing(service):
+    # The roll-up is read by a worker (run_compare.TaskRollup); the first answers say it is being read.
+    import time
+    deadline = time.monotonic() + 30
     status, payload = fetch(service.url + "api/tasks")
-    assert status == 200
+    while status == 200 and not payload["ready"] and time.monotonic() < deadline:
+        time.sleep(0.05)
+        status, payload = fetch(service.url + "api/tasks")
+    assert status == 200 and payload["ready"]
     assert [task["task"] for task in payload["tasks"]] == ["rsibench_gpqa"]
     row = payload["tasks"][0]["by_layers"][0]
     assert row["layers"] == 1 and row["runs"] == 1

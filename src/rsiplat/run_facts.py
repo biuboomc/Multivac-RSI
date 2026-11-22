@@ -534,6 +534,29 @@ def _chart_files(run: Path) -> list:
     return [run / "gate_audit.jsonl", run / "monitor_trajectory.jsonl", run / "ledger.jsonl"]
 
 
+#: How many points of the step chart a summary carries for a small chart in a list or a card.
+SUMMARY_STEPS = 32
+
+
+def summary_steps(curve: dict, limit: int = SUMMARY_STEPS) -> list:
+    """``[stack_tokens, best]`` of the step chart's best-so-far line, at most ``limit`` of them.
+
+    The line only moves where the best changes, so those corners are what is kept, with the first and the
+    last point; when even the corners are more than ``limit``, an even spread of them is kept, first and last
+    included. Points with no best yet, or no token count, are not drawn by the chart either.
+    """
+    line = [[float(point["stack_tokens"]), float(point["best"])] for point in (curve.get("points") or ())
+            if _number(point.get("best")) is not None and _number(point.get("stack_tokens")) is not None]
+    if len(line) <= limit:
+        return line
+    corners = [point for index, point in enumerate(line)
+               if index in (0, len(line) - 1) or point[1] != line[index - 1][1]]
+    if len(corners) <= limit:
+        return corners
+    picked = sorted({round(index * (len(corners) - 1) / (limit - 1)) for index in range(limit)})
+    return [corners[index] for index in picked]
+
+
 def attempt_summary(run: Path) -> dict:
     """The list's score columns, read from the same step chart the detail draws.
 
@@ -559,7 +582,9 @@ def attempt_summary(run: Path) -> dict:
         gain = best - first if direction == "maximize" else first - best
     return {"attempts": len(scores), "best": best, "first": first, "gain": gain,
             "direction": direction, "metric": curve.get("metric"),
-            "status": curve.get("status") or "unavailable"}
+            "status": curve.get("status") or "unavailable",
+            # The best-so-far line, thinned, for the small step chart a list row or a card draws.
+            "steps": summary_steps(curve)}
 
 
 class AttemptSummaries:
@@ -599,7 +624,7 @@ class AttemptSummaries:
             except Exception as error:  # noqa: BLE001 - one bad run must not stop the rest
                 summary = {"attempts": 0, "best": None, "first": None, "gain": None,
                            "direction": None, "metric": None,
-                           "status": f"unavailable: {type(error).__name__}"}
+                           "status": f"unavailable: {type(error).__name__}", "steps": []}
             with self.lock:
                 self.found[str(path)] = (stamp, summary)
 

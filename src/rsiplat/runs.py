@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import argparse
 import curses
+import fcntl
 import hashlib
 import json
+import locale
 import os
 import shutil
 import sys
@@ -86,8 +88,20 @@ GROUPS = {"none": None, "task": lambda item: item.task,
 DELTA = "\u0394"
 #: Distinguishes "not looked up yet" from "looked up and there is none".
 _UNSET = object()
-#: Where a finished scan leaves its numbers for the next console.
+#: Where a finished scan leaves its numbers for the next console (as this process started; see
+#: :func:`cache_home`, which is what the paths below are built from).
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "rsiplat"
+#: A volume scan starts no sooner than this after the last one finished: it reads every file of every
+#: run on a shared volume, and a second "on" right after the first finished would read it all again.
+SCAN_INTERVAL_S = 600.0
+
+
+def cache_home() -> Path:
+    """The console's own cache directory: ``rsiplat`` under ``XDG_CACHE_HOME`` (or ``~/.cache``).
+
+    Never the runs root and never the store: those are a shared volume, and a console creates no file there.
+    """
+    return Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser() / "rsiplat"
 
 
 def site_profiles(site: Path | None = None):
@@ -165,10 +179,37 @@ def open_browser(url: str) -> None:
         pass
 
 
+def _pair_key(runs_root: Path, store: Path) -> str:
+    return hashlib.sha256(f"{Path(runs_root).resolve()}\0{Path(store).resolve()}".encode()).hexdigest()[:16]
+
+
 def cache_path(runs_root: Path, store: Path) -> Path:
     """One cache file per (runs root, store) pair."""
-    key = hashlib.sha256(f"{Path(runs_root).resolve()}\0{Path(store).resolve()}".encode()).hexdigest()
-    return CACHE_HOME / f"sizes-{key[:16]}.json"
+    return cache_home() / f"sizes-{_pair_key(runs_root, store)}.json"
+
+
+def lock_path(runs_root: Path, store: Path) -> Path:
+    """The lock a volume scan of this (runs root, store) pair holds while it runs, beside :func:`cache_path`.
+
+    Built by the same rule whether or not a console was given a cache file, so two consoles -- the terminal
+    one and a web one, two processes -- always meet at the same lock.
+    """
+    return cache_home() / f"sizes-{_pair_key(runs_root, store)}.lock"
+
+
+def _hold(path: Path):
+    """An open file holding an exclusive lock on ``path``, or None when another process holds it."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(path, "a+", encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def load_sizes(path: Path) -> dict:
@@ -201,10 +242,14 @@ class SizeScan(threading.Thread):
     by one. ``total`` appears per run immediately.
     """
 
-    def __init__(self, runs_root: Path, store: Path, *, cache: Path | None = None):
+    def __init__(self, runs_root: Path, store: Path, *, cache: Path | None = None, hold=None):
         super().__init__(daemon=True)
         self.runs_root, self.store = Path(runs_root), Path(store)
         self.cache = cache
+        #: The lock file this scan holds (:class:`ScanGuard`); released when the scan ends, however it ends.
+        self.hold = hold
+        #: When the scan measured every run; None while it runs, and for a scan stopped part way.
+        self.completed_at: float | None = None
         self.lock = threading.Lock()
         self.total: dict[str, int] = {}
         self.reclaim: dict[str, int] = {}
@@ -246,12 +291,20 @@ class SizeScan(threading.Thread):
                             "reclaim": dict(self.reclaim), "store": dict(self.store_summary)}
             if self.cache is not None:
                 save_sizes(self.cache, measured)
+            with self.lock:
+                self.completed_at = measured["measured_at"]
         except OSError as error:
             with self.lock:
                 self.error = str(error)
         finally:
             with self.lock:
                 self.finished = True
+            if self.hold is not None:
+                try:
+                    fcntl.flock(self.hold.fileno(), fcntl.LOCK_UN)
+                    self.hold.close()
+                except (OSError, ValueError):
+                    pass
 
     def apply_to(self, facts: list[RunFacts]) -> None:
         with self.lock:
@@ -275,6 +328,50 @@ class SizeScan(threading.Thread):
     def summary(self) -> dict:
         with self.lock:
             return dict(self.store_summary)
+
+
+class ScanGuard:
+    """Whether a volume scan may start now: at most one at a time, and not again within 10 minutes.
+
+    * In this process, a scan whose thread is still alive -- even one asked to stop and not yet out -- is
+      the scan; asking again starts nothing.
+    * Across processes (the terminal console and a web one), a scan holds a lock file in the console's
+      cache directory (:func:`lock_path`); when another process holds it, nothing starts here.
+    * A scan that measured every run less than :data:`SCAN_INTERVAL_S` ago -- this process's, or the one
+      the cache file remembers -- is not repeated; its numbers are the answer.
+    """
+
+    def __init__(self, runs_root: Path, store: Path, *, cache: Path | None = None, scan_class=None,
+                 clock=time.time, interval_s: float = SCAN_INTERVAL_S):
+        self.runs_root, self.store, self.cache = Path(runs_root), Path(store), cache
+        self.scan_class = scan_class or SizeScan
+        self.clock, self.interval_s = clock, interval_s
+        #: The latest scan this process started, running or not.
+        self.last = None
+
+    def start(self) -> tuple:
+        """``(scan, note)``: the scan to show -- one started now, one still running, or the last one when it
+        is recent -- or None, and what to tell the operator."""
+        last = self.last
+        if last is not None and last.is_alive():
+            # Asked to stop and asked again before it got out: let it carry on.
+            last.stopped.clear()
+            return last, "measuring"
+        ended = [stamp for stamp in ((last.completed_at if last is not None else None),
+                                     (load_sizes(self.cache).get("measured_at") if self.cache else None))
+                 if isinstance(stamp, (int, float))]
+        if ended and self.clock() - max(ended) < self.interval_s:
+            minutes = max(0.0, (self.clock() - max(ended)) / 60.0)
+            note = (f"measured {minutes:.0f} min ago; not measuring again within "
+                    f"{self.interval_s / 60.0:.0f} min")
+            return (last if last is not None and last.completed_at == max(ended) else None), note
+        hold = _hold(lock_path(self.runs_root, self.store))
+        if hold is None:
+            return None, "another console is measuring this volume"
+        scan = self.scan_class(self.runs_root, self.store, cache=self.cache, hold=hold)
+        self.last = scan
+        scan.start()
+        return scan, "measuring"
 
 
 def fit_hints(parts, width: int) -> str:
@@ -314,32 +411,121 @@ def child_choices(parent: Path, found) -> list:
     return [f"  {index:>2}  {child_run_id(parent, child)}" for index, child in enumerate(found, 1)]
 
 
-class Palette:
-    """Named colours, and the same names as plain attributes where there are none.
+#: The README's eight colours (docs/assets/readme), and the only ones this console draws in.
+EIGHT = {"night": "#1B2C56", "mid": "#243D6C", "steel": "#4D7298", "mist": "#93A8C7",
+         "sky": "#B5D2EC", "ochre": "#C89F32", "gold": "#F2C94C", "cream": "#F3EAD0"}
 
-    A terminal without colour still gets bold and dim, so every distinction the
-    screen makes survives; nothing is signalled by colour alone.
+
+def thousandths(colour: str) -> tuple:
+    """``#rrggbb`` as curses' ``init_color`` takes it: each channel out of 1000."""
+    value = colour.lstrip("#")
+    return tuple(round(int(value[i:i + 2], 16) * 1000 / 255) for i in (0, 2, 4))
+
+
+def xterm_rgb(index: int) -> tuple:
+    """The colour xterm's 256-colour palette gives ``index`` (16 and up: the 6x6x6 cube, then the greys)."""
+    if index >= 232:
+        grey = 8 + 10 * (index - 232)
+        return grey, grey, grey
+    levels = (0, 95, 135, 175, 215, 255)
+    index -= 16
+    return levels[index // 36], levels[index // 6 % 6], levels[index % 6]
+
+
+def nearest_xterm(colour: str) -> int:
+    """The xterm-256 index nearest ``colour``, from 16 up: 0-15 are whatever the user's theme made them."""
+    value = colour.lstrip("#")
+    wanted = tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+    return min(range(16, 256), key=lambda index: sum((a - b) ** 2 for a, b in zip(xterm_rgb(index), wanted)))
+
+
+class Palette:
+    """Named inks in the README's eight colours, and the same names as plain attributes where there are none.
+
+    A terminal that can define colours is given the eight themselves; a 256-colour one the nearest xterm
+    entries; an 8-colour one, ``NO_COLOR``, ``TERM=dumb`` or a terminal with no colour gets no colour pair at
+    all, only bold and dim. Every distinction the screen makes survives that: a place recorded or inferred is
+    a glyph and a word, a direction an arrow, and what failed is bold and says so. Nothing is signalled by
+    colour alone, and there is no red or green to signal it with.
     """
 
-    NAMES = ("head", "good", "warn", "bad", "accent", "muted")
+    NAMES = ("head", "good", "warn", "bad", "accent", "muted", "observe", "change", "experiment")
+    #: Which of the eight each ink is. The three blocks: observe sky, change gold, experiment cream.
+    COLOURS = {"head": "cream", "good": "gold", "warn": "ochre", "bad": "cream", "accent": "gold",
+               "muted": "mist", "observe": "sky", "change": "gold", "experiment": "cream"}
+    #: Inks drawn bold whatever the terminal can do: a failure is told by weight and words, not hue.
+    BOLD = frozenset({"bad"})
 
-    def __init__(self):
+    def __init__(self, environ=None):
+        environ = os.environ if environ is None else environ
         self.pairs = {}
+        #: How the colours were made: none, attributes (bold and dim only), defined, or xterm-256.
+        self.mode = "none"
+        if environ.get("NO_COLOR") or environ.get("TERM") == "dumb":
+            return
         try:
             if not curses.has_colors():
                 return
             curses.start_color()
             curses.use_default_colors()
-            wanted = (curses.COLOR_CYAN, curses.COLOR_GREEN, curses.COLOR_YELLOW,
-                      curses.COLOR_RED, curses.COLOR_CYAN, curses.COLOR_BLUE)
-            for index, (name, colour) in enumerate(zip(self.NAMES, wanted), start=1):
-                curses.init_pair(index, colour, -1)
+            slots = self._slots()
+            if slots is None:
+                self.mode = "attributes"
+                return
+            for index, name in enumerate(self.NAMES, start=1):
+                curses.init_pair(index, slots[self.COLOURS[name]], -1)
                 self.pairs[name] = curses.color_pair(index)
         except curses.error:
-            self.pairs = {}
+            self.pairs, self.mode = {}, "none"
+
+    def _slots(self) -> dict | None:
+        """Each of the eight's colour number, or None where the terminal has no room for them."""
+        count = curses.COLORS
+        if curses.can_change_color() and count >= 16:
+            # Above the sixteen a theme sets where there is room; otherwise the bright eight.
+            first = 16 if count >= 16 + len(EIGHT) else count - len(EIGHT)
+            slots = {}
+            for offset, (name, colour) in enumerate(EIGHT.items()):
+                curses.init_color(first + offset, *thousandths(colour))
+                slots[name] = first + offset
+            self.mode = "defined"
+            return slots
+        if count >= 256:
+            self.mode = "xterm-256"
+            return {name: nearest_xterm(colour) for name, colour in EIGHT.items()}
+        return None
 
     def __call__(self, name: str = "", attr: int = 0) -> int:
-        return self.pairs.get(name, 0) | attr
+        return self.pairs.get(name, 0) | attr | (curses.A_BOLD if name in self.BOLD else 0)
+
+
+class Glyphs:
+    """Whether the screen is drawn in ASCII: a terminal whose encoding is not UTF-8 cannot draw the rules,
+    bars and arrows, and showed them as question marks."""
+
+    ascii = False
+
+
+def unicode_terminal(encoding: str | None = None) -> bool:
+    """Whether the locale's encoding (or ``encoding``) is UTF-8, so the console's glyphs can be drawn."""
+    name = (encoding if encoding is not None else locale.getpreferredencoding(False)) or ""
+    return name.lower().replace("-", "").replace("_", "").startswith("utf8")
+
+
+#: What each glyph the console draws becomes in ASCII. The bars go through `` .:-=+*#``; a place the platform
+#: recorded keeps ``|`` and one a rule inferred ``:``, so the difference survives without colour or Unicode.
+ASCII_GLYPHS = str.maketrans({
+    "\u2500": "-", "\u2502": "|", "\u2506": ":", "\u2570": "`", "\u2577": "'", "\u00b7": ".",
+    "\u2191": "^", "\u2193": "v", "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u2192": "->",
+    "\u2190": "<-", "\u2605": "*", "\u25cf": "*", "\u25c9": "( )", "\u0394": "d", "\u2591": ".",
+    "\u2581": ".", "\u2582": ":", "\u2583": "-", "\u2584": "=", "\u2585": "+", "\u2586": "*",
+    "\u2587": "#", "\u2588": "#",
+})
+
+
+def ascii_text(text: str) -> str:
+    """``text`` in ASCII: the console's glyphs by :data:`ASCII_GLYPHS`, anything else as ``?``."""
+    return text.translate(ASCII_GLYPHS).encode("ascii", "replace").decode("ascii")
 
 
 #: Characters curses would act on rather than draw. A ledger note holding a
@@ -357,10 +543,23 @@ def put(window, y: int, x: int, text: str, attr: int = 0) -> None:
     if not 0 <= y < height or x >= width:
         return
     text = str(text).translate(_CONTROL)
+    if Glyphs.ascii:
+        text = ascii_text(text)
     try:
         window.addnstr(y, x, text, max(0, width - x - 1), attr)
     except curses.error:
         pass
+
+
+def put_pieces(window, y: int, x: int, pieces) -> int:
+    """Write ``(text, attr)`` pieces one after another from ``x``; returns the column after the last.
+
+    Each piece starts where the one before it ended as drawn, so a glyph that is wider in ASCII (``( )``
+    for the ring) moves what follows it rather than being written over."""
+    for text, attr in pieces:
+        put(window, y, x, text, attr)
+        x += len(ascii_text(str(text)) if Glyphs.ascii else str(text))
+    return x
 
 
 #: The census bar's glyph; an f-string expression may not hold an escape, so
@@ -384,6 +583,22 @@ def figure(value) -> str:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "-"
     return f"{value:.6g}"
+
+
+def tick_labels(top: float, bottom: float, least: int = 4, most: int = 10) -> tuple:
+    """The value axis's two labels, told apart.
+
+    Both were printed to four significant digits, so a run whose best and lowest scores agree in those four
+    showed ``0.4`` at the top and ``0.4`` at the bottom of a curve that plainly moved. Digits are added one at a
+    time until the two differ, up to ``most``; two values that are really equal get one label, at the top.
+    """
+    if top == bottom:
+        return f"{top:.{least}g}", ""
+    for digits in range(least, most + 1):
+        upper, lower = f"{top:.{digits}g}", f"{bottom:.{digits}g}"
+        if upper != lower:
+            break
+    return upper, lower
 
 
 def field_text(value) -> str:
@@ -418,6 +633,89 @@ def score_text(facts: RunFacts) -> str:
     if len(facts.scores) == 1:
         return f"1 @{facts.scores[0]:.4g}"
     return f"{len(facts.scores)} {min(facts.scores):.4g}…{max(facts.scores):.4g}"
+
+
+#: The list's columns and their widths, in the order they are drawn.
+COLUMN_WIDTHS = {"run": 34, "task": 22, "driver": 26, "L": 3, "state": STATE_WIDTH, "started": 13,
+                 "h": 6, "scored": 16, "trend": 10, "best": 16}
+FULL_COLUMNS = ("run", "task", "driver", "L", "state", "started", "h", "scored", "trend")
+
+
+def list_columns(width: int) -> tuple:
+    """The list's columns that fit ``width``: every one from 120 up; below that the task goes first and then
+    the start time; below 80 only the run, its state and its best."""
+    if width < 80:
+        return ("run", "state", "best")
+    if width >= 120:
+        return FULL_COLUMNS
+    without_task = tuple(name for name in FULL_COLUMNS if name != "task")
+    if sum(COLUMN_WIDTHS[name] for name in without_task) < width:
+        return without_task
+    return tuple(name for name in without_task if name != "started")
+
+
+def column_heading(name: str) -> str:
+    size = COLUMN_WIDTHS[name]
+    if name == "L":
+        return f"{'L':>2} "
+    if name == "h":
+        return f"{'h':>5} "
+    return f"{('started ' + ZONE) if name == 'started' else name:<{size}}"
+
+
+#: How a place on the loop is known, as a mark that needs no colour (plan §六.2).
+KNOWN_MARK = {"recorded": "\u2502 recorded", "matched": "\u2502 matched", "inferred": "\u2506 inferred"}
+
+
+def ring_text(ring: dict | None) -> tuple:
+    """(the ring glyph and block, how it is known) for a card's ``ring``."""
+    if not ring or not ring.get("block"):
+        return "\u25c9 -", "  no place"
+    return f"\u25c9 {ring['block']}", KNOWN_MARK.get(ring.get("how_known"), "  " + str(ring.get("how_known")))
+
+
+def step_bar(steps, direction, width: int) -> str:
+    """The best-so-far line of a card's ``steps`` as one line, higher meaning better either way."""
+    values = [point[1] for point in steps or () if isinstance(point, (list, tuple)) and len(point) == 2]
+    if direction == "minimize":
+        values = [-value for value in values if isinstance(value, (int, float))]
+    return sparkline(values, width)
+
+
+def budget_bar(tokens: dict | None, width: int) -> str:
+    """Tokens spent, as a bar of the declared cap where one is declared, else just the count."""
+    tokens = tokens or {}
+    spent, limit = tokens.get("spent"), tokens.get("limit")
+    if not isinstance(spent, (int, float)):
+        return "tokens -"
+    if not limit:
+        return f"{spent / 1e6:.1f}M tok"
+    filled = max(0, min(width, round(width * spent / limit)))
+    return "\u2588" * filled + "\u2591" * (width - filled) + f" {spent / 1e6:.3g}M/{limit / 1e6:.3g}M"
+
+
+def card_lines(card: dict, width: int) -> list:
+    """A running run as the list draws it: one line from 120 columns, two from 80 (plan §六.1).
+
+    Each line is ``(text, ring_at, ring_text)``: where the ring glyph and its block sit, so it can be drawn
+    in its block's colour over the line.
+    """
+    ring, known = ring_text(card.get("ring"))
+    lap = card.get("ring", {}).get("lap") if card.get("ring") and card["ring"].get("lap") is not None else card.get("lap")
+    arrow = "\u2193" if card.get("direction") == "minimize" else "\u2191" if card.get("direction") == "maximize" else ""
+    best = ("reading\u2026" if not card.get("summarised") else "no score yet" if card.get("best") is None
+            else f"best {card['best']:.4g}{arrow}")
+    last = (card.get("last") or {}).get("text") or ""
+    name = f"{str(card.get('run'))[:27]:<28}"
+    head = f"{name} {ring:<12} {known:<12} lap {lap if lap is not None else '-'!s:<3}"
+    tail = f"{best:<13} {step_bar(card.get('steps'), card.get('direction'), 8):<8} " \
+           f"{budget_bar(card.get('tokens'), 8):<18}"
+    at = len(name) + 1
+    if width >= 120:
+        text = f"{head} {tail} "
+        return [(text + last[:max(0, width - len(text) - 1)], at, ring)]
+    text = "   " + tail + " "
+    return [(head, at, ring), (text + last[:max(0, width - len(text) - 1)], None, "")]
 
 
 class Volume:
@@ -474,8 +772,10 @@ class Console:
         self.web = None
         #: The site a launch acts on, looked up once when first needed.
         self._site = _UNSET
-        #: The task roll-up, computed when the screen is first asked for.
-        self._rollup = None
+        #: The task roll-up, computed by a worker when the screen is asked for (run_compare.TaskRollup):
+        #: run inside the key loop it froze the console for 184 s on a cold cache.
+        from rsiplat.run_compare import TaskRollup
+        self.rollups = TaskRollup()
         #: Whether ``w`` opens a page that may reclaim storage.
         self.web_release = bool(web_release)
         #: Whether ``w`` opens a page that may start and stop runs.
@@ -506,9 +806,17 @@ class Console:
         #: A run launched from here that the list has not seen yet, and until when to look.
         self.expecting: tuple | None = None
         self.scan: SizeScan | None = None
+        #: Decides whether a scan may start (one at a time, here and in a web console; 10 minutes apart).
+        self.guard = ScanGuard(self.runs_root, self.store, cache=self.cache)
+        #: What the guard said the last time sizes were asked for.
+        self.scan_note = ""
         # Replaced with a Palette once curses has a terminal; until then every
         # name resolves to its plain attribute, which is what a pipe or a test gets.
         self.ink = lambda name="", attr=0: attr
+        #: The activity feeds (rsiplat.activity.feed) the running runs' cards read, started when one runs.
+        self._feeds = None
+        #: One card per running run (runs_web.card), rebuilt on a reload and on the summary tick.
+        self.cards: list = []
         self.reload()
 
     # Data ------------------------------------------------------------------
@@ -522,22 +830,51 @@ class Console:
             item.total_bytes = (self.remembered.get("total") or {}).get(item.name)
             item.reclaim_bytes = (self.remembered.get("reclaim") or {}).get(item.name)
         if self.show_sizes and (self.scan is None or self.scan.finished):
-            self.scan = SizeScan(self.runs_root, self.store, cache=self.cache)
-            self.scan.start()
+            scan, self.scan_note = self.guard.start()
+            if scan is not None:
+                self.scan = scan
         # A pick of a run that is gone is not a pick. list_facts is a directory
         # walk, so a name missing from it means the run directory is missing --
         # released with `delete`, most likely from this console a moment ago.
         self.picked &= {item.name for item in self.facts}
         self.summaries.apply_to(self.facts)
         self.resort()
+        self.refresh_cards()
+
+    def activity(self):
+        """The activity feeds, read by their own thread; started on first use."""
+        if self._feeds is None:
+            from rsiplat.activity.feed import Feeds
+            self._feeds = Feeds()
+            self._feeds.start()
+        return self._feeds
+
+    def refresh_cards(self) -> None:
+        """The cards of the runs a controller is working on: the web overview's, from the same function, so
+        the two consoles name one place on the ring and one last step. Nothing running reads nothing."""
+        running = [item for item in self.facts if self.is_live(item)]
+        if not running:
+            self.cards = []
+            return
+        from rsiplat.runs_web import card
+        feeds = self.activity()
+        self.cards = [card(item, feeds) for item in running]
+
+    def close(self) -> None:
+        """Stop the feeds' reader, if one was started."""
+        if self._feeds is not None:
+            self._feeds.stop()
+            self._feeds = None
 
     def measure(self, on: bool) -> None:
         """Turn the size columns on or off, starting or stopping the scan with them."""
         self.show_sizes = on
         if on:
             self.remembered = load_sizes(self.cache) if self.cache else {}
+            self.scan_note = ""
             self.reload()
-            self.message = "measuring; the columns fill in as runs are counted"
+            self.message = ("measuring; the columns fill in as runs are counted"
+                            if self.scan_note == "measuring" else self.scan_note or "sizes on")
             return
         if self.scan is not None and not self.scan.finished:
             self.scan.stopped.set()
@@ -729,13 +1066,15 @@ class Console:
 
     def draw_tasks(self, window) -> None:
         """What each task's runs add up to, grouped by how tall the stack was."""
-        from rsiplat.run_compare import rollup
         window.erase()
         height, width = window.getmaxyx()
-        put(window, 0, 0, "what each task's runs reached".ljust(width - 1),
-            self.ink("head", curses.A_REVERSE | curses.A_BOLD))
-        if self._rollup is None:
-            put(window, 2, 0, "reading every run's curve…", self.ink("muted"))
+        state = self.rollups.answer()
+        title = "what each task's runs reached" + ("  (reading every run's curve…)" if state["computing"]
+                                                   and state["tasks"] is not None else "")
+        put(window, 0, 0, title.ljust(width - 1), self.ink("head", curses.A_REVERSE | curses.A_BOLD))
+        if state["tasks"] is None:
+            put(window, 2, 0, "reading every run's curve…" if state["computing"] or not state["error"]
+                else "the roll-up failed: " + state["error"], self.ink("muted"))
             window.noutrefresh()
             return
         line = 1
@@ -743,7 +1082,7 @@ class Console:
                              f"{'reference':>12}{'reached':>10}{'gained':>10}{'up':>5}",
             self.ink("muted", curses.A_BOLD))
         line += 1
-        for item in self._rollup:
+        for item in state["tasks"]:
             if line >= height - 1:
                 break
             for row in item["by_layers"]:
@@ -1324,14 +1663,32 @@ class Console:
         elif progress:
             head += " · " + progress
         put(window, 0, 0, head.ljust(width - 1), self.ink("head", curses.A_REVERSE | curses.A_BOLD))
-        columns = (f"{'run':<34}{'task':<22}{'driver':<26}{'L':>2} {'state':<{STATE_WIDTH}}"
-                   f"{'started ' + ZONE:<13}{'h':>5} {'scored':<16}{'trend':<10}")
-        if self.show_sizes:
+        top = 1
+        if self.cards:
+            # What is running, above the table: a line a run from 120 columns, two from 80, a count below.
+            if width < 80:
+                put(window, top, 0, f"{len(self.cards)} running", self.ink("good", curses.A_BOLD))
+                top += 1
+            else:
+                for card in self.cards[:max(1, (height - 6) // 3)]:
+                    block = (card.get("ring") or {}).get("block") or ""
+                    ink = self.ink(block if block in Palette.COLOURS else "muted", curses.A_BOLD)
+                    for text, at, ring in card_lines(card, width):
+                        if at is None:
+                            put(window, top, 0, text, curses.A_BOLD)
+                        else:
+                            put_pieces(window, top, 0, [(text[:at], curses.A_BOLD), (ring, ink),
+                                                        (text[at + len(ring):], curses.A_BOLD)])
+                        top += 1
+        shown_columns = list_columns(width)
+        columns = "".join(column_heading(name) for name in shown_columns)
+        if self.show_sizes and width >= 80:
             columns += f"{'size':>7}{'reclaim':>9}"
-        put(window, 1, 0, columns, self.ink("muted", curses.A_BOLD))
+        put(window, top, 0, columns, self.ink("muted", curses.A_BOLD))
+        top += 1
 
         banner = self.web_banner()
-        body = max(1, height - 4 - (1 if banner else 0))
+        body = max(1, height - top - 2 - (1 if banner else 0))
         self.cursor = max(0, min(self.cursor, max(0, len(rows) - 1)))
         self.offset = max(min(self.offset, self.cursor), self.cursor - body + 1, 0)
         for line, (kind, item) in enumerate(rows[self.offset:self.offset + body]):
@@ -1345,18 +1702,22 @@ class Console:
                 attr = self.ink("accent", curses.A_BOLD)
                 if self.offset + line == self.cursor:
                     attr = curses.A_REVERSE | curses.A_BOLD
-                put(window, line + 2, 0, f"{item:<56}{tail}"[:width - 1].ljust(width - 1), attr)
+                put(window, line + top, 0, f"{item:<56}{tail}"[:width - 1].ljust(width - 1), attr)
                 continue
             state = RUNNING if self.is_live(item) else item.state
             marks = (" P" if item.pinned else "") + (" R" if item.released else "")
             hours = f"{item.hours:.1f}" if item.hours is not None else "-"
             picked = "\u25cf" if item.name in self.picked else " "
-            text = (f"{picked}{item.name[:32]:<33}{item.task[:21]:<22}"
-                    f"{(item.harness + '/' + item.model)[:25]:<26}{item.layers:>2} "
-                    f"{(state + marks)[:STATE_WIDTH - 1]:<{STATE_WIDTH}}"
-                    f"{clock(item.started):<13}{hours:>5} "
-                    f"{score_text(item)[:15]:<16}{sparkline(item.scores, 9):<10}")
-            if self.show_sizes:
+            cells = {
+                "run": f"{picked}{item.name[:32]:<33}", "task": f"{item.task[:21]:<22}",
+                "driver": f"{(item.harness + '/' + item.model)[:25]:<26}", "L": f"{item.layers:>2} ",
+                "state": f"{(state + marks)[:STATE_WIDTH - 1]:<{STATE_WIDTH}}",
+                "started": f"{clock(item.started):<13}", "h": f"{hours:>5} ",
+                "scored": f"{score_text(item)[:15]:<16}", "trend": f"{sparkline(item.scores, 9):<10}",
+                "best": f"{score_text(item)[:15]:<16}",
+            }
+            text = "".join(cells[name] for name in shown_columns)
+            if self.show_sizes and width >= 80:
                 text += f"{human(item.total_bytes):>7}{human(item.reclaim_bytes):>9}"
             selected = self.offset + line == self.cursor
             # By how the run ended, not by whether it recorded a stop: every
@@ -1367,7 +1728,7 @@ class Console:
                 attr |= curses.A_BOLD
             if selected:
                 attr = curses.A_REVERSE | (curses.A_BOLD if self.is_live(item) else 0)
-            put(window, line + 2, 0, ("  " + text) if self.group != "none" else text, attr)
+            put(window, line + top, 0, ("  " + text) if self.group != "none" else text, attr)
 
         if banner:
             put(window, height - 2, 0, banner[:width - 1].ljust(width - 1),
@@ -1435,9 +1796,10 @@ class Console:
         drawn = [None if value is None else -value for value in samples] if falling else samples
         top, bottom = (low, high) if falling else (high, low)
         rows = area(drawn, width=plot_width, height=height)
+        upper, lower = tick_labels(top, bottom)
         for index, row in enumerate(rows):
             # Label the top and bottom of the value axis, nothing in between.
-            label = f"{top:.4g}" if index == 0 else (f"{bottom:.4g}" if index == len(rows) - 1 else "")
+            label = upper if index == 0 else (lower if index == len(rows) - 1 else "")
             put(window, line, 0, f"{label:>9} \u2502", self.ink("muted"))
             put(window, line, 11, row, self.ink("good"))
             line += 1
@@ -1449,6 +1811,19 @@ class Console:
         put(window, line, 11, axis(left, right, plot_width, unit=lambda value: f"{value / 1e6:.3g}M tok"),
             self.ink("muted"))
         return line + 1
+
+    def where_line(self, facts) -> tuple | None:
+        """(the run's place on the ring as a line, its block), or None for a run that is not running.
+
+        The same place the list's card and the web overview show (runs_web.ring): the loop's recorded
+        position, else the block of the latest tool call a rule placed, marked inferred."""
+        if not self.is_live(facts):
+            return None
+        from rsiplat.runs_web import ring
+        place = ring(facts.path, self.activity())
+        glyph, known = ring_text(place)
+        lap = (place or {}).get("lap")
+        return f"{glyph}   {known.strip()}" + (f"   lap {lap}" if lap is not None else ""), (place or {}).get("block") or ""
 
     def draw_attempts(self, window, line: int, curve: dict, width: int, room: int) -> int:
         """Every submission with its score, whether it improved, and what it changed."""
@@ -1532,6 +1907,13 @@ class Console:
                                   f"{human(facts.reclaim_bytes)}", self.ink())
             line += 1
 
+        place = self.where_line(facts)
+        if place is not None:
+            text, block = place
+            put(window, line, 2, f"{'where':<9}", self.ink("muted"))
+            put(window, line, 12, text, self.ink(block if block in Palette.COLOURS else "", curses.A_BOLD))
+            line += 1
+
         line += 1
         if height - line > 12:
             from rsiplat.run_facts import attempt_summary
@@ -1551,6 +1933,19 @@ class Console:
                 put(window, line, 2, f"{str(item.get('id') or ''):<6}{str(item.get('kind') or ''):<7}"
                                      f"{kind:<11} {str(decision.get('note') or '')[:max(0, width - 30)]}",
                     self.ink("good" if kind == "commit" else "muted"))
+                line += 1
+            line += 1
+
+        said = self.activity().feed(facts.path).recent(max(0, min(8, (height - line) // 3)))
+        if said and height - line > 6:
+            line = self.pane(window, line, "what it did", "\u2502 recorded  \u2506 inferred")
+            for item in said:
+                block, known = item["block"], item["how_known"]
+                mark = "\u2506" if known == "inferred" else "\u2502" if block else " "
+                put(window, line, 2, mark, self.ink(block if block in Palette.COLOURS else "muted", curses.A_BOLD))
+                put(window, line, 4, f"{clock(item['at'], '%H:%M:%S'):<10}{block[:12]:<13}"
+                                     f"{item['text'][:max(0, width - 30)]}",
+                    self.ink("muted" if not block else ""))
                 line += 1
             line += 1
 
@@ -2042,9 +2437,9 @@ class Console:
                     ticked = time.time()
                     self.summaries.apply_to(self.facts)
                     self.look_for_launch()
-                if tasks and self._rollup is None:
-                    from rsiplat.run_compare import rollup
-                    self._rollup = rollup(self.facts)
+                    self.refresh_cards()
+                if tasks:
+                    pass  # the roll-up is computed by its worker; the next redraw shows what landed
                 elif watching is not None:
                     refreshed = read_facts(watching.path) if watching.path.is_dir() else None
                     if refreshed is None:
@@ -2075,7 +2470,7 @@ class Console:
             if tasks:
                 if key == ord("r"):
                     self.reload()
-                    self._rollup = None
+                    self.rollups.request(self.facts)
                 continue
             if watching is not None:
                 if key == ord("d"):
@@ -2137,7 +2532,7 @@ class Console:
                 self.web_console(self.web is None)
             elif key == ord("T"):
                 tasks = True
-                self._rollup = None
+                self.rollups.request(self.facts)
             elif key == ord("n"):
                 self.start_run(window)
             elif key == ord("x") and self.selected_run:
@@ -2274,7 +2669,11 @@ def main(argv=None) -> int:
                       web_release=args.web_allow_release, web_launch=args.web_allow_launch,
                       web_port=args.web_port, operator_ssh=destination, public_base=public_base)
     console.group = args.group
-    curses.wrapper(console.loop)
+    Glyphs.ascii = not unicode_terminal()
+    try:
+        curses.wrapper(console.loop)
+    finally:
+        console.close()
     return 0
 
 

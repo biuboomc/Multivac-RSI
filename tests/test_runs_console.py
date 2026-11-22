@@ -18,6 +18,13 @@ from rsiplat.runs import (Console, GROUPS, HERE, SizeScan, cache_path, load_size
 from rsiplat.run_facts import FRAMEWORK_STEP, cycle, list_facts, read_facts, receipts
 
 
+@pytest.fixture(autouse=True)
+def _private_cache(tmp_path, monkeypatch):
+    """A size scan holds a lock in the console's cache directory (rsiplat.runs.lock_path); a test's goes
+    in its own temporary folder, not in the home directory of whoever runs the suite."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+
 def write(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload) + "\n" if not isinstance(payload, str) else payload,

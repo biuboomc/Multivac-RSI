@@ -19,6 +19,8 @@ the problem.
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 from rsiplat import outcome_classes
@@ -240,4 +242,59 @@ def rollup(facts_list) -> list[dict]:
     return out
 
 
-__all__ = ["changed", "compare", "measurements", "outcomes", "reference", "rollup", "series"]
+class TaskRollup:
+    """:func:`rollup` off the drawing and the request path.
+
+    A roll-up reads every listed run's curve; with a cold cache that is every journal on the site, and run
+    inside the terminal's key loop it froze the console for 184 s. Here a worker computes it and the last
+    answer is served meanwhile, marked ``computing``. :meth:`request` starts a computation unless one is
+    running already; nothing that answers ever waits for one.
+    """
+
+    def __init__(self, compute=None, *, clock=time.time):
+        self.compute = compute or rollup
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.tasks: list | None = None
+        self.at: float | None = None
+        self.error = ""
+        self.worker: threading.Thread | None = None
+
+    def request(self, facts_list, *, older_than: float = 0.0) -> bool:
+        """Compute the roll-up of ``facts_list`` in the background, unless one is being computed or the last
+        answer is younger than ``older_than`` seconds. True when this started one."""
+        with self.lock:
+            if self.worker is not None and self.worker.is_alive():
+                return False
+            if self.at is not None and self.clock() - self.at < older_than:
+                return False
+            members = list(facts_list)
+            self.worker = threading.Thread(target=self._work, args=(members,), name="task-rollup", daemon=True)
+            self.worker.start()
+            return True
+
+    def _work(self, members) -> None:
+        try:
+            tasks, error = self.compute(members), ""
+        except Exception as problem:  # noqa: BLE001 - a console says it failed and keeps the last answer
+            tasks, error = None, f"{type(problem).__name__}"
+        with self.lock:
+            if tasks is not None:
+                self.tasks, self.at = tasks, self.clock()
+            self.error = error
+
+    def answer(self) -> dict:
+        """``{"tasks", "computing", "at", "error"}``: the last roll-up (None before the first), whether a newer
+        one is being computed, when the last finished, and why the latest failed, if it did."""
+        with self.lock:
+            return {"tasks": self.tasks, "computing": self.worker is not None and self.worker.is_alive(),
+                    "at": self.at, "error": self.error}
+
+    def wait(self, timeout: float = 60.0) -> None:
+        """Let a running computation finish; for a caller that needs the answer now (tests)."""
+        worker = self.worker
+        if worker is not None:
+            worker.join(timeout)
+
+
+__all__ = ["TaskRollup", "changed", "compare", "measurements", "outcomes", "reference", "rollup", "series"]
