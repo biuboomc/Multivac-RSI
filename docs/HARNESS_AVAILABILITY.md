@@ -1,11 +1,8 @@
 # Harness availability matrix
 
-- Generated: `2026-11-04T18:29:44Z` (UTC) by `scripts/harness_availability_probe.py`. This file is that script's
+- Generated: `2026-11-22T11:12:34Z` (UTC) by `scripts/harness_availability_probe.py`. This file is that script's
   output; it is rewritten on every run, so an edit made here does not survive one.
   Correct the generator instead.
-- Counts re-censused 2026-11-10: 176 top-level run directories, 172 with a run
-  configuration; example configs counted as occurrences of `"harness": "<id>"`
-  (91 occurrences across 84 files), which is the method this file has always used.
 - Registered engines: `claude-code, codex, dsh, opencode, pi` — read from `src/multivac_rsi/harness_engine.py`
   (`BUILTIN_ENGINES`, plus whatever the additive entry-point group
   `multivac_rsi.harness_engines` installs). No engine name is written down in the
@@ -37,17 +34,17 @@
 
 | Engine | start | run_turn | gate inject | binary/sdk on the probe host | exercised | real rjob | requires |
 |--------|-------|----------|-------------|------------------------------|-----------|-----------|----------|
-| claude-code | refused | not reached | no | `/usr/local/bin/claude` | **exercised** — 40 runs, 16 example configs | untested | binaries `claude`; install prefix `RSI_CLAUDE_CODE_HOME`; credential `OPENAI_API_KEY`; config requires `base_url`, `model`; reads `agent.harness_profile`; native trace export; addable to a base that lacks it by `docker/agent-runner/Dockerfile.claude-code` |
-| codex | yes | not run | yes | `/usr/local/bin/codex` | **exercised** — 55 runs, 12 example configs | untested | binaries `codex`; install prefix `RSI_CODEX_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
-| dsh | yes | not run | yes | `not found on this host` | **exercised** — 60 runs, 61 example configs | untested | binaries `dsh`; install prefix `RSI_DSH_HOME`; credential `DSH_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
-| opencode | yes | not run | yes | `not found on this host` | **exercised** — 10 runs, 1 example config; one reached `ok: true` (`ac001-val-opencode-20261105n`) | untested | binaries `opencode`, `opencode-ai`; install prefix `RSI_OPENCODE_HOME`; credential `OPENAI_API_KEY`; config requires `model`; needs a PTY |
-| pi | yes | not run | yes | `not found on this host` | **exercised** — 7 runs, 1 example config; one reached `ok: true` (`ac001-val-pi-20261105h`) | untested | binaries `pi`; install prefix `RSI_PI_HOME`; credential `OPENAI_API_KEY`; config requires `model`; needs a PTY |
+| claude-code | refused | not reached | no | `/usr/local/bin/claude` | **exercised** — 45 runs, 17 example configs | untested | binaries `claude`; install prefix `RSI_CLAUDE_CODE_HOME`; credential `OPENAI_API_KEY`; config requires `base_url`, `model`; reads `agent.harness_profile`; native trace export; addable to a base that lacks it by `docker/agent-runner/Dockerfile.claude-code` |
+| codex | yes | not run | yes | `/usr/local/bin/codex` | **exercised** — 70 runs, 13 example configs | untested | binaries `codex`; install prefix `RSI_CODEX_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
+| dsh | yes | not run | yes | `not found on this host` | **exercised** — 196 runs, 81 example configs | untested | binaries `dsh`; install prefix `RSI_DSH_HOME`; credential `DSH_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
+| opencode | yes | not run | yes | `not found on this host` | **exercised** — 13 runs, 1 example configs | untested | binaries `opencode`, `opencode-ai`; install prefix `RSI_OPENCODE_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; needs a PTY; native trace export |
+| pi | yes | not run | yes | `not found on this host` | **exercised** — 9 runs, 1 example configs | untested | binaries `pi`; install prefix `RSI_PI_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; needs a PTY; native trace export |
 
 ## How `exercised` was counted
 
-- **Runs:** every run configuration under this deployment's run root (`{site:rsi_root}/runs/`, which the site profile names and no tracked file does), read at its `agent.harness` field. Of 121 top-level run directories, 118 carry a run configuration (`<id>/control/run_config.json`, or `<id>/run_config.json` for the older ones) and 0 of those named no engine.
-- The remaining 3 directories carry no run configuration at all (`adapter-smoke-20261102`, `algorithm_packages`, `nsprobe-20261102`) and were skipped rather than counted as runs that chose nothing.
-- **Example configurations:** occurrences of a `"harness": "<id>"` key under `examples/` — 63 files name one.
+- **Runs:** every run configuration under this deployment's run root (`{site:rsi_root}/runs/`, which the site profile names and no tracked file does), read at its `agent.harness` field. Of 399 top-level run directories, 333 carry a run configuration (`<id>/control/run_config.json`, or `<id>/run_config.json` for the older ones) and 0 of those named no engine.
+- The remaining 66 directories carry no run configuration at all and were skipped rather than counted as runs that chose nothing. They are counted and not named: a run directory's name is the deployment's, not this document's.
+- **Example configurations:** occurrences of a `"harness": "<id>"` key under `examples/` — 107 files name one.
 - Neither count is a correctness claim. Each says only that something real selected the
   engine; an engine with none of either is adapted and registered and nothing more.
 
