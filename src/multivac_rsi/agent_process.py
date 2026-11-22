@@ -19,7 +19,7 @@ from typing import Mapping
 
 from multivac_rsi.agent_driver import AgentDriverSpec, driver_env
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
-from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
+from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
 from multivac_rsi.runner.session_liveness import SCHEMA as HEARTBEAT_SCHEMA
 from multivac_rsi import event_outcome, legacy_identifiers
 
@@ -176,7 +176,7 @@ def configured_agent_env(spec: AgentProcessSpec, *, credential_override: str | N
         env[TURN_INACTIVITY_ENV] = str(turn_bound_for(spec.session_inactivity_s))
     env["RSI_CODEX_COMPUTE_HINT"] = "0"
     env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps({"agent_driver": runtime_driver, "loop_ownership": "agent_owned"})
-    env[CONFIG_ENV] = json.dumps(spec.evidence.to_dict())
+    env.update(spec.evidence.worker_env())
     return env
 
 
@@ -376,6 +376,35 @@ def _evidence_absent(report: Mapping, stop: str, receipt: Mapping | None) -> dic
             "evidence_failures": failures}
 
 
+def _journal_live_stream(journal, native_trace: Path, spec: AgentProcessSpec, report: dict) -> None:
+    """What the session's live view (multivac_rsi.live_pull) came to, once its final archive is in.
+
+    Nothing for a session that had none (an older worker writes no chunks). A view that stopped says why
+    (``activity_stream_stopped``); a view that does not agree with the archive says by how much
+    (``activity_stream_mismatch``) -- the sign that something changed the stream. Neither changes the
+    session's ``ok`` or ``stop``: the live view is not evidence.
+    """
+    from multivac_rsi.live_pull import live_record
+    live = live_record(native_trace)
+    if live is None:
+        return
+    host = {key: live.get(key) for key in ("chunks", "bytes", "stopped")}
+    if live.get("stopped"):
+        journal.append("activity_stream_stopped", session_id=spec.session_id, engine=spec.harness,
+                       reason=live["stopped"], chunks=live.get("chunks"))
+    try:
+        from multivac_rsi.activity import compare_live
+        compared = compare_live(native_trace)
+    except Exception as error:  # noqa: BLE001 - a comparison that cannot be made is reported, never raised
+        compared = {"error_type": type(error).__name__}
+    if compared is not None:
+        host["compared"] = compared
+        if compared.get("mismatched"):
+            journal.append("activity_stream_mismatch", session_id=spec.session_id, engine=spec.harness,
+                           rows_compared=compared["rows_compared"], mismatched=compared["mismatched"])
+    report["live_stream_host"] = host
+
+
 def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapping, *,
                    trace: Mapping | None = None, snapshot: Mapping | None = None,
                    checkpoint: Mapping | None = None) -> dict[str, object]:
@@ -442,6 +471,7 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
             # operator learns of it at all, because the run does not fail.
             **({"error_type": native.get("error_type"), "reason": native.get("reason")}
                if not trace_retained else {}))
+        _journal_live_stream(journal, evidence / "native_trace", spec, report)
     if spec.evidence.native_checkpoint != "disabled":
         from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE
         retained = {"mode": spec.evidence.native_checkpoint,
@@ -486,9 +516,13 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
     # the row too, so a reader of the trajectory alone sees it without report.json.
     displaced = report.get("agent_stop")
     absent = [item["stop"] for item in report.get("evidence_failures", ())]
+    # DSH's events file rewritten at a turn's end (runner.dsh_live_events): written whenever the session
+    # reports it, zeros included, so that one rewrite in a long run is seen where the session ends.
+    rewrites = report.get("harness_events_rewrites")
     journal.append("agent_session_end", session_id=spec.session_id, ok=report["ok"],
         stop_reason=report["stop"], **({"agent_stop": displaced} if displaced else {}),
-        **({"evidence_failures": absent} if absent else {}))
+        **({"evidence_failures": absent} if absent else {}),
+        **({"harness_events_rewrites": dict(rewrites)} if isinstance(rewrites, Mapping) else {}))
     (evidence / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
 

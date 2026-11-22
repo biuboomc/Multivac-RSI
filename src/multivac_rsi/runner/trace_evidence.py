@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import io
 import json
@@ -27,6 +27,11 @@ RECEIPT_REL = ".rsi/session_evidence_receipt.json"
 STREAM_ARCHIVE_REL = ".rsi/session_evidence_stream.tar.gz"
 STREAM_RECEIPT_REL = ".rsi/session_evidence_stream_receipt.json"
 CONFIG_ENV = "RSI_AGENT_EVIDENCE_CONFIG"
+#: The live chunks' interval, given to the runner apart from :data:`CONFIG_ENV` (see ``worker_env``).
+LIVE_STREAM_ENV = "RSI_AGENT_LIVE_STREAM_S"
+#: The range of ``live_stream_interval_s`` other than 0 (off). The lower bound is there because each pull
+#: is a remote fetch over the lease's transport with a fixed cost of its own.
+LIVE_STREAM_MIN_S, LIVE_STREAM_MAX_S = 5, 300
 SK_TOKEN_PATTERN = r"(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{8,}"
 BEARER_PATTERN = r"(?i:Bearer\s+[A-Za-z0-9._~+/=-]+)"
 
@@ -45,6 +50,12 @@ class AgentEvidenceSpec:
     #: complete in the pod at 19:05:13 and the session channel died at
     #: 02:31:58, so a session that had already been recorded was lost whole.
     stream_interval_s: int = 300
+    #: Seconds between the chunks a running session writes for the Host to show while a turn is still going
+    #: (:mod:`multivac_rsi.runner.live_stream`). ``stream_interval_s`` above is the other job: the least time
+    #: between the whole-session snapshots taken after a turn. ``0`` turns the chunks off; otherwise a whole
+    #: number from :data:`LIVE_STREAM_MIN_S` to :data:`LIVE_STREAM_MAX_S`. Chunks are for the live view only:
+    #: they are not evidence, not scored, and the session's own export at its end is unchanged.
+    live_stream_interval_s: int = 20
 
     def __post_init__(self):
         if self.trace_content not in {"original", "sanitized"}:
@@ -57,16 +68,43 @@ class AgentEvidenceSpec:
             raise ValueError("native_checkpoint must select disabled, optional or required")
         if type(self.stream_interval_s) is not int or self.stream_interval_s < 0:
             raise ValueError("evidence stream_interval_s must be a non-negative integer of seconds")
+        live = self.live_stream_interval_s
+        if type(live) is not int or not (live == 0 or LIVE_STREAM_MIN_S <= live <= LIVE_STREAM_MAX_S):
+            raise ValueError("evidence live_stream_interval_s must be 0 (off) or a whole number of seconds "
+                             "from %d to %d" % (LIVE_STREAM_MIN_S, LIVE_STREAM_MAX_S))
 
     @classmethod
     def from_mapping(cls, value):
         if not isinstance(value, Mapping) or set(value) - {"native_trace", "max_bytes", "native_checkpoint",
-                                                           "trace_content", "stream_interval_s"}:
+                                                           "trace_content", "stream_interval_s",
+                                                           "live_stream_interval_s"}:
             raise ValueError("invalid Agent evidence configuration")
         return cls(**dict(value))
 
     def to_dict(self):
         return asdict(self)
+
+    def worker_env(self) -> dict[str, str]:
+        """What the Host gives the session's runner: the evidence settings, and the live interval apart.
+
+        The live interval travels in its own variable, not in :data:`CONFIG_ENV`: a runner from before it
+        existed refuses any key it does not know there ("invalid Agent evidence configuration") and would
+        not start, while it ignores a variable it does not read.
+        """
+        settings = self.to_dict()
+        live = settings.pop("live_stream_interval_s")
+        return {CONFIG_ENV: json.dumps(settings), LIVE_STREAM_ENV: str(live)}
+
+    @classmethod
+    def from_worker_env(cls, environ: Mapping[str, str]) -> "AgentEvidenceSpec":
+        """The settings :meth:`worker_env` gave; a Host that did not send the live interval leaves the default."""
+        spec = cls.from_mapping(json.loads(environ.get(CONFIG_ENV, '{"native_trace":"disabled"}')))
+        raw = (environ.get(LIVE_STREAM_ENV) or "").strip()
+        if not raw:
+            return spec
+        if not raw.isdigit():
+            raise ValueError("invalid Agent evidence configuration")
+        return replace(spec, live_stream_interval_s=int(raw))
 
 
 @dataclass(frozen=True)
@@ -125,7 +163,12 @@ def _relative(value):
     return path
 
 
-def _read_source(source, max_bytes):
+def open_source(source) -> io.BufferedReader:
+    """Source ``source`` opened for reading, never through a link, and only when it is a regular file.
+
+    The caller closes it. Shared by the export (which reads it whole) and the live chunks (which read it
+    from an offset).
+    """
     relative = _relative(source.relative_path)
     root = Path(source.root)
     if root.is_symlink() or getattr(root, "is_junction", lambda: False)():
@@ -140,23 +183,30 @@ def _read_source(source, max_bytes):
                 next_fd = os.open(part, flags, dir_fd=descriptor)
                 os.close(descriptor)
                 descriptor = next_fd
-            info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
-                raise TraceEvidenceError("native trace is not a bounded regular file")
-            with os.fdopen(os.dup(descriptor), "rb") as stream:
-                data = stream.read(max_bytes + 1)
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise TraceEvidenceError("native trace is not a regular file")
+            return os.fdopen(os.dup(descriptor), "rb")
         finally:
             os.close(descriptor)
-    else:
-        path = root
-        for part in relative.parts:
-            path = path / part
-            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                raise TraceEvidenceError("native trace contains a link")
-        if not path.is_file() or path.stat().st_size > max_bytes:
+    path = root
+    for part in relative.parts:
+        path = path / part
+        if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+            raise TraceEvidenceError("native trace contains a link")
+    if not path.is_file():
+        raise TraceEvidenceError("native trace is not a regular file")
+    return path.open("rb")
+
+
+def _read_source(source, max_bytes):
+    try:
+        stream = open_source(source)
+    except TraceEvidenceError as error:
+        raise TraceEvidenceError("native trace is not a bounded regular file") if "regular" in str(error) else error
+    with stream:
+        if os.fstat(stream.fileno()).st_size > max_bytes:
             raise TraceEvidenceError("native trace is not a bounded regular file")
-        with path.open("rb") as stream:
-            data = stream.read(max_bytes + 1)
+        data = stream.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise TraceEvidenceError("native trace exceeds byte limit")
     return data
@@ -214,6 +264,55 @@ def _native_records(rows, kind):
     raise TraceEvidenceError("unsupported native trace record kind")
 
 
+def redact_records(blob: bytes, *, kind: str, session_id: str, sanitized: bool, secrets=()) -> tuple[bytes, list, int]:
+    """The retained bytes of whole JSONL records ``blob``, their rows, and how many credentials were replaced.
+
+    The one redaction both the session's export (:func:`export_native_trace`, the whole source at once) and
+    the live chunks (:mod:`multivac_rsi.runner.live_stream`, the records added since the last chunk) use.
+    It works on records, so it gives the same bytes for a source read whole or in pieces cut between
+    records. That rests on JSONL: every record is one line, and a line break inside a JSON string is the
+    escape ``\\n``, so no value -- a PEM key included -- spans two lines and no cut between lines splits
+    one. A known credential that cannot be replaced in place (one that appears only once JSON escapes are
+    read) raises, and the caller keeps none of ``blob``.
+    """
+    # JSONL records are delimited by byte LF. Unicode line separators may
+    # occur inside a JSON string and str.splitlines() would corrupt it.
+    original_lines = blob.split(b"\n")
+    selected_lines = [line for line in original_lines if line.strip()]
+    rows = [json.loads(line) for line in selected_lines]
+    if any(not isinstance(row, dict) for row in rows):
+        raise TraceEvidenceError("native trace records must be JSON objects")
+    if kind == "sdk_events":
+        selected = [(line, row) for line, row in zip(selected_lines, rows) if row.get("session_id") == session_id]
+        selected_lines, rows = [v[0] for v in selected], [v[1] for v in selected]
+    redacted = 0
+    if sanitized:
+        cleaned = [_redact(row, secrets) for row in rows]
+        payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in cleaned) + "\n").encode()
+    else:
+        # Preserve original session record bytes; do not regenerate JSON or
+        # truncate tool arguments/results to create the human full view.
+        payload = (b"\n".join(selected_lines) + b"\n") if kind == "sdk_events" else blob
+        # The Agent's own tools see its scoped driver credential, so a
+        # session that printed its environment contains it. Replace each
+        # occurrence in place rather than losing the whole session.
+        for secret in secrets:
+            if secret:
+                redacted += payload.count(secret.encode())
+                payload = payload.replace(secret.encode(), b"[REDACTED]")
+        if redacted:
+            try:
+                rows = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
+            except ValueError:
+                rows = None
+            if rows is None or any(not isinstance(row, dict) for row in rows):
+                raise TraceEvidenceError("known credential in original trace could not be redacted")
+        values = (payload.decode("utf-8"), *_text_values(rows))
+        if any(secret and secret in value for secret in secrets for value in values):
+            raise TraceEvidenceError("known credential in original trace could not be redacted")
+    return payload, rows, redacted
+
+
 def export_native_trace(harness, *, session_id: str, destination: Path, spec: AgentEvidenceSpec, secrets=()) -> dict:
     engine = harness.capabilities().name
     if spec.native_trace == "disabled":
@@ -233,41 +332,8 @@ def export_native_trace(harness, *, session_id: str, destination: Path, spec: Ag
         total += len(decoded)
         if total > spec.max_bytes:
             raise TraceEvidenceError("native session exceeds total byte limit")
-        # JSONL records are delimited by byte LF. Unicode line separators may
-        # occur inside a JSON string and str.splitlines() would corrupt it.
-        original_lines = decoded.split(b"\n")
-        selected_lines = [line for line in original_lines if line.strip()]
-        rows = [json.loads(line) for line in selected_lines]
-        if any(not isinstance(row, dict) for row in rows):
-            raise TraceEvidenceError("native trace records must be JSON objects")
-        if source.kind == "sdk_events":
-            selected = [(line, row) for line, row in zip(selected_lines, rows) if row.get("session_id") == session_id]
-            selected_lines, rows = [v[0] for v in selected], [v[1] for v in selected]
-        redacted = 0
-        if spec.trace_content == "sanitized":
-            sanitized = [_redact(row, secrets) for row in rows]
-            payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in sanitized) + "\n").encode()
-        else:
-            # Preserve original session record bytes; do not regenerate JSON or
-            # truncate tool arguments/results to create the human full view.
-            payload = (b"\n".join(selected_lines) + b"\n") if source.kind == "sdk_events" else decoded
-            # The Agent's own tools see its scoped driver credential, so a
-            # session that printed its environment contains it. Replace each
-            # occurrence in place rather than losing the whole session.
-            for secret in secrets:
-                if secret:
-                    redacted += payload.count(secret.encode())
-                    payload = payload.replace(secret.encode(), b"[REDACTED]")
-            if redacted:
-                try:
-                    rows = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
-                except ValueError:
-                    rows = None
-                if rows is None or any(not isinstance(row, dict) for row in rows):
-                    raise TraceEvidenceError("known credential in original trace could not be redacted")
-            values = (payload.decode("utf-8"), *_text_values(rows))
-            if any(secret and secret in value for secret in secrets for value in values):
-                raise TraceEvidenceError("known credential in original trace could not be redacted")
+        payload, rows, redacted = redact_records(decoded, kind=source.kind, session_id=session_id,
+                                                 sanitized=spec.trace_content == "sanitized", secrets=secrets)
         retained_total += len(payload)
         if retained_total > spec.max_bytes:
             raise TraceEvidenceError("sanitized native session exceeds total byte limit")

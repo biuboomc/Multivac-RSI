@@ -44,8 +44,8 @@ import time
 from collections import OrderedDict
 from pathlib import Path
 
-from multivac_rsi.activity import (AGENT_TEXT, ARCHIVES, GATE, GENERATION_TRACE_DIRS, PLATFORM_CMD, TOOL, TRACE_DIRS,
-                              instant, read_run)
+from multivac_rsi.activity import (AGENT_TEXT, ARCHIVES, GATE, GENERATION_TRACE_DIRS, LIVE_DIR, LIVE_MANIFEST,
+                                   PLATFORM_CMD, TOOL, TRACE_DIRS, instant, read_run)
 from multivac_rsi import event_outcome
 from multivac_rsi.activity.__main__ import folded
 from multivac_rsi.activity.inferred import UNKNOWN
@@ -67,7 +67,7 @@ def place(source: dict) -> str:
     """Where a row was read from. A trace archive counts as its folder, so a snapshot and the final archive
     of one session are one place, and a row read from both is one row."""
     name = str(source.get("file") or "")
-    for archive in ARCHIVES:
+    for archive in (*ARCHIVES, LIVE_DIR):
         if name == archive or name.endswith("/" + archive):
             return name[: -len(archive)] + "#trace"
     return name
@@ -91,7 +91,10 @@ def source_files(run: Path) -> list[Path]:
     """Every file a read of ``run`` could take rows from, whether or not it exists yet."""
     run = Path(run)
     folders = [run / name for name in TRACE_DIRS] + sorted(run.glob(GENERATION_TRACE_DIRS))
-    return [folder / name for folder in folders for name in ARCHIVES] + [run / name for name in JOURNALS]
+    # A live view's manifest is replaced last on every pull (multivac_rsi.live_pull), so it changes whenever
+    # anything in the view does.
+    return ([folder / name for folder in folders for name in ARCHIVES]
+            + [folder / LIVE_DIR / LIVE_MANIFEST for folder in folders] + [run / name for name in JOURNALS])
 
 
 def signature(run: Path) -> tuple:
@@ -108,7 +111,8 @@ def signature(run: Path) -> tuple:
 
 
 def _trace_updated(run: Path, files: tuple) -> str | None:
-    archives = [mtime for rel, _size, mtime in files if rel.rsplit("/", 1)[-1] in ARCHIVES]
+    archives = [mtime for rel, _size, mtime in files
+                if rel.rsplit("/", 1)[-1] in ARCHIVES or rel.endswith("/" + LIVE_DIR + "/" + LIVE_MANIFEST)]
     return instant(max(archives) / 1e9) if archives else None
 
 

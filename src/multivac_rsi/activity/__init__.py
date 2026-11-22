@@ -41,7 +41,7 @@ import tarfile
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from multivac_rsi import event_outcome
 from multivac_rsi.activity import block_inputs, gate_places, inferred, native
@@ -81,6 +81,12 @@ ARCHIVES = ("session_evidence.tar.gz", "session_evidence_snapshot.tar.gz")
 TRACE_FORMAT = "native_trace.v1"
 #: The manifest's name for a member that is the engine's own session file.
 NATIVE_MEMBER = "native_jsonl"
+#: A member holding the SDK's events (dsh's events file); read only from a live view.
+SDK_MEMBER = "sdk_events"
+#: Where a session's live view is laid out (multivac_rsi.live_pull), beside its archives, and its manifest.
+LIVE_DIR, LIVE_MANIFEST = "session_evidence_live", "manifest.json"
+#: ``source["via"]`` of a row read from a trace: pulled while the session ran, or from an archive.
+STREAM, ARCHIVE = "stream", "archive"
 
 #: The most of a command line, of a tool's arguments, and of an error a row keeps.
 TARGET_LIMIT = 4000
@@ -308,11 +314,77 @@ def trace_archives(run: Path) -> list[tuple[Path, int | None]]:
         folders.append((folder, int(found.group(1)) if found else None))
     archives = []
     for folder, generation in folders:
-        for name in ARCHIVES:
-            if (folder / name).is_file():
-                archives.append((folder / name, generation))
-                break
+        chosen = chosen_trace(folder)
+        if chosen is not None:
+            archives.append((chosen, generation))
     return archives
+
+
+def _live_stopped(live: Path) -> bool:
+    try:
+        return bool((json.loads((live / LIVE_MANIFEST).read_text(encoding="utf-8")).get("live") or {}).get("stopped"))
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def chosen_trace(folder: Path) -> Path | None:
+    """Which of a session's traces is read: the final archive; else the live view while it is pulled; else
+    the newest between-turn snapshot; else a live view that stopped.
+
+    One at a time, never two merged: each is the whole session as far as it goes. The live view is
+    preferred to the snapshot while it is being pulled because it is the newer of the two, and is not
+    swapped with it at every pull because the two number a dsh session's records differently (the live
+    view reads the events file, the snapshot the runtime's own session file), so swapping would give every
+    row a new id each time.
+    """
+    final, snapshot, live = folder / ARCHIVES[0], folder / ARCHIVES[1], folder / LIVE_DIR
+    if final.is_file():
+        return final
+    pulled = (live / LIVE_MANIFEST).is_file()
+    if pulled and not _live_stopped(live):
+        return live
+    if snapshot.is_file():
+        return snapshot
+    return live if pulled else None
+
+
+class _LiveView:
+    """A live view laid out as files (multivac_rsi.live_pull), opened the way an archive is."""
+
+    def __init__(self, folder: Path):
+        self.folder = folder
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def extractfile(self, name: str):
+        path = self.folder.joinpath(*PurePosixPath(name).parts)
+        if ".." in PurePosixPath(name).parts or path.is_symlink() or not path.is_file():
+            raise KeyError(name)
+        return path.open("rb")
+
+
+def _sdk_events(records):
+    """A live dsh view's events file as the session records it carries (``data`` of each ``sdk_event``).
+
+    The SDK's events are the runtime's own session records, byte for byte: in iea37-uiverify-202611220610 all
+    596 events of the events file were records of ``native/session.jsonl``, tool calls in the same order.
+    """
+    for line, record in records:
+        if record.get("event") == "sdk_event" and isinstance(record.get("data"), dict):
+            yield line, record["data"]
+
+
+def _not_cut(records, cut: Counter):
+    """Records other than the lines a live chunk put in place of a record too large to send."""
+    for line, record in records:
+        if record.get("stream_truncated") is True:
+            cut["records"] += 1
+            continue
+        yield line, record
 
 
 def _read_trace(reading: _Reading, archive: Path, generation) -> None:
@@ -320,8 +392,9 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
     from multivac_rsi.harness_engine import native_activity_reader
 
     rel = archive.relative_to(reading.run).as_posix()
+    live = archive.is_dir()
     try:
-        opened = tarfile.open(archive, "r:*")
+        opened = _LiveView(archive) if live else tarfile.open(archive, "r:*")
     except (OSError, tarfile.TarError) as error:
         reading.skipped(rel, "the archive cannot be opened (%s)" % type(error).__name__)
         return
@@ -336,6 +409,8 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             % (manifest.get("schema_version") if isinstance(manifest, dict) else None))
             return
         engine = str(manifest.get("engine") or "")
+        # Why a live view stopped being pulled (multivac_rsi.live_pull: limit, verification, behind), or None.
+        stopped = ((manifest.get("live") or {}).get("stopped") or None) if live else None
         try:
             reader = native_activity_reader(engine)
         except Exception as error:  # noqa: BLE001 - a misdeclared reader is reported, not raised into a console
@@ -347,7 +422,10 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
             reading.skipped(rel, why)
             return
         members = [item for item in manifest.get("files") or () if isinstance(item, dict)]
-        native_members = [item for item in members if item.get("kind") == NATIVE_MEMBER]
+        # A live view of a dsh session has the events file only (the runtime's own file is compressed and
+        # not streamed); its events are read as the session records they carry.
+        native_members = [item for item in members if item.get("kind") == NATIVE_MEMBER
+                          or (live and item.get("kind") == SDK_MEMBER)]
         if not native_members:
             reading.skipped(rel, "the archive holds no member of kind " + NATIVE_MEMBER)
         for item in native_members:
@@ -361,8 +439,15 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
             except (KeyError, OSError, tarfile.TarError) as error:
                 reading.skipped(rel + "!" + member, "the member cannot be read (%s)" % type(error).__name__)
                 continue
+            records = _lines(stream, lambda: bad.update(["line"]))
+            cut = Counter()
+            if live:
+                records = _not_cut(records, cut)
+                if item.get("kind") == SDK_MEMBER:
+                    records = _sdk_events(records)
+            via = STREAM if live else ARCHIVE
             try:
-                reader(_lines(stream, lambda: bad.update(["line"])), found)
+                reader(records, found)
             except Exception as error:  # noqa: BLE001 - one strange trace must not take a console down
                 # What the reader had found before it failed is kept and the
                 # failure is reported beside it, never instead of it.
@@ -376,7 +461,8 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             target_kind=target_kind, input=more, exit_code=held.get("exit_code"),
                             error=held.get("error"), output=held.get("output"),
                             source={"file": rel, "member": member, "line": held.get("line"),
-                                    "end_line": held.get("end_line"), "call_id": held.get("call_id")})
+                                    "end_line": held.get("end_line"), "call_id": held.get("call_id"),
+                                    "via": via})
                 tools += 1
             for held in found.turns():
                 begins = held.get("started")
@@ -384,20 +470,75 @@ def _read_trace(reading: _Reading, archive: Path, generation) -> None:
                             started=begins, ended=held.get("ended"), status=OK, who="model", engine=engine,
                             model=held.get("model"), generation=generation, tokens=held.get("tokens"),
                             source={"file": rel, "member": member, "line": held.get("line"),
-                                    "turn_id": held.get("turn_id")})
+                                    "turn_id": held.get("turn_id"), "via": via})
                 turns += 1
             said = 0
             for held in found.texts():
                 reading.add(AGENT_TEXT, held["kind"], at=held.get("at"), started=held.get("at"), status=OK,
                             who="agent", engine=engine, model=held.get("model"), generation=generation,
-                            output=held["output"], source={"file": rel, "member": member, "line": held.get("line")})
+                            output=held["output"], source={"file": rel, "member": member, "line": held.get("line"),
+                                                           "via": via})
                 said += 1
             reading.traces.append({
                 "file": rel, "member": member, "engine": engine, "generation": generation,
-                "snapshot": archive.name != ARCHIVES[0], "tools": tools, "model_turns": turns,
+                "snapshot": archive.name != ARCHIVES[0], "live": live, "live_stopped": stopped,
+                "too_large_for_live": cut["records"],
+                "tools": tools, "model_turns": turns,
                 "agent_texts": said, "thinking_withheld": found.thinking_withheld,
                 "unpaired": found.unpaired(), "repeated_calls": found.repeated_calls,
                 "undecodable_lines": bad["line"], "unrecognized": dict(sorted(found.unknown.items()))})
+
+
+def _trace_rows(folder: Path, trace: Path, secrets) -> list[dict]:
+    # Both sides through the same redaction, so a difference is one in what was recorded, not in masking.
+    reading = _Reading(folder, None, secrets, None)
+    _read_trace(reading, trace, None)
+    return reading.rows
+
+
+#: What a comparison of a live view with the final archive looks at in each row: what the block rules read
+#: (the tool, its command or target, its arguments, its output) and what the Agent said.
+COMPARED_FIELDS = ("kind", "name", "target", "input", "output", "status")
+
+
+def _keyed(rows: list[dict]) -> dict:
+    keyed, texts = {}, 0
+    for row in rows:
+        source = row.get("source") or {}
+        if row["kind"] == TOOL and source.get("call_id"):
+            keyed[(TOOL, source["call_id"])] = row
+        elif row["kind"] == MODEL_TURN and source.get("turn_id"):
+            keyed[(MODEL_TURN, source["turn_id"])] = row
+        elif row["kind"] == AGENT_TEXT:
+            texts += 1
+            keyed[(AGENT_TEXT, texts)] = row
+    return keyed
+
+
+def compare_live(folder: Path, *, secrets: Iterable[str] | None = None) -> dict | None:
+    """A session's live view against its final archive, once both are in ``folder`` (its ``native_trace``).
+
+    ``{"rows_compared", "mismatched"}``, or None when one of the two is missing. Rows are matched by what
+    names them in both -- a tool call by its call id, a model turn by its id, the Agent's words by their
+    order -- not by line, because a dsh live view numbers the events file and the archive the runtime's
+    own file. A call still open in the live view and ended in the archive is the ordinary difference and
+    is not compared. Any other difference means the stream did not carry what the session recorded:
+    nothing in the platform should cause one.
+    """
+    folder = Path(folder)
+    live, final = folder / LIVE_DIR, folder / ARCHIVES[0]
+    if not (live / LIVE_MANIFEST).is_file() or not final.is_file():
+        return None
+    streamed, archived = _keyed(_trace_rows(folder, live, secrets)), _keyed(_trace_rows(folder, final, secrets))
+    compared = mismatched = 0
+    for key, row in streamed.items():
+        other = archived.get(key)
+        if row.get("status") == OPEN and (other is None or other.get("status") != OPEN):
+            continue
+        compared += 1
+        if other is None or any(row.get(name) != other.get(name) for name in COMPARED_FIELDS):
+            mismatched += 1
+    return {"rows_compared": compared, "mismatched": mismatched}
 
 
 def _epoch(value) -> float | None:

@@ -617,10 +617,10 @@ class _TraceStreaming:
     own long-running one, and a failed pull is simply not counted.
     """
 
-    def __init__(self, pull, interval_s: int):
+    def __init__(self, pull, interval_s: int, *, name: str = "rsi-trace-stream"):
         self._pull, self._interval = pull, max(1, int(interval_s))
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="rsi-trace-stream", daemon=True)
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
         self.pulled = 0
 
     def start(self) -> "_TraceStreaming":
@@ -643,11 +643,48 @@ class _TraceStreaming:
         return self.pulled
 
 
+class _Streams:
+    """The two pulls a session runs beside it: the between-turn snapshot and the live chunks.
+
+    Each has its own period (``stream_interval_s``, ``live_stream_interval_s``) and its own thread;
+    ``pulled`` is the snapshot's count, as it was before the live chunks existed.
+    """
+
+    def __init__(self, snapshot: "_TraceStreaming | None", live: "_TraceStreaming | None", live_pull=None):
+        self.snapshot, self.live, self.live_pull = snapshot, live, live_pull
+
+    @property
+    def pulled(self) -> int:
+        return self.snapshot.pulled if self.snapshot is not None else 0
+
+    def stop(self) -> int:
+        if self.live is not None:
+            self.live.stop()
+        return self.snapshot.stop() if self.snapshot is not None else 0
+
+
 def _start_trace_streaming(compute, lease, *, workdir, destination, engine, session_id,
                            spec, secrets, resolver):
-    """A running :class:`_TraceStreaming`, or None when this run does not stream."""
+    """The running pulls of this session (:class:`_Streams`), or None when it streams nothing."""
     if spec is None or destination is None:
         return None
+    live_s = int(getattr(spec, "live_stream_interval_s", 0) or 0) if spec.native_trace != "disabled" else 0
+    live = live_pull = None
+    if live_s > 0:
+        from multivac_rsi.live_pull import LivePull
+        live_pull = LivePull(compute, lease, workdir=workdir, destination=Path(destination), engine=engine,
+                             session_id=session_id, secrets=secrets, resolver=resolver)
+        live = _TraceStreaming(live_pull.pull, live_s, name="rsi-live-pull").start()
+    snapshot = _start_snapshot_streaming(compute, lease, workdir=workdir, destination=destination, engine=engine,
+                                         session_id=session_id, spec=spec, secrets=secrets, resolver=resolver)
+    if snapshot is None and live is None:
+        return None
+    return _Streams(snapshot, live, live_pull)
+
+
+def _start_snapshot_streaming(compute, lease, *, workdir, destination, engine, session_id,
+                              spec, secrets, resolver):
+    """A running :class:`_TraceStreaming` of the between-turn snapshots, or None."""
     checkpoint = getattr(spec, "native_checkpoint", "disabled") != "disabled"
     if (spec.native_trace == "disabled" and not checkpoint) or int(getattr(spec, "stream_interval_s", 0) or 0) <= 0:
         return None
@@ -916,12 +953,12 @@ def _run_agent_cpu_worker(
     _reject_host_home("workdir", work, home)
     merged: dict[str, str] = {str(k): str(v) for k, v in (env or {}).items()}
     if native_evidence is not None:
-        from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
+        from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
         if not isinstance(native_evidence, AgentEvidenceSpec):
             raise ValueError("native_evidence must be an AgentEvidenceSpec")
         if native_evidence.native_trace != "disabled" and not session_id:
             raise ValueError("native evidence requires an explicit session_id")
-        merged[CONFIG_ENV] = json.dumps(native_evidence.to_dict())
+        merged.update(native_evidence.worker_env())
     if gate_endpoint is not None or advertise_host:
         if not gate_endpoint:
             raise ValueError("agent CPU worker needs a tcp:// gate address")

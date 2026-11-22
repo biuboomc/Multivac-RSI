@@ -392,6 +392,10 @@ class DshHarness(CliHarnessGlue):
         self._sdk_options = None
         self._native_restore = None
         self._native_restore_patch = None
+        from multivac_rsi.runner.dsh_live_events import new_counts
+        #: Turns whose events file had to be rewritten at the turn's end, and exceptions the live callback
+        #: swallowed (runner.dsh_live_events). Both 0 in a session that went as it should.
+        self.harness_events_rewrites = new_counts()
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         raw = config.get('native_session_restore')
@@ -450,6 +454,12 @@ class DshHarness(CliHarnessGlue):
             if path.parent.name == session_id:
                 sources.append(TraceSource(profile, path.relative_to(profile).as_posix(), "native/session.jsonl", format="zstd_jsonl"))
         return tuple(sources)
+
+    def live_trace_sources(self, session_id: str) -> tuple:
+        """What runner.live_stream reads while a turn runs: the events file, which runner.dsh_live_events
+        writes as each event arrives. Not the runtime's own ``session.v3.jsonl.zstd``: a compressed stream
+        cannot be read from an offset."""
+        return tuple(source for source in self.trace_sources(session_id) if source.kind == "sdk_events")
 
     def run_turn(self, prompt: str, *, session_id: str | None = None):
         # Validate provider even when the SDK/binary is absent (cli_glue would
@@ -652,30 +662,36 @@ class DshHarness(CliHarnessGlue):
                 return HarnessTurnResult(messages=(), status="error", error="DSH runtime options changed during a live session")
             if self._sdk is None:
                 return HarnessTurnResult(messages=(), status="error", error="DSH runtime did not initialize")
+            # Preserve actual SDK events for the ownership audit. This is
+            # observational evidence; it never generates a research action.
+            # Written as the turn goes, so a turn in progress can be shown, and
+            # left at the turn's end exactly as the old end-of-turn writer left
+            # it (runner.dsh_live_events).
+            from multivac_rsi.runner.dsh_live_events import TurnEvents, takes_notifications
+            header = json.dumps({"event": "run_turn", "requester": "agent",
+                "session_id": session_id, "engine": "dsh", "model": kwargs.get("model"),
+                "provider": kwargs.get("provider") or "deepseek-official",
+                "max_tokens": kwargs["max_tokens"], "api_protocol": protocol,
+                "output_limit_parameter": parameter,
+                "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}) + "\n"
+            notifies = takes_notifications(self._sdk.run)
+            live = TurnEvents(self._workdir / ".rsi" / "harness_trajectory.jsonl", header=header,
+                              session_id=session_id, api_key=api_key, counts=self.harness_events_rewrites,
+                              live=notifies)
+            notify = {"on_notification": live.on_notification} if notifies else {}
             # The SDK turn has no wall bound of its own; it ends at the session
             # deadline so the runner still exports and reports (turn_deadline).
             try:
                 with raise_at_deadline():
-                    result = self._sdk.run(prompt, session_id=session_id)
+                    result = self._sdk.run(prompt, session_id=session_id, **notify)
             except TurnDeadline as error:
+                live.abandon()
                 return HarnessTurnResult(messages=(), status="error", error=str(error), error_kind=DEADLINE_KIND)
+            except BaseException:
+                live.abandon()
+                raise
             events = getattr(result, "events", ()) or ()
-            # Preserve actual SDK events for the ownership audit. This is
-            # observational evidence; it never generates a research action.
-            trace = self._workdir / ".rsi" / "harness_trajectory.jsonl"
-            trace.parent.mkdir(exist_ok=True)
-            with trace.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps({"event": "run_turn", "requester": "agent",
-                    "session_id": session_id, "engine": "dsh", "model": kwargs.get("model"),
-                    "provider": kwargs.get("provider") or "deepseek-official",
-                    "max_tokens": kwargs["max_tokens"], "api_protocol": protocol,
-                    "output_limit_parameter": parameter,
-                    "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}) + "\n")
-                for event in events:
-                    row = json.dumps({"event": "sdk_event", "session_id": session_id, "data": event}, ensure_ascii=False)
-                    if api_key:
-                        row = row.replace(api_key, "[REDACTED]")
-                    stream.write(row + "\n")
+            live.finish(events)
             text = getattr(result, "final_response", None) or ""
             finish = getattr(result, "finish_reason", None)
             if not text:
@@ -1602,6 +1618,10 @@ class PiHarness(CliHarnessGlue):
         folder = self._session_dir()
         return tuple(TraceSource(folder, path.name, f"native/pi-{path.name}")
                      for path in sorted(folder.glob("*.jsonl")))
+
+    def live_trace_sources(self, session_id: str) -> tuple:
+        """What runner.live_stream reads while a turn runs: Pi appends to its session files as it goes."""
+        return self.trace_sources(session_id)
 
     def _session_uuid(self, session_id: str | None, turn: int | None = None) -> str:
         """Pi's session id for an Agent session; per turn when continuation is off."""

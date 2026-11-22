@@ -191,7 +191,8 @@ def test_accepting_a_snapshot_needs_both_the_archive_and_its_record(tmp_path):
 
 
 @pytest.mark.parametrize("spec", [
-    AgentEvidenceSpec(native_trace="required", stream_interval_s=0),
+    # Both pulls off: the between-turn snapshot and the live chunks (tests/test_live_stream.py).
+    AgentEvidenceSpec(native_trace="required", stream_interval_s=0, live_stream_interval_s=0),
     AgentEvidenceSpec(native_trace="disabled", stream_interval_s=300),
 ])
 def test_no_streaming_thread_starts_when_this_run_does_not_stream(spec):

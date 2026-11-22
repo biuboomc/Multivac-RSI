@@ -280,17 +280,32 @@ def _at_rest_hooks(harness, *, session_id: str, workdir, evidence, sensitive):
     return hook
 
 
-def _with_snapshot_counts(report, hook):
+def _with_snapshot_counts(report, hook, *, live=None, harness=None):
     """Put the periodic snapshot's own counts on the session report.
 
     A failing snapshot is not a failing session, so this changes no ``stop``
     and no ``ok``; it only means the Host record can say that evidence was
-    being collected and was not arriving.
+    being collected and was not arriving. The live chunks' counts
+    (runner.live_stream) and DSH's events-file rewrites (runner.dsh_live_events)
+    travel the same way, for the same reason.
     """
+    report = dict(report)
     stats = getattr(hook, "snapshot_stats", None)
-    if not isinstance(stats, dict) or not stats.get("requested"):
-        return report
-    return {**dict(report), "trace_snapshots": dict(stats)}
+    if isinstance(stats, dict) and stats.get("requested"):
+        report["trace_snapshots"] = dict(stats)
+    if live is not None and live.stats.get("requested"):
+        report["live_stream"] = dict(live.stats)
+    rewrites = getattr(harness, "harness_events_rewrites", None) if harness is not None else None
+    if isinstance(rewrites, dict):
+        report["harness_events_rewrites"] = dict(rewrites)
+    return report
+
+
+def _live_stream(harness, *, session_id, workdir, evidence, sensitive, engine):
+    """The session's live chunks (runner.live_stream), started; one that cannot start is counted, not raised."""
+    from multivac_rsi.runner.live_stream import LiveStream
+    return LiveStream(harness, session_id=session_id, workdir=workdir, spec=evidence,
+                      secrets=sensitive, engine=engine).start()
 
 
 def _seconds(name: str, default: float) -> float:
@@ -512,10 +527,10 @@ def main(argv: list[str] | None = None) -> int:
                              stop="configuration_error", error=missing_agent_command()[1])
 
     from multivac_rsi.gate_relay import worker_tool_gate_transport
-    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, credential_values
     from contextlib import ExitStack
     try:
-        evidence = AgentEvidenceSpec.from_mapping(json.loads(os.environ.get(CONFIG_ENV, '{"native_trace":"disabled"}')))
+        evidence = AgentEvidenceSpec.from_worker_env(os.environ)
     except (TypeError, ValueError):
         return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
                              stop="evidence_configuration_error", error="evidence configuration is invalid")
@@ -607,6 +622,8 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
     from multivac_rsi.runner.turn_watch import watched
     harness = watched(harness, beat=heartbeat_writer(
         session_id=args.session_id, interval_s=int(_seconds("RSI_SESSION_HEARTBEAT_S", 60))))
+    live = _live_stream(harness, session_id=args.session_id, workdir=workdir, evidence=evidence,
+                        sensitive=sensitive, engine=caps.name)
     try:
         from multivac_rsi.initialization import load_opening_brief, prepare_turn_prompt, write_opening_brief
 
@@ -649,7 +666,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 driver_stall_activations=_retry_bound("RSI_DRIVER_STALL_ACTIVATIONS"),
             )
             ok = report.get("stop") == "lower_finished"
-            report = _with_snapshot_counts(report, _layer_snapshot)
+            report = _with_snapshot_counts(report, _layer_snapshot, live=live, harness=harness)
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         if iteration_raw:
@@ -723,7 +740,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     if not isinstance(selected, str) or not selected:
                         report = {**report, "session_stop": report["stop"], "stop": "selection_missing"}
                         ok = False
-            report = _with_snapshot_counts(report, _trace_snapshot)
+            report = _with_snapshot_counts(report, _trace_snapshot, live=live, harness=harness)
             print(json.dumps({"ok": ok, "harness": caps.name, **report}, ensure_ascii=False))
             return 0 if ok else 1
         result = harness.run_turn(prompt, session_id=args.session_id)
@@ -741,6 +758,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
         return 0 if result.status == "ok" else 1
     finally:
         pending_exception = sys.exc_info()[0] is not None
+        live.stop()
         harness.stop()
         checkpoint_failed = False
         # A session that never produced native data has nothing to export, and
@@ -823,9 +841,9 @@ def _export_native_trace_only(args, workdir) -> int:
     starts nothing -- no harness, no Gate, no model. It writes the same
     archive and receipt the session end does, so the same retention reads them.
     """
-    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV, credential_values
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, credential_values
     try:
-        evidence = AgentEvidenceSpec.from_mapping(json.loads(os.environ.get(CONFIG_ENV, '{"native_trace":"disabled"}')))
+        evidence = AgentEvidenceSpec.from_worker_env(os.environ)
         harness = load_harness(args.harness)
         caps = harness.capabilities()
         if evidence.native_trace == "disabled" or not getattr(caps, "native_trace_export", False):
