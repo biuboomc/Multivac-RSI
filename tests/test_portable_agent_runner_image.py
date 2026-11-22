@@ -183,7 +183,21 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: back from the registry, ``PREVIOUS_RUNNER`` 2026-11-05, the others
 #: 2026-11-03). The image's ``sh`` is dash, whose ``command -v`` answers for the
 #: first name only, so the 2026-11-15 measurement asked once per name.
-#: ``THE_RUNNER`` is the one build a deployment now names.
+#: ``THE_RUNNER`` was rebuilt on 2026-11-22 from trunk ``c5030408`` -- the first build whose
+#: wheel, commands and import are the renamed distribution -- and measured in the image as
+#: *pulled back* from the registry, not in the one left on the build host: five engines
+#: (claude 2.1.306, codex-cli 0.154.0, opencode 1.18.31, pi 0.85.1, and dsh, whose
+#: ``--version`` refuses without ``DSH_HOME`` and so proves only that it runs), the agent
+#: command gate passing, every old command absent, and 297 of 297 ``.py`` files identical to
+#: the wheel in the tree. Its inputs are recorded by content rather than by a commit, because
+#: ``vendor/`` is untracked and a commit says nothing about it: Dockerfile 86add95d7296b3e7,
+#: bwrap.codex-digest ca5934ceb9792cd0, entrypoint.sh 695600ac072af5c1, wheel 19048a234c1f08e6,
+#: and the vendored binaries claude 520bc6c1f40af466bd03, codex 3188814c35471432d412,
+#: node 8a22a371fd85aecf5411, opencode f9dab32248695e9ebd56, pi 2d640333392c9e8d9290,
+#: bwrap 01fb705f067bd5365b63.
+#:
+#: ``PRE_RENAME_RUNNER`` is the build it replaced, and the one a site value may still name
+#: while a deployment rebuilds and repoints: see ``CURRENT_RUNNERS``.
 #:
 #: ``PREVIOUS_RUNNER`` was the one runner until 2026-11-15. The build changed for
 #: Claude Code 2.1.306 and a wheel whose declared-api-limits bound charges
@@ -199,12 +213,14 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: it. ``PREVIOUS_RUNNER`` was the first build whose claude comes from the main
 #: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
 #: that one needs apt and the main build takes no network.
-THE_RUNNER = "14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+THE_RUNNER = "63dddabefe550fb69906c30984a2fd7d41d2b99d8eae80d80de6ca7098d41d9e"
+PRE_RENAME_RUNNER = "14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
 PREVIOUS_RUNNER = "f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
 DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    PRE_RENAME_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PREVIOUS_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     DERIVED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     RETIRED_RUNNER: frozenset({"codex", "dsh", "opencode", "pi"}),
@@ -253,6 +269,16 @@ RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
 #: ``RECOVERED_RUNNER`` is pinned bare in a task package and with the deployment's registry in
 #: front of it in a run configuration -- so each digest keeps a set of them.
 #:
+#: Asked of the registry on 2026-11-22, one ``docker manifest inspect`` per digest per candidate
+#: place, with a baseline arm for a digest known to be there: four of the five resolve in the
+#: old-name repository, and ``PRE_RENAME_RUNNER`` does not -- it answers *not found* there and
+#: resolves only in the deployment's user-images repository -- which is also where this
+#: deployment's own site value points it, measured the same day by asking the registry for that
+#: value's own reference. The entry that said otherwise had been true of nothing: this table and the
+#: files agreed with each other, and nothing in either had ever asked where the digest was
+#: pushed. That is the gap worth naming here -- the clause below compares files to this table
+#: and never this table to a registry, so both can be wrong together and stay green.
+#:
 #: Not "the repository name": that is only what this segment looks like where a deployment may
 #: keep one repository per image. This one may not. Measured on 2026-11-22, pushing a new
 #: repository here is refused outright (``denied: requested access to the resource is denied``,
@@ -260,8 +286,17 @@ RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
 #: with the image's name in the tag, is an ordinary way to write the same build -- and an outside
 #: deployment is likelier to be in that position than not. When a build is pushed that way, its
 #: segment is recorded here beside the others and nothing else has to change.
+#: The repository both of these builds were pushed to, and the tag each carries there. A digest
+#: resolves in a *repository*, so the repository alone is a complete reference and the site value
+#: on this deployment is written that way; a tag is one name for the same manifest, and the pages
+#: write that form. Both are recorded because both are written. Composed, never spelled out: the
+#: old name comes from the one module allowed to say it, the new one from the distribution's name.
+USER_IMAGES = "{site:user_images}"
+RUNNER_TAG_TODAY = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-c5030408"
+PRE_RENAME_TAG = USER_IMAGES + ":" + RUNNER_REPOSITORY + "-02fdd459"
 WHERE_EACH_RUNNER_LIVES = {
-    THE_RUNNER: frozenset({RUNNER_REPOSITORY}),
+    THE_RUNNER: frozenset({USER_IMAGES, RUNNER_TAG_TODAY}),
+    PRE_RENAME_RUNNER: frozenset({USER_IMAGES, PRE_RENAME_TAG}),
     PREVIOUS_RUNNER: frozenset({RUNNER_REPOSITORY}),
     DERIVED_RUNNER: frozenset({RUNNER_REPOSITORY}),
     RETIRED_RUNNER: frozenset({RUNNER_REPOSITORY}),
@@ -288,6 +323,29 @@ NOT_AN_IMAGE = {
     ("examples/sites/example.json", "0" * 64),
     ("tests/test_env_nail_delivery.py", "deadbeef"),
 }
+#: References measured to name a place that does not hold their digest. Enumerated with their
+#: exact counts rather than excused by a rule: one more is a new mistake, one fewer is a fix, and
+#: either way the number here has to move on purpose. Today there is one such pair -- the task
+#: packages (and one page) write the repository name alone in front of the build that was pushed
+#: to the user-images repository instead, so a lease that falls back to a package's
+#: ``default_image`` fails when it pulls. Five paths fall back that way (``services.py`` train,
+#: infer and env, ``verify.py``, and a script lease with no ``lease_images``), and none of them
+#: goes through ``assert_image_digest_pinned``, so nothing refuses it early: it surfaces as a
+#: lease turning FAILED. Rewriting these strings is a change of its own -- a package would have
+#: to carry ``{site:agent_runner_image}`` and have it bound at load -- so they are recorded here
+#: rather than quietly repointed at a digest whose place they also would not name.
+REFERENCES_THAT_RESOLVE_NOWHERE = {
+    (RUNNER_REPOSITORY, PRE_RENAME_RUNNER): 43,
+}
+#: And how many files hold them, so a count that stays level while the references move cannot
+#: pass unnoticed: 21 task packages and ``docs/DIRECT_SSH.md``.
+UNRESOLVABLE_FILES = 22
+#: The digests a deployment's site value may name right now: the build this checkout records and
+#: the one it replaced. A rebuild and the repointing of a site value are two steps by two
+#: different hands -- the value lives in a git-ignored profile, this constant in a tracked test
+#: -- so between them both are true, and a test that admitted only one would be red for whoever
+#: ran second. An older build is still caught: it is in neither.
+CURRENT_RUNNERS = frozenset({THE_RUNNER, PRE_RENAME_RUNNER})
 #: Runner references that are deliberately somebody else's -- a fixture standing for the image an
 #: outside deployment builds, which lives in their registry and not ours. Enumerated with their
 #: counts rather than matched away, so a reference to our runner cannot pass as a stranger.
@@ -462,9 +520,12 @@ def test_the_runner_a_profile_names_is_a_build_that_was_measured(profile: Path):
     assert digest in RUNNER_BUILDS, (
         f"{profile.name} names an agent-runner @sha256:{digest[:12]} that no entry in "
         "RUNNER_BUILDS records; run the image and record what it holds")
-    assert digest == THE_RUNNER, (
-        f"{profile.name} names an earlier runner @sha256:{digest[:12]}; the one "
-        f"build is @sha256:{THE_RUNNER[:12]}")
+    assert digest in CURRENT_RUNNERS, (
+        f"{profile.name} names @sha256:{digest[:12]}, which is neither the build this checkout "
+        f"records as current (@sha256:{THE_RUNNER[:12]}) nor the one it replaced "
+        f"(@sha256:{PRE_RENAME_RUNNER[:12]}). Those two are the only digests the window between "
+        "a rebuild and the repointing of this value may show; anything else is a configuration "
+        "left behind on an older build.")
 
 
 def _harness_blocks(obj, path: str = ""):
@@ -558,7 +619,9 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
         "a recorded build nobody wrote a place down for: %s"
         % sorted(set(RUNNER_BUILDS) - set(WHERE_EACH_RUNNER_LIVES)))
     moved, unrecorded, misspelt, strangers = [], [], [], {}
+    nowhere = {}
     ours = pairs = reached = unpinned = 0
+    nowhere_files = set()
     for relative, number, segment, digest in runner_references():
         mine = bool(OUR_RUNNER.search(segment))
         if mine:
@@ -585,8 +648,11 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
                     if recorded.startswith(digest)}
         if len(matching) == 1:
             reached += 1
-            places = next(iter(matching.values()))
-            if segment not in places:
+            recorded, places = next(iter(matching.items()))
+            if segment not in places and (segment, recorded) in REFERENCES_THAT_RESOLVE_NOWHERE:
+                nowhere[(segment, recorded)] = nowhere.get((segment, recorded), 0) + 1
+                nowhere_files.add(relative)
+            elif segment not in places:
                 moved.append(
                     "%s:%d writes %s@sha256:%s, and that digest is recorded at %s. A digest "
                     "resolves only where it was pushed, so this names no image: either record "
@@ -603,6 +669,13 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
     assert not unrecorded, "our runner pinned to a digest nobody recorded:\n" + "\n".join(unrecorded[:20])
     assert not misspelt, ("our runner written under a name nothing was pushed under:\n"
                           + "\n".join(misspelt[:20]))
+    assert nowhere == REFERENCES_THAT_RESOLVE_NOWHERE, (
+        "the references known to name a place that does not hold their digest have changed.\n"
+        "read: %s\nrecorded: %s\nOne more is a new mistake; one fewer is a fix -- either way move "
+        "the number on purpose." % (sorted(nowhere.items()), sorted(REFERENCES_THAT_RESOLVE_NOWHERE.items())))
+    assert len(nowhere_files) == UNRESOLVABLE_FILES, (
+        "%d files hold them, not the %d recorded: %s"
+        % (len(nowhere_files), UNRESOLVABLE_FILES, sorted(nowhere_files)[:24]))
     assert strangers == OTHER_PEOPLES_RUNNERS, (
         "a runner reference this test has not heard of: %s. If it is ours, spell the name the way "
         "legacy_identifiers does; if it belongs to an outside deployment, record it."
