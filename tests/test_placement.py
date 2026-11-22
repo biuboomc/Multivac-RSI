@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from multivac_rsi.child_runs import merge_overlay
 from multivac_rsi.compute.backend import BackendError
 from multivac_rsi.placement import (CARDED_FALLBACK, ZERO_CARD_ONLY, apply_placement, carded_fallback,
                                device_defaults, lower_patch, parse_placement)
@@ -167,8 +168,58 @@ def test_a_placement_fragment_reaches_a_layer_stacks_lower_run(tmp_path):
     assert evaluation(lower)["evaluator_compute"]["options"]["extra_submit_args"] == flag
 
 
+#: A committed configuration with a compute section of its own for the evaluation:
+#: a CPU solver task, whose solver and checker leases hold no card either.
+TWO_UNIT_EXAMPLE = ROOT / "examples/run_configs/iea37_wind_layout_configured.json"
+
+
+def _charged_groups(raw: dict) -> dict:
+    """What each rjob-backed unit of this configuration would be billed to."""
+    placed = apply_placement(json.loads(json.dumps(raw)))
+    return {"run": placed["compute"]["options"].get("charged_group"),
+            "evaluator": evaluation(placed)["evaluator_compute"]["options"].get("charged_group")}
+
+
+def test_the_zero_card_quota_fragment_reaches_the_evaluation_leases_too():
+    """The level a quota target is written at, with the old level as the control arm.
+
+    ``compute_zero_card_cpu_quota`` used to write its six fields as options of the
+    run's own ``compute``. That reaches one compute section, so on this example --
+    which has an ``evaluator_compute`` of its own -- the solver and the checker
+    leases kept the site default and queued, while the fragment's name said 0-card
+    leases had been routed. Measured on a real launch: 25 minutes queued.
+
+    So the fragment is a run-level ``placement`` now, and this test is two arms,
+    because an assertion only about the first arm would pass just as well on the
+    old shape for the run's own lease. The control arm is the old shape, built
+    here from the same six fields, and it has to **disagree** about the evaluator:
+    if it ever agrees, this test has stopped telling the two levels apart.
+    """
+    fragment = json.loads((FRAGMENTS / "compute_zero_card_cpu_quota.json").read_text(encoding="utf-8"))
+    assert list(fragment) == ["placement"], "this test is about the level this fragment writes at"
+    cpu_pool = fragment["placement"]["charged_group"]
+    base = json.loads(TWO_UNIT_EXAMPLE.read_text(encoding="utf-8"))
+    before = _charged_groups(base)
+    assert before == {"run": None, "evaluator": None}, (
+        "the example is supposed to name no quota target of its own, so that what this"
+        " test sees comes from the fragment: %r" % (before,))
+
+    reached = _charged_groups(merge_overlay(base, fragment))
+    assert reached == {"run": cpu_pool, "evaluator": cpu_pool}, (
+        "a run-level placement is supposed to reach every rjob-backed unit: %r" % (reached,))
+
+    # The control arm: the same fields one level down, which is what this was.
+    old_shape = {"compute": {"options": dict(fragment["placement"])}}
+    unreached = _charged_groups(merge_overlay(base, old_shape))
+    assert unreached["run"] == cpu_pool, "the old shape did reach the run's own lease"
+    assert unreached["evaluator"] is None, (
+        "the control arm reached the evaluator too, so this test cannot tell a run-level"
+        " placement from a compute option and proves nothing: %r" % (unreached,))
+
+
 def test_the_placement_fragments_say_placement_only():
-    for name in ("rjob_avoid_nodes", "rjob_avoid_failed_nodes", "rjob_cpu_shared_pool"):
+    for name in ("rjob_avoid_nodes", "rjob_avoid_failed_nodes", "rjob_cpu_shared_pool",
+                 "compute_zero_card_cpu_quota"):
         fragment = json.loads((FRAGMENTS / f"{name}.json").read_text(encoding="utf-8"))
         assert list(fragment) == ["placement"], name
         parse_placement(fragment["placement"])

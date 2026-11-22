@@ -318,15 +318,20 @@ does not set itself:
 ```
 
 That block is `examples/config_fragments/rjob_cpu_shared_pool.json`; add it with
-`--patch rjob_cpu_shared_pool`. **Which level you write it at matters more than
-it looks.** A run-level `placement` reaches every unit of the run — the top
-`compute`, an evaluation's `evaluator_compute`, a container compute, an inlined
-lower layer. The same fields written under `compute.options` reach that one
-compute section and nothing else, so on a configuration that has its own
-`evaluator_compute` they leave the solver and checker leases on the site default:
-exactly the leases that were stuck. Precedence is unit > run > site default, and
-the 0-card target is inherited **as a block** — a unit that names any of those
-fields keeps all of them its own.
+`--patch rjob_cpu_shared_pool`. `compute_zero_card_cpu_quota` is the same idea
+for a deployment that also wants its carded leases in a named GPU pool.
+
+**Which level you write it at matters more than it looks.** A run-level
+`placement` reaches every unit of the run — the top `compute`, an evaluation's
+`evaluator_compute`, a container compute, an inlined lower layer. The same
+fields written under `compute.options` reach that one compute section and nothing
+else, so on a configuration that has its own `evaluator_compute` they leave the
+solver and checker leases on the site default: exactly the leases that were
+stuck. Write a quota target as `placement`, not as a compute option — both
+fragments above now do, and `tests/test_config_fragments.py` keeps the exact list
+of the ones that still do not. Precedence is unit > run > site default, and the
+0-card target is inherited **as a block** — a unit that names any of those fields
+keeps all of them its own.
 [configured run entry](CONFIGURED_RUN_ENTRY.md#运行级-placement) has the whole
 field list and the layering rules; `src/multivac_rsi/placement.py` is the code.
 

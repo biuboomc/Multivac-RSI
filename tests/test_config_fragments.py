@@ -167,3 +167,45 @@ def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
                 f"{fragment.name} selects harness {harness!r} at {where} on an image recorded "
                 f"to hold none of {sorted(engine_binaries(harness))}; see RUNNER_BUILDS and "
                 "SOLVER_BUILDS in tests/test_portable_agent_runner_image.py")
+
+
+#: Fragments that still write a quota or node-selector field as an option of the
+#: run's own ``compute`` instead of as the run-level ``placement`` every unit
+#: inherits, with why each one was left. A fragment written that way reaches one
+#: compute section: on a configuration that has its own ``evaluator_compute``
+#: (every ``solver-checker`` task) the evaluation's leases stay on the site
+#: default, which is how ``compute_zero_card_cpu_quota`` came to claim it routed
+#: 0-card leases and leave the solver and checker behind.
+#:
+#: The set is **exact**, not a floor: moving one of these fails this test, which
+#: is the point -- the note here has to go when the reason does.
+PLACEMENT_AT_UNIT_LEVEL = {
+    "compute_shared_nodes_ready_1800": "coupled with ready_timeout_s, which is not a placement field,"
+                                       " so it cannot move as one file",
+    "rjob_split_cpu_gpu_pools": "the same six fields as compute_zero_card_cpu_quota and the same"
+                                " defect; nothing references it, and moving it was not in the batch"
+                                " that moved compute_zero_card_cpu_quota",
+}
+
+
+def test_only_the_named_fragments_write_a_placement_field_as_a_compute_option():
+    """The universe is the fragment directory, so a new one cannot join quietly.
+
+    Anchored at the directory rather than at a list of placement fragments: a
+    list says which of the files it names are right and nothing about the file
+    added tomorrow.
+    """
+    from multivac_rsi.placement import OPTION_FIELDS
+
+    found = {}
+    for fragment in fragments():
+        patches = json.loads(fragment.read_text(encoding="utf-8"))
+        for patch in ([patches] if isinstance(patches, dict) else patches):
+            options = ((patch.get("compute") or {}).get("options") or {})
+            leaked = sorted(set(options) & set(OPTION_FIELDS))
+            if leaked:
+                found.setdefault(fragment.stem, []).extend(leaked)
+    assert sorted(found) == sorted(PLACEMENT_AT_UNIT_LEVEL), (
+        "fragments writing a placement field as a compute option: %r. Write it under"
+        " `placement` so every unit inherits it, or add it to PLACEMENT_AT_UNIT_LEVEL"
+        " with the reason it cannot move." % (found,))
