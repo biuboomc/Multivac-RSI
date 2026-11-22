@@ -6,7 +6,12 @@
 # Install for a checkout:  scripts/install_git_hooks.sh
 # Repository with worktrees:  scripts/install_git_hooks.sh --vendor
 # Deliberate override:     git push --no-verify
-root=$(git rev-parse --show-toplevel) || exit 0
+root=$(git rev-parse --show-toplevel) || {
+    echo "push refused: this hook could not find the top of a checkout, so it can"
+    echo "read neither the tree nor the commits -- and not reading is not a clean"
+    echo "verdict. To push anyway: git push --no-verify"
+    exit 1
+}
 
 # The check that was installed beside this hook, before the one in the checkout:
 # a hook and its check are one unit, and the branch that happens to be checked
@@ -15,7 +20,15 @@ root=$(git rev-parse --show-toplevel) || exit 0
 # checked the working tree, and reported it clean.
 check="$(cd "$(dirname "$0")" && pwd)/../site_leak_check.py"
 [ -f "$check" ] || check="$root/scripts/site_leak_check.py"
-[ -f "$check" ] || exit 0
+if [ ! -f "$check" ]; then
+    echo "push refused: no site leak check was found beside this hook or in this"
+    echo "checkout, so nothing here can read the tree or the commits. A hook that"
+    echo "cannot check must not report a push clean. Install the hook with its check:"
+    echo "    scripts/install_git_hooks.sh --vendor   (a repository with worktrees)"
+    echo "    scripts/install_git_hooks.sh            (a plain checkout)"
+    echo "To push anyway: git push --no-verify"
+    exit 1
+fi
 if ! grep -q -- "--history" "$check"; then
     echo "push refused: $check predates the history check, so it would only look"
     echo "at the working tree -- and a clean tip still publishes the commits"
@@ -33,6 +46,12 @@ fi
 # against" and exited 0 over a tracked file carrying a site value -- while the
 # checkout's copy refused the same tree. Two copies that differ cannot both be right,
 # and the one that runs is the installed one, so they are required to be the same file.
+# A checkout that ships no check of its own is not a failure here, and must not
+# become one: --vendor exists so that a worktree on a branch from before the hook
+# still gets both files, and on such a branch there is simply nothing to compare
+# the installed copy with. The clause above has already run, and the installed
+# copy still reads this tree and these commits -- which is the whole point of
+# vendoring. Refusing here would turn the supported case into a blocked push.
 mine="$root/scripts/site_leak_check.py"
 if [ -f "$mine" ] && ! cmp -s "$check" "$mine"; then
     echo "push refused: the check installed beside this hook is not the one this"

@@ -432,6 +432,44 @@ def test_vendoring_the_hook_survives_a_branch_that_does_not_carry_it(tmp_path):
     output = refused.stderr + refused.stdout
     assert refused.returncode != 0, output
     assert "push refused" in output, output
+    # And refused for the leak, not for the comparison. This branch carries neither
+    # file, which is exactly the case --vendor exists for, so "this checkout ships no
+    # check" must never be what stops it: that would block the supported case.
+    assert "{site:NAME}" in output, (
+        "the refusal must name the leak, not a missing checkout copy:\n" + output)
+
+
+def test_the_hook_refuses_when_it_can_find_no_check_at_all(guarded):
+    """Not reading is not a clean verdict, and the hook used to exit 0 on it.
+
+    Two copies are looked for -- the one installed beside the hook, then the
+    checkout's -- and when neither existed the hook passed the push through
+    without reading a byte. A plain install puts the hook in the checkout, so
+    removing that one file leaves nothing for either to find, and the tree below
+    carries a value that every other test here is refused over.
+    """
+    leak = "the runs live under /srv/deployment-seventeen/rsi\n"
+    repo, remote = guarded(profile={"schema_version": "multivac_rsi.site.v1",
+                                    "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}},
+                           tracked={"docs/notes.md": leak})
+    checker = repo / "scripts/site_leak_check.py"
+    kept = checker.read_bytes()
+    checker.unlink()
+    refused = _push(repo, remote)
+    output = refused.stderr + refused.stdout
+    assert refused.returncode != 0, output
+    assert "no site leak check" in output, output
+    # It refused without having read: the value in the tree is never mentioned.
+    assert "deployment-seventeen" not in output, output
+    assert subprocess.run(["git", "-C", str(remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+    # The control: with the check back, the same push is refused over the value
+    # itself -- so what the arm above measured is the absence, not the leak.
+    checker.write_bytes(kept)
+    again = _push(repo, remote)
+    output = again.stderr + again.stdout
+    assert again.returncode != 0, output
+    assert "deployment-seventeen" in output, output
 
 
 def test_the_hook_refuses_rather_than_run_a_check_that_cannot_see_history(guarded):

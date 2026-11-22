@@ -13,6 +13,7 @@ reports is ``version`` in ``pyproject.toml``, and the two are checked to be the
 two different kinds of thing they are.
 """
 import re
+import subprocess
 from pathlib import Path
 
 import multivac_rsi
@@ -57,6 +58,22 @@ def test_the_console_banner_shows_the_product_name():
 #: string, and ``tests/test_one_cut_rename.py`` holds that one everywhere; this is the
 #: product's, which that test cannot see -- it is not the same spelling.
 OLDER_PRODUCT_NAME = "rsi-platform"
+#: Measured from the producer on 2026-11-22: tracked files whose name holds ``Dockerfile``, and
+#: the self-descriptions compared below. Floors, not totals -- a new image that labels itself is
+#: compared by the walk below instead of slipping past a hand-written list, and these only keep
+#: the walk from finding nothing. The plugins' own ``pyproject.toml`` descriptions (eight of
+#: them) are deliberately outside: each describes a plugin, not the product, so requiring the
+#: product's name in them would be wrong rather than strict.
+TRACKED_DOCKERFILES, SELF_DESCRIPTIONS = 18, 3
+
+
+def tracked_dockerfiles() -> list:
+    """Every tracked file whose name holds ``Dockerfile``, so the walk below is anchored on
+    what produces an image description rather than on a list somebody kept up to date."""
+    listing = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"],
+                             capture_output=True, text=True, check=True)
+    return sorted(name for name in filter(None, listing.stdout.split("\0"))
+                  if "Dockerfile" in name.rsplit("/", 1)[-1])
 
 
 def self_descriptions() -> dict:
@@ -70,18 +87,23 @@ def self_descriptions() -> dict:
     """
     readme = (REPO / "README.md").read_text(encoding="utf-8")
     pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
-    dockerfile = (REPO / "docker/agent-runner/Dockerfile").read_text(encoding="utf-8")
     hero = re.search(r'<img [^>]*\balt="([^"]*)"', readme)
     described = re.search(r'^description = "(.*)"$', pyproject, re.M)
-    labelled = re.search(r'^LABEL org\.opencontainers\.image\.description="(.*)"$', dockerfile, re.M)
     assert hero, "the README opens with no image carrying alt text"
     assert described, "pyproject declares no description for the distribution"
-    assert labelled, "the agent-runner image no longer labels its own description"
-    return {
-        "README.md": hero.group(1),
-        "pyproject.toml": described.group(1),
-        "docker/agent-runner/Dockerfile": labelled.group(1),
-    }
+    found = {"README.md": hero.group(1), "pyproject.toml": described.group(1)}
+    dockerfiles = tracked_dockerfiles()
+    assert len(dockerfiles) >= TRACKED_DOCKERFILES, (
+        "%d tracked Dockerfiles, fewer than the %d this walk was measured on: lower the floor "
+        "on purpose if one really went away" % (len(dockerfiles), TRACKED_DOCKERFILES))
+    for relative in dockerfiles:
+        labelled = re.search(r'^LABEL org\.opencontainers\.image\.description="(.*)"$',
+                             (REPO / relative).read_text(encoding="utf-8"), re.M)
+        if labelled:
+            found[relative] = labelled.group(1)
+    assert "docker/agent-runner/Dockerfile" in found, (
+        "the agent-runner image no longer labels its own description")
+    return found
 
 
 def test_every_place_the_product_describes_itself_names_it_the_one_way():
@@ -99,4 +121,6 @@ def test_every_place_the_product_describes_itself_names_it_the_one_way():
             "%s describes the product without naming it: %r" % (where, text))
         assert OLDER_PRODUCT_NAME not in text, (
             "%s still calls the product %r: %r" % (where, OLDER_PRODUCT_NAME, text))
-    assert len(descriptions) == 3, "self-descriptions compared: %s" % sorted(descriptions)
+    assert len(descriptions) >= SELF_DESCRIPTIONS, (
+        "self-descriptions compared: %s -- fewer than the %d measured, so this test is checking "
+        "less than it was written to check" % (sorted(descriptions), SELF_DESCRIPTIONS))
