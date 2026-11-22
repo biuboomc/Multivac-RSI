@@ -18,7 +18,7 @@
 FROM python:3.12-slim AS base
 
 LABEL org.opencontainers.image.title="multivac-rsi-agent-runner"
-LABEL org.opencontainers.image.description="Pluggable open-source harness runner for rsi-platform"
+LABEL org.opencontainers.image.description="Pluggable open-source harness runner for Multivac-RSI"
 # Stamp Host tip sha at rebuild (override: --build-arg RSI_TIP_SHA=$(git rev-parse --short HEAD))
 ARG RSI_TIP_SHA=unknown
 LABEL rsi.tip_sha=$RSI_TIP_SHA

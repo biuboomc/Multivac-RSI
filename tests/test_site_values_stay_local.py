@@ -204,6 +204,62 @@ def test_the_hook_lets_through_a_machine_that_records_no_site_values(guarded):
     assert _push(repo, remote).returncode != 0
 
 
+
+def test_the_hook_refuses_when_the_check_installed_beside_it_is_not_the_checkouts(tmp_path):
+    """The installed check is the one that runs, so a stale one passes everything.
+
+    This hook prefers the check installed beside it over the checkout's, because the
+    branch that happens to be checked out can be older than both -- and its only
+    freshness clause is that the installed copy mentions ``--history``. Measured on this
+    deployment on 2026-11-22: the copy installed on 2026-11-03 has ``--history`` and knows
+    none of the names the rename introduced, so with the old git-config key unset it
+    printed "no site profile ... nothing to compare against" and exited 0 over a tracked
+    file carrying a site value, while the checkout's copy refused the same tree.
+
+    Both arms are here, because a clause that refuses everything proves nothing: the two
+    trees below differ only in the copy installed beside the hook, and the verdict flips.
+    """
+    def install(repo: Path, checker: bytes) -> None:
+        """Put the hook and a check inside the git dir, as ``--vendor`` does."""
+        vendored = repo / ".git/site-hooks"
+        (vendored / "hooks").mkdir(parents=True, exist_ok=True)
+        (vendored / "hooks/pre-push").write_bytes(HOOK.read_bytes())
+        (vendored / "hooks/pre-push").chmod(0o755)
+        (vendored / "site_leak_check.py").write_bytes(checker)
+        subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath",
+                        str(vendored / "hooks")], check=True)
+
+    mine = (ROOT / "scripts/site_leak_check.py").read_bytes()
+    profile = {"schema_version": "multivac_rsi.site.v1",
+               "values": {"rsi_root": "/srv/deployment-seventeen/rsi"}}
+    clean = {"docs/notes.md": "the runs live under {site:rsi_root}\n",
+             "scripts/site_leak_check.py": mine.decode("utf-8")}
+
+    # The installed copy is the checkout's: a clean tree goes through, which is what
+    # makes the second arm's refusal about the copy and not about the tree.
+    same = _repo(tmp_path / "same", profile=profile, tracked=clean)
+    remote = tmp_path / "same-remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    install(same, mine)
+    allowed = _push(same, remote)
+    assert allowed.returncode == 0, allowed.stderr + allowed.stdout
+
+    # One byte apart -- and still carrying --history, so the older clause passes it.
+    stale = mine + b"\n# installed from an older checkout\n"
+    assert b"--history" in stale, "the arm's premise: the older clause cannot see this"
+    other = _repo(tmp_path / "other", profile=profile, tracked=clean)
+    other_remote = tmp_path / "other-remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(other_remote)], check=True)
+    install(other, stale)
+    refused = _push(other, other_remote)
+    said = refused.stderr + refused.stdout
+    assert refused.returncode != 0, said
+    assert "install_git_hooks.sh" in said and "not the one this" in said, said
+    assert subprocess.run(["git", "-C", str(other_remote), "rev-parse", "main"],
+                          capture_output=True).returncode != 0, "the push went through anyway"
+    # git's own override is still the way past, as it is for every other refusal here.
+    assert _push(other, other_remote, "--no-verify").returncode == 0
+
 def test_the_hook_refuses_when_a_deployments_profile_cannot_be_found(guarded):
     """Fail closed: a deployment whose profile went missing is not a clean tree.
 

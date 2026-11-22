@@ -26,6 +26,27 @@ if ! grep -q -- "--history" "$check"; then
     exit 1
 fi
 
+# And it must be the check this checkout ships. The clause above is one property of
+# one copy, and an old copy satisfies it: the one installed on this deployment on
+# 2026-11-03 has --history and knows none of the names the rename introduced, so with
+# the old git-config key unset it found no profile, printed "nothing to compare
+# against" and exited 0 over a tracked file carrying a site value -- while the
+# checkout's copy refused the same tree. Two copies that differ cannot both be right,
+# and the one that runs is the installed one, so they are required to be the same file.
+mine="$root/scripts/site_leak_check.py"
+if [ -f "$mine" ] && ! cmp -s "$check" "$mine"; then
+    echo "push refused: the check installed beside this hook is not the one this"
+    echo "checkout ships, and this hook runs the installed one. A copy that predates"
+    echo "a rename finds none of this machine's profile and reports every file clean;"
+    echo "the clause above cannot see that, because an old copy has --history too."
+    echo "Re-install the hook together with its check:"
+    echo "    scripts/install_git_hooks.sh --vendor   (a repository with worktrees)"
+    echo "    scripts/install_git_hooks.sh            (a plain checkout)"
+    echo "If instead this branch is older than the installed check -- the case the"
+    echo "preference above exists for -- read both and push with git push --no-verify."
+    exit 1
+fi
+
 # What this push would publish. git hands the hook one line per ref on stdin:
 # <local ref> <local sha> <remote ref> <remote sha>. A tip whose own files are
 # clean still publishes its history, so the commits are checked as well as the
