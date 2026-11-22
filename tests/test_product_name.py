@@ -1,6 +1,6 @@
 """The product name and the release name have one declaration each.
 
-``multivac_rsi`` is the Python package; **Multivac** is the product and the release
+``multivac_rsi`` is the Python package; **Multivac-RSI** is the product and the release
 name (AC001, AC002, ...) is declared once, as ``multivac_rsi.RELEASE_NAME``. They are different names on purpose, and the pass
 that renames the package is scheduled after the validation runs, so for now a
 reader meets both. This test exists because that is exactly the situation in
@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def test_the_product_and_the_release_have_one_declaration_each():
-    assert multivac_rsi.PRODUCT_NAME == "Multivac"
+    assert multivac_rsi.PRODUCT_NAME == "Multivac-RSI"
     assert multivac_rsi.RELEASE_NAME.startswith("AC") and multivac_rsi.RELEASE_NAME[2:].isdigit()
 
 

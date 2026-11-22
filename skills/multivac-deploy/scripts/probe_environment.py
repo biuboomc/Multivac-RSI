@@ -156,7 +156,7 @@ def recommend(observed):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--repo", default=None, help="a Multivac checkout to inspect")
+    parser.add_argument("--repo", default=None, help="a Multivac-RSI checkout to inspect")
     parser.add_argument("--runs-root", default=None,
                         help="the directory run directories would be written to")
     parser.add_argument("--egress-probe", action="store_true",

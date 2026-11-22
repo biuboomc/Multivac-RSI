@@ -172,7 +172,7 @@ OFFENDERS = [
      "An install also gives console scripts (`multivac-rsi-run`, `multivac-rsi-monitor`,\n"
      "`multivac_rsi`), which are the same entry points under different names.", 1),
     ("the skill's description, where the package is named first and the command second",
-     "description: Put a task onto Multivac (the research platform, Python package `multivac_rsi`)"
+     "description: Put a task onto Multivac-RSI (the research platform, Python package `multivac_rsi`)"
      " on compute the user already has. Use it when a `multivac_rsi` / `python3 -m multivac_rsi.*`"
      " command refuses and they need to know why.", 1),
 ]

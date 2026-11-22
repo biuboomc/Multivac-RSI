@@ -1323,7 +1323,7 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Multivac runs</title>
+<title>Multivac-RSI runs</title>
 <style>
 :root {
   /* The README's eight colours and no others: one dark theme, night under
@@ -1564,7 +1564,7 @@ ol.laps li { padding: 1px 0; border-bottom: 1px solid var(--grid); }
 </head>
 <body>
 <header>
-  <h1><span id="logo"></span>Multivac runs</h1>
+  <h1><span id="logo"></span>Multivac-RSI runs</h1>
   <nav>
     <button data-view="runs" aria-current="true">runs</button>
     <button data-view="tasks">tasks</button>

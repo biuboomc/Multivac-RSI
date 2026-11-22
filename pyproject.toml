@@ -3,13 +3,13 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# The product is Multivac and this development release is AC002; the Python
+# The product is Multivac-RSI and this development release is AC002; the Python
 # package stays "multivac_rsi". "version" below is the PEP 440 distribution version
 # a wheel reports and tooling resolves against -- the release name is
 # multivac_rsi.RELEASE_NAME in src/multivac_rsi/__init__.py, and is not a PEP 440 version.
 name = "multivac-rsi"
 version = "0.1.0"
-description = "Inner-loop agent-visible layer for an open-ended recursive self-improvement (RSI) research platform, with a pluggable compute compatibility layer."
+description = "Multivac-RSI: inner-loop agent-visible layer for an open-ended recursive self-improvement (RSI) research platform, with a pluggable compute compatibility layer."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

@@ -6,7 +6,7 @@ It was part of the README until 2026-11-21 and is kept as it was written.
 
 ## Names
 
-**Names**: the product is called **Multivac**, and development releases are numbered **AC001, AC002, …**.
+**Names**: the product is called **Multivac-RSI**, and development releases are numbered **AC001, AC002, …**.
 The Python package is still called `multivac_rsi` — `import multivac_rsi`, the distribution name, the `src/multivac_rsi/` directory and
 the prefix of the ten entry-point groups all stay as they are. Renaming the package is a separate pass (3568 occurrences
 carrying an import), scheduled after the validation runs, and not done in this release. The version a wheel reports is

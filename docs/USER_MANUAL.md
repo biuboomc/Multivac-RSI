@@ -1,7 +1,7 @@
 # User manual
 
 This page is for someone who has their **own compute** and their **own task**
-and wants both on Multivac. It is organised by what you do, in the order you do
+and wants both on Multivac-RSI. It is organised by what you do, in the order you do
 it, and every command on it was run on a clean checkout before it was written
 down.
 

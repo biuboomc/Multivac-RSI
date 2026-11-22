@@ -1,9 +1,9 @@
 ---
 name: multivac-deploy
-description: Put a task onto Multivac (the recursive-self-improvement research platform, Python package `multivac_rsi`) on compute the user already has. Use when someone wants to run their own task, benchmark, solver or model-improvement loop on this platform; to wire their machine, container host or cluster in as a compute backend; to turn a problem of theirs into a task package, evaluation and run configuration; or when a `multivac-rsi` / `python3 -m multivac_rsi.*` command refuses and they need to know why. Covers probing the environment, choosing or writing a backend, the site file, the task bundle, `--check`, a first run, and reading the result.
+description: Put a task onto Multivac-RSI (the recursive-self-improvement research platform, Python package `multivac_rsi`) on compute the user already has. Use when someone wants to run their own task, benchmark, solver or model-improvement loop on this platform; to wire their machine, container host or cluster in as a compute backend; to turn a problem of theirs into a task package, evaluation and run configuration; or when a `multivac-rsi` / `python3 -m multivac_rsi.*` command refuses and they need to know why. Covers probing the environment, choosing or writing a backend, the site file, the task bundle, `--check`, a first run, and reading the result.
 ---
 
-# Putting your task on Multivac
+# Putting your task on Multivac-RSI
 
 You are wiring someone else's task onto someone else's compute. The platform is
 a loop -- observe, change, experiment -- and what the loop does is described by
@@ -52,7 +52,7 @@ ls -d src/multivac_rsi/run_config.py README.md examples/run_configs
 ```
 
 Success: all three paths are echoed back. The package is `multivac_rsi`; the product
-is Multivac. (`-d` matters: without it `ls` prints the *contents* of
+is Multivac-RSI. (`-d` matters: without it `ls` prints the *contents* of
 `examples/run_configs`, which buries the answer in 90 filenames.)
 
 Every platform command in this skill is run from the checkout with

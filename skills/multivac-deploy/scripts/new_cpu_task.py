@@ -719,7 +719,7 @@ def main(argv=None) -> int:
     parser.add_argument("--output", required=True, type=Path,
                         help="bundle directory to write; must not exist")
     parser.add_argument("--repo", required=True, type=Path,
-                        help="the Multivac checkout the commands in NEXT_STEPS.md run from")
+                        help="the Multivac-RSI checkout the commands in NEXT_STEPS.md run from")
     parser.add_argument("--task-id", default="my-cpu-task",
                         help="lower-case id, used as package id, run id and session id")
     parser.add_argument("--title", default=None, help="one line naming the problem")
@@ -755,7 +755,7 @@ def main(argv=None) -> int:
         print("refusing to write into " + str(output) + ": it already exists", file=sys.stderr)
         return 2
     if not (args.repo / "src" / "multivac_rsi").is_dir():
-        print("--repo " + str(args.repo) + " is not a Multivac checkout"
+        print("--repo " + str(args.repo) + " is not a Multivac-RSI checkout"
               " (no src/multivac_rsi)", file=sys.stderr)
         return 2
     if args.task_id != args.task_id.lower().strip() or not args.task_id:

@@ -16,7 +16,7 @@ Two boundaries are enforced in code rather than by convention:
 The agent sees exactly one object: ``AgentContext`` (see ``multivac_rsi.agent``).
 Everything else in this package is host-side.
 
-The product is **Multivac** and this development release is **AC002**; the
+The product is **Multivac-RSI** and this development release is **AC002**; the
 Python package is and stays ``multivac_rsi``. See :data:`PRODUCT_NAME` and
 :data:`RELEASE_NAME`.
 """
@@ -25,7 +25,7 @@ Python package is and stays ``multivac_rsi``. See :data:`PRODUCT_NAME` and
 #: ``src/multivac_rsi/`` directory and the prefix of the ten entry-point groups all
 #: stay ``multivac_rsi``; renaming the package is a separate pass and is not this
 #: release.
-PRODUCT_NAME = "Multivac"
+PRODUCT_NAME = "Multivac-RSI"
 
 #: This development release. Releases are numbered AC001, AC002, ... (the ACs
 #: are Multivac's successors in Asimov). This is **not** a PEP 440 version and

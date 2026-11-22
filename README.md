@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac — 以一环，应万变 · One loop. Infinite forms. A ring with three stations: observe, change, experiment.">
+  <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac-RSI — 以一环，应万变 · One loop. Infinite forms. A ring with three stations: observe, change, experiment.">
 </p>
 
 <p align="center">
@@ -15,7 +15,7 @@
   <a href="#-documentation">Documentation</a>
 </p>
 
-Multivac runs one loop — **observe, change, experiment** — and lets you describe a whole piece of research as a single
+Multivac-RSI runs one loop — **observe, change, experiment** — and lets you describe a whole piece of research as a single
 configuration: the task, the model, how it is scored, what is being improved, and the compute behind it. The **Agent**
 owns the research: what to change, what compute to ask for, when to evaluate, which candidate to deliver. The **Host**
 owns the boundaries: permissions, budgets, the fixed evaluation, the audit trail.
@@ -197,4 +197,4 @@ lm-evaluation-harness, Inspect AI, vLLM, SGLang and LlamaFactory for evaluation,
 MIT, see [LICENSE](LICENSE). The external datasets and checkers a task package references follow their own licences;
 see each task package's README.
 
-<sub>The product is <b>Multivac</b>; releases are numbered AC001, AC002, … while a wheel still reports version <code>0.1.0</code>; the Python package is <code>multivac_rsi</code>.</sub>
+<sub>The product is <b>Multivac-RSI</b>; releases are numbered AC001, AC002, … while a wheel still reports version <code>0.1.0</code>; the Python package is <code>multivac_rsi</code>.</sub>

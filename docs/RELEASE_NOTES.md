@@ -1,6 +1,6 @@
-# Multivac 发布说明
+# Multivac-RSI 发布说明
 
-产品叫 **Multivac**，开发版本按 **AC001、AC002……** 编号；这一版是 **AC002**。
+产品叫 **Multivac-RSI**，开发版本按 **AC001、AC002……** 编号；这一版是 **AC002**。
 AC002 发布之后，Python 包一刀切改名为 `multivac_rsi`（import 名、`src/multivac_rsi/`
 目录、entry-point 前缀），发行包和命令是 `multivac-rsi`；旧名没有任何转发，
 要改什么见[迁移页](MIGRATION_MULTIVAC_RSI.md)。下面 AC002 和 AC001 两节是**发布当时**
