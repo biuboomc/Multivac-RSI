@@ -304,7 +304,7 @@
       "adapter": "pinned_program",
       "algorithm": "lora_sft",
       "program": "{config_dir}/../../programs/lora_sft_chat.py",
-      "program_sha256": "831e59403b65973dc781423b520cf967410ad9ace10a01ae63b5cb118f16f3c9",
+      "program_sha256": "6de4926e31869e378f549a7d94d11e04950055d5cb8635bbf9b00a178f3fed6a",
       "python": "python3",
       "lease": {
         "image": "{site:user_images}@sha256:b5c0df1df2ec55da8f312d0872bbd04bfcfdf9c99be77e736a40abf618f5578a",
