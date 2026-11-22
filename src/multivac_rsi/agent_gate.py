@@ -28,7 +28,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from multivac_rsi import gate_ops
+from multivac_rsi import event_outcome, gate_ops
 
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi.compatibility import CompatibilityView
@@ -226,6 +226,9 @@ class AgentGateHandler:
                                                       {key: value for key, value in req.items() if key != "op"}))
                 except LoopSessionError as error:
                     return _err(error, typ="LoopSessionError", code=error.code)
+        if self._loop_action is None and op.startswith("loop.") and op.split(".", 1)[1] in gate_ops.LOOP:
+            # A run with no configured loop: the operation exists, there is just nothing here to answer it.
+            return _err(ValueError("this run has no configured loop"), typ="LoopSessionError", code="not_configured")
         if op in gate_ops.EVAL:
             try:
                 return self._op_eval(op, req)
@@ -817,6 +820,7 @@ class AgentGateServer:
         path = req.get("path")
         if path:
             row["path"] = str(path)[:200]
+        answer: dict[str, Any] = {"ok": row["ok"]}
         if isinstance(resp, Mapping) and not resp.get("ok"):
             err = resp.get("error") or {}
             if isinstance(err, Mapping):
@@ -824,6 +828,15 @@ class AgentGateServer:
                 msg = err.get("message")
                 if msg:
                     row["error"] = str(msg)[:240]
+                answer.update(error=str(msg or ""), code=err.get("code"))
+        if isinstance(resp, Mapping) and isinstance(resp.get("result"), Mapping):
+            for key in ("status", "observation_timed_out", "timed_out"):
+                if key in resp["result"]:
+                    answer[key] = resp["result"][key]
+        # What came of the call, from the whole answer (docs/ACTIVITY.md); the trajectory gets the same.
+        outcome = event_outcome.classify(op, answer)
+        if outcome is not None:
+            row["outcome"] = outcome
         # Optional lease.entry fingerprint (never keys / private material).
         if isinstance(resp, Mapping) and resp.get("ok"):
             result = resp.get("result")
@@ -878,6 +891,7 @@ class AgentGateServer:
             argv=req.get("argv"),
             exit_code=exit_code,
             timed_out=timed_out,
+            outcome=row.get("outcome"),
         )
 
     def start(self) -> Path:

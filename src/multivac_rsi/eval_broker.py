@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from multivac_rsi import event_outcome
 from multivac_rsi.artifacts import CANDIDATE_SNAPSHOT_EXCLUDES
 from multivac_rsi.compute.lease import LeaseRejected, Requester
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
@@ -2966,12 +2967,12 @@ class EvalBroker:
                 self.monitor.note_gate('last_result',ok=True,status='pending')
                 return {'status':'pending','attempt_ids':pending,'feedback_read':False,
                         'next_operation':'eval.wait'}
-            self.monitor.note_gate("last_result", ok=False, error="no eval result in this session")
+            self.monitor.note_gate("last_result", ok=False, error=event_outcome.NO_EVAL_RESULT)
             references=sorted(self._reference_attempts.values())
             # Reference scores are not attempt feedback; point at where they are reported.
             hint=("; reference metrics are reported by eval.status for attempt_id "+", ".join(references)
                   if references else "")
-            raise EvalBrokerError("no eval result in this session"+hint, "policy")
+            raise EvalBrokerError(event_outcome.NO_EVAL_RESULT+hint, "policy")
         self._saw_last_result = True
         snap = dict(self._last_result)
         self._persist_state()

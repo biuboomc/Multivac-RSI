@@ -37,6 +37,7 @@ python -m multivac_rsi.activity <运行根目录> --survey           # 把根目
 | `input` | 工具的全部参数（JSON 文本），只在比 `target` 多说了东西时才有 |
 | `started_at` / `ended_at` / `duration_s` | 起、止（UTC，毫秒）、秒数 |
 | `status` / `exit_code` / `error` | `ok` / `failed` / `denied` / `open`（读到的范围内还没结束）/ `orphan`（有结果、没人发起）；退出码；出错时的头一段话 |
+| `outcome` / `outcome_word` | 只有 `gate` 和 `loop_step` 行有：写入方记下的结果（六个取值之一，见下文[「失败」和「没有 / 在等 / 被停止」](#失败和没有--在等--被停止一套口径)），和界面显示的那个词；改动之前写的记录没有 `outcome`，词按下文的回退规则给 |
 | `output` | 工具回的话（`tool`）或 Agent 说的话、明文思考（`agent_text`）：`{"text", "chars", "cut"}`；别的类、还没结束的调用是 `null`。`chars` 是原文长度，`cut` 说显示的是不是全文 |
 | `tokens` | 只有 `model_turn` 有：`input`（没走缓存的输入）、`cached`、`cache_write`、`output`（含推理）、`reasoning`、`total` |
 | `where` | 在循环的哪里：`round`、`position`、`step`、`attempt_id`，以及 **`how_known`** |
@@ -247,6 +248,32 @@ pi 没有错块，但它被判未知的也最多（约三分之一）；codex �
 - **规则下次重新测量时一并处理的清单：**
   1. 上面四条死条目；
   2. `v3:handoff` 范围过宽：凡写交接文件的调用一律变未知（`notes/infer-round3-report-20261121.md:241`）。
+
+## 「失败」和「没有 / 在等 / 被停止」：一套口径
+
+轨迹事件（`monitor_trajectory.jsonl`）和 Gate 审计（`gate_audit.jsonl`）原来只有一个布尔 `ok`，读的人把 `ok: false` 一律当成失败。
+现在写入方在写下这条记录的时候，用同一个分类函数（`multivac_rsi.event_outcome.classify`）判断结果，存成 `outcome`，放在 `ok` 旁边；`ok` 原样保留。
+读的一方（网页、终端、`runs` 列表、值守）只读存下来的 `outcome`，不在读的时候再分类一次——读时现场补出来的就不是写入方当时知道的了。
+
+| `outcome` | 含义 | 界面上的词 | 例子 |
+|---|---|---|---|
+| `ok` | 做成了 | done | 评测出分 |
+| `failed` | 尝试了，但因为错误没做成，原因在系统或这次操作本身 | failed（Gate 拒绝 Host 专用操作时是 refused，后接 Gate 的原话） | 异常、非零退出、上游 5xx、拒答、各类 `*_error` 停止 |
+| `none` | 要的东西还不存在，或者本来就不会有 | not yet | `no eval result in this session`；没配置的部分（错误码 `not_configured`，例如单层运行里的 `layer.describe`、没有配置循环时的 `loop.describe`） |
+| `waiting` | 事情在进行，调用在它完成之前返回了 | waiting | `eval.wait` 超时返回（`observation_timed_out`）、`last_result` 的 status 是 pending |
+| `stopped` | 有意结束：操作者停止，或者到了预先设定的上限 | stopped (operator) / stopped (limit) | `controller_stop`、`operator_stop`、`controller_signal`；`max_turns`、`session_time`、`wall_time`、`budget_exhausted`、`process_timeout` |
+| `skipped` | 可选的步骤没有做，或者没有东西可做 | not kept (optional) | `mode: optional` 的证据从未产生（没有写过保留回执） |
+
+**边界（值守和外部读者按这一条读）：**
+- `mode: required` 的证据没有保留，仍然是 `failed`。
+- `mode: optional` 的证据，只有在「产生了，但取回或校验出错」时才是 `failed`；单纯「从未产生」是 `skipped`。
+- 会话结束（`agent_session_end`）记成 `ok: false` 时，按 `stop_reason` 分类；会话可能写下的每一个停止名在 `event_outcome.STOP_OUTCOMES` 里都有一类，测试从写入方（runner、会话包装、控制器）枚举这些名字，不从这张表自己枚举。
+
+- 有的事件把 `ok` 当提示旗用，不是结果：今天知道的只有 `agent_iteration_budget`（运行收窄了任务包声明的迭代预算时记 `ok: false`）。这类事件列在 `event_outcome.NOTICE_EVENTS`，没有 `outcome`。别的事件 `ok: false` 而上面几条都对不上时，默认是 `failed`。
+
+**旧运行。** 改动之前写的记录没有 `outcome`。界面退回按 `ok` 显示：`ok: true` 显示 done；`ok: false` 显示「unclassified (old record)」加原来的 `error` / `reason` 原文，不显示成失败，也不在读取时现场套分类函数去补。
+
+界面上的词只在 `event_outcome.WORDS` 一处；活动行带着 `outcome_word`，网页和终端显示的是同一个词。
 
 ## 给一直开着的页面：按稳定编号只取变化（`multivac_rsi.activity.feed`）
 

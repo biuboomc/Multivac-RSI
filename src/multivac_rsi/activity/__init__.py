@@ -43,6 +43,7 @@ from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
+from multivac_rsi import event_outcome
 from multivac_rsi.activity import block_inputs, gate_places, inferred, native
 from multivac_rsi.redaction import (ADDRESS_CLASS, KEY_BLOCK_CLASS, TOKEN_SHAPE_CLASS, SiteAddresses, machine_site_addresses,
                                shown, shown_arguments)
@@ -245,7 +246,8 @@ class _Reading:
 
     def add(self, kind: str, name: str, *, at, started=None, ended=None, status=None, who=None,
             engine=None, model=None, generation=None, target=None, target_kind=None, input=None,
-            exit_code=None, error=None, tokens=None, source=None, where=None, output=None) -> dict:
+            exit_code=None, error=None, tokens=None, source=None, where=None, output=None, outcome=None,
+            outcome_word=None) -> dict:
         duration = (round(ended - started, 3) if isinstance(started, (int, float)) and isinstance(ended, (int, float))
                     else None)
         place = {"round": None, "position": None, "step": None, "phase": None, "attempt_id": None,
@@ -259,6 +261,7 @@ class _Reading:
             "input": self.arguments(input, kind),
             "started_at": instant(started), "ended_at": instant(ended), "duration_s": duration,
             "status": status, "exit_code": exit_code, "error": self.text(error, ERROR_LIMIT, kind),
+            "outcome": outcome if outcome in event_outcome.VALUES else None, "outcome_word": outcome_word,
             "output": self.output(output, kind),
             "tokens": tokens, "source": source or {},
         }
@@ -421,7 +424,8 @@ def _read_gate(reading: _Reading) -> int:
             where.update({"position": block, "how_known": DEFINED})
         reading.add(GATE, op, at=at, started=at, status=status,
                     who=str(record.get("requester") or "") or None, target=about, target_kind="details",
-                    error=error, where=where, source={"file": rel, "line": line})
+                    error=error, where=where, source={"file": rel, "line": line}, outcome=record.get("outcome"),
+                    outcome_word=event_outcome.word(record, refused=gate_places.refused(op)))
         count += 1
     if bad["line"]:
         reading.skipped(rel, "%d lines are not JSON objects" % bad["line"])
@@ -512,7 +516,8 @@ def _read_loop(reading: _Reading) -> tuple[int, list]:
                     error=record.get("error") if failed else None,
                     where={"round": named["round"], "position": named["position"], "step": step,
                            "attempt_id": record.get("attempt_id") or None, "how_known": RECORDED},
-                    source={"file": rel, "line": line})
+                    source={"file": rel, "line": line}, outcome=record.get("outcome"),
+                    outcome_word=event_outcome.word(record) if "ok" in record else None)
         if started is not None:
             spans.append({"started": started, "ended": ended, "step": step, "nested": named["nested"], **named})
         count += 1

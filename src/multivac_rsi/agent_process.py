@@ -21,7 +21,7 @@ from multivac_rsi.agent_driver import AgentDriverSpec, driver_env
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, CONFIG_ENV
 from multivac_rsi.runner.session_liveness import SCHEMA as HEARTBEAT_SCHEMA
-from multivac_rsi import legacy_identifiers
+from multivac_rsi import event_outcome, legacy_identifiers
 
 DRIVER_CREDENTIAL_ENV = "RSI_AGENT_DRIVER_API_KEY"
 
@@ -397,7 +397,7 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
         # completes either way.
         native = {"mode": spec.evidence.native_trace,
                   **dict(trace or {"ok": False, "retained": False,
-                                   "reason": "no native trace retention receipt was written"})}
+                                   "reason": event_outcome.NEVER_PRODUCED[0]})}
         # What the periodic snapshot has been doing. The session counts it
         # (``runner.trace_evidence.snapshot_writer``) because ``at_rest``
         # discards the writer's answer; without this a snapshot failing every
@@ -446,7 +446,7 @@ def finish_session(journal, evidence: Path, spec: AgentProcessSpec, report: Mapp
         from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE
         retained = {"mode": spec.evidence.native_checkpoint,
                     **dict(checkpoint or {"ok": False, "retained": False,
-                                          "reason": "no native checkpoint retention receipt was written"})}
+                                          "reason": event_outcome.NEVER_PRODUCED[1]})}
         not_applicable = retained.get("status") == CHECKPOINT_NOT_APPLICABLE
         if spec.evidence.native_checkpoint == "required" and retained.get("retained") is not True:
             if _no_native_session(report, retained) and not trace_failed:

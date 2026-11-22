@@ -675,7 +675,7 @@ def test_rows_are_in_time_order_numbered_and_all_of_one_shape(tmp_path):
     assert all(moments) and moments == sorted(moments)
     fields = {"schema", "seq", "run", "layer", "generation", "where", "who", "engine", "model", "kind", "name",
               "target", "target_kind", "input", "started_at", "ended_at", "duration_s", "status", "exit_code",
-              "error", "output", "tokens", "source"}
+              "error", "outcome", "outcome_word", "output", "tokens", "source"}
     assert all(set(row) == fields for row in rows)
     assert {row["schema"] for row in rows} == {"multivac_rsi.activity.v1"} == {answer["schema"]}
     assert {row["kind"] for row in rows} <= set(activity.KINDS)

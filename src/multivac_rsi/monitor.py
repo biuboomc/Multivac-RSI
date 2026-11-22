@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
-from multivac_rsi import legacy_identifiers
+from multivac_rsi import event_outcome, legacy_identifiers
 
 
 class MonitorDecision(str, enum.Enum):
@@ -799,6 +799,14 @@ class TrajectoryJournal:
                 text = _redact(str(val), 120)
                 if text:
                     row[key] = text
+        # What came of it, classified once, here, by the writer (docs/ACTIVITY.md); a caller that knows
+        # better (the gate, from the whole answer) passes ``outcome`` itself.
+        if row.get("outcome") not in event_outcome.VALUES:
+            row.pop("outcome", None)
+            outcome = event_outcome.classify(str(event), {**row, **{key: fields[key] for key in (
+                "observation_timed_out", "timed_out") if isinstance(fields.get(key), bool)}})
+            if outcome is not None:
+                row["outcome"] = outcome
         line = json.dumps(row, ensure_ascii=False) + "\n"
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -828,7 +836,10 @@ class TrajectoryJournal:
         for row in self.load():
             bits = [row.get("ts", ""), row.get("event", "")]
             if "ok" in row:
-                bits.append("ok" if row["ok"] else "FAIL")
+                # A recorded outcome that is neither done nor failed says what it was instead.
+                outcome = row.get("outcome")
+                bits.append(outcome if outcome in (event_outcome.NONE, event_outcome.WAITING, event_outcome.STOPPED,
+                                                   event_outcome.SKIPPED) else "ok" if row["ok"] else "FAIL")
             if IMPROVEMENT_KEY not in row and IMPROVEMENT_KEY_LEGACY in row:
                 # A row written before the rename. Its value is the same
                 # improvement verdict, so it renders under the name that says

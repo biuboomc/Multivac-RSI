@@ -187,6 +187,7 @@ conv.apply({ gen: 1, full: true, removed: [], inferred: {}, rows_upsert: [
   { id: "g1", row: { kind: "gate", name: "eval.wait", started_at: "2026-11-22T06:04:10Z", status: "ok",
                      where: { position: "observe", how_known: "defined" } } },
   { id: "g2", row: { kind: "gate", name: "eval.score", started_at: "2026-11-22T06:04:11Z", status: "denied",
+                     outcome: "failed", outcome_word: "refused",
                      error: "LeaseRejected: agent gate refuses sealed eval op 'eval.score'; Host-only (multivac_rsi.heval)",
                      where: {} } }] });
 const row = id => stream.children.find(e => e.dataset.id === id);

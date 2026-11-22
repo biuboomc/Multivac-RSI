@@ -343,8 +343,10 @@
         const line = html("div", "host row");
         line.dataset.id = id; line.dataset.block = place.block || "";
         if (place.how_known === "defined") line.title = "platform operation · by definition";
-        // A refusal is shown with the gate's own words, never as a failure of the operation.
-        const ended = row.status === "denied" ? "refused" + (row.error ? ": " + row.error : "") : outcome(row);
+        // What came of it, in the word the server chose (multivac_rsi.event_outcome): a refusal with the gate's own
+        // words, an answer not there yet, a wait, an old record never classified -- never "failed" unless it was.
+        const word = row.outcome_word && row.outcome_word !== "done" ? row.outcome_word : null;
+        const ended = word ? word + (row.error ? ": " + row.error : "") : outcome(row);
         html("span", null, line, (kind === "gate" ? "gate · " + row.name : "platform ran") + (row.target ? " · " + row.target : "")
              + (place.how_known === "defined" ? " · " + place.block + " (by definition)" : "")
              + (ended ? " · " + ended : "") + " · " + clock(row.started_at));

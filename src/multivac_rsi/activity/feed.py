@@ -46,6 +46,7 @@ from pathlib import Path
 
 from multivac_rsi.activity import (AGENT_TEXT, ARCHIVES, GATE, GENERATION_TRACE_DIRS, PLATFORM_CMD, TOOL, TRACE_DIRS,
                               instant, read_run)
+from multivac_rsi import event_outcome
 from multivac_rsi.activity.__main__ import folded
 from multivac_rsi.activity.inferred import UNKNOWN
 from multivac_rsi.activity.native import TEXT
@@ -138,7 +139,10 @@ def said(row: dict) -> str | None:
         text = (row.get("output") or {}).get("text")
         return _cut(first_sentence(text)) if text else None
     if kind == GATE:
-        return _cut(" ".join(part for part in ("gate", row.get("name"), row.get("target")) if part))
+        # What came of it, in the one word both views use (multivac_rsi.event_outcome.WORDS); "done" goes unsaid.
+        ended = row.get("outcome_word") if row.get("outcome_word") != event_outcome.WORDS[event_outcome.OK] else None
+        return _cut(" ".join(part for part in ("gate", row.get("name"), row.get("target"),
+                                                "· " + ended if ended else None) if part))
     if kind == PLATFORM_CMD:
         return _cut(" ".join(part for part in ("platform ran", row.get("target")) if part))
     return None
