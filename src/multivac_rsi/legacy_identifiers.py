@@ -205,8 +205,11 @@ ENVIRONMENT: dict[str, str] = {
 #: The one of them that names the site profile (what ``find_profiles`` looks at).
 SITE_PROFILE_VARIABLES: tuple[str, ...] = ("RSIPLAT_SITE_PROFILE",)
 
-#: The documents that say what a run directory was launched as.
-_RUN_RECORDS = ("control/run_config.json", "control/authority.json")
+#: The documents that say what a run directory was launched as. ``control/`` came later, so the
+#: older runs keep the configuration at the top level -- two of the 399 on this deployment's runs
+#: root do, and they are the oldest ones there. An authority document was never written at the top
+#: level, so none is looked for there: that path would be one nothing ever created.
+_RUN_RECORDS = ("control/run_config.json", "control/authority.json", "run_config.json")
 
 
 def current(identifier):

@@ -298,6 +298,32 @@ def test_a_run_from_before_the_rename_is_recognised_by_what_its_launch_froze(tmp
         legacy.refuse_run_from_before_rename(old_run(tmp_path, "another"), "do anything to that run")
 
 
+def test_a_run_whose_configuration_sits_where_the_older_layout_left_it_is_recognised(tmp_path):
+    """``control/`` came later, and the runs from before it read as runs this code may drive.
+
+    Measured on this deployment's runs root: 399 run directories, 331 with the pair above, and
+    two -- r18-repro-20261103a and r18-repro-20261103b -- holding nothing but a top-level
+    ``run_config.json`` under an old schema identifier. They are the oldest runs there, which
+    makes them the ones the refusal exists for, and the only ones it passed over: a controller
+    asked to resume one would have loaded a configuration naming modules that no longer exist.
+
+    Only the configuration is looked for at the top level. No directory in that root carries an
+    authority document there, so a second name would be a path nothing ever wrote.
+    """
+    older = tmp_path / "r18-repro"
+    older.mkdir()
+    (older / "run_config.json").write_text(
+        json.dumps({"schema_version": "rsiplat.run_config.v1", "run_dir": str(older)}), encoding="utf-8")
+    assert legacy.run_predates_rename(older)
+    with pytest.raises(legacy.RunPredatesRename, match="docs/MIGRATION_MULTIVAC_RSI.md"):
+        legacy.refuse_run_from_before_rename(older, "resume that run")
+    newer = tmp_path / "same-layout-new-name"
+    newer.mkdir()
+    (newer / "run_config.json").write_text(
+        json.dumps({"schema_version": "multivac_rsi.run_config.v1"}), encoding="utf-8")
+    assert not legacy.run_predates_rename(newer)
+
+
 def test_a_controller_does_not_start_on_or_take_over_a_run_from_before_the_rename(tmp_path):
     from multivac_rsi.run_takeover import claim_ownership
     run = old_run(tmp_path)
