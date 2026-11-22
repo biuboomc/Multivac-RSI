@@ -327,6 +327,8 @@ class _Stack:
         assert self.coordinators[3].finished
         # A layer's ``finished`` is set a moment before its history says so, and the fake run above reads
         # the attribute, so L3 can end before L2's last write. Each coordinator thread ends after that write.
+        # The joins have a budget of their own: sharing the wait's, an L3 that finished late left them none.
+        deadline = time.monotonic() + timeout
         for coordinator in self.coordinators.values():
             coordinator._thread.join(max(0.0, deadline - time.monotonic()))
             assert not coordinator._thread.is_alive()
@@ -2050,3 +2052,147 @@ def test_a_history_snapshot_from_before_the_layer_finished_never_lands_after_it(
         history = json.loads(path.read_text(encoding="utf-8"))
         assert history["finished"] is True, path
         assert [activation["id"] for activation in history["activations"]] == ["a001"], path
+
+
+def _with_initial_version(coordinator):
+    """The record of a v000 harness, as the coordinator's start writes it, so an activation can open."""
+    version = coordinator.versions.root / "v000"
+    version.mkdir(parents=True, exist_ok=True)
+    (version / "AGENTS.md").write_text("x", encoding="utf-8")
+    with coordinator.versions.log.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"schema_version": 1, "version": "v000", "round": 0, "kind": "initial", "note": "n",
+                                 "author": "config", "files": [], "sha256": "0", "parent": None, "at": 0.0}) + "\n")
+    coordinator._brief = lambda act, updates: "b"
+    coordinator.current = None
+
+
+def test_no_other_writer_lands_between_an_activations_history_and_its_publication(tmp_path, monkeypatch):
+    """``_activate`` writes history.json with the new activation in it, then publishes the activation, and
+    holds the history lock across both. Without that outer lock (the history write locking only itself) a
+    second writer's snapshot -- taken while nothing is open yet -- lands after the activation's, and the
+    file says no activation is open while the Agent is working in one, until the next boundary writes.
+
+    Pinned, not waited for: the opener is held between its write and its publication, a second writer is let
+    at the file there, and the opener is released only after that writer has asked for the lock and had
+    half a second to finish (it finishes in milliseconds when nothing stops it).
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    _with_initial_version(coordinator)
+    real_write = coordinator._write_history
+    in_window, go, stale_asked = threading.Event(), threading.Event(), threading.Event()
+
+    def write_then_hold(current=None):
+        real_write(current=current)
+        if current is not None and threading.current_thread().name == "opener" and not in_window.is_set():
+            in_window.set()
+            assert go.wait(10), "the opener was never let go"
+
+    monkeypatch.setattr(coordinator, "_write_history", write_then_hold)
+    coordinator._history_lock = _EnteredBy(coordinator._history_lock, "stale", stale_asked)
+    opener = threading.Thread(target=coordinator._activate, args=(1, "round"), name="opener", daemon=True)
+    stale = threading.Thread(target=real_write, name="stale", daemon=True)
+    try:
+        opener.start()
+        assert in_window.wait(10), "the opener never wrote the activation's history"
+        stale.start()
+        assert stale_asked.wait(10), "the second writer never asked for the history lock"
+        stale.join(0.5)
+        got_in = not stale.is_alive()
+        go.set()
+        deadline = time.monotonic() + 10
+        while coordinator.open_activation() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        stale.join(10)
+        assert not stale.is_alive()
+        assert not got_in, "a second writer wrote history.json between an activation's history and its publication"
+        assert coordinator.open_activation()["id"] == "a001"
+        for path in (coordinator.root / "history.json", coordinator.workspace / "layer/history.json"):
+            history = json.loads(path.read_text(encoding="utf-8"))
+            assert (history["open_activation"] or {}).get("id") == "a001", path
+    finally:
+        go.set()
+        coordinator.close()
+        opener.join(10)
+    assert not opener.is_alive()
+
+
+class _Appended(list):
+    """The activations list, saying when a named thread appends to it."""
+
+    def __init__(self, items, thread_name, appended):
+        super().__init__(items)
+        self.thread_name, self.appended = thread_name, appended
+
+    def append(self, item):
+        super().append(item)
+        if threading.current_thread().name == self.thread_name:
+            self.appended.set()
+
+
+class _HeldAfterRelease:
+    """A condition that holds a named thread just after it lets go of it, once that thread has appended."""
+
+    def __init__(self, cond, thread_name, appended, held, release):
+        self.cond, self.thread_name = cond, thread_name
+        self.appended, self.held, self.release = appended, held, release
+
+    def __enter__(self):
+        return self.cond.__enter__()
+
+    def __exit__(self, *exc):
+        out = self.cond.__exit__(*exc)
+        if (threading.current_thread().name == self.thread_name and self.appended.is_set()
+                and not self.held.is_set()):
+            self.held.set()
+            assert self.release.wait(10), "the held closer was never let go"
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.cond, name)
+
+
+def test_two_activations_closed_across_each_other_are_each_in_activations_jsonl_once(tmp_path):
+    """``_close`` appends the closed record under the lock and writes the file after it. Writing
+    ``self.activations[-1]`` there, read after the lock, wrote whichever activation was closed last: with A
+    closed, then B closed and written before A's write, the file read B, B and A was never in it.
+    monitoring/curves.py reads this file a line at a time.
+
+    Pinned: A's closer is held just after it lets go of the lock; B is closed and written; then A goes on.
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    appended, held, release = threading.Event(), threading.Event(), threading.Event()
+    coordinator.activations = _Appended(coordinator.activations, "closer", appended)
+    coordinator._cond = _HeldAfterRelease(coordinator._cond, "closer", appended, held, release)
+    first, second = _open_activation("a001", round_=1), _open_activation("a002", round_=2)
+    nothing = {"kind": "no_decision", "note": "", "auto": True}
+    closer = threading.Thread(target=coordinator._close, args=(first, nothing), name="closer", daemon=True)
+    try:
+        closer.start()
+        assert held.wait(10), "the closer never appended and let go of the lock"
+        coordinator._close(second, nothing)
+    finally:
+        release.set()
+        closer.join(10)
+    assert not closer.is_alive()
+    lines = [json.loads(line) for line in
+             (coordinator.root / "activations.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert sorted(line["id"] for line in lines) == ["a001", "a002"], [line["id"] for line in lines]
+    assert [act["id"] for act in coordinator.activations] == ["a001", "a002"]
+
+
+def test_the_layer_history_operation_reads_under_the_history_lock(tmp_path):
+    """The Agent's ``layer history`` took its snapshot with no lock while every other snapshot is taken under
+    the history lock, so it could read ``finished`` before a change and ``activations`` after it."""
+    coordinator, action, _host = _one_layer(tmp_path, max_turns=2)
+    asked = threading.Event()
+    coordinator._history_lock = _EnteredBy(coordinator._history_lock, "reader", asked)
+    answers = []
+    reader = threading.Thread(target=lambda: answers.append(action.call("history", {})), name="reader")
+    try:
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive() and answers
+        assert asked.is_set(), "layer history read without the history lock"
+        assert answers[0]["open_activation"]["id"] == coordinator.open_activation()["id"]
+    finally:
+        coordinator.close()

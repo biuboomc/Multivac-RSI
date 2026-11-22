@@ -736,7 +736,10 @@ class LayerAction:
                               error_kind=payload.get("error_kind"),
                               error=payload.get("error"))
         if op == "history":
-            return c.history()
+            # Under the history lock, as every other snapshot is (LayerCoordinator._write_history): taken
+            # without it, finished and activations could be read either side of one change.
+            with c._history_lock:
+                return c.history()
         if op == "status":
             return self._status()
         if op == "commit":
