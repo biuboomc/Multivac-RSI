@@ -199,13 +199,23 @@ def count_runs(root: Path | None) -> dict:
     of older ones keep it at ``<id>/run_config.json``.  A directory with
     neither is counted as read by nothing -- it is skipped and reported, not
     counted as a run that chose no engine.
+
+    **Reported as a count, never by name.**  The run root is the deployment's
+    own, and a run directory's name is the deployment's own too: a task, an
+    experiment, a date.  Which of those may be published is the deployment's
+    decision and not this script's, and a generated page is the worst place to
+    make it -- it is rewritten unattended, so a name reaches the page with
+    nobody reading the diff.  So nothing read out of the run root leaves this
+    function except numbers and the engine ids found *inside* the
+    configurations.  ``tests/test_harness_availability_doc.py`` pins that: the
+    answer carries no name from the root, and a skipped directory is counted on
+    the page without being named.
     """
     if root is None or not Path(root).is_dir():
         return {"readable": False, "directories": 0, "configurations": 0,
-                "skipped": [], "engines": {}, "unnamed": 0}
+                "skipped_count": 0, "engines": {}, "unnamed": 0}
     engines: dict[str, int] = {}
-    directories = configurations = unnamed = 0
-    skipped: list[str] = []
+    directories = configurations = unnamed = skipped = 0
     for entry in sorted(Path(root).iterdir()):
         if not entry.is_dir():
             continue
@@ -214,12 +224,12 @@ def count_runs(root: Path | None) -> dict:
             if candidate.is_file():
                 break
         else:
-            skipped.append(entry.name)
+            skipped += 1
             continue
         try:
             config = json.loads(candidate.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            skipped.append(entry.name)
+            skipped += 1
             continue
         configurations += 1
         engine = (config.get("agent") or {}).get("harness")
@@ -228,7 +238,7 @@ def count_runs(root: Path | None) -> dict:
         else:
             unnamed += 1
     return {"readable": True, "directories": directories,
-            "configurations": configurations, "skipped": skipped,
+            "configurations": configurations, "skipped_count": skipped,
             "engines": engines, "unnamed": unnamed}
 
 
@@ -550,7 +560,7 @@ def render(payload: dict, repo: Path = REPO) -> str:
         "",
     ])
     if runs["readable"]:
-        skipped = runs["skipped"]
+        skipped = runs["skipped_count"]
         lines.append(
             f"- **Runs:** every run configuration under this deployment's run root"
             f" (`{RUNS_ROOT_LABEL}`, which the site profile names and no tracked file does), read"
@@ -560,9 +570,10 @@ def render(payload: dict, repo: Path = REPO) -> str:
             f" {runs['unnamed']} of those named no engine.")
         if skipped:
             lines.append(
-                f"- The remaining {len(skipped)} directories carry no run configuration at all"
-                f" ({', '.join('`' + name + '`' for name in skipped)}) and were skipped rather"
-                f" than counted as runs that chose nothing.")
+                f"- The remaining {skipped} directories carry no run configuration at all and"
+                f" were skipped rather than counted as runs that chose nothing. They are counted"
+                f" and not named: a run directory's name is the deployment's, not this"
+                f" document's.")
     else:
         lines.append(
             f"- **Runs:** not counted. The run root (`{RUNS_ROOT_LABEL}`) is named by the"

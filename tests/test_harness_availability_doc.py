@@ -106,8 +106,16 @@ def test_generated_document_cites_only_what_the_repository_carries(tmp_path):
     assert "1 runs, " in text
     assert "Of 3 top-level run directories, 2 carry a run configuration" in text
     assert str(runs) not in text
-    assert "no-config" in text  # the skipped directory is reported, not counted
+    # The skipped directory is counted, and not named -- on the page or in the
+    # payload beside it. Its name here is deliberately one no other part of the
+    # document could produce, so finding it means the census carried it out.
+    assert "The remaining 1 directories carry no run configuration" in text
+    assert "no-config" not in text, "the page names a run directory"
     assert (out / "matrix.json").is_file()
+    assert "no-config" not in (out / "matrix.json").read_text(encoding="utf-8"), \
+        "the payload carries a run directory name"
+    for name in ("r1", "r2"):
+        assert "`%s`" % name not in text, "the page names a run directory"
 
 
 def test_an_engine_defaults_to_untested(tmp_path):
@@ -115,9 +123,38 @@ def test_an_engine_defaults_to_untested(tmp_path):
     probe = probe_module()
     assert probe.smoke_artifacts("codex", REPO) == ()
     assert probe.count_runs(None) == {"readable": False, "directories": 0,
-                                      "configurations": 0, "skipped": [],
+                                      "configurations": 0, "skipped_count": 0,
                                       "engines": {}, "unnamed": 0}
     assert probe.count_runs(tmp_path / "missing")["readable"] is False
+
+
+def test_the_census_carries_no_name_out_of_the_run_root(tmp_path):
+    """Pinned at the producer, not at the page.
+
+    The page is one reader of this answer; ``matrix.json`` is another, and a
+    third can be added without touching the renderer. So what is pinned here is
+    that the census itself carries nothing out of the deployment's run root but
+    numbers and the engine ids read from *inside* the configurations: every
+    other value in the answer is an integer or a boolean. A directory name
+    reaching any reader would have to pass through here first.
+    """
+    probe = probe_module()
+    runs = tmp_path / "runs"
+    for name in ("task-alpha-20260101", "secret-experiment-b", "no-config-here"):
+        (runs / name).mkdir(parents=True)
+    (runs / "task-alpha-20260101" / "run_config.json").write_text(
+        json.dumps({"agent": {"harness": "codex"}}), encoding="utf-8")
+    (runs / "secret-experiment-b" / "run_config.json").write_text(
+        "{ not json", encoding="utf-8")
+
+    answer = probe.count_runs(runs)
+    assert answer == {"readable": True, "directories": 3, "configurations": 1,
+                      "skipped_count": 2, "engines": {"codex": 1}, "unnamed": 0}
+    rendered = json.dumps(answer)
+    for name in ("task-alpha-20260101", "secret-experiment-b", "no-config-here"):
+        assert name not in rendered, "the census carried a run directory name out"
+    assert all(isinstance(value, (int, bool)) for key, value in answer.items()
+               if key != "engines"), "the census answer grew a free-form value"
 
 
 def test_the_generator_refuses_to_write_an_unsupported_citation(monkeypatch, tmp_path):
@@ -131,7 +168,7 @@ def test_the_generator_refuses_to_write_an_unsupported_citation(monkeypatch, tmp
         "engines": ["fake"],
         "live_model": "0",
         "runs": {"readable": True, "directories": 1, "configurations": 1,
-                 "skipped": [], "engines": {"fake": 1}, "unnamed": 0},
+                 "skipped_count": 0, "engines": {"fake": 1}, "unnamed": 0},
         "examples": {"files": 0, "engines": {}},
         "statuses": {},
         "rows": [{
