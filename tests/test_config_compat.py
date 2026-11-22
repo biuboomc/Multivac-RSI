@@ -25,15 +25,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DROP = ("rounds", "driver", "reference_timeout_s", "deadline", "selection", "session_positions")
 
 LOOP_DIGESTS = {
-    "epfl_lut6_synthesis_loop_l0_configured.json#.loop": "77e59e372ddd",
-    "val_epfl6_flashrsi.json#.loop": "e9c5bcc6a6a7",
-    "val_epfl6_gepa.json#.loop": "94e5d02ef1db",
-    "val_epfl6_panel.json#.loop": "e5fdd7ffb023",
-    "val_epfl6_rsihub.json#.loop": "5a307aa17092",
-    "val_epfl6_rsihub_mixed.json#.loop": "d584e900090f",
-    "val_epfl6_rsihub_probe.json#.loop": "27083fc60959",
-    "val_tasr26_flashrsi.json#.loop": "e312c465da85",
-    "val_tasr26_rsihub.json#.loop": "69198efa2b96",
+    "epfl_lut6_synthesis_loop_l0_configured.json#.loop": "6dd90512a128",
+    "val_epfl6_flashrsi.json#.loop": "4e8f069d61d4",
+    "val_epfl6_gepa.json#.loop": "568544c1225c",
+    "val_epfl6_panel.json#.loop": "4a46bdee5df3",
+    "val_epfl6_rsihub.json#.loop": "38770792d5d7",
+    "val_epfl6_rsihub_mixed.json#.loop": "7b7b4c7f3961",
+    "val_epfl6_rsihub_probe.json#.loop": "2de8f7db3cdf",
+    "val_tasr26_flashrsi.json#.loop": "384e664072bf",
+    "val_tasr26_rsihub.json#.loop": "81633cc51f48",
 }
 
 
