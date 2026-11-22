@@ -145,7 +145,7 @@ def test_selecting_a_harness_also_pins_an_image_that_can_run_it(fragment: Path):
 
     epfl6_layer_opus55 set harness: claude-code and no image, so the
     layer agents of epfl6-layered-20261102b kept the run config's default
-    multivac-rsi-agent-runner@sha256:e3b81a22 pin, whose /opt/harness/bin
+    rsiplat-agent-runner@sha256:e3b81a22 pin, whose /opt/harness/bin
     holds bwrap, codex, node, opencode and pi and no claude. Every turn
     returned "claude-code engine is not installed", so the run spent 120 empty
     turns and three stalled activations and contained no layering at all, while

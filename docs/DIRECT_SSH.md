@@ -21,7 +21,7 @@ Agent 用普通的 `ssh`/`scp`/`sftp`/`rsync` 登录单元自己的 sshd，会�
   agent-runner 镜像没有，`multivac-rsi ssh` 会报 `No such file or directory`；用
   `docker/agent-runner/Dockerfile.tools` 在已钉死的镜像上加 openssh-client 和 rsync
   （示例配置经站点配置的 `values.agent_runner_image` 指向这样派生出的
-  `multivac-rsi-agent-runner@sha256:14705c4c…`：`:full` 已经自带五个引擎的二进制，`claude` 在内，
+  `rsiplat-agent-runner@sha256:14705c4c…`：`:full` 已经自带五个引擎的二进制，`claude` 在内，
   这一层只补 openssh-client 和 rsync，所以 `ssh` / `ssh-keygen` / `rsync` 都在）。
 
 ## 使用

@@ -30,9 +30,9 @@
     "warn_free_bytes": 536870912000
   },
   "values": {
-    "agent_runner_image": "registry.example.org/project/multivac-rsi-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "aisle_pka_image": "registry.example.org/project/multivac-rsi-aisle-pka@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-    "aisle_safety_image": "registry.example.org/project/multivac-rsi-aisle-safety@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "agent_runner_image": "registry.example.org/project/rsiplat-agent-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "aisle_pka_image": "registry.example.org/project/rsiplat-aisle-pka@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "aisle_safety_image": "registry.example.org/project/rsiplat-aisle-safety@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "rsi_root": "/srv/storage/rsi",
     "llm_gateway": "http://10.0.0.20:3888/v1",
     "registry": "registry.example.org/project",
@@ -54,7 +54,7 @@
     "container_device_namespace": "example-container-namespace",
     "container_device_private_machine": "group",
     "container_device_ssh_namespace": "example-container-ssh-namespace",
-    "container_device_image": "registry.example.org/project/multivac-rsi-container-device@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "container_device_image": "registry.example.org/project/rsiplat-container-device@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "container_device_registry_credential": "/home/operator/.docker/config.json",
     "rjob_avoid_nodes": "example-node-1,example-node-2",
     "base_model_qwen3_8_27b": "/srv/storage/rsi/source/assets/models/models--vendor--example-27b/snapshots/0000000000000000000000000000000000000000",

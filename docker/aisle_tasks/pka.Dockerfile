@@ -13,7 +13,7 @@
 # checker leases, and the worker leases the Agent requests:
 #
 #   sudo docker build -f docker/aisle_tasks/pka.Dockerfile \
-#     --build-arg BASE=<registry>/multivac-rsi-agent-runner@sha256:<digest> \
+#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
 #     --build-arg http_proxy=<proxy> --build-arg https_proxy=<proxy> \
 #     -t <registry>/multivac-rsi-aisle-pka:<tag> docker/aisle_tasks
 #

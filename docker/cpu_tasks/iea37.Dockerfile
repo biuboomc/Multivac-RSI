@@ -3,7 +3,7 @@
 # its worker leases and the evaluator leases of this task:
 #
 #   sudo docker build -f docker/cpu_tasks/iea37.Dockerfile \
-#     --build-arg BASE=<registry>/multivac-rsi-agent-runner@sha256:<digest> \
+#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
 #     --build-arg http_proxy=<proxy> --build-arg https_proxy=<proxy> \
 #     -t <registry>/multivac-rsi-cpu-iea37:<tag> docker/cpu_tasks
 #

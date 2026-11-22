@@ -13,6 +13,8 @@ the image out and let ``RSI_AGENT_RUNNER_IMAGE`` supply it. Digest pinning is
 still compulsory in both places.
 """
 import json
+import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,13 +22,14 @@ import pytest
 from multivac_rsi.agent_cpu import assert_image_digest_pinned, resolve_agent_runner_image
 from multivac_rsi.child_runs import merge_overlay
 from multivac_rsi.run_config import RunConfig
+from multivac_rsi.legacy_identifiers import NEW_DISTRIBUTION, OLD_PACKAGE
 from multivac_rsi.site_profile import AGENT_RUNNER_IMAGE_VALUE, bind_values, load_site
 from site_examples import SITE, example
 from test_run_config import setup_config, worker_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 #: The shared runner, as an example wrote it before this change.
-RUNNER_BY_DIGEST = "multivac-rsi-agent-runner@sha256:"
+RUNNER_BY_DIGEST = "rsiplat-agent-runner@sha256:"
 OUTSIDE_IMAGE = "registry.outside.test/mine/agent-runner@sha256:" + "b" * 64
 AN_EXAMPLE = ROOT / "examples/run_configs/rsibench_gpqa_configured.json"
 #: Fields that pin a build of the runner other than the deployment's default, on
@@ -237,6 +240,51 @@ SOLVER_BUILDS = {
 }
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
+#: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
+#: here and not in ``RUNNER_BUILDS`` because no probe ever read its PATH: ``RUNNER_BUILDS`` says
+#: what a build holds, and an entry there with a guessed harness set would be a claim nobody made.
+RECOVERED_RUNNER = "64cc602c2b0df474d3595c369e4b5f47ea7fdbbe2ea4761ae9e3a3b7ba0e650a"
+#: The repository that holds the runner today. The distribution was renamed and the image was not,
+#: so this is the old name, composed from the one module allowed to spell it rather than written
+#: out again here -- a second copy could drift from the registry without anything noticing.
+RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
+#: The repository each recorded digest was pushed to. One entry per digest rather than one name for
+#: all of them, because the batch that rebuilds the runner under this distribution's new name adds
+#: its new digest under the new repository, and these entries stay for every configuration that
+#: still names a build made before it.
+RUNNER_REPOSITORIES = {
+    THE_RUNNER: RUNNER_REPOSITORY,
+    PREVIOUS_RUNNER: RUNNER_REPOSITORY,
+    DERIVED_RUNNER: RUNNER_REPOSITORY,
+    RETIRED_RUNNER: RUNNER_REPOSITORY,
+    RECOVERED_RUNNER: RUNNER_REPOSITORY,
+}
+#: References that name no image: a page's worked example, the empty digest an example site file
+#: carries for an outside deployment to replace, and a digest invented so that a test can watch
+#: the runner refuse it. Pinned with the file, so an invented digest cannot spread from here.
+NOT_AN_IMAGE = {
+    ("docs/AGENT_RUNNER_IMAGE.md", "a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"),
+    ("examples/sites/example.json", "0" * 64),
+    ("tests/test_env_nail_delivery.py", "deadbeef"),
+}
+#: Runner references that are deliberately somebody else's -- a fixture standing for the image an
+#: outside deployment builds, which lives in their registry and not ours. Enumerated with their
+#: counts rather than matched away, so a reference to our runner cannot pass as a stranger.
+OUTSIDE_RUNNERS = {
+    ("tests/test_portable_agent_runner_image.py", "agent-runner"): 1,
+    ("tests/test_script_ops.py", "agent-runner"): 2,
+}
+#: A reference to a runner image, in any of the shapes one is written in.
+RUNNER_REFERENCE = re.compile(r"([A-Za-z0-9_.\-]*agent-runner)@sha256:([0-9a-fA-F]*)")
+#: Whether a repository name is ours: it carries this distribution's name, old spelling or new.
+#: Both, so that a reference the rename rewrote is read and refused instead of passed over.
+OUR_RUNNER = re.compile(r"^(?:%s|%s)-agent-runner$"
+                        % (re.escape(OLD_PACKAGE), re.escape(NEW_DISTRIBUTION)))
+#: Records of what was true when they were written, and the page whose job is to show both names.
+RUNNER_HISTORY = ("docs/evidence/", "docs/progress/", "docs/development_records/",
+                  "docs/superpowers/", "artifacts/")
+#: Measured when this was written. Floors, so the guard cannot pass by reading nothing.
+RUNNER_REFERENCES, RUNNER_PAIRS = 68, 49
 
 
 def engine_binaries(harness: str) -> frozenset:
@@ -410,3 +458,76 @@ def test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it(
         assert can_run(image, agent["harness"]), (
             f"{path.name} selects harness {agent['harness']!r} at {where} on an image recorded "
             f"to hold none of {sorted(engine_binaries(agent['harness']))}")
+
+
+def runner_references():
+    """Every (file, line, repository, digest) a tracked text file spells for a runner image."""
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True)
+    if listing.returncode:
+        pytest.skip("not a git checkout: the tracked files cannot be listed")
+    for relative in sorted(filter(None, listing.stdout.split("\0"))):
+        if relative.startswith(RUNNER_HISTORY) or "/development_records/" in relative:
+            continue
+        if relative == "docs/RELEASE_NOTES.md":
+            continue
+        path = ROOT / relative
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for number, line in enumerate(text.split("\n"), 1):
+            for repository, digest in RUNNER_REFERENCE.findall(line):
+                yield relative, number, repository, digest.lower()
+
+
+def test_every_runner_reference_names_the_repository_that_holds_its_digest():
+    """A digest is half a reference; the repository name in front of it is the other half.
+
+    ``recorded_binaries`` looks a digest up on its own, which is the right question for
+    "what does this image hold" and blind to "is there such an image at all". So renaming
+    the repository beside a digest leaves every harness check passing while the reference
+    names nothing, and the first thing a reader would see is a lease failing to pull. The
+    one-cut rename rewrote sixty-eight of these before this test existed.
+
+    The pair is checked here, and the universe enumerated with it: a guard that matched
+    only the spellings it expects would pass over the one spelling it exists to catch.
+    """
+    assert set(RUNNER_REPOSITORIES) >= set(RUNNER_BUILDS), (
+        "a recorded build whose repository nobody wrote down: %s"
+        % sorted(set(RUNNER_BUILDS) - set(RUNNER_REPOSITORIES)))
+    known = set(RUNNER_REPOSITORIES.values())
+    wrong, strangers, ours, pairs = [], {}, 0, 0
+    for relative, number, repository, digest in runner_references():
+        if not OUR_RUNNER.match(repository):
+            strangers[(relative, repository)] = strangers.get((relative, repository), 0) + 1
+            continue
+        ours += 1
+        if (relative, digest) in NOT_AN_IMAGE:
+            continue
+        if not digest:
+            if repository not in known:
+                wrong.append("%s:%d names the repository %r, which holds no recorded build"
+                             % (relative, number, repository))
+            continue
+        pairs += 1
+        holding = {d: where for d, where in RUNNER_REPOSITORIES.items() if d.startswith(digest)}
+        if len(holding) != 1:
+            wrong.append("%s:%d pins @sha256:%s, which %s recorded build" % (
+                relative, number, digest[:12],
+                "matches more than one" if holding else "is not a"))
+        elif next(iter(holding.values())) != repository:
+            wrong.append(
+                "%s:%d names %s@sha256:%s, but that build was pushed to %s. A digest resolves only "
+                "inside its own repository, so this names no image: rebuild it under the new name, "
+                "measure the new digest and record it -- renaming the string renames nothing."
+                % (relative, number, repository, digest[:12], next(iter(holding.values()))))
+    assert not wrong, "\n".join(wrong[:20])
+    assert strangers == OUTSIDE_RUNNERS, (
+        "a runner reference this test has not heard of: %s. If it is ours, spell the repository the "
+        "way RUNNER_REPOSITORIES does; if it belongs to an outside deployment, record it there."
+        % sorted(set(strangers) ^ set(OUTSIDE_RUNNERS)))
+    assert ours >= RUNNER_REFERENCES and pairs >= RUNNER_PAIRS, (
+        "references read: %d of %d, %d of %d of them carrying a digest to pair. Lower these on "
+        "purpose if a reference really went away." % (ours, RUNNER_REFERENCES, pairs, RUNNER_PAIRS))

@@ -350,7 +350,7 @@ def test_resolve_agent_runner_image_env_override_must_pin(monkeypatch):
         resolve_agent_runner_image(None)
     monkeypatch.setenv(
         "RSI_AGENT_RUNNER_IMAGE",
-        "registry.example/multivac-rsi-agent-runner@sha256:deadbeef",
+        "registry.example/rsiplat-agent-runner@sha256:deadbeef",
     )
     assert resolve_agent_runner_image(None).endswith("@sha256:deadbeef")
 

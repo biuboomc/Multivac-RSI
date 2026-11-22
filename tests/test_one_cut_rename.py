@@ -123,8 +123,14 @@ QUOTED = {
     # the package. Pinned by content, so it survives moving into or out of a constant.
     "tests/test_activity_inferred.py": (":mod:`rsiplat.activity.block_canary`",),
 }
-#: An image that already exists in a registry keeps its name until it is rebuilt.
-EXISTING_IMAGE = re.compile(r"\{site:[A-Za-z0-9_]+\}[/:][A-Za-z0-9_.\-/]*rsiplat-")
+#: An image that already exists in a registry keeps its name until it is rebuilt, in both shapes a
+#: reference is written in: with the deployment's registry in front of it, or bare. A digest
+#: resolves only inside the repository that holds it, so rewriting the name beside one would name
+#: an image that does not exist, and nothing in a run would say so until a lease failed to pull.
+#: ``tests/test_portable_agent_runner_image.py`` holds each of these to the repository its digest
+#: was pushed to; they change in the batch that rebuilds the images under the new name.
+EXISTING_IMAGE = re.compile(r"\{site:[A-Za-z0-9_]+\}[/:][A-Za-z0-9_.\-/]*rsiplat-"
+                            r"|rsiplat-[A-Za-z0-9_.\-]*@sha256:")
 
 
 def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
@@ -172,4 +178,6 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
         "a sha-bound source gained or lost an old name. The runtime binds these files' bytes, so "
         "read the change and re-measure the inference layer before moving this count: %s" % measured)
     # Counted, so this cannot pass by reading nothing; it goes down as those images are rebuilt.
-    assert images == 29
+    # 29 carry the deployment's registry in front, 77 are bare; every one of the bare ones is
+    # byte-identical with the trunk, because renaming an image reference does not rename an image.
+    assert images == 106

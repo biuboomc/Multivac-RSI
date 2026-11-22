@@ -99,7 +99,7 @@ forbid_eval_path_leak  forbid_distill_stronger  required_submission_fields
 
 ## 镜像：包只给摘要，registry 在 run config
 
-一个包声明镜像时只写**仓库名加摘要**（`multivac-rsi-agent-runner@sha256:…`），不写 registry
+一个包声明镜像时只写**仓库名加摘要**（`rsiplat-agent-runner@sha256:…`），不写 registry
 主机、项目命名空间或账号名——那些是部署的事。真正会被 pull 的引用由 run config 用
 `{site:registry}` / `{site:user_images}` / `{site:project_images}` 给出，并在
 `task_setup.options.overrides.lease_images` 里按角色覆盖包里的声明。覆盖是**合并**的，

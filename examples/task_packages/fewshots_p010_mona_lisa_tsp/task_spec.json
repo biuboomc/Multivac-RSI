@@ -121,7 +121,7 @@
   "agent_requestable": [
     "worker"
   ],
-  "default_image": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
+  "default_image": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89",
   "isolation_label": "host-mediated-offline-solver",
   "hidden": {
     "heval_ref": "vault://fewshots-p010-mona-lisa-tsp",
@@ -133,7 +133,7 @@
   },
   "extra": {
     "lease_images": {
-      "worker": "multivac-rsi-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
+      "worker": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
     },
     "iteration_stop": {
       "mode": "attempts",
