@@ -325,6 +325,11 @@ class _Stack:
         while time.monotonic() < deadline and not self.coordinators[3].finished:
             time.sleep(0.05)
         assert self.coordinators[3].finished
+        # A layer's ``finished`` is set a moment before its history says so, and the fake run above reads
+        # the attribute, so L3 can end before L2's last write. Each coordinator thread ends after that write.
+        for coordinator in self.coordinators.values():
+            coordinator._thread.join(max(0.0, deadline - time.monotonic()))
+            assert not coordinator._thread.is_alive()
         self.stop.set()
 
 
@@ -1979,3 +1984,69 @@ def test_a_loop_that_selects_the_layer_operation_is_refused_at_commit(tmp_path):
             coordinator.commit_loop("stack a layer", declaration)
         assert base.layer_link._pending_loop is None
         assert coordinator.ledger.versions("L1-lower-loop") == []
+
+
+class _EnteredBy:
+    """A lock that says when a named thread asks for it, then behaves as the lock."""
+
+    def __init__(self, lock, thread_name, asked):
+        self.lock, self.thread_name, self.asked = lock, thread_name, asked
+
+    def __enter__(self):
+        if threading.current_thread().name == self.thread_name:
+            self.asked.set()
+        return self.lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self.lock.__exit__(*exc)
+
+
+def test_a_history_snapshot_from_before_the_layer_finished_never_lands_after_it(tmp_path, monkeypatch):
+    """Two threads write layer/history.json: the coordinator's when the run below ends, with ``finished``
+    true, and the Agent's decision thread after it closes an activation. A decision thread that took its
+    snapshot before ``finished`` was set and wrote it after the coordinator did left an ended layer reading
+    as still running, and nothing wrote again (L2 in test_a_four_layer_stack_acts_top_down_on_its_schedule,
+    once in a full suite on 0d39cf73).
+
+    The interleaving is pinned rather than waited for: the decision thread is held between taking its
+    snapshot and writing it; the coordinator then ends the layer, and is let run until it has either written
+    or asked for the history lock; only then is the decision thread let go.
+    """
+    coordinator = _bare_coordinator(tmp_path)
+    coordinator.current = _open_activation("a001", round_=1)
+    real_history = coordinator.history
+    held, release, finisher_asked = threading.Event(), threading.Event(), threading.Event()
+
+    def snapshot_then_hold(*args, **kwargs):
+        value = real_history(*args, **kwargs)
+        if threading.current_thread().name == "decision" and not held.is_set():
+            held.set()
+            assert release.wait(10), "the held snapshot was never let go"
+        return value
+
+    monkeypatch.setattr(coordinator, "history", snapshot_then_hold)
+    # Unused by a coordinator that has no history lock; the code under test is the same either way.
+    coordinator._history_lock = _EnteredBy(getattr(coordinator, "_history_lock", threading.RLock()),
+                                           "finisher", finisher_asked)
+    run_dir = tmp_path / "L0" / "run"
+    decision = threading.Thread(target=coordinator.pass_, args=("round 1 holds; nothing worth changing",),
+                                name="decision")
+    finisher = threading.Thread(target=coordinator._lower_finished,
+                                args=({"state": "completed", "returncode": 0, "run_dir": str(run_dir)},),
+                                name="finisher")
+    decision.start()
+    assert held.wait(10), "the decision thread never took a history snapshot"
+    finisher.start()
+    deadline = time.monotonic() + 10
+    while finisher.is_alive() and not finisher_asked.is_set() and time.monotonic() < deadline:
+        finisher.join(0.01)
+    assert not finisher.is_alive() or finisher_asked.is_set()
+    release.set()
+    decision.join(10)
+    finisher.join(10)
+    assert not decision.is_alive() and not finisher.is_alive()
+
+    for path in (coordinator.root / "history.json", coordinator.workspace / "layer/history.json"):
+        history = json.loads(path.read_text(encoding="utf-8"))
+        assert history["finished"] is True, path
+        assert [activation["id"] for activation in history["activations"]] == ["a001"], path

@@ -520,6 +520,9 @@ class LayerCoordinator:
         self._seen_propagations: set[str] = set()
         self._delivered: set[str] = set()
         self._cond = threading.Condition()
+        #: Serialises taking a history snapshot with writing it (:meth:`_write_history`). Taken before
+        #: ``_cond``, never while holding it.
+        self._history_lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         #: The cycle this layer executes at each boundary: registered layer
@@ -1094,10 +1097,14 @@ class LayerCoordinator:
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
         act["harness_updates"] = [update.get("version") for update in updates if update.get("version")]
-        with self._cond:  # reentrant: history is on disk before the Agent can see the activation
-            self.current = act
-            self._write_history()
-            self._cond.notify_all()
+        # History is on disk, this activation in it, before the Agent can see the activation; and no other
+        # writer can put an older snapshot over it in between, because the history lock is held until the
+        # activation is published. The file is written outside ``_cond``, which the Agent waits on.
+        with self._history_lock:
+            self._write_history(current=act)
+            with self._cond:
+                self.current = act
+                self._cond.notify_all()
         self.host.trajectory_journal().append("layer_activation_opened", index=self.index, activation=act["id"],
                                               round=round_, kind=kind)
         # The wait watches three things, not one. The deadline is the least
@@ -1231,11 +1238,14 @@ class LayerCoordinator:
                 # read as a recorded decision either.
                 decision = {**decision, "decision_record_error": type(error).__name__}
             act.update(state="closed", decision=decision, closed_at=_now())
-            self.activations.append({key: value for key, value in act.items() if key != "brief"})
+            closed = {key: value for key, value in act.items() if key != "brief"}
+            self.activations.append(closed)
             self.current = None
             self._cond.notify_all()
+        # The record closed here, not ``self.activations[-1]`` read after the lock: by then another
+        # activation may have been closed after this one, and this one would be lost from the file.
         with (self.root / "activations.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(self.activations[-1], ensure_ascii=False) + "\n")
+            stream.write(json.dumps(closed, ensure_ascii=False) + "\n")
         self.host.trajectory_journal().append("layer_activation_closed", index=self.index, activation=act["id"],
                                               round=act["round"], decision=decision["kind"],
                                               version=decision.get("version"), auto=decision.get("auto", False),
@@ -1434,8 +1444,10 @@ class LayerCoordinator:
             act = self.current
         return dict(act) if act else None
 
-    def history(self) -> dict:
-        current = self.open_activation()
+    def history(self, current: Mapping | None = None) -> dict:
+        """The layer's record as ``history.json`` holds it; ``current`` stands for the open activation
+        when given (an activation about to be published)."""
+        current = dict(current) if current is not None else self.open_activation()
         return {"schema_version": LAYER_SCHEMA, "index": self.index, "level": self.level,
                 "origin": self.origin, "rounds": list(self.rounds),
                 "activations": list(self.activations),
@@ -1444,13 +1456,28 @@ class LayerCoordinator:
                 "finished": self.finished, "lower": self.lower_result,
                 "declaration": {"depth": self.structure.depth, "structure": self.structure.to_dict()}}
 
-    def _write_history(self) -> None:
-        value = self.history()
-        _atomic_json(self.root / "history.json", value)
-        try:
-            _atomic_json(self.workspace / "layer/history.json", value)
-        except OSError:
-            pass
+    def _write_history(self, current: Mapping | None = None) -> None:
+        """Write ``history.json``, the run's copy and the Agent's, from a snapshot taken now.
+
+        Two threads write it: the coordinator's (boundaries; ``finished`` when the run below ends) and the
+        Agent's decision thread (after it closes an activation). Each used to take its snapshot and write
+        it with no lock between the two, so a decision thread holding a snapshot from before ``finished``
+        was set could replace the coordinator's file after it, and nothing wrote again: a layer that had
+        ended read as still running. Snapshot and write now happen under one lock per coordinator, so the
+        file last written holds the last snapshot taken, and a write that follows a change carries it.
+
+        Lock order is ``_history_lock``, then ``_cond`` (:meth:`history` copies the open activation under
+        ``_cond``). This is never called with ``_cond`` held, so no thread waits for one lock while holding
+        the other, and the Agent's :meth:`await_activation`, which waits on ``_cond``, is not held up by
+        the file writes: ``_cond`` is held for the copy alone.
+        """
+        with self._history_lock:
+            value = self.history(current)
+            _atomic_json(self.root / "history.json", value)
+            try:
+                _atomic_json(self.workspace / "layer/history.json", value)
+            except OSError:
+                pass
 
     # ---- decisions
     def _open(self, kind: str | None = None) -> dict:
