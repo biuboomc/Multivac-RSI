@@ -432,6 +432,85 @@ def test_a_note_may_interpolate_only_a_declared_expression():
         "declared but unused: %s" % sorted(set(probe.NOTE_VALUES) - used))
 
 
+def _notes_key_uses(probe):
+    """Every ``...["notes"]`` in the generator, as ``(receiver, what is done)`` -> count.
+
+    This is the universe pin for the notes channel, where
+    ``_note_append_sites`` above enumerates one verb. A subscript that no
+    recognised consumer claims is counted as ``unclassified`` rather than
+    skipped, so a shape this scan does not understand fails closed instead of
+    passing quietly.
+    """
+    import ast
+    from collections import Counter
+
+    tree = ast.parse(Path(probe.__file__).read_text(encoding="utf-8"))
+    every = {id(node): node for node in ast.walk(tree)
+             if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant)
+             and node.slice.value == "notes"}
+    claims: dict = {}
+
+    def claim(node, how):
+        if id(node) in every:
+            claims.setdefault(id(node), []).append(how)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            claim(node.func.value, node.func.attr)
+        elif isinstance(node, ast.For):
+            claim(node.iter, "iterated")
+        elif isinstance(node, ast.FormattedValue):
+            claim(node.value, "formatted")
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                claim(target, "assigned")
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            claim(node.target, "assigned")
+
+    census = Counter()
+    for node_id, node in every.items():
+        census[(ast.unparse(node.value),
+                "+".join(sorted(claims.get(node_id) or ["unclassified"])))] += 1
+    return dict(census)
+
+
+def test_every_use_of_the_notes_key_in_the_generator_is_declared():
+    """The two pins above are fastened to a verb; this one to the channel.
+
+    A review measured the gap they leave:
+    ``row["notes"].extend([f"caps=... {machine text}"])`` is not an ``append``,
+    so ``_note_append_sites`` does not see it; ``page_row`` sees a declared
+    prefix and passes the note whole; and the absolute-path scan has nothing to
+    say about text that is not path-shaped. One word, and the way onto the page
+    that ``NOTE_VALUES`` closed is open again. The floor in the prefix test
+    cannot help: ``>= 5`` falls when an append is turned into something else,
+    not when a sixth write is added beside the five -- the same shape as a
+    table that pins its comparisons and never enumerates its universe.
+
+    So the universe is enumerated from the producer: every subscript of the key
+    itself, counted by receiver and by what is done with it, compared for
+    equality. Equality is also what makes a scan that has stopped matching
+    fail, which a floor does not -- an empty measurement is not equal to a
+    non-empty declaration.
+
+    What this does not do: it is a net in front of a commit, not a guard at run
+    time. ``page_row`` still judges a note by its prefix, so a write added
+    without running the tests would print. The pin is here because the five
+    lines are what someone edits, and a page nobody can read afterwards is the
+    thing being prevented.
+    """
+    probe = probe_module()
+    census = _notes_key_uses(probe)
+    print("uses of the notes key examined: %d" % sum(census.values()))
+    for receiver, how in sorted(census):
+        print("  %s[\"notes\"] %s: %d" % (receiver, how, census[(receiver, how)]))
+    assert census == probe.NOTE_CHANNEL_USES, (
+        "the generator's uses of the notes key are not the declared ones: measured %s,"
+        " declared %s. A write that is not one of the five appends still reaches the"
+        " page on its prefix alone, so add it here only with a reason."
+        % (sorted(census.items()), sorted(probe.NOTE_CHANNEL_USES.items())))
+
+
 def test_every_field_on_a_probed_row_is_declared_on_one_side_or_the_other(tmp_path):
     """What makes the sentinels above a universe and not a sample.
 

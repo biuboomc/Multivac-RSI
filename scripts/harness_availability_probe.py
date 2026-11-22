@@ -598,7 +598,9 @@ ROW_FIELDS_FROM_THE_REPOSITORY = (
 #: of them -- so a new note has to be declared, a note with no literal prefix
 #: at all (``append(proc.stderr)``) fails, and a prefix left here after its
 #: note is gone fails too.  The prefix is not the whole note, so what a note
-#: interpolates is declared as well: :data:`NOTE_VALUES`.
+#: interpolates is declared as well: :data:`NOTE_VALUES`.  And an ``append``
+#: is one verb rather than the channel, so the ways this file can reach the
+#: list at all are declared too: :data:`NOTE_CHANNEL_USES`.
 NOTE_PREFIXES = (
     "caps=",
     "skills_seeded=",
@@ -628,6 +630,29 @@ NOTE_VALUES = (
     "caps.open_source",
     "str(sorted((p.name for p in skills.iterdir()))[:3])",
 )
+
+#: Every place this file subscripts a dict with the key ``notes``: what is
+#: subscripted, what is done with it, and how many times.
+#:
+#: The two declarations above are read off the five ``append`` calls, which
+#: fastens them to a *verb* rather than to the channel.  A review measured what
+#: that leaves: a sixth note written ``row["notes"].extend([...])`` or
+#: ``row["notes"] += [...]`` is not an append, so the source scan never sees
+#: it, while :func:`page_row` passes it on its prefix alone -- the route
+#: :data:`NOTE_VALUES` closed, open again by changing one word.  A test
+#: measures this census out of the source and requires equality, so another
+#: verb, an alias (``notes = row["notes"]``), a whole reassignment, and a
+#: sixth append beside the five all fail here whatever they interpolate.
+#:
+#: The net is cast by the key and not by the name in front of it: a receiver
+#: can be called anything, while the key is what a note has to travel through,
+#: and the printing side reads that same key back off two other dicts.
+NOTE_CHANNEL_USES = {
+    ("row", "append"): 5,
+    ("row", "iterated"): 1,
+    ("withheld", "assigned"): 1,
+    ("shown", "formatted"): 1,
+}
 
 
 def page_row(row: dict) -> dict:
