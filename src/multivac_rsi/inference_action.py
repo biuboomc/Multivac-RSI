@@ -9,6 +9,10 @@ from multivac_rsi.operation_jobs import OperationJobs, operation_submit_schema
 from multivac_rsi.operation_evidence import OperationEvidence
 from multivac_rsi.task_actions import TaskActionError
 from multivac_rsi.workspace_inputs import workspace_relative,snapshot_workspace_input
+from multivac_rsi import gate_ops
+
+#: The ``infer.*`` operations the gate forwards here (named in :mod:`multivac_rsi.gate_ops`).
+OPERATIONS = gate_ops.INFER
 
 
 class InferenceAction:
@@ -164,6 +168,7 @@ class InferenceAction:
             'operations':['submit','status','wait'],'resume_running':self._running_restore_selected,'resume_terminal':True}
 
     def call(self,operation,payload):
+        if operation not in OPERATIONS:raise TaskActionError('inference submit requires a scoped request and stable identity')
         if operation=='describe':
             if payload:raise TaskActionError('inference describe does not accept fields')
             return self.describe()

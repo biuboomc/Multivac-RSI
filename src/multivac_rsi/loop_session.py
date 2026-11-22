@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
+from multivac_rsi import gate_ops
 from multivac_rsi.loop_structure import CYCLE_ORDER, LoopStructure, Performer
 
 #: Where the Agent writes what it returns for a position, in its workdir.
@@ -108,7 +109,7 @@ class SessionPositions:
     through :meth:`call`. Everything is under one condition variable.
     """
 
-    OPERATIONS = ("describe", "await", "turn_end")
+    OPERATIONS = gate_ops.LOOP
 
     def __init__(self, *, workroot: Path | str | None, journal: Any = None,
                  timeout_s: float = DEFAULT_TIMEOUT_S, max_turns: int = DEFAULT_MAX_TURNS,

@@ -82,7 +82,7 @@ from multivac_rsi.observation.roles import INNER_MODEL, OUTER_AGENT, ROLES
 from multivac_rsi.observation.sealing import refuse_sealed, sha256_file
 from multivac_rsi.observation.sources import EXTENSIONS, ID, MEDIA_TYPES, WORKSPACE_FILES, sniff_image_bytes
 from multivac_rsi.observation.transforms import AGENT_SCRIPT, PROVENANCE_FIELDS
-from multivac_rsi import legacy_identifiers
+from multivac_rsi import gate_ops, legacy_identifiers
 
 CHANNEL_SCHEMA = "multivac_rsi.observation_channel.v1"
 VERSIONS_SCHEMA = "multivac_rsi.observation_versions.v1"
@@ -790,7 +790,7 @@ class DerivedChannels:
 class ObservationAction:
     """The ``observation.*`` operations of the Agent Gate: the run's own Agent and its derived channels."""
 
-    OPERATIONS = ("status", "patch")
+    OPERATIONS = gate_ops.OBSERVATION
 
     def __init__(self, derived: DerivedChannels, *, round_source: Callable[[], Any] | None = None):
         self.derived = derived

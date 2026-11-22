@@ -28,6 +28,8 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from multivac_rsi import gate_ops
+
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi.compatibility import CompatibilityView
 from multivac_rsi.compute.backend import BackendError, BackendObservationError, Capabilities
@@ -224,7 +226,7 @@ class AgentGateHandler:
                                                       {key: value for key, value in req.items() if key != "op"}))
                 except LoopSessionError as error:
                     return _err(error, typ="LoopSessionError", code=error.code)
-        if op in {"eval.task_view", "eval.submit_attempt", "eval.submit_reference", "eval.last_result", "eval.request_final", "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel"}:
+        if op in gate_ops.EVAL:
             try:
                 return self._op_eval(op, req)
             except LeaseRejected as e:
@@ -233,7 +235,7 @@ class AgentGateHandler:
                 return _err(e, typ="LeaseRejected", code="policy")
             except Exception as e:  # noqa: BLE001
                 return _err(e)
-        if op.startswith("heval.") or op in {"heval", "eval.observe", "eval.score", "eval.final_submit"}:
+        if gate_ops.is_sealed(op):
             return _err(
                 LeaseRejected(
                     f"agent gate refuses sealed eval op {op!r}; Host-only (multivac_rsi.heval)",

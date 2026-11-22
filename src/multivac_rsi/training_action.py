@@ -22,6 +22,10 @@ from multivac_rsi.operation_jobs import OPERATION_ID_PATTERN, operation_submit_s
 from multivac_rsi.provider_errors import redact_provider_text
 from multivac_rsi.compute.lease import lease_refusal
 from multivac_rsi.adapters import permitted_adapters
+from multivac_rsi import gate_ops
+
+#: The ``train.*`` operations the gate forwards here (named in :mod:`multivac_rsi.gate_ops`).
+OPERATIONS = gate_ops.TRAIN
 
 
 def _digest(value):
@@ -513,6 +517,7 @@ class TrainingAction:
                                     plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
 
     def call(self,operation,payload):
+        if operation not in OPERATIONS:raise TaskActionError('unsupported training operation or fields')
         if operation=='evaluate':return self.evaluate(payload)
         if operation=='describe':
             if payload:raise TaskActionError('training describe does not accept fields')

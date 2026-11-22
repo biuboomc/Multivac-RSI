@@ -43,6 +43,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping
 
+from multivac_rsi import gate_ops
 from multivac_rsi.child_runs import ChildRunError, scrub
 
 LAYER_SCHEMA = "multivac_rsi.layer.v1"
@@ -604,7 +605,7 @@ class BaseLayerAction:
     completed round waits for that review.
     """
 
-    OPERATIONS = ("describe", "status", "turn_end", "resume")
+    OPERATIONS = gate_ops.LAYER_BASE
 
     def __init__(self, link: LayerLink, host):
         self.link, self.host = link, host
@@ -700,9 +701,7 @@ class LayerAction:
     are child-run and lease concerns.
     """
 
-    OPERATIONS = ("describe", "status", "history", "trajectory", "trace", "files", "read", "commit",
-                  "commit_loop", "commit_patch", "pass",
-                  "revert", "ssh_grant", "ssh_revoke", "await", "turn_end")
+    OPERATIONS = gate_ops.LAYER_UPPER
 
     def __init__(self, coordinator):
         self.coordinator = coordinator

@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from typing import Mapping, Protocol
 import re
 
+from multivac_rsi import gate_ops
+
 API_VERSION = "multivac_rsi.task_action.v1"
-OPERATIONS = frozenset({"submit", "execute", "status", "wait"})
+OPERATIONS = frozenset(gate_ops.ACTION)
 
 
 class TaskActionError(RuntimeError):
