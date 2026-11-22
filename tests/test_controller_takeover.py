@@ -379,6 +379,35 @@ def test_another_hosts_expired_heartbeat_needs_an_operators_word(tmp_path, monke
     assert history[-1]["previous"]["host"] == "another-control-host"
 
 
+def test_the_takeover_document_does_not_name_this_deployment_s_login():
+    """The claim above is in the document too, and there it named the deployment.
+
+    ``docs/CONTROLLER_TAKEOVER.md`` illustrated "the hostname is fixed by the
+    deployment" with this deployment's own cluster login name -- the value of
+    ``rjob_ssh_cluster_user`` in the git-ignored site profile. The leak check
+    could not see it: it compares whole site values, and that one is ten
+    lowercase letters with no ``/``, ``.``, ``:``, ``-`` or ``_`` in it, so the
+    separator rule that keeps the check from firing on ordinary prose skips it.
+    Everywhere else in the repository that name appears only inside a value the
+    configurations write as ``{site:...}`` -- 28 of the profile's values contain
+    it as a path component -- which is how one document could carry it in the
+    clear while every check stayed green.
+
+    Until the check reads values like that too, this is what keeps the
+    placeholder in place: the sentence has to still be there, and it has to
+    still be a placeholder.
+    """
+    doc = (Path(__file__).resolve().parents[1] / "docs/CONTROLLER_TAKEOVER.md"
+           ).read_text(encoding="utf-8")
+    bullets = [line for line in doc.splitlines() if line.startswith("* **hostname ")]
+    assert len(bullets) == 1, (
+        "the hostname bullet moved or was renamed; it is the one that used to name"
+        " this deployment, so look at it again")
+    assert "`CLUSTER_USER`" in bullets[0], (
+        "the hostname bullet no longer uses a placeholder, so it may be naming a real"
+        " login again: %r" % bullets[0][:60])
+
+
 def test_another_pod_on_this_node_is_not_this_process(tmp_path):
     """The shape this platform actually runs in, and the one that nearly lost a run.
 

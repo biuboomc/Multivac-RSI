@@ -70,7 +70,7 @@ started_at_wall, heartbeat_at_wall, heartbeat_interval_s, released_at_wall?}`，
 
 这条规则是实测出来的，不是推出来的。控制器跑在 cri-containerd 容器里（h-dev-new 就是），于是：
 
-* **hostname 是部署固定的**（这里是 `chenguanxu`），同一部署的每个 pod 都一样；
+* **hostname 是部署固定的**（这里等于本部署的集群登录名，文档里一律写作 `CLUSTER_USER`；真实值只在不进仓库的站点档里），同一部署的每个 pod 都一样；
 * **`/etc/machine-id` 烤在镜像里**，同一镜像起的所有容器完全相同；
 * **`boot_id` 是节点内核的**，同一节点上所有 pod 共享。
 
