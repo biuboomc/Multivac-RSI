@@ -286,6 +286,96 @@ def test_nothing_read_off_the_machine_reaches_the_page_whatever_it_says(tmp_path
             " be passing because nothing about this engine was printed" % name)
 
 
+def test_a_note_the_generator_did_not_write_does_not_reach_the_page(tmp_path):
+    """The field-level declaration has one value-level hole: ``notes``.
+
+    Everything else on the printable side is a fixed vocabulary, a count, a
+    type name or a derived name, so declaring the *field* settles it. ``notes``
+    is a list the probe appends to while it runs, so what it holds is only as
+    safe as the next line someone adds to the probe -- and it is printed whole.
+    So ``page_row`` keeps a note only if it starts with a declared prefix, and
+    counts the rest like any other withheld text.
+    """
+    probe = probe_module()
+    row = probe.probe_one("nowhere", _EngineThatCannotStart, with_gate=False, live=False,
+                          stage_root=tmp_path)
+    allowed = "caps=nowhere open_source=True"
+    smuggled = "stderr: /opt/nowhere-a7f3e1/bin/enginectl: cannot open libfoo.so"
+    row = {**row, "notes": [allowed, smuggled]}
+
+    shown = probe.page_row(row)
+    assert shown["notes"] == [allowed], "a note the generator did not write was handed out"
+    assert shown["withheld"]["notes"] == len(smuggled)
+
+    text = probe.render(_payload_with(probe, row), REPO)
+    assert allowed in text, "the declared note should still be printed"
+    assert smuggled not in text, "the page printed a note carrying machine text"
+    assert "/opt/nowhere-a7f3e1" not in text
+    assert "notes %d characters" % len(smuggled) in text, (
+        "the page does not say a note was withheld, so a reader is not told it exists")
+
+
+def _note_append_sites(probe):
+    """Every ``row["notes"].append(...)`` in the generator, with its literal prefix.
+
+    Read out of the source rather than out of a run: a note only reached by a
+    live turn or by an engine that is not installed here would otherwise never
+    be examined at all.
+    """
+    import ast
+
+    tree = ast.parse(Path(probe.__file__).read_text(encoding="utf-8"))
+
+    def literal_prefix(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.JoinedStr) and node.values:
+            return literal_prefix(node.values[0])
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return literal_prefix(node.left)
+        return None
+
+    sites = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "append"):
+            continue
+        target = node.func.value
+        if not (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                and target.slice.value == "notes"):
+            continue
+        sites.append((node.lineno, literal_prefix(node.args[0]) if node.args else None))
+    return sites
+
+
+def test_every_note_the_probe_can_append_starts_with_a_declared_prefix():
+    """Both directions: no undeclared note, and no prefix left over.
+
+    The test above pins what ``page_row`` does with a note; this one pins what
+    the probe is allowed to write, and it reads the source so that a note only
+    a live turn would produce is covered too. The second half matters as much
+    as the first: a prefix that no ``append`` uses any more is an allowance
+    nobody is watching, which is how a filter stops being a filter.
+    """
+    probe = probe_module()
+    sites = _note_append_sites(probe)
+    print("notes.append sites examined: %d" % len(sites))
+    assert len(sites) >= 5, "the scan found fewer appends than this file has; it stopped matching"
+
+    for lineno, prefix in sites:
+        assert prefix is not None, (
+            "the note appended at line %d does not begin with a literal, so nothing can"
+            " say where its text comes from" % lineno)
+        assert prefix.startswith(probe.NOTE_PREFIXES), (
+            "the note appended at line %d starts with %r, which is not declared in"
+            " NOTE_PREFIXES" % (lineno, prefix[:40]))
+
+    used = {declared for _, prefix in sites for declared in probe.NOTE_PREFIXES
+            if prefix and prefix.startswith(declared)}
+    assert used == set(probe.NOTE_PREFIXES), (
+        "declared but unused: %s" % sorted(set(probe.NOTE_PREFIXES) - used))
+
+
 def test_every_field_on_a_probed_row_is_declared_on_one_side_or_the_other(tmp_path):
     """What makes the sentinels above a universe and not a sample.
 

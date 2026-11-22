@@ -66,6 +66,10 @@ Names of the platform's *own* staged files are the repository's and may be
 printed; names under the deployment's run root are the deployment's and may not
 (:func:`count_runs`).
 
+The declaration is per field, and ``notes`` is the one printable field whose
+contents are put together while the probe runs -- so there it is per value, by
+declared prefix (:data:`NOTE_PREFIXES`).
+
 Regenerating it
 ---------------
 
@@ -568,13 +572,37 @@ WITHHELD_FIELDS = ("error", "diagnostic", "trace")
 #: Every other key :func:`probe_one` puts on a row: this generator's own words,
 #: a fixed vocabulary it computes (``start``, ``gate_inject``, and
 #: ``run_turn_status``, which is the platform's own ``ok``/``error``), a
-#: boolean, an exception's type name, or a file's name.  These may be printed.
+#: boolean, an exception's type name, or a file's name.  These may be printed --
+#: ``notes`` only value by value, see :data:`NOTE_PREFIXES`.
 #: A test asserts that these and :data:`MACHINE_READ_FIELDS` together are
 #: exactly the row, so a field added to the probe has to be classified here
 #: instead of arriving unexamined on the side that may be printed.
 ROW_FIELDS_FROM_THE_REPOSITORY = (
     "engine", "start", "run_turn", "run_turn_status", "gate_inject",
     "licence_refused", "binary_name", "public_error", "notes")
+
+#: ``notes`` is the one printable field whose contents are assembled while the
+#: probe runs, so for it the rule has to hold per *value* and not just per
+#: field: a note is printed only if it starts with one of these, and anything
+#: else is counted instead.  Each prefix is here for a reason of provenance:
+#:
+#: * ``caps=`` -- the engine's own capability declaration, from the registry.
+#: * ``skills_seeded=`` -- names of the *platform's* own staged files, out of
+#:   the installed wheel, which a deployment cannot change.
+#: * the other three are this generator's own sentences.
+#:
+#: A test reads every ``notes.append`` in this file and requires its literal
+#: prefix to be one of these, and requires every prefix here to be used by one
+#: of them -- so a new note has to be declared, a note with no literal prefix
+#: at all (``append(proc.stderr)``) fails, and a prefix left here after its
+#: note is gone fails too.
+NOTE_PREFIXES = (
+    "caps=",
+    "skills_seeded=",
+    "binary not on this host",
+    "non-live:",
+    "refused by require_open_source",
+)
 
 
 def page_row(row: dict) -> dict:
@@ -583,13 +611,24 @@ def page_row(row: dict) -> dict:
     The withheld text is in ``matrix.json`` beside the document, which is not
     tracked. Saying how many characters were withheld is deliberate: a reader
     who needs them has to be told they exist.
+
+    ``notes`` is filtered rather than taken whole, because it is the one
+    printable field assembled at run time: see :data:`NOTE_PREFIXES`.
     """
     withheld = {name: len(row[name] or "") for name in WITHHELD_FIELDS}
     if row["public_error"] == row["error"]:
         # The licence refusal: printed whole, so nothing about it is withheld.
         withheld["error"] = 0
+    notes, undeclared = [], 0
+    for note in row["notes"]:
+        if note.startswith(NOTE_PREFIXES):
+            notes.append(note)
+        else:
+            undeclared += len(note)
+    if undeclared:
+        withheld["notes"] = undeclared
     return {"engine": row["engine"], "start": row["start"], "run_turn": row["run_turn"],
-            "error": row["public_error"], "notes": list(row["notes"]),
+            "error": row["public_error"], "notes": notes,
             "withheld": {name: size for name, size in withheld.items() if size}}
 
 
