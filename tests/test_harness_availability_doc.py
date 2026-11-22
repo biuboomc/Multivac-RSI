@@ -15,6 +15,7 @@ kept here so the test can be seen to fail on it.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -116,6 +117,19 @@ def test_generated_document_cites_only_what_the_repository_carries(tmp_path):
         "the payload carries a run directory name"
     for name in ("r1", "r2"):
         assert "`%s`" % name not in text, "the page names a run directory"
+    # A freshly generated page names no absolute path either. This runs the real
+    # probe on this host, so what it covers depends on which engine binaries are
+    # installed here: where none resolves, it is vacuous and
+    # test_the_binary_column_is_the_name_and_not_where_it_was_found is the pin
+    # that still fires. The count is printed so a vacuous pass is visible.
+    resolved = json.loads((out / "matrix.json").read_text(encoding="utf-8"))
+    paths = [row["binary_or_sdk"] for row in resolved["rows"]
+             if (row["binary_or_sdk"] or "").startswith("/")]
+    print("engine binaries that resolved to a path on this host: %d" % len(paths))
+    assert re.findall(r"(?<![>}\w])/[A-Za-z][\w./-]*", text) == [], \
+        "the generated page names an absolute path"
+    for path in paths:
+        assert path not in text
 
 
 def test_an_engine_defaults_to_untested(tmp_path):
@@ -157,6 +171,163 @@ def test_the_census_carries_no_name_out_of_the_run_root(tmp_path):
                if key != "engines"), "the census answer grew a free-form value"
 
 
+def _payload_with(probe, row: dict) -> dict:
+    """A whole payload around one probed row, with the fields ``collect`` adds."""
+    row = {**row, "runs": 0, "examples": 0, "smoke_artifacts": [],
+           "exercised": probe.UNTESTED, "real_rjob": probe.UNTESTED,
+           "open_source": True, "license": "", "builtin": True, "entry_point": "",
+           "requirements": {"image": {"binaries": [], "install_env": "", "in_process_sdk": False},
+                            "credentials": [], "config": {"required": [], "settings": {},
+                                                          "defaults": {}, "harness_profile": False},
+                            "platform_skills": True, "prompt_delivery": "argv", "needs_pty": False,
+                            "native_trace_export": False, "driver_proxy_routed": False,
+                            "open_source": True, "license": "", "builtin": True}}
+    return {"ts": "2026-01-01T00:00:00Z",
+            "generator": "scripts/harness_availability_probe.py",
+            "registry_module": "src/multivac_rsi/harness_engine.py",
+            "entry_point_group": probe.ENTRY_POINT_GROUP,
+            "engines": [row["engine"]], "live_model": "0",
+            "runs": {"readable": True, "directories": 0, "configurations": 0,
+                     "skipped_count": 0, "engines": {}, "unnamed": 0},
+            "examples": {"files": 0, "engines": {}}, "statuses": {}, "rows": [row]}
+
+
+class _EngineThatCannotStart:
+    """An engine whose very first call raises the shape a probe failure usually has."""
+
+    missing = "/opt/nowhere-a7f3e1/bin/enginectl"
+
+    def capabilities(self):
+        raise FileNotFoundError(2, "No such file or directory", self.missing)
+
+
+def test_an_exception_carrying_a_path_does_not_reach_the_page(tmp_path):
+    """The other channel out of the machine, pinned the same way as the census.
+
+    ``render`` used to print ``error``, ``diagnostic`` and the last line of the
+    traceback. The most common last line of a traceback here is a
+    ``FileNotFoundError`` with a path in it, and this document is rewritten
+    unattended -- so a machine's path would reach a commit with nobody reading
+    the diff, which is the thing the run-directory names already did.
+
+    So the probe keeps the text and ``page_row`` decides what may be printed:
+    the exception's **type**, and how many characters were withheld. Checked at
+    the producer (the row, before any rendering) and again on the rendered
+    document, because the payload has more than one reader.
+    """
+    probe = probe_module()
+    row = probe.probe_one("nowhere", _EngineThatCannotStart, with_gate=False, live=False,
+                          stage_root=tmp_path)
+
+    # The payload still has it: this is a diagnosis, and matrix.json is untracked.
+    assert _EngineThatCannotStart.missing in (row["error"] or "")
+    assert _EngineThatCannotStart.missing in (row["trace"] or "")
+    # What may be printed is the type and the sizes, and it says nothing else.
+    shown = probe.page_row(row)
+    assert shown["error"] == "FileNotFoundError"
+    assert shown["withheld"]["error"] > 0 and shown["withheld"]["trace"] > 0
+    assert sorted(shown) == sorted(probe.PAGE_ROW_FIELDS), (
+        "page_row grew or lost a field; PAGE_ROW_FIELDS is what the document may print")
+    printed = json.dumps(shown)
+    assert _EngineThatCannotStart.missing not in printed
+    assert "No such file or directory" not in printed
+
+    # And on the document itself.
+    payload = _payload_with(probe, row)
+    text = probe.render(payload, REPO)
+    assert "### `nowhere`" in text, "the diagnostics block is supposed to report this engine"
+    assert "FileNotFoundError" in text
+    assert _EngineThatCannotStart.missing not in text, "the page printed a path off this machine"
+    assert "/opt/nowhere-a7f3e1" not in text, "the page printed part of a path off this machine"
+    assert "No such file or directory" not in text
+
+
+class _EngineInstalledUnderAHomeDirectory:
+    """An engine whose binary resolves somewhere that names a user."""
+
+    resolved = "/home/someone/.local/share/enginectl-1.2/bin/enginectl"
+
+    def capabilities(self):
+        from multivac_rsi.runner.harness import HarnessCapabilities
+
+        return HarnessCapabilities(name="nowhere", open_source=True)
+
+    def resolve_binary(self):
+        return self.resolved
+
+    def start(self, *args, **kwargs):
+        raise RuntimeError("this engine exists to be asked where its binary is")
+
+
+def test_the_binary_column_is_the_name_and_not_where_it_was_found(tmp_path):
+    """The other path on the page, pinned where it is derived.
+
+    ``binary/sdk`` was the resolved path. On this project's control host that is
+    ``/usr/local/bin/<engine>`` and harmless, which is exactly why it went
+    unnoticed: on a machine where someone installed the CLI under their home
+    directory, the column puts that directory -- and their user name -- on a
+    committed page.
+
+    Pinned with an engine that resolves to such a path rather than by reading
+    this host, because on a host where no engine binary exists at all the
+    question never arises and a test that only read the page would pass while
+    idle.
+    """
+    probe = probe_module()
+    row = probe.probe_one("nowhere", _EngineInstalledUnderAHomeDirectory,
+                          with_gate=False, live=False, stage_root=tmp_path)
+    assert row["binary_or_sdk"] == _EngineInstalledUnderAHomeDirectory.resolved
+    assert row["binary_name"] == "enginectl", "the page's cell is the name alone"
+
+    text = probe.render(_payload_with(probe, row), REPO)
+    assert "`enginectl`" in text, "the page should still say which binary this is"
+    assert "/home/someone" not in text, "the page printed a home directory"
+    assert _EngineInstalledUnderAHomeDirectory.resolved not in text
+
+
+def test_the_one_exception_message_the_page_keeps_is_the_one_the_code_raises():
+    """``claude-code``'s row says why it was refused, and that quote is pinned.
+
+    Every other exception reaches the page as a type alone. This one stays whole
+    because of where it comes from, not because of how it looks: the platform
+    composes it, in ``harness.require_open_source``, and it reads the same on
+    every machine. Pinned against that function so the page cannot go on
+    quoting a wording the code no longer raises.
+    """
+    from multivac_rsi.runner.harness import HarnessCapabilities, require_open_source
+
+    text = DOC.read_text(encoding="utf-8")
+    quoted = [line for line in text.splitlines() if line.startswith("- error: `ValueError:")]
+    if not quoted:
+        pytest.skip("this document reports no licence refusal, so there is no quote to pin")
+    try:
+        require_open_source(HarnessCapabilities(name="claude-code", open_source=False), ())
+    except ValueError as refusal:
+        raised = "- error: `ValueError: %s`" % (refusal,)
+    else:
+        raise AssertionError("require_open_source did not refuse a non-open-source harness")
+    assert quoted == [raised], (
+        "the page and require_open_source disagree about this refusal:\n page:  %r\n code:  %r"
+        % (quoted, raised))
+
+
+def test_the_committed_page_names_no_absolute_path():
+    """Anything starting with ``/`` that is not a placeholder's tail.
+
+    A second layer over ``page_row``: that one governs a probed row, this one
+    reads the whole committed page, which is where a regeneration lands. The
+    two paths the page used to carry were the ``binary/sdk`` cells.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    # `<id>/control/run_config.json` and `{site:rsi_root}/runs/` are placeholders:
+    # the slash follows a closing > or }, so it is not the start of a path. The
+    # backtick is deliberately *not* excluded here: the paths this is looking for
+    # were inside backticks, and excluding it was how the first version of this
+    # test passed on a page that still carried `/usr/local/bin/claude`.
+    found = sorted(set(re.findall(r"(?<![>}\w])/[A-Za-z][\w./-]*", text)))
+    assert found == [], "the page names an absolute path: %r" % (found,)
+
+
 def test_the_generator_refuses_to_write_an_unsupported_citation(monkeypatch, tmp_path):
     """A hard-coded citation added later cannot reach the document."""
     probe = probe_module()
@@ -173,8 +344,9 @@ def test_the_generator_refuses_to_write_an_unsupported_citation(monkeypatch, tmp
         "statuses": {},
         "rows": [{
             "engine": "fake", "start": "yes", "run_turn": "not run", "run_turn_status": None,
-            "gate_inject": "yes", "binary_or_sdk": "fake", "licence_refused": False,
-            "error": None, "diagnostic": None,
+            "gate_inject": "yes", "binary_or_sdk": "fake", "binary_name": "fake",
+            "licence_refused": False,
+            "error": None, "diagnostic": None, "trace": None, "public_error": None,
             # The shape of the defect: a citation written by hand.
             "notes": ["see artifacts/real-rjob-harness-smoke-fake/"],
             "runs": 1, "examples": 0, "smoke_artifacts": ["artifacts/real-rjob-harness-smoke-fake/"],

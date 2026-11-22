@@ -40,6 +40,40 @@ Environment:
     RSI_HAVAIL_DOC        the generated document (default docs/HARNESS_AVAILABILITY.md)
     RSI_HAVAIL_RUNS_ROOT  the run root to count run configurations under
     RSI_HAVAIL_LIVE       1 to let each engine take one real model turn
+
+Nothing read off the machine goes on the page
+---------------------------------------------
+
+The document is committed, so writing it is publishing it, and it is rewritten
+unattended -- which makes it the worst place to decide what may be published.
+So the rule this script follows, and which a new column must follow too: text
+that came from the *machine* rather than from the repository does not reach the
+page.  An exception's message, a tool's output, a resolved absolute path, a
+directory listing: the page gets the exception's type, a character count, or a
+file's name, and the full text goes to ``matrix.json`` beside it, which
+``.gitignore`` keeps untracked.  :func:`page_row` is that boundary for a probed
+engine, and ``tests/test_harness_availability_doc.py`` pins it by making an
+engine raise an exception carrying a path.
+
+Names of the platform's *own* staged files are the repository's and may be
+printed; names under the deployment's run root are the deployment's and may not
+(:func:`count_runs`).
+
+Regenerating it
+---------------
+
+Two things a regeneration has to survive, both learned by failing:
+
+* **Read the whole page before committing, not the diff.**  A regeneration
+  rewrites every line, so a name this script carried over from an earlier run
+  is not an added line, and a scan that reads added lines only cannot see it.
+  That is how 66 run directory names reached a commit on 2026-11-22.
+* **Take the universe from the producer.**  The names that must not appear are
+  the entries of the deployment's own run root; check the page against that
+  listing rather than against a guess at the shape of a run id.  Two of the run
+  names on an earlier version of this page were not even the generator's -- they
+  had been typed in by hand -- so "the generator does not do that" is not an
+  answer to "is the page clean".
 """
 from __future__ import annotations
 
@@ -314,10 +348,17 @@ def probe_one(engine_id: str, engine_class: type, *, with_gate: bool, live: bool
         "run_turn": "not run",
         "run_turn_status": None,
         "gate_inject": "no",
+        # Read off this machine: the resolved path, the exception text, the
+        # engine's reply. They stay in the payload; page_row says what the
+        # document may print instead of each.
         "binary_or_sdk": None,
         "licence_refused": False,
         "error": None,
         "diagnostic": None,
+        "trace": None,
+        # What the document may print.
+        "binary_name": None,
+        "public_error": None,
         "notes": [],
     }
     stage = Path(tempfile.mkdtemp(prefix=f"havail-{engine_id}-", dir=stage_root))
@@ -327,6 +368,10 @@ def probe_one(engine_id: str, engine_class: type, *, with_gate: bool, live: bool
         row["notes"].append(f"caps={caps.name} open_source={caps.open_source}")
         binary = harness.resolve_binary() if hasattr(harness, "resolve_binary") else "sdk"
         row["binary_or_sdk"] = binary
+        # The column asks whether this host can reach the binary, which the name
+        # answers; the directory is the one part that varies with where someone
+        # installed it, and under a home directory it names a user.
+        row["binary_name"] = binary if binary in (None, "sdk") else Path(binary).name
         if binary is None:
             row["notes"].append("binary not on this host — engine turns would report not installed")
 
@@ -366,6 +411,7 @@ def probe_one(engine_id: str, engine_class: type, *, with_gate: bool, live: bool
             row["diagnostic"] = (result.messages[-1].content or "")[:240]
         if result.error:
             row["error"] = (result.error or "")[:400]
+            row["public_error"] = "reported by the engine"
         harness.stop()
     except ValueError as e:
         # The licence gate is a ValueError raised out of start().  It is a
@@ -378,11 +424,21 @@ def probe_one(engine_id: str, engine_class: type, *, with_gate: bool, live: bool
             row["start"] = "refused"
             row["run_turn"] = "not reached"
             row["notes"].append("refused by require_open_source before start() did anything")
+            # The one exception message the page keeps, and not by its shape: the
+            # platform composed it (harness.require_open_source), it says the same
+            # thing on every machine, and it is the answer to the question this
+            # engine's row raises. A test compares it with what that function
+            # raises, so the page cannot quote a wording the code no longer has.
+            row["public_error"] = row["error"]
         else:
-            row["notes"].append(traceback.format_exc().splitlines()[-1])
+            row["trace"] = traceback.format_exc().splitlines()[-1]
+            row["public_error"] = type(e).__name__
     except Exception as e:  # noqa: BLE001 - one engine must not end the matrix
         row["error"] = f"{type(e).__name__}: {e}"
-        row["notes"].append(traceback.format_exc().splitlines()[-1])
+        row["trace"] = traceback.format_exc().splitlines()[-1]
+        # Not the message: the most common last line of a traceback here is
+        # FileNotFoundError with a path in it.
+        row["public_error"] = type(e).__name__
     finally:
         shutil.rmtree(stage, ignore_errors=True)
         if with_gate:
@@ -477,6 +533,29 @@ def _exercised_cell(row: dict) -> str:
     return cell
 
 
+#: What the document may print about a probed engine, and the field it comes
+#: from. Every value is the generator's own word, a name from the repository, a
+#: type, a count, or a file's name -- never text read off the machine. The
+#: diagnostics block prints :func:`page_row` and nothing else.
+PAGE_ROW_FIELDS = ("engine", "start", "run_turn", "error", "notes", "withheld")
+
+
+def page_row(row: dict) -> dict:
+    """The parts of a probed row the document may print, with sizes for the rest.
+
+    The withheld text is in ``matrix.json`` beside the document, which is not
+    tracked. Saying how many characters were withheld is deliberate: a reader
+    who needs them has to be told they exist.
+    """
+    withheld = {name: len(row[name] or "") for name in ("error", "diagnostic", "trace")}
+    if row["public_error"] == row["error"]:
+        # The licence refusal: printed whole, so nothing about it is withheld.
+        withheld["error"] = 0
+    return {"engine": row["engine"], "start": row["start"], "run_turn": row["run_turn"],
+            "error": row["public_error"], "notes": list(row["notes"]),
+            "withheld": {name: size for name, size in withheld.items() if size}}
+
+
 def render(payload: dict, repo: Path = REPO) -> str:
     """The document, from the payload and nothing else."""
     runs = payload["runs"]
@@ -524,6 +603,10 @@ def render(payload: dict, repo: Path = REPO) -> str:
         "  fact about a control host and answers no question about whether a run can select the",
         "  engine. The engine itself agrees: it reports a missing binary when a turn is taken,",
         "  not when it is started, which is why such an engine still shows `start: yes` above.",
+        "  The cell is the binary's **name**, not the path it resolved to: the name answers the",
+        "  question the column asks, and the directory is the part that varies with where someone",
+        "  installed it — under a home directory it would name a user. The resolved path is in",
+        "  `matrix.json`, which is not tracked.",
     ])
     builds = "tests/test_portable_agent_runner_image.py"
     if citable(repo, builds):
@@ -548,7 +631,7 @@ def render(payload: dict, repo: Path = REPO) -> str:
                 start=row["start"],
                 turn=row["run_turn"],
                 gate=row["gate_inject"],
-                binary=row["binary_or_sdk"] or "not found on this host",
+                binary=row["binary_name"] or "not found on this host",
                 exercised=_exercised_cell(row),
                 rjob=rjob,
                 needs=_needs(row["requirements"], row.get("image_variant", "")),
@@ -594,12 +677,16 @@ def render(payload: dict, repo: Path = REPO) -> str:
     for row in payload["rows"]:
         if row["error"] or row["start"] != "yes" or row["run_turn"] not in ("ok", "not run"):
             reported = True
+            shown = page_row(row)
+            withheld = ", ".join(f"{name} {size} characters"
+                                 for name, size in sorted(shown["withheld"].items()))
             lines.extend([
-                f"### `{row['engine']}`",
-                f"- start: `{row['start']}`; run_turn: `{row['run_turn']}`",
-                f"- error: `{row['error']}`",
-                f"- diagnostic: `{row['diagnostic']}`",
-                f"- notes: {row['notes']}",
+                f"### `{shown['engine']}`",
+                f"- start: `{shown['start']}`; run_turn: `{shown['run_turn']}`",
+                f"- error: `{shown['error']}`",
+                f"- notes: {shown['notes']}",
+                (f"- read off the machine and left in `matrix.json` beside this file, not printed"
+                 f" here: {withheld}" if withheld else "- nothing was withheld for this engine"),
                 "",
             ])
     if not reported:
