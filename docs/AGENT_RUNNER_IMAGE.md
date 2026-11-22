@@ -31,10 +31,28 @@ rejection rather than a silent downgrade.
 那样的部署会把镜像名放进标签、共用一个仓库（`<registry>/<仓库>:<镜像名>-<标签>@sha256:…`；
 本仓库已有这种先例：`{site:user_images}:posttrain-aime-roll-20261001@sha256:…`）。两种写法平台
 都接受，因为 `assert_image_digest_pinned` 要求的是引用里带 `@sha256:<摘要>`——它看摘要，不看
-仓库名。**浮动标签（只有 `:tag`、没有 `@sha256:`）两种形状下都被拒绝**，而且在申请算力租约之前
-就拒。摘要钉在哪里也与形状无关：站点配置的 `values.agent_runner_image` 写整条引用（含
-`@sha256:`），仓库里的示例配置一律写 `{site:agent_runner_image}`，所以换形状不必改任何被跟踪
-的文件。
+仓库名。**浮动标签（只有 `:tag`、没有 `@sha256:`）两种形状下都被拒绝**，而且拒绝发生在
+**构造**的时候：`agent_cpu_lease_spec` 在建 `LeaseSpec` 时就解析并检查镜像
+（`src/multivac_rsi/agent_cpu.py:127`），模型服务契约在 `__init__` 里检查
+（`src/multivac_rsi/driver_services/contract.py:181`）。带浮动标签的 spec 构造不出来，所以也
+没有东西能拿去申请算力。
+
+**换形状（或换成你自己推的摘要）要动哪些被跟踪的文件。** 站点配置的
+`values.agent_runner_image` 写整条引用（含 `@sha256:`）。`examples/` 下 **75 个**文件写占位符
+`{site:agent_runner_image}`，它们随站点配置走、不用动；另有 **24 个**写的是字面引用
+（名字 + `@sha256:` + 摘要），这些是你的工作量（有 1 个文件两者都写）：
+
+| 要改的 | 个数 | 改什么 |
+|---|---|---|
+| `examples/task_packages/*/task_spec.json` | 22 | `default_image`（部分包还有 `roles.*.lease_images` 的 `env`/`worker`）写的是字面「仓库名 + `@sha256:` + 摘要」，换成你自己那条整引用 |
+| `examples/run_configs/godel_gpqa_drop_configured.json` | 1 | 同一文件里既有占位符也有字面引用；只改字面那一处 |
+| `examples/sites/example.json` | 1 | 模板值，摘要是全零，本来就等你填 |
+
+另有 3 个 `examples/task_packages/*/development_records/` 下的文件也写着字面引用：那是当时的
+记录、不是配置，**不要改**。
+
+（数字量于 2026-11-22 的主干。为什么不是「一律写占位符」：任务包的 `default_image` 今天写字面
+引用，见下面「平台不提供什么」里关于任务包里那个名字的一条。）
 
 ### 从零构建需要什么
 

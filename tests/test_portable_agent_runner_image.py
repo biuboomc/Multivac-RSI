@@ -267,6 +267,19 @@ WHERE_EACH_RUNNER_LIVES = {
     RETIRED_RUNNER: frozenset({RUNNER_REPOSITORY}),
     RECOVERED_RUNNER: frozenset({RUNNER_REPOSITORY, "{site:registry}/" + RUNNER_REPOSITORY}),
 }
+#: How our runner may be written when no digest follows it: a page or a Dockerfile comment
+#: showing the shape, with the digest left for the reader to fill in. A name on its own holds no
+#: build -- that is what the digest is for -- so what this pins is that nobody rewrites the name
+#: a reader copies into a pull. Enumerated whole, because no pattern tells a legal spelling from
+#: a broken one: under the shape that puts the image's name in the tag, ``<name>-<tag>`` and
+#: ``<name>-v2`` look alike, and the clause below cannot help here because there is no digest to
+#: pair. A spelling that becomes legal is one line here; a typo is a failure.
+EMPTY_DIGEST_SEGMENTS = frozenset({
+    RUNNER_REPOSITORY,                       # the repository alone, as a task package writes it
+    "{site:registry}/" + RUNNER_REPOSITORY,  # this deployment's registry, bound at launch
+    "YOUR_REGISTRY/" + RUNNER_REPOSITORY,    # the page's stand-in for an outside deployment's
+    "/" + RUNNER_REPOSITORY,                 # what follows ``<registry>`` in a build comment
+})
 #: References that name no image: a page's worked example, the empty digest an example site file
 #: carries for an outside deployment to replace, and a digest invented so that a test can watch
 #: the runner refuse it. Pinned with the file, so an invented digest cannot spread from here.
@@ -308,6 +321,11 @@ IDENTIFYING_DIGEST = 8
 #: by reading nothing. The third counts the references the first clause reaches -- 47 writing a
 #: digest in full and 2 writing the first eight characters of one.
 RUNNER_REFERENCES, RUNNER_PAIRS, RECORDED_DIGESTS = 68, 49, 49
+#: And the references that name our runner with no digest at all, which no pair can reach. They
+#: were unguarded until 2026-11-22: the reading this replaced checked their name, and carrying
+#: that check over was missed, so a name with anything appended to it passed while still counting
+#: towards the floor above.
+UNPINNED_REFERENCES = 16
 
 
 def engine_binaries(harness: str) -> frozenset:
@@ -527,6 +545,9 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
       and it is the one that catches a rename.
     * a reference that names our runner must carry a digest that is recorded at all. This
       clause catches a new pin nobody wrote down.
+    * a reference that names our runner with no digest -- a page or a comment showing the shape --
+      must be written one of the ways this runner is written. Nothing pairs it, so the name is all
+      there is, and a reader pulls what the name says.
 
     And the references that are runner references but not ours are enumerated, so one of ours
     cannot pass as a stranger. What no clause sees: a reference that both misspells the name
@@ -536,15 +557,27 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
     assert set(WHERE_EACH_RUNNER_LIVES) >= set(RUNNER_BUILDS), (
         "a recorded build nobody wrote a place down for: %s"
         % sorted(set(RUNNER_BUILDS) - set(WHERE_EACH_RUNNER_LIVES)))
-    moved, unrecorded, strangers = [], [], {}
-    ours = pairs = reached = 0
+    moved, unrecorded, misspelt, strangers = [], [], [], {}
+    ours = pairs = reached = unpinned = 0
     for relative, number, segment, digest in runner_references():
         mine = bool(OUR_RUNNER.search(segment))
         if mine:
             ours += 1
         elif RUNNER_FAMILY in segment:
             strangers[(relative, segment)] = strangers.get((relative, segment), 0) + 1
-        if not digest or (relative, digest) in NOT_AN_IMAGE:
+        if not digest:
+            if mine:
+                unpinned += 1
+                if segment not in EMPTY_DIGEST_SEGMENTS:
+                    misspelt.append(
+                        "%s:%d writes %s@sha256: with no digest, and that is not one of the ways "
+                        "this runner is written (%s). Nothing was ever pushed under that name, so "
+                        "a reader copying this line pulls nothing: fix the name, or register the "
+                        "spelling if it is the right one."
+                        % (relative, number, segment,
+                           ", ".join(sorted(EMPTY_DIGEST_SEGMENTS))))
+            continue
+        if (relative, digest) in NOT_AN_IMAGE:
             continue
         if len(digest) < IDENTIFYING_DIGEST:
             continue  # ``@sha256:f`` identifies nothing; see IDENTIFYING_DIGEST
@@ -568,6 +601,8 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
                                      "matches more than one" if matching else "is not a"))
     assert not moved, "a recorded digest written somewhere it does not live:\n" + "\n".join(moved[:20])
     assert not unrecorded, "our runner pinned to a digest nobody recorded:\n" + "\n".join(unrecorded[:20])
+    assert not misspelt, ("our runner written under a name nothing was pushed under:\n"
+                          + "\n".join(misspelt[:20]))
     assert strangers == OTHER_PEOPLES_RUNNERS, (
         "a runner reference this test has not heard of: %s. If it is ours, spell the name the way "
         "legacy_identifiers does; if it belongs to an outside deployment, record it."
@@ -577,3 +612,6 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
         "%d of %d references landing on a recorded digest. Lower these on purpose if a "
         "reference really went away."
         % (ours, RUNNER_REFERENCES, pairs, RUNNER_PAIRS, reached, RECORDED_DIGESTS))
+    assert unpinned >= UNPINNED_REFERENCES, (
+        "read %d of %d references naming our runner with no digest. Lower this on purpose if a "
+        "page stopped showing the shape." % (unpinned, UNPINNED_REFERENCES))
