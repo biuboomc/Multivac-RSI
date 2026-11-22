@@ -33,8 +33,10 @@ engines are only interchangeable **executors** for the execute step via
 `rsiplat.harness_engine.BUILTIN_ENGINES` -- `claude-code`, `codex`, `dsh`,
 `opencode`, `pi` -- and `claude-code` is not open source, so it is refused
 unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` names it. `opencode` and `pi` are
-adapted and registered and have never been exercised: zero runs, zero example
-configurations (`docs/RELEASE_NOTES.md`). There is no `stub` engine.
+adapted and registered and have since been exercised on the main path, each
+with one run among the four R20 accepted; what has been run, and how it was
+counted, are in `docs/HARNESS_AVAILABILITY.md` and `docs/RELEASE_NOTES.md`.
+There is no `stub` engine.
 
 This page is a historical snapshot of the v1 core. The settled shape of the
 release is three user-facing registrations -- device, library, algorithm -- with

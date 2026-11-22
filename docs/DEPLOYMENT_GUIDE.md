@@ -325,7 +325,7 @@ my-cluster = "my_package.compute:backend_factory"
 | `dsh` | 默认 | DeepSeek Harness SDK；Landlock ABI 1 的内核上设 `RSI_DSH_FILE_TOOLS=shell`，需要看图像时设 `shell_with_read` |
 | `claude-code` | `agent_claude_code` | `{site:agent_runner_image}` 自带 Claude Code（`:full` 里就有），片段不必再钉第二个摘要；若要跑在**任务自己的** solver 镜像上，那个 base 得先过 `docker/agent-runner/Dockerfile.claude-code`。镜像装得上 ≠ 允许用，仍须 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 点名 |
 | `codex` | `agent_codex` | Responses 协议；托管 web search 默认关闭 |
-| `opencode` / `pi` | — | 开源 harness。**适配了、注册了、探针能起，零次运行、零个示例配置**，见 [AC001 发布说明](RELEASE_NOTES.md)第 3 条 |
+| `opencode` / `pi` | — | 开源 harness。**适配了、注册了、探针能起，2026-11-05 起也在主路径上跑过**，各有一次运行进了 R20 的已验收四项；运行次数和示例配置数见 [harness 可用性矩阵](HARNESS_AVAILABILITY.md)，数法见 [AC001 发布说明](RELEASE_NOTES.md)第 3 条 |
 
 换 harness 或模型只叠加配置片段，不改任务：
 

@@ -609,8 +609,9 @@ that writes a `session_cmd` ledger line, so a reader looking for what the Agent
 ran is looking at a screen that will never show it. Those are in the activity
 timeline (`python3 -m rsiplat.activity <run directory>`, which also reads a
 finished run offline), together with the arguments it passed its tools. Its
-summary also counts the blocks it inferred for those calls — observe, change or
-experiment, by rule and not recorded ([activity](../../docs/ACTIVITY.md)).
+summary also counts the blocks it inferred for those calls — observe, change,
+experiment, and `unknown` for the calls no rule fit — by rule and not recorded
+([activity](../../docs/ACTIVITY.md)).
 `--rows` folds tool output and thinking by default (`folded: true`, `text:
 null`); `--show-output` and `--show-thinking` print them, and a failed call's
 `error` head — up to a few hundred characters of the result — prints either way,
