@@ -12,12 +12,14 @@ catch every shape (docs/ACTIVITY.md); thinking is long. ``--show-output`` and
 ``--show-thinking`` print them. What the Agent said is printed: it is the
 conversation of the run.
 
-The summary also says, under ``inferred``, which of the three blocks
-(observe / change / experiment) the tool calls were doing as far as a rule
-can tell, how many it left unknown and which engines it is off for; those
-are inferred, not recorded (docs/ACTIVITY.md). ``--inferred`` prints the
-inferred calls instead, one JSON object per line, each pointing at its row
-by ``seq``; ``--no-inferred`` leaves inference out.
+The summary also says, under ``inferred``, how many tool calls the rule
+table judged (the calls of the engines it is on for), how many it left
+unknown and which engines with calls it is off for; the per-call answer --
+which of observe / change / experiment, or unknown -- is in ``--inferred``,
+one JSON object per line, each pointing at its row by ``seq``. Its engine
+table is cut to the engines that made a call; the library answer keeps every
+measured engine. These are inferred, not recorded (docs/ACTIVITY.md).
+``--no-inferred`` leaves inference out.
 
 ``--survey`` takes a runs root instead and reports how well every run under
 it can be read -- per engine, what its reader read and what it could not --
