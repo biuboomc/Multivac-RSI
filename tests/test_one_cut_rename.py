@@ -180,4 +180,4 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
     # Counted, so this cannot pass by reading nothing; it goes down as those images are rebuilt.
     # 29 carry the deployment's registry in front, 77 are bare; every one of the bare ones is
     # byte-identical with the trunk, because renaming an image reference does not rename an image.
-    assert images == 106
+    assert images == 101

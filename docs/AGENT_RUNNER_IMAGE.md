@@ -20,11 +20,16 @@ rejection rather than a silent downgrade.
 
 这一节只回答一个问题：**一个拿到这个仓库的人，怎么得到 agent-runner 镜像。**
 
-结论：**我们没有发布任何预构建镜像。** 仓库里出现的
-`{site:registry}/rsiplat-agent-runner@sha256:…` 指向本部署自己的私有 registry：
-`{site:registry}` 由本地站点配置绑定，外部用户既没有那个地址也没有读权限，
-拉不到那些镜像。外部用户唯一的路径是**自己构建、推到自己的 registry、把自己的摘要写回运行
-配置**。好消息是：构建所需的全部输入都是公开可得的，没有一项是专有发行物。
+结论：**我们没有发布任何预构建镜像。** 仓库里出现的引用，无论写成哪种形状——
+
+```
+{site:registry}/multivac-rsi-agent-runner@sha256:…      一个镜像一个仓库
+{site:user_images}:multivac-rsi-agent-runner@sha256:…   共用一个仓库，名字在标签里
+```
+
+——`{site:…}` 都由本地站点配置绑定，外部用户既没有那个地址也没有读权限，拉不到。写字面名字加
+摘要的那些同样指向本部署自己的 registry。外部用户唯一的路径是**自己构建、推到自己的 registry、
+把自己的摘要写回站点配置**。好消息是：构建所需的全部输入都是公开可得的，没有一项是专有发行物。
 
 **引用的形状由部署决定；「必须钉摘要」不由形状决定。** 上面那种「一个镜像一个仓库」
 （`<registry>/<镜像名>@sha256:…`）只是两种常见形状之一。很多 registry 不允许随便新建仓库，
@@ -34,7 +39,7 @@ rejection rather than a silent downgrade.
 仓库名。**浮动标签（只有 `:tag`、没有 `@sha256:`）两种形状下都被拒绝**，而且拒绝发生在
 **构造**的时候：`agent_cpu_lease_spec` 在建 `LeaseSpec` 时就解析并检查镜像
 （`src/multivac_rsi/agent_cpu.py:127`），模型服务契约在 `__init__` 里检查
-（`src/multivac_rsi/driver_services/contract.py:181`）。带浮动标签的 spec 构造不出来，所以也
+（`src/multivac_rsi/driver_services/contract.py:181`）。带浮动标签的 **agent-runner** spec 构造不出来，所以也
 没有东西能拿去申请算力。
 
 **换形状（或换成你自己推的摘要）要动哪些被跟踪的文件。** 站点配置的
@@ -50,6 +55,11 @@ rejection rather than a silent downgrade.
 
 另有 3 个 `examples/task_packages/*/development_records/` 下的文件也写着字面引用：那是当时的
 记录、不是配置，**不要改**。
+
+**「一个仓库 + 名字在标签里」这种形状有一个代价，别以为能省。** 标签里要带构建的 sha（例如
+`…-full-claude-2.1.306-<主干短 sha>`），否则同一个标签会被多次构建复用——而覆盖一个已经推上去
+的标签，等于让任何钉着「仓库:标签」的引用悄悄指向另一个镜像。所以标签带 sha 是对的，代价是
+**每次重建，整段引用都变**（不只是摘要变），凡是写整段的地方都要整批改一遍。
 
 （数字量于 2026-11-22 的主干。为什么不是「一律写占位符」：任务包的 `default_image` 今天写字面
 引用，见下面「平台不提供什么」里关于任务包里那个名字的一条。）
@@ -175,7 +185,7 @@ docker inspect --format '{{index .RepoDigests 0}}' YOUR_REGISTRY/multivac-rsi-ag
 
 ```json
 "values": {
-  "agent_runner_image": "YOUR_REGISTRY/rsiplat-agent-runner@sha256:<上一步取到的摘要>"
+  "agent_runner_image": "YOUR_REGISTRY/multivac-rsi-agent-runner@sha256:<上一步取到的摘要>"
 }
 ```
 
@@ -216,7 +226,26 @@ shell 里留下的旧变量悄悄换掉。
   （`Dockerfile.claude-code` 叠在 `Dockerfile.tools` 叠在 `:full` 上），仓库里没有任何一个
   Dockerfile 能产出它，`--target full` 重建出来的镜像仍然起不了 claude-code。现在 `:full`
   自己就装 `claude`，只有 ssh/rsync 那层还是派生的——因为只有它需要联网 apt。
-- **任务包里一个能拉取的 runner 名字（已知不一致，暂不改）。** 任务包的 `default_image`（部分包还有 `roles.*.lease_images` 的 env/worker）写的是 `rsiplat-agent-runner@sha256:<摘要>`：一个不带 registry 的仓库名加摘要。2026-11-15 起唯一的 runner `@sha256:14705c4c` 推在本部署自己的用户镜像仓库里（原 `multivac-rsi-agent-runner` 仓库拒绝了推送），所以这个字符串指向一个根本没有这份摘要的仓库；f94bbcf9 时代它也不带 registry，同样拉不下来，只是仓库名碰巧对。运行本身不受影响：Agent 的 worker 镜像来自 `{site:agent_runner_image}`，script lease 自 6140d6c7 起先用运行的 `lease_images.env`/`worker`。但凡退回到包的 `default_image` 的路径（`services.py` 里未指定镜像的 train/infer/env lease、没有 `lease_images` 的 script lease）都会在拉镜像时失败，而且只在 lease 变成 FAILED 时才看得到。可选的修法：任务包也写 `{site:agent_runner_image}` 并让包加载时绑定站点值；或者包里只写摘要、仓库由站点配置给。在决定之前不改这些字符串，只保证摘要与 `THE_RUNNER` 一致。
+- **任务包里一个能拉取的 runner 名字（已知不一致，暂不改；2026-11-22 量实）。** 任务包的
+  `default_image`（部分包还有 `roles.*.lease_images` 的 env/worker）写的是
+  `<仓库名>@sha256:<摘要>`——一个不带 registry 的仓库名加摘要。**向 registry 问过**：那个摘要
+  在那个仓库里答 *not found*，它实际只在本部署的用户镜像仓库里解析（见
+  `WHERE_EACH_RUNNER_LIVES` 的注释，以及那里记下的「这个表只和仓库里的文件对账、从不和
+  registry 对账」这条已知缺口）。这样写的引用共 **43 处、分布在 22 个文件**（21 个任务包 +
+  `docs/DIRECT_SSH.md`），在 `tests/test_portable_agent_runner_image.py` 的
+  `REFERENCES_THAT_RESOLVE_NOWHERE` 里按确切处数登记——多一处是新错，少一处是修好了，两种
+  情况都得有人把数字挪动。
+  **运行主路不受影响**：Agent 的 worker 镜像来自 `{site:agent_runner_image}`，script lease 自
+  6140d6c7 起先用运行的 `lease_images.env`/`worker`。**但有五条路会回落到包里那个值**——
+  `services.py` 里未指定镜像的 train/infer/env lease（`:282`/`:376`/`:429`）、`verify.py:82`、
+  以及没有 `lease_images` 的 script lease（`script_lease.py:236`）——它们都**不经过**
+  `assert_image_digest_pinned`（那只在 `agent_cpu.py:127` 和
+  `driver_services/contract.py:181`），所以不会被早拒，而是在拉镜像时失败，**只在 lease 变成
+  FAILED 时才看得见**。
+  **这 22 个文件里的摘要指的是上一个构建**（`PRE_RENAME_RUNNER`），不是站点值指的那个；实际
+  用哪个镜像由运行配置 / 站点值决定。为什么不顺手换成新摘要：仓库名照样不对，换完只是把一个
+  错的引用指向另一个它同样不在的地方。真正的修法是**任务包也写 `{site:agent_runner_image}`、
+  由包加载时绑定站点值**——那是行为改动，要有自己的测试，单独一批做。
 - **模型凭据。** 五个引擎都要你自己的 API key，只经站点配置的 `credential_files` 进控制
   器环境，不进镜像层、不进 argv、不进日志。
 
@@ -233,7 +262,7 @@ Host tip 链：`4ce37be`（nail TIMEOUT/HINT=0）+ **ENV_NAIL**（policy 同级�
 默认钉死（Host inspect PASS digest）：
 
 ```text
-registry.example/project-gpu/rsiplat-agent-runner@sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677
+registry.example/project-gpu/multivac-rsi-agent-runner@sha256:a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677
 ```
 
 （docker 兼容亦可 `…:root_v2@sha256:a398b660…`；浮动 tag alone 禁止（必须带 @sha256:）。）

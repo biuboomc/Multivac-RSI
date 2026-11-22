@@ -309,10 +309,15 @@ WHERE_EACH_RUNNER_LIVES = {
 #: a broken one: under the shape that puts the image's name in the tag, ``<name>-<tag>`` and
 #: ``<name>-v2`` look alike, and the clause below cannot help here because there is no digest to
 #: pair. A spelling that becomes legal is one line here; a typo is a failure.
+#: The runner's repository under the name the distribution now carries. The image keeps the old
+#: one until it is rebuilt under the new, so this is only how the pages write the shape.
+NEW_RUNNER = NEW_DISTRIBUTION + "-agent-runner"
 EMPTY_DIGEST_SEGMENTS = frozenset({
     RUNNER_REPOSITORY,                       # the repository alone, as a task package writes it
     "{site:registry}/" + RUNNER_REPOSITORY,  # this deployment's registry, bound at launch
-    "YOUR_REGISTRY/" + RUNNER_REPOSITORY,    # the page's stand-in for an outside deployment's
+    "YOUR_REGISTRY/" + NEW_RUNNER,           # the page's stand-in for an outside deployment's
+    "{site:registry}/" + NEW_RUNNER,         # one repository per image, bound at launch
+    USER_IMAGES + ":" + NEW_RUNNER,          # one repository, the image's name in the tag
     "/" + RUNNER_REPOSITORY,                 # what follows ``<registry>`` in a build comment
 })
 #: References that name no image: a page's worked example, the empty digest an example site file
