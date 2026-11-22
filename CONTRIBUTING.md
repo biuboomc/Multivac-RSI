@@ -21,6 +21,16 @@ Development conventions:
   written only in the `values` of the local site configuration, and configurations and fragments refer to them with
   `{site:NAME}`; `test_committed_examples_carry_no_site_values` checks this, and you can run
   `python scripts/site_leak_check.py` before committing.
+- **A generated page gets nothing that was read off the machine.** Some committed pages are a script's
+  output (`docs/HARNESS_AVAILABILITY.md` from `scripts/harness_availability_probe.py`). Writing one is
+  publishing it, and it is rewritten unattended, which makes it the worst place to decide what may be
+  published. So text that came from the machine rather than from the repository — an exception's message, a
+  tool's output, a resolved absolute path, the entries of the deployment's run root — stays out: the page
+  gets the exception's type, a count, or a file's name, and the full text goes to the generator's untracked
+  payload beside it. When you regenerate such a page, **read the whole page before committing it, not the
+  diff**: a regeneration rewrites every line, so a name carried over from an earlier run is not an added
+  line and a diff-based scan cannot see it. Check it against the producer's own listing — the run root's
+  real entries — rather than against a guess at what such a name looks like.
 - **Credentials stay out of the repository, out of argv and out of the logs.** They are read into the controller's
   environment only through the site configuration's `credential_files`.
 - **Configured model calls recognize exactly one credential setting: `RSI_DRIVER_KEY`.** Which endpoint and which file it
