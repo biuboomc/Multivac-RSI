@@ -253,6 +253,83 @@ own CPU solver tasks ran — or a backend of your own that implements
 with `NetworkMode.NONE`, and manages Host-copied files without that capability.
 `docker` is still where to watch the loop move for the first time.
 
+### Where a lease is allowed to land
+
+On a scheduler-backed backend every lease is submitted to a **quota target** — on
+the `rjob` family, a charged group and a namespace — and the scheduler, not the
+platform, decides whether anything will take it. Two facts about that decide
+whether your first real run starts at all, and no check sees either of them.
+
+**The target is split by card count.** A deployment often has one quota for GPU
+work and another for plain CPU work, so a unit carries two sets of fields:
+`charged_group`, `namespace`, `ssh_namespace`, `private_machine` for a lease that
+asks for no card, and `gpu_charged_group`, `gpu_namespace`, `gpu_ssh_namespace`,
+`gpu_private_machine` for one that asks for cards. A carded lease falls back to
+the 0-card set when the deployment declares only one quota, which is what every
+deployment did before the split existed.
+
+**Every run needs a 0-card lease, whatever the task is.** The Agent's own lease
+holds no card; on a `solver-checker` evaluation the solver and checker leases
+hold none either. So a deployment whose default target has GPU quota but no CPU
+quota cannot start even a CPU-only task, and a target that grants quota but owns
+no machine matching its own selector cannot place one.
+
+**What it looks like when it is this.** Nothing refuses. `--check`,
+`--check-plugins` and `--check-only` pass, the launch succeeds, the controller
+starts, and a lease then sits in the scheduler's queue. The scheduler's own words
+are the whole diagnosis, and they come in two shapes: a quota refusal naming the
+resource it will not grant (`insufficient group quota: cpu : 2/0 memory :
+8.0Gi/0.0Gi` — the target exists and has none of what you asked for), and a
+placement failure naming labels (`0/<N> nodes are unavailable: <N> task node
+selector does not match node labels` — no machine in that target matches the
+selector the submission carried). Both are the scheduler's text, not ours, so
+their exact wording is whatever your cluster says.
+
+**It is bounded, but not quickly.** `placement_timeout_s` is how long a lease may
+stay queued before the gateway stops it, confirms its release and ends the run
+with `stop: placement_timeout`. It resolves per lease role — the unit's own
+value, then the run's `overrides.placement_timeout_s`, then the site profile's
+`placement_timeout_s`, then the platform default, which is **1800 s for most
+roles and 7200 s for the four roles that can hold a card** (`train`, `infer`,
+`worker`, `heval`). The *role* picks that default, not the card count, so a
+0-card `worker` lease nothing will place waits two hours before the run ends.
+`0` disables the bound. When it fires, the ledger gets a `placement timeout`
+note carrying the scheduler's last word in `scheduler_reason` — read before the
+lease was stopped, because a stopped job's events no longer say why it was
+waiting — beside `role`, `label`, `gpu`, `waited_s` and `bound_s`. That note is
+the record of why the run went nowhere; a lease still queued has no such record
+yet, so while you are waiting the place to look is the scheduler's own queue.
+
+**Declaring the target.** Whatever is always true of the deployment belongs in
+the site profile: `rjob_charged_group`, `rjob_ssh_namespace`,
+`rjob_private_machine` (`""` sends no selector at all, which is what a hand
+submission does) and, for the carded side, `rjob_gpu_charged_group`,
+`rjob_gpu_namespace`, `rjob_gpu_ssh_namespace`, `rjob_gpu_private_machine`. One
+0-card field has no profile entry — `namespace` — so a deployment whose CPU pool
+sits in a namespace of its own has to say so per run. That goes in a **run-level
+`placement` block**, which every `rjob`-family unit inherits for the fields it
+does not set itself:
+
+```json
+{"placement": {"charged_group": "{site:cpu_charged_group}",
+               "namespace": "{site:cpu_namespace}",
+               "ssh_namespace": "{site:cpu_namespace}",
+               "private_machine": "group"}}
+```
+
+That block is `examples/config_fragments/rjob_cpu_shared_pool.json`; add it with
+`--patch rjob_cpu_shared_pool`. **Which level you write it at matters more than
+it looks.** A run-level `placement` reaches every unit of the run — the top
+`compute`, an evaluation's `evaluator_compute`, a container compute, an inlined
+lower layer. The same fields written under `compute.options` reach that one
+compute section and nothing else, so on a configuration that has its own
+`evaluator_compute` they leave the solver and checker leases on the site default:
+exactly the leases that were stuck. Precedence is unit > run > site default, and
+the 0-card target is inherited **as a block** — a unit that names any of those
+fields keeps all of them its own.
+[configured run entry](CONFIGURED_RUN_ENTRY.md#运行级-placement) has the whole
+field list and the layering rules; `src/multivac_rsi/placement.py` is the code.
+
 ### Writing a backend
 
 When your environment is something else — Slurm, Kubernetes, a cloud API, an ssh
@@ -756,6 +833,14 @@ shell is ready to launch. `--check-only` also leaves the commit snapshot behind
 under `snapshots_root`; the `launch` path it prints is where a record *would* go,
 and the `"recorded": false` beside it says none was written.
 
+**A fifth thing none of those lines sees: whether the scheduler will take the
+run's leases.** A checked, launched, started run whose 0-card lease has nowhere
+to land simply queues — for 1800 s, or 7200 s for a lease in a card-capable
+role, before `stop: placement_timeout` ends it. On a cluster whose quota targets
+are split by card count that is a `--patch` away, and the committed CPU examples
+do not carry the fragment themselves; [where a lease is allowed to
+land](#where-a-lease-is-allowed-to-land) is the whole of it.
+
 Useful arguments: `--site` for another profile, `--check-only`, `--patch
 <fragment>` (repeatable, applied in order), `--parent-run`, `--from-node`.
 Launching a committed example instead of your own file is the same command with
@@ -785,6 +870,23 @@ backend by `ComputeGateway.exec` and never passes the session that writes a
 ran on a console is looking at a screen that will not show it. For that, read
 the activity timeline (§8, `python3 -m multivac_rsi.activity <run directory>`), which
 also carries the arguments the Agent passed to its tools.
+
+**Mid-turn there is a live stream for two of the engines — a design goal, not yet
+a measured one.** Until a turn ends nothing the Agent does reaches the control
+host: snapshots are written between turns, the session archive at the end. A
+worker running `dsh` or `pi` can also ship the newly written part of its trace
+every `agent.evidence.live_stream_interval_s` seconds — default 20, `0` off,
+otherwise a whole number from 5 to 300, and only while native trace export is on
+— through the same redaction pass the archive uses, so a console can show a turn
+in progress. `codex`, `claude-code` and `opencode` have no live source: those
+runs simply have no stream, which is not recorded as a stream that stopped. A
+stream can stop itself on a limit, a verification failure, or falling so far
+behind that the worker has already dropped a chunk; both consoles say so when it
+does, since a stopped stream otherwise just looks quiet.
+`examples/config_fragments/agent_live_stream_off.json` turns it off. **None of it
+has run on a real lease yet** — it is written and reviewed, and how it behaves
+under a real run is not established. [activity](ACTIVITY.md) has the mechanism,
+the chunk format and what the host compares the stream against afterwards.
 
 **Treat whatever is on either screen as carrying sensitive material.** That text
 goes through a redaction pass first, and the pass is **best-effort, not a
@@ -875,7 +977,9 @@ is in [activity](ACTIVITY.md) under 送上屏的输出和文字里，什么仍�
 **Inferred blocks.** The `inferred` section says which of three blocks each tool call was doing —
 observe, change or experiment — as judged by a rule table (action-block v3), or `unknown` when the rules
 cannot tell. The summary carries its counts rather than its answers: how many calls were inferred, how
-many were left unknown, and which engines with calls are off. `--inferred` prints the calls themselves,
+many were left unknown, and which engines with calls are off. Its engine table is cut to the engines
+that made a call in this run, so a run that only ever used one engine does not read as if all five had
+been at work; `--inferred` and the library answer keep the whole measured table. `--inferred` prints the calls themselves,
 one per line, each pointing at its row by `seq` of that same read. It prints them alone: combined with
 `--rows`, `--survey` or `--no-inferred` it refuses with `python -m multivac_rsi.activity: error: --inferred
 prints the inferred calls alone; not with --rows, --survey or --no-inferred`, exit 2. `--no-inferred`

@@ -111,7 +111,16 @@ Then pick a backend:
   run. It needs `workspace_root` in its options, and an image your daemon can
   run that carries the harness binary.
 - **`rjob`** — an existing rjob/rlaunch cluster; needs the site profile's
-  `rjob_*` fields.
+  `rjob_*` fields. On any scheduler, settle the **quota target** before the first
+  run: the target is split by card count, every run needs at least one 0-card
+  lease (the Agent's own; a `solver-checker` evaluation adds two more), and a
+  target with no 0-card quota or no machine matching its own selector makes a run
+  that passed every check sit in the queue — 1800 s, or 7200 s for a lease in a
+  card-capable role, before `stop: placement_timeout` ends it. The deployment's
+  standing answer goes in the profile, the rest in a run-level `placement` block
+  (`examples/config_fragments/rjob_cpu_shared_pool.json`), which reaches every
+  unit where `compute.options` reaches one. Written out: [user
+  manual](../../docs/USER_MANUAL.md#where-a-lease-is-allowed-to-land).
 - **a backend you write** — anything else: Slurm, Kubernetes, a cloud API, an
   ssh machine pool, an instrument. Nine methods; see
   [references/backends.md](references/backends.md). Do not fake one of the three
@@ -608,15 +617,26 @@ straight from `ComputeGateway.exec` to the backend and never passes the session
 that writes a `session_cmd` ledger line, so a reader looking for what the Agent
 ran is looking at a screen that will never show it. Those are in the activity
 timeline (`python3 -m multivac_rsi.activity <run directory>`, which also reads a
-finished run offline), together with the arguments it passed its tools. Its
-summary also counts the blocks it inferred for those calls — observe, change,
-experiment, and `unknown` for the calls no rule fit — by rule and not recorded
-([activity](../../docs/ACTIVITY.md)).
+finished run offline), together with the arguments it passed its tools. A rule
+table also infers which block each of those calls was doing — observe, change or
+experiment, `unknown` where the rules cannot tell — by rule and not recorded. The
+summary carries its counts rather than its answers: how many calls were inferred,
+how many were left unknown, and which engines with calls are off; `--inferred`
+prints the per-call answers ([activity](../../docs/ACTIVITY.md)).
 `--rows` folds tool output and thinking by default (`folded: true`, `text:
 null`); `--show-output` and `--show-thinking` print them, and a failed call's
 `error` head — up to a few hundred characters of the result — prints either way,
 which is where a credential can reach the screen without anyone asking for the
 text.
+
+Within a turn, a `dsh` or `pi` worker can also stream the newly written part of
+its trace to the host every `agent.evidence.live_stream_interval_s` seconds
+(default 20, `0` off, otherwise 5 to 300) through the archive's own redaction, so
+a console can show a turn in progress; the other three engines have no live
+source and simply have no stream. Say the honest thing about it when you set a
+console up: this is a **design goal that has not run on a real lease yet**, so
+promise nothing about mid-turn visibility.
+`examples/config_fragments/agent_live_stream_off.json` turns it off.
 
 Both screens redact first, and that redaction is **best-effort, not a
 guarantee** — a key in a slot whose name does not read like a credential reaches

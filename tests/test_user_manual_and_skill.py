@@ -89,6 +89,11 @@ NOT_OURS = {
     "python -m multivac_rsi.activity: error: not a directory": "argparse's own wording",
     "RSI_DSH_FILE_TOOLS": "a variable to set, not a refusal",
     "score: objective": "a configuration combination nothing refuses -- that is the row",
+    # Quoted as shapes to recognise, with the deployment's own numbers taken out:
+    # the cluster scheduler says these, the platform only waits for them, so there
+    # is nothing in any tree of ours to pin them to.
+    "insufficient group quota": "the cluster scheduler's words, not ours",
+    "nodes are unavailable": "the cluster scheduler's words, not ours",
 }
 
 
@@ -987,3 +992,35 @@ def test_the_refusal_the_pages_quote_is_the_one_the_command_prints(tmp_path, cap
     printed = capsys.readouterr().err.splitlines()
     assert printed[-1:] == [quoted[0]], ("the pages and the command disagree about this refusal:"
                                          " %r" % (printed[-1:],))
+
+
+def test_the_no_site_profile_refusal_the_pages_quote_is_the_sentence_the_code_builds():
+    """The directory name inside a quoted refusal, pinned to the code that prints it.
+
+    This one is here because it broke. The rename to ``multivac_rsi`` rewrote the
+    package name everywhere, and inside this quote it also rewrote a path the
+    program prints with a hyphen -- the config directory is
+    ``site_profile.CONFIG_DIR_NAME``, the distribution's spelling, not the
+    package's. Nothing caught it: the ``REFUSALS`` stem for this message is
+    ``no site profile for this machine``, 30 characters of a 330-character
+    sentence, and the directory name is in the part no stem reaches.
+
+    So the sentence is compared with the one the code builds, character for
+    character. The pages abbreviate the per-machine config home as ``<config>``,
+    which is exactly what ``where_to_put_one`` produces when ``XDG_CONFIG_HOME``
+    is that string -- so the abbreviation costs nothing here, and every other
+    part of the sentence (the directory, the template file, the variable name,
+    the marker file) is pinned. The expected text comes from the code and the
+    quoted text from the pages; neither is written out here.
+    """
+    from multivac_rsi.site_profile import where_to_put_one
+    quoted = sorted({fragment for _, fragment in quoted_messages()
+                     if "no site profile for this machine" in fragment})
+    assert len(quoted) == 1, ("the pages quote this refusal in %d wordings, so there is no one"
+                              " string to compare: %r" % (len(quoted), quoted))
+    built = where_to_put_one({"XDG_CONFIG_HOME": "<config>"})
+    assert quoted[0].startswith("no site profile for this machine"), (
+        "this quote no longer starts with the launcher's own clause: %r" % (quoted[0],))
+    assert built in quoted[0], (
+        "the page and site_profile.where_to_put_one disagree about this sentence.\n"
+        "the code builds: %r\nthe page quotes: %r" % (built, quoted[0]))
