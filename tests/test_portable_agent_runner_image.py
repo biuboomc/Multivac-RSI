@@ -339,18 +339,47 @@ NOT_AN_IMAGE = {
 #: lease turning FAILED. Rewriting these strings is a change of its own -- a package would have
 #: to carry ``{site:agent_runner_image}`` and have it bound at load -- so they are recorded here
 #: rather than quietly repointed at a digest whose place they also would not name.
+#: Keyed by file and not only by count: with a bare total, one file losing a reference while
+#: another gained one would leave both the total and the number of files unchanged, and an equal
+#: exchange like that is exactly how a list of known-false things stops describing the tree.
 REFERENCES_THAT_RESOLVE_NOWHERE = {
-    (RUNNER_REPOSITORY, PRE_RENAME_RUNNER): 43,
+    (RUNNER_REPOSITORY, PRE_RENAME_RUNNER): {
+        "docs/DIRECT_SSH.md": 1,
+        "examples/task_packages/ai4ai_dpo_preference_alignment/task_spec.json": 3,
+        "examples/task_packages/anthropic_aar_sycophancy/task_spec.json": 1,
+        "examples/task_packages/epfl_lut6_synthesis/task_spec.json": 2,
+        "examples/task_packages/fewshots_p001_kissing_number_11d/task_spec.json": 2,
+        "examples/task_packages/fewshots_p002_matrix_multiplication_5x5/task_spec.json": 2,
+        "examples/task_packages/fewshots_p003_ramsey_r46/task_spec.json": 2,
+        "examples/task_packages/fewshots_p004_shannon_capacity_c7/task_spec.json": 2,
+        "examples/task_packages/fewshots_p005_cap_set_8d/task_spec.json": 2,
+        "examples/task_packages/fewshots_p006_labs_100/task_spec.json": 2,
+        "examples/task_packages/fewshots_p007_thomson_problem/task_spec.json": 2,
+        "examples/task_packages/fewshots_p008_aes_sbox_circuit/task_spec.json": 2,
+        "examples/task_packages/fewshots_p009_job_shop_ta41/task_spec.json": 2,
+        "examples/task_packages/fewshots_p010_mona_lisa_tsp/task_spec.json": 2,
+        "examples/task_packages/iea37_wind_layout/task_spec.json": 2,
+        "examples/task_packages/miplib2017_primal/task_spec.json": 2,
+        "examples/task_packages/roadef2020_rte_maintenance/task_spec.json": 2,
+        "examples/task_packages/roadef2026_segment_routing/task_spec.json": 2,
+        "examples/task_packages/rsi_layer/task_spec.json": 2,
+        "examples/task_packages/rsibench_aime26_harbor/task_spec.json": 2,
+        "examples/task_packages/rsibench_aime_self27b/task_spec.json": 2,
+        "examples/task_packages/rsibench_gpqa_diamond/task_spec.json": 2,
+    },
 }
-#: And how many files hold them, so a count that stays level while the references move cannot
-#: pass unnoticed: 21 task packages and ``docs/DIRECT_SSH.md``.
-UNRESOLVABLE_FILES = 22
-#: The digests a deployment's site value may name right now: the build this checkout records and
-#: the one it replaced. A rebuild and the repointing of a site value are two steps by two
-#: different hands -- the value lives in a git-ignored profile, this constant in a tracked test
-#: -- so between them both are true, and a test that admitted only one would be red for whoever
-#: ran second. An older build is still caught: it is in neither.
-CURRENT_RUNNERS = frozenset({THE_RUNNER, PRE_RENAME_RUNNER})
+#: Builds a site value must not name any more. Phrased as what is superseded rather than as what
+#: is allowed, because the allowed form cannot be written here: a deployment that builds its own
+#: runner records it in ``RUNNER_BUILDS``, and an allow-list would make that deployment edit a
+#: second list in this file for its own digest to be accepted. What this catches is the real
+#: mistake -- a configuration left behind on a build that was replaced.
+#:
+#: ``PRE_RENAME_RUNNER`` joined on 2026-11-22. It was admitted for the window between a rebuild
+#: and the repointing of the site value, which are two steps by two different hands (the value
+#: lives in a git-ignored profile, this constant in a tracked test). That window has closed: the
+#: one profile this checkout enumerates names ``THE_RUNNER``. A build joins this set when nothing
+#: a deployment resolves names it any more -- not when a newer build exists.
+SUPERSEDED_RUNNERS = frozenset({PRE_RENAME_RUNNER, PREVIOUS_RUNNER, DERIVED_RUNNER, RETIRED_RUNNER})
 #: Runner references that are deliberately somebody else's -- a fixture standing for the image an
 #: outside deployment builds, which lives in their registry and not ours. Enumerated with their
 #: counts rather than matched away, so a reference to our runner cannot pass as a stranger.
@@ -525,12 +554,11 @@ def test_the_runner_a_profile_names_is_a_build_that_was_measured(profile: Path):
     assert digest in RUNNER_BUILDS, (
         f"{profile.name} names an agent-runner @sha256:{digest[:12]} that no entry in "
         "RUNNER_BUILDS records; run the image and record what it holds")
-    assert digest in CURRENT_RUNNERS, (
-        f"{profile.name} names @sha256:{digest[:12]}, which is neither the build this checkout "
-        f"records as current (@sha256:{THE_RUNNER[:12]}) nor the one it replaced "
-        f"(@sha256:{PRE_RENAME_RUNNER[:12]}). Those two are the only digests the window between "
-        "a rebuild and the repointing of this value may show; anything else is a configuration "
-        "left behind on an older build.")
+    assert digest not in SUPERSEDED_RUNNERS, (
+        f"{profile.name} names @sha256:{digest[:12]}, a build that was replaced. The one this "
+        f"checkout records is @sha256:{THE_RUNNER[:12]}; a deployment that builds its own runner "
+        "records that build in RUNNER_BUILDS and names it here. Naming a superseded build is a "
+        "configuration left behind, which is how a run quietly gets an image missing an engine.")
 
 
 def _harness_blocks(obj, path: str = ""):
@@ -626,7 +654,6 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
     moved, unrecorded, misspelt, strangers = [], [], [], {}
     nowhere = {}
     ours = pairs = reached = unpinned = 0
-    nowhere_files = set()
     for relative, number, segment, digest in runner_references():
         mine = bool(OUR_RUNNER.search(segment))
         if mine:
@@ -655,8 +682,8 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
             reached += 1
             recorded, places = next(iter(matching.items()))
             if segment not in places and (segment, recorded) in REFERENCES_THAT_RESOLVE_NOWHERE:
-                nowhere[(segment, recorded)] = nowhere.get((segment, recorded), 0) + 1
-                nowhere_files.add(relative)
+                known = nowhere.setdefault((segment, recorded), {})
+                known[relative] = known.get(relative, 0) + 1
             elif segment not in places:
                 moved.append(
                     "%s:%d writes %s@sha256:%s, and that digest is recorded at %s. A digest "
@@ -675,12 +702,12 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
     assert not misspelt, ("our runner written under a name nothing was pushed under:\n"
                           + "\n".join(misspelt[:20]))
     assert nowhere == REFERENCES_THAT_RESOLVE_NOWHERE, (
-        "the references known to name a place that does not hold their digest have changed.\n"
-        "read: %s\nrecorded: %s\nOne more is a new mistake; one fewer is a fix -- either way move "
-        "the number on purpose." % (sorted(nowhere.items()), sorted(REFERENCES_THAT_RESOLVE_NOWHERE.items())))
-    assert len(nowhere_files) == UNRESOLVABLE_FILES, (
-        "%d files hold them, not the %d recorded: %s"
-        % (len(nowhere_files), UNRESOLVABLE_FILES, sorted(nowhere_files)[:24]))
+        "the references known to name a place that does not hold their digest have changed, file "
+        "by file.\nread:     %s\nrecorded: %s\nOne more is a new mistake; one fewer is a fix; the "
+        "same number in a different file is a relocation -- either way, move it on purpose."
+        % (sorted((pair, sorted(files.items())) for pair, files in nowhere.items()),
+           sorted((pair, sorted(files.items()))
+                  for pair, files in REFERENCES_THAT_RESOLVE_NOWHERE.items())))
     assert strangers == OTHER_PEOPLES_RUNNERS, (
         "a runner reference this test has not heard of: %s. If it is ours, spell the name the way "
         "legacy_identifiers does; if it belongs to an outside deployment, record it."

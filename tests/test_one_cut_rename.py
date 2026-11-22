@@ -138,6 +138,7 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
     if listing.returncode:
         pytest.skip("not a git checkout: the tracked files cannot be listed")
     strays, images, quoted, measured = [], 0, {}, {}
+    with_registry = bare = 0
     tracked = set(filter(None, listing.stdout.split("\0")))
     for path in sorted(tracked):
         if path.startswith(HISTORY) or "/development_records/" in path:
@@ -166,7 +167,12 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
             if "rsiplat" in rest.lower():
                 strays.append("%s:%d" % (path, number))
             else:
-                images += len(EXISTING_IMAGE.findall(line))
+                for kept in EXISTING_IMAGE.finditer(line):
+                    images += 1
+                    if kept.group(0).startswith("{site:"):
+                        with_registry += 1
+                    else:
+                        bare += 1
     assert not strays, (
         "the old package name is spelled outside the six places it is allowed (history, the legacy "
         "table, the migration page, names of images that already exist, the quoted lines in QUOTED, "
@@ -178,6 +184,13 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
         "a sha-bound source gained or lost an old name. The runtime binds these files' bytes, so "
         "read the change and re-measure the inference layer before moving this count: %s" % measured)
     # Counted, so this cannot pass by reading nothing; it goes down as those images are rebuilt.
-    # 29 carry the deployment's registry in front, 77 are bare; every one of the bare ones is
-    # byte-identical with the trunk, because renaming an image reference does not rename an image.
-    assert images == 101
+    # The split is asserted rather than described. It was written in this comment as 29 and 77 and
+    # stayed there while the total moved to 101 -- arithmetic alone showed the contradiction, and
+    # nothing failed, because a comment is not a measurement. Note that the two alternatives of
+    # EXISTING_IMAGE overlap on one reference (a placeholder in front of a bare name matches both),
+    # so a match is classified once by what it begins with rather than counted by each alternative.
+    # Every bare one is byte-identical with the trunk: renaming a reference does not rename an image.
+    assert (images, with_registry, bare) == (101, 28, 73), (
+        "old-name image references kept: %d, of which %d are written with a site placeholder in "
+        "front and %d bare. These go down as the images are rebuilt under the new name; move all "
+        "three on purpose." % (images, with_registry, bare))
