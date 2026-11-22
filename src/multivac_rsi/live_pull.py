@@ -23,6 +23,20 @@ archive: ``<native_trace>/session_evidence_live/`` holds one file per source, th
 ``manifest.json`` in the archive's own format plus a ``live`` record (what was pulled, and why it stopped
 when it did). :mod:`multivac_rsi.activity` reads it as it reads an archive. ``manifest.json`` is replaced
 last on each pull, so a reader never sees a member without its manifest.
+
+Each pull that reached a receipt is timed on the monotonic clock, the whole of it: from asking for the
+receipt to the last chunk verified and written. The latest :data:`PULL_SAMPLES` times are kept (memory does
+not grow with the session) and the manifest's ``live`` carries ``pulls``, ``pull_s_median``,
+``pull_s_p90`` and ``pull_s_max``. They describe the transport, not the session: nothing hashes them and
+they are not evidence. A manifest written before they existed has none, which reads as not measured.
+
+At the session's end :meth:`LivePull.close` writes the manifest once more, so the last pulls' times are in
+it, and from then on nothing more lands: a pull still running then (its transport outlived the session
+stop's wait) lands no further chunk and writes no manifest, and a pull that starts later takes nothing.
+``close()`` waits for such a pull at most :data:`CLOSE_WAIT_S`; past that it writes nothing, the manifest
+stays the one the last finished pull wrote, and the chunks that pull had already appended may be past what
+that manifest names -- the final archive replaces the whole view anyway. A session whose pulls never laid
+anything out gets no manifest at its end either: an empty live view would stand in front of the snapshot.
 """
 from __future__ import annotations
 
@@ -30,7 +44,9 @@ import hashlib
 import json
 import os
 import stat
+import threading
 import time
+from collections import deque
 import zlib
 from pathlib import Path, PurePosixPath
 
@@ -45,6 +61,10 @@ SESSION_CHUNKS, SESSION_BYTES = 2000, 256 * 1024 * 1024
 RECEIPT_LIMIT = 512 * 1024
 CHUNK_FILE_LIMIT = 16 * 1024 * 1024
 LIMIT, VERIFICATION, BEHIND = "limit", "verification", "behind"
+#: How many pull times are kept, the latest: the median and p90 are of these.
+PULL_SAMPLES = 512
+#: How long the session's end waits for a pull still running before it lets it be (seconds).
+CLOSE_WAIT_S = 5
 _STEP = 256 * 1024
 
 
@@ -100,6 +120,15 @@ class LivePull:
         self.stopped: str | None = None
         self.files: dict[str, dict] = {}
         self.sanitized: bool | None = None
+        #: Every timed pull is counted; the latest PULL_SAMPLES of their times are kept.
+        self.pulls = 0
+        self._pull_s: deque = deque(maxlen=PULL_SAMPLES)
+        #: A manifest has been written: only then does close() write one.
+        self._laid_out = False
+        # One pull or close at a time; and once close() has begun, nothing more lands, whatever the order
+        # the two threads get there in (a lock alone would let a late pull write after close()).
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
 
     def _get(self, rel: str) -> Path:
         from multivac_rsi.trace_retention import _resolve
@@ -112,31 +141,76 @@ class LivePull:
         Never raises. A pull that cannot reach the worker takes nothing and is tried again next time; a
         chunk that fails a check or passes a limit stops this session's live view for good.
         """
-        if self.stopped:
+        if self._closed.is_set():
             return 0
-        try:
-            receipt_path = self._get(RECEIPT_NAME)
-        except Exception:  # noqa: BLE001 - no receipt (an older worker, or none written yet) is no stream
-            return None
-        try:
-            return self._take(receipt_path)
-        except _Stop as stop:
-            self.stopped = stop.reason
-            self._write_manifest()
-            return 0
-        except Exception:  # noqa: BLE001 - an unreachable worker this time; the next pull tries again
-            return 0
+        with self._lock:
+            if self.stopped or self._closed.is_set():
+                return 0
+            started = time.monotonic()
+            try:
+                receipt_path = self._get(RECEIPT_NAME)
+            except Exception:  # noqa: BLE001 - no receipt (an older worker, or none written yet) is no stream
+                return None
+            try:
+                return self._take(receipt_path, started)
+            except _Stop as stop:
+                self.stopped = stop.reason
+                self._timed(started)
+                if not self._closed.is_set():
+                    self._write_manifest()
+                return 0
+            except Exception:  # noqa: BLE001 - an unreachable worker this time; the next pull tries again
+                self._timed(started)
+                return 0
 
-    def _take(self, receipt_path: Path) -> int:
+    def close(self) -> None:
+        """The session's end: write the manifest once more, so the times of the last pulls (which took no
+        chunk, and so wrote nothing) are in it, and let nothing land after it. Waits at most
+        :data:`CLOSE_WAIT_S` for a pull still running, and writes nothing past that. Nothing for a session
+        whose pulls never laid anything out. Never raises."""
+        self._closed.set()
+        if not self._lock.acquire(timeout=CLOSE_WAIT_S):
+            return
+        try:
+            if self._laid_out:
+                self._write_manifest()
+        except Exception:  # noqa: BLE001 - a live view that cannot be written is only a live view
+            pass
+        finally:
+            self._lock.release()
+
+    def _timed(self, started: float) -> None:
+        self.pulls += 1
+        self._pull_s.append(max(0.0, time.monotonic() - started))
+
+    def timing(self) -> dict:
+        """``pulls`` and the median, p90 and largest of the kept pull times (seconds).
+
+        No time kept: all three None (not measured). One: all three are that one. Two: the median is their
+        mean, p90 and the largest are the larger. p90 is by nearest rank: of n kept times, smallest first,
+        the one at rank ceil(0.9 n)."""
+        kept = sorted(self._pull_s)
+        if not kept:
+            return {"pulls": self.pulls, "pull_s_median": None, "pull_s_p90": None, "pull_s_max": None}
+        middle = len(kept) // 2
+        median = kept[middle] if len(kept) % 2 else (kept[middle - 1] + kept[middle]) / 2
+        p90 = kept[max(0, -(-len(kept) * 9 // 10) - 1)]  # nearest rank
+        return {"pulls": self.pulls, "pull_s_median": round(median, 4), "pull_s_p90": round(p90, 4),
+                "pull_s_max": round(kept[-1], 4)}
+
+    def _take(self, receipt_path: Path, started: float) -> int:
         _regular(receipt_path, RECEIPT_LIMIT)
         try:
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         except ValueError:
             raise _Stop(VERIFICATION)
+        # Compared as it is, not through legacy_identifiers.current: a receipt is a live exchange within one
+        # session, never kept (tests/test_legacy_identifiers.py LIVE says why).
         if (not isinstance(receipt, dict) or receipt.get("schema_version") != STREAM_SCHEMA
                 or receipt.get("session_id") != self.session_id or receipt.get("ok") is not True
                 or (receipt.get("engine") not in (None, self.engine))):
             # A receipt for another session, or of a shape this Host does not read: nothing to take.
+            self._timed(started)
             return 0
         entries = receipt.get("chunks")
         if not isinstance(entries, list):
@@ -150,13 +224,23 @@ class LivePull:
         self.sanitized = bool(receipt.get("sanitized"))
         taken, pulled_bytes = 0, 0
         for entry in new[:PULL_CHUNKS]:
+            if self._closed.is_set():
+                break  # the session ended while this pull ran: nothing more lands
             if self.chunks >= SESSION_CHUNKS:
                 raise _Stop(LIMIT)
             declared = entry.get("bytes")
-            if taken and (type(declared) is not int or pulled_bytes + declared > PULL_BYTES):
-                break  # the rest of this pull's budget is too small for it: the next pull takes it
-            # One chunk may use a whole pull's budget, and never more than the session has left.
-            payload = self._chunk(entry, min(PULL_BYTES, SESSION_BYTES - self.bytes))
+            left = PULL_BYTES - pulled_bytes
+            if type(declared) is not int or declared < 0:
+                raise _Stop(VERIFICATION)
+            if declared > left:
+                if taken:
+                    break  # the rest of this pull's budget is too small for it: the next pull takes it
+                raise _Stop(LIMIT)  # bigger than a whole pull's budget: no pull could ever take it
+            # The declared size only decides whether to start a chunk; the receipt is the Agent's to write, so
+            # what a chunk may decompress to is bounded by what this pull and this session have left.
+            payload = self._chunk(entry, min(left, SESSION_BYTES - self.bytes))
+            if self._closed.is_set():
+                break  # the session ended while this chunk was in transit
             self._apply(entry, payload)
             taken += 1
             pulled_bytes += len(payload)
@@ -165,7 +249,10 @@ class LivePull:
             self.last_seq = entry["seq"]
             if pulled_bytes >= PULL_BYTES:
                 break
-        if taken:
+        # Timed before the manifest is written, so the manifest carries this pull: the path measured ends
+        # with the last chunk verified and written.
+        self._timed(started)
+        if taken and not self._closed.is_set():
             self._write_manifest()
         return taken
 
@@ -225,7 +312,7 @@ class LivePull:
         manifest = {"schema_version": TRACE_SCHEMA, "engine": self.engine, "session_id": self.session_id,
                     "sanitized": bool(self.sanitized), "files": list(self.files.values()),
                     "live": {"last_seq": self.last_seq, "chunks": self.chunks, "bytes": self.bytes,
-                             "stopped": self.stopped, "pulled_at": time.time()}}
+                             "stopped": self.stopped, "pulled_at": time.time(), **self.timing()}}
         path = self.folder / MANIFEST
         temporary = path.with_name(path.name + ".partial")
         with temporary.open("w", encoding="utf-8") as stream:
@@ -233,6 +320,7 @@ class LivePull:
             json.dump(manifest, stream, ensure_ascii=False)
             stream.write("\n")
         os.replace(temporary, path)
+        self._laid_out = True
 
 
 def live_record(native_trace: Path) -> dict | None:
@@ -245,5 +333,6 @@ def live_record(native_trace: Path) -> dict | None:
     return dict(live) if isinstance(live, dict) else None
 
 
-__all__ = ["BEHIND", "LIMIT", "LIVE_DIR", "LivePull", "MANIFEST", "PULL_BYTES", "PULL_CHUNKS", "SESSION_BYTES",
+__all__ = ["BEHIND", "CLOSE_WAIT_S", "LIMIT", "LIVE_DIR", "LivePull", "MANIFEST", "PULL_BYTES", "PULL_CHUNKS", "PULL_SAMPLES",
+           "SESSION_BYTES",
            "SESSION_CHUNKS", "VERIFICATION", "live_record"]

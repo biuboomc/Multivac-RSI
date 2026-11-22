@@ -388,7 +388,9 @@ def _journal_live_stream(journal, native_trace: Path, spec: AgentProcessSpec, re
     live = live_record(native_trace)
     if live is None:
         return
-    host = {key: live.get(key) for key in ("chunks", "bytes", "stopped")}
+    # A manifest from before pulls were timed has no pull_s_* keys: they read None (not measured), never 0.
+    host = {key: live.get(key) for key in ("chunks", "bytes", "stopped", "pulls", "pull_s_median", "pull_s_p90",
+                                           "pull_s_max")}
     if live.get("stopped"):
         journal.append("activity_stream_stopped", session_id=spec.session_id, engine=spec.harness,
                        reason=live["stopped"], chunks=live.get("chunks"))

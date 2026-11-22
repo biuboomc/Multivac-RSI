@@ -1620,7 +1620,8 @@ class PiHarness(CliHarnessGlue):
                      for path in sorted(folder.glob("*.jsonl")))
 
     def live_trace_sources(self, session_id: str) -> tuple:
-        """What runner.live_stream reads while a turn runs: Pi appends to its session files as it goes."""
+        """What runner.live_stream reads while a turn runs: Pi's session files, which it appends to as it goes
+        by the comment on its session directory above -- not yet observed in the middle of a turn."""
         return self.trace_sources(session_id)
 
     def _session_uuid(self, session_id: str | None, turn: int | None = None) -> str:

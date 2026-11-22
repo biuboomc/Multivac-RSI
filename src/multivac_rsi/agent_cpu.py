@@ -658,8 +658,15 @@ class _Streams:
         return self.snapshot.pulled if self.snapshot is not None else 0
 
     def stop(self) -> int:
+        """Stop both pulls. On the session's end path, so bounded: each thread is waited for at most 30 s and
+        the live view's close at most live_pull.CLOSE_WAIT_S, 65 s in all, and that only when a transport
+        hangs. A pull thread still running after its wait is left to finish; the live view's close makes
+        sure it lands nothing more."""
         if self.live is not None:
             self.live.stop()
+        if self.live_pull is not None:
+            # The times of the last pulls, which took no chunk and so wrote no manifest (live_pull).
+            self.live_pull.close()
         return self.snapshot.stop() if self.snapshot is not None else 0
 
 

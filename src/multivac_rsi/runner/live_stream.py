@@ -264,21 +264,20 @@ class LiveStream:
         self._seq += 1
         seq = self._seq
         path = self.folder / chunk_name(seq)
+        # Checked again on exactly the bytes to be written, before they are: a credential found now costs this
+        # chunk, never the session, and no chunk holding one is ever on disk (not even until an unlink).
+        text = payload.decode("utf-8", "replace")
+        written = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
+        values = (text, *_text_values(written))
+        if any(secret and secret in value for secret in self.secrets for value in values):
+            self.stats["dropped"] = int(self.stats["dropped"]) + 1
+            return 0
         staging = path.with_name(path.name + ".partial")
         packed = gzip.compress(payload, mtime=0)
         with staging.open("wb") as stream:
             os.chmod(staging, 0o600)
             stream.write(packed)
         os.replace(staging, path)
-        # Checked again as written, on what was written: a credential found now costs this chunk, never the
-        # session.
-        text = payload.decode("utf-8", "replace")
-        written = [json.loads(line) for line in payload.split(b"\n") if line.strip()]
-        values = (text, *_text_values(written))
-        if any(secret and secret in value for secret in self.secrets for value in values):
-            path.unlink(missing_ok=True)
-            self.stats["dropped"] = int(self.stats["dropped"]) + 1
-            return 0
         self.stats["chunks"] = int(self.stats["chunks"]) + 1
         self.stats["truncated"] = int(self.stats["truncated"]) + truncated
         self._entries.append({"seq": seq, "source": source.label, "kind": source.kind, "from_offset": offset,

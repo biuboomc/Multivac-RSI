@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ from multivac_rsi.runner.dsh_live_events import TurnEvents, new_counts
 from multivac_rsi.runner.harness import HarnessCapabilities
 from multivac_rsi.runner.live_stream import LiveStream
 from multivac_rsi.runner.trace_evidence import (CONFIG_ENV, LIVE_STREAM_ENV, AgentEvidenceSpec, TraceEvidenceError,
-                                                TraceSource, export_native_trace)
+                                                TraceSource, export_native_trace, redact_records)
 
 SESSION = "live-one"
 EVENTS_REL = ".rsi/harness_trajectory.jsonl"
@@ -91,7 +92,7 @@ def test_the_new_writer_leaves_the_bytes_the_old_one_did(tmp_path):
     old_writer(old, HEADER, SESSION, EVENTS, KEY)
     counts = live_turn(new, EVENTS)
     assert new.read_bytes() == old.read_bytes()
-    assert counts == {"turns_rewritten": 0, "callback_errors": 0}
+    assert counts == {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}
     assert KEY not in new.read_text()
 
 
@@ -111,7 +112,7 @@ def test_a_callback_that_fails_at_one_event_still_leaves_the_old_bytes(tmp_path,
     monkeypatch.setattr(TurnEvents, "_write", failing)
     counts = live_turn(new, EVENTS)
     assert new.read_bytes() == old.read_bytes()
-    assert counts == {"turns_rewritten": 1, "callback_errors": 1}
+    assert counts == {"turns_rewritten": 1, "turns_abandoned": 0, "callback_errors": 1}
 
 
 def test_a_notification_delivered_twice_is_rewritten_away(tmp_path):
@@ -146,17 +147,20 @@ def test_earlier_turns_are_left_alone(tmp_path):
 
 def test_a_turn_that_does_not_return_leaves_what_the_old_writer_left(tmp_path):
     first, later = tmp_path / "first.jsonl", tmp_path / "later.jsonl"
-    turn = TurnEvents(first, header=HEADER, session_id=SESSION, api_key=KEY, counts=new_counts())
+    counts = new_counts()
+    turn = TurnEvents(first, header=HEADER, session_id=SESSION, api_key=KEY, counts=counts)
     turn.on_notification(Note(EVENTS[0]))
     assert first.read_bytes()                          # written as it went
     turn.abandon()
     assert not first.exists()                          # the old writer never created it
     old_writer(later, HEADER, SESSION, EVENTS[:1], KEY)
     before = later.read_bytes()
-    turn = TurnEvents(later, header=HEADER, session_id=SESSION, api_key=KEY, counts=new_counts())
+    turn = TurnEvents(later, header=HEADER, session_id=SESSION, api_key=KEY, counts=counts)
     turn.on_notification(Note(EVENTS[0]))
     turn.abandon()
     assert later.read_bytes() == before
+    # Both cut back, and counted: a session whose turns all hit their deadline does not read as all clear.
+    assert counts == {"turns_rewritten": 0, "turns_abandoned": 2, "callback_errors": 0}
 
 
 def fake_sdk(monkeypatch, tmp_path, *, notifies: bool, seen: list):
@@ -206,7 +210,7 @@ def test_the_dsh_glue_writes_each_event_as_it_arrives_and_ends_as_before(tmp_pat
     assert [row["data"] for row in rows if row["event"] == "sdk_event"] == EVENTS * 2
     # With the callback, the file grew one line per event during the turn: header + 1, + 2, ...
     assert seen == ([2, 3, 4, 5, 7, 8, 9, 10] if notifies else [])
-    assert harness.harness_events_rewrites == {"turns_rewritten": 0, "callback_errors": 0}
+    assert harness.harness_events_rewrites == {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}
     assert harness.live_trace_sources(SESSION)[0].kind == "sdk_events"
 
 
@@ -557,11 +561,27 @@ def test_the_stream_and_the_archive_agree_and_a_changed_stream_is_counted(tmp_pa
     finished = CALLS + [result(5, "c2", "print(1)")]
     run, folder = dsh_live_view(tmp_path, finished)
     # Two calls, one model turn, one thing said.
-    assert activity.compare_live(folder) == {"rows_compared": 4, "mismatched": 0}
+    assert activity.compare_live(folder) == {"rows_compared": 4, "mismatched": 0, "rows_archived": 4,
+                                             "not_streamed": 0}
     # Someone changed what the stream carried: the archive says otherwise.
     member = folder / activity.LIVE_DIR / "harness_events.jsonl"
     member.write_bytes(member.read_bytes().replace(b"3 passed", b"9 passed"))
-    assert activity.compare_live(folder) == {"rows_compared": 4, "mismatched": 1}
+    assert activity.compare_live(folder) == {"rows_compared": 4, "mismatched": 1, "rows_archived": 4,
+                                             "not_streamed": 0}
+
+
+def test_a_row_the_stream_left_out_is_no_mismatch_and_shows_on_the_archive_side(tmp_path):
+    """Leaving a call out is the cheapest change to a stream, and ``mismatched`` (read from the stream) cannot
+    see it. The archive side can: shown beside it, not judged -- a dsh archive is a superset anyway."""
+    run, folder = dsh_live_view(tmp_path, CALLS + [result(5, "c2", "print(1)")])
+    member = folder / activity.LIVE_DIR / "harness_events.jsonl"
+    member.write_bytes(b"".join(line for line in member.read_bytes().splitlines(keepends=True)
+                                if b'"callId": "c2"' not in line))
+    assert activity.compare_live(folder) == {"rows_compared": 3, "mismatched": 0, "rows_archived": 4,
+                                             "not_streamed": 1}
+    journal, report = finished(tmp_path, folder, {})
+    assert not journal.of("activity_stream_mismatch")          # shown, never judged
+    assert report["live_stream_host"]["compared"]["not_streamed"] == 1
 
 
 def test_a_call_still_open_in_the_stream_is_not_a_difference(tmp_path):
@@ -598,10 +618,10 @@ def test_the_canary_reaches_the_rules_the_same_through_the_stream_and_through_th
 def test_the_session_report_carries_the_live_counts_and_the_rewrites():
     from multivac_rsi.runner.main import _with_snapshot_counts
     live = SimpleNamespace(stats={"requested": True, "chunks": 3, "dropped": 1, "failed": 0})
-    harness = SimpleNamespace(harness_events_rewrites={"turns_rewritten": 0, "callback_errors": 0})
+    harness = SimpleNamespace(harness_events_rewrites=new_counts())
     report = _with_snapshot_counts({"stop": "agent"}, None, live=live, harness=harness)
     assert report == {"stop": "agent", "live_stream": live.stats,
-                      "harness_events_rewrites": {"turns_rewritten": 0, "callback_errors": 0}}
+                      "harness_events_rewrites": {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}}
     quiet = SimpleNamespace(stats={"requested": False})
     assert _with_snapshot_counts({"stop": "agent"}, None, live=quiet, harness=SimpleNamespace()) == {"stop": "agent"}
 
@@ -633,12 +653,13 @@ def test_the_host_journals_a_changed_stream_and_the_rewrites_where_the_session_e
     run, folder = dsh_live_view(tmp_path, CALLS + [result(5, "c2", "print(1)")])
     member = folder / activity.LIVE_DIR / "harness_events.jsonl"
     member.write_bytes(member.read_bytes().replace(b"3 passed", b"9 passed"))
-    rewrites = {"turns_rewritten": 1, "callback_errors": 0}
+    rewrites = {"turns_rewritten": 1, "turns_abandoned": 0, "callback_errors": 0}
     journal, report = finished(tmp_path, folder, {"harness_events_rewrites": rewrites})
     assert journal.of("activity_stream_mismatch") == [{"event": "activity_stream_mismatch", "session_id": SESSION,
                                                         "engine": "dsh", "rows_compared": 4, "mismatched": 1}]
     assert journal.of("agent_session_end")[0]["harness_events_rewrites"] == rewrites
-    assert report["live_stream_host"]["compared"] == {"rows_compared": 4, "mismatched": 1}
+    assert report["live_stream_host"]["compared"] == {"rows_compared": 4, "mismatched": 1, "rows_archived": 4,
+                                                      "not_streamed": 0}
     assert not journal.of("activity_stream_stopped")
 
 
@@ -648,3 +669,359 @@ def test_a_session_without_a_live_view_journals_nothing_about_one(tmp_path):
     journal, report = finished(tmp_path, folder, {})
     assert not [row for row in journal.rows if row["event"].startswith("activity_stream")]
     assert "live_stream_host" not in report and "harness_events_rewrites" not in journal.of("agent_session_end")[0]
+
+
+# ---------------------------------------------------------------- how long a pull takes
+TIMING_KEYS = ("pulls", "pull_s_median", "pull_s_p90", "pull_s_max")
+
+
+class Clock:
+    """A monotonic clock the test moves: each get the transport makes costs ``get_s``."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class SlowWorker(Worker):
+    def __init__(self, root, host, clock, get_s):
+        super().__init__(root, host)
+        self.clock, self.get_s = clock, get_s
+
+    def get(self, lease, path):
+        self.clock.now += self.get_s
+        return super().get(lease, path)
+
+
+def live_manifest(host: Path) -> dict:
+    return json.loads((host / "native_trace" / live_pull.LIVE_DIR / "manifest.json").read_text())["live"]
+
+
+def test_a_pull_is_timed_whole_on_the_monotonic_clock_and_the_last_ones_land_at_close(tmp_path, monkeypatch):
+    """From asking for the receipt to the last chunk verified and written, not the ssh step alone."""
+    work, host, _ = worker_and_host(tmp_path)
+    clock = Clock()
+    monkeypatch.setattr(live_pull.time, "monotonic", clock)
+    applied = LivePull._apply
+
+    def slow_apply(self, entry, payload):
+        applied(self, entry, payload)
+        clock.now += 1.0                                       # verifying and writing the chunk
+
+    monkeypatch.setattr(LivePull, "_apply", slow_apply)
+    stream = LiveStream(source_harness(work), session_id=SESSION, workdir=work, spec=SPEC, engine="pi")
+    pull = puller(work, host, SlowWorker(work, host, clock, 0.25))
+    write_rows(work, [{"n": 1}])
+    stream.tick()
+    assert pull.pull() == 1                                    # receipt 0.25 + chunk 0.25 + apply 1.0
+    assert {key: live_manifest(host)[key] for key in TIMING_KEYS} == {
+        "pulls": 1, "pull_s_median": 1.5, "pull_s_p90": 1.5, "pull_s_max": 1.5}
+    assert pull.pull() == 0                                    # the receipt alone: 0.25, and no manifest write
+    assert live_manifest(host)["pulls"] == 1
+    pull.close()
+    assert {key: live_manifest(host)[key] for key in TIMING_KEYS} == {
+        "pulls": 2, "pull_s_median": 0.875, "pull_s_p90": 1.5, "pull_s_max": 1.5}
+
+
+def test_a_session_that_never_had_a_stream_writes_nothing_at_close(tmp_path):
+    work, host, compute = worker_and_host(tmp_path)
+    pull = puller(work, host, compute)
+    assert pull.pull() is None
+    pull.close()
+    assert not (host / "native_trace" / live_pull.LIVE_DIR).exists()
+    assert pull.pulls == 0                                     # a pull that reached no receipt is not timed
+
+
+def test_the_kept_pull_times_are_bounded_however_long_the_session(tmp_path):
+    work, host, compute = worker_and_host(tmp_path)
+    stream = LiveStream(source_harness(work), session_id=SESSION, workdir=work, spec=SPEC, engine="pi")
+    write_rows(work, [{"n": 1}])
+    stream.tick()
+    pull = puller(work, host, compute)
+    for _ in range(live_pull.PULL_SAMPLES + 88):
+        pull.pull()
+    assert pull.pulls == live_pull.PULL_SAMPLES + 88
+    assert len(pull._pull_s) == live_pull.PULL_SAMPLES
+    pull.close()
+    assert live_manifest(host)["pulls"] == live_pull.PULL_SAMPLES + 88
+
+
+def test_pull_times_are_not_evidence_and_change_nothing_read_from_the_trace(tmp_path):
+    """The archive's bytes, what the activity reader reads, and the stream/archive comparison are the same
+    whatever the times say: nothing hashes them, nothing decides on them."""
+    run, folder = dsh_live_view(tmp_path, CALLS + [result(5, "c2", "print(1)")])
+    manifest_path = folder / activity.LIVE_DIR / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    assert set(TIMING_KEYS) <= set(manifest["live"])
+
+    def seen():
+        answer = activity.read_run(run, secrets=(), infer=False)
+        return (hashlib.sha256((folder / activity.ARCHIVES[0]).read_bytes()).hexdigest(), answer["rows"],
+                answer["summary"], activity.compare_live(folder), activity.chosen_trace(folder))
+
+    before = seen()
+    manifest["live"].update(pulls=99999, pull_s_median=123.0, pull_s_p90=456.0, pull_s_max=789.0)
+    manifest_path.write_text(json.dumps(manifest))
+    assert seen() == before
+    # Without the archive the live view is what is read, and still reads the same rows either way.
+    (folder / activity.ARCHIVES[0]).unlink()
+    rows = activity.read_run(run, secrets=(), infer=False)["rows"]
+    for key in TIMING_KEYS:
+        manifest["live"].pop(key)
+    manifest_path.write_text(json.dumps(manifest))
+    assert activity.read_run(run, secrets=(), infer=False)["rows"] == rows
+
+
+def test_a_manifest_from_before_the_times_reads_as_not_measured_and_a_new_one_as_measured(tmp_path):
+    run, folder = dsh_live_view(tmp_path, CALLS + [result(5, "c2", "print(1)")])
+    _journal, report = finished(tmp_path, folder, {})
+    measured = report["live_stream_host"]
+    assert measured["pulls"] == 1 and isinstance(measured["pull_s_max"], float)
+    manifest_path = folder / activity.LIVE_DIR / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for key in TIMING_KEYS:
+        manifest["live"].pop(key)
+    manifest_path.write_text(json.dumps(manifest))
+    _journal, report = finished(tmp_path, folder, {})
+    host = report["live_stream_host"]
+    assert all(host[key] is None for key in TIMING_KEYS), host
+    assert host["chunks"] == measured["chunks"] and host["compared"] == measured["compared"]
+
+
+@pytest.mark.parametrize("times,expected", [
+    ((), (None, None, None)),                                  # not measured
+    ((0.5,), (0.5, 0.5, 0.5)),                                 # one time is all three
+    ((2.0, 0.5), (1.25, 2.0, 2.0)),                            # two: the mean, then the larger twice
+    (tuple(float(n) for n in range(10, 0, -1)), (5.5, 9.0, 10.0)),
+])
+def test_the_summary_of_few_pull_times_is_defined(tmp_path, times, expected):
+    pull = puller(tmp_path, tmp_path, None)
+    pull._pull_s.extend(times)
+    pull.pulls = len(times)
+    timing = pull.timing()
+    assert (timing["pull_s_median"], timing["pull_s_p90"], timing["pull_s_max"]) == expected
+    assert timing["pulls"] == len(times)
+
+
+# ------------------------------------------- B-1: what one pull may decompress
+def forged_stream(work: Path, sizes, declared=None):
+    """Chunks of one source whose decompressed sizes are ``sizes``, with a receipt saying ``declared`` for
+    each (None: the true size). What an Agent that writes its own .rsi/stream/ can lay out."""
+    folder = work / live_stream.STREAM_DIR_REL
+    folder.mkdir(parents=True, exist_ok=True)
+    entries = []
+    for seq, size in enumerate(sizes, start=1):
+        payload = json.dumps({"pad": "x" * (size - 12)}).encode() + b"\n"
+        assert len(payload) == size
+        packed = gzip.compress(payload, mtime=0)
+        (folder / live_stream.chunk_name(seq)).write_bytes(packed)
+        says = size if declared is None or declared[seq - 1] is None else declared[seq - 1]
+        entry = {"seq": seq, "source": "native/pi-a.jsonl", "kind": "native_jsonl", "reset": seq == 1, "rows": 1,
+                 "bytes": says, "sha256": hashlib.sha256(packed).hexdigest()}
+        if says == "absent":
+            del entry["bytes"]
+        entries.append(entry)
+    receipt = {"schema_version": live_stream.SCHEMA, "ok": True, "engine": "pi", "session_id": SESSION,
+               "chunks": entries}
+    (folder / live_stream.RECEIPT_NAME).write_text(json.dumps(receipt))
+
+
+def inflated(monkeypatch) -> list[int]:
+    """The size of every chunk decompressed and kept, in order."""
+    sizes, real = [], live_pull._inflate
+
+    def counting(packed, limit):
+        out = real(packed, limit)
+        sizes.append(len(out))
+        return out
+
+    monkeypatch.setattr(live_pull, "_inflate", counting)
+    return sizes
+
+
+@pytest.mark.parametrize("declared", ["honest", "lying"])
+def test_a_receipt_that_understates_its_chunks_cannot_take_more_than_a_pull_allows(tmp_path, monkeypatch,
+                                                                                    declared):
+    """Two chunks of 0.95 of a pull's budget each. Honest, the second waits for the next pull. Lying ("1
+    byte" each), the second may still only use what this pull has left -- and stops the view when it
+    does not fit (before, it got a whole budget of its own: 1.90x the stated limit)."""
+    work, host, compute = worker_and_host(tmp_path)
+    monkeypatch.setattr(live_pull, "PULL_BYTES", 64 * 1024)
+    size = int(0.95 * 64 * 1024)
+    forged_stream(work, [size, size], None if declared == "honest" else [1, 1])
+    sizes = inflated(monkeypatch)
+    pull = puller(work, host, compute)
+    taken = pull.pull()
+    assert sum(sizes) <= live_pull.PULL_BYTES and pull.bytes <= live_pull.PULL_BYTES
+    landed = (host / "native_trace" / live_pull.LIVE_DIR / "native/pi-a.jsonl").stat().st_size
+    assert landed == size
+    if declared == "honest":
+        assert taken == 1 and pull.stopped is None
+        assert pull.pull() == 1 and pull.bytes == 2 * size            # the next pull takes the second
+    else:
+        assert taken == 0 and pull.stopped == live_pull.LIMIT
+
+
+def test_a_session_never_decompresses_past_its_limit_whatever_the_receipt_says(tmp_path, monkeypatch):
+    work, host, compute = worker_and_host(tmp_path)
+    monkeypatch.setattr(live_pull, "PULL_BYTES", 64 * 1024)
+    monkeypatch.setattr(live_pull, "SESSION_BYTES", 32 * 1024)
+    size = 20 * 1024
+    forged_stream(work, [size, size, size], [1, 1, 1])
+    sizes = inflated(monkeypatch)
+    pull = puller(work, host, compute)
+    pull.pull()
+    assert sum(sizes) <= live_pull.SESSION_BYTES and pull.bytes <= live_pull.SESSION_BYTES
+    assert pull.stopped == live_pull.LIMIT and pull.chunks == 1
+
+
+@pytest.mark.parametrize("declared,reason", [("absent", live_pull.VERIFICATION),
+                                             (2 * 64 * 1024, live_pull.LIMIT)])
+def test_a_first_chunk_with_no_size_or_one_no_pull_can_take_stops_the_view(tmp_path, monkeypatch, declared,
+                                                                           reason):
+    work, host, compute = worker_and_host(tmp_path)
+    monkeypatch.setattr(live_pull, "PULL_BYTES", 64 * 1024)
+    forged_stream(work, [1024], [declared])
+    pull = puller(work, host, compute)
+    assert pull.pull() == 0 and pull.stopped == reason
+    assert compute.gets == ["receipt.json"]                           # decided before any chunk was fetched
+
+
+# -------------------------------------- the session's end and a pull still running
+class GatedWorker(Worker):
+    """A transport whose fetch of a chunk (of ``only`` that one, if given) waits until the test lets it go."""
+
+    def __init__(self, root, host, only=None):
+        super().__init__(root, host)
+        self.inside, self.go, self.only = threading.Event(), threading.Event(), only
+
+    def get(self, lease, path):
+        name = Path(path).name
+        if name != live_stream.RECEIPT_NAME and self.only in (None, name):
+            self.inside.set()
+            self.go.wait(10)
+        return super().get(lease, path)
+
+
+def a_pull_in_transit(tmp_path, *, landed_first=False):
+    """A live view with one chunk laid out, and a second pull now waiting inside the transport for chunk 2 --
+    or (``landed_first``) one that has landed chunk 2 and waits for chunk 3."""
+    work, host, _ = worker_and_host(tmp_path)
+    compute = GatedWorker(work, host, only=live_stream.chunk_name(3) if landed_first else None)
+    stream = LiveStream(source_harness(work), session_id=SESSION, workdir=work, spec=SPEC, engine="pi")
+    pull = puller(work, host, compute)
+    write_rows(work, [{"n": 1}])
+    stream.tick()
+    compute.go.set()
+    assert pull.pull() == 1
+    compute.go.clear()
+    compute.inside.clear()
+    write_rows(work, [{"n": 2}])
+    stream.tick()
+    if landed_first:
+        write_rows(work, [{"n": 3}])
+        stream.tick()
+    result = {}
+    thread = threading.Thread(target=lambda: result.update(taken=pull.pull()))
+    thread.start()
+    assert compute.inside.wait(10)
+    return work, host, compute, stream, pull, thread, result
+
+
+def test_a_pull_running_when_the_session_ends_lands_nothing_and_close_writes_after_it(tmp_path):
+    work, host, compute, stream, pull, thread, result = a_pull_in_transit(tmp_path)
+    member = host / "native_trace" / live_pull.LIVE_DIR / "native/pi-a.jsonl"
+    threading.Timer(0.2, compute.go.set).start()      # the transport answers while close() waits for it
+    pull.close()
+    thread.join(10)
+    assert result == {"taken": 0}                     # chunk 2 arrived after the end: not landed
+    assert member.read_bytes() == jsonl([{"n": 1}])
+    manifest_path = host / "native_trace" / live_pull.LIVE_DIR / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["live"]["pulls"] == 2 and manifest["live"]["last_seq"] == 1
+    # And after close(), a pull lands nothing and writes nothing: the manifest close() wrote stays.
+    after = manifest_path.read_bytes()
+    gets = list(compute.gets)
+    compute.go.set()
+    write_rows(work, [{"n": 3}])
+    stream.tick()
+    assert pull.pull() == 0
+    assert manifest_path.read_bytes() == after and compute.gets == gets and member.read_bytes() == jsonl([{"n": 1}])
+
+
+def test_a_pull_that_outlives_the_wait_at_close_writes_nothing_after_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_pull, "CLOSE_WAIT_S", 0.2)
+    work, host, compute, stream, pull, thread, result = a_pull_in_transit(tmp_path)
+    manifest_path = host / "native_trace" / live_pull.LIVE_DIR / "manifest.json"
+    member = host / "native_trace" / live_pull.LIVE_DIR / "native/pi-a.jsonl"
+    before = manifest_path.read_bytes()
+    pull.close()                                      # gives up waiting: writes nothing
+    assert thread.is_alive() and manifest_path.read_bytes() == before
+    compute.go.set()                                  # the late pull comes back
+    thread.join(10)
+    assert result == {"taken": 0}
+    assert manifest_path.read_bytes() == before and member.read_bytes() == jsonl([{"n": 1}])
+
+
+def test_a_late_pull_that_landed_a_chunk_before_the_end_writes_no_manifest_after_it(tmp_path, monkeypatch):
+    """The window the docs name: close() gave up waiting, and the pull it gave up on had already landed a
+    chunk. That chunk may be past the manifest, but the pull writes no manifest after the session's end."""
+    monkeypatch.setattr(live_pull, "CLOSE_WAIT_S", 0.2)
+    work, host, compute, stream, pull, thread, result = a_pull_in_transit(tmp_path, landed_first=True)
+    manifest_path = host / "native_trace" / live_pull.LIVE_DIR / "manifest.json"
+    before = manifest_path.read_bytes()
+    assert json.loads(before)["live"]["last_seq"] == 1
+    pull.close()
+    compute.go.set()
+    thread.join(10)
+    assert result == {"taken": 1} and pull.last_seq == 2
+    assert manifest_path.read_bytes() == before
+
+
+def test_a_stream_that_never_laid_anything_out_leaves_the_snapshot_in_front_at_close(tmp_path):
+    """A receipt but no chunk taken: close() writes no manifest, or an empty live view would be read
+    instead of the session's snapshot."""
+    work, host, compute = worker_and_host(tmp_path)
+    forged_stream(work, [])
+    folder = host / "native_trace"
+    (folder / activity.ARCHIVES[1]).write_bytes(b"a snapshot")
+    pull = puller(work, host, compute)
+    assert pull.pull() == 0 and pull.pulls == 1
+    pull.close()
+    assert not (folder / live_pull.LIVE_DIR / "manifest.json").exists()
+    assert activity.chosen_trace(folder) == folder / activity.ARCHIVES[1]
+
+
+def test_redact_records_returns_the_redacted_rows_when_sanitized(tmp_path):
+    """Its second value is the rows of what it kept: in sanitized mode those are the redacted rows, never the
+    parsed originals (no caller shows them today; the next one must not be able to leak by using them)."""
+    secret = "madeUpRows" + "Secret7"
+    blob = jsonl([{"type": "tool", "text": "the key is " + secret, "api_key": "plainValue"}])
+    payload, rows, _ = redact_records(blob, kind="native_jsonl", session_id=SESSION, sanitized=True,
+                                      secrets=(secret,))
+    shown = json.dumps(rows)
+    assert secret not in shown and "plainValue" not in shown
+    assert rows == [json.loads(line) for line in payload.splitlines()]
+
+
+def test_a_chunk_the_last_check_catches_is_never_written_at_all(tmp_path, monkeypatch):
+    """The check before writing catches what redaction let through (here a redaction that slipped): the
+    chunk is dropped and counted, and nothing of it -- not even for the moment until an unlink -- is on disk."""
+    secret = "madeUpSlip" + "Secret9"
+    harness = source_harness(tmp_path)
+    (tmp_path / "trace.jsonl").write_bytes(jsonl([{"type": "tool/result", "text": "first"}]))
+    stream = LiveStream(harness, session_id=SESSION, workdir=tmp_path, spec=SPEC, secrets=(secret,))
+    stream.tick()
+    before = sorted(path.name for path in (tmp_path / live_stream.STREAM_DIR_REL).iterdir())
+    with (tmp_path / "trace.jsonl").open("ab") as out:
+        out.write(jsonl([{"type": "tool/result", "text": "the key " + secret}]))
+    monkeypatch.setattr(live_stream, "redact_records", lambda blob, **_: (blob, [json.loads(blob)], 0))
+    packed = []
+    real = live_stream.gzip.compress
+    monkeypatch.setattr(live_stream.gzip, "compress", lambda data, **kw: packed.append(data) or real(data, **kw))
+    stream.tick()
+    assert stream.stats["dropped"] == 1
+    assert not any(secret.encode() in data for data in packed)              # never even compressed
+    assert sorted(path.name for path in (tmp_path / live_stream.STREAM_DIR_REL).iterdir()) == before

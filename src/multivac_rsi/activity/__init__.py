@@ -529,12 +529,18 @@ def live_stopped_text(summary: dict | None) -> str | None:
 def compare_live(folder: Path, *, secrets: Iterable[str] | None = None) -> dict | None:
     """A session's live view against its final archive, once both are in ``folder`` (its ``native_trace``).
 
-    ``{"rows_compared", "mismatched"}``, or None when one of the two is missing. Rows are matched by what
-    names them in both -- a tool call by its call id, a model turn by its id, the Agent's words by their
-    order -- not by line, because a dsh live view numbers the events file and the archive the runtime's
-    own file. A call still open in the live view and ended in the archive is the ordinary difference and
-    is not compared. Any other difference means the stream did not carry what the session recorded:
-    nothing in the platform should cause one.
+    ``{"rows_compared", "mismatched", "rows_archived", "not_streamed"}``, or None when one of the two is
+    missing. Rows are matched by what names them in both -- a tool call by its call id, a model turn by its
+    id, the Agent's words by their order -- not by line, because a dsh live view numbers the events file and
+    the archive the runtime's own file. A call still open in the live view and ended in the archive is the
+    ordinary difference and is not compared. Any other difference means the stream did not carry what the
+    session recorded: nothing in the platform should cause one.
+
+    ``mismatched`` looks one way only, from the stream: a row the stream never sent is not in it. That side
+    is ``not_streamed``, the archive's rows with no row of the stream under the same name, beside
+    ``rows_archived``. It is shown and never judged: a dsh archive is the runtime's own file, a superset of
+    the events file the stream carries, so a gap there is the ordinary case; it is also where a stream that
+    left rows out would show.
     """
     folder = Path(folder)
     live, final = folder / LIVE_DIR, folder / ARCHIVES[0]
@@ -549,7 +555,8 @@ def compare_live(folder: Path, *, secrets: Iterable[str] | None = None) -> dict 
         compared += 1
         if other is None or any(row.get(name) != other.get(name) for name in COMPARED_FIELDS):
             mismatched += 1
-    return {"rows_compared": compared, "mismatched": mismatched}
+    return {"rows_compared": compared, "mismatched": mismatched, "rows_archived": len(archived),
+            "not_streamed": sum(1 for key in archived if key not in streamed)}
 
 
 def _epoch(value) -> float | None:

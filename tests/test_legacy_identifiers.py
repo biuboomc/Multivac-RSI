@@ -45,7 +45,10 @@ SCHEMA_ID = re.compile(r"multivac_rsi\.[A-Za-z0-9_.-]+\.v[0-9]+(?:\.[0-9]+)*")
 TABLE_FILE = "src/multivac_rsi/legacy_identifiers.py"
 #: A schema identifier introduced after the rename has no old spelling. Name it
 #: here when you add one, so that the table stays exactly "what existed then".
-NEW_SINCE_RENAME: frozenset = frozenset()
+NEW_SINCE_RENAME: frozenset = frozenset({
+    # The receipt of the live chunks a worker writes during a session (runner.live_stream), 2026-11-22.
+    "multivac_rsi.live_stream.v1",
+})
 
 
 def shipped_text():
@@ -132,6 +135,11 @@ LIVE = {
     "plugins/multivac-rsi-evals-aar/src/multivac_rsi_evals_aar/aar_judge_rpc.py": 3,
     "plugins/multivac-rsi-evals-aar/src/multivac_rsi_evals_aar/aar_native_worker.py": 1,
     "plugins/multivac-rsi-evals-aar/src/multivac_rsi_evals_aar/aar_suite_assets.py": 1,
+    # the live-chunk receipt a worker's runner writes and the Host reads seconds later, in the same session.
+    # The Host never keeps it: what it lays out is its own manifest, in the session archive's schema, which
+    # the activity reader reads. The id is new since the rename (no old spelling to translate), a pre-rename
+    # runner writes no receipt at all, and a receipt of any other schema is taken as no stream, not refused.
+    "src/multivac_rsi/live_pull.py": 1,
 }
 #: How many comparisons of a stored schema identifier go through ``current``.
 THROUGH_CURRENT = 51

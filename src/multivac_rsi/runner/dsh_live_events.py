@@ -15,9 +15,11 @@ The file is evidence, so the old bytes are the contract, not the callback. When 
 have written (``[header] + result.events``). Equal: nothing to do. Different -- a line the callback missed
 or wrote twice, or a write that failed -- the file is cut back to where the turn started and the expected
 bytes written. A turn that does not return (its deadline, or an error) is cut back to where it started,
-since the old writer wrote nothing for it. Every rewrite and every exception the callback swallowed is
-counted (:attr:`TurnEvents.counts`), and the session report carries the counts as
-``harness_events_rewrites``.
+since the old writer wrote nothing for it. Every rewrite, every turn cut back so, and every exception the
+callback swallowed is counted (:attr:`TurnEvents.counts`: ``turns_rewritten``, ``turns_abandoned``,
+``callback_errors``, zeros included), and the session report carries the counts as
+``harness_events_rewrites``. A session whose turns all ran into their deadline reads as such, not as a
+session with nothing to report.
 
 A reader following the file while a turn runs (:mod:`multivac_rsi.runner.live_stream`) sees it shrink when a
 rewrite cuts it back, and starts the file again from its beginning.
@@ -51,7 +53,7 @@ def takes_notifications(run) -> bool:
 
 
 def new_counts() -> dict[str, int]:
-    return {"turns_rewritten": 0, "callback_errors": 0}
+    return {"turns_rewritten": 0, "turns_abandoned": 0, "callback_errors": 0}
 
 
 class TurnEvents:
@@ -123,6 +125,7 @@ class TurnEvents:
 
     def abandon(self) -> None:
         """The turn did not return: the old writer wrote nothing for it, so neither does this."""
+        self.counts["turns_abandoned"] = self.counts.get("turns_abandoned", 0) + 1
         self._close()
         if self._created:
             self.path.unlink(missing_ok=True)

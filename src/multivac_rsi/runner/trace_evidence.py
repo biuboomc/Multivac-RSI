@@ -287,8 +287,9 @@ def redact_records(blob: bytes, *, kind: str, session_id: str, sanitized: bool, 
         selected_lines, rows = [v[0] for v in selected], [v[1] for v in selected]
     redacted = 0
     if sanitized:
-        cleaned = [_redact(row, secrets) for row in rows]
-        payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in cleaned) + "\n").encode()
+        # The rows returned are the redacted ones: the caller gets nothing back that the payload does not say.
+        rows = [_redact(row, secrets) for row in rows]
+        payload = ("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n").encode()
     else:
         # Preserve original session record bytes; do not regenerate JSON or
         # truncate tool arguments/results to create the human full view.
