@@ -1,6 +1,6 @@
 # Harness availability matrix
 
-- Generated: `2026-11-22T11:12:34Z` (UTC) by `scripts/harness_availability_probe.py`. This file is that script's
+- Generated: `2026-11-22T11:47:26Z` (UTC) by `scripts/harness_availability_probe.py`. This file is that script's
   output; it is rewritten on every run, so an edit made here does not survive one.
   Correct the generator instead.
 - Registered engines: `claude-code, codex, dsh, opencode, pi` — read from `src/multivac_rsi/harness_engine.py`
@@ -27,6 +27,10 @@
   fact about a control host and answers no question about whether a run can select the
   engine. The engine itself agrees: it reports a missing binary when a turn is taken,
   not when it is started, which is why such an engine still shows `start: yes` above.
+  The cell is the binary's **name**, not the path it resolved to: the name answers the
+  question the column asks, and the directory is the part that varies with where someone
+  installed it — under a home directory it would name a user. The resolved path is in
+  `matrix.json`, which is not tracked.
   The question that column cannot answer — which *image* holds each binary — is
   answered by `RUNNER_BUILDS` and `SOLVER_BUILDS` in `tests/test_portable_agent_runner_image.py`, which record what
   each build held when somebody ran it. No digest is written here: the deployment's
@@ -34,8 +38,8 @@
 
 | Engine | start | run_turn | gate inject | binary/sdk on the probe host | exercised | real rjob | requires |
 |--------|-------|----------|-------------|------------------------------|-----------|-----------|----------|
-| claude-code | refused | not reached | no | `/usr/local/bin/claude` | **exercised** — 45 runs, 17 example configs | untested | binaries `claude`; install prefix `RSI_CLAUDE_CODE_HOME`; credential `OPENAI_API_KEY`; config requires `base_url`, `model`; reads `agent.harness_profile`; native trace export; addable to a base that lacks it by `docker/agent-runner/Dockerfile.claude-code` |
-| codex | yes | not run | yes | `/usr/local/bin/codex` | **exercised** — 70 runs, 13 example configs | untested | binaries `codex`; install prefix `RSI_CODEX_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
+| claude-code | refused | not reached | no | `claude` | **exercised** — 45 runs, 17 example configs | untested | binaries `claude`; install prefix `RSI_CLAUDE_CODE_HOME`; credential `OPENAI_API_KEY`; config requires `base_url`, `model`; reads `agent.harness_profile`; native trace export; addable to a base that lacks it by `docker/agent-runner/Dockerfile.claude-code` |
+| codex | yes | not run | yes | `codex` | **exercised** — 70 runs, 13 example configs | untested | binaries `codex`; install prefix `RSI_CODEX_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
 | dsh | yes | not run | yes | `not found on this host` | **exercised** — 196 runs, 81 example configs | untested | binaries `dsh`; install prefix `RSI_DSH_HOME`; credential `DSH_API_KEY`, `DEEPSEEK_API_KEY`, `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; native trace export |
 | opencode | yes | not run | yes | `not found on this host` | **exercised** — 13 runs, 1 example configs | untested | binaries `opencode`, `opencode-ai`; install prefix `RSI_OPENCODE_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; needs a PTY; native trace export |
 | pi | yes | not run | yes | `not found on this host` | **exercised** — 9 runs, 1 example configs | untested | binaries `pi`; install prefix `RSI_PI_HOME`; credential `OPENAI_API_KEY`; config requires `model`; reads `agent.harness_profile`; needs a PTY; native trace export |
@@ -53,8 +57,8 @@
 ### `claude-code`
 - start: `refused`; run_turn: `not reached`
 - error: `ValueError: harness 'claude-code' is not open source; refused by multivac_rsi policy unless RSI_ACCEPTED_PROPRIETARY_HARNESSES names it`
-- diagnostic: `None`
 - notes: ['caps=claude-code open_source=False', 'refused by require_open_source before start() did anything']
+- nothing was withheld for this engine
 
 ## What is not evidenced here
 
