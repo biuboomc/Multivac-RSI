@@ -433,6 +433,6 @@
     }
   }
 
-  root.MultivacUI = { COLOURS, BLOCKS, SPIRAL, logo, ring, miniRing, spark, stepChart, labels, tokens, placeOf,
+  root.MultivacRsiUI = { COLOURS, BLOCKS, SPIRAL, logo, ring, miniRing, spark, stepChart, labels, tokens, placeOf,
                       Conversation };
 })(typeof window !== "undefined" ? window : globalThis);

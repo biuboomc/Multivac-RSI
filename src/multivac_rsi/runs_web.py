@@ -1750,7 +1750,7 @@ function drawRows() {
   const byName = new Map(state.runs.map(run => [run.name, run]));
   for (const svg of document.querySelectorAll("#rows svg[data-spark-run]")) {
     const run = byName.get(svg.dataset.sparkRun);
-    if (run) MultivacUI.spark(svg, run.steps, 90, 18);
+    if (run) MultivacRsiUI.spark(svg, run.steps, 90, 18);
   }
 }
 
@@ -1791,7 +1791,7 @@ function plot(lines, { metric, direction, width = 560, height = 210 }) {
   // Ticks a reader can tell apart: on a narrow range two ticks rounded to the
   // same few digits would claim the line is flat where it is not.
   const ticks = [0, 1, 2, 3, 4].map(i => y0 + (y1 - y0) * i / 4);
-  const tickText = MultivacUI.labels(ticks, 2);
+  const tickText = MultivacRsiUI.labels(ticks, 2);
   ticks.forEach((v, i) => {
     const y = Y(v);
     grid.push(`<line class="gridline" x1="${L}" y1="${y.toFixed(1)}" x2="${width - R}" y2="${y.toFixed(1)}"/>`
@@ -2759,8 +2759,8 @@ function cardHTML(card, i) {
       : `best <b>${esc(fmt(card.best))}</b>${arrow} <span class="dim">${card.attempts || 0} scored</span>`}
       <span class="dim">· ${where}</span></div>
     <div><svg class="spark" data-spark="${i}"></svg>
-      <span class="dim">${t.spent == null ? "tokens -" : esc(MultivacUI.tokens(t.spent))
-        + (t.limit ? " of " + esc(MultivacUI.tokens(t.limit)) : "") + " tokens"}</span>
+      <span class="dim">${t.spent == null ? "tokens -" : esc(MultivacRsiUI.tokens(t.spent))
+        + (t.limit ? " of " + esc(MultivacRsiUI.tokens(t.limit)) : "") + " tokens"}</span>
       ${share == null ? "" : `<div class="tok"><i style="width:${(100 * share).toFixed(1)}%"></i></div>`}</div>
     <div class="said">${card.last ? `<span class="dim">${esc(isoWhen(card.last.at))}</span> ${esc(card.last.text)}`
       : '<span class="dim">nothing read yet</span>'}</div>
@@ -2788,10 +2788,10 @@ function drawOverview() {
           + `${esc(task)} <span class="dim">${n}</span></button>`).join("")}</div>`;
   for (const svg of box.querySelectorAll("svg[data-mini]")) {
     const card = data.running[Number(svg.dataset.mini)];
-    MultivacUI.miniRing(svg, card.ring, card.ring && card.ring.lap != null ? card.ring.lap : card.lap);
+    MultivacRsiUI.miniRing(svg, card.ring, card.ring && card.ring.lap != null ? card.ring.lap : card.lap);
   }
   for (const svg of box.querySelectorAll("svg[data-spark]")) {
-    MultivacUI.spark(svg, data.running[Number(svg.dataset.spark)].steps, 120, 22);
+    MultivacRsiUI.spark(svg, data.running[Number(svg.dataset.spark)].steps, 120, 22);
   }
 }
 
@@ -2826,7 +2826,7 @@ function drawConversationSide() {
   const rounds = data.rounds || [];
   const lap = loop.at_round != null ? loop.at_round : rounds.length || null;
   const place = convPlace();
-  MultivacUI.ring(document.getElementById("conv-ring"), {
+  MultivacRsiUI.ring(document.getElementById("conv-ring"), {
     ring: place, lap, filter: conv.filter,
     laps: rounds.map((item, n) => ({ n: item.round || n + 1, scored: item.score != null })),
     onBlock: block => setConversationFilter(conv.filter === block ? null : block) });
@@ -2840,12 +2840,12 @@ function drawConversationSide() {
     <dt>tokens</dt><dd>${spent == null ? "-" : esc(big(spent))}${limit ? " of " + esc(big(limit)) : ""}</dd>
     <dt>place</dt><dd>${!place ? "no place known" : esc(place.block) + (place.how_known === "inferred"
       ? " · inferred from the kind of tool call" : " · recorded by the platform")}</dd>`;
-  MultivacUI.stepChart(document.getElementById("conv-chart"), data.chart, {
+  MultivacRsiUI.stepChart(document.getElementById("conv-chart"), data.chart, {
     budget: limit, selected: conv.picked,
     onPoint: point => { conv.picked = point.index; drawConversationSide(); } });
   const picked = ((data.chart && data.chart.points) || []).find(item => item.index === conv.picked);
   document.getElementById("conv-point").textContent = picked
-    ? `#${picked.index} · ${MultivacUI.labels([picked.score], 4)[0]} · ${picked.label || ""}` : "";
+    ? `#${picked.index} · ${MultivacRsiUI.labels([picked.score], 4)[0]} · ${picked.label || ""}` : "";
   document.getElementById("conv-laps").innerHTML = rounds.length
     ? rounds.map((item, n) => `<li>lap ${esc(item.round || n + 1)}${item.score != null
         ? " · " + esc(fmt(item.score)) : ""}</li>`).join("")
@@ -2876,7 +2876,7 @@ function startReading(child) {
   conv.asked += 1;
   const stream = document.getElementById("conv-stream");
   stream.innerHTML = "";
-  conv.ui = new MultivacUI.Conversation(stream);
+  conv.ui = new MultivacRsiUI.Conversation(stream);
   conv.ui.setFilter(conv.filter);
   pollConversation();
 }
@@ -2969,7 +2969,7 @@ function openConversation(name) {
     if (!conv.ui) return;
     conv.ui.replay((row, place) => {
       if (!conv.detail) return;
-      MultivacUI.ring(document.getElementById("conv-ring"), {
+      MultivacRsiUI.ring(document.getElementById("conv-ring"), {
         ring: place.block ? { block: place.block, how_known: place.how_known === "inferred" ? "inferred" : "recorded" }
           : null, lap: (row.where || {}).round, filter: conv.filter });
     }, 250);
@@ -3199,7 +3199,7 @@ document.addEventListener("keydown", event => {
   if (event.key === "4") showView("storage");
 });
 
-document.getElementById("logo").appendChild(MultivacUI.logo(22));
+document.getElementById("logo").appendChild(MultivacRsiUI.logo(22));
 measureHeader();
 addEventListener("resize", measureHeader);
 load();

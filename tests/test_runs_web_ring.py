@@ -108,7 +108,7 @@ def test_the_logo_is_the_readmes_spiral():
 
 def test_the_components_are_written_into_the_page_and_fetch_nothing():
     assert "/*@RING_COMPONENTS@*/" not in PAGE and RING_COMPONENTS in PAGE
-    assert "root.MultivacUI = " in PAGE
+    assert "root.MultivacRsiUI = " in PAGE
     for text in (PAGE, RING_COMPONENTS):
         assert "http://" not in text and "https://" not in text and "src=" not in text
     assert "fetch(" not in RING_COMPONENTS
@@ -159,7 +159,7 @@ def test_the_run_answer_carries_its_token_cap(tmp_path):
 
 def test_the_page_reaches_the_conversation_from_a_card_and_from_a_run():
     for marker in ('data-view="runs"', 'id="overview"', 'id="view-run"', "api/overview", "api/activity/",
-                   'data-act="conversation"', "new MultivacUI.Conversation(", "since=${conv.gen}"):
+                   'data-act="conversation"', "new MultivacRsiUI.Conversation(", "since=${conv.gen}"):
         assert marker in PAGE, marker
     # The tasks view asks again until the worker has a roll-up instead of drawing an empty one.
     assert "if (!data.ready)" in PAGE and "setTimeout(loadTasks" in PAGE
@@ -194,7 +194,7 @@ globalThis.document = { createElement: t => new El(t), createElementNS: (ns, t) 
 """
 
 DASH_PROBE = r"""
-const UI = globalThis.MultivacUI, out = {};
+const UI = globalThis.MultivacRsiUI, out = {};
 const dot = svg => svg.all().filter(e => e.tagName === "circle").map(e => e.getAttribute("stroke-dasharray"));
 for (const how of ["recorded", "inferred"]) {
   const place = { block: "change", how_known: how, position: "change" };

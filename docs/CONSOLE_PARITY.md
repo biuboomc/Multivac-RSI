@@ -136,7 +136,7 @@ journal 和 ledger，本站 226 个运行第一遍大约 45 s。所以列表这�
 
 **组件只吃 JSON。** 环、对话流、阶梯图、小折线和标志在
 `src/multivac_rsi/monitoring/static/ring_components.js` 一个文件里，挂在
-`window.MultivacUI` 上，不发请求、不含任何网址；控制台把它原样写进页面（页面的 CSP 只
+`window.MultivacRsiUI` 上，不发请求、不含任何网址；控制台把它原样写进页面（页面的 CSP 只
 允许写在页面里的脚本）。别的页面——项目主页、一份存下来的回放——加载同一个文件，
 喂给它同样的 JSON 即可：`/api/activity/<run>?since=0` 的整份回答可以存成静态文件，
 `Conversation.apply()` 再按 `multivac_rsi.activity.feed` 的约定逐份应用。行里的文字一律
