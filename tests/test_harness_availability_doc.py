@@ -242,6 +242,68 @@ def test_an_exception_carrying_a_path_does_not_reach_the_page(tmp_path):
     assert "No such file or directory" not in text
 
 
+def test_nothing_read_off_the_machine_reaches_the_page_whatever_it_says(tmp_path):
+    """The widest of the three channels had no pin of its own. This is it.
+
+    ``page_row`` is the boundary, but being the boundary is not being the only
+    reader: nothing stopped a renderer from reading a raw field beside it, and
+    the one that matters most is ``diagnostic`` -- 240 characters of the
+    engine's last reply, which for a CLI engine is its stdout or, when stdout
+    came back empty, its *stderr*. That is the likeliest of the three fields to
+    carry a path or a host name off this machine, and it is empty on every row
+    this host produces today only because ``RSI_HAVAIL_LIVE`` is off. So a test
+    that reads this host cannot see this channel at all: the strings are put on
+    the row here.
+
+    One sentinel per field the producer declares, so the pin grows with
+    ``MACHINE_READ_FIELDS`` rather than with a list copied into this file.
+    """
+    probe = probe_module()
+    row = probe.probe_one("nowhere", _EngineThatCannotStart, with_gate=False, live=False,
+                          stage_root=tmp_path)
+    assert set(probe.WITHHELD_FIELDS) <= set(probe.MACHINE_READ_FIELDS), (
+        "a field counted as withheld is no longer declared machine-read, so the"
+        " sentinels below would stop covering it")
+    sentinels = {name: "MACHINE-SAID-%s-7b1e3f" % name for name in probe.MACHINE_READ_FIELDS}
+    row = {**row, **sentinels}
+
+    shown = probe.page_row(row)
+    text = probe.render(_payload_with(probe, row), REPO)
+    for name, sentinel in sentinels.items():
+        assert sentinel not in json.dumps(shown), (
+            "page_row handed out %s, which the probe read off this machine" % name)
+        assert sentinel not in text, "the page printed %s" % name
+
+    # Not idle: this engine really is in the diagnostics block, and the page
+    # really does report each of these fields as having had something in it.
+    # Without this, a page that said nothing at all about the engine would pass
+    # every absence check above.
+    assert "### `nowhere`" in text, "the diagnostics block is supposed to report this engine"
+    for name in probe.WITHHELD_FIELDS:
+        assert shown["withheld"][name] == len(sentinels[name])
+        assert "%s %d characters" % (name, len(sentinels[name])) in text, (
+            "the page does not report %s as withheld, so the absence checks above may"
+            " be passing because nothing about this engine was printed" % name)
+
+
+def test_every_field_on_a_probed_row_is_declared_on_one_side_or_the_other(tmp_path):
+    """What makes the sentinels above a universe and not a sample.
+
+    That test can only put a sentinel in the fields the producer declares, so
+    the declaration has to be the whole row. A field added to ``probe_one``
+    without being classified fails here instead of silently joining the side
+    that may be printed.
+    """
+    probe = probe_module()
+    row = probe.probe_one("nowhere", _EngineThatCannotStart, with_gate=False, live=False,
+                          stage_root=tmp_path)
+    declared = tuple(probe.MACHINE_READ_FIELDS) + tuple(probe.ROW_FIELDS_FROM_THE_REPOSITORY)
+    assert len(set(declared)) == len(declared), "a field is declared on both sides at once"
+    assert sorted(row) == sorted(declared), (
+        "probe_one's row and the declaration disagree; classify the field as read off"
+        " the machine or as the repository's own before anything may print it")
+
+
 class _EngineInstalledUnderAHomeDirectory:
     """An engine whose binary resolves somewhere that names a user."""
 

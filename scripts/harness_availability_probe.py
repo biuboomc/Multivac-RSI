@@ -55,6 +55,13 @@ file's name, and the full text goes to ``matrix.json`` beside it, which
 engine, and ``tests/test_harness_availability_doc.py`` pins it by making an
 engine raise an exception carrying a path.
 
+Which fields hold machine-read text is declared, in :data:`MACHINE_READ_FIELDS`
+and :data:`ROW_FIELDS_FROM_THE_REPOSITORY`, and the two together are asserted to
+be the whole row -- so a new field has to be classified, and the test puts a
+recognisable string in every declared one and renders.  Being the boundary is
+not the same as being the only reader: a renderer can read a raw field beside
+:func:`page_row`, which is what those sentinels are there to catch.
+
 Names of the platform's *own* staged files are the repository's and may be
 printed; names under the deployment's run root are the deployment's and may not
 (:func:`count_runs`).
@@ -350,7 +357,9 @@ def probe_one(engine_id: str, engine_class: type, *, with_gate: bool, live: bool
         "gate_inject": "no",
         # Read off this machine: the resolved path, the exception text, the
         # engine's reply. They stay in the payload; page_row says what the
-        # document may print instead of each.
+        # document may print instead of each. MACHINE_READ_FIELDS names them,
+        # and a test asserts that naming is complete, so a field added here
+        # belongs in one of the two lists beside PAGE_ROW_FIELDS.
         "binary_or_sdk": None,
         "licence_refused": False,
         "error": None,
@@ -539,6 +548,34 @@ def _exercised_cell(row: dict) -> str:
 #: diagnostics block prints :func:`page_row` and nothing else.
 PAGE_ROW_FIELDS = ("engine", "start", "run_turn", "error", "notes", "withheld")
 
+#: The fields of a probed row that hold text read off this machine, with what
+#: each one is: ``binary_or_sdk`` a resolved absolute path; ``error`` an
+#: exception's message or the engine's own error text; ``diagnostic`` the
+#: engine's last reply, which for a CLI engine is its stdout -- or its *stderr*
+#: when stdout came back empty (``cli_glue._result_from_process``), so it is the
+#: likeliest of the three to carry a path off this machine; ``trace`` a
+#: traceback's last line.  None of them may reach the page: :func:`page_row`
+#: turns the last three into a character count and the page prints a name
+#: derived from the first.  The test renders a row with a recognisable string in
+#: every field named here, which is what makes this a rule and not a comment.
+MACHINE_READ_FIELDS = ("binary_or_sdk", "error", "diagnostic", "trace")
+
+#: The machine-read fields the page reports a character count for.
+#: ``binary_or_sdk`` is not one: the page prints the binary's name instead, so
+#: there is something to show rather than a size.
+WITHHELD_FIELDS = ("error", "diagnostic", "trace")
+
+#: Every other key :func:`probe_one` puts on a row: this generator's own words,
+#: a fixed vocabulary it computes (``start``, ``gate_inject``, and
+#: ``run_turn_status``, which is the platform's own ``ok``/``error``), a
+#: boolean, an exception's type name, or a file's name.  These may be printed.
+#: A test asserts that these and :data:`MACHINE_READ_FIELDS` together are
+#: exactly the row, so a field added to the probe has to be classified here
+#: instead of arriving unexamined on the side that may be printed.
+ROW_FIELDS_FROM_THE_REPOSITORY = (
+    "engine", "start", "run_turn", "run_turn_status", "gate_inject",
+    "licence_refused", "binary_name", "public_error", "notes")
+
 
 def page_row(row: dict) -> dict:
     """The parts of a probed row the document may print, with sizes for the rest.
@@ -547,7 +584,7 @@ def page_row(row: dict) -> dict:
     tracked. Saying how many characters were withheld is deliberate: a reader
     who needs them has to be told they exist.
     """
-    withheld = {name: len(row[name] or "") for name in ("error", "diagnostic", "trace")}
+    withheld = {name: len(row[name] or "") for name in WITHHELD_FIELDS}
     if row["public_error"] == row["error"]:
         # The licence refusal: printed whole, so nothing about it is withheld.
         withheld["error"] = 0
