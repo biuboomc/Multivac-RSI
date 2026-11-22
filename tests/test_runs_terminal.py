@@ -11,7 +11,7 @@ from rsiplat import runs
 from rsiplat.run_facts import read_facts
 from rsiplat.runs import (EIGHT, Console, Glyphs, Palette, card_lines, list_columns, nearest_xterm, put,
                           thousandths, tick_labels, unicode_terminal, xterm_rgb)
-from tests.test_runs_console import Screen, plain_run
+from tests.test_runs_console import Screen, _consoles_closed, plain_run  # noqa: F401 - autouse
 
 README_EIGHT = {"#1B2C56", "#243D6C", "#4D7298", "#93A8C7", "#B5D2EC", "#C89F32", "#F2C94C", "#F3EAD0"}
 

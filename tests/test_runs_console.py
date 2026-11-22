@@ -25,6 +25,23 @@ def _private_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
 
 
+@pytest.fixture(autouse=True)
+def _consoles_closed(monkeypatch):
+    """Every console a test makes is closed after it. A run screen starts the activity feeds' worker, which
+    otherwise outlives the test and wakes every two seconds for the rest of the session."""
+    made = []
+    real_init = Console.__init__
+
+    def init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(Console, "__init__", init)
+    yield made
+    for console in made:
+        console.close()
+
+
 def write(path: Path, payload) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload) + "\n" if not isinstance(payload, str) else payload,

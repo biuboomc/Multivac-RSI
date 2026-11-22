@@ -397,6 +397,12 @@ class Quiet(ThreadingHTTPServer):
         return
 
 
+#: How often the serving loop looks for a stop (socketserver's poll interval); :meth:`Service.stop` waits up
+#: to this long. socketserver's own 0.5 s cost every stop half a second, and the test suite stops a
+#: console in about a hundred tests.
+STOP_POLL_S = 0.1
+
+
 class Service:
     """A bound, running web console: its URL, its secret and how to stop it."""
 
@@ -419,7 +425,8 @@ class Service:
         catalog.can_release = self.allow_release
         self.server = Quiet((host, port), _handler(self))
         self.host, self.port = self.server.server_address[:2]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S},
+                                       daemon=True)
         self.thread.start()
 
     @property
