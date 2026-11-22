@@ -93,6 +93,17 @@ ALLOWED = {
     "docs/MIGRATION_MULTIVAC_RSI.md",
 }
 MARKED = "scripts/site_leak_check.py"              # three marked lines: the table's standalone copy
+#: The inference layer's three measured sources. The runtime compares each file's byte sha256
+#: with the value registered in multivac_rsi/activity/inferred.py and stops inferring for every
+#: engine when one differs, so the rename moved these files and left their content exactly as it
+#: was measured. Every old name in them is in a docstring or in PLATFORM_CLI, the literal that
+#: names the command the runs on record actually typed. The occurrences are counted rather than
+#: waved through: a new one means somebody edited a frozen file, which has to be re-measured.
+MEASURED_SOURCES = {
+    "src/multivac_rsi/activity/block_rules.py": 1,
+    "src/multivac_rsi/activity/block_inputs.py": 3,
+    "src/multivac_rsi/activity/block_canary.py": 5,
+}
 #: Lines that describe something real that had the old name, quoted as it was. Each fragment marks
 #: one line and must still be found once while its file is tracked, so an edit to the line cannot
 #: drop the exception silently.
@@ -106,6 +117,11 @@ QUOTED = {
     # The code compares only the part after it (``native_trace.v1``), so the old spelling
     # here describes those archives instead of naming anything this package looks for.
     "src/multivac_rsi/activity/__init__.py": ("before the product was renamed",),
+    # CANARY_REFERENCE, the one line of the inference layer's pinning test that quotes
+    # block_inputs.py's own bytes back at it. The quoted reference keeps the spelling that
+    # frozen file really has; the names in the same file that name live modules moved with
+    # the package. Pinned by content, so it survives moving into or out of a constant.
+    "tests/test_activity_inferred.py": (":mod:`rsiplat.activity.block_canary`",),
 }
 #: An image that already exists in a registry keeps its name until it is rebuilt.
 EXISTING_IMAGE = re.compile(r"\{site:[A-Za-z0-9_]+\}[/:][A-Za-z0-9_.\-/]*rsiplat-")
@@ -115,7 +131,7 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
     listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, text=True)
     if listing.returncode:
         pytest.skip("not a git checkout: the tracked files cannot be listed")
-    strays, images, quoted = [], 0, {}
+    strays, images, quoted, measured = [], 0, {}, {}
     tracked = set(filter(None, listing.stdout.split("\0")))
     for path in sorted(tracked):
         if path.startswith(HISTORY) or "/development_records/" in path:
@@ -133,6 +149,9 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
                 continue
             if path == MARKED and line.rstrip().endswith("# legacy-name"):
                 continue
+            if path in MEASURED_SOURCES:
+                measured[path] = measured.get(path, 0) + len(re.findall("rsiplat", line, re.I))
+                continue
             fragment = next((f for f in QUOTED.get(path, ()) if f in line), None)
             if fragment is not None:
                 quoted[(path, fragment)] = quoted.get((path, fragment), 0) + 1
@@ -143,10 +162,14 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
             else:
                 images += len(EXISTING_IMAGE.findall(line))
     assert not strays, (
-        "the old package name is spelled outside the five places it is allowed (history, the legacy "
-        "table, the migration page, names of images that already exist, the quoted lines in QUOTED): %s"
+        "the old package name is spelled outside the six places it is allowed (history, the legacy "
+        "table, the migration page, names of images that already exist, the quoted lines in QUOTED, "
+        "the sha-bound sources in MEASURED_SOURCES): %s"
         % strays[:20])
     expected = {(path, f): 1 for path, fragments in QUOTED.items() if path in tracked for f in fragments}
     assert quoted == expected, "a quoted line moved or changed; update QUOTED: %s" % quoted
+    assert measured == MEASURED_SOURCES, (
+        "a sha-bound source gained or lost an old name. The runtime binds these files' bytes, so "
+        "read the change and re-measure the inference layer before moving this count: %s" % measured)
     # Counted, so this cannot pass by reading nothing; it goes down as those images are rebuilt.
     assert images == 29

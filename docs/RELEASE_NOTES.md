@@ -1,10 +1,12 @@
 # Multivac 发布说明
 
 产品叫 **Multivac**，开发版本按 **AC001、AC002……** 编号；这一版是 **AC002**。
-Python 包仍然叫 `rsiplat`（import 名、发行包名、`src/rsiplat/` 目录、entry-point
-前缀都不变）。一个 wheel 报的版本号是 `pyproject.toml` 的 `version`（PEP 440，
-`0.1.0`）；`AC002` 是发布名，声明在 `src/rsiplat/__init__.py` 的 `RELEASE_NAME`，
-不是 PEP 440 版本号。
+AC002 发布之后，Python 包一刀切改名为 `multivac_rsi`（import 名、`src/multivac_rsi/`
+目录、entry-point 前缀），发行包和命令是 `multivac-rsi`；旧名没有任何转发，
+要改什么见[迁移页](MIGRATION_MULTIVAC_RSI.md)。下面 AC002 和 AC001 两节是**发布当时**
+的状态，仍按当时的名字原样保留。一个 wheel 报的版本号是 `pyproject.toml` 的 `version`
+（PEP 440，`0.1.0`）；`AC002` 是发布名，声明在 `src/multivac_rsi/__init__.py` 的
+`RELEASE_NAME`，不是 PEP 440 版本号。
 
 本页先是 AC002，然后原样保留 AC001 的发布说明（README 里「AC001 发布说明第 N 条」
 指的是后半部分的编号）。

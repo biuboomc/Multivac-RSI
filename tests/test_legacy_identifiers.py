@@ -68,7 +68,7 @@ def identifiers_in_shipped_code() -> set:
 # ------------------------------------------------------------------ the table
 
 def test_the_table_is_exactly_the_identifiers_the_platform_had_at_the_rename():
-    assert len(legacy.SCHEMA_IDS) == 115
+    assert len(legacy.SCHEMA_IDS) == 118
     for old, new in legacy.SCHEMA_IDS.items():
         assert old.startswith("rsiplat.") and new.startswith("multivac_rsi."), (old, new)
         # Only the package prefix differs: a typo in either column fails here.
