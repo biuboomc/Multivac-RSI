@@ -11,17 +11,24 @@ names a heading that is really in the target), every ``python3 -m rsiplat.X``
 and every ``from rsiplat.X import`` names a module in ``src/``, every
 repository script a page tells the reader to run is there, every flag a command
 line passes is declared by the module ``-m`` runs, and every refusal the
-pages quote is still raised by the tree they attribute it to. Each test also says
+pages quote is still raised by the tree they attribute it to -- for the one a
+reader is told to expect from a command, by running that command and comparing
+what it printed and the status it exited with. Each test also says
 how many references it looked at, because a link check that found nothing passes
 for the wrong reason -- and the scripts are checked for the one property that
 makes ``python3 -I`` the right way to run them: they import nothing from the
 platform, so they work in a checkout whose metadata has not been generated yet.
+
+One guard here is not a reference but a prohibition, and it reads every tracked
+page rather than these six: a claim the release notes retracted must not still
+stand somewhere else in the repository, which is where it was found standing.
 """
 import ast
 import functools
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -582,8 +589,13 @@ def test_a_symlink_branch_can_only_name_a_reason_in_the_table():
     and nothing can emit is the same bookkeeping error the other way round.
     """
     tree = ast.parse((SKILL / "scripts/check_task_bundle.py").read_text(encoding="utf-8"))
-    function = next(node for node in ast.walk(tree)
-                    if isinstance(node, ast.FunctionDef) and node.name == "symlink_problems")
+    function = next((node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)
+                     and node.name == "symlink_problems"), None)
+    assert function is not None, (
+        "check_task_bundle.py no longer defines symlink_problems: renamed or gone, and a bare"
+        " next() here would have raised StopIteration, which reads as this test being broken"
+        " rather than as the branch-to-table chain it checks having come apart")
     named = set()
     for node in ast.walk(function):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
@@ -824,3 +836,154 @@ def test_the_activity_flag_the_manual_names_only_in_prose_is_real():
     text = prose("docs/USER_MANUAL.md")
     assert "`--no-inferred`" in text, "the manual stopped naming --no-inferred in prose"
     assert "`--inferred`" in text
+
+
+#: The forms of one claim these pages retracted, and what a page has to do to
+#: carry the words anyway.
+#:
+#: ``opencode`` and ``pi`` had "zero runs, zero example configurations" behind
+#: them until 2026-11-05. The manual stopped saying so on 2026-11-21, and a
+#: review then found two more pages still saying it -- one of them citing, in
+#: support, the very page that retracted it -- while a fourth said 10 and 7
+#: runs. A page may still carry the words in order to say they were wrong, and
+#: that takes two things at once: the words inside a quotation, and the
+#: retraction beside them. Both, because an excuse either evidence alone can
+#: satisfy is the hole it was meant to close -- a page that merely has "the
+#: earlier" numbers somewhere near would otherwise be free to assert them.
+RETRACTED = ("零次运行", "零个示例配置", "zero runs", "zero example configurations",
+             "never been exercised")
+RETRACTION = ("原来写的是", "不再为真", "it corrects", "the earlier")
+QUOTATION = re.compile("「[^」]*」|“[^”]*”|\"[^\"]*\"")
+
+
+def tracked_pages():
+    """Every Markdown page git has, which is the universe this claim was found in.
+
+    Not ``PAGES``: all five live occurrences were outside those six pages, and
+    that six-page universe is exactly why no test here saw them. ``git
+    ls-files`` rather than a glob, as three other tests in this suite do, so an
+    untracked copy cannot fail this and an untracked page cannot hide in it.
+    """
+    listed = subprocess.run(["git", "ls-files", "*.md"], cwd=REPO, check=True,
+                            capture_output=True, text=True).stdout.split()
+    return [name for name in listed if (REPO / name).is_file()]
+
+
+def claims_in(text):
+    """``(form, quoted, retracted)`` for each occurrence of each form in one page.
+
+    Line wrapping is undone first, like ``prose`` above, because a claim wraps
+    across lines like any other sentence; fenced blocks are *not* removed,
+    since a retracted claim inside an example is read by the same person.
+    """
+    text = re.sub(r"\s*\n\s*", " ", text)
+    spans = [span.span() for span in QUOTATION.finditer(text)]
+    for form in RETRACTED:
+        for match in re.finditer(re.escape(form), text):
+            window = text[max(0, match.start() - 220):match.end() + 220]
+            yield (form,
+                   any(start <= match.start() and match.end() <= end for start, end in spans),
+                   any(marker in window for marker in RETRACTION))
+
+
+def judged(text):
+    """``(live, allowed)``: the forms a page may not carry, and the ones it retracts.
+
+    The rule itself, in one place and only one, so that a test can put a shape
+    in front of it. Written as two lists out of one branch for the same reason:
+    a second copy of ``quoted and retracted`` elsewhere would be a rule that
+    changing this one cannot break.
+    """
+    live, allowed = [], []
+    for form, quoted, retracted in claims_in(text):
+        (allowed if quoted and retracted else live).append(form)
+    return live, allowed
+
+
+def test_no_tracked_page_still_says_those_two_engines_were_never_run():
+    """A retracted claim, hunted across every page rather than the six.
+
+    This is the one guard here that is a prohibition rather than a reference
+    check, and it is scoped to the whole repository on purpose: the claim was
+    retracted in the release notes on 2026-11-05, the manual was corrected on
+    2026-11-21, and ``docs/DEPLOYMENT_GUIDE.md`` and ``docs/RSI_CORE.md`` went
+    on asserting it -- in two of the three wordings -- because every test in
+    this file reads six pages. What it cannot check is the opposite direction:
+    that the pages which now state the counts state the same counts. Those
+    numbers live in ``docs/HARNESS_AVAILABILITY.md`` and release-notes entry 3,
+    and two other pages copy them.
+    """
+    live, allowed = [], []
+    pages = tracked_pages()
+    for name in pages:
+        here, excused = judged((REPO / name).read_text(encoding="utf-8"))
+        live.extend((name, form) for form in here)
+        allowed.extend((name, form) for form in excused)
+    live = sorted(set(live))
+    assert live == [], (
+        "these pages still carry a claim the release notes retracted on 2026-11-05. Say what was"
+        " run (docs/HARNESS_AVAILABILITY.md), or quote the old words and name the retraction: %r"
+        % live)
+    # What is left has to be real, or this passes by reading nothing. Measured
+    # at the commit this was written on: four occurrences on the two pages that
+    # quote the old words in order to correct them -- two in
+    # docs/RELEASE_NOTES.md, inside corner brackets, and two in
+    # docs/USER_MANUAL.md, inside double quotes. Five more were live, across two
+    # pages, and are what this batch removed.
+    assert len(allowed) >= 4, ("the quotation-and-retraction path reads %d occurrences of 4, so it"
+                               " is no longer measuring anything" % len(allowed))
+    assert len({name for name, _ in allowed}) >= 2, ("one page carries every quotation of it: %r"
+                                                     % sorted(set(allowed)))
+    # And the universe, because "nothing live" is also what reading no page
+    # gives: 467 tracked Markdown files when this was written, 233 of them
+    # under docs/ and 5 the skill's.
+    assert len(pages) >= 440, ("this read %d pages of 467; raise or lower it on purpose, but a"
+                               " universe that lost 27 pages is a different check" % len(pages))
+
+
+def test_what_lets_a_page_keep_the_old_words_and_what_does_not():
+    """The two evidences, on the two shapes no page in the repository has.
+
+    Every occurrence on a real page has both evidences or neither, so the
+    corpus alone cannot tell *both* from *either*: ``or`` in place of ``and``
+    was measured against the pages and nothing went red. These four shapes are
+    what makes the conjunction a rule rather than a sentence in a docstring --
+    and a page that quotes the old words while saying nothing about the
+    retraction is the shape it is really for.
+    """
+    assert judged("这一条原来写的是「零次运行」，2026-11-05 起不再为真") == ([], ["零次运行"])
+    assert judged("这两个引擎：「零次运行」") == (["零次运行"], [])
+    assert judged("原来写的是零次运行，不再为真") == (["零次运行"], [])
+    assert judged("zero runs") == (["zero runs"], [])
+
+
+@pytest.mark.parametrize("other", ["--rows", "--survey", "--no-inferred"])
+def test_the_refusal_the_pages_quote_is_the_one_the_command_prints(tmp_path, capsys, other):
+    """The quoted text, the exit status, and the program that produces them.
+
+    Every other test here reads files, and a review measured what that leaves
+    open: the stem table proves this message is somewhere in ``src/``, so
+    changing the tail of the message in the parser left the whole suite green,
+    and so did replacing ``parser.error`` with ``parser.exit(1, <the same
+    text>)``. So this runs the command on each combination it refuses, compares
+    the last line of stderr with the string the pages quote, character for
+    character, and the status with the 2 argparse exits with. The expected text
+    is taken from the pages rather than written here, so the page and the
+    program cannot drift apart without this failing.
+    """
+    # Imported here, not at the top: nothing else in this file imports the
+    # platform, and collecting these tests should not depend on a checkout
+    # whose generated metadata is in place.
+    from rsiplat.activity.__main__ import main
+    quoted = sorted({fragment for _, fragment in quoted_messages()
+                     if "prints the inferred calls alone" in fragment})
+    assert len(quoted) == 1, ("the pages quote this refusal in %d wordings, so there is no one"
+                              " string to compare: %r" % (len(quoted), quoted))
+    with pytest.raises(SystemExit) as stopped:
+        main([str(tmp_path), "--inferred", other])
+    assert stopped.value.code == 2, (
+        "argparse's own refusal exits 2; %r means something other than parser.error ended it"
+        % (stopped.value.code,))
+    printed = capsys.readouterr().err.splitlines()
+    assert printed[-1:] == [quoted[0]], ("the pages and the command disagree about this refusal:"
+                                         " %r" % (printed[-1:],))
