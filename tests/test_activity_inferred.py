@@ -249,10 +249,24 @@ def test_the_canary_still_renders_as_it_did_when_the_rules_were_measured():
     assert inferred.canary_renders() == block_canary.CANARY_EXPECTED
 
 
+#: block_inputs.py's one pointer to the canary's module, in its line-17 prose.
+CANARY_REFERENCE = ":mod:`rsiplat.activity.block_canary`"
+
+
 def test_the_canary_lives_apart_from_what_the_rules_read():
-    """Updating the expected strings moves block_canary.py's sha256 and never block_inputs.py's."""
-    assert "CANARY" not in Path(block_inputs.__file__).read_text(encoding="utf-8").replace(
-        ":mod:`rsiplat.activity.block_canary`", "")
+    """Updating the expected strings moves block_canary.py's sha256 and never block_inputs.py's.
+
+    The canary's data and expected values do not live in block_inputs.py: no name in the module holds
+    ``canary`` in any case, so a lower-case ``canary_rows`` is caught as surely as ``CANARY_EXPECTED``. Its
+    text names the canary exactly twice, both in the line-17 sentence: once in the module pointer, once as the
+    prose word. With the pointer taken out exactly one remains, so a pointer here that no longer matches the
+    bound bytes (a rename that rewrote one and not the other) leaves two, and this fails.
+    """
+    names = [name for name in vars(block_inputs) if "canary" in name.lower()]
+    assert names == [], names
+    text = Path(block_inputs.__file__).read_text(encoding="utf-8")
+    assert text.replace(CANARY_REFERENCE, "").lower().count("canary") == 1
+    assert text.count(CANARY_REFERENCE) == 1
     assert set(inferred.MEASURED["sources"]) == {"block_rules.py", "block_inputs.py", "block_canary.py"}
     assert [module.__name__ for module in inferred.SOURCE_MODULES] == [
         "rsiplat.activity.block_rules", "rsiplat.activity.block_inputs", "rsiplat.activity.block_canary"]
@@ -295,7 +309,7 @@ def test_the_canary_reaches_every_redaction_family_and_both_cuts_on_its_own_term
 def test_with_the_measured_sources_and_canary_every_measured_engine_is_on(tmp_path, monkeypatch):
     reached = reaching_the_check(monkeypatch)
     assert inferred.check()["sources"] == inferred.MEASURED["sources"]
-    assert inferred.check() == {"sources": inferred.MEASURED["sources"], "off": None, "canary_changed": []}
+    assert inferred.check() == {"sources": inferred.MEASURED["sources"], "off": None, "files": [], "canary_changed": []}
     states = inferred.engine_states(set())
     assert sorted(states) == ["claude-code", "codex", "dsh", "opencode", "pi"]
     assert all(state == {"on": True} for state in states.values())
@@ -370,10 +384,22 @@ def test_a_rule_source_that_cannot_be_read_turns_every_engine_off(tmp_path, monk
                         (module_at("block_rules", where(tmp_path)), block_inputs, block_canary))
     reached = reaching_the_check(monkeypatch)
     assert inferred.check()["sources"]["block_rules.py"] is None
-    off_everywhere(tmp_path, "inference off for dsh: the rule source files cannot be read, so their version "
-                             "cannot be checked")
+    off_everywhere(tmp_path, "inference off for dsh: block_rules.py cannot be read, so its version cannot be checked")
     assert reached == [1]
     assert inferred.rule_version().endswith("@unreadab+" + inferred.check()["sources"]["block_inputs.py"][:8])
+
+
+def test_every_reason_is_filled_in_one_step_and_leaves_no_brace():
+    """Each reason is a template filled once with ``engine`` and ``files``; a stray brace would raise there."""
+    for template in (inferred.CHANGED, inferred.PIPELINE, inferred.UNREADABLE, inferred.NOT_MEASURED,
+                     inferred.SWITCHED_OFF):
+        text = template.format(engine="dsh", files="block_inputs.py")
+        assert "{" not in text and "}" not in text and text.startswith("inference off for dsh: ")
+    checked = {"sources": {}, "off": inferred.CHANGED, "files": ["block_canary.py", "block_inputs.py"],
+               "canary_changed": []}
+    assert inferred.engine_states({"dsh"}, checked)["dsh"]["why"] == (
+        "inference off for dsh: block_canary.py and block_inputs.py changed after the rules were measured; "
+        "re-measure before turning it on")
 
 
 def test_a_canary_that_renders_differently_turns_every_engine_off(tmp_path, monkeypatch):

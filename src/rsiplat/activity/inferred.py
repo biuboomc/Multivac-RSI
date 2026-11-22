@@ -83,8 +83,7 @@ PER_ENGINE = ("{engine}: inferred by rule (action-block v3), checked on a sample
               "run, {unknown} of its {calls} calls were left unknown.")
 CHANGED = "inference off for {engine}: {files} changed after the rules were measured; re-measure before turning it on"
 PIPELINE = "inference off for {engine}: the input pipeline changed after the rules were measured"
-UNREADABLE = ("inference off for {engine}: the rule source files cannot be read, so their version cannot be "
-              "checked")
+UNREADABLE = "inference off for {engine}: {files} cannot be read, so its version cannot be checked"
 NOT_MEASURED = "inference off for {engine}: not measured"
 SWITCHED_OFF = "inference off for {engine}: switched off in the measurement table"
 
@@ -136,20 +135,25 @@ def canary_changed() -> list[str]:
 
 
 def _check() -> dict:
-    """The check itself: the source files' sha256, then the canary. ``off`` is the reason all engines are off."""
+    """The check itself: the source files' sha256, then the canary.
+
+    ``off`` is the reason all engines are off, a template filled once, per engine, by :func:`engine_states`;
+    ``files`` names the source files it is about, so whoever changed block_inputs.py is not sent to read the
+    rule table.
+    """
     sources = source_shas()
     measured = MEASURED["sources"]
-    off, canary = None, []
-    if any(sources.get(name) is None for name in measured):
-        off = UNREADABLE
-    elif any(sources.get(name) != sha for name, sha in measured.items()):
-        # Named, so whoever changed block_inputs.py is not sent to read the rule table.
-        changed = sorted(name for name, sha in measured.items() if sources.get(name) != sha)
-        off = CHANGED.replace("{files}", " and ".join(changed))
+    off, files, canary = None, [], []
+    unreadable = sorted(name for name in measured if sources.get(name) is None)
+    changed = sorted(name for name, sha in measured.items() if sources.get(name) != sha)
+    if unreadable:
+        off, files = UNREADABLE, unreadable
+    elif changed:
+        off, files = CHANGED, changed
     else:
         canary = canary_changed()
         off = PIPELINE if canary else None
-    return {"sources": sources, "off": off, "canary_changed": canary}
+    return {"sources": sources, "off": off, "files": files, "canary_changed": canary}
 
 
 _CHECKED: dict = {}
@@ -192,7 +196,7 @@ def engine_states(engines, checked: dict | None = None) -> dict[str, dict]:
         else:
             states[engine] = {"on": True}
             continue
-        states[engine] = {"on": False, "why": why.format(engine=engine)}
+        states[engine] = {"on": False, "why": why.format(engine=engine, files=" and ".join(checked.get("files") or ()))}
     return states
 
 
