@@ -16,6 +16,7 @@ import hashlib
 import json
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -68,7 +69,35 @@ STATE_INK = {RUNNING: "good", ACTIVE: "accent", OK: "", FAILED: "bad", STOPPED: 
 #: being called ``active``.
 ACTIVE_WITHIN_S = 900
 
-_cache: dict = {}
+#: Whole-journal passes, one entry per (files, label): ``{key: (signature, value)}``. An entry is replaced
+#: when its files change; the table is never emptied wholesale. It used to hold 256 entries and be cleared when
+#: full, while one console refresh asks for about two a run (401 runs: 714), so it was cleared two or three
+#: times in every pass and never answered one -- each refresh re-parsed every journal (measured 2026-11-22 on
+#: the control host: 3.9 s a pass, 2.3 s once entries were kept). :data:`CACHE_LIMIT` bounds it by dropping
+#: the least recently used entry.
+_cache: OrderedDict = OrderedDict()
+_cache_lock = threading.Lock()
+CACHE_LIMIT = 8192
+_MISSING = object()
+
+
+def _recall(key, signature):
+    """The value remembered under ``key`` for files that still have ``signature``, else :data:`_MISSING`."""
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit is None or hit[0] != signature:
+            return _MISSING
+        _cache.move_to_end(key)
+        return hit[1]
+
+
+def _remember(key, signature, value):
+    with _cache_lock:
+        _cache[key] = (signature, value)
+        _cache.move_to_end(key)
+        while len(_cache) > CACHE_LIMIT:
+            _cache.popitem(last=False)
+    return value
 
 
 def _load(path: Path):
@@ -289,24 +318,16 @@ def _signature(paths) -> tuple:
 def _cached(path, label: str, compute):
     """Recompute a whole-journal pass only when that journal changed.
 
-    ``path`` may be several files, and then any of them changing recomputes.
+    ``path`` may be several files, and then any of them changing recomputes. A file that is not there is
+    remembered as absent, so a run with no ledger is not read again on every pass; its appearing is a change.
     """
-    if isinstance(path, (list, tuple)):
-        signature = _signature(path)
-        if not any(signature):
-            return compute()
-        key = (tuple(str(item) for item in path), label, signature)
-    else:
-        try:
-            info = path.stat()
-            key = (str(path), label, info.st_size, info.st_mtime)
-        except OSError:
-            return compute()
-    if key not in _cache:
-        if len(_cache) > 256:
-            _cache.clear()
-        _cache[key] = compute()
-    return _cache[key]
+    paths = tuple(path) if isinstance(path, (list, tuple)) else (path,)
+    signature = _signature(paths)
+    key = (tuple(str(item) for item in paths), label)
+    found = _recall(key, signature)
+    if found is _MISSING:
+        found = _remember(key, signature, compute())
+    return found
 
 
 @dataclass
@@ -616,6 +637,15 @@ class AttemptSummaries:
                 self.worker = threading.Thread(target=self._work, args=(wanted,),
                                                name="attempt-summaries", daemon=True)
                 self.worker.start()
+
+    def fill(self, facts) -> None:
+        """Copy what the worker has finished onto ``facts``, reading nothing: no file is looked at, so a
+        request may call it. :meth:`apply_to` is the one that notices a changed run (one stat per run)."""
+        with self.lock:
+            for item in facts:
+                hit = self.found.get(str(item.path))
+                if hit is not None:
+                    item.attempts = hit[1]
 
     def _work(self, wanted) -> None:
         for path, stamp in wanted:
@@ -1602,9 +1632,10 @@ def structure(run: Path) -> dict:
     files = [path / name for _label, path in tree
              for name in ("monitor_trajectory.jsonl", "loop/structures/versions.jsonl",
                           "loop/opdefs/opdefs.jsonl", "loop/script_leases.jsonl", "loop/steps.jsonl")]
-    key = ("structure", _structure_signature(files))
-    if key in _cache:
-        return _cache[key]
+    key, signature = ("structure", tuple(str(path) for path in files)), _structure_signature(files)
+    found = _recall(key, signature)
+    if found is not _MISSING:
+        return found
     layers, events, refused, defined, reviewed, patched = [], [], [], [], {}, []
     leases_run, op_rows = [], []
     for label, path in tree:
@@ -1679,7 +1710,4 @@ def structure(run: Path) -> dict:
               "flagged": [item for item in defined if item.get("flags")]
                          + [item for item in leases_run if item.get("gpu") or (item.get("cpu") or 0) > 4
                             or item.get("mounts")]}
-    if len(_cache) > 256:
-        _cache.clear()
-    _cache[key] = result
-    return result
+    return _remember(key, signature, result)

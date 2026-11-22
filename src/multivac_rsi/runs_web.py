@@ -49,7 +49,8 @@ RUN_NAME = re.compile(r"[A-Za-z0-9._-]{1,128}")
 #: the one ``artifacts.ObjectStore.lookup`` enforces, 64 lowercase hex digits --
 #: before any of it reaches the filesystem.
 OBJECT_ID = re.compile(r"[0-9a-f]{64}")
-#: How stale a listing may be before a request pays for a fresh one.
+#: How stale a listing may be before a fresh one is read. A served console reads it in its own thread
+#: (:meth:`Catalog.start_refresher`), so a request never pays for it; a catalog used on its own still does.
 MIN_REFRESH_S = 1.5
 #: How old the task roll-up may be before a request starts a newer one (in the background).
 ROLLUP_FRESH_S = 60.0
@@ -71,7 +72,7 @@ def ssh_session() -> bool:
     return any(os.environ.get(key) for key in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"))
 
 
-def describe(facts, live: set) -> dict:
+def describe(facts, live: set, *, running: bool | None = None) -> dict:
     """One run as the page lists it: descriptive fields only, no payload read.
 
     ``best``, ``first`` and ``delta`` are the step chart's (see
@@ -79,11 +80,14 @@ def describe(facts, live: set) -> dict:
     same attempts and name the same best; ``delta`` is the gain in the declared
     direction, so a positive one is an improvement for a minimised metric too.
     Until the chart has been read they are absent rather than guessed.
+
+    ``running``, when the caller already knows it (:attr:`Catalog.running`), saves resolving the run's path
+    against ``live``: for a whole listing that was 401 resolves on every request.
     """
     summary = facts.attempts or {}
     best = summary.get("best")
     first = summary.get("first")
-    running = facts.path.resolve() in live
+    running = facts.path.resolve() in live if running is None else bool(running)
     span = window(facts, running)
     return {
         "name": facts.name,
@@ -261,6 +265,13 @@ class Catalog:
     Its own snapshot rather than a terminal console's, so the page serves
     whether or not one is open, and so an HTTP thread never reads half of what
     the drawing thread is changing.
+
+    A served console reads the runs root in one thread of its own (:meth:`start_refresher`); a request only
+    asks for a pass (:meth:`ensure`) and answers from the last one. Before, every request that found the
+    listing older than :data:`MIN_REFRESH_S` read all of it while holding :attr:`lock`, and every other
+    request waited: on the control host (401 runs, 2026-11-22) a pass took 4-5 s, the page asks four things
+    every 4 s, and answers took 3-17 s -- past the page's 30 s limit in a run's first minutes, which emptied
+    the overview.
     """
 
     #: Set by the service that owns this catalog; the page shows what it may do.
@@ -293,24 +304,83 @@ class Catalog:
         self.scan_note = ""
         self._site = None
         self._feeds = None
+        #: The listed paths a controller is working on, from the last pass: what :attr:`live` (resolved
+        #: paths) says about each run, worked out once a pass rather than once a request.
+        self.running: set = set()
+        #: How many passes have read the runs root.
+        self.passes = 0
+        #: One pass at a time; it reads outside :attr:`lock`.
+        self._passing = threading.Lock()
+        self._refresher: threading.Thread | None = None
+        self._asked = threading.Event()
+        self._halt = threading.Event()
         if sizes:
             self.measure(True)
         else:
             self.refresh(force=True)
 
     def refresh(self, *, force: bool = False) -> None:
-        with self.lock:
-            if not force and time.time() - self.at < MIN_REFRESH_S:
-                return
-            self.facts = list_facts(self.runs_root)
-            self.live = live_runs()
-            self.at = time.time()
-            for item in self.facts:
-                item.total_bytes = (self.remembered.get("total") or {}).get(item.name)
-                item.reclaim_bytes = (self.remembered.get("reclaim") or {}).get(item.name)
-            if self.scan is not None:
-                self.scan.apply_to(self.facts)
-            self.summaries.apply_to(self.facts)
+        """Read the runs root again, unless the last pass is younger than :data:`MIN_REFRESH_S` (``force``:
+        read it anyway, as a write does before it answers).
+
+        One pass at a time: a caller that finds one under way waits for it and then decides afresh. The pass
+        reads outside :attr:`lock`, and the lock is held only to swap the result in, so a request reading the
+        last pass is never held up by the next.
+        """
+        with self._passing:
+            with self.lock:
+                if not force and time.time() - self.at < MIN_REFRESH_S:
+                    return
+                remembered, scan = self.remembered, self.scan
+            facts = list_facts(self.runs_root)
+            live = live_runs()
+            running = {item.path for item in facts if item.path.resolve() in live}
+            for item in facts:
+                item.total_bytes = (remembered.get("total") or {}).get(item.name)
+                item.reclaim_bytes = (remembered.get("reclaim") or {}).get(item.name)
+            if scan is not None:
+                scan.apply_to(facts)
+            self.summaries.apply_to(facts)
+            with self.lock:
+                self.facts, self.live, self.running, self.at = facts, live, running, time.time()
+                self.passes += 1
+
+    def ensure(self) -> None:
+        """What a request calls instead of :meth:`refresh`.
+
+        With the refresher running it reads nothing: it asks for a pass and the request answers from the last
+        one, at most :data:`MIN_REFRESH_S` plus one pass old. Without it (a catalog used on its own) it is
+        :meth:`refresh`, as before.
+        """
+        if self._refresher is not None and self._refresher.is_alive():
+            self._asked.set()
+            return
+        self.refresh()
+
+    def start_refresher(self) -> None:
+        """Read the runs root in a thread of this catalog's own, when a request has asked since the last pass
+        and the last pass is at least :data:`MIN_REFRESH_S` old. A console nobody is reading reads nothing."""
+        if self._refresher is not None and self._refresher.is_alive():
+            return
+        self._halt.clear()
+
+        def loop() -> None:
+            while not self._halt.is_set():
+                self._asked.wait()
+                if self._halt.is_set():
+                    return
+                self._asked.clear()
+                with self.lock:
+                    early = MIN_REFRESH_S - (time.time() - self.at)
+                if early > 0 and self._halt.wait(early):
+                    return
+                try:
+                    self.refresh(force=True)
+                except Exception:  # noqa: BLE001 - the thread outlives one bad pass; the next request asks again
+                    pass
+
+        self._refresher = threading.Thread(target=loop, name="catalog-refresh", daemon=True)
+        self._refresher.start()
 
     def measure(self, on: bool) -> None:
         """Start or stop the volume scan, which is the only thing here that reads the disk."""
@@ -321,14 +391,15 @@ class Catalog:
                     self.scan.stopped.set()
                 self.scan = None
                 self.remembered = {}
-                self.refresh(force=True)
-                return
-            self.remembered = self._load_sizes(self.cache) if self.cache else {}
-            if self.scan is None or self.scan.finished:
-                scan, self.scan_note = self.guard.start()
-                if scan is not None:
-                    self.scan = scan
-            self.refresh(force=True)
+            else:
+                self.remembered = self._load_sizes(self.cache) if self.cache else {}
+                if self.scan is None or self.scan.finished:
+                    scan, self.scan_note = self.guard.start()
+                    if scan is not None:
+                        self.scan = scan
+        # Outside the lock: a pass takes the lock only after it has read, and one under way in the refresher
+        # holds _passing, which this waits for.
+        self.refresh(force=True)
 
     def activity(self):
         """The activity feeds (:mod:`multivac_rsi.activity.feed`) the pages read a run's timeline from.
@@ -344,6 +415,8 @@ class Catalog:
             return self._feeds
 
     def close(self) -> None:
+        self._halt.set()
+        self._asked.set()
         with self.lock:
             if self._feeds is not None:
                 self._feeds.stop()
@@ -361,12 +434,12 @@ class Catalog:
         return self._site
 
     def listing(self) -> dict:
-        self.refresh()
+        self.ensure()
         with self.lock:
-            # What the summary worker has finished since the last refresh.
-            self.summaries.apply_to(self.facts)
+            # What the summary worker has finished since the last pass; reads no file.
+            self.summaries.fill(self.facts)
             return {
-                "runs": [describe(item, self.live) for item in self.facts],
+                "runs": [describe(item, self.live, running=item.path in self.running) for item in self.facts],
                 "zone": ZONE,
                 "roots": {"runs": str(self.runs_root), "store": str(self.store)},
                 "sizes": {"on": self.show_sizes,
@@ -382,7 +455,7 @@ class Catalog:
 
     def find(self, name: str):
         """The run a request named, or ``None``; the name never builds a path by itself."""
-        self.refresh()
+        self.ensure()
         with self.lock:
             for item in self.facts:
                 if item.name == name:
@@ -430,6 +503,8 @@ class Service:
         self.allow_desk = allow_desk
         catalog.can_launch = self.allow_launch
         catalog.can_release = self.allow_release
+        # Requests answer from the last pass; this thread reads the runs root (Catalog.ensure).
+        catalog.start_refresher()
         self.server = Quiet((host, port), _handler(self))
         self.host, self.port = self.server.server_address[:2]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S},
@@ -607,14 +682,14 @@ def _handler(service: Service):
                 # Counted from this catalog's own runs and not from live_runs()
                 # whole: that set is every controller on the host, including
                 # ones under another runs root, and this panel is about this one.
-                self.catalog.refresh()
+                self.catalog.ensure()
                 with self.catalog.lock:
                     found = list(self.catalog.facts)
+                    running = set(self.catalog.running)
                 self._json(200, {
                     **storage_report(self.catalog.runs_root, self.catalog.store),
                     "runs": {"count": len(found),
-                             "live": sum(1 for item in found
-                                         if item.path.resolve() in self.catalog.live),
+                             "live": sum(1 for item in found if item.path in running),
                              "pinned": sum(1 for item in found if item.pinned),
                              "released": sum(1 for item in found if item.released)},
                     "roots": {"runs": str(self.catalog.runs_root),
@@ -626,7 +701,7 @@ def _handler(service: Service):
             if route == "/api/desk":
                 # Reading a desk is reading the run's own record, so it needs
                 # no rights beyond the listing's; answering it is the POST.
-                self.catalog.refresh()
+                self.catalog.ensure()
                 with self.catalog.lock:
                     found = list(self.catalog.facts)
                 self._json(200, {"open": _desk_rows(found),
@@ -635,7 +710,7 @@ def _handler(service: Service):
             if route == "/api/tasks":
                 # Every run's curve, read by a worker: the answer is the last
                 # roll-up, marked computing while a newer one is read.
-                self.catalog.refresh()
+                self.catalog.ensure()
                 with self.catalog.lock:
                     found = list(self.catalog.facts)
                 self.catalog.rollups.request(found, older_than=ROLLUP_FRESH_S)
@@ -654,7 +729,7 @@ def _handler(service: Service):
                 # nodes were sealed. The page cannot offer --from-node unless it
                 # is told, which is why the browser could not start a run the
                 # launch script has always been able to start.
-                self.catalog.refresh()
+                self.catalog.ensure()
                 with self.catalog.lock:
                     found = list(self.catalog.facts)
                 nodes = {}
@@ -756,7 +831,7 @@ def _handler(service: Service):
                 facts.attempts = attempt_summary(facts.path)
                 self._json(200, {
                     "zone": ZONE,
-                    "facts": describe(facts, self.catalog.live),
+                    "facts": describe(facts, self.catalog.live, running=facts.path in self.catalog.running),
                     # A layered run's work is in its children, and the ids here
                     # are what /api/journal/<run>?child=<id> takes.
                     "children": _child_rows(facts.path),
@@ -1279,12 +1354,12 @@ def overview(catalog) -> dict:
     Only the runs a controller is working on now get a card, so the work done here is bounded by what is
     running, not by how many runs the root holds.
     """
-    catalog.refresh()
+    catalog.ensure()
     with catalog.lock:
         found = list(catalog.facts)
-        live = set(catalog.live)
-        catalog.summaries.apply_to(found)
-    running = [item for item in found if item.path.resolve() in live]
+        live = set(catalog.running)
+        catalog.summaries.fill(found)
+    running = [item for item in found if item.path in live]
     waiting = _desk_rows(found)
     feeds = catalog.activity()
     return {
@@ -1656,7 +1731,8 @@ const state = { zone: "UTC", acting: 0, runs: [], sort: "started", desc: true, g
                 picked: new Set(), tasks: null, comparison: null, canLaunch: false,
                 canRelease: false, options: null, storage: null, bulk: null,
                 journal: { name: "", start: -1, only: "", child: "", open: false },
-                desk: { open: [], canAnswer: false, busy: "" } };
+                desk: { open: [], canAnswer: false, busy: "" },
+                overview: null, overviewError: "", overviewBusy: false };
 const JOURNAL_WINDOW = 60;
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
@@ -2806,7 +2882,12 @@ function cardHTML(card, i) {
 function drawOverview() {
   const box = document.getElementById("overview");
   const data = state.overview;
-  if (!data) { box.innerHTML = ""; return; }
+  // Not read yet, or never read: say which. An empty box reads as "nothing is running".
+  if (!data) {
+    box.innerHTML = state.overviewError
+      ? `<p class="warn">overview not read: ${esc(state.overviewError)}</p>` : "";
+    return;
+  }
   const c = data.counts, v = data.volume || {};
   const tasks = new Map();
   for (const run of state.runs) tasks.set(run.task, (tasks.get(run.task) || 0) + 1);
@@ -2816,7 +2897,9 @@ function drawOverview() {
       <span><b>${c.runs}</b> runs</span>
       <span><b>${c.tasks}</b> tasks</span>
       <span>${v.unreadable ? `volume unreadable (${esc(v.unreadable)})`
-        : `<b>${esc(v.free_human)}</b> free of ${esc(v.total_human)}`}</span></div>`
+        : `<b>${esc(v.free_human)}</b> free of ${esc(v.total_human)}`}</span>
+      ${state.overviewError ? `<span class="warn" data-stale="1">not updated: ${esc(state.overviewError)}`
+        + ` \u2014 showing the last answer</span>` : ""}</div>`
     + (data.running.length ? `<div class="cards">${data.running.map(cardHTML).join("")}</div>`
        : `<p class="note">nothing is running</p>`)
     + `<div class="tasks-row">${[...tasks].sort((a, b) => String(a[0]) < String(b[0]) ? -1 : 1)
@@ -2831,8 +2914,20 @@ function drawOverview() {
   }
 }
 
+// One overview read at a time: load() comes round every 4 s and an answer may take longer, so reads used
+// to pile up behind each other. A read that fails keeps the last answer on the page and says it is stale;
+// it used to empty the box, which read as "nothing is running" when the page only could not read.
 async function loadOverview() {
-  try { state.overview = await api("api/overview"); } catch (error) { state.overview = null; }
+  if (state.overviewBusy) return;
+  state.overviewBusy = true;
+  try {
+    state.overview = await api("api/overview");
+    state.overviewError = "";
+  } catch (error) {
+    state.overviewError = (error && error.message) || String(error);
+  } finally {
+    state.overviewBusy = false;
+  }
   drawOverview();
 }
 
@@ -3133,6 +3228,8 @@ function measureHeader() {
 async function load() {
   if (state.busy) return;
   state.busy = true;
+  // Beside the listing, not after it: coming back to the tab waited for the whole listing first.
+  loadOverview();
   try {
     const data = await api("api/runs");
     state.lastListing = data;
@@ -3146,7 +3243,8 @@ async function load() {
     drawRows();
     drawSummary(data);
     loadDesk();
-    loadOverview();
+    // The task buttons under the cards count the listing's runs.
+    drawOverview();
   } catch (error) {
     document.getElementById("summary").innerHTML = `<span class="error">${esc(error.message)}</span>`;
   } finally {
