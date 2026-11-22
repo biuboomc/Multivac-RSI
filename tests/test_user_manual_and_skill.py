@@ -89,9 +89,11 @@ NOT_OURS = {
     "python -m multivac_rsi.activity: error: not a directory": "argparse's own wording",
     "RSI_DSH_FILE_TOOLS": "a variable to set, not a refusal",
     "score: objective": "a configuration combination nothing refuses -- that is the row",
-    # Quoted as shapes to recognise, with the deployment's own numbers taken out:
-    # the cluster scheduler says these, the platform only waits for them, so there
-    # is nothing in any tree of ours to pin them to.
+    # Quoted as shapes to recognise. The cluster scheduler says these, the platform
+    # only waits for them, so there is nothing in any tree of ours to pin them to.
+    # The node counts are written as <N> because a real one names the cluster's
+    # size; the request figures in the quota line (`cpu : 2/0`) are kept, because
+    # what that line teaches is how to read "asked for 2, have 0".
     "insufficient group quota": "the cluster scheduler's words, not ours",
     "nodes are unavailable": "the cluster scheduler's words, not ours",
 }
