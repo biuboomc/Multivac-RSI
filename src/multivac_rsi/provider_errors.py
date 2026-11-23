@@ -9,10 +9,19 @@ from typing import Any, Callable, TypeVar
 
 
 _STATUS_RE = re.compile(r"\b(?:status(?:[_ ]code)?|http)\s*[:= ]\s*(\d{3})\b", re.I)
-_SECRET_RE = re.compile(
-    r"(?i)(?:sk-[A-Za-z0-9_-]{8,}|bearer\s+[A-Za-z0-9._~+/=-]+|"
-    r"(?:api[_-]?key|token|authorization)\s*[:=]\s*[^\s,;]+)"
-)
+#: Three shapes :func:`multivac_rsi.redaction.shown` leaves on purpose and a
+#: provider's text needs hidden: a ``Bearer`` token with no header name before
+#: it, a URL's ``key=`` query parameter (``shown`` reads a bare lower-case
+#: ``key`` as an ordinary keyword argument), and an ``sk-`` word of at least
+#: eight more characters (the published shape wants twenty and a digit; an
+#: error from a test double or a proxy may carry a shorter one). Each needs an
+#: edge before it, so ``risk-adjusted``, ``Bearer of`` and ``sk-learn`` stay.
+_BARE_BEARER = re.compile(r"(?i)(?<![A-Za-z0-9_\-])(bearer[ \t]+)(?!\[REDACTED\])[A-Za-z0-9._~+/=\-]{16,}")
+_QUERY_KEY = re.compile(r"(?i)([?&]key=)(?!\[REDACTED\])[^&#\s\"'<>]{6,}")
+_SHORT_SK = re.compile(r"(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9_\-]{8,}")
+#: A text longer than this is redacted by value whole, then only its last
+#: this-many characters by name and shape: the caller keeps the end.
+_WINDOW = 16_384
 
 
 @dataclass(frozen=True)
@@ -85,11 +94,37 @@ def retry_provider_call(
     raise AssertionError("unreachable")
 
 
+def redact_credentials(value: object, *, limit: int | None = None) -> str:
+    """``value`` with each credential replaced where it stands, and nothing else cut.
+
+    :func:`multivac_rsi.redaction.shown` -- the run's real secret values (the
+    variables the launcher marked in ``RSI_CREDENTIAL_ENV_NAMES``, the ones
+    plugins and the Driver declared, any whose name says it is one), private
+    key blocks, credentials of a published shape, the value of a slot whose
+    name says it holds one (``Authorization: Bearer ...``, ``x-api-key: ...``,
+    ``"api_key": "..."``, ``password: ...``, ``?api_key=...``) and private
+    addresses -- then :data:`_BARE_BEARER`, :data:`_QUERY_KEY` and
+    :data:`_SHORT_SK`. ``limit`` is ``shown``'s: the answer is at most that long.
+    """
+    from multivac_rsi import redaction
+    text = redaction.shown(str(value or ""), limit=limit)
+    text = _BARE_BEARER.sub(lambda match: match.group(1) + "[REDACTED]", text)
+    text = _QUERY_KEY.sub(lambda match: match.group(1) + "[REDACTED]", text)
+    return _SHORT_SK.sub("[REDACTED]", text)
+
+
 def redact_provider_text(value: object) -> str:
-    """Return a bounded provider error string with common credentials removed."""
+    """The last 1200 characters of a provider's text, every credential removed (:func:`redact_credentials`).
+
+    This is text the Agent is shown (a lease refusal's reason, a training or
+    inference run's stderr tail, a layer's error). The rule it replaces matched
+    ``Authorization: Bearer`` and left the token after it in place.
+    """
     text = str(value or "")
-    text = _SECRET_RE.sub("[REDACTED]", text)
-    return text[-1200:]
+    if len(text) > _WINDOW:
+        from multivac_rsi import failure_text
+        text = failure_text.redact(text, failure_text.secret_values())[-_WINDOW:]
+    return redact_credentials(text)[-1200:]
 
 
 def classify_provider_error(error: BaseException | str) -> ProviderFailure:

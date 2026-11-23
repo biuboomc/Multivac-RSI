@@ -594,7 +594,7 @@ def _sensitive_key(key: str) -> bool:
 
 
 def _strip_secrets(text: str, limit: int | None = None) -> str:
-    """``text`` with each credential replaced where it stands (:func:`multivac_rsi.redaction.shown`).
+    """``text`` with each credential replaced where it stands (:func:`multivac_rsi.provider_errors.redact_credentials`).
 
     By what a credential is, never by where a word starts: the controller's
     real secret values, private key blocks, credentials of a published shape
@@ -606,8 +606,8 @@ def _strip_secrets(text: str, limit: int | None = None) -> str:
     anywhere -- inside ``task-3``, ``disk-quota``, ``risk-adjusted`` -- so a
     path, a command or an error lost everything after that word.
     """
-    from multivac_rsi import redaction
-    return redaction.shown(str(text or ""), limit=limit)
+    from multivac_rsi.provider_errors import redact_credentials
+    return redact_credentials(text, limit=limit)
 
 
 def _redact_values(text: str) -> str:
