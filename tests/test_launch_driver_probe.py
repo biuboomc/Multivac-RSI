@@ -299,3 +299,90 @@ def test_a_self_iteration_driver_is_probed_at_the_generation_it_resolves(tmp_pat
         assert gateway.sent == ["/v1/chat/completions"]
     assert reading.outcome == "billed" and reading.billed is True
     assert reading.to_dict()["model"] == "probe-model"
+
+
+# ------------------------------------------- every service, not only the Agent's
+def test_every_model_service_the_configuration_names_is_pre_flighted(tmp_path):
+    """One of several very different endpoints was being read as all of them.
+
+    `probe_driver` said so itself: "a run whose layers name different endpoints
+    or key variables is pre-flighted on one of them". A lower layer's driver, a
+    loop operation's and an evaluation's judge or monitor were first tried by
+    the run, after the cards were leased.
+    """
+    module = launcher()
+    with _Gateway(BILLS) as good, _Gateway(OUT_OF_QUOTA) as bad:
+        agent_driver = {"base_url": good.base_url, "model": "agent-model", "api_key_env": KEY_ENV}
+        config = {
+            "agent": {"driver": dict(agent_driver),
+                      # Not a service: no endpoint, and it must not be probed.
+                      "driver_transport": {"kind": "budgeted_proxy", "bounds_plugin": "x"}},
+            "loop": {"driver": dict(agent_driver)},            # the same service, named twice
+            "task_setup": {"options": {"evaluation": {"options": {
+                "judge_driver": {"base_url": bad.base_url, "model": "judge-model",
+                                 "api_key_env": KEY_ENV, "api_protocol": "responses",
+                                 "output_limit_parameter": "max_output_tokens"},
+                # A spec that cannot be read is nothing established, not a pass.
+                "outer_driver": {"model": "outer-model", "api_protocol": "responses"},
+                "base_patch": [{"agent": {"driver": {"base_url": good.base_url,
+                                                     "model": "lower-layer-model",
+                                                     "api_key_env": KEY_ENV}}}]}}}},
+        }
+        readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
+        # Proven at the gateways, not only in the report: one call per service.
+        assert len(good.sent) == 2 and len(bad.sent) == 1
+
+    where = [reading["at"] for reading in readings]
+    assert where == ["agent.driver",
+                     "task_setup.options.evaluation.options.judge_driver",
+                     "task_setup.options.evaluation.options.outer_driver",
+                     "task_setup.options.evaluation.options.base_patch[0].agent.driver"]
+    by_place = {reading["at"]: reading for reading in readings}
+
+    top = by_place["agent.driver"]
+    assert top["outcome"] == "billed" and top["model"] == "agent-model"
+    assert top["api_protocol"] == "chat_completions"
+    # The same service named elsewhere is that reading, not another call.
+    assert top["also_at"] == ["loop.driver"]
+
+    judge = by_place["task_setup.options.evaluation.options.judge_driver"]
+    assert judge["outcome"] == "could_not_bill" and judge["model"] == "judge-model"
+    assert judge["api_protocol"] == "responses" and judge["status"] == 403
+
+    lower = by_place["task_setup.options.evaluation.options.base_patch[0].agent.driver"]
+    assert lower["outcome"] == "billed" and lower["model"] == "lower-layer-model"
+
+    outer = by_place["task_setup.options.evaluation.options.outer_driver"]
+    assert outer["outcome"] == "not_probed" and "not a readable driver spec" in outer["reason"]
+    assert outer["model"] == "outer-model"
+
+
+def test_a_service_other_than_the_agents_that_cannot_bill_stops_the_launch(tmp_path, monkeypatch,
+                                                                           capsys):
+    """The Agent's key billing a call said nothing about the judge's.
+
+    The shipped example is launched through `--config` with one service added,
+    so the refusal travels the whole path a launch does: bound configuration,
+    pre-flight, refusal, and the run id still free afterwards.
+    """
+    module = launcher()
+    with _Gateway(BILLS) as good, _Gateway(OUT_OF_QUOTA) as bad:
+        profile = _staged(module, monkeypatch, tmp_path, gateway_url=good.base_url)
+        raw = json.loads((ROOT / "examples/run_configs" / f"{EXAMPLE}.json")
+                         .read_text(encoding="utf-8"))
+        options = raw["task_setup"]["options"]["evaluation"]["options"]
+        options["judge_driver"] = {"base_url": bad.base_url, "model": "judge-model",
+                                   "api_key_env": KEY_ENV}
+        path = tmp_path / "with-a-judge.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        code = module.main(["--site", str(SITE), "--config", str(path), "judge-a"])
+        summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    assert code == 1
+    assert summary["driver_probe_refused"] == [
+        "task_setup.options.evaluation.options.judge_driver"]
+    assert summary["driver_probe"]["outcome"] == "billed"   # the Agent's own key was fine
+    places = {reading["at"]: reading["outcome"] for reading in summary["driver_probes"]}
+    assert places["task_setup.options.evaluation.options.judge_driver"] == "could_not_bill"
+    # A refusal leaves the run id free, exactly as a failed check does.
+    assert not (Path(profile["records_root"]) / "judge-a").exists()

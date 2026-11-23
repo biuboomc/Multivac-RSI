@@ -803,6 +803,110 @@ def controller_shell(site: dict) -> list[str]:
     return ["bash", "-c", script, "_", str(profile)]
 
 
+def driver_sites(value, trail: str = "") -> list[tuple[str, dict]]:
+    """``(where, declared)`` for every model service a bound configuration names.
+
+    By key name: ``driver``, and anything ending in ``_driver``. Measured over
+    the 89 shipped run configs, that is the whole universe of them --
+    ``agent.driver`` (104 occurrences), a lower layer's inside
+    ``task_setup.options.evaluation.options.base_patch[].agent.driver`` (54),
+    ``task_setup.options.evaluation.options.driver`` (10), ``loop.driver`` (9),
+    ``self_iteration.initial.driver`` (7), ``judge_driver`` (4),
+    ``outer_driver`` (3), ``monitor_driver`` (1) and one bare top-level
+    ``driver`` -- and a key named for a service is how a new one will arrive
+    too. ``driver_transport`` and ``driver_service`` are not services: neither
+    name matches, and neither carries an endpoint to probe.
+
+    A spec's own fields are scalars, so a match is not descended into.
+    """
+    found: list[tuple[str, dict]] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            name = str(key)
+            here = f"{trail}.{name}" if trail else name
+            if (name == "driver" or name.endswith("_driver")) and isinstance(item, dict) and item:
+                found.append((here, item))
+            else:
+                found.extend(driver_sites(item, here))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(driver_sites(item, f"{trail}[{index}]"))
+    return found
+
+
+def _as_driver_spec(declared: dict, values: dict[str, str]):
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    if values:
+        declared = {key: _expand_values(item, values) for key, item in declared.items()}
+    return AgentDriverSpec(**{str(key): item for key, item in declared.items()})
+
+
+def _service_identity(spec) -> tuple:
+    """What makes two named drivers the same model service, hence one probe."""
+    return (spec.base_url, spec.model, spec.api_key_env, spec.api_protocol)
+
+
+def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> list[dict]:
+    """One reading per distinct model service the configuration names.
+
+    ``probe_driver`` pre-flighted ``agent.driver`` and said so itself: "a run
+    whose layers name different endpoints or key variables is pre-flighted on
+    one of them". Everything else a run talks to -- a lower layer's own driver,
+    a loop operation's, an evaluation's judge or monitor -- was first tried by
+    the run, after the cards were leased. On the gateway this deployment moved
+    to on 2026-11-23, a model two of the acceptance configurations name has no
+    channel at all; by the old flow that is knowable only once a run reaches
+    the turn that uses it.
+
+    Each reading carries where in the configuration the service is named, its
+    model, its protocol and whether the key billed a call. Distinct means a
+    distinct (endpoint, model, key variable, protocol): one service named in
+    ninety-three places is one billed call, and the other places appear as
+    ``also_at``. So the cost is one token and one round trip per *service*,
+    which is the number the summary then reports.
+
+    ``agent.driver`` keeps its own reading from ``probe_driver``, so there is
+    one resolution path for it and its special cases -- a run that serves its
+    own driver, a configuration that declares none -- read exactly as before.
+    """
+    from multivac_rsi.agent_driver import NOT_PROBED, DriverProbe, OpenAICompatibleDriver
+    values = self_iteration_values(config, config_dir)
+    declared_top = (config.get("agent") or {}).get("driver")
+    protocol = ""
+    seen: dict[tuple, int] = {}
+    if isinstance(declared_top, dict) and declared_top:
+        try:
+            spec = _as_driver_spec(declared_top, values)
+        except (TypeError, ValueError):
+            protocol = str(declared_top.get("api_protocol") or "")
+        else:
+            protocol, seen[_service_identity(spec)] = spec.api_protocol, 0
+    readings: list[dict] = [{"at": "agent.driver", "api_protocol": protocol,
+                             **probe_driver(config, env, config_dir).to_dict()}]
+    for where, declared in driver_sites(config):
+        if where == "agent.driver":
+            continue
+        try:
+            spec = _as_driver_spec(declared, values)
+        except (TypeError, ValueError) as reason:
+            # Not a pass and not a refusal: nothing was established, and the
+            # configuration check is what answers for a spec it cannot read.
+            readings.append({"at": where, "api_protocol": str(declared.get("api_protocol") or ""),
+                             **DriverProbe(NOT_PROBED, model=str(declared.get("model") or ""),
+                                           reason="this is not a readable driver spec "
+                                                  f"({type(reason).__name__})").to_dict()})
+            continue
+        identity = _service_identity(spec)
+        if identity in seen:
+            readings[seen[identity]].setdefault("also_at", []).append(where)
+            continue
+        key = env.get(spec.api_key_env) if spec.api_key_env else None
+        seen[identity] = len(readings)
+        readings.append({"at": where, "api_protocol": spec.api_protocol,
+                         **OpenAICompatibleDriver(spec, api_key=key).probe().to_dict()})
+    return readings
+
+
 def controller_env(site: dict, snap: Path, run_id: str, profile: Path | None = None) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(snap / "src")
@@ -1078,9 +1182,15 @@ def main(argv=None) -> int:
             # exactly as a failed check does; and before any controller or
             # worker lease exists, so a key that cannot bill costs a round trip
             # rather than a run. --check-only returns above, so it never probes.
-            reading = probe_driver(config, env, stage)
-            summary["driver_probe"] = reading.to_dict()
-            if reading.outcome == COULD_NOT_BILL:
+            readings = probe_drivers(config, env, stage)
+            summary["driver_probes"] = readings
+            # The top-level reading keeps its own key: it is what the console
+            # and multivac_rsi.inbound read, and it is the first of the list.
+            summary["driver_probe"] = readings[0]
+            refused = [reading["at"] for reading in readings
+                       if reading["outcome"] == COULD_NOT_BILL]
+            if refused:
+                summary["driver_probe_refused"] = refused
                 # Refused, not warned: the first turn would fail, and the
                 # reading names the endpoint, the status, the gateway's own
                 # code/type and any balance, because a 401 has three readings
