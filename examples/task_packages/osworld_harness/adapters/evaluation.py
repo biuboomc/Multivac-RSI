@@ -174,30 +174,45 @@ def task_record_count(run_dir: str | Path) -> int:
         return 0
 
 
+#: The ``error`` values with which a task ends on the evaluated model's own
+#: reply: it answered, and what it answered is not an action (upstream's parser
+#: yields none), past ``max_invalid_replies``. The VM holds what the model did,
+#: so a scored task that ended this way is a measurement of the model.
+MODEL_ANSWER_ERRORS = frozenset({"model_response_invalid"})
+MODEL_ANSWER_ERROR_PREFIX = "model_action_invalid_"
+
+
 def task_outcome(result: TaskResult) -> str:
-    """One task's outcome class (``multivac_rsi.outcome_classes``), from the runner's own facts.
+    """One task's outcome class (``multivac_rsi.outcome_classes``), by what ended the task.
 
     ``scored`` is the loop's ``scored``: OSWorld's checker measured the VM's
-    final state -- including after a model request failed mid-task, which the
-    loop still scores. An unscored task ran out of its time (``timed_out``: the
-    loop's deadline or the Host's exec bound) or failed otherwise (VM attach,
-    task setup, a container command, an unreadable loop result). OSWorld has no
-    separate "no answer": a task is checked on whatever state the Agent left.
+    final state. The loop scores the VM after every failure of the
+    ``ModelRequestFailure`` family too, so ``scored`` alone does not say
+    whether the task was measured. The ``error`` does, by its value, never by
+    the number of steps taken:
 
-    Except a task that ended in an error before the Agent took a single step.
-    The loop still scores its VM, but that VM is in the task's own starting
-    state, so the score measures nothing the Agent did. In the acceptance
-    smoke of 2026-11-23 ten tasks each had their first model request refused
-    (``error: model_request_failed``, ``steps: 0``, ``score: 0.0``,
-    ``scored: true``) and the round read as ten measured zeros. Such a task is
-    an ``error`` -- or a ``timeout`` when that is what ended it. The receipt's
-    metrics are unchanged.
+    * none, or the model's own reply was not an action
+      (:data:`MODEL_ANSWER_ERRORS`, ``model_action_invalid_*``): ``scored``.
+      In smoke06-osworld-1123g a task took one step and then gave thirteen
+      replies that were no action; the model failed the task, and its 0.0 is
+      a measurement.
+    * anything else -- ``model_request_failed`` (no answer came back:
+      transport, HTTP status, timeout, a body that is not a chat completion, a
+      refusal by the declared bound), ``screenshot_invalid`` (the model was
+      never asked), a value this list does not know -- ``error``, or
+      ``timeout`` when that is what ended it. In the acceptance smoke of
+      2026-11-23 every task of a round had its first request refused and the
+      round read as ten measured zeros.
+
+    OSWorld has no separate "no answer": a task is checked on whatever state
+    the Agent left. The receipt's metrics are unchanged; ``agent_error_rate``
+    still counts every task with an ``error``.
     """
     from multivac_rsi import outcome_classes
 
-    if result.error is not None and result.steps == 0:
-        return outcome_classes.TIMEOUT if result.timed_out else outcome_classes.ERROR
-    if result.scored:
+    error = result.error
+    if result.scored and (error is None or error in MODEL_ANSWER_ERRORS
+                          or error.startswith(MODEL_ANSWER_ERROR_PREFIX)):
         return outcome_classes.SCORED
     return outcome_classes.TIMEOUT if result.timed_out else outcome_classes.ERROR
 
