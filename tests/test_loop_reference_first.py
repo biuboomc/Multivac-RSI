@@ -218,6 +218,40 @@ def test_the_run_record_says_what_bounded_each_wait(tmp_path, monkeypatch):
     assert started[0]["gate_timeout_from"] == "loop.reference_timeout_s"
 
 
+def test_check_says_what_each_wait_took_and_what_is_declared_but_not_run(
+        tmp_path, monkeypatch, capsys):
+    """``--check`` is where a run owner reads both, before anything is leased.
+
+    The gate's wait was the reference's number under the reference's name, and
+    nothing said so; two evaluator products are declared by the levels this
+    build ships and performed by nothing, and nothing said that either. Neither
+    is an error, so both are printed rather than refused.
+    """
+    from test_loop_host import launch_config
+
+    config = launch_config(tmp_path, monkeypatch, {"loop": {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "reference_timeout_s": 7200, "gate_timeout_s": 900,
+        "positions": {"change": [{"name": "mutate",
+                                  "plugin": "mutate = package:ops.py:mutate",
+                                  "outputs": ["candidate"]}]}}})
+    config.check()
+    printed = [json.loads(line) for line in capsys.readouterr().err.splitlines()
+               if line.startswith("{")]
+
+    waits = [row for row in printed if row.get("note") == "loop_waits"]
+    assert len(waits) == 1, printed
+    assert waits[0]["reference_timeout_s"] == 7200.0
+    assert waits[0]["gate_timeout_s"] == 900.0
+    assert waits[0]["gate_timeout_from"] == "loop.gate_timeout_s"
+
+    not_run = [row for row in printed if row.get("warning") == "evaluation_product_not_executed"]
+    assert {(row["level"], row["product"]) for row in not_run} == {
+        ("gate", "refuse_cross_mode"), ("sealed", "overlap_screen"),
+        ("sealed", "refuse_cross_mode")}
+    assert all(row["executed"] is False and row["reason"] for row in not_run)
+
+
 def test_a_run_that_declares_the_gate_wait_hands_it_to_the_gate(tmp_path, monkeypatch):
     """Declared in the configuration, in a real run, at the real call site.
 

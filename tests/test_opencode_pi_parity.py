@@ -445,8 +445,14 @@ def test_an_option_meant_for_another_engine_is_reported_not_silently_ignored(tmp
     expected = {"DSH_PERMISSION_MODE": "dsh", "RSI_CODEX_SANDBOX": "codex", "RSI_OPENCODE_RESUME": "opencode"}
     assert config.ignored_agent_env() == expected
     config.check()
-    warning = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
-    assert warning["warning"] == "agent_env_for_another_harness" and warning["ignored"] == expected
+    # Found by name rather than by position: ``check`` prints further notes
+    # after this one (the loop's two waits, and the evaluator products the
+    # levels declare and this build does not perform), and the claim here is
+    # that this warning was printed -- not that it was printed last.
+    printed = [json.loads(line) for line in capsys.readouterr().err.strip().splitlines()
+               if line.startswith("{")]
+    warning = next(row for row in printed if row.get("warning") == "agent_env_for_another_harness")
+    assert warning["ignored"] == expected
 
     assert main([str(path), "--check"]) == 0
     report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])

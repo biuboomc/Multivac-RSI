@@ -657,6 +657,29 @@ class RunConfig:
             raise ValueError("compute plugins cannot shadow built-in backend names")
         if self.backend not in set(available()) | selected:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
+        # Two things a run owner could not learn from a configuration that
+        # checks out, printed rather than refused because neither is an error.
+        #
+        # The loop's two waits, resolved, and which key set the gate's: one key
+        # named for the reference used to bound every gate evaluation as well,
+        # and a gate that overran it ended the loop.
+        if self.loop:
+            print(json.dumps({"note": "loop_waits",
+                              "reference_timeout_s": self.loop_reference_timeout_s(),
+                              "gate_timeout_s": self.loop_gate_timeout_s(),
+                              "gate_timeout_from": ("loop.gate_timeout_s"
+                                                    if self.loop.get("gate_timeout_s")
+                                                    else "loop.reference_timeout_s")},
+                             ensure_ascii=False), file=sys.stderr)
+        # And the evaluator products the levels this build ships declare and
+        # this build does not perform. A run whose level declares an overlap
+        # screen has not had one; the levels a *session* performs are recorded
+        # again at session open (``EvalBroker._note_declared_not_executed``),
+        # and this is the half that is readable before anything is leased.
+        from multivac_rsi.eval_levels import BUILTIN_LEVELS, declared_not_executed
+        for row in declared_not_executed(tuple(BUILTIN_LEVELS.values())):
+            print(json.dumps({"warning": "evaluation_product_not_executed", **row},
+                             ensure_ascii=False), file=sys.stderr)
         return package
 
     def observation_plan(self, package):
