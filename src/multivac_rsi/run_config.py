@@ -3073,6 +3073,66 @@ def _require_directory(heartbeat, before: str) -> None:
                                 % (heartbeat.unbeaten_s, before))
 
 
+#: Exit status of a controller whose run ended but whose own summary could not
+#: be written. Distinct from 0 (the run reported ok), 1 (it did not) and 2 (it
+#: never started), because every reader of a finished run starts from
+#: ``control/result.json`` and its absence is none of those three things.
+RESULT_NOT_WRITTEN_EXIT = 3
+
+#: Every reason :func:`_record_run_result` gives for not having written the
+#: file. A test walks that function and holds it to this list, so a new path out
+#: of it cannot be a silent one.
+RESULT_NOT_WRITTEN_REASONS = ("taken over", "not this controller's directory",
+                              "the run directory is gone", "the write failed")
+
+#: The reasons that are this controller's own failure, and so change its exit
+#: status. The first two are not: the successor that owns the directory writes
+#: the summary, and a non-zero exit here would be a false alarm about a file
+#: that does get written -- the attempt is in the ownership journal either way.
+RESULT_NOT_WRITTEN_BY_US = ("the run directory is gone", "the write failed")
+
+#: Set by :func:`_record_run_result`, read by :func:`main`: the news that a run
+#: could not summarise itself, carried out to the process's last line and its
+#: exit status. A module-level box rather than a return value because both
+#: callers write the result inside a ``finally``, after the report they return
+#: has been built -- and a run that cannot summarise itself must not lose the
+#: news of that on the way out as well. ``main`` empties it on entry, so one
+#: invocation never reads another's.
+_RESULT_FILE_FAILURE: dict = {}
+
+
+def _result_not_written(reason: str, **detail) -> dict:
+    """Report, and keep for :func:`main`, that the run's summary is not there.
+
+    One way out for every such path, so the reasons are enumerable and the
+    stderr line and the exit status cannot disagree about what happened.
+    """
+    if reason not in RESULT_NOT_WRITTEN_REASONS:
+        raise AssertionError("undeclared result_file reason: " + reason)
+    news = {"result_file": "not written", "reason": reason, **detail}
+    _RESULT_FILE_FAILURE.clear()
+    _RESULT_FILE_FAILURE.update(news)
+    print(json.dumps(news), file=sys.stderr, flush=True)
+    return news
+
+
+def _put_on_the_disk(path: Path) -> None:
+    """fsync a staged file, or the directory a rename happened in.
+
+    ``run_result.stage_result`` writes the temporary file with ``write_text``,
+    which returns once the bytes are in the page cache, and ``os.replace`` is
+    atomic against a concurrent reader rather than against the machine losing
+    power: the rename can reach the disk before the contents it points at, and
+    what is left then is a ``result.json`` of zero length. This is the one file
+    every reader of a finished run starts from, so it is worth two fsyncs.
+    """
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
 def _record_run_result(config, *, heartbeat=None) -> None:
     """Write ``control/result.json`` once the run has ended (``multivac_rsi.run_result``).
 
@@ -3103,27 +3163,53 @@ def _record_run_result(config, *, heartbeat=None) -> None:
     try:
         from multivac_rsi.run_result import derive_result, stage_result
         if not config.run_dir.is_dir():
+            # This was the one path out of here that said nothing at all: a run
+            # whose directory has gone has no summary and no record that it was
+            # supposed to have one.
+            _result_not_written("the run directory is gone")
             return
         temporary, target = stage_result(config.run_dir, derive_result(config.run_dir))
         try:
+            _put_on_the_disk(temporary)
             if write_if_owned(config.run_dir, lambda: os.replace(temporary, target),
                               what="control/result.json", limits=_ownership_limits(config)):
+                try:
+                    _put_on_the_disk(target.parent)
+                except OSError:
+                    # The contents are written and the rename has happened; the
+                    # rename's own durability is the best effort here, and
+                    # reporting a failure now would be a lie about a file that
+                    # is in the directory.
+                    pass
+                # Written, so any earlier attempt's news is no longer true: a
+                # generations run comes through here once per generation.
+                _RESULT_FILE_FAILURE.clear()
                 return
         finally:
             # Gone already when the replace happened; left behind when it was declined.
             temporary.unlink(missing_ok=True)
-        print(json.dumps({"result_file": "not written", "reason": "taken over"
-                          if _lost_ownership(heartbeat) else "not this controller's directory"}),
-              file=sys.stderr)
+        _result_not_written("taken over" if _lost_ownership(heartbeat)
+                            else "not this controller's directory")
     except Exception as error:  # noqa: BLE001 - the summary must never fail the run
-        print(json.dumps({"result_file": "not written", "error_type": type(error).__name__}),
-              file=sys.stderr)
+        # The reason, not only the class name. An errno and its description are
+        # facts about the write, which is what everything else in this module
+        # withholds a *message* in order to avoid -- a disk that is full, a
+        # directory that went read-only and a quota that ran out are three
+        # different things to do something about, and ``OSError`` separates
+        # none of them.
+        _result_not_written("the write failed", error_type=type(error).__name__,
+                            **({"errno": error.errno, "strerror": error.strerror}
+                               if isinstance(error, OSError) else {}),
+                            failure_frames=_failure_frames(error))
 
 
 def main(argv=None):
     renamed = legacy_identifiers.renamed_settings(directory=False)
     if renamed:
         raise SystemExit("refused: " + "; ".join(renamed))
+    # One invocation never reads another's news: these tests, and a controller
+    # that is re-entered in-process, share a module.
+    _RESULT_FILE_FAILURE.clear()
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
     parser.add_argument("config", type=Path)
     parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")
@@ -3201,7 +3287,16 @@ def main(argv=None):
                 print(json.dumps(report, ensure_ascii=False))
                 _exit_abandoning_workers(130)
                 return 130
+        # The run's summary is written in the run's own ``finally``, after the
+        # report above was built, so the news that it is not there arrives
+        # here. Without this the last line a reader sees said the run was fine
+        # and the directory it points at has no result in it.
+        news = dict(_RESULT_FILE_FAILURE)
+        if news:
+            report = {**report, "result_file": news}
         print(json.dumps(report, ensure_ascii=False))
+        if news.get("reason") in RESULT_NOT_WRITTEN_BY_US:
+            return RESULT_NOT_WRITTEN_EXIT
         return 0 if report.get("ok") is True else 1
     except (ValueError, KeyError, TypeError, OSError) as error:
         # A message nobody vouches for is still withheld: it can carry a

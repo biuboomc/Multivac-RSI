@@ -989,3 +989,203 @@ def test_an_omitted_harness_is_refused_rather_than_defaulted(tmp_path, capsys):
     assert report["ok"] is False
     assert report["error"] == "autonomous runs require an actual Agent harness"
     assert "harness" not in report
+
+
+# ------------------------- a run that cannot summarise itself says so and exits so
+def _unheld_run(tmp_path):
+    """A run directory with the records a result is derived from, claimed by nobody."""
+    run = tmp_path / "run"
+    (run / "control").mkdir(parents=True)
+    return run
+
+
+def test_a_summary_that_could_not_be_written_reaches_the_last_line_and_the_exit_status(
+        tmp_path, monkeypatch, capsys):
+    """`_record_run_result` swallowed the write and `main` printed `ok: true`.
+
+    The run's summary is written in the run's own `finally`, after the report
+    `main` prints has been built, so the news had nowhere to go: the last line
+    a reader saw said the run was fine, and `control/result.json` -- the file
+    every reader of a finished run starts from -- was not there.
+    """
+    from multivac_rsi import run_config
+
+    run = _unheld_run(tmp_path)
+
+    class Config:
+        run_dir = run
+
+    monkeypatch.setattr(run_config.RunConfig, "load", classmethod(lambda cls, path, overlay=None: Config()))
+    monkeypatch.setattr(run_config, "_install_stop_signals", lambda: None)
+    monkeypatch.setattr(run_config, "_ownership_limits", lambda config: None)
+
+    def fails_to_write(run_dir, result, destination=None):
+        raise OSError(28, "No space left on device", str(run_dir / "control/result.json"))
+
+    monkeypatch.setattr("multivac_rsi.run_result.stage_result", fails_to_write)
+
+    def run_and_summarise(config, resume=None):
+        run_config._record_run_result(config)
+        return {"ok": True}
+
+    monkeypatch.setattr(run_config, "run_from_config", run_and_summarise)
+    code = run_config.main([str(tmp_path / "launch.json")])
+    out, err = capsys.readouterr()
+
+    # The behaviour first: the last line said the run was fine, and the
+    # process exited saying so, with no result in the directory it names.
+    report = json.loads(out.strip().splitlines()[-1])
+    assert "result_file" in report, report
+    assert code != 0
+    assert code == run_config.RESULT_NOT_WRITTEN_EXIT == 3
+    assert report["result_file"]["result_file"] == "not written"
+    assert report["result_file"]["reason"] == "the write failed"
+    # The reason, not only the class name: a full disk, a read-only directory
+    # and an exhausted quota are three different things to do about it.
+    assert report["result_file"]["errno"] == 28
+    assert "No space left" in report["result_file"]["strerror"]
+    # And on stderr as it happened, before main's line.
+    assert json.loads(err.strip().splitlines()[-1])["reason"] == "the write failed"
+    assert not (run / "control/result.json").exists()
+
+
+def test_a_run_directory_that_has_gone_is_reported_rather_than_returned_from(tmp_path,
+                                                                             monkeypatch, capsys):
+    """The one path out of this function that said nothing at all."""
+    from multivac_rsi import run_config
+
+    class Config:
+        run_dir = tmp_path / "never-there"
+
+    run_config._record_run_result(Config())
+    err = capsys.readouterr().err
+    assert json.loads(err.strip().splitlines()[-1]) == {
+        "result_file": "not written", "reason": "the run directory is gone"}
+
+
+def test_a_successors_directory_is_reported_without_failing_this_controller(tmp_path, monkeypatch,
+                                                                            capsys):
+    """Declined is not this controller's failure: the owner writes the summary.
+
+    A second non-zero exit here would be a false alarm about a file that does
+    get written, and the declined attempt is in the ownership journal either
+    way.
+    """
+    from multivac_rsi import run_config
+
+    run = _unheld_run(tmp_path)
+
+    class Config:
+        run_dir = run
+
+    monkeypatch.setattr(run_config.RunConfig, "load", classmethod(lambda cls, path, overlay=None: Config()))
+    monkeypatch.setattr(run_config, "_install_stop_signals", lambda: None)
+
+    def run_and_summarise(config, resume=None):
+        run_config._record_run_result(config)   # nobody claimed it, so the write is declined
+        return {"ok": True}
+
+    monkeypatch.setattr(run_config, "run_from_config", run_and_summarise)
+    code = run_config.main([str(tmp_path / "launch.json")])
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    assert code == 0
+    assert report["result_file"]["reason"] == "not this controller's directory"
+    assert report["result_file"]["reason"] not in run_config.RESULT_NOT_WRITTEN_BY_US
+    assert not (run / "control/result.json").exists()
+
+
+def test_every_way_out_of_the_result_write_is_a_declared_reason():
+    """The universe is the function itself, not a list of cases someone recalled.
+
+    Both pins: every reason the function reaches is declared, and every
+    declared reason is one the function reaches. Without the second half a
+    reason could be retired in the code and left standing in the tuple, and
+    `RESULT_NOT_WRITTEN_BY_US` -- which decides the exit status -- would be
+    deciding about a path that no longer exists.
+    """
+    import ast
+    import inspect as _inspect
+
+    from multivac_rsi import run_config
+
+    source = _inspect.getsource(run_config._record_run_result)
+    tree = ast.parse(_inspect.cleandoc("if True:\n" + source).replace("if True:\n", ""))
+    reached = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "_result_not_written"):
+            given = node.args[0]
+            if isinstance(given, ast.Constant):
+                reached.add(given.value)
+            elif isinstance(given, ast.IfExp):
+                for branch in (given.body, given.orelse):
+                    assert isinstance(branch, ast.Constant), ast.dump(branch)
+                    reached.add(branch.value)
+            else:
+                raise AssertionError("a reason that is not a literal: " + ast.dump(given))
+    assert reached == set(run_config.RESULT_NOT_WRITTEN_REASONS), sorted(
+        reached.symmetric_difference(run_config.RESULT_NOT_WRITTEN_REASONS))
+    assert set(run_config.RESULT_NOT_WRITTEN_BY_US) <= reached
+    # An undeclared reason is refused at the point of use as well, so a path
+    # added without a decision cannot report something this list does not know.
+    with pytest.raises(AssertionError, match="undeclared result_file reason"):
+        run_config._result_not_written("something nobody declared")
+
+
+def test_the_staged_summary_is_on_the_disk_before_the_rename(tmp_path, monkeypatch):
+    """os.replace is atomic against a reader, not against the machine losing power.
+
+    The rename can reach the disk before the contents it points at, and what is
+    left then is a result.json of zero length. What is measured is an fsync *of
+    the staged file* and *of the directory the rename happened in*: the
+    ownership machinery fsyncs files of its own in the same process, so
+    counting fsyncs would pass without either of these two.
+    """
+    import os as _os
+
+    from multivac_rsi import run_config
+    from multivac_rsi.run_takeover import claim_ownership, release_ownership
+
+    run = _unheld_run(tmp_path)
+    opened: dict = {}
+    real_open, real_fsync, real_replace = _os.open, _os.fsync, _os.replace
+
+    def open_(path, flags, *args, **kwargs):
+        handle = real_open(path, flags, *args, **kwargs)
+        opened[handle] = str(path)
+        return handle
+
+    synced: list = []
+
+    def fsync(handle):
+        synced.append(opened.get(handle, "fd:%d" % handle))
+        return real_fsync(handle)
+
+    at_the_rename: list = []
+
+    def replace(source, destination):
+        at_the_rename.append(list(synced))
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(_os, "open", open_)
+    monkeypatch.setattr(_os, "fsync", fsync)
+    monkeypatch.setattr(_os, "replace", replace)
+
+    class Config:
+        run_dir = run
+
+    claim_ownership(run)
+    try:
+        run_config._record_run_result(Config())
+    finally:
+        release_ownership(run)
+
+    assert (run / "control/result.json").is_file()
+    assert at_the_rename, "the summary was never renamed into place"
+    before = at_the_rename[-1]
+    staged = [path for path in before if Path(path).name.startswith(".result.json.")]
+    assert staged, "the staged file was renamed in unsynced; fsyncs before it: %r" % (before,)
+    after = synced[len(before):]
+    assert str(run / "control") in after, (
+        "the directory the rename happened in was not synced; fsyncs after it: %r" % (after,))
