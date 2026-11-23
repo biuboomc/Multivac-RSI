@@ -139,6 +139,15 @@
       "min_attempts": 5,
       "max_attempts": 15
     },
+    "budget_ceilings": [
+      "gpu_s",
+      "llm_tokens",
+      "max_concurrent_leases",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus",
+      "max_concurrent_eval_gpus",
+      "max_cpu_per_lease"
+    ],
     "solver_surface": "solver/",
     "candidate_kind": "solver_program",
     "agent_web_access": "none",
