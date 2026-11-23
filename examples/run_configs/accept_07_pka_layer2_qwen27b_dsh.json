@@ -155,7 +155,7 @@
     "plugin": "managed-vllm",
     "options": {
       "image": "{site:gpu_vllm_qwen3_5_lora}",
-      "model_source": "{self_model}",
+      "model_source": "{site:base_model_qwen3_8_27b}",
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,
