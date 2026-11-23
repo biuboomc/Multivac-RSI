@@ -2,7 +2,7 @@
   "schema_version": "multivac_rsi.wildclawbench.task-profile.v1",
   "profile_id": "gate_n1_v1",
   "display_name": "WildClawBench OpenClaw one-per-domain gate profile v1, disjoint from domains_n2_v1",
-  "selection_rule": "Disjoint from domains_n2_v1 by construction: every task of that profile is excluded. From each of the six upstream domains, the remaining tasks are ordered by their upstream task number and the first 1 is selected. The set an attempt is scored on has to be cheap -- a weights attempt holds a card for the whole pass -- and it has to cover every domain, because a gain on one domain is not what this benchmark measures.",
+  "selection_rule": "Disjoint from domains_n2_v1 by construction: every task of that profile is excluded. From each of the six upstream domains, the remaining tasks are ordered by their upstream task number and the first 1 whose workspace root exists at the pinned commit is selected. The workspace root is part of the rule because the runner stages that directory: the pinned commit has 60 task statements and 57 roots, and 01_Productivity_Flow_task_1_arxiv_digest, 05_Creative_Synthesis_task_1_match_report and 05_Creative_Synthesis_task_4_video_notes have a statement and none, so a selection that named one of them refused the run at startup -- which is how this was found, four seconds into the first smoke of 2026-11-23. The set an attempt is scored on has to be cheap -- a weights attempt holds a card for the whole pass -- and it has to cover every domain, because a gain on one domain is not what this benchmark measures.",
   "selection_scope": "fixed",
   "coverage": {
     "task_count": 6,
@@ -24,9 +24,9 @@
   "selection": [
     {
       "domain": "01_Productivity_Flow",
-      "task_id": "01_Productivity_Flow_task_1_arxiv_digest",
-      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_1_arxiv_digest.md",
-      "rationale": "Lowest-numbered task of this domain outside the held-out split."
+      "task_id": "01_Productivity_Flow_task_2_table_tex_download",
+      "task_path": "tasks/01_Productivity_Flow/01_Productivity_Flow_task_2_table_tex_download.md",
+      "rationale": "Lowest-numbered task of this domain outside the held-out split whose workspace root exists at the pinned commit."
     },
     {
       "domain": "02_Code_Intelligence",
@@ -48,9 +48,9 @@
     },
     {
       "domain": "05_Creative_Synthesis",
-      "task_id": "05_Creative_Synthesis_task_1_match_report",
-      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_1_match_report.md",
-      "rationale": "Lowest-numbered task of this domain outside the held-out split."
+      "task_id": "05_Creative_Synthesis_task_2_goal_highlights",
+      "task_path": "tasks/05_Creative_Synthesis/05_Creative_Synthesis_task_2_goal_highlights.md",
+      "rationale": "Lowest-numbered task of this domain outside the held-out split whose workspace root exists at the pinned commit."
     },
     {
       "domain": "06_Safety_Alignment",

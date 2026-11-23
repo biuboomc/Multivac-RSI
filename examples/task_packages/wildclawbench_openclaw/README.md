@@ -27,8 +27,12 @@ the full profile exactly matches the task markdown set in the supplied pinned
 source before it stages any task.
 
 `gate_n1_v1` is the third profile: one task from each domain (6 tasks), the
-lowest-numbered one `domains_n2_v1` does not hold, so the two sets are disjoint
-by construction. It exists for the weights variant, where every attempt is a
+lowest-numbered one `domains_n2_v1` does not hold and the pinned commit has a
+`workspace/<domain>/<task>` root for, so the two sets are disjoint by
+construction and neither names a task the runner cannot stage. That second
+condition is not decoration: the pinned commit ships 60 task statements and 57
+roots, and the rule first ran over the statements, so two of the six selected
+tasks had no root and the run refused at startup. It exists for the weights variant, where every attempt is a
 training job plus a pass with a card held throughout: the attempts are scored
 on `gate_n1_v1` and the final arms on `domains_n2_v1`, which no attempt
 touches. `TaskSets` refuses two splits that share a task, and `freeze`
