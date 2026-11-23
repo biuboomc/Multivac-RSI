@@ -74,7 +74,9 @@ import uuid
 
 from .evaluation import (
     MergedRunner,
+    PAIRED_GAIN,
     bind_container_host,
+    paired_scored_gain,
     concurrency_option,
     container_device_config,
     container_leases,
@@ -854,17 +856,41 @@ class OsWorldWeightsAdapter:
         validity = self.round_validity.verdict(results)
         same_round_base = self.scorer.facts_for(run_dir, "paired")
         steering = None
+        paired_tasks = None
         if not validity["valid"]:
             gain_basis = ("invalid_round: " + "; ".join(validity["reasons"])
                           + " -- this round carries no gain, so no promotion may read it and the"
                             " Agent is given no steering signal")
         elif reference:
             metrics["overall_score_gain"] = 0.0
+            # The arm everything is measured against, so its own paired
+            # gain is zero by construction and promotion subtracts it.
+            metrics[PAIRED_GAIN] = 0.0
         elif paired:
             if "overall_score" not in same_round_base:
                 raise ValueError("a paired OSWorld round produced no same-round base measurement")
             metrics["overall_score_gain"] = (metrics["overall_score"]
                                              - float(same_round_base["overall_score"]))
+            # The base pass of this same round left its own per-task
+            # records under PAIRED_BASE_DIR, which is what round_task_scores
+            # reads, so pairing per task costs no second measurement. The
+            # headline above averages an unscored task in as 0.0; this one
+            # pairs first and compares only what both arms measured.
+            #
+            # With nothing scored by both arms the metric is omitted, not
+            # reported as 0.0 (which reads as "no change") and not raised
+            # on: a base pass that measured nothing is a round this
+            # adapter reports through overall_score_gain and
+            # round_validity, and failing it here would end an attempt
+            # that used to finish. The harness evaluator does raise,
+            # because its reference is an earlier round whose records are
+            # the authority rather than a pass of this same round.
+            gain, pairs = paired_scored_gain(results, Path(run_dir) / PAIRED_BASE_DIR)
+            if pairs:
+                metrics[PAIRED_GAIN], paired_tasks = gain, pairs
+            else:
+                gain_basis += ("; no paired_scored_gain: this round and its own base pass"
+                               " scored no task in common")
         elif split == self.gate_split and form != "full":
             # The steering signal: a difference from the bases this run already
             # measured, carried so the Agent has something to turn on.
@@ -893,6 +919,10 @@ class OsWorldWeightsAdapter:
              "task_records": task_record_count(run_dir),
              "purpose": "reference" if reference else "candidate", "split": split,
              "gain_basis": gain_basis, "serving": self.scorer.facts_for(run_dir, "serving"),
+             # How many tasks the paired gain was averaged over, on a round
+             # that paired. A gain over three tasks and one over thirty are
+             # not the same evidence, and the metric alone cannot say which.
+             **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
              # Whether this round measured anything a decision may read, and
              # the rates it was judged on. Present on every round, valid ones
              # included, so a run's receipts show the criteria that held.
@@ -952,7 +982,8 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
                                         round_validity: RoundValidity | None = None) -> str:
     from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
 
-    allowed = {"overall_score", "overall_score_gain", "scored_task_rate", "agent_error_rate"}
+    allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
+               "agent_error_rate"}
     splits = tuple(splits)
 
     def adapter(target):
