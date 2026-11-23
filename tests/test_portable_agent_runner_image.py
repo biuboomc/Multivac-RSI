@@ -246,9 +246,37 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: of ``Dockerfile.tools`` on top of ``:full`` -- so no single Dockerfile in this
 #: repository produced it and ``docker build --target full`` could not reproduce
 #: it. ``PREVIOUS_RUNNER`` was the first build whose claude comes from the main
-#: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
-#: that one needs apt and the main build takes no network.
-THE_RUNNER = "14dcbbea846a6ccb29b88ecad3a1931e29ba91710a68298040be7ea29dc5ec57"
+#: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is applied on top of it by
+#: ``Dockerfile.tools``, which needs packages the main build cannot fetch because it takes no
+#: network -- so that recipe now also installs them from a directory, and the layer can be
+#: applied where apt cannot run at all.
+#:
+#: ``THE_RUNNER`` was built on 2026-11-23 from trunk ``bd98d840`` by applying that layer to
+#: ``PRE_TOOLS_RUNNER``, offline, in 21 seconds under a 2 GiB cap whose sampled peak was
+#: 7 MiB. Measured in a copy pulled back *by digest*, with every local name for the content
+#: removed first so the pull was a round trip: five engines, the agent command present, every
+#: old command absent, the old distribution not importable, and ``ssh``, ``ssh-keygen`` and
+#: ``rsync`` all on PATH. Its difference from the build below it is exactly the twelve
+#: archives that were installed -- nothing lost, no version moved, and an identical
+#: ``pip list`` -- which is the check that a layer added what it says and nothing else.
+#:
+#: Why it had to exist. The four builds from the rename onwards carry no ssh, no ssh-keygen
+#: and no rsync: measured, one by one, on ``PRE_TOOLS_RUNNER``, ``PRE_ACCEPTANCE_RUNNER``,
+#: ``PRE_AUDIT_FIX_RUNNER`` and ``FIRST_RENAMED_RUNNER`` -- 87 installed packages each and
+#: none of the three tools. The layer was simply not applied after the rename. That is not
+#: cosmetic: ``multivac-rsi ssh`` and ``multivac-rsi layer ssh`` exec ssh directly, and a
+#: two-layer run tells its upper Agent in writing that it may reach a lease that way. An
+#: Agent that takes the protocol at its word got "No such file or directory", and nothing
+#: before that point said the tool was missing -- which is exactly how the layer came to be
+#: dropped without anybody noticing. ``RUNNER_TOOLS`` below is the test that replaces
+#: noticing.
+THE_RUNNER = "8ef0683566a6a47aba1a41cc3f84844da00369d490bce7f83af4a1738b0762e6"
+#: The build ``THE_RUNNER`` is that layer applied to. It was pushed, a site value named it,
+#: and seven task images were built on it -- the six CPU solver images and the first rebuild
+#: of tasr26 -- so all of those inherited the gap. It is recorded rather than dropped because
+#: a pushed build left out of ``RUNNER_BUILDS`` stops being refused as something a value may
+#: name, and this is the one build nothing should go back to.
+PRE_TOOLS_RUNNER = "14dcbbea846a6ccb29b88ecad3a1931e29ba91710a68298040be7ea29dc5ec57"
 #: The build before this one, from trunk ``59d4c1f1``. It was pushed and tasr26's package
 #: fetch ran on it, so it is recorded even though no site value ever named it: a pushed build
 #: left out of ``RUNNER_BUILDS`` is not refused as something a value may name.
@@ -262,6 +290,7 @@ DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd30233
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    PRE_TOOLS_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PRE_ACCEPTANCE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PRE_AUDIT_FIX_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     FIRST_RENAMED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
@@ -270,12 +299,44 @@ RUNNER_BUILDS = {
     DERIVED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     RETIRED_RUNNER: frozenset({"codex", "dsh", "opencode", "pi"}),
 }
+#: The three clients ``multivac-rsi ssh`` and ``multivac-rsi layer ssh`` exec. Named here so
+#: that a build's tools are a recorded property like its engines, rather than something an
+#: Agent discovers by failing.
+TOOLS = frozenset({"ssh", "ssh-keygen", "rsync"})
+#: Which recorded build holds them. Measured by running each image with no network, one build
+#: at a time, on 2026-11-23. ``None`` means nobody has measured that build: four of these are
+#: not on any host this was run from, and pulling them to fill a row no rule is strict about
+#: would cost about eleven gigabytes. An unmeasured row is written as unmeasured for the same
+#: reason ``RECOVERED_RUNNER`` is kept out of ``RUNNER_BUILDS``: a guessed entry is a claim
+#: nobody made.
+RUNNER_TOOLS = {
+    THE_RUNNER: TOOLS,
+    PRE_TOOLS_RUNNER: frozenset(),
+    PRE_ACCEPTANCE_RUNNER: frozenset(),
+    PRE_AUDIT_FIX_RUNNER: frozenset(),
+    FIRST_RENAMED_RUNNER: frozenset(),
+    PRE_RENAME_RUNNER: None,
+    PREVIOUS_RUNNER: None,
+    DERIVED_RUNNER: None,
+    RETIRED_RUNNER: None,
+}
 #: A task's own solver image, measured the same way. A configuration may select a
 #: harness on one of these instead of on the runner, because the image carries the
 #: task's solver toolchain as well as a harness -- and only some of them were built
 #: with Claude Code. Pairing claude-code with one of the five that hold no
 #: ``claude`` is the incident again on an image no site value can correct.
 SOLVER_BUILDS = {
+    # Rebuilt on 2026-11-23 on the runner that carries the tools layer again, because the
+    # images they replace were built on a runner that had lost it. Each was compared with the
+    # image it replaces, package by package: identical installed-package counts, nothing lost,
+    # and the one allowed substitution of the platform package's name. Engine sets measured by
+    # running each image. tasr26 first, then the two AISLE task images.
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     # The six solver images rebuilt on 2026-11-23 from ``THE_RUNNER``, so that each carries
     # the ``multivac-rsi`` command the Agent types as well as its own solver toolchain. The
     # six they replace are in ``SOLVER_REPLACEMENTS`` below, with the reference counts that
@@ -344,9 +405,36 @@ SOLVER_REPLACEMENTS = {
               "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b", 3),
     "rte20": ("b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
               "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9", 3),
-    "tasr26": ("bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",
-               "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071", 12),
+    "tasr26": ("a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
+               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 12),
 }
+#: Every solver digest that has ever been superseded, including the ones replaced twice. The
+#: table above holds one predecessor per task, which is what the counts are measured against;
+#: this holds all of them, because a digest that stopped being current does not stop being
+#: wrong to name. tasr26 has two: the image built before the rebuilds, and the rebuild that
+#: was made on the runner without the tools layer.
+SUPERSEDED_SOLVERS_EVER = frozenset({
+    "5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",  # epfl6
+    "572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",  # fsrec
+    "f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8",  # iea37
+    "198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0",  # mip17
+    "b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",  # rte20
+    "bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",  # tasr26, first
+    "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",  # tasr26, second
+})
+#: What this does NOT cover yet, written down because an unrecorded gap is the thing that let
+#: the tools layer go missing in the first place. Five of the six CPU solver images --
+#: epfl6, fsrec, iea37, mip17 and rte20 -- are still the builds made on the runner without
+#: ssh, ssh-keygen or rsync. They are not in the acceptance set, so they were deliberately
+#: left for after it; their digests are the current ones in ``SOLVER_REPLACEMENTS`` above.
+#: An Agent leasing one of them cannot exec ssh, exactly as on the runner they came from.
+STILL_BUILT_WITHOUT_THE_TOOLS = frozenset({
+    "0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed",  # epfl6
+    "a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe",  # fsrec
+    "04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78",  # iea37
+    "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b",  # mip17
+    "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9",  # rte20
+})
 #: What the walk below reached when those counts were measured. Exact, because the universe is
 #: the point: a filter that stops matching must fail here rather than pass by reading nothing.
 #: Change it on purpose, having looked at what appeared or went away.
@@ -389,7 +477,10 @@ RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
 #: write that form. Both are recorded because both are written. Composed, never spelled out: the
 #: old name comes from the one module allowed to say it, the new one from the distribution's name.
 USER_IMAGES = "{site:user_images}"
-RUNNER_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-4a1beb91"
+RUNNER_TAG = (
+    USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-tools-bd98d840")
+PRE_TOOLS_TAG = (
+    USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-4a1beb91")
 PRE_ACCEPTANCE_TAG = (
     USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-59d4c1f1")
 PRE_AUDIT_FIX_TAG = (
@@ -398,6 +489,7 @@ FIRST_RENAMED_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-c
 PRE_RENAME_TAG = USER_IMAGES + ":" + RUNNER_REPOSITORY + "-02fdd459"
 WHERE_EACH_RUNNER_LIVES = {
     THE_RUNNER: frozenset({USER_IMAGES, RUNNER_TAG}),
+    PRE_TOOLS_RUNNER: frozenset({USER_IMAGES, PRE_TOOLS_TAG}),
     PRE_ACCEPTANCE_RUNNER: frozenset({USER_IMAGES, PRE_ACCEPTANCE_TAG}),
     PRE_AUDIT_FIX_RUNNER: frozenset({USER_IMAGES, PRE_AUDIT_FIX_TAG}),
     FIRST_RENAMED_RUNNER: frozenset({USER_IMAGES, FIRST_RENAMED_TAG}),
@@ -1023,3 +1115,82 @@ def test_both_sides_of_that_rule_can_still_fail():
     whole = {"examples/x.json": ("image@sha256:" + new_digest + "\n") * expected}
     left, moved = solver_reference_state(whole)
     assert left == {} and moved[task] == expected, (left, moved[task])
+
+
+def test_a_runner_a_site_value_may_name_carries_the_tools_its_agent_is_promised():
+    """The one runner a deployment may point at must hold ssh, ssh-keygen and rsync.
+
+    This is the test that replaces noticing. Four builds in a row were pushed without the tools
+    layer and nothing failed until an Agent in a two-layer run tried to use what its own protocol
+    document told it it had. Nothing compared those builds with the ones before them, because
+    comparing package lists is not something anybody does unprompted.
+
+    The set a site value may name is exactly ``{THE_RUNNER}``: every other recorded build is in
+    ``SUPERSEDED_RUNNERS``, which
+    :func:`test_the_runner_a_profile_names_is_a_build_that_was_measured` refuses. So pinning
+    ``THE_RUNNER`` here pins every value that can be green, and does it without parsing a profile
+    a second time.
+
+    The universe is pinned too: a build added to ``RUNNER_BUILDS`` with no row here fails, so the
+    next rebuild cannot skip the decision rather than make it.
+    """
+    assert set(RUNNER_TOOLS) == set(RUNNER_BUILDS), (
+        "these builds are recorded with engines but not with tools: %r; and these with tools but "
+        "not with engines: %r. Measure the build and write the row down."
+        % (sorted(set(RUNNER_BUILDS) - set(RUNNER_TOOLS)),
+           sorted(set(RUNNER_TOOLS) - set(RUNNER_BUILDS))))
+    held = RUNNER_TOOLS[THE_RUNNER]
+    assert held is not None, (
+        "the current runner's tools were never measured. Run it and record them: a value may name "
+        "this build, and an Agent is told it can exec ssh on it.")
+    assert held == TOOLS, (
+        "the current runner holds %r, not %r. `multivac-rsi ssh` and `multivac-rsi layer ssh` exec "
+        "these directly, and a two-layer run's upper Agent is told in writing that it may: apply "
+        "docker/agent-runner/Dockerfile.tools on top of the build before recording it."
+        % (sorted(held), sorted(TOOLS)))
+
+
+def test_that_rule_would_have_caught_the_build_it_exists_because_of():
+    """The repository is green, so the rule above cannot be seen working on it.
+
+    The arms disagree on purpose, and the first one is not hypothetical: it is the build that was
+    actually shipped. ``PRE_TOOLS_RUNNER`` is recorded as holding no tools, so asking the rule's
+    question about it is asking what the rule would have said at the time.
+    """
+    assert RUNNER_TOOLS[PRE_TOOLS_RUNNER] == frozenset()
+    assert RUNNER_TOOLS[PRE_TOOLS_RUNNER] != TOOLS
+    assert RUNNER_TOOLS[FIRST_RENAMED_RUNNER] != TOOLS
+    assert RUNNER_TOOLS[THE_RUNNER] == TOOLS
+    # An unmeasured build must not read as a passing one.
+    assert RUNNER_TOOLS[PRE_RENAME_RUNNER] is None
+    assert RUNNER_TOOLS[PRE_RENAME_RUNNER] != TOOLS
+
+
+def test_no_example_names_a_solver_image_that_was_ever_superseded():
+    """Every digest that stopped being current, not just each task's one predecessor.
+
+    tasr26 has been rebuilt twice, so the table of replacements holds only its latest predecessor
+    and a reference to the first one would pass that rule while naming an image with no agent
+    command in it.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    files = sorted(filter(None, listing.stdout.split("\0")))
+    assert len(files) == EXAMPLE_FILES_READ, (
+        "%d tracked files under examples/, not the %d measured: change it on purpose"
+        % (len(files), EXAMPLE_FILES_READ))
+    offending = {}
+    for relative in files:
+        body = (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+        for digest in SUPERSEDED_SOLVERS_EVER:
+            if digest in body:
+                offending.setdefault(digest[:12], []).append(relative)
+    assert not offending, (
+        "a file names a solver image that was superseded: %r. Every reference to a task's image "
+        "moves together, or a run mixes two of them." % offending)
+    # And the superseded set must actually contain the predecessors the replacement table names,
+    # so that growing one and forgetting the other cannot pass.
+    named = {old for old, _new, _count in SOLVER_REPLACEMENTS.values()}
+    assert named <= SUPERSEDED_SOLVERS_EVER, (
+        "these predecessors are in SOLVER_REPLACEMENTS but not in SUPERSEDED_SOLVERS_EVER: %r"
+        % sorted(d[:12] for d in named - SUPERSEDED_SOLVERS_EVER))

@@ -56,7 +56,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "{site:user_images}@sha256:a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
+      "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68",
       "resources": {
         "cpu": 4,
         "mem_gb": 32,
@@ -101,7 +101,7 @@
               "job_prefix": "tasr26-flashrsi-eval"
             }
           },
-          "image": "{site:user_images}@sha256:a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
+          "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68",
           "source": "data",
           "suite": "ROADEF/EURO 2026 Orange T-Adaptive Segment Routing",
           "splits": "splits.json",
@@ -240,7 +240,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:user_images}@sha256:a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071"
+          "worker": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
         },
         "budget": {
           "max_cpu_per_lease": 4
