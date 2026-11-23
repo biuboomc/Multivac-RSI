@@ -15,13 +15,22 @@ submits it.
 
 ## The data is yours to make
 
-Nothing is prepared for you. What you have is the instances you can see
-(`dev` and `practice`), the session brief those sessions are given, and the
-per-instance feedback your own submitted attempts return. There is no reference
-pKa in your workspace: the checker holds it. So a training example's answer is
-one **you** judge good -- from the spectra you can read yourself, from an
-earlier attempt's feedback, or by generating several answers and keeping the
-best under your own measure.
+Nothing is prepared for you, and what you have is narrower than it looks. You
+see the `instance.json` of the instances in `dev` and `practice` -- the buffers,
+their pH values, the wavelength range -- the session brief those sessions are
+given, and the per-instance feedback your own submitted attempts return. You do
+**not** receive the spectrum images: this run declines that channel for you, on
+purpose. An earlier run of this task spent itself writing a PNG decoder instead
+of doing its job, and a decoder would not help you anyway -- the tool that reads
+an image is not in your own session's toolset. There is no reference pKa in your
+workspace either: the checker holds it.
+
+So the answers in your training data are ones **you** judge good, and the only
+instrument you have for judging them is the run itself: generate answers through
+your own Driver for the instances you can see, submit an attempt, and read what
+comes back per instance. That feedback, and the spread between the answers you
+generated, is your signal. A row whose answer you cannot defend from something
+the run told you is a row that teaches the model your guess.
 
 Write the examples the way a session is asked at evaluation time: the prompt a
 session gets, and the fenced JSON answer you want back. Put them in `data/` as

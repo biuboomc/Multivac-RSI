@@ -187,7 +187,7 @@
             "egress_violation": "record",
             "environment": {
               "DSH_PERMISSION_MODE": "danger-full-access",
-              "RSI_DSH_FILE_TOOLS": "shell",
+              "RSI_DSH_FILE_TOOLS": "shell_with_read",
               "RSI_MAX_TOKENS": "32768",
               "RSI_DSH_CONTEXT_WINDOW": "131072",
               "RSI_DSH_WEB_TOOLS": "disabled"
