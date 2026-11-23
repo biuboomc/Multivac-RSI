@@ -23,7 +23,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 32400,
+    "timeout_s": 43200,
     "session_id": "acc15s-wildclaw-dsh-agent",
     "evidence": {
       "native_trace": "optional",
@@ -112,7 +112,7 @@
             },
             {
               "agent": {
-                "timeout_s": 21600
+                "timeout_s": 32400
               },
               "compute": {
                 "options": {
@@ -128,7 +128,7 @@
                       "max_attempts": 2
                     },
                     "budget": {
-                      "wall_s": 25200,
+                      "wall_s": 36000,
                       "gpu_s": 36000,
                       "lease_count": 60
                     }
@@ -136,20 +136,9 @@
                   "evaluation": {
                     "options": {
                       "serve": {
-                        "execution_timeout_s": 14400,
                         "queue_timeout_s": 21600
-                      },
-                      "container_unit": {
-                        "wall_s": 10800
                       }
                     }
-                  }
-                }
-              },
-              "training": {
-                "adapter_config": {
-                  "lease": {
-                    "timeout_s": 5400
                   }
                 }
               }
@@ -171,7 +160,7 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 25200,
+            "wall_s": 36000,
             "gpu_s": 36000,
             "lease_count": 60,
             "max_concurrent_leases": 6,
@@ -180,7 +169,7 @@
             "max_cpu_per_lease": 8
           },
           "limits": {
-            "timeout_s": 28800,
+            "timeout_s": 39600,
             "stop_grace_s": 900
           }
         }
@@ -204,7 +193,7 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 36000,
+          "wall_s": 46800,
           "gpu_s": 36000,
           "lease_count": 80,
           "max_concurrent_leases": 8,
