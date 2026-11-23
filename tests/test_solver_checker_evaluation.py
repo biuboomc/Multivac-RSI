@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +96,86 @@ def bound(tmp_path, evaluation):
     evaluation.bind(context, registry, tmp_path / "workspace")
     target = {**fields, "modality": "program", "feedback": "aggregate"}
     return target, facts, stage, registry
+
+
+#: What identifies one toy instance, as a task package declares it
+#: (``task_spec.json`` ``extra.instance_fingerprints``): the id the instance
+#: carries, and the values it is scored on.
+FINGERPRINTS = {"strings": [{"file": "instance.json", "path": "instance_id"}],
+                "numbers": [{"file": "items.json", "path": "values", "decimals": 0}],
+                "note": "the instance id and the values it is scored on"}
+
+
+def prepared_with_fingerprints(tmp_path):
+    """A prepared toy evaluation whose package declares what identifies an instance."""
+    root = source(tmp_path)
+    for name in INSTANCES:
+        (root / "instances" / name / "instance.json").write_text(
+            json.dumps({"instance_id": "inst-" + name}), encoding="utf-8")
+    spec = replace(task(), extra={"instance_fingerprints": FINGERPRINTS})
+    context = TaskContext(package=SimpleNamespace(task_spec=spec), sources={"toy": root})
+    evaluation = plugin(tmp_path)
+    evaluation.prepare(context)
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    return evaluation, context
+
+
+def test_freezing_the_splits_registers_the_held_out_ones_with_the_training_guard(tmp_path):
+    """A weights run on this task was training with no held-out check at all.
+
+    Only the Agent's own split is visible; the other two are the measurement.
+    Until this record exists ``HeldOutGuard.load`` finds nothing, and every
+    training submission is recorded as "held-out check not performed" -- which
+    is not the same as clean. Once it exists the same submissions are compared
+    against the held-out instances' ids, their value tuples and the bytes of
+    their frozen files.
+    """
+    from multivac_rsi.heldout_guard import HeldOutGuard, HeldOutLeak
+
+    evaluation, context = prepared_with_fingerprints(tmp_path)
+    run = context.host.run_dir
+    assert HeldOutGuard.load(run) is None, "a guard before the splits are frozen"
+
+    evaluation.freeze(context)
+
+    guard = HeldOutGuard.load(run)
+    assert guard is not None, "freezing the splits recorded no held-out fingerprints"
+    record = json.loads((run / "control/heldout_fingerprints.json").read_text(encoding="utf-8"))
+    assert {(item["id"], item["split"]) for item in record["instances"]} == {
+        ("b", "validation"), ("c", "validation"), ("d", "test"), ("e", "test")}, \
+        "the Agent's own split is not held out from it"
+
+    # Training data that carries the Agent's own split passes; each of the three
+    # kinds of held-out content is refused, and the refusal names the instance.
+    agent_side = tmp_path / "clean"
+    agent_side.mkdir()
+    (agent_side / "notes.jsonl").write_text(
+        json.dumps({"instance": "inst-a", "picked": 2}) + "\n", encoding="utf-8")
+    guard.check(agent_side)
+
+    frozen = evaluation.private / "splits/validation/b"
+    planted = {"string": json.dumps({"seen": "inst-b"}).encode("utf-8"),
+               "numbers": json.dumps({"values": INSTANCES["b"][0]}).encode("utf-8"),
+               "file": (frozen / "items.json").read_bytes()}
+    refused = {}
+    for label, body in planted.items():
+        folder = tmp_path / ("leak-" + label)
+        folder.mkdir()
+        (folder / "train.json").write_bytes(body)
+        with pytest.raises(HeldOutLeak) as raised:
+            guard.check(folder)
+        refused[label] = raised.value
+    assert refused["string"].kind == "string" and refused["string"].instance == "b"
+    assert refused["numbers"].kind == "numbers" and refused["numbers"].split == "validation"
+    assert refused["file"].kind == "file" and refused["file"].instance == "b"
+
+    # And what the run will record of a submission that matched nothing: checked,
+    # against these fingerprints -- not "clean".
+    described = guard.describe()
+    assert described["held_out_instances"] == 4
+    assert "is not evidence that the data carries no held-out content" in described["compares"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")

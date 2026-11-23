@@ -321,6 +321,11 @@ class PlanHarnessEvaluation(SolverCheckerEvaluation):
                              "comparison": "generation_harness", "metric": self.metric["id"]},
                 "evaluator_runtime": {"fingerprint": self.fingerprint}}
 
+    #: This evaluation records the held-out fingerprints itself, below, with
+    #: the files of every held-out instance and the number tuples its prompt
+    #: files carry; the base class leaves the record to it.
+    records_held_out_fingerprints = True
+
     def freeze(self, context):
         from multivac_rsi.heldout_guard import file_fingerprint, record_fingerprints
         inventory = super().freeze(context)

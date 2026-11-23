@@ -371,6 +371,13 @@ class SolverCheckerEvaluation:
         """The splits the Agent sees."""
         return [self.split_names["agent"]] if self.split_names["agent"] else []
 
+    #: Whether this evaluation writes the held-out fingerprint record itself.
+    #: :class:`PlanHarnessEvaluation` does, after this class has frozen the
+    #: splits, with every held-out instance's files and the numbers its prompt
+    #: files carry; that record replaces whatever is at the same path, so this
+    #: class does not write a narrower one underneath it.
+    records_held_out_fingerprints = False
+
     def _record_instance_fingerprints(self, context):
         """Record what identifies every frozen instance, as the task package declares it.
 
@@ -399,6 +406,8 @@ class SolverCheckerEvaluation:
             raise ValueError("instance_fingerprints declares fields no instance has a value for: "
                              + ", ".join(missing))
         visible = set(self._visible_splits())
+        if not self.records_held_out_fingerprints:
+            self._record_held_out_fingerprints(context, instances, visible)
         roles = {split: {"agent_visible": split in visible, "feedback": split == self.split_names["feedback"],
                          "final": split == self.split_names["final"]} for split in self.splits}
         task = getattr(getattr(context, "package", None), "task_spec", None)
@@ -406,6 +415,44 @@ class SolverCheckerEvaluation:
             context.host.run_dir, instances, splits=roles, source=self.source, note=declaration.get("note", ""),
             declared_by="task package %s: task_spec.json extra.%s" % (getattr(task, "task_id", "?"),
                                                                       FINGERPRINT_DECLARATION))
+
+    def _record_held_out_fingerprints(self, context, instances, visible):
+        """Register the instances no Agent sees with the run's training guard.
+
+        The same frozen instances as the practice-carryover record above, in the
+        record ``multivac_rsi.heldout_guard`` loads: a weights run checks every
+        training snapshot it submits against it. An evaluation that writes no
+        record leaves training unchecked -- which the run reports as "not
+        performed", not as clean -- so a task that can name its instances
+        writes one.
+
+        What is registered, per held-out instance: the declared strings, the
+        declared number tuples, and the digest of every file of the frozen
+        instance directory (checker-only files included). Two honest limits.
+        A tuple of fewer than two numbers is dropped: any transcript holds
+        single numbers, so one value is not a fingerprint -- a task whose
+        held-out answer is a single number (pKa's reference) is covered by the
+        practice-carryover scan of the final candidates instead, not here. And
+        the record carries one tolerance for every number, the guard's default,
+        rather than the per-entry ``decimals`` the declaration gives.
+        """
+        from multivac_rsi.heldout_guard import file_fingerprint, record_fingerprints
+        held = []
+        for row in instances:
+            if row["split"] in visible:
+                continue
+            folder = self.private / "splits" / row["split"] / row["id"]
+            held.append({
+                "id": row["id"], "split": row["split"],
+                # The declaration's own shape is {field, value} and {field, values,
+                # decimals}; the guard compares the values alone.
+                "strings": [item["value"] for item in row["strings"] if len(item["value"]) >= 4],
+                "numbers": [list(item["values"]) for item in row["numbers"] if len(item["values"]) >= 2],
+                "files": [file_fingerprint(item) for item in sorted(folder.rglob("*"))
+                          if item.is_file() and not item.is_symlink()],
+            })
+        if held:
+            record_fingerprints(context.host.run_dir, held, source=self.source)
 
     def evaluation_capabilities(self):
         """The registered backend's capabilities, checked before any lease (``multivac_rsi.evaluation_preflight``)."""
