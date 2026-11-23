@@ -157,7 +157,7 @@
               "HF_HOME": "/tmp/multivac-rsi-hf-cache",
               "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
               "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
-                  "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
+              "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }
           },
@@ -226,7 +226,7 @@
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
-            "delivery": "shared_file"
+            "delivery": "tcp"
           },
           "task_profiles": [
             "practice_n1_v1",
