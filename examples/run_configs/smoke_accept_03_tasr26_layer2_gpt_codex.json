@@ -98,7 +98,7 @@
                 "timeout_s": 14400,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
                 "worker": {
-                  "image": "{site:user_images}@sha256:a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071"
+                  "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
                 },
                 "env": {
                   "RSI_GATE_STATUS_RETRIES": "20",
