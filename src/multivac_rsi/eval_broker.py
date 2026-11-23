@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import re
+import os
 import threading
 import time
 import uuid
@@ -445,6 +446,9 @@ class EvalBroker:
     _attempt_claim_lock: Any = field(default_factory=threading.Lock, repr=False)
     _pending_evaluations: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     _evaluation_result_lock: Any = field(default_factory=threading.RLock, repr=False)
+    #: Held for the whole of :meth:`_persist_state`: the payload is read off
+    #: this broker's live state, and publishing it is three steps.
+    _state_lock: Any = field(default_factory=threading.RLock, repr=False)
     _last_result: dict[str, Any] | None = field(default=None, repr=False)
     _saw_last_result: bool = field(default=False, repr=False)
     _state_path: Path | None = field(default=None, repr=False)
@@ -1114,9 +1118,62 @@ class EvalBroker:
                                value=float(value) if metric and scored else None)
 
     def _persist_state(self) -> None:
+        """Publish this broker's state: one writer at a time, each staging its own file.
+
+        An Agent that submits in one shell and polls status in another is two
+        threads of the gate handler in one process, and three things here were
+        written as if there were one:
+
+        * **the payload was built unlocked**, off ``_history``,
+          ``_pending_evaluations`` and ``_scores`` while another thread was
+          changing them -- a mapping that changes size during iteration raises,
+          and the failure surfaces in whichever request happened to be
+          persisting rather than in the one that changed anything;
+        * **every writer staged to one fixed ``broker_state.json.tmp``**, so two
+          writers wrote the same bytes-in-progress and either could rename the
+          other's half into place. ``os.replace`` is atomic about the rename, not
+          about who wrote what it renames;
+        * **nothing reached the disk**, so a state file that had been published
+          could come back empty or truncated after a hard kill -- and
+          ``_restore_state`` refuses a state file it cannot parse, which turns a
+          written file into a lost resume.
+        """
         if self._state_path is None:
             return
-        payload = {
+        with self._state_lock:
+            payload = self._state_payload()
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            # This writer's own name. A pid is not unique -- two controllers in
+            # different pid namespaces on one node can both be pid 7 -- so the
+            # random half is what makes the staged file ours.
+            staged = self._state_path.with_name(
+                "%s.%d.%s.tmp" % (self._state_path.name, os.getpid(), uuid.uuid4().hex[:12]))
+            try:
+                with staged.open("w", encoding="utf-8") as stream:
+                    stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(staged, self._state_path)
+            except BaseException:
+                staged.unlink(missing_ok=True)
+                raise
+            try:
+                # The rename is what makes the new state the state; without the
+                # directory entry on disk a crash can leave the old one.
+                handle = os.open(self._state_path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(handle)
+                finally:
+                    os.close(handle)
+            except OSError:
+                # Not every filesystem allows this, and a published state file
+                # that is merely not yet durable is still better than refusing
+                # to have written it.
+                pass
+
+    def _state_payload(self) -> dict[str, Any]:
+        """What :meth:`_persist_state` publishes. Called with ``_state_lock`` held."""
+        return {
             "schema": "multivac_rsi.eval_broker_state.v2",
             "started_at_wall": self._started_at_wall,
             "saw_last_result": self._saw_last_result,
@@ -1155,10 +1212,6 @@ class EvalBroker:
                 aid for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
                 and self._reference_attempts.get(entry["reference_id"]) != aid}),
         }
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
-        tmp.replace(self._state_path)
 
     def _restore_state(self) -> None:
         if self._state_path is None or not self._state_path.is_file():

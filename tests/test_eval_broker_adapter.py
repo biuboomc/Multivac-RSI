@@ -207,6 +207,82 @@ def test_an_evaluator_that_cannot_run_as_declared_is_not_offered_back_as_a_retry
             and row.get("attempt_id") == "att-nowhere" and row.get("cause") == "refused"]
 
 
+def test_two_writers_of_the_brokers_state_neither_share_a_file_nor_skip_the_disk(
+        tmp_path, monkeypatch):
+    """An Agent that submits in one shell and polls in another is two threads.
+
+    One fixed ``broker_state.json.tmp`` for every writer, no lock around the
+    payload, and nothing flushed. Two writers wrote the same staging file at
+    once and either could rename the other's half into place; a payload read
+    off ``_pending_evaluations`` while another thread changed it raises in
+    whichever request was persisting; and a published state file that never
+    reached the disk can come back unparseable, which ``_restore_state``
+    refuses -- a resume lost for a file that was written.
+
+    The first writer is held inside its own flush, which is inside the lock, so
+    the second one's wait is the lock's and not a sleep's.
+    """
+    import os
+    import threading
+
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code",
+              "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, "-c", "pass", "{receipt}"],
+                                    "fingerprint": "eval@sha256:test"}}
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path,
+                                          run_dir=tmp_path / "heval")
+    state = tmp_path / "heval" / "broker_state.json"
+
+    staged: list[str] = []
+    flushes: list[int] = []
+    first_inside, release = threading.Event(), threading.Event()
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def watched_fsync(fd):
+        flushes.append(fd)
+        if len(flushes) == 1:
+            first_inside.set()
+            assert release.wait(20), "the test never released the first writer"
+        return real_fsync(fd)
+
+    def watched_replace(src, dst):
+        staged.append(str(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", watched_fsync)
+    monkeypatch.setattr(os, "replace", watched_replace)
+
+    one = threading.Thread(target=broker._persist_state, name="persist-one", daemon=True)
+    one.start()
+    assert first_inside.wait(20), (
+        "the state was published without ever being flushed to disk")
+
+    entered = threading.Event()
+
+    def second():
+        entered.set()
+        broker._persist_state()
+
+    two = threading.Thread(target=second, name="persist-two", daemon=True)
+    two.start()
+    assert entered.wait(20)
+    two.join(0.5)
+    assert two.is_alive(), "the second writer did not wait for the first"
+    assert len(flushes) == 1 and len(staged) == 0, (
+        "the second writer staged or published while the first held the lock")
+
+    release.set()
+    one.join(20)
+    two.join(20)
+    assert not one.is_alive() and not two.is_alive()
+
+    assert len(staged) == 2 and len(set(staged)) == 2, (
+        "two writers staged under one name: %s" % staged)
+    assert json.loads(state.read_text(encoding="utf-8"))["schema"] == (
+        "multivac_rsi.eval_broker_state.v2")
+    assert not list(state.parent.glob("*.tmp")), "a staged file was left behind"
+
+
 def _external_package(target):
     package = load_task_package(Path(__file__).parents[1] / "examples/task_packages/demo_control")
     raw = package.host.run_intent.to_dict()
