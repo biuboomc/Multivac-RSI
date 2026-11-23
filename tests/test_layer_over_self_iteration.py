@@ -323,3 +323,125 @@ def test_a_file_only_the_seed_harness_had_is_removed_when_the_layer_sends_its_ow
     install_harness(seed, agent_root, "dsh")
     AgentProfile(host, "dsh", None).install(sent, "v2")
     assert (profile_dir / "skills/second-opinion.md").is_file(), "the counterfactual this guards"
+
+
+def _weights_only(tmp_path, *, name, profile: Path, generations=1) -> Path:
+    """Run #5's shape: iterates on weights and names no generation harness at all.
+
+    ``self_iteration.initial`` has no ``harness`` key, so there is no generation
+    harness and ``seed_harness`` installs nothing. The outer Agent's profile is
+    a separate object, named by ``agent.harness_profile`` -- which is what the
+    layer edits.
+    """
+    room = tmp_path / name
+    room.mkdir()
+    path, raw = setup_config(room)
+    raw["agent"] = {**raw["agent"], "transport": "compute_worker", "worker": worker_settings(),
+                    "harness_profile": str(profile)}
+    raw["compute"] = {"backend": "rjob", "options": {"job_prefix": "x"}}
+    base = room / "base"
+    base.mkdir()
+    (base / "config.json").write_text("{}", encoding="utf-8")
+    raw["self_iteration"] = {
+        "subject": "driver_weights", "generations": generations,
+        "weights": {"form": "adapter"},
+        "promotion": ({"mode": "never"} if generations == 1
+                      else {**PROMOTES, "reference": "generation_weights"}),
+        "initial": {"base": {"path": str(base), "revision": "r1"}}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+def _target_agent_harness(tmp_path, *, name, profile: Path, generations=1) -> Path:
+    """Run #6's shape: the generation harness belongs to the benchmark's target Agent.
+
+    ``scope: target_agent`` with a runtime the evaluator owns. The platform
+    records its identity and installs no profile from it
+    (``validate_harness`` returns no files, ``seed_harness`` returns early), so
+    again it is not the object a layer above edits.
+    """
+    room = tmp_path / name
+    room.mkdir()
+    path, raw = setup_config(room)
+    raw["agent"] = {**raw["agent"], "transport": "compute_worker", "worker": worker_settings(),
+                    "harness_profile": str(profile)}
+    raw["compute"] = {"backend": "rjob", "options": {"job_prefix": "x"}}
+    target = room / "target-harness"
+    target.mkdir()
+    (target / "runner.py").write_text("# owned by the evaluator\n", encoding="utf-8")
+    raw["self_iteration"] = {
+        "subject": "harness", "generations": generations,
+        "promotion": {"mode": "never"} if generations == 1 else PROMOTES,
+        "initial": {"harness": {"path": str(target), "scope": "target_agent", "runtime": "osworld"},
+                    "driver": {"base_url": "http://localhost:8000/v1", "model": "controller"}}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("shape", ["weights with no generation harness", "a target_agent harness"])
+def test_a_self_iteration_lower_whose_harness_is_not_the_layers_object(tmp_path, shape):
+    """Not every self-iteration run iterates on the harness the layer edits.
+
+    Run #5 names no generation harness (it iterates on weights), and run #6's
+    generation harness has ``scope: target_agent`` -- the benchmark's own Agent,
+    whose layout and installation belong to its evaluator. In both the outer
+    Agent's profile is a second object, named by ``agent.harness_profile``, and
+    ``seed_harness`` installs nothing: it returns early unless the generation
+    harness is the outer Agent's.
+
+    So the question a layer asks is about ownership, not about whether the run
+    below iterates on itself: the field to read, and the field to write, is the
+    one that holds the harness *this run's Agent* reads.
+    """
+    from multivac_rsi.run_config import RunConfig
+    from multivac_rsi.self_iteration import seed_harness
+    from multivac_rsi.config_snapshot import thaw_json
+
+    seed = _seed(tmp_path / "seed")
+    make = _weights_only if shape.startswith("weights") else _target_agent_harness
+    lower = RunConfig.load(make(tmp_path, name="lower", profile=seed))
+
+    # Read: the outer Agent's profile, not the generation's business.
+    assert lower.seeded_harness_profile == seed
+    assert _layer(make(tmp_path, name="for-bind", profile=seed))._lower(None)[2] == seed
+
+    # Write: the same field it was read from, so a cold start binds as before.
+    frozen = _seed(tmp_path / "frozen")
+    assert lower.harness_overlay(frozen) == {"agent": {"harness_profile": str(frozen)}}
+
+    # And nothing is seeded from the generation, which is the reason for both.
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    assert seed_harness(thaw_json(lower.self_iteration["state"]), mount, "dsh") == []
+
+    # End to end through the check, for the shape a unit fixture can stand up.
+    # The weights-adapter shape needs the managed Driver service its generation
+    # model is served by, which run #5 has and a fixture here does not; the
+    # three readings above are what this shape is being asked about, and they
+    # do not go through it.
+    if not shape.startswith("weights"):
+        _upper(tmp_path, make(tmp_path, name="for-check", profile=seed), name="upper")._check_lower_run({})
+
+
+@pytest.mark.parametrize("shape", ["weights with no generation harness", "a target_agent harness"])
+def test_more_than_one_generation_is_refused_only_where_the_layer_is_a_second_writer(tmp_path, shape):
+    """The refusal names a mechanism, so it has to be the mechanism that applies.
+
+    A chain that promotes the outer Agent's own harness re-seeds that harness
+    between generations, which makes the layer the second writer of one object.
+    Neither of these shapes does that: #5 promotes weights and seeds no harness,
+    #6's generation harness is the target Agent's. Refusing them would be a
+    refusal for a reason that is not there.
+
+    What does remain for every shape is that each generation leases a fresh
+    worker and installs ``agent.harness_profile`` into it (``_on_ready``), so a
+    chain of more than one generation starts each one from the copy the layer
+    froze at cold start rather than from its latest version. That is a hazard
+    of a layer above any chain and it is not this refusal's subject -- it is
+    reported as a separate finding, not treated as if the mechanism named here
+    applied.
+    """
+    seed = _seed(tmp_path / "seed")
+    make = _weights_only if shape.startswith("weights") else _target_agent_harness
+    plugin = _layer(make(tmp_path, name="chain", profile=seed, generations=3))
+    assert plugin._lower(None)[2] == seed

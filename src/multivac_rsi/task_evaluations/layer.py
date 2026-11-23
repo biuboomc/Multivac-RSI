@@ -129,28 +129,47 @@ def lower_agent_harness(config) -> Path:
     was refused here. That pair of rules is kept; what changes is that this
     reads the field the lower run is allowed to have.
 
-    ``generations > 1`` is refused, for either subject. Each generation of a
-    chain is a complete run (``run_config._run_generations`` calls
-    ``_run_from_config`` per slot), so each leases its own worker and seeds its
-    own Agent from its own generation harness (``_on_ready`` ->
-    ``self_iteration.seed_harness``). A harness this layer installed during one
-    generation is therefore not what the next generation's Agent reads: with
-    ``subject: harness`` the next generation is seeded with what the chain
-    promoted, and with ``driver_weights`` it is seeded again with the initial
-    harness. Either way the layer's work is silently dropped at a generation
-    boundary, which is worse than a refusal.
+    ``generations > 1`` is refused when -- and only when -- the chain's own
+    generation harness is this run's Agent harness, whatever the subject.
+    Each generation of a chain is a complete run (``run_config._run_generations``
+    calls ``_run_from_config`` per slot), so each leases its own worker and
+    seeds its Agent from its own generation harness (``_on_ready`` ->
+    ``self_iteration.seed_harness``): the next generation is seeded with what
+    the chain promoted, or seeded again with the initial harness, and either way
+    the harness this layer installed is not what it reads. Two writers of one
+    object, which is worse than a refusal.
+
+    The scope is what decides that, not the subject. A chain may iterate on
+    weights and name no generation harness at all (acceptance run #5), or name
+    one with ``scope: target_agent`` -- the benchmark's own Agent, which
+    ``seed_harness`` returns early for and installs nothing from (acceptance run
+    #6). In both the outer Agent's profile is a second object, named by
+    ``agent.harness_profile``, and nothing in the chain writes it; refusing
+    those would be a refusal for a mechanism that is not theirs. Measured on
+    both shapes.
+
+    One hazard those two keep, not refused here and not settled: every
+    generation installs ``agent.harness_profile`` into its own fresh worker
+    (``_on_ready``), so a chain under a layer starts each generation from the
+    copy the layer froze at cold start rather than from its latest version.
+    Whether the layer's next round boundary reaches the new generation's mount
+    is not established, which is one more reason more than one generation under
+    a layer is a design question rather than a configuration.
     """
     harness = config.seeded_harness_profile
     if harness is None:
         raise _no_lower_harness()
-    section = config.self_iteration["section"] if config.self_iteration else None
-    generations = int((section or {}).get("generations") or 1)
-    if generations > 1:
-        raise ValueError("a layer cannot sit above a self-iteration run of %d generations: each generation "
-                         "is a run of its own and seeds its Agent from its own generation harness, so the "
-                         "harness this layer installs is dropped at the next generation boundary. Set "
-                         "self_iteration.generations to 1, or run the layers without self-iteration below "
-                         "them" % generations)
+    generation = (config.self_iteration["state"]["generation"].get("harness")
+                  if config.self_iteration else None)
+    if generation is not None and generation.get("scope") == "outer_rsi_agent":
+        generations = int(config.self_iteration["section"].get("generations") or 1)
+        if generations > 1:
+            raise ValueError("a layer cannot sit above a self-iteration run of %d generations whose "
+                             "generation harness is its own Agent's: each generation is a run of its own "
+                             "and seeds that Agent from its own generation harness, so the harness this "
+                             "layer installs is dropped at the next generation boundary. Set "
+                             "self_iteration.generations to 1, or run the layers without self-iteration "
+                             "below them" % generations)
     return Path(harness)
 
 
