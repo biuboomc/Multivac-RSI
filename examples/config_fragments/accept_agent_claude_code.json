@@ -1,0 +1,28 @@
+{
+  "agent": {
+    "harness": "claude-code",
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "claude-sonnet-5-5-official",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "messages",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "DSH_PERMISSION_MODE": null,
+      "RSI_DSH_FILE_TOOLS": null,
+      "RSI_DSH_ESCALATION_FIELDS": null,
+      "RSI_DSH_CONTEXT_WINDOW": null,
+      "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+      "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+    },
+    "evidence": {
+      "native_checkpoint": "disabled"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}"
+    }
+  }
+}

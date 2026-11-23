@@ -1,0 +1,26 @@
+{
+  "agent": {
+    "harness": "opencode",
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "gemini-4-carbon-official",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "DSH_PERMISSION_MODE": null,
+      "RSI_DSH_FILE_TOOLS": null,
+      "RSI_DSH_ESCALATION_FIELDS": null,
+      "RSI_DSH_CONTEXT_WINDOW": null
+    },
+    "evidence": {
+      "native_checkpoint": "disabled"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}"
+    }
+  }
+}
