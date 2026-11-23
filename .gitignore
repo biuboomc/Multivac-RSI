@@ -36,3 +36,8 @@ docker/agent-runner/vendor/
 # one machine's apt state, never part of the recipe.
 docker/cpu_tasks/offline-packages/*
 !docker/cpu_tasks/offline-packages/README.md
+
+# Archives for the tools layer's optional offline build;
+# one machine's apt state, never part of the recipe.
+docker/agent-runner/offline-packages/*
+!docker/agent-runner/offline-packages/README.md

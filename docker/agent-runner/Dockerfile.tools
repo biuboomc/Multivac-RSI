@@ -7,10 +7,42 @@
 #     -t <registry>/multivac-rsi-agent-runner:<tag> docker/agent-runner
 #
 # apt needs a reachable Debian mirror (on control-host, through the site proxy).
+#
+# OFFLINE=1 installs the same archives from docker/agent-runner/offline-packages
+# instead and runs no apt. It is the command above with one argument added:
+#
+#     --build-arg OFFLINE=1
+#
+# Why that branch is here rather than nowhere. This layer is the whole reason
+# `multivac-rsi ssh` and `multivac-rsi layer ssh` work, and a two-layer run tells
+# its upper Agent it may use them -- so a runner rebuilt without this layer turns
+# those into "No such file or directory" and nothing says so until an Agent tries.
+# A runner was rebuilt without it once. Meanwhile one deployment's egress proxy
+# could not deliver large apt archives at all: three builds of another image died
+# there because a large fetch failed, apt retried it, and the retry drove the
+# builder past a 3 GiB memory cap. So that deployment fetches these twelve
+# archives from a source that works, checks each against the size and SHA256 in
+# apt's own index, and installs them with no network in the build.
+#
+# offline-packages holds nothing but its README in the repository, because docker
+# cannot make a COPY conditional: the directory has to be there for every build.
+# A build that does not set OFFLINE issues exactly the apt commands it did before
+# this branch existed, and the branch refuses rather than produce a runner with
+# no ssh in it. Both paths end at the same check.
 ARG BASE
 FROM ${BASE}
 USER root
-RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client rsync \
- && rm -rf /var/lib/apt/lists/* \
+ARG OFFLINE=0
+COPY offline-packages /offline-packages
+RUN set -eu \
+ && if [ "$OFFLINE" = 1 ]; then \
+        ls /offline-packages/*.deb >/dev/null 2>&1 \
+          || { echo "OFFLINE=1 but offline-packages holds no .deb"; exit 9; }; \
+        dpkg -i /offline-packages/*.deb; \
+    else \
+        apt-get update; \
+        apt-get install -y --no-install-recommends openssh-client rsync; \
+        rm -rf /var/lib/apt/lists/*; \
+    fi \
+ && rm -rf /offline-packages \
  && for tool in ssh ssh-keygen rsync; do command -v "$tool" || exit 1; done
