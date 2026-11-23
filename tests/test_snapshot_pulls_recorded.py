@@ -57,11 +57,14 @@ def test_a_pull_that_raises_is_counted_and_said_once(tmp_path, capsys):
     assert _pull(compute, work, destination) is None
     assert _pull(compute, work, destination) is None
     pulls = _pulls(destination)
-    assert pulls["pulls"] == 2 and pulls["raised"] == 2 and pulls["error_types"] == {"PermissionError": 2}
-    assert pulls["last_raised"]["error_type"] == "PermissionError"
+    assert pulls["raised"] == 2 and pulls["failed"] == 2 and pulls["error_types"] == {"PermissionError": 2}
+    assert pulls["first_failure"]["error_type"] == pulls["last_failure"]["error_type"] == "PermissionError"
     said = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
-    assert [line["error_type"] for line in said] == ["PermissionError"]
-    assert said[0]["evidence_pull"] == "raised"
+    assert [(line["event"], line["error_type"]) for line in said] == [("failed", "PermissionError")]
+    # The next good pull says it recovered, once.
+    assert _pull(Files(), work, destination) is not None
+    assert [json.loads(line)["event"] for line in capsys.readouterr().err.splitlines()] == ["recovered"]
+    assert "recovered_at" in _pulls(destination)
 
 
 def test_a_validated_snapshot_that_cannot_be_kept_is_counted_and_does_not_escape(tmp_path, capsys, monkeypatch):
@@ -81,5 +84,40 @@ def test_an_ordinary_pull_is_counted_and_says_nothing(tmp_path, capsys):
     assert _pull(Files(), work, destination, session_id="another") is None
     assert _pull(Files(), work, destination)["is_prefix_of_session"] is True
     pulls = _pulls(destination)
-    assert pulls == {"pulls": 2, "nothing_usable": 1, "taken": 1}
+    assert pulls == {"nothing_usable": 1, "taken": 1}
     assert capsys.readouterr().err == ""
+
+
+def test_an_unreadable_snapshot_record_is_noted_at_the_session_end(tmp_path):
+    destination = tmp_path / "evidence"
+    destination.mkdir()
+    (destination / trace_retention.SNAPSHOT_REL).write_bytes(b"archive")
+    (destination / trace_retention.SNAPSHOT_RECORD_REL).write_text("{torn")
+    assert trace_retention.accepted_native_trace_snapshot(destination) is None
+    assert _pulls(destination)["record_unreadable"] == 1
+
+
+def test_the_streaming_thread_counts_a_pull_that_raises(tmp_path, capsys):
+    from multivac_rsi import evidence_failures
+    from multivac_rsi.agent_cpu import _TraceStreaming
+
+    class Ticks:
+        def __init__(self, n):
+            self.n = n
+
+        def wait(self, _interval):
+            self.n -= 1
+            return self.n < 0
+
+    def pull():
+        raise ConnectionResetError("channel closed")
+    record = tmp_path / trace_retention.PULLS_REL
+    stream = _TraceStreaming(pull, 1, name="rsi-trace-stream", record=record)
+    stream._stop = Ticks(120)
+    stream._run()
+    assert stream.failed == 120 and stream.pulled == 0
+    entry = json.loads(record.read_text())["rsi-trace-stream"]
+    assert entry["failed"] == 120 and entry["error_types"] == {"ConnectionResetError": 120}
+    said = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    # The first failure and every SAY_EVERY-th: not one line per failed pull.
+    assert [line["failed"] for line in said] == [1, evidence_failures.SAY_EVERY, 2 * evidence_failures.SAY_EVERY]

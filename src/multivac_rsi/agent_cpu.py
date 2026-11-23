@@ -614,14 +614,18 @@ class _TraceStreaming:
     so a session that had been fully recorded was lost whole.
 
     Each pull is its own ssh channel, so this does not disturb the session's
-    own long-running one, and a failed pull is simply not counted.
+    own long-running one. A pull that raises does not stop the session: it is
+    counted (``failed``) and noted in ``record`` and on stderr by the rule all
+    best-effort evidence writes share (:mod:`multivac_rsi.evidence_failures`).
     """
 
-    def __init__(self, pull, interval_s: int, *, name: str = "rsi-trace-stream"):
+    def __init__(self, pull, interval_s: int, *, name: str = "rsi-trace-stream", record: Path | None = None):
         self._pull, self._interval = pull, max(1, int(interval_s))
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self._name, self._record = name, record
         self.pulled = 0
+        self.failed = 0
 
     def start(self) -> "_TraceStreaming":
         self._thread.start()
@@ -630,12 +634,17 @@ class _TraceStreaming:
     def _run(self) -> None:
         # Waits before the first pull: the worker has to have written a
         # snapshot before there is anything to take.
+        from multivac_rsi.evidence_failures import note
         while not self._stop.wait(self._interval):
             try:
-                if self._pull() is not None:
-                    self.pulled += 1
-            except Exception:
+                taken = self._pull()
+            except Exception as error:  # noqa: BLE001 - a failed pull never stops the session; it is noted
+                self.failed += 1
+                note(self._record, self._name, "raised", error, count=False, mode=0o600)
                 continue
+            if taken is not None:
+                self.pulled += 1
+            note(self._record, self._name, "pulled", count=False)
 
     def stop(self) -> int:
         self._stop.set()
@@ -681,7 +690,8 @@ def _start_trace_streaming(compute, lease, *, workdir, destination, engine, sess
         from multivac_rsi.live_pull import LivePull
         live_pull = LivePull(compute, lease, workdir=workdir, destination=Path(destination), engine=engine,
                              session_id=session_id, secrets=secrets, resolver=resolver)
-        live = _TraceStreaming(live_pull.pull, live_s, name="rsi-live-pull").start()
+        live = _TraceStreaming(live_pull.pull, live_s, name="rsi-live-pull",
+                               record=_pull_record(destination)).start()
     snapshot = _start_snapshot_streaming(compute, lease, workdir=workdir, destination=destination, engine=engine,
                                          session_id=session_id, spec=spec, secrets=secrets, resolver=resolver)
     if snapshot is None and live is None:
@@ -710,7 +720,12 @@ def _start_snapshot_streaming(compute, lease, *, workdir, destination, engine, s
                 if checkpoint else None)
         return trace if trace is not None else held
 
-    return _TraceStreaming(pull, int(spec.stream_interval_s)).start()
+    return _TraceStreaming(pull, int(spec.stream_interval_s), record=_pull_record(destination)).start()
+
+
+def _pull_record(destination) -> Path:
+    from multivac_rsi.trace_retention import PULLS_REL
+    return Path(destination) / PULLS_REL
 
 
 def _evidence_marker(result: ExecResult, *, stop: str, harness: str, error: str,

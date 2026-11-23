@@ -5,8 +5,6 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
-import sys
-import threading
 import time
 
 from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE, exports_native_checkpoint
@@ -23,56 +21,28 @@ SNAPSHOT_REL = "session_evidence_snapshot.tar.gz"
 SNAPSHOT_RECORD_REL = "snapshot.json"
 
 
-#: Beside a pulled snapshot: how every pull of it went (:func:`_note_pull`).
+#: Beside a pulled snapshot: how every pull of it went (:func:`_note_pull`),
+#: and the streaming threads' own failures (``agent_cpu._TraceStreaming``).
 PULLS_REL = "snapshot_pulls.json"
-#: Error types already said on stderr, per (destination, kind): once each.
-_SAID: set[tuple[str, str, str]] = set()
-_PULLS_LOCK = threading.Lock()
 
 
 def _note_pull(destination: Path, kind: str, outcome: str, error: BaseException | None = None) -> None:
-    """Count one pull in ``destination/snapshot_pulls.json``; never raises.
+    """Note one pull in ``destination/snapshot_pulls.json`` (:func:`multivac_rsi.evidence_failures.note`).
 
     A pull either took a snapshot (``taken``), found none usable yet
     (``nothing_usable``: no receipt, or the ordinary receipt/archive race), or
     raised. A raise was swallowed with no trace, so a pull failing every time
     -- a full volume, a permission fault, a transport that never answers --
-    looked exactly like a session with nothing to take. Now it is counted, and
-    by exception type (``error_types``), with the last one's time and redacted
-    text, and the first
-    of each type is one JSON line on stderr. Whether a raise was the ordinary
-    "not written yet" is not decided here: the count says what happened.
-    ``write_failed`` is a snapshot that validated and could not be kept.
+    looked exactly like a session with nothing to take. Now it is counted, by
+    exception type, with the first and the latest one's time and redacted
+    text, and said on stderr by the rule every best-effort evidence write
+    shares. Whether a raise was the ordinary "not written yet" is not decided
+    here: the count says what happened. ``write_failed`` is a snapshot that
+    validated and could not be kept; ``record_unreadable`` a kept snapshot
+    whose record could not be read back at the session's end.
     """
-    try:
-        from multivac_rsi.loop_patch import atomic_write
-        from multivac_rsi.provider_errors import redact_provider_text
-        destination = Path(destination)
-        path = destination / PULLS_REL
-        with _PULLS_LOCK:
-            try:
-                state = json.loads(path.read_text(encoding="utf-8"))
-                if not isinstance(state, dict):
-                    state = {}
-            except (OSError, ValueError):
-                state = {}
-            entry = state.setdefault(kind, {})
-            entry["pulls"] = int(entry.get("pulls", 0)) + 1
-            entry[outcome] = int(entry.get(outcome, 0)) + 1
-            if error is not None:
-                kinds = entry.setdefault("error_types", {})
-                kinds[type(error).__name__] = int(kinds.get(type(error).__name__, 0)) + 1
-                entry["last_raised"] = {"outcome": outcome, "error_type": type(error).__name__, "at": time.time(),
-                                        "message": redact_provider_text(error)[-300:]}
-            destination.mkdir(parents=True, exist_ok=True, mode=0o700)
-            atomic_write(path, json.dumps(state, sort_keys=True) + "\n", mode=0o600)
-            said = (str(destination), kind, outcome + ":" + type(error).__name__) if error is not None else None
-            if said is not None and said not in _SAID:
-                _SAID.add(said)
-                print(json.dumps({"evidence_pull": outcome, "kind": kind, "error_type": type(error).__name__,
-                                  "record": str(path)}), file=sys.stderr, flush=True)
-    except Exception:  # noqa: BLE001 - counting a pull must never fail the pull
-        return
+    from multivac_rsi import evidence_failures
+    evidence_failures.note(Path(destination) / PULLS_REL, kind, outcome, error, mode=0o600)
 
 
 def _resolve(compute, ref, resolver):
@@ -187,7 +157,8 @@ def accepted_native_trace_snapshot(destination: Path) -> dict | None:
         return None
     try:
         return dict(json.loads(record.read_text(encoding="utf-8")))
-    except Exception:
+    except Exception as error:
+        _note_pull(destination, "native_trace", "record_unreadable", error)
         return None
 
 
@@ -414,7 +385,8 @@ def accept_native_checkpoint_snapshot(destination: Path, *, session_id: str, spe
     try:
         verified = validate_native_checkpoint(archive, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
         previous = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
-    except Exception:
+    except Exception as error:
+        _note_pull(destination, "native_checkpoint", "snapshot_unusable", error)
         return None
     with target.open("xb") as output, archive.open("rb") as source:
         os.chmod(target, 0o600)
