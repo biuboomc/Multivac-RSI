@@ -202,6 +202,9 @@
           "wall_s": 43200,
           "lease_count": 60
         },
+        "evaluation": {
+          "feedback": "per_task"
+        },
         "iteration_stop": {
           "mode": "attempts",
           "min_attempts": 2,
