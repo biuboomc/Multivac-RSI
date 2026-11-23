@@ -253,13 +253,36 @@ class CliHarnessGlue:
             native_checkpoint_export=self.native_checkpoint_export,
         )
 
-    def resolve_binary(self) -> str | None:
+    def search_prefixes(self) -> list[Path]:
+        """The install roots an engine binary is looked for under, in order.
+
+        Built here and read twice -- by :meth:`resolve_binary`, which looks in
+        them, and by the not-installed refusal, which names them. Written twice
+        they drifted, and the refusal was the copy that was wrong: it offered
+        ``$INSTALL_PREFIX``, a variable nothing reads, for an engine that
+        declares no ``install_env``; it said it had searched ``$X`` for an
+        engine whose ``install_env`` is declared but unset, which is the one
+        case this skips; and it never mentioned ``/opt/harness/<engine_id>``,
+        which is always searched. A sentence about a search belongs to the
+        search.
+        """
         prefixes: list[Path] = []
-        if self.install_env and os.environ.get(self.install_env):
-            prefixes.append(Path(os.environ[self.install_env]))
+        # Only a variable with something in it: an unset one contributes no
+        # root, and the refusal says so rather than claiming this looked there.
+        declared = os.environ.get(self.install_env or "") or ""
+        if declared:
+            prefixes.append(Path(declared))
         prefixes.append(Path(f"/opt/harness/{self.engine_id}"))
         # :full / host extract cache: /opt/harness/bin/<engine>
         prefixes.append(Path("/opt/harness"))
+        return prefixes
+
+    def unset_install_env(self) -> str | None:
+        """This engine's install-prefix variable, when declared with nothing in it."""
+        return self.install_env if self.install_env and not os.environ.get(self.install_env) else None
+
+    def resolve_binary(self) -> str | None:
+        prefixes = self.search_prefixes()
         for cand in self.binary_candidates:
             p = Path(cand)
             if p.is_file() and os.access(p, os.X_OK):
@@ -358,10 +381,12 @@ class CliHarnessGlue:
             # agent_worker journals the image on agent_session_start, one event
             # before this session's end, under the same session_id.
             searched = ", ".join(self.binary_candidates) or "no binary candidate"
+            places = ", ".join(str(root) for root in self.search_prefixes())
+            unset = self.unset_install_env()
             return HarnessTurnResult(messages=(), status="error", error_kind="harness_not_installed",
                                      error=f"{self.engine_id} engine is not installed: searched for "
-                                           f"{searched} on PATH, $" + f"{self.install_env or 'INSTALL_PREFIX'}"
-                                           " and /opt/harness")
+                                           f"{searched} on PATH and under {places}"
+                                           + (f"; ${unset} is not set" if unset else ""))
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
     def turn_timeout_s(self) -> int | None:

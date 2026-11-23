@@ -83,5 +83,93 @@ def test_a_missing_engine_says_which_binaries_it_looked_for(tmp_path):
     result = harness.run_turn("hello")
     assert result.status == "error" and result.error_kind == "harness_not_installed"
     assert "ghost-code" in result.error and "ghostc" in result.error
-    assert "RSI_GHOST_HOME" in result.error
     assert "@sha256:" not in result.error, "the runner does not know its image; it must not guess one"
+
+
+def test_the_refusal_names_the_places_the_search_really_looks_in(tmp_path, monkeypatch):
+    """The sentence and the search were written twice and said different things.
+
+    Three ways, each a case somebody meets: an engine that declares no install
+    prefix was offered ``$INSTALL_PREFIX``, which nothing reads; an engine whose
+    prefix variable is declared but unset was told its prefix had been searched,
+    and that is the one root ``resolve_binary`` leaves out; and
+    ``/opt/harness/<engine_id>``, which is always searched, was named in neither.
+    The first is reachable the moment an engine inherits the base default --
+    today's five all declare one, so the message was right by luck.
+
+    So the places in the message are the list the search is built from, and this
+    holds that for all three environments. The other half of the equality -- that
+    the search really reads that list -- is the test below.
+    """
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
+
+    class Bare(CliHarnessGlue):
+        engine_id = "bare-code"
+        binary_candidates = ("bare-code",)
+
+    class Declared(CliHarnessGlue):
+        engine_id = "ghost-code"
+        binary_candidates = ("ghost-code", "ghostc")
+        install_env = "RSI_GHOST_HOME"
+
+    def refusal(harness, room):
+        room.mkdir(parents=True, exist_ok=True)
+        harness.start(workdir=room, config={})
+        assert harness.resolve_binary() is None, "the premise: no such binary on this host"
+        return harness.run_turn("hello").error
+
+    def places(text):
+        return text.split(" on PATH and under ", 1)[1].split(";")[0].split(", ")
+
+    # (i) No install prefix declared: the message offers no variable at all.
+    monkeypatch.delenv("RSI_GHOST_HOME", raising=False)
+    bare = Bare()
+    text = refusal(bare, tmp_path / "bare")
+    assert "INSTALL_PREFIX" not in text, text
+    assert places(text) == [str(root) for root in bare.search_prefixes()]
+    assert "/opt/harness/bare-code" in places(text), text
+
+    # (ii) Declared and unset: the root is not claimed, and the reason is named.
+    unset = Declared()
+    text = refusal(unset, tmp_path / "unset")
+    assert places(text) == [str(root) for root in unset.search_prefixes()]
+    assert text.endswith("; $RSI_GHOST_HOME is not set"), text
+    assert not any("ghost-home" in place.lower() for place in places(text)), text
+
+    # (iii) Declared and set: that root is first, and nothing says it is unset.
+    home = tmp_path / "ghost-home"
+    monkeypatch.setenv("RSI_GHOST_HOME", str(home))
+    installed = Declared()
+    text = refusal(installed, tmp_path / "set")
+    assert places(text) == [str(root) for root in installed.search_prefixes()]
+    assert places(text)[0] == str(home), text
+    assert "is not set" not in text, text
+    # Always searched, in every one of the three.
+    assert "/opt/harness/ghost-code" in places(text) and "/opt/harness" in places(text)
+
+
+def test_the_search_reads_the_same_list_it_names(tmp_path):
+    """The other half: a sentence derived from a list nobody searches is no better.
+
+    Proved by putting the binary under a root only ``search_prefixes`` returns,
+    rather than by watching the filesystem calls -- if ``resolve_binary`` looked
+    anywhere else, it would not find this.
+    """
+    import os
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
+
+    class Ghost(CliHarnessGlue):
+        engine_id = "ghost-code"
+        binary_candidates = ("ghostc",)
+
+    root = tmp_path / "only-here"
+    (root / "bin").mkdir(parents=True)
+    binary = root / "bin/ghostc"
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
+
+    harness = Ghost()
+    assert harness.resolve_binary() is None, "the premise: not findable before"
+    harness.search_prefixes = lambda: [root]  # type: ignore[method-assign]
+    assert harness.resolve_binary() == str(binary)
+    assert os.access(binary, os.X_OK)
