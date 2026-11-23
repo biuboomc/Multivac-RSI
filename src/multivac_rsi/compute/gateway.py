@@ -1547,6 +1547,17 @@ class PolicyGateway:
             self._persist_retained(live)
             return observation
 
+    def _unit_namespace(self, live) -> str | None:
+        """The backend's namespace for this lease's unit, when it has such a thing."""
+        lookup = getattr(self.backend, "unit_namespace", None)
+        if live.handle is None or not callable(lookup):
+            return None
+        try:
+            value = lookup(live.handle)
+        except Exception:  # noqa: BLE001 - a record without it is reported, never guessed
+            return None
+        return value if isinstance(value, str) else None
+
     def _record_held(self, live, *, state: str | None = None) -> None:
         """Write what a successor needs to find this lease, if anything is reading.
 
@@ -1558,12 +1569,11 @@ class PolicyGateway:
         not be silent either: the ledger says once that the holdings of this
         run are no longer being recorded.
 
-        What it does **not** yet carry is everything a cold teardown needs on
-        the production backend: an rjob job is destroyed through that backend's
-        own in-memory table, so a successor process cannot stop it from the
-        handle alone. Until a backend can tear down a unit it never
-        provisioned, :func:`multivac_rsi.run_takeover.reclaim_open_leases` reports
-        such a record instead of claiming to have released it.
+        A backend with ``unit_namespace`` (rjob) also gets the namespace the
+        unit runs in recorded, which is what lets
+        :func:`multivac_rsi.run_takeover.reclaim_open_leases_detailed` stop that
+        job by its recorded name from another process. A record without it
+        (written before 2026-11-23) is reported, not stopped.
         """
         if self.held_leases is None:
             return
@@ -1577,6 +1587,7 @@ class PolicyGateway:
                     getattr(live.resolved, "requester", None), "value", None),
                 "backend": self._caps.name,
                 "handle": None if live.handle is None else str(live.handle),
+                "namespace": self._unit_namespace(live),
                 "label": rec.spec.label or None, "image": rec.spec.image,
                 "rsi_id": rec.spec.rsi_id,
                 "resolved_sha256": resolved_fingerprint(live.resolved),

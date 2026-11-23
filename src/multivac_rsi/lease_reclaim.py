@@ -29,7 +29,7 @@ from pathlib import Path
 from multivac_rsi.compute.held_leases import HELD_DIR, HeldLeases, held_dir
 
 #: Facts of a record that are printed (never its image, fingerprints or anything a plugin added).
-_SHOWN = ("lease_id", "backend", "handle", "state", "role", "gpu", "cpu", "mem_gb", "label", "run_id")
+_SHOWN = ("lease_id", "backend", "handle", "namespace", "state", "role", "gpu", "cpu", "mem_gb", "label", "run_id")
 
 
 def _run_id(run_dir: Path) -> str | None:
@@ -106,7 +106,8 @@ def _lines(result: dict, released: bool) -> list[str]:
     why = {item["lease_id"]: item["reason"] for item in result.get("not_released", ())}
     for lease in result["leases"]:
         facts = " ".join("%s=%s" % (key, lease[key]) for key in
-                         ("backend", "handle", "role", "gpu", "state", "recorded_age_s") if lease.get(key) is not None)
+                         ("backend", "handle", "namespace", "role", "gpu", "state", "recorded_age_s")
+                         if lease.get(key) is not None)
         if not released:
             verdict = "listed" + ("" if lease["this_run"] else " (names another run)")
         elif lease["lease_id"] in gone:

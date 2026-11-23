@@ -1598,6 +1598,33 @@ class RjobRlaunchBackend:
             pass
         return iter(lines)
 
+    def unit_namespace(self, h: Handle) -> str | None:
+        """The namespace ``h`` was submitted into ("" = the CLI's own), for the held-lease record."""
+        with self._lock:
+            job = self._jobs.get(str(h))
+        return None if job is None else job.namespace
+
+    def adopt_recorded_unit(self, job_name: str, namespace: str, lease_id: str) -> Handle:
+        """Take on a job a previous process submitted, so ``destroy`` can stop it.
+
+        Only the job name and namespace a held-lease record of this run carries
+        are used, exactly as written: nothing is listed, nothing is matched by
+        prefix or pattern, and ``destroy`` then stops that one name and counts
+        it released only when ``rjob get`` in that namespace shows it stopped.
+        A name this adapter could not have made, or an adapter configured to
+        keep jobs on destroy (whose ``destroy`` stops nothing), is refused.
+        """
+        name, namespace = str(job_name), str(namespace)
+        if (not name.startswith(self._job_prefix + "-") or any(ch.isspace() for ch in name + namespace)
+                or name.startswith("-")):
+            raise BackendError("refusing to adopt a job name or namespace this adapter would not have made")
+        if self._keep_job_on_destroy:
+            raise BackendError("keep_job_on_destroy is set: destroy would stop nothing")
+        with self._lock:
+            self._jobs.setdefault(name, _Job(job_name=name, lease_id=str(lease_id), created=time.monotonic(),
+                                             image="", gpu=0, namespace=namespace))
+        return Handle(name)
+
     def usage(self, h: Handle) -> Usage:
         key = str(h)
         with self._lock:

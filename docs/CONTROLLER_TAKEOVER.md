@@ -336,10 +336,14 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 * 三道闸：控制器还占着目录时一个也不放；只处理记录里 `run_id` 等于这个目录
   `task_spec.json` 的那些（别的记成 `belongs_to_another_run`，原样留着，不碰）；
   只有 backend 确认单元已停才算放掉。
-* 上面第 1 条仍然成立：**生产 rjob backend 不声明 `reclaims_foreign_units`**，所以今天
-  `--release` 对它每个租约都打印 `NOT released: backend_cannot_reclaim_foreign_units`
-  加 handle，交给人去停——不会谎称释放。让它真能释放，要 rjob backend 能按记录里的
-  作业名和命名空间停一个不是自己提交的作业，这一步不在这个命令里。
+* rjob（2026-11-23 起）：在册记录多带一个 `namespace`。`--release` 把记录里的作业名和
+  命名空间**原样**交给 rjob backend（`adopt_recorded_unit`），由它 `rjob stop` 这一个名字，
+  再用 `rjob get` 在同一命名空间里看到它停了才算放掉——第四道闸：只停这次运行记录里
+  逐字出现的作业名，从不列作业、从不按前缀或模式匹配。不是这个适配器能起出来的名字、
+  或者配了 `keep_job_on_destroy`，打印 `NOT released: adopt_refused`。
+  这之前写的记录没有命名空间，打印 `NOT released: missing_namespace_cannot_stop_automatically`
+  加 handle，交给人去停——不会谎称释放。别的不声明 `reclaims_foreign_units` 的 backend
+  仍打印 `backend_cannot_reclaim_foreign_units`。
 
 **回收不是复活**：这一层不复活租约，释放完让 successor 重新租。
 "把活着的租约接回来"那条路（`Capabilities.retained_resources` / `attach_resource` /

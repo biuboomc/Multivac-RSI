@@ -1105,10 +1105,12 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
     A record is dropped only when the backend confirms the unit is gone. Three
     things keep a record instead, and each is reported rather than hidden:
 
-    * the backend cannot tear down a unit it did not provision (no production
-      backend can today: ``destroy`` looks the handle up in that process's own
-      table and answers ``gone`` for anything it has never seen, which would
-      make a successor announce a release that never happened);
+    * the backend cannot tear down a unit it did not provision (``destroy``
+      looks the handle up in that process's own table and answers ``gone`` for
+      anything it has never seen, which would make a successor announce a
+      release that never happened) -- unless it can ``adopt_recorded_unit``
+      (rjob), which takes the record's job name and namespace as written; a
+      record without a namespace is then reported, not stopped;
     * there is no handle yet, because the predecessor died while submitting;
     * ``destroy`` failed, or did not confirm the unit stopped.
 
@@ -1141,9 +1143,23 @@ def reclaim_open_leases_detailed(run_dir, backend, *, run_id: str | None = None)
             inspect.append({"lease_id": lease_id, "reason": entry.get("state") or "no_handle"})
             continue
         if not reclaims:
-            inspect.append({"lease_id": lease_id, "reason": "backend_cannot_reclaim_foreign_units",
-                            "backend": entry.get("backend"), "handle": handle})
-            continue
+            # A backend that can take on a recorded unit by name (rjob) is
+            # handed this record's own handle and namespace, verbatim.
+            adopt = getattr(backend, "adopt_recorded_unit", None)
+            if not callable(adopt):
+                inspect.append({"lease_id": lease_id, "reason": "backend_cannot_reclaim_foreign_units",
+                                "backend": entry.get("backend"), "handle": handle})
+                continue
+            if not isinstance(entry.get("namespace"), str):
+                inspect.append({"lease_id": lease_id, "reason": "missing_namespace_cannot_stop_automatically",
+                                "backend": entry.get("backend"), "handle": handle})
+                continue
+            try:
+                handle = adopt(str(handle), entry["namespace"], lease_id)
+            except Exception as error:
+                inspect.append({"lease_id": lease_id, "reason": "adopt_refused",
+                                "error_type": type(error).__name__, "handle": handle})
+                continue
         try:
             report = backend.destroy(handle)
         except Exception as error:
