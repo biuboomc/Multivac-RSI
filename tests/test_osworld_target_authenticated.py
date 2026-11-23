@@ -191,7 +191,7 @@ def served(tmp_path, monkeypatch, *, anonymous_code=401, payload=None):
 
             return io.BytesIO(json.dumps(payload or ready_payload()).encode("utf-8"))
 
-    monkeypatch.setattr(serving.urllib.request, "build_opener", lambda *a, **k: RoundOpener())
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: RoundOpener())
     monkeypatch.delenv(serving.TARGET_KEY_ENV, raising=False)
     return host, seen
 
@@ -229,7 +229,7 @@ def test_a_server_that_answers_without_a_key_fails_the_round(tmp_path, monkeypat
 
             return io.BytesIO(json.dumps(ready_payload()).encode("utf-8"))
 
-    monkeypatch.setattr(serving.urllib.request, "build_opener", lambda *a, **k: OpenOpener())
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: OpenOpener())
     with pytest.raises(RuntimeError, match="answered a request carrying no key"):
         with serving.served_target(host, settings(), full_checkpoint(tmp_path / "base")):
             pass
@@ -401,7 +401,7 @@ def test_a_target_that_appears_late_is_still_waited_for(tmp_path, monkeypatch):
                 answers.pop(0)
             return io.BytesIO(json.dumps(body).encode("utf-8"))
 
-    monkeypatch.setattr(serving.urllib.request, "build_opener", lambda *a, **k: LateOpener())
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a, **k: LateOpener())
     monkeypatch.delenv(serving.TARGET_KEY_ENV, raising=False)
     with serving.served_target(host, settings(ready_timeout_s=30),
                                full_checkpoint(tmp_path / "base")) as (url, _):

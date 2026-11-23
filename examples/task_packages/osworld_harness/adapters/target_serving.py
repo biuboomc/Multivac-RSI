@@ -1,4 +1,4 @@
-"""Serving the OSWorld target model on a GPU lease, and the splits a run scores.
+"""The OSWorld target: how it is served, and which task sets a run scores.
 
 Both variants of this task need the same two things, so they live here rather
 than in either of them.
@@ -7,519 +7,108 @@ than in either of them.
 Today's deepseek configuration names an external one; a run whose target is a
 model this cluster holds has to serve it, and a run whose candidate *is* weights
 has to serve a directory that did not exist when the configuration was written.
-:func:`served_target` leases one card, puts the weights (and an adapter, when
-there is one), starts the serving library, proves the endpoint lists what was
-asked for, and releases the lease whatever happens -- so a card never outlives
-the round that asked for it.
+That job is not OSWorld's -- any evaluation whose candidate is weights has it --
+so it now lives in one place for every benchmark,
+:mod:`multivac_rsi_evals_harness_support.served_weights`, and this module binds
+it to this package: the subject its refusals name, the two paths inside the
+lease, the Host-side variable that holds the key of the target served right
+now, the journal event, and the lease and key prefixes. The messages, the
+journal and the paths are therefore the ones that were measured here.
 
 **More than one split.** A run scores its attempts on one task set and its
 final arms on another, disjoint one: a formal run makes tens of attempts, and
 at an hour and a half for thirty tasks the held-out set cannot be the set every
 attempt is measured on. :class:`TaskSets` binds a task set per split, so one
 evaluator answers for the practice split its attempts use and the held-out
-split its final arms use, with every task of both pinned in one fingerprint.
+split its final arms use, with every task of both pinned in one fingerprint. It
+stays here because it reads this benchmark's own profile shape through
+:mod:`runner`.
 
-``rsibench_gpqa_weights`` is the precedent for leasing and serving a model
-inside an evaluation; the readiness and model-listing checks here are
-:class:`multivac_rsi.driver_services.vllm.ManagedVllmService`'s, including the one
-fact that cost ``v02lora-chain-20261117a`` a whole readiness window -- a LoRA
-card may report ``max_model_len: null``, which states no bound of its own
-rather than a different one.
+The evaluator fingerprint covers the shared module's digest as well as this
+one (``evaluation.evaluator_fingerprint``), so moving the code did not move any
+of it out of the protocol's identity.
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-import json
-import os
+from dataclasses import dataclass
 from pathlib import Path
-import secrets as secret_tokens
-import time
 from typing import Mapping, Sequence
-import urllib.error
-import urllib.request
-import uuid
 
-from multivac_rsi.failure_text import declare_secret_names
+# ``import multivac_rsi`` is what puts this checkout's plugins/*/src on
+# sys.path (multivac_rsi.plugin_trees), so it comes before the plugin import
+# below rather than after it.
+import multivac_rsi  # noqa: F401
+
+from multivac_rsi_evals_harness_support.served_weights import (
+    BASE_NAME_SUFFIX,
+    CHAT_TEMPLATE_KWARGS_ARG,
+    POLL_S,
+    TARGET_KEY_SERVER_ENV,
+    TRITON_CACHE_MANAGER,
+    TRITON_COMPAT_DIR,
+    TRITON_COMPAT_TARGET,
+    authorized,
+    chat_template_defaults as _chat_template_defaults,
+    endpoint_serves,
+    multivac_rsi_file,
+    proxy_bypass,
+    refuses_anonymous,
+    serve_argv,
+    served_models,
+    served_target,
+    weights_form as _weights_form,
+    # The platform's Triton cache manager, shipped into a serving lease as a
+    # file because a serving image has no multivac_rsi in it. Re-exported
+    # under its own name so this package's callers and tests keep naming one
+    # module for everything about serving its target.
+    _TRITON_COMPAT,
+)
+from multivac_rsi_evals_harness_support.served_weights import (
+    ServeSettings as _ServeSettings,
+)
 
 from .runner import TaskSpec, load_task_profile, parse_task, task_input_manifest
+
+#: What this evaluation is called in a refusal about serving its target.
+SUBJECT = "OSWorld"
+
+#: The Host-side variable holding the key of the target served right now. It
+#: never enters a command line, a configuration or the desktop unit; the unit
+#: is given the proxy's own key, and the proxy holds this one.
+TARGET_KEY_ENV = "RSI_OSWORLD_TARGET_API_KEY"
 
 #: Where the weights and an adapter are put inside the serving lease.
 WEIGHTS_TARGET = "/job/osworld_target_weights"
 ADAPTER_TARGET = "/job/osworld_target_adapter"
 
-#: vLLM lists one card per served name, so a served adapter's base needs its own.
-BASE_NAME_SUFFIX = "-base"
 
-#: Health-poll cadence while the server loads tens of gigabytes of weights.
-POLL_S = 5.0
+@dataclass(frozen=True)
+class ServeSettings(_ServeSettings):
+    """What it takes to serve one OSWorld target on one lease of its own.
 
-_GPU_PROBE = ("import json,torch; assert torch.cuda.is_available(), 'CUDA unavailable'; "
-              "free,total=torch.cuda.mem_get_info(); "
-              "print(json.dumps({'free_bytes':free,'total_bytes':total,'devices':torch.cuda.device_count()}))")
-_ADDRESS_PROBE = "import socket;print(socket.gethostbyname(socket.gethostname()))"
+    The shared settings with this package's names: only the defaults differ, so
+    a configuration states exactly what it stated before and every message,
+    path and journal entry is the one this evaluation has been raising.
+    """
 
-#: The Host-side variable holding the key of the target served right now.
-#:
-#: vLLM binds every interface (``multivac_rsi.serve.DEFAULT_VLLM_BIND_HOST`` is
-#: ``0.0.0.0``) and the URL handed to the proxy is the lease's cluster-routable
-#: address, because the two consumers -- this controller's readiness poll and
-#: the Host-owned metered proxy -- run on the control host while the server
-#: runs on a GPU worker. Loopback is therefore not available, and until this
-#: variable existed the server answered anyone on the cluster who could reach
-#: that address: our cards, our candidate adapter, no credential asked for.
-#:
-#: The key is generated per round, lives only in this process's environment
-#: (declared a secret, so the platform redacts it from recorded text by value),
-#: and is removed when the lease is released. It never enters a command line,
-#: never reaches a configuration, and never reaches the desktop unit -- the
-#: unit is given the proxy's own key, and the proxy holds this one.
-TARGET_KEY_ENV = "RSI_OSWORLD_TARGET_API_KEY"
-
-#: The variable vLLM reads its ``--api-key`` from, so the key can travel in the
-#: launch environment instead of in the server's arguments.
-TARGET_KEY_SERVER_ENV = "VLLM_API_KEY"
-
-
-def multivac_rsi_file() -> str:
-    """Where multivac_rsi is on the Host, for the files a lease needs shipped."""
-    import multivac_rsi
-
-    return multivac_rsi.__file__
-
-
-#: The vLLM flag that sets the chat template's defaults for every request.
-CHAT_TEMPLATE_KWARGS_ARG = "--default-chat-template-kwargs"
+    subject: str = SUBJECT
+    key_env: str = TARGET_KEY_ENV
+    weights_target: str = WEIGHTS_TARGET
+    adapter_target: str = ADAPTER_TARGET
+    journal_event: str = "osworld_target_served"
+    label_prefix: str = "osworld-target-"
+    key_prefix: str = "osw-"
 
 
 def chat_template_defaults(server_args):
-    """What ``--default-chat-template-kwargs`` says, or ``None`` when it is absent.
-
-    Refuses a value that is not a JSON object: a flag the server would reject,
-    or silently read as something else, is not a suppression this run may
-    assume held.
-    """
-    raw = None
-    values = [str(value) for value in server_args]
-    for index, value in enumerate(values):
-        name, _, inline = value.partition("=")
-        if name != CHAT_TEMPLATE_KWARGS_ARG:
-            continue
-        if inline:
-            raw = inline
-        elif index + 1 < len(values):
-            raw = values[index + 1]
-        else:
-            raise ValueError("OSWorld serve " + CHAT_TEMPLATE_KWARGS_ARG + " has no value")
-    if raw is None:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except ValueError as error:
-        raise ValueError("OSWorld serve " + CHAT_TEMPLATE_KWARGS_ARG
-                         + " must be a JSON object") from error
-    if not isinstance(parsed, dict):
-        raise ValueError("OSWorld serve " + CHAT_TEMPLATE_KWARGS_ARG + " must be a JSON object")
-    return parsed
-
-
-@dataclass(frozen=True)
-class ServeSettings:
-    """What it takes to serve one OSWorld target on one lease of its own."""
-
-    image: str
-    context: int
-    served_model: str
-    python: str = "/usr/bin/python3.12"
-    module: str = "vllm.entrypoints.openai.api_server"
-    port: int = 8000
-    gpu: int = 1
-    cpu: int = 8
-    mem_gb: int = 128
-    ready_timeout_s: int = 7200
-    queue_timeout_s: int = 172800
-    execution_timeout_s: int = 28800
-    #: Whether the served target reasons before it answers.
-    #:
-    #: The harness reads one action per reply, so a target that emits a
-    #: reasoning trace is refused every step and the round scores near zero for
-    #: a reason that has nothing to do with the weights. But the Qwen3.8-27B
-    #: card has thinking on by default and reports its OSWorld-Verified number
-    #: without stating a setting, so which of the two a run measures is a
-    #: question about the model and not a safety rail: it is declared here, the
-    #: flag is generated from it, and both answers are expressible.
-    #:
-    #: ``None`` says nothing and emits no flag, which is right for a target
-    #: that has no thinking mode. A hybrid-reasoning model served that way gets
-    #: its own default, and what that produces shows up as the invalid-reply
-    #: rate (``RoundValidity``).
-    #:
-    #: Thinking needs room: the trace is output tokens, so an arm with it on
-    #: wants a larger per-step ``model_max_tokens`` and a larger ``context``.
-    thinking: bool | None = None
-    max_lora_rank: int | None = None
-    #: Serve the base alone with vLLM's LoRA runtime switched on anyway.
-    #:
-    #: A weights run compares an adapter arm, served with ``--enable-lora``,
-    #: against a base arm that was served without it. vLLM's LoRA path is not
-    #: numerically the same path even when no adapter is applied, so part of
-    #: that difference is the serving stack rather than the weights. With this
-    #: set, a round that serves the base alone still passes ``--enable-lora``
-    #: and the same ``--max-lora-rank``, so both arms run the same code.
-    #:
-    #: It requires ``max_lora_rank``: "the same rank" cannot be read off an
-    #: adapter that this arm does not have.
-    symmetric_lora: bool = False
-    server_args: tuple[str, ...] = ()
-    environment: Mapping[str, str] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        from multivac_rsi.agent_cpu import assert_image_digest_pinned
-        from multivac_rsi.driver_services.vllm import RESERVED_SERVER_ARGS, RESERVED_WITH_ADAPTER
-
-        object.__setattr__(self, "image", assert_image_digest_pinned(self.image))
-        if not isinstance(self.served_model, str) or not self.served_model.strip():
-            raise ValueError("a served OSWorld target needs the model name its requests carry")
-        for name in ("context", "port", "cpu", "mem_gb", "ready_timeout_s", "queue_timeout_s",
-                     "execution_timeout_s"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or type(value) is not int or value <= 0:
-                raise ValueError("OSWorld serve " + name + " must be a positive integer")
-        if type(self.gpu) is not int or self.gpu < 1:
-            raise ValueError("serving an OSWorld target needs at least one GPU")
-        if self.port > 65535:
-            raise ValueError("invalid OSWorld serve port")
-        reserved = set(RESERVED_SERVER_ARGS) | set(RESERVED_WITH_ADAPTER)
-        values = tuple(str(value) for value in self.server_args)
-        # ``--host`` is already in the platform's RESERVED_SERVER_ARGS, so the
-        # bind address cannot be moved from a configuration. ``--api-key`` is
-        # not, and it is the one flag that would put a secret in argv.
-        if any(value.split("=", 1)[0] in reserved | {"--api-key", CHAT_TEMPLATE_KWARGS_ARG}
-               for value in values):
-            raise ValueError("OSWorld serve server_args cannot move the weights, the served name, "
-                             "the context bound, the address, the adapter flags, the API key or "
-                             "the chat template defaults")
-        if self.thinking is not None and type(self.thinking) is not bool:
-            raise ValueError("OSWorld serve thinking must be true, false or null")
-        object.__setattr__(self, "server_args", values)
-        environment = dict(self.environment)
-        if any(not isinstance(key, str) or not isinstance(value, str) for key, value in environment.items()):
-            raise ValueError("OSWorld serve environment must be strings")
-        if TARGET_KEY_SERVER_ENV in environment:
-            # It would travel in ``environment_argv``, which is argv: the
-            # gateway records every command line in the session ledger
-            # unredacted. The plugin passes the key through the launch
-            # environment instead, and generates it itself.
-            raise ValueError("a served OSWorld target's " + TARGET_KEY_SERVER_ENV + " is the "
-                             "plugin's to set, and it may not travel in a command line")
-        for owned in ("TRITON_CACHE_MANAGER", "PYTHONPATH"):
-            if owned in environment:
-                # Naming the multivac-rsi-qualified cache manager here is what made
-                # vLLM exit during startup: a serving image has no multivac_rsi. The
-                # plugin ships the module as a file and names it itself.
-                raise ValueError("a served OSWorld target's " + owned + " is the plugin's to set, "
-                                 "because the module it names travels into the lease as a file")
-        object.__setattr__(self, "environment", environment)
-        if self.max_lora_rank is not None and (type(self.max_lora_rank) is not int or self.max_lora_rank <= 0):
-            raise ValueError("OSWorld serve max_lora_rank must be a positive integer")
-        if type(self.symmetric_lora) is not bool:
-            raise ValueError("OSWorld serve symmetric_lora must be a boolean")
-        if self.symmetric_lora and self.max_lora_rank is None:
-            raise ValueError("serving both arms on one code path needs max_lora_rank, because the "
-                             "base arm has no adapter to read a rank from")
-
-    def protocol(self) -> dict[str, object]:
-        """What a receipt reader needs in order to know how the target was served."""
-        return {"image": self.image, "context": self.context, "module": self.module,
-                "served_model": self.served_model, "server_args": list(self.server_args),
-                "gpu": self.gpu, "max_lora_rank": self.max_lora_rank,
-                "thinking": self.thinking,
-                "symmetric_lora": self.symmetric_lora}
-
-
-#: The platform's Triton cache manager, shipped into a serving lease as a file
-#: the way ``multivac_rsi.trainers.trl`` ships it into a training unit. A Landlock
-#: ABI 1 worker refuses a rename between two directories inside one writable
-#: root, and Triton renames out of a per-process temp directory into the cache
-#: directory, so a compile inside the server dies at
-#: ``OSError: [Errno 18] Invalid cross-device link``.
-#:
-#: It travels as a file, under the module name the inferencers use, because a
-#: serving image is a plain vLLM image with no multivac_rsi in it: naming
-#: ``multivac_rsi.runtime_adapters.triton_atomic`` here made vLLM exit 1 after 15s
-#: with ``ModuleNotFoundError: No module named 'multivac_rsi'`` -- its architecture
-#: inspection runs a subprocess, and Triton's import of the cache manager
-#: failed there, which reads as "Model architectures ... failed to be
-#: inspected". Measured 2026-11-19.
-_TRITON_COMPAT = Path(multivac_rsi_file()).parent / "runtime_compat" / "triton_cache.py"
-TRITON_COMPAT_TARGET = "/job/triton_same_directory.py"
-TRITON_COMPAT_DIR = "/job"
-TRITON_CACHE_MANAGER = "triton_same_directory:SameDirectoryFileCacheManager"
+    """What ``--default-chat-template-kwargs`` says, named as this evaluation."""
+    return _chat_template_defaults(server_args, subject=SUBJECT)
 
 
 def weights_form(path: Path) -> tuple[str, int | None]:
-    """``("adapter", rank)`` or ``("full", None)``, refusing anything else.
-
-    The two forms ``rsibench_gpqa_weights`` accepts, checked the same way: an
-    adapter directory is a PEFT one (``adapter_config.json`` and no
-    ``config.json``) and its rank is read, because vLLM allocates its LoRA
-    slots at a rank from a fixed set.
-    """
-    if (path / "adapter_config.json").is_file() and not (path / "config.json").is_file():
-        from multivac_rsi.self_iteration import validate_adapter
-
-        return "adapter", int(validate_adapter(path)["rank"])
-    if not (path / "config.json").is_file():
-        raise ValueError("OSWorld target weights are a PEFT adapter directory (adapter_config.json) "
-                         "or a full checkpoint (config.json)")
-    if not any(path.glob("*.safetensors")):
-        raise ValueError("OSWorld target checkpoint lacks model safetensors")
-    return "full", None
-
-
-def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
-               rank: int | None, environment: Mapping[str, str]) -> list[str]:
-    """The serving command for these weights: alone, or with an adapter over them."""
-    from multivac_rsi.driver_services.contract import environment_argv
-    from multivac_rsi.driver_services.vllm import lora_rank
-    from multivac_rsi.serve import build_vllm_serve_argv
-
-
-    name = settings.served_model
-    base_name = name if adapter is None else name + BASE_NAME_SUFFIX
-    # Generated, not configured: the loop's chat-completions body is fixed
-    # (``unit_loop.request_action`` builds it and takes no extra fields), so no
-    # per-request ``chat_template_kwargs`` reaches this server and this flag is
-    # the only place the target's reasoning is decided. One declared option
-    # cannot contradict itself the way a hand-written flag beside it could.
-    thinking = ([CHAT_TEMPLATE_KWARGS_ARG,
-                 json.dumps({"enable_thinking": bool(settings.thinking)}, separators=(",", ":"))]
-                if settings.thinking is not None else [])
-    extra = ["--max-model-len", str(settings.context), "--served-model-name", base_name,
-             *thinking, *settings.server_args]
-    if adapter is None and settings.symmetric_lora:
-        # The LoRA runtime is switched on with nothing loaded into it, at the
-        # rank the adapter arm will ask for, so the two arms differ in the
-        # weights and not in the server. ``build_vllm_serve_argv`` emits these
-        # flags only alongside an adapter, so this arm passes them itself.
-        extra = [*extra, "--enable-lora", "--max-lora-rank",
-                 str(lora_rank(settings.max_lora_rank))]
-    if adapter is None:
-        argv = build_vllm_serve_argv(weights, port=settings.port, module=settings.module, extra=extra)
-    else:
-        argv = build_vllm_serve_argv(
-            weights, port=settings.port, module=settings.module, extra=extra, adapter=adapter,
-            adapter_name=name,
-            max_lora_rank=lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank))
-    # ``build_vllm_serve_argv`` writes a bare ``python``; which interpreter runs
-    # is the image's to state, exactly as the managed service states it.
-    argv[0] = settings.python
-    return [*environment_argv({**dict(environment), "PYTHONPATH": TRITON_COMPAT_DIR,
-                               "TRITON_CACHE_MANAGER": TRITON_CACHE_MANAGER}), *argv]
-
-
-class _NotServingYet(Exception):
-    """The server answered, and listed something other than the target asked for.
-
-    Its own type, so the readiness loop can keep retrying it -- an adapter can
-    register a moment after the base -- while still being able to say, if the
-    deadline passes, that the server answered rather than that it never did.
-    """
-
-
-def served_models(models: object) -> list[dict]:
-    """What the listing actually offers, small enough to put in a failure message."""
-    rows = models.get("data") if isinstance(models, Mapping) else None
-    if not isinstance(rows, list):
-        return []
-    return [{"id": row.get("id"), "max_model_len": row.get("max_model_len")}
-            for row in rows if isinstance(row, Mapping)][:8]
-
-
-def endpoint_serves(models: object, *, name: str, adapter: bool, context: int) -> bool:
-    """Whether this ``/v1/models`` listing shows the target that was asked for."""
-    rows = models.get("data") if isinstance(models, Mapping) else None
-    if not isinstance(rows, list) or any(not isinstance(row, Mapping) for row in rows):
-        return False
-    if not adapter:
-        return any(row.get("id") == name and row.get("max_model_len") == context for row in rows)
-    base = any(row.get("id") == name + BASE_NAME_SUFFIX and row.get("max_model_len") == context
-               for row in rows)
-    served = next((row for row in rows if row.get("id") == name), None)
-    if not base or served is None:
-        return False
-    stated = served.get("max_model_len")
-    # A LoRA card carries this bound in some builds, omits it in others, and in
-    # the build this platform runs sets it to null: no bound of its own.
-    return stated is None or stated == context
-
-
-def authorized(url: str, key: str) -> urllib.request.Request:
-    """A request the served target will answer: it answers no other."""
-    return urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
-
-
-def refuses_anonymous(opener, url: str) -> bool:
-    """Whether the server really refuses a request that carries no key.
-
-    Checked rather than assumed. The key is handed to vLLM through
-    ``VLLM_API_KEY``, and a vLLM that did not read that variable would serve
-    happily and unauthenticated while every authorized request still succeeded
-    -- the failure would be invisible. One anonymous request makes it visible.
-    """
-    try:
-        opener.open(urllib.request.Request(url), timeout=10)
-    except urllib.error.HTTPError as error:
-        return error.code in (401, 403)
-    except OSError:
-        return False
-    return False
-
-
-@contextmanager
-def proxy_bypass(address: str):
-    """Keep the control host's own egress proxy off a lease address, then put it back."""
-    saved = {key: os.environ.get(key) for key in ("NO_PROXY", "no_proxy")}
-    joined = ",".join(filter(None, [saved["NO_PROXY"] or "", saved["no_proxy"] or "", address]))
-    os.environ["NO_PROXY"] = joined
-    os.environ["no_proxy"] = joined
-    try:
-        yield
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-
-
-@contextmanager
-def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path | None = None,
-                  label: str | None = None, journal_fields: Mapping[str, object] | None = None):
-    """These weights on one GPU lease, as a base URL the Host can reach.
-
-    Yields ``(base_url, facts)``; ``facts`` is receipt-safe (the form, an
-    adapter's rank, the lease id, the served name, the cards held). The lease is
-    released in ``finally``, which is what keeps a card from outliving the round.
-    """
-    form, rank = weights_form(Path(weights))
-    if adapter is not None:
-        adapter_form, rank = weights_form(Path(adapter))
-        if adapter_form != "adapter":
-            raise ValueError("an OSWorld target's adapter must be a PEFT adapter directory")
-        if form != "full":
-            raise ValueError("an adapter is served over a full base checkpoint")
-    if rank is not None:
-        # vLLM allocates LoRA slots from a fixed set of ranks. Asking it for a
-        # rank outside that set fails after the card is held and the base
-        # checkpoint is copied in, so the rank is checked before the lease.
-        from multivac_rsi.driver_services.vllm import lora_rank
-
-        lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank)
-        if settings.max_lora_rank is not None and rank > settings.max_lora_rank:
-            # The slot size is the configured one, and vLLM refuses an adapter
-            # wider than it -- after the card is held and the base checkpoint
-            # is in place. A legal rank is not the same as a rank this server
-            # has room for, and only this comparison catches the difference.
-            raise ValueError("an OSWorld adapter of rank " + str(rank) + " cannot be served under "
-                             "serve.max_lora_rank " + str(settings.max_lora_rank)
-                             + ": raise the configured rank or train a narrower adapter")
-        if settings.max_lora_rank is not None and rank > settings.max_lora_rank:
-            # The slot size is the configured one, and vLLM refuses an adapter
-            # wider than it -- after the card is held and the base checkpoint
-            # is in place. A legal rank is not the same as a rank this server
-            # has room for, and only this comparison catches the difference.
-            raise ValueError("an OSWorld adapter of rank " + str(rank) + " cannot be served under "
-                             "serve.max_lora_rank " + str(settings.max_lora_rank)
-                             + ": raise the configured rank or train a narrower adapter")
-    generation = label or ("osworld-target-" + uuid.uuid4().hex[:10])
-    compute = host.host_compute()
-    # Requested without waiting, so the lease id exists before anything can
-    # fail, and the wait happens where ``finally`` can release it. With the
-    # wait inside ``request_deploy`` an exception during it -- a queue timeout,
-    # a terminal placement, an interrupt -- lost the id, and a job placed
-    # afterwards would hold a card unclaimed for its whole execution timeout
-    # (8 h here). This is ``container_lease``'s shape: request, then wait.
-    lease = host.request_deploy(generation, gpu=settings.gpu, cpu=settings.cpu, mem_gb=settings.mem_gb,
-                               image=settings.image, timeout_s=settings.execution_timeout_s,
-                               wait=False)
-    try:
-        from multivac_rsi.compute.readiness import wait_compute_ready
-
-        wait_compute_ready(compute, lease, settings.queue_timeout_s)
-        probe = compute.connect_exec(lease, ["python3", "-c", _GPU_PROBE], timeout_s=120)
-        if probe.exit_code != 0 or probe.timed_out:
-            raise RuntimeError("the OSWorld serving lease failed its GPU runtime check")
-        compute.put(lease, _TRITON_COMPAT, TRITON_COMPAT_TARGET)
-        compute.put(lease, Path(weights), WEIGHTS_TARGET)
-        served_adapter = None
-        if adapter is not None:
-            compute.put(lease, Path(adapter), ADAPTER_TARGET)
-            served_adapter = ADAPTER_TARGET
-        address = compute.connect_exec(lease, ["python3", "-c", _ADDRESS_PROBE], timeout_s=60)
-        if address.exit_code or address.timed_out:
-            raise RuntimeError("cannot observe the OSWorld serving lease address")
-        public = address.stdout.strip()
-        argv = serve_argv(settings, weights=WEIGHTS_TARGET, adapter=served_adapter, rank=rank,
-                          environment=settings.environment)
-        # Generated here, so no configuration, site profile or artifact holds
-        # it; declared, so the platform redacts it from recorded text by value.
-        key = "osw-" + secret_tokens.token_urlsafe(32)
-        declare_secret_names([TARGET_KEY_ENV])
-        os.environ[TARGET_KEY_ENV] = key
-        url = host.launch_model_service(lease, weight_dir=WEIGHTS_TARGET, public_host=public,
-                                        argv=argv, port=settings.port,
-                                        environment={TARGET_KEY_SERVER_ENV: key}) + "/v1"
-        with proxy_bypass(public):
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            deadline = time.monotonic() + settings.ready_timeout_s
-            # A server that is up but listing something else is still retried,
-            # because a LoRA can appear a moment after the base does. What is
-            # not acceptable is reporting it as "never answered": the listing
-            # is kept, and if the deadline passes it is what the failure says.
-            # Before this, a configuration whose served name or context
-            # disagreed with the server polled for the whole ready_timeout_s --
-            # two hours of eight cards -- and then blamed readiness.
-            mismatch = None
-            while True:
-                try:
-                    models = json.load(opener.open(authorized(url + "/models", key), timeout=10))
-                    if not endpoint_serves(models, name=settings.served_model,
-                                           adapter=served_adapter is not None, context=settings.context):
-                        mismatch = served_models(models)
-                        raise _NotServingYet(mismatch)
-                    break
-                except (OSError, ValueError, _NotServingYet):
-                    if host.serve_process_alive(lease, port=settings.port) is False:
-                        raise RuntimeError("the OSWorld target server exited during startup")
-                    if time.monotonic() >= deadline:
-                        if mismatch is not None:
-                            raise RuntimeError(
-                                "the OSWorld target server answered but never listed the target "
-                                "this evaluation asked for: it wanted " + settings.served_model
-                                + (" over " + settings.served_model + BASE_NAME_SUFFIX
-                                   if served_adapter is not None else "")
-                                + " at max_model_len " + str(settings.context)
-                                + ", and the server listed " + repr(mismatch))
-                        raise TimeoutError("the OSWorld target server did not become ready")
-                    time.sleep(POLL_S)
-            if not refuses_anonymous(opener, url + "/models"):
-                # It is bound to every interface at a routable address, so an
-                # unauthenticated server is open to the cluster. Refusing here
-                # costs the round; serving anyway costs the cards.
-                raise RuntimeError("the OSWorld target server answered a request carrying no key; "
-                                   "it is reachable from the cluster and must not be used")
-            facts = {"form": "adapter_over_base" if served_adapter else form, "adapter_rank": rank,
-                     "lease_id": str(lease), "served_model": settings.served_model, "gpu": settings.gpu,
-                     # A name, never the value; it says the target was authenticated.
-                     "api_key_env": TARGET_KEY_ENV}
-            host.trajectory_journal().append("osworld_target_served", **{**facts,
-                                                                         **dict(journal_fields or {})})
-            yield url, facts
-    finally:
-        # The key dies with the lease it authenticated.
-        os.environ.pop(TARGET_KEY_ENV, None)
-        compute.release(lease)
+    """``("adapter", rank)`` or ``("full", None)``, named as this evaluation."""
+    return _weights_form(Path(path), subject=SUBJECT)
 
 
 @contextmanager
@@ -638,7 +227,13 @@ class TaskSets:
                 "task_counts": {split: len(tasks) for split, tasks in sorted(self.tasks.items())}}
 
 
-__all__ = ["ADAPTER_TARGET", "BASE_NAME_SUFFIX", "POLL_S", "ServeSettings", "TARGET_KEY_ENV",
-           "TARGET_KEY_SERVER_ENV", "TaskSets", "authorized", "refuses_anonymous",
-           "WEIGHTS_TARGET", "endpoint_serves", "proxy_bypass", "serve_argv", "served_target",
-           "session_endpoint", "weights_form"]
+#: What this module offers its siblings and its tests. The names it re-exports
+#: from the shared serving module are listed too, because importing them from
+#: here is what keeps every caller in this package pointed at one module.
+__all__ = ["ADAPTER_TARGET", "BASE_NAME_SUFFIX", "CHAT_TEMPLATE_KWARGS_ARG", "POLL_S",
+           "SUBJECT", "ServeSettings", "TARGET_KEY_ENV",
+           "TARGET_KEY_SERVER_ENV", "TRITON_CACHE_MANAGER", "TRITON_COMPAT_DIR",
+           "TRITON_COMPAT_TARGET", "TaskSets", "authorized", "chat_template_defaults",
+           "multivac_rsi_file", "refuses_anonymous",
+           "WEIGHTS_TARGET", "endpoint_serves", "proxy_bypass", "serve_argv", "served_models",
+           "served_target", "session_endpoint", "weights_form"]

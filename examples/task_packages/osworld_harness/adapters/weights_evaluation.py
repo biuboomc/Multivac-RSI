@@ -198,10 +198,17 @@ def evaluation_fields() -> dict[str, object]:
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     from multivac_rsi import driver_file_bridge
     from multivac_rsi.compute import containers, egress
+    from multivac_rsi_evals_harness_support import served_weights
 
     sources = {
         "weights_evaluation.py": _sha256(Path(__file__)),
         "target_serving.py": _sha256(Path(__file__).with_name("target_serving.py")),
+        # The serving half of ``target_serving`` is now one shared module
+        # (``multivac_rsi_evals_harness_support.served_weights``). It is part of
+        # this protocol exactly as it was when it sat in the file above, so its
+        # digest is here: moving code may not move anything out of the identity
+        # a receipt is bound to.
+        "multivac_rsi_evals_harness_support/served_weights.py": _sha256(Path(served_weights.__file__)),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
         "multivac_rsi/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),

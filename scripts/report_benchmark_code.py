@@ -54,7 +54,13 @@ def module_name(path: Path) -> str:
             parts = list(path.relative_to(source).with_suffix("").parts)
             break
     else:
-        raise ValueError("not under a source root: %s" % path)
+        if path.is_relative_to(ROOT / "examples"):
+            # A task package's own code is under no source root. Its relative
+            # imports are its package's business and reach nothing counted
+            # here, so a name that cannot collide with a module is enough.
+            parts = ["examples", *path.relative_to(ROOT / "examples").with_suffix("").parts]
+        else:
+            raise ValueError("not under a source root: %s" % path)
     if parts[-1] == "__init__":
         parts.pop()
     return ".".join(parts)
@@ -173,6 +179,40 @@ def attribute() -> dict[str, set[str]]:
     return owners
 
 
+#: Where a task package keeps the evaluation code it carries itself.
+PACKAGES = ROOT / "examples/task_packages"
+
+
+def package_importers() -> dict[str, set[str]]:
+    """plugin module -> the task packages whose own code imports it.
+
+    A task package may carry its own evaluation (``package:adapters:...``) and
+    that code may import a plugin distribution: the serving of a weights
+    candidate is one implementation in
+    ``multivac_rsi_evals_harness_support.served_weights``, and the packages that
+    score weights import it. No entry point reaches such a module, so without
+    this pass the report would say nothing names it -- with the package's own
+    import sitting in ``examples/`` where the sentence claims to have looked.
+
+    Imports only, by syntax tree. A string that merely contains the module's
+    name is what the name-following pass above is for, and it is what once
+    claimed one module for eight evaluations at once.
+    """
+    packages = _packages()
+    modules = set(module_name(path) for path in plugin_files())
+    found: dict[str, set[str]] = collections.defaultdict(set)
+    if not PACKAGES.is_dir():
+        return found
+    for path in sorted(PACKAGES.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        package = path.relative_to(PACKAGES).parts[0]
+        for target in imports(path, packages):
+            if target in modules:
+                found[target].add(package)
+    return found
+
+
 def lines(path: Path) -> int:
     return len(path.read_text(encoding="utf-8", errors="ignore").splitlines())
 
@@ -224,10 +264,15 @@ def main(argv: list[str] | None = None) -> int:
 
     bound: list[tuple[str, int, str]] = []
     unnamed: list[tuple[str, int]] = []
+    imported_by_package: list[tuple[str, int, str]] = []
+    by_package = package_importers()
     for name, count in orphan:
         stem = name.rpartition(".")[2]
         chose = sorted(selection.users(stem, chosen))
-        if chose:
+        if by_package.get(name):
+            # The packages that carry their own evaluation code and import it.
+            imported_by_package.append((stem, count, " ".join(sorted(by_package[name]))))
+        elif chose:
             # A host binding a configuration names directly, with
             # `score_backend`, is selected without any evaluation importing it
             # -- reachability alone would call this dead.
@@ -238,6 +283,13 @@ def main(argv: list[str] | None = None) -> int:
         else:
             unnamed.append((stem, count))
 
+    if imported_by_package:
+        print("\nno evaluation entry point reaches it, but a task package's own evaluation code"
+              " imports it:")
+        for stem, count, where in imported_by_package:
+            print("  %-40s %4d lines  %s" % (stem, count, where))
+        print("  -> %d files, %d lines" % (len(imported_by_package),
+                                           sum(c for _s, c, _w in imported_by_package)))
     if bound:
         print("\nno evaluation reaches it, but a configuration selects it by name:")
         for stem, count, where in bound:
@@ -252,10 +304,11 @@ def main(argv: list[str] | None = None) -> int:
     # The buckets once accounted for 34 of 35 files and said nothing, so they
     # reconcile against the directory now.
     counted = (sum(len(rows) for rows in movable.values()) + len(shared)
-               + len(bound) + len(unnamed))
+               + len(bound) + len(unnamed) + len(imported_by_package))
     counted_lines = (sum(count for rows in movable.values() for _n, count in rows)
                      + sum(c for _n, c, _w in shared)
-                     + sum(c for _s, c, _w in bound) + sum(c for _s, c in unnamed))
+                     + sum(c for _s, c, _w in bound) + sum(c for _s, c in unnamed)
+                     + sum(c for _s, c, _w in imported_by_package))
     present = plugin_files()
     print("\n%d of %d files and %d of %d lines accounted for (excluding __init__.py)"
           % (counted, len(present), counted_lines, sum(lines(p) for p in present)))
