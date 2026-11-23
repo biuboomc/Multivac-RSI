@@ -75,8 +75,10 @@ def test_the_1123g_task_whose_model_answered_badly_is_a_real_zero():
 
 #: Every ``error`` a task can end with while the loop still scored its VM --
 #: the ``ModelRequestFailure`` family the loop catches before scoring -- and
-#: the class each one is. A value the loop gains later is not in this table and
-#: fails the guard below until someone decides it.
+#: the class each one is, one entry per value, the built
+#: ``model_action_invalid_<label>`` names spelled out. A value the loop gains
+#: later -- a new literal, a new subclass, a new ``_integer`` label -- is not in
+#: this table and fails the guard below until someone decides it.
 SCORED_ERRORS = {
     # The model answered; the answer was not an action (upstream's parser
     # would yield none), past ``max_invalid_replies``: the model's own failure.
@@ -86,7 +88,15 @@ SCORED_ERRORS = {
     "model_action_invalid_key": outcome_classes.SCORED,
     "model_action_invalid_hotkey": outcome_classes.SCORED,
     "model_action_invalid_scroll": outcome_classes.SCORED,
+    # Built by ``_integer``: a coordinate or count the model gave out of range.
     "model_action_invalid_x": outcome_classes.SCORED,
+    "model_action_invalid_y": outcome_classes.SCORED,
+    "model_action_invalid_x1": outcome_classes.SCORED,
+    "model_action_invalid_y1": outcome_classes.SCORED,
+    "model_action_invalid_x2": outcome_classes.SCORED,
+    "model_action_invalid_y2": outcome_classes.SCORED,
+    "model_action_invalid_presses": outcome_classes.SCORED,
+    "model_action_invalid_clicks": outcome_classes.SCORED,
     # No answer came back (transport, HTTP status, timeout, a body that is not
     # a chat completion, a refusal by the declared bound): not established.
     "model_request_failed": outcome_classes.ERROR,
@@ -106,22 +116,42 @@ def test_an_error_this_table_does_not_know_is_not_a_measurement():
     assert evaluation.task_outcome(task(1, steps=4, error="something_new")) == outcome_classes.ERROR
 
 
-def test_the_table_covers_every_failure_the_loop_can_score_after():
-    """Enumerated at the producer: every literal the loop raises as a
-    ModelRequestFailure (or a subclass), and every prefix it builds one from."""
+def loop_failure_values() -> set:
+    """Every ``error`` value ``unit_loop`` can raise as a ``ModelRequestFailure``, read from its source.
+
+    The family is the module's own subclasses (found by import, not by name),
+    so a new subclass is read too. Every ``raise`` of the family must be one
+    of the two shapes read here -- a literal, or the one name ``_integer``
+    builds from a label -- and every ``_integer`` call must yield its label;
+    a raise or a call this cannot read fails here rather than going unseen.
+    """
     import re
-    source = (Path(evaluation.__file__).with_name("unit_loop.py")).read_text(encoding="utf-8")
-    raised = set(re.findall(r'(?:ModelRequestFailure|ModelResponseInvalid|ScreenshotInvalid)\("([a-z_]+)"\)',
-                            source))
-    prefixes = set(re.findall(r'ModelResponseInvalid\("([a-z_]+_)" \+', source))
-    assert len(raised) >= 8 and raised <= set(SCORED_ERRORS), sorted(raised - set(SCORED_ERRORS))
-    # The one built name: ``"model_action_invalid_" + label`` for a coordinate
-    # or count out of range. Every label it is built from is classed too.
-    assert prefixes == {"model_action_invalid_"}
-    labels = set(re.findall(r'_integer\(.*?\), "([a-z0-9]+)", ', source))
-    assert {"x", "y", "presses", "clicks"} <= labels
-    for label in labels:
-        assert evaluation.task_outcome(task(1, error="model_action_invalid_" + label)) == outcome_classes.SCORED
+    loop = importlib.import_module(evaluation.__package__ + ".unit_loop")
+    source = Path(loop.__file__).read_text(encoding="utf-8")
+    family = sorted(name for name, value in vars(loop).items()
+                    if isinstance(value, type) and issubclass(value, loop.ModelRequestFailure))
+    assert {"ModelRequestFailure", "ModelResponseInvalid", "ScreenshotInvalid"} <= set(family)
+    names = "|".join(family)
+    sites = re.findall(r"raise (?:%s)\(" % names, source)
+    literals = re.findall(r'raise (?:%s)\("([a-z0-9_]+)"\)' % names, source)
+    built = re.findall(r'raise (?:%s)\("([a-z0-9_]+_)" \+ label\)' % names, source)
+    assert len(sites) == len(literals) + len(built), "a raise this guard cannot read: %d sites, %d read" % (
+        len(sites), len(literals) + len(built))
+    assert built == ["model_action_invalid_"], built
+    calls = re.findall(r"(?<!def )_integer\(", source)
+    labels = re.findall(r'_integer\(.*?\), "([a-z0-9]+)", ', source)
+    assert len(labels) == len(calls), "an _integer call whose label this guard cannot read"
+    return set(literals) | {built[0] + label for label in labels}
+
+
+def test_the_table_is_exactly_what_the_loop_can_score_after():
+    """Enumerated at the producer, compared both ways: a value the loop can
+    raise and the table has not decided fails, and so does a table entry the
+    loop no longer raises."""
+    produced = loop_failure_values()
+    assert len(produced) >= 16
+    assert produced == set(SCORED_ERRORS), {"undecided": sorted(produced - set(SCORED_ERRORS)),
+                                             "stale": sorted(set(SCORED_ERRORS) - produced)}
 
 
 def test_a_task_that_ended_with_no_error_is_scored_whatever_its_steps():
