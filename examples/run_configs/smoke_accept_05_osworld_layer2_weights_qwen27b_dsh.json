@@ -1,0 +1,258 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/smoke-05-osworld-layer2-weights-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "smoke-05-osworld-layer2-weights",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "private_machine": "group",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}",
+      "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+    }
+  },
+  "driver_service": {
+    "plugin": "managed-vllm",
+    "options": {
+      "image": "{site:gpu_vllm_qwen3_5_lora}",
+      "model_source": "{site:base_model_qwen3_8_27b}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 131072,
+      "output_allowance": 32768,
+      "ttl_s": 259200,
+      "ready_timeout_s": 7200,
+      "cpu": 8,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3.12",
+      "identity_profile": "lifecycle",
+      "tool_parser": "qwen3_coder",
+      "server_args": [
+        "--reasoning-parser",
+        "qwen3",
+        "--default-chat-template-kwargs",
+        "{\"enable_thinking\": true}",
+        "--gpu-memory-utilization",
+        "0.85"
+      ],
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
+        "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+      }
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 21600,
+    "session_id": "smoke-05-osworld-layer2-weights-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "local_serve",
+      "base_url": "http://managed-driver.invalid/v1",
+      "model": "qwen3-8-27b-driver",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "131072",
+      "RSI_DSH_WEB_TOOLS": "disabled"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "vllm-reviewed-context",
+      "options": {},
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:control_host}",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer/harness"
+  },
+  "plugins": {
+    "compute": [
+      "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
+    ]
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/self_osworld_weights_27b.json",
+          "base_patch": [
+            {
+              "agent": {
+                "harness_profile": "{config_dir}/../self_iteration/osworld_outer_dsh_gen0"
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "charged_group": "{site:cpu_charged_group}",
+                  "namespace": "{site:cpu_namespace}",
+                  "ssh_namespace": "{site:cpu_namespace}",
+                  "private_machine": "group",
+                  "gpu_charged_group": "{site:gpu_pool_charged_group}",
+                  "gpu_namespace": "{site:gpu_namespace}",
+                  "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+                }
+              }
+            },
+            {
+              "task_setup": {
+                "options": {
+                  "overrides": {
+                    "stop": {
+                      "mode": "attempts",
+                      "min_attempts": 2,
+                      "max_attempts": 2
+                    },
+                    "unselected_fallback": "best_scored",
+                    "budget": {
+                      "wall_s": 18000
+                    },
+                    "service_execution": {
+                      "train": {
+                        "mode": "tracked",
+                        "poll_interval_s": 2.0
+                      },
+                      "infer": {
+                        "mode": "tracked",
+                        "poll_interval_s": 2.0
+                      }
+                    }
+                  }
+                }
+              },
+              "agent": {
+                "timeout_s": 18000
+              }
+            },
+            {
+              "training": {
+                "recipe": {
+                  "max_steps": 2
+                },
+                "adapter_config": {
+                  "lease": {
+                    "timeout_s": 5400
+                  }
+                }
+              }
+            }
+          ],
+          "layer_harness": "{config_dir}/../multilayer/layer/harness",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              }
+            }
+          ],
+          "accepted": "base",
+          "propagate_up": true,
+          "lower_ssh": true,
+          "final_review": true,
+          "budget": {
+            "wall_s": 18000,
+            "gpu_s": 25200,
+            "lease_count": 30,
+            "max_concurrent_leases": 8,
+            "max_gpu_per_lease": 1,
+            "max_concurrent_gpus": 4,
+            "max_cpu_per_lease": 8
+          },
+          "limits": {
+            "timeout_s": 19800,
+            "stop_grace_s": 900
+          }
+        }
+      },
+      "agent": {
+        "inventory": {
+          "goal": "Improve the harness of the layer directly below you. That layer is one OSWorld research run on Qwen3.8-27B: its own Agent trains a LoRA adapter over the generation's base checkpoint and submits it for evaluation, and its attempts are scored on a ten-task Ubuntu practice split while the thirty-task held-out split is kept for the final arms. You change how that Agent works, not the weights it trains.",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
+        },
+        "brief": [
+          "package:agent_protocol.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 21600,
+          "gpu_s": 21600,
+          "lease_count": 90,
+          "max_concurrent_leases": 8,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 1,
+          "max_cpu_per_lease": 8
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  }
+}

@@ -80,6 +80,10 @@ DECLARATION_DIGESTS = {
     "layered_miplib2017_primal.json": "4301b632",
     "layered_roadef2020_rte_maintenance.json": "4301b632",
     "layered_roadef2026_segment_routing.json": "4301b632",
+    # The smoke variants of rows 5 and 6: the same one-entry schedule, so the
+    # same declaration. They reduce submissions and clocks, never the stack.
+    "smoke_accept_05_osworld_layer2_weights_qwen27b_dsh.json": "3f237e4e",
+    "smoke_accept_06_osworld_layer2_harness_qwen27b_dsh.json": "3f237e4e",
     "stack_host_loop_epfl_lut6_synthesis.json": "846b6244",
     "val_ai4ai_double_codex.json": "3f237e4e",
     "val_tasr26_double_dsh.json": "3f237e4e",
