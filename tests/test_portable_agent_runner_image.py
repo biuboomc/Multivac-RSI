@@ -763,6 +763,23 @@ RUNNER_REFERENCES, RUNNER_PAIRS, RECORDED_DIGESTS = 68, 49, 49
 UNPINNED_REFERENCES = 16
 
 
+def task_image_recipes() -> list:
+    """Every tracked recipe that builds a task's own solver image.
+
+    The partition below takes its universe from ``SOLVER_REPLACEMENTS``, which only knows images
+    that have a predecessor on record. A task image built for the first time therefore has no
+    predecessor, enters no partition, and would be classified by nothing -- the same shape as the
+    two AISLE images that were nearly left out of ``SUPERSEDED_SOLVERS_EVER``. This is the
+    producing side of the same question, anchored on what git has: eight recipes, and eight
+    digests in the partition.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z",
+                              "docker/cpu_tasks", "docker/aisle_tasks"],
+                             capture_output=True, text=True, check=True)
+    return sorted(name for name in filter(None, listing.stdout.split("\0"))
+                  if "Dockerfile" in name.rsplit("/", 1)[-1])
+
+
 def recipe_body(relative: str) -> str:
     """A recipe with its comment lines dropped, so documentation cannot be read as an instruction.
 
@@ -1346,14 +1363,19 @@ def test_no_example_names_a_solver_image_that_was_ever_superseded():
 
 
 def test_every_image_built_here_says_whether_it_holds_the_tools():
-    """Holding the tools and not holding them must cover what this deployment built.
+    """Holding the tools and not holding them must cover every TASK image built here.
+
+    Not every recorded image: of the images in :data:`SOLVER_BUILDS`, this covers the eight built
+    from a recipe in this repository and leaves the rest, which this deployment leases rather than
+    builds, to the rules about what a configuration may name.
 
     ``STILL_BUILT_WITHOUT_THE_TOOLS`` was declared by the commit that found the gap and read by
     nothing, which is the shape the gap itself had: a fact written down where no rule consults it.
-    The partition is what gives it force. The left side is computed from
+    The partition is what gives it force. One side of the universe is computed from
     :data:`SOLVER_REPLACEMENTS`, so rebuilding one of the five moves a digest into it and fails
     here until the new digest is classified -- which is exactly the moment the classification is
-    worth making, and exactly the moment nobody would think to.
+    worth making, and exactly the moment nobody would think to. The other side is the count of
+    recipes, because a replacement table cannot see a task image built for the first time.
     """
     built = frozenset(new for _old, new, _count in SOLVER_REPLACEMENTS.values())
     built |= REBUILT_ON_THE_RUNNER
@@ -1367,6 +1389,11 @@ def test_every_image_built_here_says_whether_it_holds_the_tools():
     assert not overlap, (
         "these digests are recorded as both carrying the tools and lacking them: %r"
         % sorted(d[:12] for d in overlap))
+    recipes = task_image_recipes()
+    assert len(classified) == len(recipes), (
+        "%d task-image recipes are tracked and %d digests are classified. A recipe builds an "
+        "image and an image is either carrying the tools or not, so these move together: %r"
+        % (len(recipes), len(classified), [name.rsplit("/", 1)[-1] for name in recipes]))
     for digest in sorted(STILL_BUILT_WITHOUT_THE_TOOLS):
         assert digest in SOLVER_BUILDS, (
             "%s... is recorded as outstanding debt but is not a recorded image at all" % digest[:12])
