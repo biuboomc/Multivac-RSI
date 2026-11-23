@@ -162,7 +162,25 @@ def test_a_failed_transfer_during_a_tracked_execution_does_not_fail_the_lease(tr
     while not client.observe_execution(lease, 'one').terminal and time.monotonic() < deadline:
         time.sleep(.01)
     assert client.observe_execution(lease, 'one').result.stdout.strip() == 'original result'
-    # Once nothing tracked is running, a failed transfer fails the lease as before.
-    with pytest.raises(BackendError):
+    # Once nothing tracked is running, a failed transfer goes through the
+    # gateway's status queries (839db1da): the back-off is shortened here as in
+    # tests/test_lease_outlives_backend_error.py, so no real 5-10-20 s sleeps.
+    from multivac_rsi.budget import LedgerKind
+    from multivac_rsi.compute.backend import BackendState
+    host.gateway._transient_retry_first_delay_s = 0.01
+    host.gateway._transient_retry_attempts = 3
+    live = host.gateway._live[lease]
+    # The unit is alive: the error reaches the caller, the lease stays READY,
+    # and the ledger says the lease outlived it.
+    with pytest.raises(BackendError, match='connection closed'):
         host.host_compute().get(lease, '/job/counter')
-    assert host.gateway._live[lease].rec.state is LeaseState.FAILED
+    assert live.rec.state is LeaseState.READY
+    note, = [e for e in host.ledger.of_kind(LedgerKind.NOTE) if e.note == 'lease outlived a backend error']
+    assert note.data['op'] == 'get' and note.data['outcome'].startswith('kept')
+    # The unit is gone: the same failure fails the lease, and the reason says
+    # how many status queries were made and what the last one saw.
+    monkeypatch.setattr(backend, 'status', lambda handle: BackendState.EXITED)
+    with pytest.raises(BackendError, match='connection closed'):
+        host.host_compute().get(lease, '/job/counter')
+    assert live.rec.state is LeaseState.FAILED
+    assert '(after 1 status queries; last: exited)' in live.failure_reason
