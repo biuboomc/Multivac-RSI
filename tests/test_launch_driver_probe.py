@@ -386,3 +386,121 @@ def test_a_service_other_than_the_agents_that_cannot_bill_stops_the_launch(tmp_p
     assert places["task_setup.options.evaluation.options.judge_driver"] == "could_not_bill"
     # A refusal leaves the run id free, exactly as a failed check does.
     assert not (Path(profile["records_root"]) / "judge-a").exists()
+
+
+# ------------------------------- the universe of services, anchored on the files
+#: Sections in the shipped examples that look like a model service and are not
+#: one, named here rather than excluded by a rule. One, and only one: an
+#: adapter smoke fixture whose deployment is ``kind: static`` with a ``-mock``
+#: model name and no credential variable, and which is answered by guidellm's
+#: own mock server. It bills nothing.
+#:
+#: ``examples/adapter_smoke/guidellm.json``'s deployment was the other
+#: candidate and is not one: it names a model and no endpoint at all, so the
+#: shape below never sees it. The assertion at the end of the test is what
+#: established that -- an exception for a section that is not there would rot
+#: into a licence for whatever turns up at that trail later.
+NOT_SERVICES = {
+    ("examples/adapter_smoke/genai_perf.json", "evaluation.candidate.deployment"),
+}
+
+
+def _service_shaped(node, trail=""):
+    """Every dict in a configuration that looks like a model service, and where.
+
+    Shape, not key name -- which is the point: the pre-flight matches by name,
+    so the only way to know the names are enough is to look for the shape and
+    see where it turns up.
+    """
+    found = []
+    if isinstance(node, dict):
+        if isinstance(node.get("model"), str) and any(
+                isinstance(node.get(field), str)
+                for field in ("base_url", "api_key_env", "api_protocol")):
+            found.append((trail, node))
+        for key, item in node.items():
+            found.extend(_service_shaped(item, f"{trail}.{key}" if trail else str(key)))
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            found.extend(_service_shaped(item, f"{trail}[{index}]"))
+    return found
+
+
+def test_every_service_shaped_section_in_the_examples_is_one_this_matches():
+    """The pre-flight matches by key name; nothing held that to the files.
+
+    `driver_sites` said "measured over the 89 shipped run configs, that is the
+    whole universe of them", and it was not:
+    `task_setup.options.evaluation.options.policy_model` in
+    `godel_gpqa_drop_configured.json` carries `base_url`, `model` and
+    `api_key_env` and bills calls, and the name matched nothing -- so that
+    launch passed its pre-flight, leased its cards, and met the refusal on the
+    evaluation's first row, which is the exact failure the pre-flight exists to
+    end.
+
+    So the universe is taken from the producer -- every file under
+    `examples/` -- by shape, and each one has to sit at a key the launcher's
+    own predicate matches. A new key name is then a red test rather than a
+    silent gap.
+    """
+    module = launcher()
+    files = sorted(ROOT.joinpath("examples").rglob("*.json"))
+    assert len(files) > 300, "the examples were not scanned: %d files" % len(files)
+
+    missed, checked = [], 0
+    for path in files:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        # What the pre-flight would actually find in this file, from the
+        # launcher's own walk rather than a second copy of its rule.
+        matched = {trail for trail, _ in module.driver_sites(raw)}
+        for trail, _section in _service_shaped(raw):
+            checked += 1
+            where = (str(path.relative_to(ROOT)), trail)
+            if where in NOT_SERVICES:
+                continue
+            if trail not in matched:
+                missed.append(where)
+    assert checked > 100, "the shape predicate found almost nothing: %d" % checked
+    assert missed == [], missed
+    # And the named exceptions are really there, so the list cannot rot into a
+    # licence for whatever turns up next.
+    for path, trail in sorted(NOT_SERVICES):
+        raw = json.loads(ROOT.joinpath(path).read_text(encoding="utf-8"))
+        assert trail in {found for found, _ in _service_shaped(raw)}, (path, trail)
+
+
+def test_a_service_section_that_is_not_a_driver_is_probed_on_the_fields_a_driver_has(tmp_path):
+    """`policy_model` is a plugin's options section with an endpoint inside it.
+
+    Thirteen keys, five of which a driver spec knows. Handed over whole it
+    would be `not_probed` for being unreadable, which is the silence this is
+    meant to end; a section spelled `driver` still gets no such latitude,
+    because there an unknown field is a configuration error.
+    """
+    module = launcher()
+    with _Gateway(OUT_OF_QUOTA) as bad:
+        config = {"task_setup": {"options": {"evaluation": {"options": {"policy_model": {
+            "base_url": bad.base_url, "model": "policy-model", "api_key_env": KEY_ENV,
+            "output_limit_parameter": "max_tokens", "timeout_s": 60,
+            # The plugin's own settings, which a driver spec has never heard of.
+            "max_calls_per_row": 2, "budget_scope": "evaluation", "temperature": 0.0,
+            "transport_retries": 3, "blocked_prompts": "none", "max_run_tokens": 10,
+        }}}}}}
+        readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
+        assert len(bad.sent) == 1, "the service was not probed at all"
+
+    by_place = {reading["at"]: reading for reading in readings}
+    probed = by_place["task_setup.options.evaluation.options.policy_model"]
+    assert probed["outcome"] == "could_not_bill" and probed["model"] == "policy-model"
+    assert probed["status"] == 403
+
+    # A section spelled driver keeps the strict reading.
+    strict = module.probe_drivers(
+        {"loop": {"driver": {"base_url": "http://x.invalid/v1", "model": "m",
+                             "max_calls_per_row": 2}}}, {})
+    reading = {item["at"]: item for item in strict}["loop.driver"]
+    assert reading["outcome"] == "not_probed"
+    assert "not a readable driver spec" in reading["reason"]

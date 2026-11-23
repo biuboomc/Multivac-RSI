@@ -832,19 +832,52 @@ def controller_shell(site: dict) -> list[str]:
     return ["bash", "-c", script, "_"]
 
 
+#: Key names that carry a model service without being spelled for one. A
+#: plugin's own options section can hold an endpoint, a model and a credential
+#: variable among its other settings, and then it bills calls like any driver:
+#: ``policy_model`` in ``examples/run_configs/godel_gpqa_drop_configured.json``
+#: has ``base_url``, ``model``, ``api_key_env`` and nine settings of its own.
+#: Such a section is projected onto the driver spec's own fields before it is
+#: probed, since the rest is the plugin's.
+SERVICE_KEYS = ("policy_model",)
+
+
+def is_service_key(name: str) -> bool:
+    """Whether a configuration key holds a model service, by its name.
+
+    The predicate itself, so a test can hold the shipped examples to the same
+    rule the pre-flight uses rather than to a second copy of it.
+    """
+    return str(name) == "driver" or str(name).endswith("_driver") or str(name) in SERVICE_KEYS
+
+
 def driver_sites(value, trail: str = "") -> list[tuple[str, dict]]:
     """``(where, declared)`` for every model service a bound configuration names.
 
-    By key name: ``driver``, and anything ending in ``_driver``. Measured over
-    the 89 shipped run configs, that is the whole universe of them --
-    ``agent.driver`` (104 occurrences), a lower layer's inside
+    By key name (:func:`is_service_key`): ``driver``, anything ending in
+    ``_driver``, and the names in :data:`SERVICE_KEYS`. Counted over the
+    shipped examples, the ``driver`` family is ``agent.driver`` (104
+    occurrences), a lower layer's inside
     ``task_setup.options.evaluation.options.base_patch[].agent.driver`` (54),
     ``task_setup.options.evaluation.options.driver`` (10), ``loop.driver`` (9),
     ``self_iteration.initial.driver`` (7), ``judge_driver`` (4),
     ``outer_driver`` (3), ``monitor_driver`` (1) and one bare top-level
-    ``driver`` -- and a key named for a service is how a new one will arrive
-    too. ``driver_transport`` and ``driver_service`` are not services: neither
-    name matches, and neither carries an endpoint to probe.
+    ``driver``.
+
+    That this is every service the examples name is **not** a property of the
+    rule, and claiming it here was wrong: a section that bills calls can be
+    named anything, and one was --
+    ``task_setup.options.evaluation.options.policy_model``, which this rule did
+    not match, so a `godel_gpqa_drop` launch passed its pre-flight, leased its
+    cards, and met the refusal on the evaluation's first row. What holds the
+    claim now is a test over the shipped files
+    (``test_every_service_shaped_section_in_the_examples_is_one_this_matches``):
+    every section shaped like a service has to sit at a key this matches, or be
+    named in that test as an exception. A new key name therefore turns up as a
+    red test rather than as a silent gap.
+
+    ``driver_transport`` and ``driver_service`` are not services: neither name
+    matches, and neither carries an endpoint to probe.
 
     A spec's own fields are scalars, so a match is not descended into.
     """
@@ -853,7 +886,7 @@ def driver_sites(value, trail: str = "") -> list[tuple[str, dict]]:
         for key, item in value.items():
             name = str(key)
             here = f"{trail}.{name}" if trail else name
-            if (name == "driver" or name.endswith("_driver")) and isinstance(item, dict) and item:
+            if is_service_key(name) and isinstance(item, dict) and item:
                 found.append((here, item))
             else:
                 found.extend(driver_sites(item, here))
@@ -863,10 +896,23 @@ def driver_sites(value, trail: str = "") -> list[tuple[str, dict]]:
     return found
 
 
-def _as_driver_spec(declared: dict, values: dict[str, str]):
+def _as_driver_spec(declared: dict, values: dict[str, str], *, whole: bool = True):
+    """The driver spec a declared section describes.
+
+    ``whole``: a section spelled ``driver`` *is* a driver spec, so a field the
+    spec does not know is a configuration error and is left to raise. A service
+    named otherwise (:data:`SERVICE_KEYS`) is a plugin's own options section
+    that happens to hold an endpoint, so it is projected onto the spec's fields
+    and the plugin's other settings are not mistaken for a malformed driver.
+    """
+    from dataclasses import fields as spec_fields
+
     from multivac_rsi.agent_driver import AgentDriverSpec
     if values:
         declared = {key: _expand_values(item, values) for key, item in declared.items()}
+    if not whole:
+        known = {field.name for field in spec_fields(AgentDriverSpec)}
+        declared = {key: item for key, item in declared.items() if str(key) in known}
     return AgentDriverSpec(**{str(key): item for key, item in declared.items()})
 
 
@@ -915,8 +961,10 @@ def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> li
     for where, declared in driver_sites(config):
         if where == "agent.driver":
             continue
+        named = where.rsplit(".", 1)[-1]
         try:
-            spec = _as_driver_spec(declared, values)
+            spec = _as_driver_spec(declared, values,
+                                   whole=named == "driver" or named.endswith("_driver"))
         except (TypeError, ValueError) as reason:
             # Not a pass and not a refusal: nothing was established, and the
             # configuration check is what answers for a spec it cannot read.
