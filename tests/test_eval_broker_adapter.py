@@ -132,6 +132,81 @@ def test_package_authority_exports_a_serializable_target_for_external_evaluators
     assert package.host.run_intent.evaluation["metrics"][0]["direction"] == "maximize"
 
 
+def test_a_failing_sync_evaluator_keeps_its_own_output_away_from_the_agent(tmp_path):
+    """The backend path's rule, on the path that did not have it.
+
+    A failing evaluator prints what it was evaluating, and on a held-out suite
+    that is the instances and sometimes their answers. The backend path tells
+    the Agent "evaluation failed; evaluator diagnostics retained by Host" and
+    keeps the text beside the receipt (``_record_finalization_error``). This
+    path put the evaluator's last thousand characters of stderr straight into
+    the exception the Agent reads, and wrote no submission journal row at all:
+    ``EvaluationRuntimeError`` is a plain ``RuntimeError``, so it passed
+    through the ``except EvalBrokerError`` that records ``submit_error`` and
+    out of the broker untouched.
+    """
+    from multivac_rsi.monitor import TrajectoryJournal
+    gold = "HELDOUT-INSTANCE-42 expects C"
+    script = tmp_path / "eval.py"
+    script.write_text("import sys; sys.stderr.write(%r); sys.exit(3)" % gold, encoding="utf-8")
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, str(script), "{receipt}"],
+                                    "fingerprint": "eval@sha256:test"}}
+    (tmp_path / "solver.py").write_text("candidate", encoding="utf-8")
+    journal = TrajectoryJournal(tmp_path / "trajectory.jsonl")
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path,
+                                          run_dir=tmp_path / "heval", journal=journal)
+
+    with pytest.raises(EvalBrokerError) as refused:
+        broker.submit_attempt({"kind": "code", "path": "solver.py", "attempt_id": "att-syncfail",
+                               "rationale": "candidate", "changed_surface": "solver"})
+    assert str(refused.value) == "evaluation failed; evaluator diagnostics retained by Host"
+
+    written = (tmp_path / "trajectory.jsonl").read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in written.splitlines()]
+    assert gold not in written, "the evaluator's output reached the journal"
+    assert [row for row in rows if row.get("event") == "submit_error"
+            and row.get("attempt_id") == "att-syncfail" and row.get("cause") == "failed"]
+    assert [row for row in rows if row.get("event") == "evaluator_error"
+            and row.get("attempt_id") == "att-syncfail"]
+
+    retained = list(tmp_path.rglob("evaluator_error.json"))
+    assert len(retained) == 1, retained
+    detail = json.loads(retained[0].read_text(encoding="utf-8"))
+    assert gold in detail["evaluator_output"], "the Host kept nothing to diagnose with"
+    assert detail["retryable"] is True and detail["deterministic"] is False
+    assert broker.submission_counts()["failed"] == 1
+
+
+def test_an_evaluator_that_cannot_run_as_declared_is_not_offered_back_as_a_retry(tmp_path):
+    """A fault in the evaluator's own declaration is deterministic.
+
+    The command has to carry ``{receipt}`` or there is nowhere for the
+    evaluator to put its metrics. Every submission fails on it identically, so
+    counting it as a failed attempt the Agent may retry spends attempts on a
+    configuration error -- the distinction ``EvaluationProjectionError`` draws
+    for the backend path, drawn here too.
+    """
+    from multivac_rsi.monitor import TrajectoryJournal
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code", "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, "-c", "pass"],
+                                    "fingerprint": "eval@sha256:test"}}
+    (tmp_path / "solver.py").write_text("candidate", encoding="utf-8")
+    journal = TrajectoryJournal(tmp_path / "trajectory.jsonl")
+    broker = EvalBroker.open_from_package(_external_package(target), workroot=tmp_path,
+                                          run_dir=tmp_path / "heval", journal=journal)
+
+    with pytest.raises(EvalBrokerError, match="cannot change it"):
+        broker.submit_attempt({"kind": "code", "path": "solver.py", "attempt_id": "att-nowhere",
+                               "rationale": "candidate", "changed_surface": "solver"})
+    counts = broker.submission_counts()
+    assert (counts["refused"], counts["failed"]) == (1, 0), counts
+    rows = [json.loads(line) for line in
+            (tmp_path / "trajectory.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row for row in rows if row.get("event") == "submit_error"
+            and row.get("attempt_id") == "att-nowhere" and row.get("cause") == "refused"]
+
+
 def _external_package(target):
     package = load_task_package(Path(__file__).parents[1] / "examples/task_packages/demo_control")
     raw = package.host.run_intent.to_dict()
@@ -265,7 +340,10 @@ def test_each_evaluation_uses_its_own_receipt_directory(tmp_path):
     first = broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "first", "changed_surface": "solver"})
     broker.last_result()
     candidate.write_text("no receipt", encoding="utf-8")
-    with pytest.raises(EvaluationRuntimeError, match="receipt"):
+    # The evaluator wrote no receipt. What the Agent is told about that is
+    # the subject of the two tests above; here it only has to be the broker's
+    # own refusal rather than the adapter's exception passing through.
+    with pytest.raises(EvalBrokerError, match="diagnostics retained by Host"):
         broker.submit_attempt({"kind": "code", "path": "solver.py", "rationale": "second", "changed_surface": "solver"})
     assert first["accepted"] is True
 

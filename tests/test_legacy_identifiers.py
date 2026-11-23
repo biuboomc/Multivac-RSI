@@ -48,6 +48,9 @@ TABLE_FILE = "src/multivac_rsi/legacy_identifiers.py"
 NEW_SINCE_RENAME: frozenset = frozenset({
     # The receipt of the live chunks a worker writes during a session (runner.live_stream), 2026-11-22.
     "multivac_rsi.live_stream.v1",
+    # What a synchronous evaluator's own failure left behind, beside the
+    # receipt it could not produce (eval_broker._retain_evaluator_error), 2026-11-22.
+    "multivac_rsi.evaluation_runtime_error.v1",
 })
 
 

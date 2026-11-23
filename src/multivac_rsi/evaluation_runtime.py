@@ -24,7 +24,28 @@ from multivac_rsi.config_snapshot import freeze_json, thaw_json
 
 
 class EvaluationRuntimeError(RuntimeError):
-    pass
+    """An evaluator run that produced no receipt this layer can use.
+
+    The message is value-free, and the evaluator's own output goes in
+    ``detail`` instead. A failing evaluator prints what it was evaluating: on a
+    held-out suite that is the instances, and sometimes their answers. This
+    used to be formatted into the message, where every caller that reports
+    ``str(error)`` -- the Agent's own error among them -- carried it along.
+
+    ``deterministic`` says that submitting the same thing again cannot change
+    the outcome, because what is wrong is the evaluator's declaration rather
+    than this candidate or this run of it. It is the same line
+    :class:`eval_broker.EvaluationProjectionError` draws on the backend path:
+    past it, there is nothing for the Agent to retry.
+    """
+
+    def __init__(self, *args: object, detail: str | None = None,
+                 deterministic: bool = False) -> None:
+        super().__init__(*args)
+        #: The evaluator's own output, for the Host to retain. Never for the Agent.
+        self.detail = detail
+        #: Whether an identical submission would fail in exactly this way.
+        self.deterministic = deterministic
 
 
 @dataclass(frozen=True)
@@ -269,7 +290,11 @@ class CommandEvaluationAdapter:
                 value = value.replace(marker, replacement)
             argv.append(value)
         if not any("{receipt}" in token for token in self.command):
-            raise EvaluationRuntimeError("evaluator command must contain {receipt}")
+            # The declaration, not the candidate: there is nowhere for this
+            # evaluator to put its metrics, and that is true of every
+            # submission to it.
+            raise EvaluationRuntimeError("evaluator command must contain {receipt}",
+                                         deterministic=True)
         return argv
 
     def score(self, candidate: object, target: Mapping[str, object], *, run_dir: Path) -> EvaluationReceipt:
@@ -289,8 +314,15 @@ class CommandEvaluationAdapter:
         except subprocess.TimeoutExpired as exc:
             raise EvaluationRuntimeError(f"evaluator timed out after {self.timeout_s}s") from exc
         if proc.returncode != 0:
+            # The evaluator's own words stay in the message as well as in
+            # ``detail``, because two framework evaluations (deepeval,
+            # genai_perf) explain a failed profile through exactly this text
+            # and are tested on it. What must not carry it is anything the
+            # Agent reads, and that is now the broker's own message rather
+            # than this one (``EvalBroker._score_all``).
+            output = (proc.stderr or proc.stdout or "")[-1000:]
             raise EvaluationRuntimeError(
-                f"evaluator exited {proc.returncode}: {(proc.stderr or proc.stdout)[-1000:]}"
+                f"evaluator exited {proc.returncode}: {output}", detail=output,
             )
         if not receipt_path.is_file():
             raise EvaluationRuntimeError("evaluator did not write receipt.json")

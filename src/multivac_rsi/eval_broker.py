@@ -2493,6 +2493,13 @@ class EvalBroker:
             self._complete_record(record, dataset_scores)
         except EvalBrokerError as exc:
             cause = "failed" if launched else "refused"
+            if getattr(exc, "deterministic_refusal", False):
+                # Launched and still refused: what this says is not about the
+                # candidate, so it is not an attempt that failed and could be
+                # retried. Reporting only (``submission_counts``, and the
+                # disposition a resume reads); no score, gate or promotion
+                # reads these outcomes.
+                cause = "refused"
             self._submission_outcomes[aid] = cause
             try:
                 self._persist_state()
@@ -2509,6 +2516,51 @@ class EvalBroker:
             )
             raise
         return {"attempt_id": aid, "accepted": True}
+
+    def _retain_evaluator_error(self, attempt_id: str, run_dir: Path,
+                                error: BaseException) -> str | None:
+        """Put a synchronous evaluator's own failure where an operator finds it.
+
+        Beside the receipt it could not produce, for the same reason
+        :meth:`_record_finalization_error` writes there: the exception lives in
+        one process and a blocked run has to stay diagnosable after that
+        process is gone. The evaluator's output goes in this file and nowhere
+        else -- not in the exception the Agent reads, and not on the journal,
+        which takes the kind and the verdict only.
+
+        Nothing here may fail the refusal that follows it, so a file that
+        cannot be written is reported as not written (``retained: null``) and
+        the submission is still refused.
+        """
+        deterministic = bool(getattr(error, "deterministic", False))
+        detail = {
+            "schema_version": "multivac_rsi.evaluation_runtime_error.v1",
+            "attempt_id": attempt_id,
+            "purpose": "candidate",
+            "adapter": getattr(self.evaluation_adapter, "name", None),
+            "error_type": type(error).__name__,
+            "error": str(error),
+            # The evaluator's own stderr or stdout, truncated by the adapter.
+            "evaluator_output": getattr(error, "detail", None),
+            "deterministic": deterministic,
+            "retryable": not deterministic,
+            "recorded_at": time.time(),
+        }
+        written: str | None = None
+        try:
+            path = Path(run_dir) / "evaluator_error.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(detail, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            written = str(path)
+        except OSError:
+            written = None
+        try:
+            self.monitor.note_gate("evaluator_error", ok=False, attempt_id=attempt_id,
+                                   error_type=detail["error_type"], deterministic=deterministic,
+                                   retryable=not deterministic, retained=written)
+        except Exception:  # noqa: BLE001 - saying so must not replace the refusal
+            pass
+        return written
 
     def _start_candidate_scan(self, record: SubmitRecord) -> dict[str, Any] | None:
         """Start :attr:`candidate_scan` over ``record``'s frozen candidate on its own thread.
@@ -3508,10 +3560,31 @@ class EvalBroker:
             self.evaluation_adapter.prepare(target, run_dir=run_dir)
             candidate: object = path if path is not None else dict(answers)
             from multivac_rsi.evaluation_backend import EvaluationExecutionError
+            from multivac_rsi.evaluation_runtime import EvaluationRuntimeError
             try:
                 receipt = self.evaluation_adapter.score(candidate, target, run_dir=run_dir)
             except EvaluationExecutionError as error:
                 raise EvalBrokerError("evaluation execution or receipt validation failed; diagnostics retained by Host", "runtime") from error
+            except EvaluationRuntimeError as error:
+                # The adapter's own failure, which used to leave the broker as a
+                # plain ``RuntimeError``: past the ``except EvalBrokerError``
+                # that records ``submit_error``, so the failed submission was in
+                # no journal, and carrying the evaluator's last thousand
+                # characters of stderr in its message, so a held-out suite's
+                # instances could reach the Agent through it. Three halves of
+                # the backend path, applied here: the output stays with the
+                # Host, the submission is on the journal, and a fault in the
+                # evaluator's declaration is not offered back as a retry.
+                self._retain_evaluator_error(attempt_id, run_dir, error)
+                if getattr(error, "deterministic", False):
+                    refusal = EvalBrokerError(
+                        "the configured evaluator cannot run as declared; its diagnostics are "
+                        "retained by Host (evaluator_error.json beside the receipt, and the run "
+                        "journal). Submitting again cannot change it", "policy")
+                    refusal.deterministic_refusal = True
+                    raise refusal from error
+                raise EvalBrokerError(
+                    "evaluation failed; evaluator diagnostics retained by Host", "runtime") from error
             return self._adapter_metrics(receipt, candidate_sha256=candidate_sha256)
         raise EvalBrokerError('synchronous scoring requires an EvaluationAdapter', 'runtime')
 
