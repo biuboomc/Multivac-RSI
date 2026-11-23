@@ -89,6 +89,9 @@
         "plugin": "layer",
         "options": {
           "base_config": "{config_dir}/accept_12_color_safety_l2_l0_gepa_lower.json",
+          "base_patch": [
+            "{config_dir}/../config_fragments/accept_agent_deepseek_dsh.json"
+          ],
           "layers": [
             {
               "activation": {
