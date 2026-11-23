@@ -22,7 +22,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from multivac_rsi.loop_host import reference_evaluated
+import json
+
+from multivac_rsi.loop_host import candidate_evaluated, reference_evaluated
 from multivac_rsi.loop_runner import StopLap
 
 
@@ -147,6 +149,70 @@ def test_the_timeout_is_configuration_with_a_default(tmp_path, monkeypatch):
         "schema_version": "multivac_rsi.loop_structure.v1",
         "positions": {"change": [dict(noop)]}}})
     assert unstated.loop_reference_timeout_s() == 3600.0
+
+
+def test_the_gate_wait_has_its_own_key_and_falls_back_to_the_references(tmp_path, monkeypatch):
+    """One key named for the reference bounded every gate evaluation too.
+
+    A gate that overran it stopped the lap, and a stopped lap ends the loop, so
+    a task whose candidates take longer to score than its single reference
+    measurement had no way to say so: raising the bound to fit the gate also
+    bought a broken reference that much silence. The gate's wait is
+    ``loop.gate_timeout_s``, and a loop that does not declare one gets exactly
+    what every run so far got -- the reference's number.
+    """
+    from dataclasses import replace
+    from test_loop_host import launch_config
+
+    noop = {"name": "noop", "plugin": "noop = package:ops.py:noop"}
+    config = launch_config(tmp_path, monkeypatch, {"loop": {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "reference_timeout_s": 7200,
+        "positions": {"change": [dict(noop)]}}})
+    assert config.loop_gate_timeout_s() == 7200.0, "undeclared: the reference's number"
+
+    # Set on the loop mapping directly, because the loader cannot admit the key
+    # yet: admitting one means popping and validating it in ``RunConfig.load``
+    # and popping it again in ``loop_structure``, and another batch owns those
+    # sites. Until then this is how a declared value reads.
+    declared = replace(config, loop={**dict(config.loop), "gate_timeout_s": 900})
+    assert declared.loop_gate_timeout_s() == 900.0
+    assert declared.loop_reference_timeout_s() == 7200.0, "the two are separate numbers now"
+
+
+def test_the_gate_names_its_own_deadline_rather_than_the_references():
+    """The expiry message sent a reader to the key that did not set it."""
+    broker = Broker(REQUIRED, [{"attempt_id": "att-1", "status": "queued"}])
+    with pytest.raises(StopLap, match=r"loop\.gate_timeout_s"):
+        candidate_evaluated(broker, Journal(), {"attempt_id": "att-1"},
+                            step_id="round/1/experiment/0", timeout_s=0)
+
+
+def test_the_run_record_says_what_bounded_each_wait(tmp_path, monkeypatch):
+    """Which number bounded the gate was not written down anywhere.
+
+    ``--check`` is where this belongs as well, and that line is in
+    ``RunConfig.check`` -- another batch's file. The loop's own record is this
+    batch's, and it now carries both resolved waits and which key the gate's
+    came from.
+    """
+    from multivac_rsi.run_config import run_from_config
+    from test_loop_host import launch_config
+
+    config = launch_config(tmp_path, monkeypatch, {"loop": {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "reference_timeout_s": 7200,
+        "positions": {"change": [{"name": "mutate",
+                                  "plugin": "mutate = package:ops.py:mutate",
+                                  "outputs": ["candidate"]}]}}})
+    assert run_from_config(config)["ok"] is True
+    rows = [json.loads(line) for line in (config.run_dir / "monitor_trajectory.jsonl")
+            .read_text(encoding="utf-8").splitlines()]
+    started = [row for row in rows if row["event"] == "loop_started"]
+    assert len(started) == 1
+    assert started[0]["reference_timeout_s"] == 7200.0
+    assert started[0]["gate_timeout_s"] == 7200.0
+    assert started[0]["gate_timeout_from"] == "loop.reference_timeout_s"
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, "7200"])

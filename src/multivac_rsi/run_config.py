@@ -798,6 +798,35 @@ class RunConfig:
             return 3600.0
         return float(self.loop.get("reference_timeout_s", 3600.0) or 3600.0)
 
+    def loop_gate_timeout_s(self) -> float:
+        """How long the loop waits for one gate evaluation of a candidate.
+
+        This used to be the same number as the reference's, under the
+        reference's name: one key called "reference evaluation timeout" bounded
+        both the single reference measurement at the start and *every* gate
+        evaluation after it, and a gate that overran it stopped the lap and so
+        ended the loop. The two are not the same measurement -- a reference
+        scores the unmodified program once, a gate scores each candidate -- and
+        a task where one is slow is not a task where the other is.
+
+        Declared as ``loop.gate_timeout_s``, and when it is not declared the
+        reference's number is used, which is exactly what every run so far got.
+
+        **Not yet declarable.** The loader is what admits a key under ``loop``
+        (``RunConfig.load``: pop and validate beside ``reference_timeout_s``,
+        carry it into ``loop``, and pop it again in ``loop_structure`` before
+        the structure is parsed -- ``parse_declared_loop`` refuses anything it
+        does not read, "loop structure declares what nothing reads"). Those
+        three sites are being edited by another batch, so this reads the key and
+        falls back, and a configuration that declares it is still refused today.
+        """
+        if not self.loop:
+            return self.loop_reference_timeout_s()
+        declared = self.loop.get("gate_timeout_s")
+        if type(declared) in (int, float) and declared > 0:
+            return float(declared)
+        return self.loop_reference_timeout_s()
+
     def loop_deadline_reserve_s(self) -> float | None:
         """The wall budget the loop keeps back, or ``None`` for no deadline.
 

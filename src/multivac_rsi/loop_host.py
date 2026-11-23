@@ -330,8 +330,9 @@ def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any]
                 raise StopLap(
                     "the framework-owned evaluation did not finish within "
                     + str(int(timeout_s)) + "s, so this lap has no score to "
-                    "hand its own stages. loop.reference_timeout_s is what "
-                    "sets this deadline")
+                    "hand its own stages. loop.gate_timeout_s is what sets this "
+                    "deadline, and it falls back to loop.reference_timeout_s "
+                    "when it is not declared")
             status = broker.wait_attempt({"attempt_id": attempt,
                                           "timeout_s": 30})
         gate["status"] = status.get("status")
@@ -1055,7 +1056,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             raise StopLap("framework evaluation refused: " + str(error)) from error
         current["evaluated"] = True
         gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
-                                   timeout_s=config.loop_reference_timeout_s())
+                                   timeout_s=config.loop_gate_timeout_s())
         _append(steps_log, {
             "schema_version": SCHEMA_VERSION, "step": step_id,
             "operation": "evaluate",
@@ -1119,9 +1120,18 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "or give loop.rounds a number")
     rounds_declared = "until_stop" if rounds is None else rounds
     reserve = config.loop_deadline_reserve_s()
+    gate_timeout = config.loop_gate_timeout_s()
+    reference_timeout = config.loop_reference_timeout_s()
     journal.append("loop_started", rounds=rounds_declared,
                    **({"agent_steps_by": "agent.session"} if session is not None else {}),
                    deadline_reserve_wall_s=reserve,
+                   # Both waits, resolved, because one key used to set both and
+                   # a reader could not tell what bounded the gate.
+                   reference_timeout_s=reference_timeout,
+                   gate_timeout_s=gate_timeout,
+                   gate_timeout_from=("loop.gate_timeout_s"
+                                      if gate_timeout != reference_timeout
+                                      else "loop.reference_timeout_s"),
                    depth=structure.depth,
                    operations=sorted(runner.operations),
                    free_positions=[p.value for p in structure.free_positions()],
