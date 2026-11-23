@@ -600,6 +600,39 @@ def _harness_blocks(obj, path: str = ""):
             yield from _harness_blocks(value, f"{path}{index}.")
 
 
+def lower_run_agent(raw, path: Path):
+    """A layered configuration's lower Agent, as the layer will build it, or None.
+
+    The blocks :func:`_harness_blocks` yields are the ones the file writes, and
+    a layered run's lower Agent is not one of them: it is a patch over another
+    configuration, so the engine comes from one block and the image from
+    another file. A block that chooses an engine and names no image is skipped
+    here on purpose -- a run may leave the image to ``RSI_AGENT_RUNNER_IMAGE``
+    -- and that is exactly the shape of a lower patch, which is how an Agent
+    can end up on an image that cannot start it with every test passing.
+
+    Resolved with the plugin's own ``lower_run_preview``, the same function the
+    configuration check and the layer itself use. ``{config_dir}`` is expanded
+    the way the launcher's binding expands it, because the plugin requires an
+    absolute path.
+    """
+    evaluation = ((raw.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+    if not isinstance(evaluation, dict) or evaluation.get("plugin") != "layer":
+        return None
+    options = evaluation.get("options") if isinstance(evaluation.get("options"), dict) else {}
+    if options.get("base_config") is None:
+        return None
+    from multivac_rsi.task_evaluations.layer import lower_run_preview
+
+    def here(value):
+        return value.replace("{config_dir}", str(path.parent)) if isinstance(value, str) else value
+
+    patches = options.get("base_patch")
+    patches = [patches] if isinstance(patches, (dict, str)) else list(patches or [])
+    lower = lower_run_preview(here(options["base_config"]), [here(item) for item in patches] or None)
+    return (lower.get("agent") or {}) if isinstance(lower, dict) else None
+
+
 @pytest.mark.parametrize("path", sorted((ROOT / "examples/run_configs").glob("*.json")),
                          ids=lambda p: p.stem)
 def test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it(path: Path):
@@ -613,13 +646,96 @@ def test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it(
     allowed here and nowhere else, because a run configuration may leave the image
     to ``RSI_AGENT_RUNNER_IMAGE``.
     """
-    for where, agent in _harness_blocks(json.loads(path.read_text(encoding="utf-8"))):
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    blocks = list(_harness_blocks(raw))
+    # And the layer's lower Agent, which is in none of those blocks whole.
+    lower = lower_run_agent(raw, path)
+    if lower and lower.get("harness"):
+        blocks.append(("the layer's lower run: agent", lower))
+    for where, agent in blocks:
         image = (agent.get("worker") or {}).get("image")
         if not image:
             continue  # the documented environment fallback
         assert can_run(image, agent["harness"]), (
             f"{path.name} selects harness {agent['harness']!r} at {where} on an image recorded "
             f"to hold none of {sorted(engine_binaries(agent['harness']))}")
+
+
+def test_a_layers_lower_agent_is_read_on_the_image_it_will_actually_use(tmp_path):
+    """The engine in one block and the image in another was invisible to this rule.
+
+    Measured on the TASR26 acceptance configurations: the lower patch chose the
+    engine and left the image to the base config, so `_harness_blocks` yielded
+    the top-level Agent and nothing else, and run #4 -- Claude Code on both
+    layers -- would have run its lower Agent on the task image that
+    `SOLVER_BUILDS` records as holding codex, dsh, opencode and pi and no
+    claude. That is the epfl6-layered-20261102b incident again: every turn
+    answers "claude-code engine is not installed" and each stall is recorded as
+    an ordinary pass.
+    """
+    task_image = ("{site:user_images}@sha256:"
+                  "bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679")
+    assert "claude" not in (recorded_binaries(task_image) or set()), "the premise"
+
+    base = tmp_path / "lower.json"
+    base.write_text(json.dumps({"agent": {"worker": {"image": task_image}}}), encoding="utf-8")
+    raw = {"agent": {"harness": "dsh", "worker": {"image": RUNNER_PLACEHOLDER}},
+           "task_setup": {"options": {"evaluation": {"plugin": "layer", "options": {
+               "base_config": "{config_dir}/lower.json",
+               "base_patch": [{"agent": {"harness": "claude-code"}}]}}}}}
+    path = tmp_path / "upper.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    # What the rule read before. It does reach the lower patch -- and then skips
+    # it, because a block that names no image is taking the documented
+    # environment fallback. That reading is right about a block somebody wrote
+    # and wrong about this one: the image is not absent, it is in the other file.
+    written = [(where, agent["harness"], (agent.get("worker") or {}).get("image"))
+               for where, agent in _harness_blocks(raw)]
+    assert written == [
+        ("agent", "dsh", RUNNER_PLACEHOLDER),
+        ("task_setup.options.evaluation.options.base_patch.0.agent", "claude-code", None)]
+    assert can_run(RUNNER_PLACEHOLDER, "dsh")
+
+    # What the layer will actually start: claude-code on an image without claude.
+    lower = lower_run_agent(raw, path)
+    assert lower["harness"] == "claude-code"
+    assert lower["worker"]["image"] == task_image
+    assert not can_run(lower["worker"]["image"], lower["harness"])
+    with pytest.raises(AssertionError, match="the layer's lower run"):
+        test_a_run_configuration_selects_a_harness_only_on_an_image_that_can_run_it(path)
+
+
+def test_the_lower_run_clause_reads_the_layered_configurations_that_are_here():
+    """The clause above is worth its comment only if real configurations reach it.
+
+    The same fix on the platform side shipped idle once already: it handled
+    ``base_config`` as a path, the launcher binds the lower run inline, so it
+    took its early return on every real launch and said so in the receipt while
+    the broken configuration passed. A reading that resolves nothing cannot
+    fail, which is indistinguishable from a reading that is satisfied.
+
+    A floor, not an exact count: 23 configurations resolve today and two
+    branches are adding more (the TASR26 acceptance matrix's four, WildClawBench
+    next), so an exact number here would turn their merge red for no defect.
+    What the floor holds is that the clause is still reading the corpus, and
+    ``errors`` holds that it reads it without excusing itself -- a resolution
+    that raises would otherwise be as quiet as one that returns ``None``.
+    """
+    resolved, errors = [], []
+    for path in sorted((ROOT / "examples/run_configs").glob("*.json")):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            agent = lower_run_agent(raw, path)
+        except Exception as problem:  # noqa: BLE001 -- the point is to name it
+            errors.append(f"{path.name}: {type(problem).__name__}: {problem}")
+            continue
+        if agent and agent.get("harness"):
+            resolved.append(path.name)
+    assert not errors, errors
+    assert len(resolved) >= 20, (
+        f"only {len(resolved)} layered configurations resolved to a lower Agent "
+        f"({resolved}); 23 did when this was written, so the clause has stopped reading them")
 
 
 def runner_references():
