@@ -698,6 +698,11 @@ def _compat_view_dict(view: CompatibilityView) -> dict[str, Any]:
     }
 
 
+#: Beside the gate's audit file: its own failed writes and the trajectory
+#: journal's (:mod:`multivac_rsi.evidence_failures`), which used to be dropped.
+GATE_FAILURES = "gate_evidence_failures.json"
+
+
 class AgentGateServer:
     """Background thread accepting Unix-domain connections for the agent gate."""
 
@@ -774,10 +779,14 @@ class AgentGateServer:
         journal = self._trajectory
         if journal is None:
             return
+        from multivac_rsi.evidence_failures import note
+        record = self._audit_path.with_name(GATE_FAILURES) if self._audit_path is not None else None
         try:
             journal.append(event, **fields)
-        except OSError:
+        except OSError as error:  # best-effort: counted and said, never failing the call
+            note(record, "trajectory_journal", "failed", error, count=False)
             return
+        note(record, "trajectory_journal", "written", count=False)
 
     @property
     def path(self) -> Path:
@@ -860,14 +869,18 @@ class AgentGateServer:
                     if proto:
                         row["entry_protocol"] = str(proto)[:32]
         if self._audit_path is not None:
+            from multivac_rsi.evidence_failures import note
+            record = self._audit_path.with_name(GATE_FAILURES)
             try:
                 self._audit_path.parent.mkdir(parents=True, exist_ok=True)
                 line = json.dumps(row, ensure_ascii=False) + "\n"
                 with self._audit_lock:
                     with self._audit_path.open("a", encoding="utf-8") as fh:
                         fh.write(line)
-            except OSError:
-                pass
+            except OSError as error:  # best-effort: counted and said, never failing the call
+                note(record, "gate_audit", "failed", error, count=False)
+            else:
+                note(record, "gate_audit", "written", count=False)
         exit_code = None
         timed_out = None
         if isinstance(resp, Mapping):
