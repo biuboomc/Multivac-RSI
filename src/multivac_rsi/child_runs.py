@@ -531,6 +531,10 @@ class _Child:
     ended_at: float | None = None
     result: dict = field(default_factory=dict)
     usage: dict = field(default_factory=dict)
+    #: The run finished and the controller's own ``control/result.json`` did
+    #: not get written (``_run_finished``). Held here rather than worked out
+    #: twice, so the child record and the journal row cannot disagree.
+    result_file_missing: bool = False
     stop_requested: bool = False
     done: threading.Event = field(default_factory=threading.Event)
     #: This service's driver token for the child: the owner's from ``start``,
@@ -556,7 +560,8 @@ class _Child:
                 "state": self.state, "harness_sha256": self.harness_sha256,
                 "started_at": self.started_at, "ended_at": self.ended_at, "returncode": self.returncode,
                 "pid": self.process.pid if self.process is not None else self.pid,
-                "result": self.result, "usage": self.usage, "run_dir": str(self.run_dir)}
+                "result": self.result, "usage": self.usage, "run_dir": str(self.run_dir),
+                **({"result_file": "not written"} if self.result_file_missing else {})}
 
 
 def _child_usage(run_dir: Path) -> dict:
@@ -575,6 +580,48 @@ def _child_usage(run_dir: Path) -> dict:
                 gpu_s += float(entry.get("gpu_s") or 0.0)
                 tokens += int(entry.get("tokens") or 0)
     return {"gpu_s": gpu_s, "tokens": tokens}
+
+
+def _run_finished(code: int, monitor_result: Mapping) -> bool:
+    """Did the child's controller finish the run it was given?
+
+    Two things are asked, not one: the exit code, and whether the Monitor left
+    a result.
+
+    ``0`` finished. So did ``run_config.RESULT_NOT_WRITTEN_EXIT`` -- *provided
+    the Monitor left a result*. That code says the run ended and the
+    controller's own summary, ``control/result.json``, could not be written: a
+    full volume, a directory gone read-only. It is a different file from the one
+    anybody here reads. :func:`child_result` reads
+    ``control/monitor_result.json``, written by the Monitor, and the layer stack
+    judges a lower layer on ``state == "completed"``
+    (``loop_operations/layer.py``, ``loop_operations/stack.py``). So a child
+    whose Agent ran, whose Monitor wrote ``ok: true``, and whose summary then
+    failed to land was recorded as ``failed``, and the generation was voided on
+    the absence of a file the stack never looks at. On the commit before that
+    exit code existed the same run ended 0 and the stack called it complete.
+
+    The Monitor's result is required because the exit code on its own is no
+    evidence that the run got anywhere. The summary step runs at the end of
+    every run, failed ones included, so a controller whose Agent died and whose
+    Monitor wrote nothing exits on this code too, and ``stack.py``'s
+    ``accepted: top`` reads the state and nothing else -- so accepting the code
+    alone would hand a layer an acceptance it never earned, which is worse than
+    the fault being fixed. With the file required, such a child stays
+    ``failed``: on the absence of that result now rather than on the code.
+
+    The returncode is recorded as it was either way, and a non-zero code that
+    passes here puts ``result_file: not written`` on the child record and in the
+    journal beside it, so neither row can be read as a contradiction. The
+    summary itself is derived and written again by the owner before it ever gets
+    this far (``run_config._record_run_result`` tries twice); this is what
+    happens when even that did not work.
+
+    Imported here rather than at module scope: ``run_config`` imports this
+    module's ``ChildControlServer``.
+    """
+    from multivac_rsi.run_config import RESULT_NOT_WRITTEN_EXIT
+    return code == 0 or (code == RESULT_NOT_WRITTEN_EXIT and bool(monitor_result))
 
 
 def child_result(run_dir: Path) -> dict:
@@ -793,9 +840,14 @@ class ChildRunService:
             if child.state != "running":
                 return
             child.returncode, child.ended_at = code, time.time()
-            state = "stopped" if child.stop_requested else "completed" if code == 0 else "failed"
-            # The end goes on record first, before anything is read back from
-            # the run directory. An adopter reads this file to learn how the
+            # The Monitor's result is read before the state is decided, because
+            # the decision needs it: one small file, not the ledger walk below.
+            child.result = child_result(child.run_dir)
+            state = ("stopped" if child.stop_requested
+                     else "completed" if _run_finished(code, child.result) else "failed")
+            child.result_file_missing = code != 0 and state == "completed"
+            # The end goes on record first, before the child's ledgers are read
+            # back. An adopter reads this file to learn how the
             # child ended, and the process it was watching disappeared when
             # poll() reaped it a statement ago; what follows reads the child's
             # ledgers line by line, every generation's, and was measured at 17 s
@@ -805,9 +857,9 @@ class ChildRunService:
             # nothing to do with how often anyone polls. The result and usage
             # follow in the second write; an adopter that reads the first one
             # finds the result in the run directory itself, and never needed
-            # the usage (the owner charges the run it started).
+            # the usage (the owner charges the run it started). The result is in
+            # both writes now, since the state could not be decided without it.
             self._write(child, {**child.record(), "state": state})
-            child.result = child_result(child.run_dir)
             child.usage = _child_usage(child.run_dir)
             child.state = state
             self._write(child)
@@ -819,6 +871,7 @@ class ChildRunService:
         finally:
             self.host.trajectory_journal().append("child_run_finished", child_id=child.id, purpose=child.purpose,
                 state=child.state, returncode=code, ok=child.result.get("ok"), stop=child.result.get("stop"),
+                **({"result_file": "not written"} if child.result_file_missing else {}),
                 gpu_s=child.usage["gpu_s"], tokens=child.usage["tokens"])
             child.done.set()
 

@@ -681,3 +681,113 @@ def test_the_deadline_reserve_is_never_more_than_a_quarter_of_what_is_left(paren
                         lambda: SimpleNamespace(wall_s=72000.0, gpu_s=1e9, llm_tokens=None, leases=10))
     assert service._bounded_budget() == {'wall_s': 72000 - 1800}
     service.close()
+
+
+# ------------------- a child whose summary did not land has still finished its run
+def _finished_child(tmp_path, code, *, monitor=True):
+    """``_finish`` run for real on a child whose Monitor said ok, with a stub owner.
+
+    The real method, not a copy of its decision: that is the difference between
+    measuring `_finish` and measuring the test. Everything it reaches is a stub
+    that records -- the lock, the child record on disk, the budget, the journal.
+    """
+    import shutil
+    import threading
+    from types import SimpleNamespace
+
+    from multivac_rsi import child_runs
+
+    root = tmp_path / ("child-%s" % code)
+    (root / "run/control").mkdir(parents=True)
+    # The scenario: the Agent ran and the Monitor wrote its result. This is the
+    # file `child_result` reads and the layer stack judges on. `monitor=False`
+    # is the other scenario: a controller that exited leaving no result at all.
+    if monitor:
+        (root / "run/control/monitor_result.json").write_text(
+            json.dumps({"ok": True, "stop": "finished"}), encoding="utf-8")
+    socket_dir = tmp_path / ("sock-%s" % code)
+    socket_dir.mkdir()
+
+    child = child_runs._Child(id="c1", purpose="layer", root=root, harness_sha256="0" * 64,
+                              socket=str(socket_dir / "control.sock"), started_at=0.0,
+                              state="running")
+    rows: list = []
+    charges: list = []
+    owner = SimpleNamespace(
+        _lock=threading.Lock(), _poll_s=1.0, label="owner",
+        host=SimpleNamespace(
+            budget=SimpleNamespace(charge_child=lambda *a, **k: charges.append(k)),
+            ledger=SimpleNamespace(record=lambda *a, **k: None),
+            trajectory_journal=lambda: SimpleNamespace(append=lambda event, **k: rows.append(
+                {"event": event, **k}))))
+    owner._write = lambda c, record=None: child_runs.ChildRunService._write(owner, c, record)
+
+    child_runs.ChildRunService._finish(owner, child, code)
+    shutil.rmtree(socket_dir, ignore_errors=True)
+    written = json.loads((root / "child.json").read_text(encoding="utf-8"))
+    return child, written, rows
+
+
+def test_a_child_whose_summary_did_not_land_is_not_recorded_as_failed(tmp_path):
+    """Two files, and the layer stack reads the other one.
+
+    `child_result` reads `control/monitor_result.json`, written by the Monitor;
+    exit 3 is about `control/result.json`, written by the controller's own
+    summary step. `loop_operations/layer.py` and `loop_operations/stack.py`
+    judge a lower layer on `state == "completed"`, which came from the exit
+    code alone -- so a child whose Agent ran, whose Monitor wrote `ok: true`
+    and whose summary then failed to land was recorded as `failed`, and the
+    generation was voided on the absence of a file the stack never looks at. On
+    the commit before that exit code existed the same run ended 0 and the stack
+    called it complete.
+    """
+    from multivac_rsi.run_config import RESULT_NOT_WRITTEN_EXIT
+
+    child, written, rows = _finished_child(tmp_path, RESULT_NOT_WRITTEN_EXIT)
+    assert child.state == "completed"
+    assert child.result.get("ok") is True          # the Monitor's, which was fine
+    # The fact is not lost: the real exit code is on the record either way.
+    assert child.returncode == RESULT_NOT_WRITTEN_EXIT
+    assert written["returncode"] == RESULT_NOT_WRITTEN_EXIT
+    # And the row says why it reads the way it does, so state=completed with a
+    # non-zero code is not a contradiction somebody has to guess about.
+    finished = [row for row in rows if row["event"] == "child_run_finished"]
+    assert finished and finished[0]["result_file"] == "not written"
+    assert finished[0]["state"] == "completed" and finished[0]["returncode"] == 3
+    assert written["result_file"] == "not written"
+
+
+@pytest.mark.parametrize("code", [1, 2, 130])
+def test_a_child_that_really_failed_is_still_failed(tmp_path, code):
+    """Only that one code moved; nothing says anything about the others."""
+    child, written, rows = _finished_child(tmp_path, code)
+    assert child.state == "failed" and written["returncode"] == code
+    assert "result_file" not in written
+    assert "result_file" not in [row for row in rows if row["event"] == "child_run_finished"][0]
+
+
+def test_the_exit_code_alone_is_not_evidence_that_the_run_got_anywhere(tmp_path):
+    """Exit 3 with no Monitor result is still `failed`.
+
+    The summary step runs at the end of every run, failed ones included, so a
+    controller whose Agent died and whose Monitor wrote nothing exits on this
+    code too. `loop_operations/stack.py`'s `accepted: top` reads the state and
+    nothing else -- `ok = str(lower.get("state") or "") == "completed"` -- so
+    classifying that on the exit code alone would hand a layer an acceptance it
+    never earned, which is a worse fault than the one being fixed. The `CRASH`
+    child elsewhere in this file exits on this code with no result written and
+    has to keep reading as `failed`.
+    """
+    from multivac_rsi.run_config import RESULT_NOT_WRITTEN_EXIT
+
+    child, written, rows = _finished_child(tmp_path, RESULT_NOT_WRITTEN_EXIT, monitor=False)
+    assert child.state == "failed" and written["returncode"] == RESULT_NOT_WRITTEN_EXIT
+    assert child.result == {}, "the premise: the Monitor left nothing"
+    assert "result_file" not in written
+    assert "result_file" not in [row for row in rows if row["event"] == "child_run_finished"][0]
+
+
+def test_a_child_that_ended_cleanly_reads_as_before(tmp_path):
+    child, written, rows = _finished_child(tmp_path, 0)
+    assert child.state == "completed" and written["returncode"] == 0
+    assert "result_file" not in written

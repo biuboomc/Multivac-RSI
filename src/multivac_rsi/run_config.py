@@ -3160,62 +3160,84 @@ def _record_run_result(config, *, heartbeat=None) -> None:
     finished run into the thing that stopped its own heartbeat.
     """
     from multivac_rsi.run_takeover import write_if_owned
-    try:
-        from multivac_rsi.run_result import derive_result, stage_result
-        if not config.run_dir.is_dir():
-            # This was the one path out of here that said nothing at all: a run
-            # whose directory has gone has no summary and no record that it was
-            # supposed to have one.
-            _result_not_written("the run directory is gone")
-            return
-        temporary, target = stage_result(config.run_dir, derive_result(config.run_dir))
+    # Twice, not once: the first failure is reported and the whole summary
+    # is derived and written again. What follows the second is final.
+    for attempt in (1, 2):
         try:
-            try:
-                _put_on_the_disk(temporary)
-            except OSError as reason:
-                # Reported, and the rename goes ahead regardless. This fsync is
-                # here for durability, and it must not cost the file it was
-                # added to protect: unwrapped, its OSError reached the handler
-                # below, which reports "the write failed" and exits 3, while
-                # the ``finally`` removes the staged file -- so ``os.replace``
-                # was never tried and a result.json that would otherwise have
-                # been written is simply not there. An unsynced summary in the
-                # directory beats no summary at all.
-                print(json.dumps({"warning": "result_file_not_synced", "errno": reason.errno,
-                                  "strerror": reason.strerror,
-                                  "note": "the summary is written but may not survive a power "
-                                          "loss; the rename went ahead"}),
-                      file=sys.stderr, flush=True)
-            if write_if_owned(config.run_dir, lambda: os.replace(temporary, target),
-                              what="control/result.json", limits=_ownership_limits(config)):
-                try:
-                    _put_on_the_disk(target.parent)
-                except OSError:
-                    # The contents are written and the rename has happened; the
-                    # rename's own durability is the best effort here, and
-                    # reporting a failure now would be a lie about a file that
-                    # is in the directory.
-                    pass
-                # Written, so any earlier attempt's news is no longer true: a
-                # generations run comes through here once per generation.
-                _RESULT_FILE_FAILURE.clear()
+            from multivac_rsi.run_result import derive_result, stage_result
+            if not config.run_dir.is_dir():
+                # This was the one path out of here that said nothing at all: a run
+                # whose directory has gone has no summary and no record that it was
+                # supposed to have one.
+                _result_not_written("the run directory is gone")
                 return
-        finally:
-            # Gone already when the replace happened; left behind when it was declined.
-            temporary.unlink(missing_ok=True)
-        _result_not_written("taken over" if _lost_ownership(heartbeat)
-                            else "not this controller's directory")
-    except Exception as error:  # noqa: BLE001 - the summary must never fail the run
-        # The reason, not only the class name. An errno and its description are
-        # facts about the write, which is what everything else in this module
-        # withholds a *message* in order to avoid -- a disk that is full, a
-        # directory that went read-only and a quota that ran out are three
-        # different things to do something about, and ``OSError`` separates
-        # none of them.
-        _result_not_written("the write failed", error_type=type(error).__name__,
-                            **({"errno": error.errno, "strerror": error.strerror}
-                               if isinstance(error, OSError) else {}),
-                            failure_frames=_failure_frames(error))
+            temporary, target = stage_result(config.run_dir, derive_result(config.run_dir))
+            try:
+                try:
+                    _put_on_the_disk(temporary)
+                except OSError as reason:
+                    # Reported, and the rename goes ahead regardless. This fsync is
+                    # here for durability, and it must not cost the file it was
+                    # added to protect: unwrapped, its OSError reached the handler
+                    # below, which reports "the write failed" and exits 3, while
+                    # the ``finally`` removes the staged file -- so ``os.replace``
+                    # was never tried and a result.json that would otherwise have
+                    # been written is simply not there. An unsynced summary in the
+                    # directory beats no summary at all.
+                    print(json.dumps({"warning": "result_file_not_synced", "errno": reason.errno,
+                                      "strerror": reason.strerror,
+                                      "note": "the summary is written but may not survive a power "
+                                              "loss; the rename went ahead"}),
+                          file=sys.stderr, flush=True)
+                if write_if_owned(config.run_dir, lambda: os.replace(temporary, target),
+                                  what="control/result.json", limits=_ownership_limits(config)):
+                    try:
+                        _put_on_the_disk(target.parent)
+                    except OSError:
+                        # The contents are written and the rename has happened; the
+                        # rename's own durability is the best effort here, and
+                        # reporting a failure now would be a lie about a file that
+                        # is in the directory.
+                        pass
+                    # Written, so any earlier attempt's news is no longer true: a
+                    # generations run comes through here once per generation.
+                    _RESULT_FILE_FAILURE.clear()
+                    return
+            finally:
+                # Gone already when the replace happened; left behind when it was declined.
+                temporary.unlink(missing_ok=True)
+            _result_not_written("taken over" if _lost_ownership(heartbeat)
+                                else "not this controller's directory")
+            return
+        except Exception as error:  # noqa: BLE001 - the summary must never fail the run
+            if attempt == 1:
+                # Derived again and written again before anything is given up
+                # on. ``derive_result`` is a pure read of the run's own records
+                # -- its docstring: "read from its records. Never writes" -- so
+                # a failure here lost no information, the file just did not
+                # land. One more attempt is cheap next to what the alternative
+                # costs: a layer stack reads the *other* file,
+                # ``control/monitor_result.json``, and voided the generation on
+                # this one's absence.
+                print(json.dumps({"warning": "result_file_retried",
+                                  "error_type": type(error).__name__,
+                                  **({"errno": error.errno, "strerror": error.strerror}
+                                     if isinstance(error, OSError) else {}),
+                                  "note": "deriving a result reads the run's records and writes "
+                                          "nothing, so it is derived and written again"}),
+                      file=sys.stderr, flush=True)
+                continue
+            # The reason, not only the class name. An errno and its description are
+            # facts about the write, which is what everything else in this module
+            # withholds a *message* in order to avoid -- a disk that is full, a
+            # directory that went read-only and a quota that ran out are three
+            # different things to do something about, and ``OSError`` separates
+            # none of them.
+            _result_not_written("the write failed", error_type=type(error).__name__,
+                                **({"errno": error.errno, "strerror": error.strerror}
+                                   if isinstance(error, OSError) else {}),
+                                failure_frames=_failure_frames(error), attempts=attempt)
+            return
 
 
 def main(argv=None):

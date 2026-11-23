@@ -1231,3 +1231,70 @@ def test_a_failed_sync_of_the_staged_summary_does_not_cost_the_summary(tmp_path,
     # And it is not reported as unwritten, because it was written.
     assert not any(line.get("result_file") == "not written" for line in lines), lines
     assert not run_config._RESULT_FILE_FAILURE
+
+
+def test_the_summary_is_derived_and_written_again_before_it_is_given_up_on(tmp_path, monkeypatch,
+                                                                           capsys):
+    """Deriving a result reads the run's records and writes nothing.
+
+    So a write that failed lost no information -- the file did not land. One
+    more attempt is cheap next to what the alternative costs: a layer stack
+    judges a lower layer on `state == "completed"`, which a non-zero exit code
+    decided, and voided the generation on the absence of a file the stack never
+    reads.
+    """
+    from multivac_rsi import run_config
+    from multivac_rsi.run_result import stage_result
+    from multivac_rsi.run_takeover import claim_ownership, release_ownership
+
+    run = _unheld_run(tmp_path)
+    tries: list = []
+
+    def flaky(run_dir, result, destination=None):
+        tries.append(result)
+        if len(tries) == 1:
+            raise OSError(28, "No space left on device", str(run_dir))
+        return stage_result(run_dir, result, destination)
+
+    monkeypatch.setattr("multivac_rsi.run_result.stage_result", flaky)
+
+    class Config:
+        run_dir = run
+
+    claim_ownership(run)
+    try:
+        run_config._record_run_result(Config())
+    finally:
+        release_ownership(run)
+
+    assert len(tries) == 2, "it did not try again"
+    assert (run / "control/result.json").is_file()
+    assert not run_config._RESULT_FILE_FAILURE
+    lines = [json.loads(line) for line in capsys.readouterr().err.strip().splitlines() if line]
+    retried = [line for line in lines if line.get("warning") == "result_file_retried"]
+    assert retried and retried[0]["errno"] == 28
+    assert not any(line.get("result_file") == "not written" for line in lines), lines
+
+
+def test_a_summary_that_fails_twice_is_reported_with_how_many_tries(tmp_path, monkeypatch, capsys):
+    """And it is still reported, so a persistent failure is not a silent retry loop."""
+    from multivac_rsi import run_config
+
+    run = _unheld_run(tmp_path)
+    tries: list = []
+
+    def always(run_dir, result, destination=None):
+        tries.append(result)
+        raise OSError(28, "No space left on device", str(run_dir))
+
+    monkeypatch.setattr("multivac_rsi.run_result.stage_result", always)
+    monkeypatch.setattr(run_config, "_ownership_limits", lambda config: None)
+
+    class Config:
+        run_dir = run
+
+    run_config._record_run_result(Config())
+    assert len(tries) == 2, "it tried more or fewer times than twice"
+    news = run_config._RESULT_FILE_FAILURE
+    assert news["reason"] == "the write failed" and news["attempts"] == 2
+    assert news["errno"] == 28
