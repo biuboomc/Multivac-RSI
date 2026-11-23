@@ -20,6 +20,7 @@
   "agent": {
     "transport": "compute_worker",
     "harness": "dsh",
+    "harness_profile": "{config_dir}/../multilayer/color_safety_l0/harness",
     "python": "python3",
     "timeout_s": 14400,
     "session_id": "smk14-color-opro-l0-desk",
