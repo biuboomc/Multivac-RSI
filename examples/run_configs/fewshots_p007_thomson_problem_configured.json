@@ -55,7 +55,7 @@
       "no_proxy": "localhost,127.0.0.1,REPLACE_WITH_CONTROL_HOST"
     },
     "worker": {
-      "image": "{site:user_images}@sha256:572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",
+      "image": "{site:user_images}@sha256:a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe",
       "resources": {
         "cpu": 4,
         "mem_gb": 16,
@@ -100,7 +100,7 @@
               "job_prefix": "p007-eval"
             }
           },
-          "image": "{site:user_images}@sha256:572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",
+          "image": "{site:user_images}@sha256:a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe",
           "source": "data",
           "suite": "Few Shots p007: Thomson problem for 960 points",
           "splits": "splits.json",
@@ -196,7 +196,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:user_images}@sha256:572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7"
+          "worker": "{site:user_images}@sha256:a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe"
         },
         "budget": {
           "max_cpu_per_lease": 4

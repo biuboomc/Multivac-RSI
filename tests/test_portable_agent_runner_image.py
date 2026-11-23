@@ -276,6 +276,31 @@ RUNNER_BUILDS = {
 #: with Claude Code. Pairing claude-code with one of the five that hold no
 #: ``claude`` is the incident again on an image no site value can correct.
 SOLVER_BUILDS = {
+    # The six solver images rebuilt on 2026-11-23 from ``THE_RUNNER``, so that each carries
+    # the ``multivac-rsi`` command the Agent types as well as its own solver toolchain. The
+    # six they replace are in ``SOLVER_REPLACEMENTS`` below, with the reference counts that
+    # moved. Engine sets measured by running each image, one ``command -v`` per name because
+    # the image's sh is dash and answers for the first name only.
+    "0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    # The two AISLE task images. Not rebuilds: these are the images this deployment already
+    # runs, and they are recorded because an unrecorded digest makes ``can_run`` answer False
+    # whatever the image holds -- so a configuration selecting a harness on one of them would
+    # fail for want of a record rather than for want of an engine. Measured the same way.
+    "59ee3aace4eec469188ad4546c115c77ac103d69152f90de82fda7d56e818a0e":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "db0f60f7bc15ac485ee97ec1a9c37176c0ac5d8061ecbdf0427d63a09f44efda":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     "04fe9040bf36dadd62c79124128d21c078c2d2c4e006f7481ff403cf126ec465":
         frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     "1cad8bbee04ba52722fd6487fd7eb6516103ae4c4a6dd7bee65f32fe9b849f29":
@@ -299,6 +324,33 @@ SOLVER_BUILDS = {
     "f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8":
         frozenset({"codex", "dsh", "opencode", "pi"}),
 }
+#: Each rebuilt solver image, the image it replaced, and how many references under
+#: ``examples/`` moved from the old digest to the new one.
+#:
+#: Pinned from both sides on purpose. A test that only asserted no old digest survives would
+#: pass on a rewrite that deleted references instead of moving them; one that only asserted
+#: the new digests appear would pass while an old digest still sat in a file nobody rewrote.
+#: The count is what makes it an invariant rather than a spot check: these references belong
+#: to runs, and a run that mixed one old image in with five new ones is the failure this is
+#: here to prevent.
+SOLVER_REPLACEMENTS = {
+    "epfl6": ("5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+              "0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed", 34),
+    "fsrec": ("572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",
+              "a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe", 36),
+    "iea37": ("f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8",
+              "04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78", 3),
+    "mip17": ("198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0",
+              "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b", 3),
+    "rte20": ("b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
+              "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9", 3),
+    "tasr26": ("bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",
+               "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071", 12),
+}
+#: What the walk below reached when those counts were measured. Exact, because the universe is
+#: the point: a filter that stops matching must fail here rather than pass by reading nothing.
+#: Change it on purpose, having looked at what appeared or went away.
+EXAMPLE_FILES_READ = 797
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
@@ -897,3 +949,77 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
     assert unpinned >= UNPINNED_REFERENCES, (
         "read %d of %d references naming our runner with no digest. Lower this on purpose if a "
         "page stopped showing the shape." % (unpinned, UNPINNED_REFERENCES))
+
+
+def solver_reference_state(contents: dict) -> tuple:
+    """Which files still name a superseded solver image, and how many references each rebuilt
+    image has, given a mapping of path to text.
+
+    Taking the contents as an argument rather than reading the tree is what lets the test below
+    exercise this with shapes the repository cannot show while it is clean. A control that
+    re-implemented the predicate instead of calling it would pass while this drifted.
+    """
+    left_behind, moved = {}, {}
+    for task, (old_digest, new_digest, _expected) in SOLVER_REPLACEMENTS.items():
+        stale = sorted(name for name, body in contents.items() if old_digest in body)
+        if stale:
+            left_behind[task] = stale
+        moved[task] = sum(body.count(new_digest) for body in contents.values())
+    return left_behind, moved
+
+
+def test_every_reference_to_a_rebuilt_solver_image_moved_with_it():
+    """All of a task's references or none of them: a run must not mix the two images.
+
+    The six solver images were rebuilt because the ones they replace carry a harness but not the
+    ``multivac-rsi`` command the Agent types. A configuration that still names an old digest would
+    lease an image the Agent cannot start its own command in -- and because these digests are
+    spread over run configurations, config fragments and algorithm packages, the half-moved state
+    is the one that looks fine in a diff and fails in a run.
+
+    Both directions are checked, and the file count with them, because each alone can pass while
+    the repointing is wrong: see ``SOLVER_REPLACEMENTS``.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    files = sorted(filter(None, listing.stdout.split("\0")))
+    assert len(files) == EXAMPLE_FILES_READ, (
+        "%d tracked files under examples/, not the %d these counts were measured on: change the "
+        "number on purpose, having looked at what appeared or went away"
+        % (len(files), EXAMPLE_FILES_READ))
+
+    contents = {}
+    for relative in files:
+        contents[relative] = (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+
+    left_behind, moved = solver_reference_state(contents)
+    assert not left_behind, (
+        "a file still names a superseded solver image, so a run would lease an image without the "
+        "agent command: %r" % left_behind)
+    short = {task: (count, SOLVER_REPLACEMENTS[task][2])
+             for task, count in moved.items() if count != SOLVER_REPLACEMENTS[task][2]}
+    assert not short, (
+        "references to a rebuilt solver image do not add up to what moved, as "
+        "{task: (found, measured)}: %r. A reference that was deleted rather than rewritten leaves "
+        "no old digest behind, which is why this side is checked too." % short)
+
+
+def test_both_sides_of_that_rule_can_still_fail():
+    """The rule above passes on a clean tree, so neither half can be seen working there.
+
+    A guard whose failing case has no instance is a guard nobody can tell is connected. Three
+    shapes are put through the same function the rule uses, and they have to disagree: a reference
+    left on the old digest, a reference deleted rather than rewritten -- which leaves no old digest
+    behind and is the case the count exists for -- and the state the repository is meant to be in.
+    """
+    task, (old_digest, new_digest, expected) = sorted(SOLVER_REPLACEMENTS.items())[0]
+
+    left, _moved = solver_reference_state({"examples/x.json": "image@sha256:" + old_digest})
+    assert left == {task: ["examples/x.json"]}, left
+
+    left, moved = solver_reference_state({"examples/x.json": "no image here at all"})
+    assert left == {} and moved[task] == 0 and expected != 0, (left, moved[task], expected)
+
+    whole = {"examples/x.json": ("image@sha256:" + new_digest + "\n") * expected}
+    left, moved = solver_reference_state(whole)
+    assert left == {} and moved[task] == expected, (left, moved[task])

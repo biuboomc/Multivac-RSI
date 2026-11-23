@@ -50,7 +50,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "{site:user_images}@sha256:f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8",
+      "image": "{site:user_images}@sha256:04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78",
       "resources": {
         "cpu": 4,
         "mem_gb": 32,
@@ -95,7 +95,7 @@
               "job_prefix": "iea37-eval"
             }
           },
-          "image": "{site:user_images}@sha256:f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8",
+          "image": "{site:user_images}@sha256:04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78",
           "source": "data",
           "suite": "IEA Wind Task 37 case studies 3/4 (Borssele) layout AEP",
           "splits": "splits.json",
@@ -191,7 +191,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:user_images}@sha256:f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8"
+          "worker": "{site:user_images}@sha256:04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78"
         },
         "budget": {
           "max_cpu_per_lease": 4

@@ -50,7 +50,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "{site:user_images}@sha256:198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0",
+      "image": "{site:user_images}@sha256:f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b",
       "resources": {
         "cpu": 4,
         "mem_gb": 32,
@@ -95,7 +95,7 @@
               "job_prefix": "mip17-eval"
             }
           },
-          "image": "{site:user_images}@sha256:198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0",
+          "image": "{site:user_images}@sha256:f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b",
           "source": "data",
           "suite": "MIPLIB 2017 benchmark set, primal gap",
           "splits": "splits.json",
@@ -192,7 +192,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:user_images}@sha256:198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0"
+          "worker": "{site:user_images}@sha256:f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b"
         },
         "budget": {
           "max_cpu_per_lease": 4
