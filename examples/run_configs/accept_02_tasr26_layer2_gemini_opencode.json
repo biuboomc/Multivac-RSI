@@ -88,9 +88,13 @@
             "{config_dir}/../config_fragments/accept_agent_gemini_opencode.json",
             {
               "agent": {
+                "harness": "opencode",
                 "session_id": "acc02-tasr26-opencode-lower",
                 "timeout_s": 259200,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
+                "worker": {
+                  "image": "{site:user_images}@sha256:bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679"
+                },
                 "env": {
                   "RSI_GATE_STATUS_RETRIES": "20",
                   "RSI_DRIVER_RETRIES": "60",

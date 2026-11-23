@@ -24,6 +24,9 @@
     },
     "evidence": {
       "native_checkpoint": "disabled"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}"
     }
   }
 }
