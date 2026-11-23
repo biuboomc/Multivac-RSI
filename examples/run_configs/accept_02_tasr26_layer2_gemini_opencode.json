@@ -88,7 +88,10 @@
             {
               "agent": {
                 "driver": {
+                  "kind": "openai_compatible",
+                  "base_url": "{site:llm_gateway}",
                   "model": "gemini-4-carbon-official",
+                  "api_key_env": "RSI_DRIVER_KEY",
                   "api_protocol": "chat_completions",
                   "output_limit_parameter": "max_tokens"
                 },
