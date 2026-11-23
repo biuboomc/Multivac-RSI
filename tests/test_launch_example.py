@@ -604,6 +604,38 @@ def test_a_check_that_does_not_launch_leaves_the_run_id_free(tmp_path, monkeypat
     assert list(records.iterdir()) == []
 
 
+def test_a_summary_that_kept_nothing_names_no_file_that_is_not_there(tmp_path, monkeypatch, capsys):
+    """``launch`` named a launch.json that only a recorded run has.
+
+    The same summary says ``recorded: false``, and the test above measures that
+    the directory it named is not there -- not even the staging directory -- so
+    a console or a script that followed that path found nothing, and a reader
+    had to know which of the summary's keys to distrust. The other summary that
+    keeps nothing, ``configuration_failure``, already omits it.
+    """
+    module = launcher()
+    profile = _staged_launch(module, monkeypatch, tmp_path)
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-kept-nothing",
+                        "--check-only"]) == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["recorded"] is False
+    assert "launch" not in summary, summary.get("launch")
+    # Measured rather than assumed: the path it would have named is not there.
+    assert not (Path(profile["records_root"]) / "run-kept-nothing").exists()
+    # And every path this summary does name is one a reader can open.
+    assert Path(summary["snapshot"]).is_dir()
+
+
+def test_a_recorded_launch_names_its_launch_file_and_the_file_is_there(tmp_path, monkeypatch, capsys):
+    """The other half: the key is not gone, it moved to where it is true."""
+    module = launcher()
+    _staged_launch(module, monkeypatch, tmp_path, started=[])
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "run-kept-it"]) == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["recorded"] is True
+    assert Path(summary["launch"]).is_file()
+
+
 def test_a_real_launch_records_the_run_and_still_refuses_a_second_one(tmp_path, monkeypatch):
     module = launcher()
     started: list = []

@@ -1232,8 +1232,14 @@ def main(argv=None) -> int:
         with (stage / "check.log").open("w", encoding="utf-8") as log:
             checked = subprocess.run(shell + command + ["--check-plugins"], cwd=stage, env=env,
                                      stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        # No ``launch`` here. Only a recorded run has a launch.json, and this
+        # summary is also what --check-only and a failed check print: they keep
+        # nothing, as the record directory below is created only once a
+        # controller is about to start, so naming that path told a console and a
+        # script to follow a file that was never written. The other summary
+        # that keeps nothing, ``configuration_failure``, already omits it.
         summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
-                   "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
+                   "check_ok": checked.returncode == 0,
                    "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
                    "recorded": False, **storage, **caller, **waived}
         check_text = (stage / "check.log").read_text(encoding="utf-8", errors="replace")
@@ -1282,6 +1288,9 @@ def main(argv=None) -> int:
         launch_dir.mkdir(parents=True, exist_ok=False)
         for item in sorted(stage.iterdir()):
             item.replace(launch_dir / item.name)
+    # Named now that it is there, and in the same breath as the claim that
+    # this run was recorded.
+    summary["launch"] = str(launch_dir / "launch.json")
     summary["recorded"] = True
     with (launch_dir / "controller.log").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(shell + command, cwd=launch_dir, env=env, stdout=log,
