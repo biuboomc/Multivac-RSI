@@ -483,8 +483,10 @@ COMPARED_AGAINST = {
 #: way is the incident itself: the tools layer went missing between two builds and the comparison
 #: that would have shown it was never made.
 VERSIONS_THAT_MOVED = {
-    # Security updates that landed between the two builds, plus rsync, which only the newer of
-    # the two has at all.
+    # Security updates that landed between the two builds, rsync among them: both of these
+    # builds hold rsync, at deb13u1 and deb13u2, so it belongs here as a version move and not as
+    # something gained. It reads as an addition only against the intermediate build, which has no
+    # rsync at all -- which is the baseline ``THE_COMPARISON_NOT_USED`` below records.
     "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68": frozenset({
         ("libc-bin", "2.41-12+deb13u4", "2.41-12+deb13u5"),
         ("libc-dev-bin", "2.41-12+deb13u4", "2.41-12+deb13u5"),
@@ -530,6 +532,47 @@ CHECKS_NOT_RUN_AS_WRITTEN = {
 RECIPES_PINNING_ONLY_DIRECT_PACKAGES = {
     "docker/aisle_tasks/safety.Dockerfile": ("cloudpickle",),
 }
+#: The other half of the same comparison: which package names were there at all, and how many.
+#: ``(lost, gained, count before, count after)``, read from the same inventories as the moves.
+#:
+#: This is here because a row of ``VERSIONS_THAT_MOVED`` can only say that a version changed. A
+#: comparison in which a package appeared or vanished therefore renders as the empty set, which
+#: reads as "compared, and nothing moved" -- and that is not a corner case, it is this incident's
+#: own shape. Recording the counts beside the names is what makes "nothing moved" refutable: the
+#: rule below requires ``before - len(lost) + len(gained) == after``, so a set left empty while
+#: the count changed fails instead of passing quietly.
+#:
+#: These are operating-system packages. The platform package's own rename is a pip package and
+#: shows up in the pip inventory, not in this one, which is why nothing is lost or gained here.
+PACKAGES_THAT_CAME_AND_WENT = {
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68":
+        (frozenset(), frozenset(), 141, 141),
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95":
+        (frozenset(), frozenset(), 99, 99),
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560":
+        (frozenset(), frozenset(), 99, 99),
+}
+#: The comparison that was NOT the one used, kept as data because its shape is the whole argument
+#: for recording the counts. tasr26's recorded predecessor is the intermediate build, the one made
+#: on the runner that had lost the tools layer. Measured against it, the rebuild gains exactly the
+#: twelve archives that layer installs and moves no version whatsoever -- so read through
+#: ``VERSIONS_THAT_MOVED`` alone it is the empty set, and a whole missing layer renders as
+#: "nothing changed". The control test below asks the rule about this measurement rather than
+#: about a hypothetical one.
+THE_COMPARISON_NOT_USED = (
+    "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
+    frozenset(),
+    frozenset({"libcbor0.10", "libcom-err2", "libedit2", "libfido2-1", "libgssapi-krb5-2",
+               "libk5crypto3", "libkeyutils1", "libkrb5-3", "libkrb5support0", "libpopt0",
+               "openssh-client", "rsync"}),
+    129,
+    141,
+)
+#: Tracked configurations whose name marks them as an acceptance or smoke run, as the walk below
+#: reached them. A floor, not an exact count: the acceptance set is expected to grow, and a new
+#: configuration should be checked by the rule rather than fail it. The floor is here so that a
+#: filter which stops matching fails instead of passing by reading nothing.
+ACCEPTANCE_CONFIGURATIONS = 31
 #: What the walk below reached when those counts were measured. Exact, because the universe is
 #: the point: a filter that stops matching must fail here rather than pass by reading nothing.
 #: Change it on purpose, having looked at what appeared or went away.
@@ -718,6 +761,17 @@ RUNNER_REFERENCES, RUNNER_PAIRS, RECORDED_DIGESTS = 68, 49, 49
 #: that check over was missed, so a name with anything appended to it passed while still counting
 #: towards the floor above.
 UNPINNED_REFERENCES = 16
+
+
+def recipe_body(relative: str) -> str:
+    """A recipe with its comment lines dropped, so documentation cannot be read as an instruction.
+
+    The same three lines as ``body_of`` in :mod:`tests.test_dockerfile_build_arguments`, written
+    again rather than imported, because importing one test module into another ties their
+    collection together for the sake of three lines.
+    """
+    text = (ROOT / relative).read_text(encoding="utf-8")
+    return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
 
 
 def engine_binaries(harness: str) -> frozenset:
@@ -1386,12 +1440,100 @@ def test_the_unpinned_dependency_that_moved_is_still_unpinned_in_its_recipe():
     for relative, packages in sorted(RECIPES_PINNING_ONLY_DIRECT_PACKAGES.items()):
         recipe = ROOT / relative
         assert recipe.is_file(), "%s is recorded as a recipe and is not a file" % relative
-        text = recipe.read_text(encoding="utf-8")
+        body = recipe_body(relative)
         assert packages, "%s is recorded with no package" % relative
         for package in packages:
-            assert package not in text, (
-                "%s now names %s, so it no longer lets that dependency float: remove this entry"
-                % (relative, package))
+            assert package not in body, (
+                "%s now installs %s, so it no longer lets that dependency float: remove this "
+                "entry. A comment naming the package does not count -- comments are stripped "
+                "before this check, because explaining why a dependency is left unpinned is "
+                "exactly what a reader of this record would add." % (relative, package))
             assert package in moved_anywhere, (
                 "%s is recorded as the unpinned dependency that moved, but no rebuild records it "
                 "moving. Record the move, or drop the claim." % package)
+
+
+def test_a_comparison_that_moved_nothing_still_accounts_for_the_package_count():
+    """A version move is not the only thing a rebuild can do, and the record has to say so.
+
+    ``VERSIONS_THAT_MOVED`` can only express that a version changed. Left on its own it reports a
+    comparison in which twelve packages appeared as the empty set, which is indistinguishable from
+    a comparison in which nothing happened -- and "a layer silently stopped being installed" is
+    precisely the first of those two. So the counts are recorded as well, and they have to add up.
+    """
+    assert set(PACKAGES_THAT_CAME_AND_WENT) == REBUILT_ON_THE_RUNNER, (
+        "rebuilt with no package accounting: %r; accounted for but not a rebuild here: %r"
+        % (sorted(d[:12] for d in REBUILT_ON_THE_RUNNER - set(PACKAGES_THAT_CAME_AND_WENT)),
+           sorted(d[:12] for d in set(PACKAGES_THAT_CAME_AND_WENT) - REBUILT_ON_THE_RUNNER)))
+    for digest, row in sorted(PACKAGES_THAT_CAME_AND_WENT.items()):
+        lost, gained, before, after = row
+        assert before - len(lost) + len(gained) == after, (
+            "%s...: %d packages before, %d after, %d lost and %d gained -- that does not add up, "
+            "so either a name is missing from one of the two sets or a count is wrong. A package "
+            "that stopped being installed must appear in `lost`; it cannot be left implicit."
+            % (digest[:12], before, after, len(lost), len(gained)))
+        moved = {name for name, _came_from, _went_to in VERSIONS_THAT_MOVED[digest]}
+        assert not (moved & lost), (
+            "%s...: %r are recorded as moving version and as lost. A version moved means the "
+            "package is in both images." % (digest[:12], sorted(moved & lost)))
+        assert not (moved & gained), (
+            "%s...: %r are recorded as moving version and as gained. A version moved means the "
+            "package is in both images; a package that is only in the new one was gained."
+            % (digest[:12], sorted(moved & gained)))
+
+
+def test_the_comparison_that_was_not_used_is_why_the_count_is_recorded():
+    """The arms disagree, and the one that fails is a measurement rather than an invention.
+
+    This is the comparison against tasr26's recorded predecessor. It is the shape the rule above
+    exists for: nothing moved, and twelve packages appeared.
+    """
+    digest, lost, gained, before, after = THE_COMPARISON_NOT_USED
+    assert digest in SUPERSEDED_SOLVERS_EVER
+    assert digest not in REBUILT_ON_THE_RUNNER
+    # It is a predecessor on record, and it is not the baseline anything was compared against --
+    # which is the fact the whole correction was about.
+    assert digest in {old for old, _new, _count in SOLVER_REPLACEMENTS.values()}
+    assert digest not in set(COMPARED_AGAINST.values())
+    # Through the move table alone, this comparison and "nothing happened" are the same answer.
+    assert not lost
+    assert len(gained) == 12
+    assert before != after
+    assert before - len(lost) + len(gained) == after
+    # And this is the falsifier: with the sets emptied, as the move table alone would leave them,
+    # the arithmetic refuses the row instead of accepting it.
+    assert before - 0 + 0 != after, (
+        "the counts no longer distinguish this comparison from one in which nothing changed, "
+        "which is the only reason they are recorded")
+
+
+def test_no_acceptance_configuration_leases_an_image_that_still_lacks_the_tools():
+    """The partition says a rebuild must be classified. It does not say where a known-bad one
+    may be used.
+
+    Five solver images are recorded as still built on the runner without ssh, ssh-keygen or
+    rsync. They were left for after the acceptance set, which is only safe while the acceptance
+    set does not reach them. That is true today and nothing says it has to stay true, so this
+    says it.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    files = sorted(filter(None, listing.stdout.split("\0")))
+    # The whole path, not the basename: a configuration can be marked as part of an acceptance
+    # run by the directory holding it, and fourteen of these are. Matching the basename alone
+    # read seventeen files where the count was measured over thirty-one, which the floor caught.
+    acceptance = [name for name in files if "accept" in name or "smoke" in name]
+    assert len(acceptance) >= ACCEPTANCE_CONFIGURATIONS, (
+        "%d configurations look like acceptance or smoke runs, fewer than the %d this was "
+        "measured against: a filter that stops matching must fail here rather than pass by "
+        "reading nothing" % (len(acceptance), ACCEPTANCE_CONFIGURATIONS))
+    offending = {}
+    for relative in acceptance:
+        body = (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+        for digest in STILL_BUILT_WITHOUT_THE_TOOLS:
+            if digest in body:
+                offending.setdefault(digest[:12], []).append(relative)
+    assert not offending, (
+        "an acceptance or smoke configuration leases an image that cannot exec ssh: %r. Either "
+        "rebuild that image on the runner carrying the tools layer and move it out of "
+        "STILL_BUILT_WITHOUT_THE_TOOLS, or take it out of the run." % offending)

@@ -260,3 +260,42 @@ def test_each_cpu_task_image_documents_the_predefined_way_of_reaching_a_mirror()
             "%s does not show the predefined proxy arguments in its build command" % path.name)
         assert not re.search(r"--build-arg\s+[A-Za-z_]*PROXY", header), (
             "%s documents a proxy build argument of its own" % path.name)
+
+
+#: The tools layer's own gate. ``Dockerfile.tools`` installs the three clients that
+#: ``multivac-rsi ssh`` and ``multivac-rsi layer ssh`` exec, and verifies them on the last line so
+#: that neither of its two paths can produce a runner without them. Named here because nothing in
+#: this repository read that line: four runner builds in a row were pushed without the layer, and
+#: an Agent in a two-layer run found out by exec'ing a file that was not there. It is also the
+#: whole mechanism behind one row of the table in ``docs/AGENT_RUNNER_IMAGE.md``, which would
+#: become false the day somebody deleted the line, with every test still green.
+TOOLS_RECIPE = "docker/agent-runner/Dockerfile.tools"
+TOOLS_VERIFIED = ("ssh", "ssh-keygen", "rsync")
+
+
+def test_the_tools_recipe_verifies_what_it_installed_whichever_path_it_took():
+    assert TOOLS_RECIPE in tracked_dockerfiles(), (
+        "%s is not a tracked Dockerfile any more: this rule is about that file, so move it or "
+        "drop it on purpose" % TOOLS_RECIPE)
+    body = body_of(TOOLS_RECIPE)
+    assert "command -v" in body, (
+        "%s no longer verifies anything it installed. That check is why a build with no ssh in it "
+        "fails instead of being pushed and discovered by an Agent." % TOOLS_RECIPE)
+    for tool in TOOLS_VERIFIED:
+        assert tool in body, "%s does not name %s any more" % (TOOLS_RECIPE, tool)
+    # Both paths must reach it: the check comes after the branch closes, not inside one arm.
+    assert "OFFLINE" in body, "%s no longer has the offline path" % TOOLS_RECIPE
+    # `fi` as a token rather than as a substring: a word containing those two letters further
+    # down the body ("verify", "Dockerfile") would otherwise move this anchor, and the check
+    # would quietly stop being about where the branch closes.
+    branches = [match.end() for match in re.finditer(r"(?m)^\s*fi\b", body)]
+    assert branches, (
+        "%s no longer closes a shell branch, so there is no 'after the branch' to be in"
+        % TOOLS_RECIPE)
+    verified = body.rfind("command -v")
+    assert verified > branches[-1], (
+        "%s verifies its tools inside one branch of the OFFLINE test rather than after it, so the "
+        "other branch can produce a runner with no ssh in it" % TOOLS_RECIPE)
+    # And each path must actually install something, or the check is the only thing left.
+    assert "apt-get install" in body, "%s no longer installs anything with apt" % TOOLS_RECIPE
+    assert "dpkg -i" in body, "%s no longer installs the pre-fetched archives" % TOOLS_RECIPE
