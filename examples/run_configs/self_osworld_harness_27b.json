@@ -289,8 +289,8 @@
       },
       "final": {
         "candidates": [
-          "selected",
-          "generation_harness"
+          "generation_harness",
+          "selected"
         ],
         "target": {
           "split": "domains_n3_v1",
