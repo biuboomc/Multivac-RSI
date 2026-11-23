@@ -194,6 +194,7 @@
       },
       "overrides": {
         "lease_images": {
+          "env": "{site:aisle_safety_image}",
           "worker": "{site:aisle_safety_image}"
         },
         "budget": {
