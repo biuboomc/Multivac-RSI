@@ -18,13 +18,12 @@
 # archive and not one package. There the archives are fetched one URL at a time,
 # each checked against the size and hash apt itself declared, and left in
 # docker/cpu_tasks/offline-packages; this branch installs from that directory
-# and runs no apt at all:
+# and runs no apt at all. It is the command above with one argument added:
 #
-#   sudo docker build -f docker/cpu_tasks/tasr26.Dockerfile \
-#     --build-arg BASE=<registry>/rsiplat-agent-runner@sha256:<digest> \
-#     --build-arg http_proxy=<proxy> --build-arg https_proxy=<proxy> \
-#     --build-arg OFFLINE=1 \
-#     -t <registry>/multivac-rsi-cpu-tasr26:<tag> docker/cpu_tasks
+#     --build-arg OFFLINE=1
+#
+# and the command is not restated here on purpose: a second copy of it is a
+# second place to keep the base image's name correct.
 #
 # It covers apt and nothing else, and still passes the proxy, because pip is
 # still reached over the network on both paths. The fault that was measured is in
