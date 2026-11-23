@@ -161,23 +161,26 @@ def test_the_gate_wait_has_its_own_key_and_falls_back_to_the_references(tmp_path
     ``loop.gate_timeout_s``, and a loop that does not declare one gets exactly
     what every run so far got -- the reference's number.
     """
-    from dataclasses import replace
     from test_loop_host import launch_config
 
     noop = {"name": "noop", "plugin": "noop = package:ops.py:noop"}
-    config = launch_config(tmp_path, monkeypatch, {"loop": {
+    # setup_config creates <root>/package without parents, so each root exists first.
+    for name in ("undeclared", "declared"):
+        (tmp_path / name).mkdir()
+    config = launch_config(tmp_path / "undeclared", monkeypatch, {"loop": {
         "schema_version": "multivac_rsi.loop_structure.v1",
         "reference_timeout_s": 7200,
         "positions": {"change": [dict(noop)]}}})
     assert config.loop_gate_timeout_s() == 7200.0, "undeclared: the reference's number"
 
-    # Set on the loop mapping directly, because the loader cannot admit the key
-    # yet: admitting one means popping and validating it in ``RunConfig.load``
-    # and popping it again in ``loop_structure``, and another batch owns those
-    # sites. Until then this is how a declared value reads.
-    declared = replace(config, loop={**dict(config.loop), "gate_timeout_s": 900})
+    declared = launch_config(tmp_path / "declared", monkeypatch, {"loop": {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "reference_timeout_s": 7200, "gate_timeout_s": 900,
+        "positions": {"change": [dict(noop)]}}})
     assert declared.loop_gate_timeout_s() == 900.0
     assert declared.loop_reference_timeout_s() == 7200.0, "the two are separate numbers now"
+    # It is the loop's configuration, not part of its structure.
+    assert "gate_timeout_s" not in declared.loop_structure().to_dict()
 
 
 def test_the_gate_names_its_own_deadline_rather_than_the_references():
@@ -213,6 +216,54 @@ def test_the_run_record_says_what_bounded_each_wait(tmp_path, monkeypatch):
     assert started[0]["reference_timeout_s"] == 7200.0
     assert started[0]["gate_timeout_s"] == 7200.0
     assert started[0]["gate_timeout_from"] == "loop.reference_timeout_s"
+
+
+def test_a_run_that_declares_the_gate_wait_hands_it_to_the_gate(tmp_path, monkeypatch):
+    """Declared in the configuration, in a real run, at the real call site.
+
+    The unit answer is not the claim: what matters is that the number a loop
+    declares is the number the framework-owned evaluation is given, and that a
+    reader of the run can tell which key it came from.
+    """
+    from multivac_rsi import loop_host
+    from multivac_rsi.run_config import run_from_config
+    from test_loop_host import launch_config
+
+    config = launch_config(tmp_path, monkeypatch, {"loop": {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "reference_timeout_s": 7200, "gate_timeout_s": 900,
+        "positions": {"change": [{"name": "mutate",
+                                  "plugin": "mutate = package:ops.py:mutate",
+                                  "outputs": ["candidate"]}]}}})
+    waits = []
+    waited = loop_host.candidate_evaluated
+
+    def watch(broker, journal, submission, *, step_id, timeout_s):
+        waits.append(timeout_s)
+        return waited(broker, journal, submission, step_id=step_id, timeout_s=timeout_s)
+
+    monkeypatch.setattr(loop_host, "candidate_evaluated", watch)
+    assert run_from_config(config)["ok"] is True
+    assert waits == [900.0], "the gate waited on %s" % waits
+
+    rows = [json.loads(line) for line in (config.run_dir / "monitor_trajectory.jsonl")
+            .read_text(encoding="utf-8").splitlines()]
+    started = [row for row in rows if row["event"] == "loop_started"]
+    assert started[0]["gate_timeout_s"] == 900.0
+    assert started[0]["reference_timeout_s"] == 7200.0
+    assert started[0]["gate_timeout_from"] == "loop.gate_timeout_s"
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, "900"])
+def test_a_bad_gate_timeout_is_refused_when_the_config_loads(tmp_path, monkeypatch, bad):
+    from test_loop_host import launch_config
+
+    with pytest.raises(ValueError, match="loop.gate_timeout_s"):
+        launch_config(tmp_path, monkeypatch, {"loop": {
+            "schema_version": "multivac_rsi.loop_structure.v1",
+            "gate_timeout_s": bad,
+            "positions": {"change": [{"name": "noop",
+                                      "plugin": "noop = package:ops.py:noop"}]}}})
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, "7200"])

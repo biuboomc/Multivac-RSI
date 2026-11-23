@@ -366,6 +366,15 @@ class RunConfig:
                         or not isinstance(loop_reference_timeout, (int, float))
                         or loop_reference_timeout <= 0):
                     raise ValueError("loop.reference_timeout_s must be a positive number")
+            # How long the loop waits for one gate evaluation of a candidate,
+            # which is not the same measurement as the reference's and is not
+            # the same number (RunConfig.loop_gate_timeout_s).
+            loop_gate_timeout = declared_loop.pop("gate_timeout_s", None)
+            if loop_gate_timeout is not None:
+                if (isinstance(loop_gate_timeout, bool)
+                        or not isinstance(loop_gate_timeout, (int, float))
+                        or loop_gate_timeout <= 0):
+                    raise ValueError("loop.gate_timeout_s must be a positive number")
             # When the loop stops because the run's wall budget is nearly
             # spent, rather than because the research ended. Expressed in the
             # budget's own meter: the number is compared against
@@ -474,6 +483,8 @@ class RunConfig:
                 loop["selection"] = loop_selection
             if loop_reference_timeout is not None:
                 loop["reference_timeout_s"] = float(loop_reference_timeout)
+            if loop_gate_timeout is not None:
+                loop["gate_timeout_s"] = float(loop_gate_timeout)
             if loop_deadline is not None:
                 loop["deadline"] = {"remaining_wall_s": float(loop_deadline["remaining_wall_s"])}
             if loop_session is not None:
@@ -729,6 +740,7 @@ class RunConfig:
         declared.pop("rounds", None)
         declared.pop("driver", None)
         declared.pop("reference_timeout_s", None)
+        declared.pop("gate_timeout_s", None)
         declared.pop("deadline", None)
         declared.pop("selection", None)
         declared.pop("session_positions", None)
@@ -812,13 +824,11 @@ class RunConfig:
         Declared as ``loop.gate_timeout_s``, and when it is not declared the
         reference's number is used, which is exactly what every run so far got.
 
-        **Not yet declarable.** The loader is what admits a key under ``loop``
-        (``RunConfig.load``: pop and validate beside ``reference_timeout_s``,
-        carry it into ``loop``, and pop it again in ``loop_structure`` before
-        the structure is parsed -- ``parse_declared_loop`` refuses anything it
-        does not read, "loop structure declares what nothing reads"). Those
-        three sites are being edited by another batch, so this reads the key and
-        falls back, and a configuration that declares it is still refused today.
+        Admitted by the loader at the three sites every key under ``loop``
+        needs: popped and validated in :meth:`load`, carried into ``loop``
+        there, and popped again in :meth:`loop_structure` before the structure
+        is parsed -- ``parse_declared_loop`` refuses anything it does not read
+        ("loop structure declares what nothing reads").
         """
         if not self.loop:
             return self.loop_reference_timeout_s()
