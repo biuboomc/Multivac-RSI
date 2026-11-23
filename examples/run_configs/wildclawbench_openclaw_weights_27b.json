@@ -142,7 +142,6 @@
               "HF_HOME": "/tmp/multivac-rsi-hf-cache",
               "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
               "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
-              "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
               "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }
