@@ -2771,6 +2771,43 @@ class EvalBroker:
             candidate_fingerprint=str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
         )
 
+    def _refuse_unmeasured_round(self, receipt: Any) -> None:
+        """Refuse to complete a candidate round in which no unit was measured.
+
+        The evaluation's outcome record (``multivac_rsi.outcome_classes``) is
+        the one place a plugin says, per unit, whether anything was measured.
+        When it says every unit ended in ``error``, the receipt's metrics are
+        the defaults of units that never ran: in the OSWorld acceptance smoke
+        of 2026-11-23 ten tasks each had their first model request refused,
+        the receipt read ``overall_score 0.0`` (with ``agent_error_rate 1.0``,
+        which nothing reads), and the round was completed, counted as an
+        attempt and handed to the layer above, which committed a change on it.
+
+        Raised as an evaluator failure, so it goes where every failed
+        evaluation goes: written beside the receipt
+        (``finalization_error.json``), never into ``_history`` -- so it counts
+        towards neither ``min_attempts`` nor ``max_attempts``, opens no layer
+        boundary, and the same candidate may be submitted again. Only this
+        condition: one measured unit, a ``timeout``, a missing or malformed
+        record all leave the round as it was. A reference evaluation and a
+        final protocol's measurement are not judged here.
+        """
+        if self.final_protocol:
+            return
+        from multivac_rsi import outcome_classes
+        metadata = receipt.get("metadata") if isinstance(receipt, Mapping) else getattr(receipt, "metadata", None)
+        try:
+            record = outcome_classes.read(metadata)
+        except outcome_classes.OutcomeClassError:
+            return
+        if record is None or not record["items"] or record["counts"][outcome_classes.ERROR] != record["items"]:
+            return
+        raise EvalBrokerError(
+            "this round was not measured: all %d of its units ended in error (outcome class 'error' in "
+            "the receipt's outcome record), so its metrics measure no unit; the round is not completed "
+            "and not counted as an attempt. Fix what made the units fail and submit again"
+            % record["items"], "runtime")
+
     def _certify_round(self, record: SubmitRecord, projected: Mapping[str, Any], *,
                        minimize: bool) -> None:
         """Certify this round's score against the declared stop threshold.
@@ -2924,7 +2961,9 @@ class EvalBroker:
                             self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])
                         else:
-                            self._complete_record(entry["record"], self._adapter_metrics(receipt, candidate_sha256=expected_digest))
+                            metrics = self._adapter_metrics(receipt, candidate_sha256=expected_digest)
+                            self._refuse_unmeasured_round(receipt)
+                            self._complete_record(entry["record"], metrics)
                             self._note_reference_identity(entry["record"], receipt)
                     except EvaluationProjectionError as exc:
                         entry["error"] = str(exc)

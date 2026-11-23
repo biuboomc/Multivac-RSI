@@ -35,6 +35,11 @@ gates, promotion and relative gaps are computed exactly as before and never
 read it, and the Agent's feedback projection does not carry it. A receipt
 without the record is ``unclassified``: readers say so instead of inferring
 classes from scores.
+
+One reader acts on it, and on one condition only: a candidate round whose
+record says *every* item is ``error`` measured nothing, and the Broker does
+not complete it (``EvalBroker._refuse_unmeasured_round``). Its metrics are
+still not changed.
 """
 
 from __future__ import annotations
