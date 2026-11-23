@@ -135,6 +135,52 @@ def head_commit() -> str:
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+def uncommitted_paths() -> list[str]:
+    """Paths in the checkout that differ from the commit a launch archives.
+
+    A snapshot is ``git archive HEAD``, so an edit that was never committed is
+    not in the tree the controller runs, and nothing said so: the launch
+    reported the commit it archived and ran happily, and the operator who had
+    just changed a plugin, an example or a fragment got a run of the code
+    without their change in it. Untracked files are included, because a new
+    plugin or example that was written and not added is exactly that case and
+    does the same thing to a run.
+
+    Ignored files are not: build output such as ``src/<name>.egg-info`` is
+    expected to be there and is generated into the snapshot anyway.
+
+    ``--untracked-files=all`` rather than the default: the default collapses an
+    untracked directory to its name, and ``examples/`` does not tell an
+    operator which example is missing from the run. The refusal shows the first
+    twenty and counts the rest, so a large directory is still readable.
+    """
+    listing = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "-z",
+                              "--untracked-files=all"],
+                             check=True, capture_output=True, text=True).stdout
+    paths: list[str] = []
+    second_half_of_a_rename = False
+    for record in (item for item in listing.split("\0") if item):
+        if second_half_of_a_rename:  # "R  <new>\0<old>": one entry, two records
+            second_half_of_a_rename = False
+            continue
+        status, path = record[:2], record[3:]
+        if path:
+            paths.append(path)
+        second_half_of_a_rename = status[0] in "RC"
+    return sorted(paths)
+
+
+def refuse_uncommitted(paths: list[str], *, shown: int = 20) -> None:
+    """Refuse a launch whose checkout is not the commit it would archive."""
+    listed = "\n".join(f"  {path}" for path in paths[:shown])
+    more = f"\n  ... and {len(paths) - shown} more" if len(paths) > shown else ""
+    raise SystemExit(
+        f"{len(paths)} path(s) in this checkout differ from HEAD, and a snapshot is an archive of "
+        f"HEAD, so a run started now would not contain them:\n{listed}{more}\n"
+        "Commit what the run needs, or pass --allow-uncommitted to launch the committed tree "
+        "deliberately (the list is then recorded beside the launch).")
+
+
 def _remove_our_archiving_directory(staging: Path) -> None:
     """Remove a directory this launch built, read-only bits and all."""
     if not staging.name.startswith(ARCHIVING_PREFIX):  # never anything else
@@ -844,6 +890,10 @@ def main(argv=None) -> int:
                         help="examples/config_fragments/<name>.json merged into the config, in order; "
                              "{config_dir} in a fragment is the example's folder")
     parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
+    parser.add_argument("--allow-uncommitted", action="store_true",
+                        help="launch although the checkout differs from HEAD; a snapshot is an "
+                             "archive of HEAD, so the differing paths are not in the run, and the "
+                             "list of them is recorded in launch_inputs.json beside the launch")
     # One pair of flags over one default (PROBE_DRIVER_BY_DEFAULT), so the
     # choice is a one-line change and neither spelling ever stops working.
     parser.add_argument("--probe-driver", dest="probe_driver", action="store_true",
@@ -880,6 +930,12 @@ def main(argv=None) -> int:
     # knowable at the start. The record directory is still claimed exclusively
     # further down, which is what separates two launches racing for one id.
     refuse_taken_name(site, args.run_id)
+    # Also before the archive, and for the same reason: if the tree that would
+    # be archived is not the tree the operator is looking at, that is knowable
+    # now and it changes what the run is.
+    uncommitted = uncommitted_paths()
+    if uncommitted and not args.allow_uncommitted:
+        refuse_uncommitted(uncommitted)
     snap, commit = snapshot(site)
     try:
         config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch,
@@ -923,11 +979,17 @@ def main(argv=None) -> int:
             (stage / CALLER_CONFIG_FILE).write_text(caller_text, encoding="utf-8")
             caller = {"config": CALLER_CONFIG_FILE,
                       "config_sha256": hashlib.sha256(caller_text.encode("utf-8")).hexdigest()}
+        # What the run was launched over, when it was launched over something.
+        # It belongs here and not in launch.json: launch.json is the run config
+        # and ``run_config`` refuses a top-level field it does not know, and
+        # this is provenance of the launch rather than a task setting.
+        waived = ({"uncommitted_allowed": True, "uncommitted_paths": uncommitted}
+                  if uncommitted and args.allow_uncommitted else {})
         (stage / "launch_inputs.json").write_text(json.dumps({
             "schema_version": "multivac_rsi.launch_inputs.v1", "run_id": args.run_id,
             "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
             "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
-            "site": str(args.site), **caller,
+            "site": str(args.site), **caller, **waived,
         }, indent=2) + "\n", encoding="utf-8")
         with (stage / "check.log").open("w", encoding="utf-8") as log:
             checked = subprocess.run(shell + command + ["--check-plugins"], cwd=stage, env=env,
@@ -935,7 +997,7 @@ def main(argv=None) -> int:
         summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
                    "launch": str(launch_dir / "launch.json"), "check_ok": checked.returncode == 0,
                    "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
-                   "recorded": False, **storage, **caller}
+                   "recorded": False, **storage, **caller, **waived}
         check_text = (stage / "check.log").read_text(encoding="utf-8", errors="replace")
         warnings = check_warnings(check_text)
         if warnings:

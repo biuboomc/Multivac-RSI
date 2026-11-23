@@ -515,13 +515,23 @@ def test_a_site_may_record_where_a_browser_reaches_its_ports(tmp_path):
             module.load_site(path)
 
 
-def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None):
-    """main() without a git archive, a plugin check or a controller."""
+def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None, uncommitted=None):
+    """main() without a git archive, a plugin check or a controller.
+
+    ``uncommitted``: ``None`` reports a clean checkout (the tests run in
+    somebody's working tree, and a launch refuses one that differs from HEAD,
+    so the default keeps a test measuring what it is about); a list reports
+    those paths; ``False`` leaves the real reading in place, for a test that
+    wants it.
+    """
     # No storage section: a tmp_path runs root is never above a deployment's floor.
     profile = {name: value for name, value in site(tmp_path).items() if name != "storage"}
     (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(module, "load_site", lambda path: profile)
     monkeypatch.setattr(module, "snapshot", lambda given: (ROOT, "0000000"))
+    if uncommitted is not False:
+        monkeypatch.setattr(module, "uncommitted_paths", lambda: list(uncommitted or []),
+                            raising=False)
     # The profile this launch was given is passed down now (MULTIVAC_RSI_SITE_PROFILE),
     # so the stub takes it too.
     monkeypatch.setattr(module, "controller_env", lambda given, snap, run_id, profile=None: {})
@@ -532,14 +542,32 @@ def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None):
     class _Started:
         pid = 4242
 
+    real_run = module.subprocess.run
+
     def check(argv, **kwargs):
+        # Only the controller's own check is stubbed. The launcher runs other
+        # commands through subprocess.run -- git, chmod -- and a stub that
+        # answered those too would make a test of them a test of itself.
+        if "--check-plugins" not in argv:
+            return real_run(argv, **kwargs)
         Path(kwargs["cwd"], "check.log")  # the caller opened it; the check writes nothing here
         return _Checked()
 
+    real_popen = module.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        # Likewise: ``git archive`` goes through Popen too, and these two
+        # attributes are the real subprocess module's, so a stub that answered
+        # everything would stub the launcher's other commands as well.
+        argv = list(args[0] if args else kwargs.get("args") or [])
+        if "multivac_rsi.run_config" not in argv:
+            return real_popen(*args, **kwargs)
+        if started is not None:
+            started.append(kwargs)
+        return _Started()
+
     monkeypatch.setattr(module.subprocess, "run", check)
-    monkeypatch.setattr(module.subprocess, "Popen",
-                        lambda *args, **kwargs: (started.append(kwargs) if started is not None else None)
-                        or _Started())
+    monkeypatch.setattr(module.subprocess, "Popen", popen)
     return profile
 
 
@@ -871,3 +899,83 @@ def test_a_run_id_already_taken_is_refused_before_the_tree_is_archived(tmp_path,
     with pytest.raises(SystemExit, match="a run directory of that run id already exists"):
         module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "taken-b"])
     assert archived == []
+
+
+# ------------------------------------------- an uncommitted edit is not in the run
+def test_a_checkout_that_differs_from_head_is_listed_and_refused(tmp_path, monkeypatch):
+    """A snapshot is an archive of HEAD, so an uncommitted edit is not in the run.
+
+    Nothing said so. The launch reported the commit it had archived and started
+    a controller on it, and an operator who had just changed a plugin, an
+    example or a fragment got a run of the code without their change -- which
+    reads as the change having had no effect. The checkout here is a real dirty
+    repository rather than a stub, so what this measures is a launch over one.
+    """
+    module = launcher()
+    archived = []
+    _staged_launch(module, monkeypatch, tmp_path, uncommitted=False)
+    monkeypatch.setattr(module, "snapshot", lambda given: archived.append(given) or (ROOT, "0000000"))
+    repo, _commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    (repo / "examples").mkdir()
+    (repo / "examples/edited.json").write_text("{}", encoding="utf-8")  # written, never added
+
+    with pytest.raises(SystemExit) as refused:
+        module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "dirty-a"])
+    text = str(refused.value)
+    assert "examples/edited.json" in text and "--allow-uncommitted" in text
+    # Refused before the tree is archived: the archive would be of the wrong tree.
+    assert archived == []
+
+
+def test_a_launch_waved_through_records_what_it_was_launched_over(tmp_path, monkeypatch, capsys):
+    """The waiver is legitimate; leaving no trace of it is not."""
+    module = launcher()
+    profile = _staged_launch(module, monkeypatch, tmp_path, uncommitted=False)
+    repo, _commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    (repo / "examples").mkdir()
+    (repo / "examples/edited.json").write_text("{}", encoding="utf-8")
+
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "dirty-b",
+                        "--allow-uncommitted"]) == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["uncommitted_allowed"] is True
+    assert summary["uncommitted_paths"] == ["examples/edited.json"]
+    inputs = json.loads((Path(profile["records_root"]) / "dirty-b/launch_inputs.json")
+                        .read_text(encoding="utf-8"))
+    assert inputs["uncommitted_allowed"] is True
+    assert inputs["uncommitted_paths"] == ["examples/edited.json"]
+    # A clean launch says nothing about it, so the key means what it says.
+    (repo / "examples/edited.json").unlink()
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "clean-b"]) == 0
+    clean = json.loads((Path(profile["records_root"]) / "clean-b/launch_inputs.json")
+                       .read_text(encoding="utf-8"))
+    assert "uncommitted_paths" not in clean and "uncommitted_allowed" not in clean
+
+
+def test_what_counts_as_uncommitted_is_what_git_status_names(tmp_path, monkeypatch):
+    """Tracked edits, staged ones, untracked files; renames once; never ignored build output."""
+    import subprocess
+    module = launcher()
+    repo, _commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    assert module.uncommitted_paths() == []
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+
+    (repo / ".gitignore").write_text("build-output/\n", encoding="utf-8")
+    git("add", ".gitignore")
+    git("-c", "commit.gpgsign=false", "commit", "-qm", "ignore")
+    (repo / "pyproject.toml").write_text(
+        (repo / "pyproject.toml").read_text(encoding="utf-8") + "\n", encoding="utf-8")  # tracked edit
+    (repo / "untracked.py").write_text("", encoding="utf-8")                              # never added
+    (repo / "staged.py").write_text("", encoding="utf-8")
+    git("add", "staged.py")                                                                # staged
+    git("mv", "src/snapfx/__init__.py", "src/snapfx/start.py")                             # renamed
+    (repo / "build-output").mkdir()
+    (repo / "build-output/generated.txt").write_text("", encoding="utf-8")                 # ignored
+
+    assert module.uncommitted_paths() == ["pyproject.toml", "src/snapfx/start.py",
+                                          "staged.py", "untracked.py"]

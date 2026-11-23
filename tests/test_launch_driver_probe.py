@@ -121,10 +121,26 @@ def _staged(module, monkeypatch, tmp_path, *, gateway_url, key=PROBE_KEY, starte
     class _Started:
         pid = 4242
 
-    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kwargs: _Checked())
-    monkeypatch.setattr(module.subprocess, "Popen",
-                        lambda *args, **kwargs: (started.append(kwargs) if started is not None else None)
-                        or _Started())
+    real_run, real_popen = module.subprocess.run, module.subprocess.Popen
+
+    def run(argv, **kwargs):
+        # Only the controller's own check is stubbed. The launcher runs git
+        # through these same two attributes (it reads the commit and whether
+        # the checkout differs from it), and a stub that answered everything
+        # would stand in for those readings as well.
+        return _Checked() if "--check-plugins" in list(argv) else real_run(argv, **kwargs)
+
+    def popen(*args, **kwargs):
+        argv = list(args[0] if args else kwargs.get("args") or [])
+        if "multivac_rsi.run_config" not in argv:
+            return real_popen(*args, **kwargs)
+        if started is not None:
+            started.append(kwargs)
+        return _Started()
+
+    monkeypatch.setattr(module, "uncommitted_paths", lambda: [], raising=False)
+    monkeypatch.setattr(module.subprocess, "run", run)
+    monkeypatch.setattr(module.subprocess, "Popen", popen)
     return profile
 
 
