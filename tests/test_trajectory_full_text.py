@@ -105,10 +105,15 @@ def test_ordinary_words_holding_sk_are_kept_and_real_secret_values_are_redacted(
     assert short["declared"] == "fixed task-07 with " + failure_text.REDACTED and FULL_TEXT_KEY not in short
 
 
-def test_other_fields_keep_the_marker_rule_they_had(tmp_path):
+def test_other_fields_hide_credentials_by_shape_and_keep_words(tmp_path):
+    # Audit 二.28: these fields were cut at any "sk-" or "bearer " (task-07 became "ta…").
+    # A credential is now hidden where it stands; a word that holds "sk-" is kept.
     journal = TrajectoryJournal(tmp_path / "monitor_trajectory.jsonl", render_md=False)
-    row = journal.append("worker", error="request failed with bearer abc.def", path="task-07/answer")
-    assert "bearer" not in row["error"] and row["path"] == "ta…"
+    token = "Zq7mR2xW9kLp4NvB8cTy3HdF6gJs1QeU"
+    row = journal.append("worker", error="request failed with bearer " + token + " for task-07",
+                         path="task-07/answer")
+    assert token not in row["error"] and row["error"].endswith("for task-07")
+    assert row["path"] == "task-07/answer"
 
 
 def test_a_caller_cannot_pass_the_pointer_field_itself(tmp_path):
