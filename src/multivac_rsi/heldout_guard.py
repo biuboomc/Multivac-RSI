@@ -121,6 +121,28 @@ def record_fingerprints(run_dir, instances, *, tolerance=DEFAULT_TOLERANCE, sour
     return path
 
 
+#: What this check compares, said in the records it appears in. A pass is "no
+#: recorded fingerprint appears in these bytes", which is not "this data carries
+#: no held-out content": the comparison is against the submitted snapshot's raw
+#: bytes, so held-out material that was compressed, tokenised, re-encoded,
+#: translated or paraphrased on its way into the data is not seen.
+#: Both sentences are recorded in the run's journal, whose rows cut a field at
+#: 240 characters -- a record that explains itself only up to the cut explains
+#: nothing -- so they are written to fit.
+COMPARES = ("raw bytes of the submitted snapshot against the recorded fingerprints; material "
+            "compressed, tokenised, re-encoded or reworded on the way in is not seen, so no "
+            "match is not evidence that the data carries no held-out content")
+
+#: Why no check was performed, when none was. The record is written by the
+#: evaluation plugin that froze the splits (:func:`record_fingerprints`), and
+#: only plugins which do that have a guard to load: for a task whose evaluation
+#: records no fingerprints there is nothing to check against, and that is the
+#: state every weights task was in -- unchecked, and saying nothing about it.
+NO_RECORD = ("held-out check not performed: no fingerprint record was loaded for this run. An "
+             "evaluation plugin writes one when it freezes its splits; an evaluation that "
+             "writes none leaves training unchecked, which is not the same as clean")
+
+
 class HeldOutGuard:
     """Refuse training data that carries any recorded held-out fingerprint."""
 
@@ -151,7 +173,10 @@ class HeldOutGuard:
 
     def describe(self) -> dict:
         return {"held_out_instances": len(self.instances), "record_sha256": self.digest,
-                "checks": ["strings", "numbers", "files", "base64_probes"]}
+                "checks": ["strings", "numbers", "files", "base64_probes"],
+                # Said wherever this is reported, so that a pass is not read as
+                # a statement about the data that it is not.
+                "compares": COMPARES}
 
     def check(self, root) -> None:
         """Raise :class:`HeldOutLeak` on the first data file under ``root`` that matches."""

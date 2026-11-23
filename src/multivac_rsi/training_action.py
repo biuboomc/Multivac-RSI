@@ -38,6 +38,12 @@ def _digest(value):
 FAILURE_FEEDBACK=('code','stderr_tail')
 
 
+def _heldout_no_record() -> str:
+    """Why no held-out check was performed (``multivac_rsi.heldout_guard.NO_RECORD``)."""
+    from multivac_rsi.heldout_guard import NO_RECORD
+    return NO_RECORD
+
+
 class TrainingAction:
     def __init__(self,*,adapter,adapters=None,service,artifacts,model,policy,policies=None,workroot,run_dir,journal,startup_authority,
                  data_roots=('data',),fixed_inputs=None,max_data_bytes=268435456,
@@ -280,8 +286,11 @@ class TrainingAction:
             'mutable_fields':list(self.policy.mutable_fields),'base_recipe':thaw_json(self.policy.base_recipe),
             'recipe_policy_sha256':self.policy.sha256,'initial_model_sha256':self.model.sha256,
             'data_roots':[str(path) for path in self.data_roots],'allow_model_evolution':self.allow_model_evolution,
-            **({'held_out_check':self.held_out_guard.describe()} if self.held_out_guard is not None
-               and callable(getattr(self.held_out_guard,'describe',None)) else {}),
+            'held_out_check':(self.held_out_guard.describe()
+                              if self.held_out_guard is not None
+                              and callable(getattr(self.held_out_guard,'describe',None))
+                              # Absent used to mean "no answer"; it means "no check".
+                              else {'performed':False,'reason':_heldout_no_record()}),
             'failure_feedback':self.failure_feedback,
             'resume_terminal':True,'resume_running':self._running_restore_selected}
 
@@ -410,6 +419,11 @@ class TrainingAction:
         if not any(data_path==root or root in data_path.parents for root in self.data_roots):
             raise TaskActionError('training data is outside configured modification roots')
         data=self._snapshot(str(data_path),self.limits[0])
+        # Whether the held-out check ran is part of this training's record, and
+        # it used to be absent in both directions: a run whose evaluation
+        # records no fingerprints trained with no check and said nothing about
+        # it, and a run that did check said only that nothing was refused.
+        from multivac_rsi.heldout_guard import COMPARES,NO_RECORD
         if self.held_out_guard is not None:
             from multivac_rsi.heldout_guard import HeldOutLeak
             try:self.held_out_guard.check(self.artifacts.resolve(data))
@@ -418,6 +432,16 @@ class TrainingAction:
                                     reason='held_out_fingerprint',match=leak.kind,path=leak.path,
                                     held_out_instance=leak.instance,held_out_split=leak.split,research_owner='agent')
                 raise TaskActionError(leak.public_message) from None
+            described=(self.held_out_guard.describe()
+                       if callable(getattr(self.held_out_guard,'describe',None)) else {})
+            self.journal.append('training_data_held_out_check',request_id=identifier,
+                                data_sha256=data.sha256,performed=True,matched=False,
+                                compares=str(described.get('compares') or COMPARES),
+                                held_out_instances=described.get('held_out_instances'),
+                                record_sha256=described.get('record_sha256'))
+        else:
+            self.journal.append('training_data_held_out_check',request_id=identifier,
+                                data_sha256=data.sha256,performed=False,reason=NO_RECORD)
         with self._lock:
             if self._closed:raise TaskActionError('training service is closed')
             model=self.model;parent=None

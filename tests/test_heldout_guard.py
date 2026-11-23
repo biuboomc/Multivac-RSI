@@ -103,6 +103,61 @@ def _guarded_action(host, model, launch, tmp_path):
                           startup_authority={'fixture': 'guard'}, held_out_guard=HeldOutGuard.load(host.run_dir))
 
 
+def test_a_training_with_no_fingerprint_record_says_it_was_not_checked(two_libraries, tmp_path):
+    """Unchecked is not clean, and the record said neither.
+
+    The guard is loaded from a record an evaluation plugin writes when it
+    freezes its splits, and the evaluations the weights tasks use write none --
+    so every weights training ran with no held-out check at all, and nothing in
+    the run said so. ``train.describe`` simply omitted ``held_out_check``, which
+    reads as "no answer" rather than "no check".
+    """
+    from multivac_rsi.heldout_guard import COMPARES, NO_RECORD
+    from test_permitted_libraries import _action
+    host, model, launch = two_libraries
+    action = _action(host, model, launch)
+
+    assert action.describe()["held_out_check"] == {"performed": False, "reason": NO_RECORD}
+    assert "not the same as clean" in NO_RECORD
+    # A journal row cuts a field at 240 characters, and a reason that explains
+    # itself only up to the cut explains nothing.
+    assert len(NO_RECORD) <= 240 and len(COMPARES) <= 240
+
+    (host.workspace / 'request.json').write_text(json.dumps({'data_path': 'methods/one',
+                                                             'changes': {}}))
+    action.submit({'path': 'request.json', 'request_id': 'unchecked'})
+    rows = [json.loads(line) for line in (host.run_dir / "monitor_trajectory.jsonl")
+            .read_text(encoding="utf-8").splitlines()
+            if '"training_data_held_out_check"' in line]
+    assert len(rows) == 1 and rows[0]["request_id"] == "unchecked"
+    assert rows[0]["performed"] is False and rows[0]["reason"] == NO_RECORD
+
+
+def test_a_training_that_was_checked_records_what_the_check_compared(two_libraries, tmp_path):
+    """A pass is "no recorded fingerprint is in these bytes", and says so.
+
+    The check matches raw bytes, so held-out material that was compressed,
+    tokenised or reworded on the way in is not seen. The record used to say
+    only that nothing had been refused, which reads as a statement about the
+    data that this check cannot make.
+    """
+    from multivac_rsi.heldout_guard import COMPARES
+    host, model, launch = two_libraries
+    action = _guarded_action(host, model, launch, tmp_path)
+    host.bind_training_action(action)
+
+    assert action.describe()["held_out_check"]["compares"] == COMPARES
+    (host.workspace / 'request.json').write_text(json.dumps({'data_path': 'methods/one',
+                                                             'changes': {}}))
+    action.submit({'path': 'request.json', 'request_id': 'checked'})
+    rows = [json.loads(line) for line in (host.run_dir / "monitor_trajectory.jsonl")
+            .read_text(encoding="utf-8").splitlines()
+            if '"training_data_held_out_check"' in line]
+    assert len(rows) == 1 and rows[0]["performed"] is True and rows[0]["matched"] is False
+    assert rows[0]["held_out_instances"] == 2 and rows[0]["record_sha256"]
+    assert "is not seen" in rows[0]["compares"] and rows[0]["compares"] == COMPARES
+
+
 def test_train_submit_refuses_a_planted_held_out_row_before_any_lease(two_libraries, tmp_path):
     host, model, launch = two_libraries
     action = _guarded_action(host, model, launch, tmp_path)
