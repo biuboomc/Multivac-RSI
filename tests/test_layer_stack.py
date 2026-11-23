@@ -35,6 +35,14 @@ DECLARATION_DIGESTS = {
     "accept_02_tasr26_layer2_gemini_opencode.json": "3f237e4e",
     "accept_03_tasr26_layer2_gpt_codex.json": "3f237e4e",
     "accept_04_tasr26_layer2_sonnet_claudecode.json": "3f237e4e",
+    # Acceptance #12-#14 (AISLE colour-matching-safety under one layer each). One
+    # digest for the three: the declaration is the layers and propagate_up, and the
+    # three stacks differ only in which algorithm their lower run walks -- which is
+    # in the lower configuration, not in the declaration. It differs from the epfl6
+    # pair above only in lower_object.
+    "accept_12_color_safety_l2_l0_gepa.json": "848f2afd",
+    "accept_13_color_safety_l2_l0_hill_climb.json": "848f2afd",
+    "accept_14_color_safety_l2_l0_opro.json": "848f2afd",
     # The acceptance matrix's smoke variants: the same four runs at two
     # submissions, so the same declaration. Stripped when the smoke is over --
     # these four lines and the one in test_harness_registry go with them.
