@@ -1864,9 +1864,17 @@ def _layer_receipt(config, settings: Mapping, lower: Mapping) -> dict:
 
     own = agent_of({"agent": {**thaw_json(config.agent), "worker": thaw_json(config.worker)}})
     below = agent_of(lower)
+    # The Agent is the engine, the model and the protocol it speaks. The image
+    # belongs to the task, not to the Agent: in every TASR26 configuration the
+    # layers run one Agent and two images on purpose -- the runner above, the
+    # task image derived from it below -- and comparing the images here said
+    # the Agents differed, which is the opposite of what the configuration
+    # says. Both images are in the receipt either way, so a reader who wants
+    # that comparison can make it.
+    same = ("harness", "model", "api_protocol")
     return {"above_base": len(settings.get("layers") or []), "agent": own,
             "lower": {**below, "checked": "resolved only"},
-            "lower_is_same_agent": own == below}
+            "lower_is_same_agent": all(own[key] == below[key] for key in same)}
 
 
 def _check_layer_lower_runs(options) -> None:

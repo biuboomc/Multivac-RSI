@@ -123,6 +123,37 @@ def test_a_lower_run_that_passes_is_recorded_layer_by_layer(tmp_path):
     assert layers["agent"]["image"] == "none" and layers["lower"]["image"] == "none"
 
 
+def test_two_images_and_one_agent_is_one_agent():
+    """The layers of every TASR26 run share an Agent and differ in image on purpose.
+
+    The runner image above, the task image derived from it below. Comparing the
+    images as part of the Agent reported `lower_is_same_agent: false` for
+    `val_tasr26_double_dsh`, where both layers run dsh on one model -- the
+    opposite of what the configuration says. Both digests stay in the receipt,
+    so a reader who wants that comparison can still make it.
+
+    The receipt is read here directly: a configuration on `local_process` is
+    refused worker settings, and giving both sides a `compute_worker` would put
+    a transport's whole shape between this test and the two lines it is about.
+    """
+    from types import SimpleNamespace
+
+    from multivac_rsi.run_config import _layer_receipt
+
+    agent = {"harness": "dsh", "driver": {"model": "one-model", "api_protocol": "chat_completions"}}
+    config = SimpleNamespace(agent=dict(agent),
+                             worker={"image": "registry.invalid/runner@sha256:" + "a" * 64})
+    lower = {"agent": {**agent, "worker": {"image": "registry.invalid/task@sha256:" + "b" * 64}}}
+
+    layers = _layer_receipt(config, {"layers": [{}]}, lower)
+    assert layers["agent"]["image"] == "sha256:" + "a" * 12
+    assert layers["lower"]["image"] == "sha256:" + "b" * 12
+    assert layers["lower_is_same_agent"] is True, layers
+    # And no registry reaches the receipt: a worker image names a deployment's
+    # own, and no output of this platform prints one.
+    assert "registry.invalid" not in json.dumps(layers)
+
+
 def test_a_lower_run_is_checked_as_the_child_a_layer_starts_it_as(tmp_path, monkeypatch):
     """Its budget is carved by the layer, so the package ceiling is not its bound.
 
