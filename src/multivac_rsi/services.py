@@ -182,10 +182,30 @@ class TrainService:
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
                 self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
-            tail='\n'.join(list(self._compute.logs(lease))[-40:])
+            tail=self._log_tail(lease)
         finally:
             receipt=self._compute.release(lease)
         return TrainResult(candidate,result,receipt,tail,data_filter)
+
+    def _log_tail(self,lease,*,lines=40):
+        """The unit last log lines, or one line saying why they are missing.
+
+        Never raises. The tail is evidence attached to a result, and the result
+        is worth more than its tail: the two reasons a training command fails
+        most often -- the unit went away, the connection to it broke -- are
+        exactly the reasons reading its log fails too, so letting that second
+        failure out replaced the real cause with it.
+
+        Measured 2026-11-23: a 45-second cut of the controller connection
+        during a sync training command ended as ``BackendError: rjob handle
+        ... does not exist`` raised from here, out of ``run_plan``, with no
+        ``TrainResult`` produced at all and nothing in the receipt naming the
+        connection. What a caller needs is the command result it already has;
+        what it needs about the tail is that there is none, and why.
+        """
+        try:return chr(10).join(list(self._compute.logs(lease))[-lines:])
+        except Exception as error:
+            return 'log tail unavailable, because '+type(error).__name__+': '+str(error)[:400]
 
     def _length_filter_note(self,plan,lease):
         """What the plan's sequence-length filter recorded, or None.
@@ -249,7 +269,7 @@ class TrainService:
             candidate=self._collect_plan_output(plan,lease,result,parent)
             if self._collection_observer is not None:
                 self._collection_observer(plan=plan,lease=lease,result=result,candidate=candidate)
-            tail='\n'.join(list(self._compute.logs(lease))[-40:])
+            tail=self._log_tail(lease)
         finally:receipt=self._compute.release(lease)
         # The collected path carries it too: a resumed job's receipt said
         # nothing about how much of the dataset did not fit, because this
@@ -310,7 +330,7 @@ class TrainService:
                                                "script": script.sha256 if script else None})
                 except FileNotFoundError:
                     pass
-            tail = "\n".join(list(self._compute.logs(lid))[-40:])
+            tail = self._log_tail(lid)
         finally:
             receipt = self._compute.release(lid)
         return TrainResult(candidate=cand, exec=res, receipt=receipt, log_tail=tail)

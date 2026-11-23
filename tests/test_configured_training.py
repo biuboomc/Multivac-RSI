@@ -180,3 +180,48 @@ def test_rewritten_recipe_dataset_is_rechecked_before_execution(prepared):
     with pytest.raises(ValueError,match='frozen registry'):
         adapter.train(plan,service=host.agent_context().train,artifacts=host.artifacts)
     assert not host.gateway._live
+
+
+def test_a_failed_training_command_is_reported_when_its_log_cannot_be_read(prepared, monkeypatch):
+    """A command that failed is still reported when its unit cannot be read.
+
+    Measured 2026-11-23 on a real run: a 45-second cut of the controller ssh
+    during a sync training command left the exec with exit -9, which raises
+    nothing by itself, and then the failed command could not be reported at
+    all -- composing the report reads the unit log, that read raised
+    BackendError(rjob handle ... does not exist), and it went straight out of
+    run_plan. No TrainResult was produced, and the receipt blamed the missing
+    handle instead of the broken connection.
+
+    The two reasons a training command fails most often -- the unit went away,
+    the connection to it broke -- are exactly the reasons its log cannot be
+    read afterwards, so this is the ordinary case rather than an edge one. The
+    tail is evidence attached to a result; the result is worth more than the
+    tail, and the original cause must still be the one that is reported.
+    """
+    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.lease import ExecResult
+    from multivac_rsi.services import TrainResult
+
+    host, adapter, refs, _ = prepared
+    plan = plan_for(host, adapter, refs)
+
+    def killed(self, h, argv, env, timeout_s, *, inactivity_timeout_s=0):
+        return ExecResult(exit_code=-9, stdout="", stderr="", duration_s=0.4)
+
+    def unreachable(self, h, since=None):
+        raise BackendError("unit handle %s does not exist" % h)
+
+    monkeypatch.setattr(LocalProcessBackend, "exec", killed)
+    monkeypatch.setattr(LocalProcessBackend, "logs", unreachable)
+    result = host.agent_context().train.run_plan(plan)
+
+    assert isinstance(result, TrainResult)
+    # The original cause, not the second failure on top of it.
+    assert not result.ok and result.candidate is None
+    assert result.exec.exit_code == -9
+    # And the tail says what is missing and why, in one line.
+    assert "log tail unavailable" in result.log_tail
+    assert "BackendError" in result.log_tail and "does not exist" in result.log_tail
+    assert result.receipt is not None
