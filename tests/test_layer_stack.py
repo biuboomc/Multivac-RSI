@@ -60,6 +60,14 @@ DECLARATION_DIGESTS = {
     "smoke_accept_12_color_safety_l2_l0_gepa.json": "848f2afd",
     "smoke_accept_13_color_safety_l2_l0_hill_climb.json": "848f2afd",
     "smoke_accept_14_color_safety_l2_l0_opro.json": "848f2afd",
+    # Acceptance #15-#18 (WildClawBench OpenClaw, weights under one layer each).
+    # Same one-entry schedule declaration as the rows above: the declaration is the
+    # layers and propagate_up, and what differs between the four is the Agent pair,
+    # which lives in the configurations and not in the declaration.
+    "accept_15_wildclaw_layer2_data27b_deepseek_dsh.json": "3f237e4e",
+    "accept_16_wildclaw_layer2_data27b_gemini_opencode.json": "3f237e4e",
+    "accept_17_wildclaw_layer2_data27b_gpt_codex.json": "3f237e4e",
+    "accept_18_wildclaw_layer2_data27b_sonnet_claudecode.json": "3f237e4e",
     "framing_budget_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
     "framing_fewshots_p006_labs_100.json": "3f237e4e",
     "framing_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",

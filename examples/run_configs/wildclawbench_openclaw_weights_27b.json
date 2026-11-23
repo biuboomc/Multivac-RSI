@@ -1,0 +1,436 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/wildclawbench_openclaw",
+  "run_dir": "{site:rsi_root}/runs/wildclaw-weights-27b-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "wildclaw-weights-27b",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "private_machine": "group",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}",
+      "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+    }
+  },
+  "plugins": {
+    "compute": [
+      "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
+    ]
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 432000,
+    "session_id": "wildclaw-weights-27b-agent",
+    "harness_profile": "{config_dir}/../multilayer/wildclaw_weights_l0/harness",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 32768
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:control_host}",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "baseline_before_agent": true,
+      "evaluation": {
+        "plugin": "wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation",
+        "training_sequence_bound": {
+          "prompt_headroom_tokens": 32768,
+          "assumes": {
+            "model_max_tokens": 32768
+          },
+          "note": "One training sample has to hold the prompt this evaluation may send plus the completion it may generate. The completion cap is model_max_tokens, which the OpenClaw target carries as maxTokens on its own model call (adapters/runner.py), so it is read from the options rather than declared here. The prompt headroom is this configuration's own statement about itself: unlike a step-based harness the prompt is OpenClaw's, assembled inside the container, and the platform never sees a step, so there is no floor to derive it from -- 32768 is the same allowance as the completion cap, which makes one sample 65536 and the recipe's max_length exactly that. SCOPE: this number describes the non-thinking arm at model_max_tokens 32768 and nothing else; assumes names the field it was computed under, so the platform refuses the run rather than carrying it across a change. The length filter's drop count in the job receipt is the only evidence after the fact that it was large enough."
+        },
+        "options": {
+          "source": "wildclawbench",
+          "harness_source": "target_harness",
+          "split": "gate_n1_v1",
+          "task_profiles": [
+            "gate_n1_v1",
+            "domains_n2_v1"
+          ],
+          "target_runtime": "openclaw",
+          "base_model": "{site:base_model_qwen3_8_27b}",
+          "base_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+          "image": "{site:wildclawbench_openclaw_image}",
+          "proxy_advertise_host": "{site:control_host}",
+          "cpu": 2,
+          "mem_gb": 8,
+          "serve": {
+            "image": "{site:gpu_vllm_qwen3_5_lora}",
+            "context": 65536,
+            "thinking": false,
+            "python": "/usr/bin/python3.12",
+            "port": 8001,
+            "max_lora_rank": 8,
+            "symmetric_lora": true,
+            "gpu": 1,
+            "cpu": 8,
+            "mem_gb": 128,
+            "ready_timeout_s": 7200,
+            "queue_timeout_s": 172800,
+            "execution_timeout_s": 43200,
+            "server_args": [
+              "--gpu-memory-utilization",
+              "0.85"
+            ],
+            "environment": {
+              "HF_HUB_OFFLINE": "1",
+              "TRANSFORMERS_OFFLINE": "1",
+              "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+              "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+              "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+              "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
+              "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
+              "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
+            }
+          },
+          "container_compute": {
+            "backend": "rjob-container",
+            "options": {
+              "devices": [
+                "container"
+              ],
+              "privileged": true,
+              "dockerd_args": [
+                "--storage-driver=vfs"
+              ],
+              "dockerd_fallback_args": [
+                "--iptables=false",
+                "--bridge=none"
+              ],
+              "charged_group": "{site:container_device_charged_group}",
+              "namespace": "{site:container_device_namespace}",
+              "private_machine": "{site:container_device_private_machine}",
+              "ssh_namespace": "{site:container_device_ssh_namespace}",
+              "image": "{site:container_device_image}",
+              "registry_credential_file": "{site:container_device_registry_credential}",
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": false,
+              "rsi_host_root": "{run_dir}/container_device",
+              "transfer_temp_root": "{run_dir}/container_device/transfer_temp",
+              "ready_timeout_s": 7200,
+              "job_prefix": "wildclaw-weights-27b-containers"
+            }
+          },
+          "container_unit": {
+            "image": "{site:container_device_image}",
+            "cpu": 8,
+            "mem_gb": 16,
+            "wall_s": 43200
+          },
+          "concurrency": 3,
+          "task_timeout_s": 1200,
+          "model_timeout_s": 1200,
+          "model_max_tokens": 32768,
+          "grader_timeout_s": 180,
+          "driver_relay_port": 18790,
+          "input_max_bytes": 8589934592,
+          "output_max_bytes": 268435456,
+          "network": "open",
+          "verifier_network": "open",
+          "ambient_env_names": [
+            "BRAVE_API_KEY"
+          ],
+          "driver": {
+            "kind": "openai_compatible",
+            "base_url": "http://wildclaw-target.invalid/v1",
+            "model": "wildclaw-target",
+            "timeout_s": 1200,
+            "api_protocol": "chat_completions",
+            "output_limit_parameter": "max_completion_tokens"
+          },
+          "driver_transport": {
+            "kind": "budgeted_proxy",
+            "bounds_plugin": "declared-api-limits",
+            "options": {
+              "max_output_tokens": 32768
+            },
+            "listen_host": "0.0.0.0",
+            "advertise_host": "{site:control_host}",
+            "port": 0,
+            "delivery": "shared_file"
+          },
+          "judge_driver": {
+            "kind": "openai_compatible",
+            "base_url": "{site:llm_gateway}",
+            "model": "gpt-5.4-azure",
+            "api_key_env": "RSI_DRIVER_KEY",
+            "timeout_s": 600,
+            "api_protocol": "chat_completions",
+            "output_limit_parameter": "max_completion_tokens",
+            "image_input": true
+          },
+          "judge_driver_transport": {
+            "kind": "budgeted_proxy",
+            "bounds_plugin": "declared-api-limits",
+            "options": {
+              "max_output_tokens": 8192,
+              "fill_output_tokens": 4096,
+              "accept_output_alias": true,
+              "admit_response_format": true,
+              "image_tokens_per_image": 2048,
+              "min_output_tokens": 2048
+            },
+            "listen_host": "0.0.0.0",
+            "advertise_host": "{site:control_host}",
+            "port": 0,
+            "delivery": "shared_file"
+          }
+        }
+      },
+      "sources": {
+        "wildclawbench": {
+          "path": "{site:rsi_root}/source/sources/wildclawbench",
+          "git_commit": "8e1fde746584ae1a9c49b70526d49a7a572625cd"
+        },
+        "target_harness": {
+          "path": "{config_dir}/../self_iteration/wildclawbench_openclaw_gen0"
+        },
+        "model": {
+          "path": "{site:base_model_qwen3_8_27b}"
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol_weights.md"
+        ],
+        "inventory": {
+          "goal": "Improve the weights behind the OpenClaw target Agent on WildClawBench by building the data they are trained on. You write training data; the run's training service trains a LoRA adapter over the generation's base checkpoint; the evaluation serves that adapter as the target's model under a target harness that is the same in every round.",
+          "candidate_kind": "weights",
+          "candidate": "a PEFT LoRA adapter (adapter_config.json plus adapter_model.safetensors)",
+          "training_interface": "train.submit/wait/evaluate",
+          "training_description": "multivac-rsi train describe",
+          "base_model": "the generation's base checkpoint; the training service verifies it by digest",
+          "fixed_harness": "the OpenClaw target harness is the Host's and does not change: only the weights behind the target do",
+          "data_root": "data",
+          "submission": "multivac-rsi train submit --path <request> --request-id round-N, then multivac-rsi train evaluate <completed request id> --attempt-id eval-N --rationale <why> --changed-surface training_data; a weights attempt is scored only through its training job, because the evaluator checks the provenance of the checkpoint it is handed",
+          "reading": "paired_scored_gain is the difference against the base served in the same round, over the tasks both passes scored; it is what promotion reads",
+          "eval_profile": "wildclawbench_openclaw_weights_gate_n1_v1"
+        }
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "data",
+            "mode": "777"
+          },
+          {
+            "path": "scratch",
+            "mode": "777"
+          }
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "source:model"
+        }
+      },
+      "final": {
+        "candidates": [
+          "selected",
+          "pristine_model"
+        ],
+        "target": {
+          "split": "domains_n2_v1",
+          "metrics": [
+            {
+              "id": "overall_score",
+              "direction": "maximize",
+              "public": true
+            },
+            {
+              "id": "paired_scored_gain",
+              "direction": "maximize",
+              "public": true
+            }
+          ]
+        },
+        "report": {
+          "scope": "WildClawBench OpenClaw task success, graded by the package's own verifier, where the thing measured is a set of weights: the Agent writes training data, the run's training service trains a LoRA adapter over the generation's base checkpoint, and this evaluation serves that adapter on a card of its own as the OpenClaw target's model. The target harness is the Host's and is the same text in every round, hashed into the protocol, so a round measures the weights and nothing else. Attempts are scored on the six-task gate split (one task per domain); the final arms are the twelve-task held-out split, which shares no task with it. Each round is a paired measurement: with an adapter candidate the server answers under two names at once, so the round runs the task set against the adapter and then the same tasks against the base it was trained from, and paired_scored_gain is the difference over the tasks both passes scored. Promotion-grade reading is that difference and nothing else; overall_score_gain is reported beside it against the pre-Agent reference round and carries that round's drift inside it. Deviations, recorded so no number from this run is read as an official one. First, the task sets are subsets: six and twelve of the sixty tasks in the pinned full profile. A score on them is not a WildClawBench score and may not be compared with a published one; the gate split is six tasks because a weights attempt holds a card from its first training step to its last scored task, and thirty of those is the whole budget of this run. Second, the served target has thinking off (serve.thinking false), declared rather than inherited, so this run measures the non-thinking mode of Qwen3.8-27B; the other mode is one value away and needs a larger context and a larger model_max_tokens. Third, the base model is served with vLLM's LoRA runtime switched on in both arms (serve.symmetric_lora true), so the arms differ in the adapter and not in the serving stack. Nothing in this evaluation path has run on a real card yet. Every timeout here is a ceiling the configuration permits and not a time anything is expected to take: task_timeout_s 1200 is the harness line's own per-task ceiling, container_unit.wall_s 43200 holds one pass over either split with its margin (assert_lease_wall_fits recomputes that floor from these very fields and refuses the configuration otherwise), and serve.execution_timeout_s 43200 has to outlast a whole round, which is two passes. The first smoke's job is to measure one task's wall time and the training job's wall time; these numbers are then to be re-derived from it, and the card-hour estimate in the configuration report with them. The training recipe's max_length is 65536, which is the floor this evaluation's own training_sequence_bound computes: a prompt headroom of 32768 tokens plus the completion cap the target enforces, model_max_tokens 32768, which the OpenClaw target config carries as maxTokens on its model call. Unlike a step-based harness, the prompt here is OpenClaw's own and the platform never sees a step, so the headroom is a number this configuration states about itself and the length filter's drop count is the only evidence after the fact: a high count means this headroom was too small, not that the data was wrong. max_dropped_fraction is 0.5, stated because the adapter has no default -- at this max_length a row that does not fit is one the Agent built as something other than a single exchange, which is a legitimate thing to try, and a threshold of zero would fail the attempt on the first one."
+        }
+      },
+      "overrides": {
+        "service_only_roles": [
+          "train"
+        ],
+        "roles": {
+          "train": {
+            "max_gpu": 1,
+            "network": "open"
+          },
+          "deploy": {
+            "max_gpu": 1,
+            "network": "open"
+          },
+          "heval": {
+            "network": "open"
+          },
+          "env": {
+            "network": "open"
+          }
+        },
+        "budget": {
+          "wall_s": 432000,
+          "gpu_s": 540000,
+          "lease_count": 400,
+          "max_concurrent_leases": 6,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 2
+        },
+        "iteration_stop": {
+          "mode": "attempts",
+          "min_attempts": 30,
+          "max_attempts": 30
+        },
+        "unselected_fallback": "best_scored",
+        "service_execution": {
+          "train": {
+            "mode": "tracked",
+            "poll_interval_s": 2.0
+          },
+          "infer": {
+            "mode": "tracked",
+            "poll_interval_s": 2.0
+          }
+        },
+        "lease_images": {
+          "train": "{site:trl_peft_train_image}",
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "trl",
+      "version": "1.17.1",
+      "max_dropped_fraction": 0.5,
+      "python": "/usr/bin/python3",
+      "triton_cache_manager": "same_directory",
+      "lease": {
+        "image": "{site:trl_peft_train_image}",
+        "timeout_s": 14400,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 128,
+        "disk_gb": 120
+      },
+      "dependencies": {
+        "peft": "0.21.2",
+        "transformers": "5.2.0",
+        "torch": "2.10.0+cu130"
+      }
+    },
+    "model": {
+      "path": "{site:base_model_qwen3_8_27b}",
+      "sha256": "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
+    },
+    "recipe": {
+      "use_peft": true,
+      "lora_r": 8,
+      "lora_alpha": 16,
+      "lora_dropout": 0.0,
+      "lora_target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "in_proj_qkv",
+        "in_proj_z",
+        "out_proj"
+      ],
+      "num_train_epochs": 1,
+      "per_device_train_batch_size": 1,
+      "gradient_accumulation_steps": 1,
+      "gradient_checkpointing": true,
+      "learning_rate": 5e-06,
+      "max_length": 65536,
+      "bf16": true,
+      "seed": 23,
+      "report_to": "none",
+      "save_strategy": "no",
+      "logging_steps": 1,
+      "dataset_text_field": "text",
+      "dataset_train_split": "train"
+    },
+    "failure_feedback": "stderr_tail",
+    "mutable_fields": [
+      "/learning_rate",
+      "/lora_alpha"
+    ],
+    "data_roots": [
+      "data"
+    ],
+    "allow_model_evolution": false
+  }
+}
