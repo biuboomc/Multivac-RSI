@@ -129,7 +129,8 @@ def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path, monkeypatch):
     banner = "Reading additional input from stdin...\n" + ("x" * 400)
     journal.append(
         "cycle",
-        error=banner + "\ncloud config bundle timed out sk-supersecret",
+        # A key of the real shape (constructed): an sk- word that is not one stays.
+        error=banner + "\ncloud config bundle timed out sk-proj-Zq7mR2xW9kLp4NvB8cTy3HdF6gJs",
         answers={"q": "DISTINCT_GOLD_7f3a"},
         gold="DISTINCT_GOLD_7f3a",
         per_item={"q": 0.0},
@@ -139,7 +140,7 @@ def test_journal_drops_gold_and_keeps_error_tail(tmp_path: Path, monkeypatch):
     blob = journal.path.read_text(encoding="utf-8")
     assert "DISTINCT_GOLD_7f3a" not in blob
     assert "SHOULD_NOT_LEAK_STDOUT" not in blob
-    assert "sk-super" not in blob
+    assert "Zq7mR2xW9kLp4NvB8cTy3HdF6gJs" not in blob
     assert "abcdefghijklmnopqrstuvwxyz" not in blob
     row = journal.load()[-1]
     assert row["schema"] == "multivac_rsi.monitor.trajectory.v1"
@@ -171,7 +172,7 @@ def test_gate_trajectory_records_argv_head_not_stdout(fake_backend, tmp_path: Pa
                 "op": "lease.exec",
                 "id": "lease-1",
                 "role": "train",
-                "argv": ["python", "train.py", "--data", "sk-supersecretVALUE", "extra-arg"],
+                "argv": ["python", "train.py", "--data", "sk-proj-supersecretVALUE0123456789", "extra-arg"],
                 "env": {"OPENAI_API_KEY": "sk-should-not-land"},
             },
             {

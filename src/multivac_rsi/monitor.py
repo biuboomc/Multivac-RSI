@@ -563,8 +563,8 @@ _TAIL_KEYS = frozenset({"error", "execution_error"})
 #: every round's reason mid-sentence; the whole text goes to a file beside the
 #: journal (:data:`FULL_TEXT_SUFFIX`) and the row says where (:data:`FULL_TEXT_KEY`).
 #: These two are redacted by the controller's real secret values
-#: (:func:`_redact_values`), not by :data:`_SECRET_MARKERS`: a prefix rule cut
-#: prose at "task-07", "risk-averse" or "disk-bound" (each holds ``sk-``).
+#: (:func:`_redact_values`) only: they are prose, and a name or shape rule
+#: there would read "the api_key: argument" as a slot.
 FULL_TEXT_FIELDS = frozenset({"declared", "rationale"})
 #: Reserved, like :data:`TRUNCATION_KEY`: ``{field: pointer}`` for a field cut
 #: in the row whose whole text is beside it -- ``file`` (beside the journal),
@@ -577,7 +577,11 @@ FULL_TEXT_SUFFIX = "_texts.jsonl"
 #: however many rows quote it (the same reason is method, evidence and submit).
 FULL_TEXT_CHARS = 16_000
 FULL_TEXT_FILE_BYTES = 4 * 1024 * 1024
-_SECRET_MARKERS = ("sk-", "bearer ", "api_key=", "gate_token")
+#: An error longer than this is cut to its last this-many characters before
+#: its credentials are looked for by name and shape (by value it is redacted
+#: whole first): the row keeps only the end, and five patterns over a
+#: megabyte of stderr cost seconds.
+_TAIL_WINDOW = 16_384
 
 
 def _utc_now() -> str:
@@ -589,17 +593,21 @@ def _sensitive_key(key: str) -> bool:
     return any(part in lk for part in ("secret", "token", "password", "api_key", "authorization"))
 
 
-def _strip_secrets(text: str) -> str:
-    s = str(text or "")
-    lowered = s.lower()
-    cut = len(s)
-    for marker in _SECRET_MARKERS:
-        i = lowered.find(marker)
-        if i >= 0:
-            cut = min(cut, i)
-    if cut < len(s):
-        s = s[:cut] + "…"
-    return s
+def _strip_secrets(text: str, limit: int | None = None) -> str:
+    """``text`` with each credential replaced where it stands (:func:`multivac_rsi.redaction.shown`).
+
+    By what a credential is, never by where a word starts: the controller's
+    real secret values, private key blocks, credentials of a published shape
+    (an ``sk-`` key has an edge before it, 20 more characters and a digit),
+    the value of a slot whose name says it holds one (``Authorization: Bearer
+    ...``, ``x-api-key: ...``, ``api_key=...``, ``gate_token=...``,
+    ``--token ...``), and private addresses. The rule this replaces cut the
+    text at the first ``sk-``, ``bearer ``, ``api_key=`` or ``gate_token``
+    anywhere -- inside ``task-3``, ``disk-quota``, ``risk-adjusted`` -- so a
+    path, a command or an error lost everything after that word.
+    """
+    from multivac_rsi import redaction
+    return redaction.shown(str(text or ""), limit=limit)
 
 
 def _redact_values(text: str) -> str:
@@ -621,13 +629,16 @@ def _limit_for(key: str) -> int:
 
 
 def _redact(text: str, limit: int = 240) -> str:
-    s = _strip_secrets(text)
-    return s[:limit]
+    return _strip_secrets(text, limit)[:limit]
 
 
 def _redact_tail(text: str, limit: int = 240) -> str:
     """Keep the end of an error. Harness banners are written first."""
-    s = _strip_secrets(text)
+    s = str(text or "")
+    if len(s) > _TAIL_WINDOW:
+        from multivac_rsi import failure_text
+        s = failure_text.redact(s, failure_text.secret_values())[-_TAIL_WINDOW:]
+    s = _strip_secrets(s)
     if len(s) <= limit:
         return s
     return "…" + s[-limit:]
