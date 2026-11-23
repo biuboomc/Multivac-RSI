@@ -18,9 +18,6 @@
     },
     "evidence": {
       "native_checkpoint": "optional"
-    },
-    "worker": {
-      "image": "{site:agent_runner_image}"
     }
   }
 }
