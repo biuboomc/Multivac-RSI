@@ -86,33 +86,16 @@
         "options": {
           "base_config": "{config_dir}/roadef2026_segment_routing_configured.json",
           "base_patch": [
+            "{config_dir}/../config_fragments/accept_agent_claude_code.json",
             {
               "agent": {
-                "driver": {
-                  "kind": "openai_compatible",
-                  "base_url": "{site:llm_gateway}",
-                  "model": "claude-sonnet-5-5-official",
-                  "api_key_env": "RSI_DRIVER_KEY",
-                  "api_protocol": "messages",
-                  "output_limit_parameter": "max_tokens"
-                },
+                "session_id": "acc04-tasr26-claudecode-lower",
+                "timeout_s": 259200,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
                 "env": {
                   "RSI_GATE_STATUS_RETRIES": "20",
                   "RSI_DRIVER_RETRIES": "60",
-                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
-                  "DSH_PERMISSION_MODE": null,
-                  "RSI_DSH_FILE_TOOLS": null,
-                  "RSI_DSH_ESCALATION_FIELDS": null,
-                  "RSI_DSH_CONTEXT_WINDOW": null,
-                  "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
-                  "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
-                },
-                "harness": "claude-code",
-                "session_id": "acc04-tasr26-claudecode-lower",
-                "timeout_s": 259200,
-                "evidence": {
-                  "native_checkpoint": "disabled"
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
                 }
               }
             },

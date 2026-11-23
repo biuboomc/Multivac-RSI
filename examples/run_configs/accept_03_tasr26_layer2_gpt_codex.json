@@ -90,37 +90,16 @@
         "options": {
           "base_config": "{config_dir}/roadef2026_segment_routing_configured.json",
           "base_patch": [
+            "{config_dir}/../config_fragments/accept_agent_gpt_codex.json",
             {
               "agent": {
-                "driver": {
-                  "kind": "openai_compatible",
-                  "base_url": "{site:llm_gateway}",
-                  "model": "gpt-6.2-sol",
-                  "api_key_env": "RSI_DRIVER_KEY",
-                  "api_protocol": "responses",
-                  "output_limit_parameter": "max_output_tokens"
-                },
+                "session_id": "acc03-tasr26-codex-lower",
+                "timeout_s": 259200,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
                 "env": {
                   "RSI_GATE_STATUS_RETRIES": "20",
                   "RSI_DRIVER_RETRIES": "60",
-                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
-                  "DSH_PERMISSION_MODE": null,
-                  "RSI_DSH_FILE_TOOLS": null,
-                  "RSI_DSH_ESCALATION_FIELDS": null,
-                  "RSI_DSH_CONTEXT_WINDOW": null,
-                  "RSI_CODEX_COMPUTE_HINT": "0",
-                  "RSI_CODEX_RESUME": "1",
-                  "RSI_CODEX_SANDBOX": "danger-full-access",
-                  "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000",
-                  "RSI_CODEX_REQUEST_MAX_RETRIES": "12",
-                  "RSI_CODEX_STREAM_MAX_RETRIES": "12"
-                },
-                "harness": "codex",
-                "session_id": "acc03-tasr26-codex-lower",
-                "timeout_s": 259200,
-                "evidence": {
-                  "native_checkpoint": "disabled"
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
                 }
               }
             },
