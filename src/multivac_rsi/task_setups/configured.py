@@ -181,7 +181,8 @@ _ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "
 #: finalization: the session's budget deadline comes that much before the run's,
 #: so the fixed final protocol still has budget to measure in.
 _LIMITS = ("provisioning_timeout_s", "queue_timeout_s", "placement_timeout_s", "lease_ready_retries", "outside_step",
-           "final_reserve_s", *TIMING_ALLOWANCES)
+           "final_reserve_s", "transient_retry_attempts", "transient_retry_total_s", "evaluation_drain_timeout_s",
+           *TIMING_ALLOWANCES)
 #: Agent session stops that mean a run budget ran out (wall through the
 #: session's budget deadline, tokens through the driver), not the Agent's choice.
 BUDGET_STOPS = frozenset({"budget_exhausted"})

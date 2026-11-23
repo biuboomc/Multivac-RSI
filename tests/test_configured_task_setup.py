@@ -756,3 +756,35 @@ def test_a_prepare_that_keeps_its_declaration_is_prepared_as_before(tmp_path, mo
     setup = ConfiguredTaskSetup(**_options(tmp_path))
     prepared = setup.prepare_package(package)
     assert prepared.host.run_intent.evaluation["candidate_kind"] == "harness"
+
+
+def test_the_transient_retry_and_drain_limits_are_settable_per_run(tmp_path, plugin):
+    """FIX-B-2: the gateway reads `transient_retry_*` and the Host reads
+    `evaluation_drain_timeout_s` off `TaskSpec.extra`, but `overrides` did not
+    accept them, so only the task package could set them."""
+    config, package = _package(tmp_path)
+    overrides = {"transient_retry_attempts": 2, "transient_retry_total_s": 120,
+                 "evaluation_drain_timeout_s": 1800}
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides})
+    package = setup.prepare_package(package)
+    assert {key: package.task_spec.extra[key] for key in overrides} == overrides
+    host = Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
+                                  config.run_dir, defer_evaluation=True)
+    try:
+        assert host.gateway._transient_retry_attempts == 2
+        assert host.gateway._transient_retry_total_s == 120.0
+        from multivac_rsi.host import evaluation_drain_timeout_s
+        assert evaluation_drain_timeout_s(host.task) == 1800.0
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize("key,value", [("transient_retry_attempts", -1),
+                                       ("evaluation_drain_timeout_s", -5)])
+def test_a_bad_retry_or_drain_override_is_refused_when_the_host_is_built(tmp_path, plugin, key, value):
+    config, package = _package(tmp_path)
+    setup = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {key: value}})
+    package = setup.prepare_package(package)
+    with pytest.raises(ValueError, match=key):
+        Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
+                               config.run_dir, defer_evaluation=True)
