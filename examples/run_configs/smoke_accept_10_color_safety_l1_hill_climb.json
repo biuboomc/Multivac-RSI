@@ -263,7 +263,7 @@
       "timeout_s": 1800,
       "api_protocol": "chat_completions",
       "output_limit_parameter": "max_tokens",
-      "reasoning_allowance": 16384
+      "reasoning_allowance": 49152
     },
     "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS: hill climbing with a novelty check and a validation step. They fill four of the six positions, and the two the nine have no name for are declared beside them in the position vocabulary -- experiment is the framework's, observe->change is nobody's with the reason. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than RSIHub's is one value repeated in five of the nine stages: the file to rewrite. The stages read the run's own metric and direction, which is why no metric id appears here -- the same structure moved to another task changes in exactly those five places.",
     "positions": {

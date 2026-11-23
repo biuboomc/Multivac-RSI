@@ -263,7 +263,7 @@
       "timeout_s": 1800,
       "api_protocol": "chat_completions",
       "output_limit_parameter": "max_tokens",
-      "reasoning_allowance": 16384
+      "reasoning_allowance": 49152
     },
     "note": "GEPA's genetic-Pareto reflective evolution on this task's plan program. Pareto parent selection over the per-target figures and the parent rollout that measures them at observe; the reflective rewrite at change; GEPA's pre-promotion filter on the change->experiment guard, in front of the framework's billed gate; the archive write at experiment->observe. experiment is the framework's -- GEPA's 'evaluate on the full validation set' is this platform's gate -- and observe->change is declared nobody with the reason, because GEPA's minibatch sampling has no counterpart on a platform whose evaluate measures a declared split whole. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than GEPA's is four values repeated in every operation's options -- the file to rewrite, the metric id, and the two directions -- plus the probe level that makes the per-target rows reach the operations at all (openness.granularity per_task; an aggregate level returns none). refuse_dominated is off because an ok-false validation ends the run here, where GEPA's own answer to a dominated child is to try another parent.",
     "positions": {

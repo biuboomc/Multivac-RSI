@@ -263,7 +263,7 @@
       "timeout_s": 1800,
       "api_protocol": "chat_completions",
       "output_limit_parameter": "max_tokens",
-      "reasoning_allowance": 16384
+      "reasoning_allowance": 49152
     },
     "note": "FlashRSI's integral group of operations as one coarse operation: OPRO does its baseline evaluation, its re-ranking selection and its probe evaluations inside one evolve(), so this one operation is anchored at the change fill and covers observe, change and experiment. The candidate's own official evaluation is still the framework's billed gate. All six positions are declared: evolve's covers accounts for three, and the three connections are declared nobody with the reason each. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than OPRO's is four values in the one options block -- the part role, the file to rewrite, the metric id and its direction -- and the population size, which is the search's own knob. part_role is written 'solver', this platform's own role name for the part: FlashRSI's five-role vocabulary calls it 'tool', and that name is retired on our side (improvement_object.RETIRED_PART_ROLES), so the run says which part it means in the taxonomy the records use.",
     "positions": {
