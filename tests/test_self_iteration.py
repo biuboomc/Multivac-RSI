@@ -600,3 +600,62 @@ def test_a_kept_reference_is_never_promoted(tmp_path, mode):
     # The next generation continues from the generation that was kept.
     child = self_iteration.resolve_generation(_section(tmp_path, parent=str(host.run_dir), mode=mode))
     assert child["generation"]["harness"]["path"] == str(tmp_path / "harness0")
+
+
+# -------------------- an inherited harness whose fields were assumed says so
+def _pre_scope_record():
+    """A lineage record as it was written before scope and runtime existed."""
+    return {"path": "/somewhere/harness", "sha256": "0" * 64}
+
+
+def test_an_inherited_harness_record_that_predates_its_fields_says_what_was_assumed(capsys):
+    """A parent that really ran another engine was read as having run dsh.
+
+    The defaults are deliberate -- rewriting a pre-scope record would change
+    the hashes the chain is identified by, and refusing it would make every
+    pre-scope parent run un-continuable -- but the assumption was invisible,
+    and the generation that inherits it is driven on it.
+    """
+    from multivac_rsi import self_iteration
+
+    read = self_iteration._inherited_harness(_pre_scope_record())
+    warning = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+    assert warning["warning"] == "inherited_harness_assumed"
+    assert warning["fields"] == ["runtime", "scope"]
+    assert warning["assumed"] == {"runtime": "dsh", "scope": "outer_rsi_agent"}
+    # Read, not rewritten: the record the chain is identified by is unchanged.
+    assert read == {"path": "/somewhere/harness", "sha256": "0" * 64,
+                    "scope": "outer_rsi_agent", "runtime": "dsh"}
+
+
+def test_a_record_that_carries_its_fields_is_read_without_a_word(capsys):
+    """Only an assumption is reported, so the line means what it says."""
+    from multivac_rsi import self_iteration
+
+    full = {**_pre_scope_record(), "scope": "outer_rsi_agent", "runtime": "codex"}
+    assert self_iteration._inherited_harness(full)["runtime"] == "codex"
+    assert capsys.readouterr().err == ""
+    assert self_iteration._inherited_harness(None) is None
+    assert capsys.readouterr().err == ""
+
+
+def test_each_declared_assumption_is_the_one_the_reader_makes(capsys):
+    """Two pins over the declaration, so it cannot drift from the code.
+
+    Narrower and a field assumed silently is back; wider and a field is
+    reported as assumed that the reader never assumes.
+    """
+    from multivac_rsi import self_iteration
+
+    declared = self_iteration.INHERITED_HARNESS_DEFAULTS
+    for name, value in sorted(declared.items()):
+        record = {**_pre_scope_record(), **{other: declared[other] for other in declared
+                                            if other != name}}
+        read = self_iteration._inherited_harness(record)
+        warning = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
+        assert warning["fields"] == [name]
+        assert read[name] == value
+    # And no field outside the declaration is filled in at all.
+    read = self_iteration._inherited_harness(_pre_scope_record())
+    capsys.readouterr()
+    assert set(read) == {"path", "sha256"} | set(declared)

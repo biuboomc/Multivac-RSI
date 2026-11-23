@@ -88,6 +88,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import sys
 from typing import Mapping
 from multivac_rsi import legacy_identifiers
 
@@ -291,18 +292,46 @@ def _generation_harness(harness: Mapping | None) -> dict | None:
             "scope": harness["scope"], "runtime": harness["runtime"]}
 
 
+#: What a lineage record written before these two fields existed is read as.
+#: Named rather than inline because they are assumptions about somebody else's
+#: run, and a chain continues on them: a parent that really ran another engine
+#: is read as having run dsh, and the generation that inherits it is driven
+#: accordingly.
+INHERITED_HARNESS_DEFAULTS = {"scope": "outer_rsi_agent", "runtime": "dsh"}
+
+
 def _inherited_harness(value) -> dict | None:
-    """Read pre-scope and scope-aware lineage records without changing hashes."""
+    """Read pre-scope and scope-aware lineage records without changing hashes.
+
+    The defaults stay, and are deliberate: a record written before ``scope``
+    and ``runtime`` existed is read rather than rewritten, because rewriting it
+    would change the hashes the chain is identified by, and refusing it would
+    make every pre-scope parent run un-continuable. What was wrong is that the
+    assumption was invisible -- a parent that really ran another engine was
+    read as having run dsh and nothing anywhere said that a default had been
+    taken. So the record is read as before, byte for byte, and the assumption
+    is reported.
+    """
     if value is None:
         return None
     harness = _object(value, "parent generation harness")
     if not isinstance(harness.get("path"), str) or not isinstance(harness.get("sha256"), str):
         raise ValueError("parent generation harness is invalid")
-    scope, runtime = harness.get("scope", "outer_rsi_agent"), harness.get("runtime", "dsh")
+    assumed = sorted(name for name in INHERITED_HARNESS_DEFAULTS if name not in harness)
+    scope = harness.get("scope", INHERITED_HARNESS_DEFAULTS["scope"])
+    runtime = harness.get("runtime", INHERITED_HARNESS_DEFAULTS["runtime"])
     try:
         _validate_harness_descriptor(scope=scope, runtime=runtime, label="parent generation harness")
     except ValueError as error:
         raise ValueError("parent generation harness has an unsupported scope or runtime") from error
+    if assumed:
+        # After validation, so a record that is wrong reports what is wrong with
+        # it rather than what was assumed about it.
+        print(json.dumps({"warning": "inherited_harness_assumed", "fields": assumed,
+                          "assumed": {name: INHERITED_HARNESS_DEFAULTS[name] for name in assumed},
+                          "note": "the parent generation's harness record predates these fields, "
+                                  "so this chain continues as if the parent had run them"}),
+              file=sys.stderr, flush=True)
     return {"path": harness["path"], "sha256": harness["sha256"], "scope": scope, "runtime": runtime}
 
 
