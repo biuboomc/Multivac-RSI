@@ -185,19 +185,19 @@ def test_an_evidence_failure_keeps_the_session_own_stop_reason():
 
     Every level of epfl6-layered-20261102b read stop_reason
     "evidence_capture_error". The real cause -- a layer worker image with no
-    claude binary, so "driver_unavailable" -- was only in the agent process
+    claude binary, so "harness_not_installed" -- was only in the agent process
     stdout, four files away from the session end. An evidence failure is a
     second fact about the session, not a replacement for the first.
     """
     from multivac_rsi.agent_process import session_report
     stdout = "\n".join([
-        json.dumps({"ok": False, "stop": "driver_unavailable", "turns": 1, "activations": 1,
+        json.dumps({"ok": False, "stop": "harness_not_installed", "turns": 1, "activations": 1,
                     "error": "claude-code engine is not installed"}),
         json.dumps({"ok": False, "stop": "evidence_capture_error"}),
     ])
     report = session_report(stdout, 0, session_id="claude-code-layer")
     assert report["stop"] == "evidence_capture_error"
-    assert report["agent_stop"] == "driver_unavailable"
+    assert report["agent_stop"] == "harness_not_installed"
     assert report["agent_report"]["error"] == "claude-code engine is not installed"
 
 
@@ -226,7 +226,7 @@ def test_the_session_end_row_names_the_stop_the_evidence_failure_displaced(tmp_p
 
     def run(argv, **kwargs):
         kwargs["stdout"].write(json.dumps(
-            {"ok": False, "stop": "driver_unavailable", "error": "claude-code engine is not installed"}) + "\n")
+            {"ok": False, "stop": "harness_not_installed", "error": "claude-code engine is not installed"}) + "\n")
         return SimpleNamespace(returncode=1)
 
     def refuse(workspace, *, destination, **kwargs):
@@ -244,13 +244,13 @@ def test_the_session_end_row_names_the_stop_the_evidence_failure_displaced(tmp_p
     try:
         report = run_agent_process(host, spec)
         assert report["stop"] == "evidence_capture_error"
-        assert report["agent_stop"] == "driver_unavailable"
+        assert report["agent_stop"] == "harness_not_installed"
         rows = [json.loads(line) for line in
                 host.trajectory_journal().path.read_text(encoding="utf-8").splitlines() if line.strip()]
         ends = [row for row in rows if row.get("event") == "agent_session_end"]
         assert len(ends) == 1
         assert ends[0]["stop_reason"] == "evidence_capture_error"
-        assert ends[0]["agent_stop"] == "driver_unavailable"
+        assert ends[0]["agent_stop"] == "harness_not_installed"
     finally:
         host.close()
 

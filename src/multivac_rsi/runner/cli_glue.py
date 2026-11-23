@@ -349,8 +349,19 @@ class CliHarnessGlue:
         if binary is None:
             # Classified, because no number of further turns installs a
             # binary: a caller that retries this is burning the session.
+            #
+            # The message names what was looked for, so the one line that
+            # reaches a report is enough to act on. It does not name the image,
+            # which is the thing somebody would rebuild: a runner inside a
+            # container is not told its own image, so a digest written here
+            # would be a guess. The host that leased it records it instead --
+            # agent_worker journals the image on agent_session_start, one event
+            # before this session's end, under the same session_id.
+            searched = ", ".join(self.binary_candidates) or "no binary candidate"
             return HarnessTurnResult(messages=(), status="error", error_kind="harness_not_installed",
-                                     error=f"{self.engine_id} engine is not installed")
+                                     error=f"{self.engine_id} engine is not installed: searched for "
+                                           f"{searched} on PATH, $" + f"{self.install_env or 'INSTALL_PREFIX'}"
+                                           " and /opt/harness")
         return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
 
     def turn_timeout_s(self) -> int | None:

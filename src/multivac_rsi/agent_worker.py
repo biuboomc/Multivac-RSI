@@ -57,9 +57,14 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     evidence = (Path(continuation['episode'])/'agent_process') if continuation is not None else host.run_dir/'agent_process'
     evidence.mkdir(exist_ok=True)
     journal = host.trajectory_journal()
+    # The image is recorded here because this is what knows it. A session that
+    # ends "harness_not_installed" says which engine and which binaries it
+    # looked for and cannot say what it was running on; the two facts are one
+    # event apart under the same session_id. local_process has no image to name
+    # and names none (agent_process: "the runner's refusals name a PATH to fix").
     journal.append("agent_session_start", session_id=spec.session_id, harness=spec.harness,
                    driver_model=spec.driver.model, initiator="platform", research_owner="agent",
-                   transport="compute_worker")
+                   transport="compute_worker", image=worker["image"])
     if continuation is not None:
         journal.append('agent_runtime_recreated',session_id=spec.session_id,
             checkpoint_sha256=continuation['checkpoint_sha256'],episode=Path(continuation['episode']).name,

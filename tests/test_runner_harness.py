@@ -39,7 +39,10 @@ def test_engine_without_binary_reports_not_installed(tmp_path: Path, monkeypatch
         h.start(workdir=tmp_path, config={})
         h._binary = None
         r = h.run_turn("hello", session_id="s1")
-        assert r.status == "error" and r.error == f"{name} engine is not installed"
+        assert r.status == "error" and r.error.startswith(f"{name} engine is not installed")
+        # And what would have satisfied it, for each real engine: the reader of
+        # this line is choosing between rebuilding an image and fixing a PATH.
+        assert all(candidate in r.error for candidate in h.binary_candidates), (name, r.error)
         h.stop()
 
 

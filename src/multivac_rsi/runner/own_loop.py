@@ -86,7 +86,11 @@ def layer_decision_notice(turns_left) -> str:
 def _failure_stop(result):
     kind=getattr(result,'error_kind',None)
     return kind if kind in {'provider_refusal','budget_exhausted','driver_usage_unresolved','driver_service_unavailable',
-        'driver_request_already_sent','driver_upstream_failed','turn_inactive'} else 'turn_error'
+        'driver_request_already_sent','driver_upstream_failed','turn_inactive',
+        # Absent from this set, a missing engine binary ended the single-run
+        # loop as the generic 'turn_error' while the layered loop called the
+        # same cause 'driver_unavailable'. One cause, two names, neither its own.
+        'harness_not_installed'} else 'turn_error'
 
 
 def _text(value: Any) -> str | None:
@@ -431,7 +435,14 @@ def run_layer_session(
                 call({"op": "layer.turn_end", "answered": False,
                       "error_kind": "harness_not_installed",
                       "error": getattr(result, "error", None)})
-                return {"stop": "driver_unavailable", "turns": turns, "activations": activations,
+                # Its own stop, not the driver's. ``driver_unavailable`` is
+                # what a gateway that stops answering reports (below, after
+                # ``driver_stall_activations``), and the two are fixed in
+                # different places: this one by rebuilding or re-picking the
+                # worker image, that one at the gateway. Reporting both under
+                # one name sent a reader of epfl6-layered-20261102b to the
+                # driver, and the cause was the image.
+                return {"stop": "harness_not_installed", "turns": turns, "activations": activations,
                         "stalled_activations": stalled + 1, "harness_installed": False,
                         "error": getattr(result, "error", None)}
             if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:

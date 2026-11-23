@@ -1044,7 +1044,7 @@ def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path
     report = run_layer_session(NoEngine(), prompt="opening", workdir=tmp_path,
                                call=lambda request: calls.append(request) or next(replies),
                                sleep=lambda s: None, driver_retries=60, driver_stall_activations=3)
-    assert report["stop"] == "driver_unavailable" and report["harness_installed"] is False
+    assert report["stop"] == "harness_not_installed" and report["harness_installed"] is False
     assert report["turns"] == 1 and report["activations"] == 1
     assert report["error"] == "claude-code engine is not installed"
     # The one turn it did take is reported as unanswered, so the Host closes
@@ -2196,3 +2196,52 @@ def test_the_layer_history_operation_reads_under_the_history_lock(tmp_path):
         assert answers[0]["open_activation"]["id"] == coordinator.open_activation()["id"]
     finally:
         coordinator.close()
+
+
+def test_a_missing_engine_and_a_stalling_driver_do_not_report_one_stop(tmp_path):
+    """Two causes, two fixes, so two stops. They shared ``driver_unavailable``.
+
+    A worker image without the engine is fixed by rebuilding or re-picking the
+    image. A driver that stops answering is fixed at the gateway. Both ended a
+    layer session as ``driver_unavailable``, so the stop -- the field a reader
+    of a failed run looks at first -- said which of the two it was not. The
+    single-run loop gave the first cause a third name, the generic
+    ``turn_error``, because ``_failure_stop`` did not list it.
+
+    Witnessed on epfl6-layered-20261102b, where the receipt said the driver was
+    unavailable and the driver was fine: the image had no ``claude``.
+    """
+    from multivac_rsi.runner.own_loop import _failure_stop, run_layer_session
+    from multivac_rsi.event_outcome import STOP_OUTCOMES, stop_outcome
+
+    class NoEngine:
+        def run_turn(self, prompt, session_id=None):
+            return SimpleNamespace(status="error", error_kind="harness_not_installed",
+                                   error="claude-code engine is not installed: searched for claude")
+
+    class DeadDriver:
+        def run_turn(self, prompt, session_id=None):
+            return SimpleNamespace(status="error", error_kind="driver_upstream_failed", error="HTTP 403")
+
+    def session(harness, replies, room):
+        room.mkdir(parents=True, exist_ok=True)
+        feed = iter(replies)
+        return run_layer_session(harness, prompt="opening", workdir=room,
+                                 call=lambda request: next(feed), sleep=lambda s: None,
+                                 driver_retries=0, driver_stall_activations=1)
+
+    activation = {"ok": True, "result": {"state": "activation", "prompt": "brief", "round": 1}}
+    absent = session(NoEngine(), [activation, {"ok": True, "result": {"activation_open": True}}],
+                     tmp_path / "absent")
+    stalling = session(DeadDriver(), [activation, {"ok": True, "result": {"activation_open": False}}],
+                       tmp_path / "stalling")
+
+    assert absent["stop"] == "harness_not_installed", absent
+    assert stalling["stop"] == "driver_unavailable", stalling
+    # The single-run loop reaches the same cause through _failure_stop.
+    assert _failure_stop(SimpleNamespace(error_kind="harness_not_installed")) == "harness_not_installed"
+    # Named, and still a failure: a stop outside this table is one the outcome
+    # test forbids, and a new name that nothing classifies would read as a pass
+    # nowhere and as an unknown everywhere.
+    assert absent["stop"] in STOP_OUTCOMES
+    assert stop_outcome(absent["stop"]) == stop_outcome(stalling["stop"])

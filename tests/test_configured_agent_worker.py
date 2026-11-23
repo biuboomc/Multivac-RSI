@@ -305,3 +305,48 @@ def test_compute_worker_defaults_are_the_engines_declaration_not_a_core_table():
     assert compute_worker_env("no-such-engine") == {}
     import multivac_rsi.agent_worker as agent_worker
     assert not hasattr(agent_worker, "COMPUTE_WORKER_ENGINE_DEFAULTS")
+
+
+def test_a_session_that_found_no_engine_says_which_image_it_ran_on(gpu_host,tmp_path,monkeypatch):
+    """Which engine died is in the session's stop; what it ran on is the host's to say.
+
+    A runner in a container is not told its own image, so its refusal names the
+    engine and the binaries it searched for and stops there. The thing somebody
+    would rebuild is the image, and this is what leased it -- so the image goes
+    on agent_session_start, one event before the end, under the same session_id.
+    Without it, epfl6-layered-20261102b's reader had the engine from the agent
+    process stdout and had to find the image in the run configuration four
+    files away.
+    """
+    from dataclasses import replace
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.compute.backend import NetworkMode
+    roles=dict(gpu_host.gateway.task.roles)
+    roles[Role.AGENT]=replace(roles[Role.AGENT],network=NetworkMode.OPEN)
+    gpu_host.gateway.task=replace(gpu_host.gateway.task,roles=roles)
+    monkeypatch.setenv('SELECTED_KEY','selected-test-key')
+    spec=AgentProcessSpec(harness='claude-code',python='python',timeout_s=60,session_id='run-agent',
+        driver=AgentDriverSpec(kind='local_serve',base_url='http://model.internal:8000/v1',
+            model='controller',api_key_env='SELECTED_KEY',timeout_s=60))
+    image='registry.example/task@sha256:'+'b'*64
+    worker={'image':image,'workdir':'/workspace',
+            'gate':{'listen':'tcp://0.0.0.0:0','advertise_host':'192.0.2.1'},
+            'resources':{'cpu':1,'mem_gb':2,'disk_gb':4}}
+    refusal=('claude-code engine is not installed: searched for claude on PATH, '
+             '$RSI_CLAUDE_CODE_HOME and /opt/harness')
+    def launch(compute,**kwargs):
+        return ExecResult(1,json.dumps({'ok':False,'stop':'harness_not_installed','turns':1,
+                                        'error':refusal})+chr(10),'',1.0)
+    monkeypatch.setattr('multivac_rsi.agent_worker.run_agent_cpu_worker',launch)
+    try:
+        report=run_configured_worker(gpu_host,spec,worker,stage_dir=tmp_path)
+        assert report['ok'] is False and report['stop']=='harness_not_installed'
+        assert report['error']==refusal
+        rows=[json.loads(line) for line in
+              (gpu_host.run_dir/'monitor_trajectory.jsonl').read_text().splitlines() if line.strip()]
+        starts=[row for row in rows if row.get('event')=='agent_session_start']
+        ends=[row for row in rows if row.get('event')=='agent_session_end']
+        assert starts and starts[0]['image']==image
+        assert ends and ends[-1]['session_id']==starts[0]['session_id']
+    finally:
+        gpu_host.close()

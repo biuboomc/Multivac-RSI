@@ -58,3 +58,30 @@ def test_a_piped_engine_still_prefers_its_error_stream():
 
 def test_a_successful_turn_carries_no_error():
     assert _turn("done\n", "", 0).error is None
+
+
+def test_a_missing_engine_says_which_binaries_it_looked_for(tmp_path):
+    """A refusal is actionable only once it says what it searched for.
+
+    The reader of this line is deciding whether to rebuild an image or fix a
+    PATH, and the engine is the only thing that knows which executables would
+    have satisfied it -- ``binary_candidates`` is per engine and two of them
+    accept more than one name. It deliberately does not name the image: a
+    runner in a container is not told its own image, and the host that leased
+    it journals that on ``agent_session_start``.
+    """
+    from multivac_rsi.runner.cli_glue import CliHarnessGlue
+
+    class Ghost(CliHarnessGlue):
+        engine_id = "ghost-code"
+        binary_candidates = ("ghost-code", "ghostc")
+        install_env = "RSI_GHOST_HOME"
+
+    harness = Ghost()
+    harness.start(workdir=tmp_path, config={})
+    assert harness.resolve_binary() is None, "the premise: no such binary on this host"
+    result = harness.run_turn("hello")
+    assert result.status == "error" and result.error_kind == "harness_not_installed"
+    assert "ghost-code" in result.error and "ghostc" in result.error
+    assert "RSI_GHOST_HOME" in result.error
+    assert "@sha256:" not in result.error, "the runner does not know its image; it must not guess one"

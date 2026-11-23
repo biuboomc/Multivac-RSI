@@ -67,6 +67,7 @@ STOPS_FAILED = (
     "progress_error", "selection_missing", "provider_refusal", "driver_usage_unresolved",
     "driver_service_unavailable", "driver_request_already_sent", "driver_upstream_failed", "turn_inactive",
     "turn_error", "continuation_missing", "continuation_invalid", "driver_unavailable",
+    "harness_not_installed",
 )
 STOP_OUTCOMES: dict[str, str] = {
     **{stop: STOPPED for stop in STOPS_BY_OPERATOR + STOPS_AT_LIMIT},
