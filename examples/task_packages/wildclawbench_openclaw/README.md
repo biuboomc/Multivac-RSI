@@ -154,6 +154,15 @@ the LoRA rank the candidate is served under. The run must configure a
 `required_candidate_producer() == "training_service"`, so a launch check
 refuses a run whose candidate could come from anywhere else.
 
+`task_profiles` has no default and must name both splits -- the gate split the
+attempts are scored on (`split` names which of them that is) and the held-out
+split the final arms are scored on, for the acceptance runs
+`["gate_n1_v1", "domains_n2_v1"]` with `split: "gate_n1_v1"`. A configuration
+that names one is refused when it is read: `freeze` registers the splits that
+are *not* the gate with the run's training guard, so a single profile would
+register nothing, and the platform's answer to a weights run with no held-out
+record is to note that no check was performed and let the training proceed.
+
 Each round is a paired measurement on one card. With an adapter candidate vLLM
 answers under two names at once -- the adapter under the served name, the base
 it was trained from under that name plus `-base` -- so a round runs the task

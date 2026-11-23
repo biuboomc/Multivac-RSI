@@ -205,6 +205,16 @@ class TaskSets:
             raise ValueError("a WildClaw weights evaluator binds at least one task set")
         if gate not in profiles:
             raise ValueError("the WildClaw split a run scores its attempts on must be one of its profiles")
+        if set(profiles) == {gate}:
+            # The gate split alone is not a configuration this evaluation can
+            # run: ``freeze`` registers every split that is not the gate, so
+            # there would be nothing to register, and the platform's answer to
+            # a weights run with no held-out record is to note that no check
+            # was performed and let the training proceed. The run would train
+            # against the set that scores it with nothing watching.
+            raise ValueError("a WildClaw weights evaluator binds a held-out split besides the gate "
+                             "split its attempts are scored on: with the gate split alone nothing "
+                             "is registered with the run's training guard")
         self.profiles = {split: dict(profile) for split, profile in profiles.items()}
         self.gate = gate
         self.tasks: dict[str, tuple[TaskSpec, ...]] = {}
@@ -421,8 +431,9 @@ class WildClawBenchWeightsScorer:
             raise ValueError(
                 "a WildClaw weights candidate is paired against the base it was trained from in its "
                 "own round, which needs a PEFT adapter candidate served over that base; this "
-                "candidate is a full checkpoint. Train an adapter, or configure pair_base false and "
-                "accept a gain measured across rounds.")
+                "candidate is a full checkpoint. The training service has to produce a PEFT adapter "
+                "over the generation's base checkpoint: a merged or full checkpoint has no second "
+                "name to serve its base under, so there is no round to measure it in.")
         weights = candidate if baseline or form != "adapter" else self.base_model
         adapter = None if baseline or form != "adapter" else candidate
         run_dir = Path(run_dir)
@@ -604,7 +615,7 @@ class WildClawBenchWeightsEvaluation:
     def __init__(self, *, source: str, split: str, harness_source: str, base_model: str,
                  image: str, proxy_advertise_host: str, serve: Mapping[str, object],
                  driver: Mapping[str, object], driver_transport: Mapping[str, object],
-                 task_profiles: Sequence[str] = ("gate_n1_v1",),
+                 task_profiles: Sequence[str] | None = None,
                  container_compute: Mapping[str, object] | None = None,
                  container_unit: Mapping[str, object] | None = None,
                  target_runtime: str = TARGET_RUNTIME,
@@ -629,6 +640,27 @@ class WildClawBenchWeightsEvaluation:
             raise ValueError("WildClawBench OpenClaw evaluator supports only target_runtime=openclaw")
         if type(pair_base) is not bool:
             raise ValueError("WildClaw pair_base must be a boolean")
+        if not pair_base:
+            # Refused here rather than by ``score()``: with pairing off a round
+            # runs its candidate pass with the serving lease held over the
+            # whole split and only then has no gain to report. Nothing about
+            # that depends on the run, so it is a configuration error. There is
+            # no across-rounds mode to fall back to -- that difference carries
+            # the earlier round's drift, which is the reason this evaluation
+            # pairs inside the round.
+            raise ValueError("WildClaw weights pair_base cannot be turned off: every round's gain is "
+                             "the difference against the base served in that same round, so a round "
+                             "without its base pass has no " + PAIRED_GAIN + " to report. Leave "
+                             "pair_base unset and let the training service produce an adapter.")
+        if task_profiles is None:
+            # Not defaulted: the default was the gate split alone, and the
+            # registration a weights run depends on is of the splits that are
+            # *not* the gate.
+            raise ValueError("WildClaw weights evaluation requires task_profiles naming both the "
+                             "split its attempts are scored on and the held-out split its final "
+                             "arms are scored on, for instance "
+                             "task_profiles [\"gate_n1_v1\", \"domains_n2_v1\"] with split "
+                             "gate_n1_v1")
         if base_revision is not None and (not isinstance(base_revision, str) or not base_revision):
             raise ValueError("WildClaw base_revision must be a non-empty string")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
@@ -789,10 +821,22 @@ class WildClawBenchWeightsEvaluation:
                 # set and is not registered as one. The final split is.
                 continue
             held.extend(held_out_fingerprints(self.task_sets.of(split), split=split))
-        if held and host is not None:
-            from multivac_rsi.heldout_guard import record_fingerprints
+        # Refused rather than skipped. A configuration with no held-out split is
+        # already refused when it is read, so reaching this means the
+        # fingerprints of a split that exists came back empty -- and the
+        # platform's answer to a weights run with no record is to note that no
+        # check was performed and carry on, which on this path means training
+        # against the set that decides the run with nothing watching.
+        if not held:
+            raise RuntimeError("the WildClaw weights run registered no held-out fingerprints: " +
+                               repr([split for split in self.task_sets.splits
+                                     if split != self.task_sets.gate]) + " produced none")
+        if host is None:
+            raise RuntimeError("the WildClaw weights run has no Host to register its held-out "
+                               "fingerprints with")
+        from multivac_rsi.heldout_guard import record_fingerprints
 
-            record_fingerprints(host.run_dir, held, source=self.source_name)
+        record_fingerprints(host.run_dir, held, source=self.source_name)
         return {"candidate_kind": CANDIDATE_KIND, "generation_reference": REFERENCE_ID,
                 "target_runtime": self.target_runtime, "fixed_harness": True,
                 "concurrency": self.concurrency, **self.task_sets.freeze_record()}

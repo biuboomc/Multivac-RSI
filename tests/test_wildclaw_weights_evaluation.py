@@ -555,3 +555,73 @@ def test_freeze_registers_the_final_split_with_the_training_guard_and_not_the_ga
     assert protocol["fingerprint"] == plugin.fingerprint
     assert sorted(protocol["splits"]["profiles"]) == sorted((GATE, FINAL))
     assert protocol["serve"]["served_model"] == "wildclaw-target"
+
+
+# -------------------------------- configurations that cannot produce a round
+def test_pairing_turned_off_is_refused_where_the_configuration_is_read(tmp_path):
+    """A legal-looking option that costs a card and a whole split before it fails.
+
+    ``score()`` refuses a round with no base pass, which is right -- but it
+    refuses after the split has run with the serving lease held throughout.
+    Nothing about that outcome depends on the run: this evaluation reports the
+    difference against the base measured inside the same round, and with
+    pairing off there is no such base. So it is a configuration error, and it
+    belongs where the configuration is read.
+    """
+    with pytest.raises(ValueError, match="pair_base"):
+        _plugin(pair_base=False)
+
+
+def test_the_full_checkpoint_refusal_does_not_recommend_a_configuration_that_cannot_run(tmp_path):
+    """It used to recommend ``pair_base false``, which the line above refuses.
+
+    Two messages in one file disagreeing is worse than either alone: an
+    operator who follows this one gets the other, one card and one split
+    later. The advice has to be the thing that works -- train an adapter.
+    """
+    module = _module()
+    scorer = _scorer(tmp_path)
+    full = _checkpoint(tmp_path / "merged")
+    with pytest.raises(ValueError) as refusal:
+        scorer(full, baseline=False, run_dir=tmp_path / "round", split="gate",
+               provenance={"request_id": "round-1"})
+    message = str(refusal.value)
+    assert "full checkpoint" in message
+    assert "pair_base false" not in message and "configure pair_base" not in message
+    # What to do instead, in the message itself.
+    assert "adapter" in message
+    assert module.PAIRED_GAIN == "paired_scored_gain"
+
+
+def test_the_two_splits_are_named_by_the_configuration_and_not_defaulted():
+    """A single profile silently leaves the held-out registration empty.
+
+    ``task_profiles`` defaulted to the gate split alone. ``freeze`` registers
+    every split that is not the gate, so with one profile it registers
+    nothing -- and the platform does not refuse a weights run with no
+    held-out record, it records that no check was performed
+    (``performed=False, reason=NO_RECORD``) and lets the training proceed. A
+    run configured by omission would then train against its own measurement
+    with nothing watching.
+    """
+    with pytest.raises(ValueError, match="task_profiles"):
+        _plugin(task_profiles=None)
+    with pytest.raises(ValueError, match="held-out"):
+        _plugin(task_profiles=(GATE,))
+
+
+def test_a_freeze_that_would_register_nothing_refuses_rather_than_trains_unwatched(tmp_path, monkeypatch):
+    """The last line of that defence, where the consequence actually lands.
+
+    The configuration is refused above, so this is reachable only if the
+    fingerprints of a non-gate split come back empty. The platform's answer to
+    no record is to note it and continue, so the refusal has to be here.
+    """
+    module = _module()
+    plugin, _fields, context = _prepared(tmp_path)
+    monkeypatch.setattr(module, "held_out_fingerprints", lambda tasks, *, split: [])
+    private = tmp_path / "private"
+    private.mkdir()
+    with pytest.raises(RuntimeError, match="held-out"):
+        plugin.freeze(SimpleNamespace(private_dir=private, host=SimpleNamespace(run_dir=tmp_path),
+                                      package=context.package))
