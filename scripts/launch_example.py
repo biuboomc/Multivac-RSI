@@ -785,22 +785,51 @@ def controller_shell(site: dict) -> list[str]:
     That is the intended trade -- the alternative is the environment silently
     not being what the site says it is.
     """
-    profile = site.get("controller_profile") or "/dev/null"
-    # The trap body is single-quoted for the shell, so $? is read when it
-    # fires, and carries no apostrophe of its own.
-    trap = ('rc=$?; if [ "$rc" -ne 0 ] && [ -z "$said" ]; then '
-            'echo "controller environment script $P ended the launch wrapper itself with exit $rc; '
-            'a sourced script that calls exit cannot be stopped any other way. The controller is '
-            'not started with a half-applied environment." >&2; fi')
-    script = (f"P=\"$1\"; trap '{trap}' EXIT; "
-              'source "$P" >/dev/null; rc=$?; '
-              'if [ "$rc" -ne 0 ]; then said=1; '
-              'echo "controller environment script $P failed with exit $rc. The controller is not '
-              'started with a half-applied environment. Fix the script, or let it end in a command '
-              'that succeeds if its last one may fail benignly." >&2; '
-              f'exit {CONTROLLER_PROFILE_FAILED}; fi; '
-              'trap - EXIT; shift; exec "$@"')
-    return ["bash", "-c", script, "_", str(profile)]
+    profile = str(site.get("controller_profile") or "/dev/null")
+    if "'" in profile or '"' in profile:
+        # The path is embedded in the wrapper as literal text, and a quote in
+        # it would end the quoting around it. Refusing is the honest answer:
+        # the alternative is a wrapper whose own syntax depends on the content
+        # of a site value. The message names no value.
+        raise SystemExit("the site profile's controller_profile path contains a quote character. "
+                         "The launch wrapper embeds that path literally and cannot quote it "
+                         "safely, so it is refused rather than mis-sourced; move the script to a "
+                         "path without quotes.")
+    # Nothing this wrapper says is read out of a shell variable at the moment
+    # it says it. The script being sourced runs in this very shell and may
+    # assign any name, which the first version of this had not accounted for:
+    # with ``P`` holding the profile path and ``said`` marking "already
+    # reported", a site script containing ``P=/opt/toolchain`` made the refusal
+    # name the wrong file, and one containing ``said=1`` brought back exactly
+    # the silence this was written to end -- a bare exit code and not one word
+    # about where it came from.
+    #
+    # So the path is literal text in both messages, and the only variable
+    # either reads is one the trap itself sets a statement earlier. The name is
+    # prefixed as well, which is belt to that brace.
+    names = "controller environment script " + profile
+    # The trap body is double-quoted for the shell, so ``\$`` defers to when it
+    # fires while the inner single quotes are still literal at that point and
+    # quote the message then. A trap firing with this launcher's own code has
+    # already had its say below, so it keeps quiet for that one; a site script
+    # that itself exits with that code is the single corner this cannot
+    # narrate, and it still stops the launch and still names the stage.
+    trap = ("__rsi_rc=\\$?; "
+            "if [ \\$__rsi_rc -ne 0 ] && [ \\$__rsi_rc -ne %d ]; then "
+            "echo '%s ended the launch wrapper itself with exit '\\$__rsi_rc'; a sourced script "
+            "that calls exit cannot be stopped any other way. The controller is not started with "
+            "a half-applied environment.' >&2; fi" % (CONTROLLER_PROFILE_FAILED, names))
+    script = ('trap "' + trap + '" EXIT; '
+              + "source '" + profile + "' >/dev/null; __rsi_rc=$?; "
+              + 'if [ "$__rsi_rc" -ne 0 ]; then echo \'' + names
+              + " failed with exit '\"$__rsi_rc\"'. The controller is not started with a "
+                "half-applied environment. Fix the script, or let it end in a command that "
+                "succeeds if its last one may fail benignly.' >&2; "
+              + f"exit {CONTROLLER_PROFILE_FAILED}; fi; "
+              + 'trap - EXIT; exec "$@"')
+    # The profile is no longer a positional argument: it is in the script text,
+    # which is what makes it unclobberable. So ``$@`` is the command itself.
+    return ["bash", "-c", script, "_"]
 
 
 def driver_sites(value, trail: str = "") -> list[tuple[str, dict]]:

@@ -57,6 +57,18 @@ def rjob_sections(value):
 
 
 SITE = ROOT / "examples/sites/example.json"
+def wrapper_of(argv):
+    """The launch wrapper out of an issued argv: all of it before the python it execs.
+
+    Read this way rather than sliced by a count. The profile used to be a
+    positional argument of the wrapper and is now inside the script text, so
+    the wrapper is four elements in one shape and five in the other -- and a
+    test that took a fixed number measured the wrong command in whichever
+    shape it was not written for, which is how the first version of this
+    passed for the wrong reason. ``-m`` is the controller command's own second
+    element, and the element before it is the python that runs it.
+    """
+    return argv[:argv.index("-m") - 1]
 
 
 def site(tmp_path):
@@ -1013,8 +1025,13 @@ def test_a_failing_controller_environment_script_stops_the_launch(tmp_path, monk
     assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "prof-a",
                         "--check-only"]) == 0
     argv = issued[0]
-    assert argv[0] == "bash" and argv[3] == "_" and argv[4] == str(script)
-    wrapper = argv[:5]
+    assert argv[0] == "bash" and argv[3] == "_"
+    # The path is in the script text, not a positional argument: that is what
+    # keeps the script being sourced from changing what the refusal names.
+    assert str(script) in argv[2]
+    # The wrapper is everything before the controller command it wraps, so
+    # this measures whatever shape the launch issues rather than a count.
+    wrapper = wrapper_of(argv)
 
     def run(*program):
         return subprocess.run(wrapper + list(program), capture_output=True, text=True)
@@ -1039,6 +1056,54 @@ def test_a_failing_controller_environment_script_stops_the_launch(tmp_path, monk
     script.write_text("echo banner-on-stdout\nexport PROVED_SOURCED=yes\n", encoding="utf-8")
     done = run("sh", "-c", 'printf "%s" "$PROVED_SOURCED"')
     assert done.returncode == 0 and done.stdout == "yes" and done.stderr == ""
+
+
+@pytest.mark.parametrize("assignment", ["P=/opt/toolchain", "said=1", "__rsi_rc=0", "rc=0"])
+def test_the_sourced_script_cannot_change_what_the_refusal_says(tmp_path, monkeypatch, assignment):
+    """It runs in this very shell, so every name the wrapper used was its to take.
+
+    The first version of this wrapper held the profile path in `P` and marked
+    "already reported" in `said`. A site script containing `P=/opt/toolchain`
+    therefore made the refusal name the wrong file, and one containing
+    `said=1` brought back exactly the silence this was written to end: a bare
+    exit code and not one word about where it came from. Measured, both of
+    them, before this changed.
+    """
+    import subprocess
+    module = launcher()
+    issued: list = []
+    profile = _staged_launch(module, monkeypatch, tmp_path, commands=issued)
+    script = tmp_path / "unfriendly-profile.sh"
+    profile["controller_profile"] = str(script)
+    script.write_text("%s\nexit 5\n" % assignment, encoding="utf-8")
+
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "clash-a",
+                        "--check-only"]) == 0
+    wrapper = wrapper_of(issued[0])
+    done = subprocess.run(wrapper + ["printf", "the-controller-ran"],
+                          capture_output=True, text=True)
+    assert "the-controller-ran" not in done.stdout       # it still stops the launch
+    assert done.returncode == 5                          # with the script's own code
+    # And it still says which file, with the script's own status, whatever the
+    # script assigned.
+    assert str(script) in done.stderr and "exit 5" in done.stderr
+    assert "/opt/toolchain" not in done.stderr
+
+
+def test_a_profile_path_with_a_quote_is_refused_rather_than_mis_sourced(tmp_path, monkeypatch):
+    """The path is literal text in the wrapper, so a quote in it would end the quoting.
+
+    Refusing is the honest answer; the alternative is a wrapper whose own
+    syntax depends on the content of a site value. The refusal names no value.
+    """
+    module = launcher()
+    profile = _staged_launch(module, monkeypatch, tmp_path)
+    profile["controller_profile"] = str(tmp_path / "it's-here.sh")
+    with pytest.raises(SystemExit) as refused:
+        module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "quote-a",
+                     "--check-only"])
+    assert "contains a quote character" in str(refused.value)
+    assert "it's-here.sh" not in str(refused.value)
 
 
 def test_a_check_that_died_in_the_site_script_says_so_rather_than_naming_the_configuration(
