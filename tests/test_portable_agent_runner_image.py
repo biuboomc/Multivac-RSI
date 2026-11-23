@@ -411,7 +411,7 @@ SOLVER_REPLACEMENTS = {
     "rte20": ("b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
               "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9", 3),
     "tasr26": ("a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
-               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 12),
+               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 20),
 }
 #: Every solver digest that has ever been superseded, including the ones replaced twice. The
 #: table above holds one predecessor per task, which is what the counts are measured against;
@@ -575,8 +575,11 @@ THE_COMPARISON_NOT_USED = (
 ACCEPTANCE_CONFIGURATIONS = 31
 #: What the walk below reached when those counts were measured. Exact, because the universe is
 #: the point: a filter that stops matching must fail here rather than pass by reading nothing.
-#: Change it on purpose, having looked at what appeared or went away.
-EXAMPLE_FILES_READ = 797
+#: Change it on purpose, having looked at what appeared or went away. What appeared since 797:
+#: the acceptance matrix's four TASR26 runs, their four smoke variants and the four Agent
+#: fragments both reference -- twelve files, and the eight of them that name a task image name
+#: the rebuilt one, which is the other count above.
+EXAMPLE_FILES_READ = 809
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
