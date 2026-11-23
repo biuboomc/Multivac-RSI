@@ -196,15 +196,35 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: node 8a22a371fd85aecf5411, opencode f9dab32248695e9ebd56, pi 2d640333392c9e8d9290,
 #: bwrap 01fb705f067bd5365b63.
 #:
-#: ``THE_RUNNER`` replaced it on 2026-11-23, built from trunk ``df7153c5`` because the worker
+#: ``THE_RUNNER`` was built on 2026-11-23 from trunk ``4a1beb91``, the acceptance-fix trunk,
+#: because fix-g changed runner-side code again (``runner/cli_glue.py``, ``runner/own_loop.py``)
+#: and the tracked wheel was rebuilt with it. Built offline with no proxy argument in 275
+#: seconds under a 2 GiB cap whose sampled peak was 47 MiB. Pulled back *by digest* and
+#: measured on that copy: 5 engines (claude, codex, dsh, opencode, pi), the agent command
+#: gate passing, every old command absent, and 299 of 299 ``.py`` files identical to the wheel
+#: this commit tracks, compared file by file rather than through RECORD, which pip rewrites on
+#: install.
+#:
+#: ``PRE_ACCEPTANCE_RUNNER`` was built the same day from ``59d4c1f1`` and pushed; its
+#: registration sat on a branch that was deliberately not merged, because fix-g was already
+#: going to change the runner again. tasr26's package fetch ran on it, and the two runners'
+#: installed OS packages were measured byte-identical (87 packages, ``dpkg -l``), which is why
+#: packages fetched on one are the set the other resolves to.
+#:
+#: ``PRE_AUDIT_FIX_RUNNER`` preceded both, built from trunk ``df7153c5`` because the worker
 #: side of the runner changed there (``runner/live_stream.py``, ``runner/dsh_live_events.py``,
 #: ``runner/engines.py``, and the wheel rebuilt in the same commit). Built the same way --
 #: ``--no-cache``, ``--target full``, no network and no proxy argument -- in 208 seconds, and
-#: measured in the image as *pulled back* from the registry: five engines (claude, codex, dsh,
-#: opencode, pi), the agent command gate passing, every old command absent, the old
+#: measured in a copy pulled back from the registry *by digest*: five engines (claude, codex,
+#: dsh, opencode, pi), the agent command gate passing, every old command absent, the old
 #: distribution name no longer importable, and 297 of 297 ``.py`` files identical to the
 #: wheel in the tree, compared file by file rather than through RECORD, which pip rewrites
-#: on install. Its inputs by content:
+#: on install. Which copy that was is the whole of it, and the first pass got it wrong: it
+#: pulled by *tag* and compared the wheel against the image left on the build host, then
+#: wrote both down as one measurement of the pulled copy. A by-tag pull attaches evidence to
+#: a name that can be moved, not to the digest, and a local image is not a round trip; the
+#: line above is the re-measurement against the digest itself, which is why it stands.
+#: Its inputs by content:
 #: Dockerfile 86add95d7296b3e7, bwrap.codex-digest ca5934ceb9792cd0, entrypoint.sh
 #: 695600ac072af5c1, wheel 0b98a3de8dfa95d8, and the same vendored binaries as above, which
 #: is why only the wheel hash moved. The push echoed a digest, the pull echoed the same one,
@@ -228,7 +248,13 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: it. ``PREVIOUS_RUNNER`` was the first build whose claude comes from the main
 #: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
 #: that one needs apt and the main build takes no network.
-THE_RUNNER = "7c6423d2f3b99fb7146fa09e0783a267cad4c12bd2a4e87bf9bdfeb2820a6747"
+THE_RUNNER = "14dcbbea846a6ccb29b88ecad3a1931e29ba91710a68298040be7ea29dc5ec57"
+#: The build before this one, from trunk ``59d4c1f1``. It was pushed and tasr26's package
+#: fetch ran on it, so it is recorded even though no site value ever named it: a pushed build
+#: left out of ``RUNNER_BUILDS`` is not refused as something a value may name.
+PRE_ACCEPTANCE_RUNNER = "6e8b2374c3f5dbe36484ce628d45c6fb3047d4d34b537b67ea48ef0744deda90"
+#: And the build before that, from ``df7153c5``, which a site value did name.
+PRE_AUDIT_FIX_RUNNER = "7c6423d2f3b99fb7146fa09e0783a267cad4c12bd2a4e87bf9bdfeb2820a6747"
 FIRST_RENAMED_RUNNER = "63dddabefe550fb69906c30984a2fd7d41d2b99d8eae80d80de6ca7098d41d9e"
 PRE_RENAME_RUNNER = "14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
 PREVIOUS_RUNNER = "f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
@@ -236,6 +262,8 @@ DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd30233
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    PRE_ACCEPTANCE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    PRE_AUDIT_FIX_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     FIRST_RENAMED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PRE_RENAME_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PREVIOUS_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
@@ -309,11 +337,17 @@ RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
 #: write that form. Both are recorded because both are written. Composed, never spelled out: the
 #: old name comes from the one module allowed to say it, the new one from the distribution's name.
 USER_IMAGES = "{site:user_images}"
-RUNNER_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-df7153c5"
+RUNNER_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-4a1beb91"
+PRE_ACCEPTANCE_TAG = (
+    USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-59d4c1f1")
+PRE_AUDIT_FIX_TAG = (
+    USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-df7153c5")
 FIRST_RENAMED_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-c5030408"
 PRE_RENAME_TAG = USER_IMAGES + ":" + RUNNER_REPOSITORY + "-02fdd459"
 WHERE_EACH_RUNNER_LIVES = {
     THE_RUNNER: frozenset({USER_IMAGES, RUNNER_TAG}),
+    PRE_ACCEPTANCE_RUNNER: frozenset({USER_IMAGES, PRE_ACCEPTANCE_TAG}),
+    PRE_AUDIT_FIX_RUNNER: frozenset({USER_IMAGES, PRE_AUDIT_FIX_TAG}),
     FIRST_RENAMED_RUNNER: frozenset({USER_IMAGES, FIRST_RENAMED_TAG}),
     PRE_RENAME_RUNNER: frozenset({USER_IMAGES, PRE_RENAME_TAG}),
     PREVIOUS_RUNNER: frozenset({RUNNER_REPOSITORY}),
