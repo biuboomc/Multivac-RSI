@@ -172,6 +172,10 @@ def plan_launch(site: dict, example: str | None, run_id: str, *, patches=(), par
             "run_dir": str(run_dir), "free_bytes": free, "floor_bytes": floor}
 
 
+#: After a launch's timeout kills its process group, how long its pipes are waited for.
+LAUNCH_KILL_WAIT_S = 10.0
+
+
 def launch(site_path: Path, site: dict, example: str | None, run_id: str, *, patches=(),
            parent_run: str | None = None, from_node: str | None = None,
            check_only: bool = False, repo: Path | None = None, timeout_s: float = 900.0,
@@ -199,11 +203,28 @@ def launch(site_path: Path, site: dict, example: str | None, run_id: str, *, pat
         argv += ["--from-node", from_node]
     if check_only:
         argv.append("--check-only")
+    # Its own process group, so a timeout ends what the script started too,
+    # and a bounded wait after the kill (subprocess.run waits without one).
+    # The controller it starts runs in a session of its own and is not reached.
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s,
-                              cwd=str(repo or REPO), stdin=subprocess.DEVNULL)
-    except subprocess.SubprocessError as error:
-        raise ControlError(f"launch did not complete: {error}") from error
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                cwd=str(repo or REPO), stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError as error:
+        raise ControlError(f"launch did not start: {error}") from error
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired as error:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=LAUNCH_KILL_WAIT_S)
+            left = ""
+        except subprocess.TimeoutExpired:
+            left = f"; its processes did not exit within {LAUNCH_KILL_WAIT_S:.0f} s of the kill"
+        raise ControlError(f"launch did not complete: {error}{left}") from error
+    done = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
     summary: dict = {}
     for line in reversed((done.stdout or "").splitlines()):
         try:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,10 @@ def assert_committed_wheel_tip_semantics(
     return wheel
 
 
+#: After a probe's timeout kills its process group, how long its pipes are waited for.
+PROBE_KILL_WAIT_S = 10.0
+
+
 def probe_image_tip_semantics(
     image: str,
     *,
@@ -182,22 +187,34 @@ def probe_image_tip_semantics(
         "-c",
         _PROBE_SNIPPET,
     ]
+    # Its own process group and no stdin; on a timeout the whole group is
+    # killed and its pipes waited for at most PROBE_KILL_WAIT_S, where
+    # subprocess.run killed only the docker client and then waited unbounded.
     try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
+        child = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True,
         )
     except FileNotFoundError as e:
         raise AgentRunnerImageGateError(
             f"docker binary {docker_bin!r} not found; cannot probe image {img}"
         ) from e
+    try:
+        stdout, stderr = child.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired as e:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            child.kill()
+        try:
+            child.communicate(timeout=PROBE_KILL_WAIT_S)
+            left = ""
+        except subprocess.TimeoutExpired:
+            left = f"; its processes did not exit within {PROBE_KILL_WAIT_S:.0f} s of the kill"
         raise AgentRunnerImageGateError(
-            f"docker tip probe timed out after {timeout_s}s for {img}"
+            f"docker tip probe timed out after {timeout_s}s for {img}{left}"
         ) from e
+    proc = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
     if proc.returncode != 0:
         raise AgentRunnerImageGateError(
             f"docker tip probe failed for {img} (exit {proc.returncode}): "
