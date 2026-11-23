@@ -2913,6 +2913,49 @@ def _failure_message(error):
         return {}
 
 
+def _named_inputs(args) -> list[str]:
+    """The input paths this invocation was given on its own command line."""
+    given = [getattr(args, "config", None), getattr(args, "resume", None),
+             *(getattr(args, "overlay", None) or ())]
+    return [str(path) for path in given if path is not None]
+
+
+def _reading_failure(error, args) -> dict:
+    """What went wrong *reading the configuration this invocation named*.
+
+    A JSON syntax error and a missing or unreadable file were reported as
+    ``error_type`` plus two frames and nothing else. A ``--check`` of a config
+    with a trailing comma said ``JSONDecodeError`` with frames at
+    ``run_config.main`` and ``run_config.load`` -- never which file, which
+    line, or what the parser objected to -- and a mistyped path said
+    ``FileNotFoundError`` in exactly the same shape. Both are faults in what
+    the operator typed, and both were knowable in full.
+
+    Everything :func:`_failure_detail` says about withholding a message still
+    holds, and nothing here comes from one. A ``JSONDecodeError`` carries the
+    parser's own structural complaint and a position -- facts about the file's
+    shape, never a line of its content. An ``OSError`` carries ``errno`` and
+    the C library's description of it; its ``filename`` is reported only when
+    it is one of the paths the command line named, so a path discovered inside
+    a deployment is never reported from here, which is the reason
+    ``ImportError.path`` is not read either.
+
+    A ``JSONDecodeError`` does not say which file it was reading, so the paths
+    this invocation was given are listed beside it: one name in the ordinary
+    case, and the candidates when several overlays were composed.
+    """
+    if isinstance(error, json.JSONDecodeError):
+        return {"json_error": {"reason": error.msg, "line": error.lineno,
+                               "column": error.colno, "char": error.pos,
+                               "inputs": _named_inputs(args)}}
+    if isinstance(error, OSError):
+        named = _named_inputs(args)
+        path = None if error.filename is None else str(error.filename)
+        return {"io_error": {"errno": error.errno, "strerror": error.strerror,
+                             **({"path": path} if path in named else {})}}
+    return {}
+
+
 def _capability_refusal(error):
     """The observation preflight's refusal, which is the one message printed.
 
@@ -3170,6 +3213,10 @@ def main(argv=None):
                           "failure_frames": _failure_frames(error),
                           "http_status": _failure_status(error),
                           **_failure_detail(error),
+                          # A fault in the file the operator named is reported in
+                          # full: a syntax position and an errno are facts about
+                          # the input, not text out of it.
+                          **_reading_failure(error, args),
                           # A refusal is already the whole text; the same words twice is noise.
                           **(_capability_refusal(error) or _failure_message(error)),
                           "message": "configuration or run startup failed; inspect the selected configuration and retained run evidence"}))

@@ -875,3 +875,67 @@ def test_a_packages_tracked_service_execution_is_refused_with_what_the_backend_l
     assert "local-process" in message and "tracked_executions=False" in message
     assert "begin_execution" in message and "enable_sshd" in message
     assert "task " + make_task(strict=False, train_gpu=0).task_id + " declares" in message
+# ------------------------------- a fault in the file the operator named is reported
+def test_a_configuration_with_a_syntax_error_says_where_and_what(tmp_path, capsys):
+    """`--check` reported `JSONDecodeError` and two frames, and nothing else.
+
+    Not which file, not which line, not what the parser objected to -- for a
+    fault in the text the operator had just typed, which was knowable in full.
+    """
+    from multivac_rsi.run_config import main
+
+    path = tmp_path / "trailing-comma.json"
+    path.write_text('{\n  "schema_version": "multivac_rsi.run_config.v1",\n'
+                    '  "package": "package",\n}\n', encoding="utf-8")
+    assert main([str(path), "--check"]) == 2
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["ok"] is False and report["error_type"] == "JSONDecodeError"
+    where = report["json_error"]
+    assert where["line"] == 4 and where["column"] == 1
+    assert "Expecting property name" in where["reason"]
+    # A JSONDecodeError does not say which file it was reading, so the inputs
+    # this invocation was given are listed beside it.
+    assert where["inputs"] == [str(path)]
+    # Facts about the file's shape; never a line out of its content.
+    assert "schema_version" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("make, errno_, text", [
+    (lambda root: root / "absent.json", 2, "No such file"),
+    (lambda root: root, 21, "Is a directory"),
+])
+def test_a_configuration_that_cannot_be_read_says_which_path_and_why(tmp_path, capsys, make,
+                                                                     errno_, text):
+    """A mistyped path said `FileNotFoundError` at run_config.load:174 and no more."""
+    from multivac_rsi.run_config import main
+
+    path = make(tmp_path)
+    assert main([str(path), "--check"]) == 2
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["io_error"]["errno"] == errno_
+    assert text in report["io_error"]["strerror"]
+    # The path is reported because the command line named it.
+    assert report["io_error"]["path"] == str(path)
+
+
+def test_a_path_the_command_line_did_not_name_is_not_reported(tmp_path):
+    """`ImportError.path` is withheld because a deployment's layout is a site value.
+
+    The same argument applies here, so ``filename`` is reported only when it is
+    one of the paths this invocation was given; an OSError raised from inside a
+    deployment contributes its errno and nothing that could be a value.
+    """
+    from multivac_rsi.run_config import _reading_failure
+
+    class _Args:
+        config = tmp_path / "named.json"
+        overlay = None
+        resume = None
+
+    named = FileNotFoundError(2, "No such file or directory", str(_Args.config))
+    assert _reading_failure(named, _Args())["io_error"]["path"] == str(_Args.config)
+
+    inside = PermissionError(13, "Permission denied", "/some/deployment/layout/secretish")
+    reported = _reading_failure(inside, _Args())["io_error"]
+    assert reported == {"errno": 13, "strerror": "Permission denied"}
+    assert "path" not in reported
