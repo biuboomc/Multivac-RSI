@@ -579,7 +579,7 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: the acceptance matrix's four TASR26 runs, their four smoke variants and the four Agent
 #: fragments both reference -- twelve files, and the eight of them that name a task image name
 #: the rebuilt one, which is the other count above.
-EXAMPLE_FILES_READ = 809
+EXAMPLE_FILES_READ = 811
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
