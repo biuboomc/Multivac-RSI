@@ -22,9 +22,25 @@ from multivac_rsi.loop_patch import digest
 from multivac_rsi.loop_structure import parse_declared_loop
 
 ROOT = Path(__file__).resolve().parents[1]
-DROP = ("rounds", "driver", "reference_timeout_s", "deadline", "selection", "session_positions")
+#: Run-level keys ``RunConfig`` pops before it parses the structure, so a shipped
+#: block that carries one still has to parse here. ``gate_timeout_s`` (the gate
+#: evaluation's own wait, split from ``reference_timeout_s``) joined them and this
+#: list did not: it stayed green only until a shipped configuration used the key,
+#: and then said "loop structure declares what nothing reads: gate_timeout_s" about
+#: a configuration the loader accepts.
+DROP = ("rounds", "driver", "reference_timeout_s", "gate_timeout_s", "deadline",
+        "selection", "session_positions")
 
 LOOP_DIGESTS = {
+    # Acceptance #9-#14 (AISLE colour-matching-safety). Each two-layer stack's lower
+    # run is the single-layer run of the same algorithm, so the pairs share a digest:
+    # 09 with 12, 10 with 13, 11 with 14. That is the claim their commit makes.
+    "accept_09_color_safety_l1_gepa.json#.loop": "988e81055c21",
+    "accept_10_color_safety_l1_hill_climb.json#.loop": "bb01b7be08ff",
+    "accept_11_color_safety_l1_opro.json#.loop": "e091a222ad36",
+    "accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "988e81055c21",
+    "accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "bb01b7be08ff",
+    "accept_14_color_safety_l2_l0_opro_lower.json#.loop": "e091a222ad36",
     "epfl_lut6_synthesis_loop_l0_configured.json#.loop": "6dd90512a128",
     "val_epfl6_flashrsi.json#.loop": "4e8f069d61d4",
     "val_epfl6_gepa.json#.loop": "568544c1225c",

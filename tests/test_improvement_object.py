@@ -402,21 +402,70 @@ def test_every_example_config_binds_exactly_the_objects_its_package_declares():
             "epfl_lut6_synthesis_configured.json"} <= set(checked)
 
 
+def _own_loop_plugins(config: dict) -> set:
+    """Every operation plugin the config's **own** loop blocks declare.
+
+    The file's text is not the universe. A two-layer entry carries a ready
+    structure for the run below in its Agent inventory, and that structure is
+    walked by the lower configuration, which is held to this rule on its own
+    (``*_lower.json``). Matching the plugin text anywhere in the file asked the
+    *upper* run to bind an object for a part its own loop never touches -- and
+    its package, rsi_layer, declares no object to bind, so the only way to
+    satisfy that reading was to stop offering the structure.
+    """
+    found = set()
+
+    def walk(value, inside_loop):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == "loop" and isinstance(item, dict):
+                    walk(item, True)
+                    continue
+                if inside_loop and key == "plugin" and isinstance(item, str):
+                    found.add(item)
+                walk(item, inside_loop)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, inside_loop)
+
+    walk(config, False)
+    return found
+
+
 def test_a_config_running_an_adapted_algorithm_binds_an_object_for_it_to_edit():
     """rsihub and flashrsi read and change a declared part; without one they refuse."""
     root = Path(__file__).parents[1] / "examples/run_configs"
     seen = []
     for path in sorted(root.glob("*.json")):
-        text = path.read_text(encoding="utf-8")
-        if ("multivac_rsi.loop_operations.rsihub:" not in text
-                and "multivac_rsi.loop_operations.flashrsi:" not in text):
-            continue
-        config = json.loads(text)
+        config = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(config.get("package"), str):
+            continue
+        if not any("multivac_rsi.loop_operations.rsihub:" in plugin
+                   or "multivac_rsi.loop_operations.flashrsi:" in plugin
+                   for plugin in _own_loop_plugins(config)):
             continue
         assert config["task_setup"]["options"].get("improvement_objects"), path.name
         seen.append(path.name)
-    assert {"val_tasr26_rsihub.json", "val_tasr26_flashrsi.json"} <= set(seen)
+    assert {"val_tasr26_rsihub.json", "val_tasr26_flashrsi.json",
+            "accept_10_color_safety_l1_hill_climb.json",
+            "accept_11_color_safety_l1_opro.json",
+            "accept_13_color_safety_l2_l0_hill_climb_lower.json",
+            "accept_14_color_safety_l2_l0_opro_lower.json"} <= set(seen)
+
+    # The case the file-text reading got wrong, kept as a case: the upper run of
+    # a stack carries one of these structures for the run below and binds
+    # nothing, because what it may change is the loop below (layers[0].
+    # lower_object) and not a part of its own; the run below binds the part.
+    upper = root / "accept_12_color_safety_l2_l0_gepa.json"
+    assert "multivac_rsi.loop_operations.flashrsi:" in upper.read_text(encoding="utf-8")
+    assert upper.name not in seen
+    carried = json.loads(upper.read_text(encoding="utf-8"))["task_setup"]["options"]
+    assert not carried.get("improvement_objects")
+    assert carried["evaluation"]["options"]["layers"][0]["lower_object"] == "color-safety-solver"
+    lower = json.loads((root / "accept_12_color_safety_l2_l0_gepa_lower.json")
+                       .read_text(encoding="utf-8"))
+    assert set(lower["task_setup"]["options"]["improvement_objects"]) == {
+        "color-safety-solver", "color-safety-data"}
 
 
 def test_declared_by_is_stamped_by_the_loader_and_never_read_from_the_file():
