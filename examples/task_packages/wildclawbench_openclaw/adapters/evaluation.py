@@ -630,6 +630,43 @@ def judge_driver_protocol(judge_driver):
     return {key: judge_driver[key] for key in JUDGE_DRIVER_PROTOCOL_KEYS if key in judge_driver}
 
 
+def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: Mapping[str, object],
+                               *, ambient_env_names: Sequence[str] = (), **options):
+    """``(settings, driver, transport)`` for one WildClaw round, checked together.
+
+    Both variants of this task run the same containers over the same tasks with
+    the same runner, and only the candidate differs -- a harness tree in one, a
+    weights directory served behind the target's model endpoint in the other.
+    So the settings, the metered driver and the three checks that bind them
+    live here rather than in either constructor:
+
+    * the target's model is reached over an OpenAI-compatible protocol, because
+      that is what the OpenClaw target speaks;
+    * the transport is a metered external one, so no round can send the
+      target's prompts anywhere the Host is not counting;
+    * the proxy's advertised host and the runner's are the same host, which is
+      the one thing a configuration can set twice and get wrong.
+
+    A weights round passes its own ``base_url`` and ``model`` per unit at serve
+    time (the served target does not exist when the configuration is written),
+    so what this returns is the driver *shape* both variants share.
+    """
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.driver_transport import validate_transport
+
+    spec = AgentDriverSpec(**dict(driver))
+    if spec.kind != "openai_compatible":
+        raise ValueError("WildClaw OpenClaw evaluation needs an openai_compatible driver")
+    transport = validate_transport(driver_transport)
+    if not transport or not transport.get("advertise_host") or transport.get("service_binding"):
+        raise ValueError("WildClaw OpenClaw evaluation needs a metered external driver transport")
+    settings = RunnerSettings(proxy_transport=transport.get("delivery", "tcp"),
+                              ambient_env_names=tuple(ambient_env_names), **options)
+    if transport["advertise_host"] != settings.proxy_advertise_host:
+        raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
+    return settings, spec.to_dict(), dict(transport)
+
+
 class WildClawBenchScorer:
     """Host-only candidate runner: one container lease and one scoped proxy per eval.
 
@@ -912,15 +949,16 @@ class WildClawBenchEvaluation:
             raise ValueError("WildClaw split is required")
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("WildClawBench OpenClaw evaluator supports only target_runtime=openclaw")
-        from multivac_rsi.agent_driver import AgentDriverSpec
-        from multivac_rsi.driver_transport import validate_transport
-
-        spec = AgentDriverSpec(**dict(driver))
-        if spec.kind != "openai_compatible":
-            raise ValueError("WildClaw OpenClaw evaluation needs an openai_compatible driver")
-        transport = validate_transport(driver_transport)
-        if not transport or not transport.get("advertise_host") or transport.get("service_binding"):
-            raise ValueError("WildClaw OpenClaw evaluation needs a metered external driver transport")
+        settings, spec_dict, transport = runner_settings_and_driver(
+            driver, driver_transport, image=image, proxy_advertise_host=proxy_advertise_host,
+            cpu=cpu, mem_gb=mem_gb, pids_limit=pids_limit, gateway_port=gateway_port,
+            gateway_ready_s=gateway_ready_s, task_timeout_s=task_timeout_s,
+            model_timeout_s=model_timeout_s, model_max_tokens=model_max_tokens,
+            grader_timeout_s=grader_timeout_s, warmup_timeout_s=warmup_timeout_s,
+            driver_relay_port=driver_relay_port, input_max_bytes=input_max_bytes,
+            output_max_bytes=output_max_bytes, network=network, verifier_network=verifier_network,
+            grade_on_agent_error=grade_on_agent_error, ambient_env_names=ambient_env_names,
+            egress=egress)
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               cpu=cpu, mem_gb=mem_gb)
         #: How many task units a round runs at once. Part of the protocol: a
@@ -934,20 +972,8 @@ class WildClawBenchEvaluation:
         self.source_name, self.task_paths, self.split = source, tuple(task_paths), split
         self.task_profile = profile
         self.target_runtime = target_runtime
-        self.settings = RunnerSettings(
-            image=image, proxy_advertise_host=proxy_advertise_host,
-            cpu=cpu, mem_gb=mem_gb, pids_limit=pids_limit, gateway_port=gateway_port,
-            gateway_ready_s=gateway_ready_s, task_timeout_s=task_timeout_s, model_timeout_s=model_timeout_s,
-            model_max_tokens=model_max_tokens,
-            grader_timeout_s=grader_timeout_s, warmup_timeout_s=warmup_timeout_s, driver_relay_port=driver_relay_port,
-            proxy_transport=transport.get("delivery", "tcp"),
-            input_max_bytes=input_max_bytes, output_max_bytes=output_max_bytes, network=network,
-            verifier_network=verifier_network, grade_on_agent_error=grade_on_agent_error,
-            ambient_env_names=tuple(ambient_env_names), egress=egress,
-        )
-        if transport["advertise_host"] != self.settings.proxy_advertise_host:
-            raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
-        self.driver, self.driver_transport = spec.to_dict(), dict(transport)
+        self.settings = settings
+        self.driver, self.driver_transport = spec_dict, dict(transport)
         self.judge_driver_transport = _judge_transport(judge_driver_transport, transport)
         self.judge_driver = _judge_driver(judge_driver, self.judge_driver_transport)
         self.tasks: tuple[TaskSpec, ...] = ()
@@ -1113,5 +1139,5 @@ __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "WildClawBenchAdapter", "WildClawBenchEvaluation", "WildClawBenchScorer",
     "TARGET_RUNTIME", "TASK_PROFILE_SCHEMA", "_load_task_profile", "_validate_profile_source_coverage",
     "bind_container_host", "container_device_config", "create_container_backend",
-    "evaluator_fingerprint", "register_wildclawbench_evaluation",
+    "evaluator_fingerprint", "register_wildclawbench_evaluation", "runner_settings_and_driver",
 ]
