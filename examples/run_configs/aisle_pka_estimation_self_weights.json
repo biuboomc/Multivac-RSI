@@ -248,7 +248,9 @@
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }
           },
-          "max_evaluator_leases": 800
+          "max_evaluator_leases": 800,
+          "harness": "{self_harness}",
+          "reference_id": "pristine_model"
         }
       },
       "sources": {
