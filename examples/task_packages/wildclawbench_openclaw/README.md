@@ -1,11 +1,21 @@
 # WildClawBench OpenClaw package
 
 This package integrates the OpenClaw flavor of WildClawBench as a target-Agent
-harness environment. The candidate is an OpenClaw harness rather than a model
-checkpoint. Its runtime representation is a portable OpenClaw workspace. The
-package-local evaluator creates a short-lived, Host-metered OpenAI-compatible
-proxy for the target Agent, runs the selected task in a target container, then
-reconstructs its output in a fresh verifier container for scoring.
+harness environment. The package-local evaluator creates a short-lived,
+Host-metered OpenAI-compatible proxy for the target Agent, runs the selected
+task in a target container, then reconstructs its output in a fresh verifier
+container for scoring.
+
+There are two variants of that, and they differ only in what the candidate is.
+In `adapters/evaluation.py` the candidate is an OpenClaw harness -- a portable
+OpenClaw workspace -- and the target's model is the external one the
+configuration names. In `adapters/weights_evaluation.py` the candidate is
+**weights**: a PEFT adapter the run's training service produced over the
+generation's base checkpoint, which this evaluator serves on a GPU lease of its
+own because an adapter exists only after training and no configuration could
+name it. The harness is then fixed for every round and hashed into the
+protocol, so a round measures the weights and nothing else. The task, the
+containers, the grader and the per-task records are the same code in both.
 
 `domains_n2_v1` is the inexpensive smoke profile: two fixed tasks from each of
 the six upstream domains (12 tasks total). It is frozen for comparable inner-
@@ -15,6 +25,17 @@ Productivity, 12 Code Intelligence, 6 Social Interaction, 11 Search Retrieval,
 11 Creative Synthesis, and 10 Safety Alignment). The evaluator verifies that
 the full profile exactly matches the task markdown set in the supplied pinned
 source before it stages any task.
+
+`gate_n1_v1` is the third profile: one task from each domain (6 tasks), the
+lowest-numbered one `domains_n2_v1` does not hold, so the two sets are disjoint
+by construction. It exists for the weights variant, where every attempt is a
+training job plus a pass with a card held throughout: the attempts are scored
+on `gate_n1_v1` and the final arms on `domains_n2_v1`, which no attempt
+touches. `TaskSets` refuses two splits that share a task, and `freeze`
+registers the final split's fingerprints with the run's training guard while
+leaving the gate split -- a steering signal the Agent is scored on every
+attempt -- unregistered. The harness variants select neither and are
+unchanged.
 
 The smoke templates are
 `examples/run_configs/self_openclaw_wildclawbench_smoke.json` and
@@ -121,8 +142,54 @@ directory is the container lease's own Host-shared workspace, so nothing about
 it is configured. Only a scoped proxy token reaches the container; the upstream
 provider key stays in the Host process.
 
+## The weights variant
+
+`task_setup.options.evaluation.plugin` selects it as
+`wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation`.
+Beyond the harness variant's options it takes `harness_source` (the fixed
+target harness, by source id), `base_model` (the generation's base checkpoint
+directory) and a `serve` block -- the image, the context, the card count and
+the LoRA rank the candidate is served under. The run must configure a
+`training` service: the evaluation declares
+`required_candidate_producer() == "training_service"`, so a launch check
+refuses a run whose candidate could come from anywhere else.
+
+Each round is a paired measurement on one card. With an adapter candidate vLLM
+answers under two names at once -- the adapter under the served name, the base
+it was trained from under that name plus `-base` -- so a round runs the task
+set against the candidate, then the same tasks again against its own base, and
+`paired_scored_gain` is the difference over the tasks both passes scored. That
+is what promotion reads. `overall_score_gain` beside it is the unpaired
+headline against the pre-Agent reference round (`pristine_model`, measured by
+`baseline_before_agent`) and carries that round's drift inside it. The two
+passes take their task units one after the other and release them in between;
+the serving lease is held across both, so the round's own demand is one card
+plus `concurrency` zero-card units.
+
+A full-checkpoint candidate is refused before a card is held: there is no
+second name to serve the base under, so no paired arm exists for it. A round
+whose two passes share no scored task is refused rather than reported as a
+gain of 0.0, which would read as "no change".
+
+This variant exports no trajectories. The target runs in a container of the
+Host's and what comes back to the Agent is each round's aggregate, so the
+training data is the Agent's to construct -- `agent_protocol_weights.md` says
+so plainly, because the OSWorld weights brief promises a published trajectory
+directory and this task has none.
+
+The serving itself is not this package's code: it is
+`multivac_rsi_evals_harness_support.served_weights`, one implementation shared
+with the OSWorld weights evaluation, bound here to this package's subject
+name, in-lease paths, key variable and journal event. Its digest is inside this
+evaluator's fingerprint, so a receipt is bound to the serving code it was
+measured under.
+
 ## What the task owner supplies
 
+- **A base checkpoint and a serving image** (weights variant only): the
+  generation's base model directory (the acceptance runs use
+  `{site:base_model_qwen3_8_27b}`) and a digest-pinned vLLM image that can
+  serve a LoRA over it. The platform ships no default for either.
 - **`wildclawbench_openclaw_image`** (site value): the digest-pinned WildClaw
   OpenClaw image. It runs nested in the container device, so it must be
   pullable by that device's Docker daemon.

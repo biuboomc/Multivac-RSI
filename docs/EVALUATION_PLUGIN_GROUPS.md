@@ -194,7 +194,7 @@ distribution, and this repository carries them as source:
 | `multivac-rsi-evals-aar` | `multivac_rsi_evals_aar` | `aar-sycophancy-native` |
 | `multivac-rsi-evals-ai4ai` | `multivac_rsi_evals_ai4ai` | `ai4ai-dpo-formal` |
 | `multivac-rsi-evals-solvers` | `multivac_rsi_evals_solvers` | `solver-checker`, `checked-plan-harness`, `godel-solver` |
-| `multivac-rsi-evals-harness-support` | `multivac_rsi_evals_harness_support` | nothing: the DSH harness worker and session evidence that `-rsibench` and `-solvers` both depend on |
+| `multivac-rsi-evals-harness-support` | `multivac_rsi_evals_harness_support` | nothing: the DSH harness worker and session evidence that `-rsibench` and `-solvers` both depend on, and `served_weights` -- serving a weights candidate on a lease of the round's own, which the `osworld_harness` and `wildclawbench_openclaw` task packages both import for their weights variants |
 
 Entry-point names did not change, so every committed configuration resolves as
 before (`tests/test_evaluation_plugins_out_of_core.py` resolves each one).
