@@ -155,6 +155,16 @@
                       "mode": "attempts",
                       "min_attempts": 30,
                       "max_attempts": 30
+                    },
+                    "service_execution": {
+                      "train": {
+                        "mode": "tracked",
+                        "poll_interval_s": 2.0
+                      },
+                      "infer": {
+                        "mode": "tracked",
+                        "poll_interval_s": 2.0
+                      }
                     }
                   }
                 }
