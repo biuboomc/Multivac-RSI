@@ -38,6 +38,10 @@
     "budget_ceilings": ["wall_s", "llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
     "metric": "overall_score_gain",
     "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1},
-    "selected_task_set": "domains_n3_v1"
+    "selected_task_set": "domains_n3_v1",
+    "service_execution": {
+      "train": {"mode": "tracked", "poll_interval_s": 2.0},
+      "infer": {"mode": "tracked", "poll_interval_s": 2.0}
+    }
   }
 }
