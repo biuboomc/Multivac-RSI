@@ -819,11 +819,37 @@ What `launch_example.py` does, and why each part matters: it exports the
 (`chmod -R a-w`), generates the distribution metadata inside it, binds the site
 profile's values, records the binding in `launch.json`, runs `--check-plugins`
 inside the snapshot, and only then starts the controller from it. So
-uncommitted edits to the checkout do not reach the run — commit first — while
-edits to a bundle outside the checkout apply immediately. By default it also
-bills one minimal completion against `agent.driver` and refuses the launch if
-the key cannot bill; `--no-probe-driver` skips that, making the run's first turn
-the first thing to try the credential.
+uncommitted edits to the checkout do not reach the run, and because they do
+not, the launch **lists them and refuses** rather than running the committed
+tree quietly: commit what the run needs, or pass `--allow-uncommitted` to
+launch the committed tree deliberately, which records the paths it waived in
+`launch_inputs.json` beside the launch. Edits to a bundle outside the checkout
+apply immediately, as before. By default the launch also bills one minimal
+completion against **every model service the configuration names** — the
+Agent's driver, a lower layer's, a loop operation's, an evaluation's judge or
+monitor — and refuses if any of them cannot bill, naming which in
+`driver_probe_refused`; one service named in several places is one call, and
+the others appear as `also_at`. `--no-probe-driver` skips all of it, making the
+run's first turn the first thing to try any credential.
+
+Two things about the archive itself, both of them things an operator has been
+caught by. It reports progress on **stderr** while it extracts (stdout is the
+one JSON summary a script parses), because on a shared volume this step takes
+minutes and used to be silent. And it extracts into a `.archiving-<commit>-`
+directory beside the snapshot and renames it into place when it is complete, so
+losing the session mid-archive — a dropped `ssh` SIGHUPs python and the `tar` it
+pipes into — leaves the snapshot's own name free and the next launch archives
+afresh. An incomplete tree already sitting at that name, left by an older
+launcher, is reported as `is an incomplete archive of <commit>` with the two
+commands that set it aside; nothing deletes it, because the volume is shared and
+a run may point at it. Put the launch in `tmux` or under `nohup` and neither
+case arises.
+
+If the site profile names a `controller_profile`, a failure in that script now
+**stops the launch** and names the file and its exit status, instead of being
+discarded: a controller that starts with a half-applied environment fails later,
+at a model request that cannot route or a binary that is not found. A script
+whose last command may fail benignly has to end in one that succeeds.
 
 Four measured facts about those first three lines, none of them visible in their
 output. Plain `--check` does not look at `RSI_DRIVER_KEY` at all and passes with
@@ -847,7 +873,8 @@ do not carry the fragment themselves; [where a lease is allowed to
 land](#where-a-lease-is-allowed-to-land) is the whole of it.
 
 Useful arguments: `--site` for another profile, `--check-only`, `--patch
-<fragment>` (repeatable, applied in order), `--parent-run`, `--from-node`.
+<fragment>` (repeatable, applied in order), `--allow-uncommitted`,
+`--parent-run`, `--from-node`.
 Launching a committed example instead of your own file is the same command with
 the example's name in place of `--config`.
 

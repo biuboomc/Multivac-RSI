@@ -1026,3 +1026,47 @@ def test_the_no_site_profile_refusal_the_pages_quote_is_the_sentence_the_code_bu
     assert built in quoted[0], (
         "the page and site_profile.where_to_put_one disagree about this sentence.\n"
         "the code builds: %r\nthe page quotes: %r" % (built, quoted[0]))
+
+
+def test_every_launcher_flag_the_manual_names_is_one_the_launcher_has():
+    """The manual's own list, against argparse's own options.
+
+    A flag named in prose and absent from the parser reads as a feature; a flag
+    the launch now needs and the manual never names reads as a bug in the
+    launch. Both halves are pinned, and the universe on each side is produced
+    rather than retyped: every `--word` in the manual that the launcher could
+    plausibly own, and every option string argparse holds.
+    """
+    import argparse
+
+    spec = importlib.util.spec_from_file_location("launch_example",
+                                                  REPO / "scripts/launch_example.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    parsers: list[argparse.ArgumentParser] = []
+    real = argparse.ArgumentParser.parse_args
+
+    def capture(self, *args, **kwargs):
+        parsers.append(self)
+        raise SystemExit(0)
+
+    argparse.ArgumentParser.parse_args = capture
+    try:
+        with pytest.raises(SystemExit):
+            module.main(["x", "y"])
+    finally:
+        argparse.ArgumentParser.parse_args = real
+    assert len(parsers) == 1
+    flags = {name for action in parsers[0]._actions for name in action.option_strings}
+    assert "--allow-uncommitted" in flags, "the fix's own flag"
+
+    manual = (REPO / "docs/USER_MANUAL.md").read_text(encoding="utf-8")
+    section = manual[manual.index("What `launch_example.py` does"):]
+    section = section[:section.index("## 7.")]
+    named = set(re.findall(r"`(--[a-z][a-z-]+)[ >`]", section + " "))
+    # Flags of the controller, not of the launcher, are named in the same prose.
+    controller = {"--check", "--check-plugins", "--overlay", "--resume"}
+    assert (named - controller) <= flags, sorted((named - controller) - flags)
+    # And the launcher's own refusal is documented, since it stops every launch.
+    assert "--allow-uncommitted" in named
