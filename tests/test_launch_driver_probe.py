@@ -42,6 +42,9 @@ class _Gateway:
     def __init__(self, completion):
         self.completion = completion
         self.sent: list[str] = []
+        #: The request bodies, so a test can read which model was billed here
+        #: rather than only which model the report says was billed.
+        self.asked: list[dict] = []
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -51,7 +54,11 @@ class _Gateway:
                 pass
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    gateway.asked.append(json.loads(body or b"{}"))
+                except json.JSONDecodeError:
+                    gateway.asked.append({})
                 status, payload = gateway.completion
                 raw = json.dumps(payload).encode("utf-8")
                 gateway.sent.append(self.path)
@@ -355,6 +362,72 @@ def test_every_model_service_the_configuration_names_is_pre_flighted(tmp_path):
     outer = by_place["task_setup.options.evaluation.options.outer_driver"]
     assert outer["outcome"] == "not_probed" and "not a readable driver spec" in outer["reason"]
     assert outer["model"] == "outer-model"
+
+
+def test_a_layers_lower_agent_is_probed_on_the_model_its_patch_gives_it(tmp_path):
+    """The reading for a layer was the base config's model, not the patched one.
+
+    A lower Agent's driver is a patch over another configuration -- one key,
+    `model`, in the shipped `val_tasr26_double_dsh` -- so `driver_sites` found
+    two sections and neither was the lower Agent's driver: the patch, which is
+    not a readable spec, and the base config's own driver, which is the model
+    *before* the patch. That one billed, so the pre-flight said a model works
+    while the model the lower layer will use was never tried.
+    """
+    module = launcher()
+    with _Gateway(BILLS) as gateway:
+        config = {
+            "agent": {"driver": {"base_url": gateway.base_url, "model": "upper-model",
+                                 "api_key_env": KEY_ENV}},
+            "task_setup": {"options": {"evaluation": {"plugin": "layer", "options": {
+                "base_config": {"agent": {"driver": {"base_url": gateway.base_url,
+                                                     "model": "base-model",
+                                                     "api_key_env": KEY_ENV}}},
+                "base_patch": [{"agent": {"driver": {"model": "lower-model"}}}],
+            }}}},
+        }
+        readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
+        # At the wire, not only in the report: the patched model was billed.
+        billed = [asked.get("model") for asked in gateway.asked]
+
+    assert "lower-model" in billed, billed
+    by_place = {reading["at"]: reading for reading in readings}
+    lower = by_place[module.LOWER_RUN_TRAIL]
+    assert lower["outcome"] == "billed" and lower["model"] == "lower-model"
+
+    # The patch itself is still reported, and now says what it is.
+    patch = by_place["task_setup.options.evaluation.options.base_patch[0].agent.driver"]
+    assert patch["outcome"] == "not_probed"
+    assert "leaves out base_url, api_key_env" in patch["reason"]
+    assert module.LOWER_RUN_TRAIL in patch["reason"]
+
+    # And the base config's own driver keeps its own reading: it is a real
+    # service, it just is not the lower Agent's.
+    base = by_place["task_setup.options.evaluation.options.base_config.agent.driver"]
+    assert base["outcome"] == "billed" and base["model"] == "base-model"
+    assert sorted(billed) == ["base-model", "lower-model", "upper-model"], billed
+
+
+def test_a_layer_whose_lower_run_cannot_be_resolved_adds_no_reading(tmp_path):
+    """A lower run nobody can read is the configuration check's to refuse.
+
+    `lower_run_preview` raises in the plugin's own wording for a `base_config`
+    that is not an absolute path or is not there, and that wording belongs to
+    the check. A pre-flight that cannot see the lower run has nothing to add,
+    so it adds nothing rather than a reading that says nothing.
+    """
+    module = launcher()
+    with _Gateway(BILLS) as gateway:
+        config = {
+            "agent": {"driver": {"base_url": gateway.base_url, "model": "upper-model",
+                                 "api_key_env": KEY_ENV}},
+            "task_setup": {"options": {"evaluation": {"plugin": "layer", "options": {
+                "base_config": "relative/not/absolute.json",
+            }}}},
+        }
+        readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
+    assert [reading["at"] for reading in readings] == ["agent.driver"]
+    assert module.lower_run_sites(config) == []
 
 
 def test_a_service_other_than_the_agents_that_cannot_bill_stops_the_launch(tmp_path, monkeypatch,

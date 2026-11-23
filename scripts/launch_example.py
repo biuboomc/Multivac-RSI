@@ -921,6 +921,69 @@ def _service_identity(spec) -> tuple:
     return (spec.base_url, spec.model, spec.api_key_env, spec.api_protocol)
 
 
+#: Where the reading for a layered run's lower Agent is reported. Not a
+#: trail in the file -- the lower run is not in the file -- so it is spelled in
+#: a way no configuration can collide with.
+LOWER_RUN_TRAIL = "task_setup.options.evaluation.options<lower run>.agent.driver"
+
+
+def lower_run_sites(config: dict) -> list[tuple[str, dict]]:
+    """The driver of a layered run's lower Agent, as the layer will build it.
+
+    :func:`driver_sites` walks the configuration as written, and there a lower
+    Agent's driver is a *patch* over another configuration: in the shipped
+    ``val_tasr26_double_dsh`` that patch is one key, ``model``. Two things
+    followed from that, both measured on the four TASR26 acceptance
+    configurations. The patch on its own is not a readable spec, so it came
+    back ``not_probed``; and the reading that did come back for that layer was
+    the base config's *own* driver -- the model before the patch -- which
+    billed, so the pre-flight reported a model that works while the model the
+    lower Agent will actually use was never tried. Half of every two-layer run
+    was outside the one step that exists to catch a wrong model name, and
+    twelve of the eighteen final acceptance runs are two-layer.
+
+    Resolved by the plugin's own
+    :func:`multivac_rsi.task_evaluations.layer.lower_run_preview`, which the
+    configuration check (``run_config._check_layer_lower_runs``) and the layer
+    itself also use, so all three read one lower run. A lower run that cannot
+    be resolved is not this function's to refuse -- the check says so in the
+    plugin's own wording -- and a pre-flight that cannot see it has nothing to
+    add, so it adds nothing.
+    """
+    evaluation = ((config.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+    if not isinstance(evaluation, dict) or evaluation.get("plugin") != "layer":
+        return []
+    options = evaluation.get("options") if isinstance(evaluation.get("options"), dict) else {}
+    if options.get("base_config") is None:
+        return []
+    from multivac_rsi.task_evaluations.layer import lower_run_preview
+    try:
+        lower = lower_run_preview(options.get("base_config"), options.get("base_patch"))
+    except (ValueError, TypeError, OSError, json.JSONDecodeError):
+        return []
+    declared = (lower.get("agent") or {}).get("driver") if isinstance(lower, dict) else None
+    return [(LOWER_RUN_TRAIL, declared)] if isinstance(declared, dict) and declared else []
+
+
+def _unreadable_spec(declared: dict, reason: Exception, *, where: str) -> str:
+    """Why a section is not a spec, in the terms of the file rather than the exception.
+
+    "this is not a readable driver spec (ValueError)" named the exception and
+    nothing a reader could act on. For a layered run's lower Agent, which is a
+    patch over another configuration, *partial* is the whole answer -- and since
+    the merged lower run is now probed on its own, the reading says where that
+    one is instead of leaving a hole where a model should be.
+    """
+    missing = [name for name in ("base_url", "model", "api_key_env") if not declared.get(name)]
+    text = "this is not a readable driver spec (%s)" % type(reason).__name__
+    if missing:
+        text += "; it leaves out " + ", ".join(missing)
+        if "base_patch" in where:
+            text += (", so it is a patch over the base config's driver and not a spec of its own. "
+                     "The merged lower run is probed at " + LOWER_RUN_TRAIL)
+    return text
+
+
 def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> list[dict]:
     """One reading per distinct model service the configuration names.
 
@@ -943,6 +1006,11 @@ def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> li
     ``agent.driver`` keeps its own reading from ``probe_driver``, so there is
     one resolution path for it and its special cases -- a run that serves its
     own driver, a configuration that declares none -- read exactly as before.
+
+    A layered run's lower Agent is not in the configuration at all: it is a
+    patch over another one. :func:`lower_run_sites` resolves it and adds it as
+    a service of its own, because the model the patch gives it was the one
+    thing this pre-flight could not see.
     """
     from multivac_rsi.agent_driver import NOT_PROBED, DriverProbe, OpenAICompatibleDriver
     values = self_iteration_values(config, config_dir)
@@ -958,7 +1026,10 @@ def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> li
             protocol, seen[_service_identity(spec)] = spec.api_protocol, 0
     readings: list[dict] = [{"at": "agent.driver", "api_protocol": protocol,
                              **probe_driver(config, env, config_dir).to_dict()}]
-    for where, declared in driver_sites(config):
+    # The lower run last: it is not in the file, and a service it shares with
+    # a section that is becomes that section's ``also_at`` rather than the
+    # other way round.
+    for where, declared in [*driver_sites(config), *lower_run_sites(config)]:
         if where == "agent.driver":
             continue
         named = where.rsplit(".", 1)[-1]
@@ -970,8 +1041,8 @@ def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> li
             # configuration check is what answers for a spec it cannot read.
             readings.append({"at": where, "api_protocol": str(declared.get("api_protocol") or ""),
                              **DriverProbe(NOT_PROBED, model=str(declared.get("model") or ""),
-                                           reason="this is not a readable driver spec "
-                                                  f"({type(reason).__name__})").to_dict()})
+                                           reason=_unreadable_spec(declared, reason,
+                                                                   where=where)).to_dict()})
             continue
         identity = _service_identity(spec)
         if identity in seen:
