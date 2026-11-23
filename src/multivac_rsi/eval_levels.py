@@ -538,6 +538,46 @@ class OverlapReport:
                 "clean": self.clean, "rate": self.rate}
 
 
+#: The declared evaluator products this build does not perform, and why. Both
+#: keys are accepted by :func:`load_invocation_level`, declared by the built-in
+#: ``gate`` and ``sealed`` levels and by five published algorithm packages, and
+#: passed to nothing: :func:`overlap_screen` and :func:`cross_mode_refusal` are
+#: implemented here and have no caller anywhere in the platform or its plugins.
+#: (``certify_threshold``, the third product, *is* performed --
+#: ``EvalBroker`` calls :func:`certify`.)
+#:
+#: A run whose level declares an overlap screen has not had one, and the worst
+#: version of that is a record which reads as though it had. So the absence is
+#: announced rather than implied, by :func:`declared_not_executed`.
+NOT_EXECUTED: Mapping[str, str] = {
+    "overlap_screen": (
+        "nothing calls overlap_screen(): it screens declared training-data ids against "
+        "evaluation ids, and no path reaching training has the training data as declared "
+        "ids -- what a weights run submits is a data snapshot, which is what the held-out "
+        "fingerprint guard checks, by bytes (multivac_rsi.heldout_guard)"),
+    "refuse_cross_mode": (
+        "nothing calls cross_mode_refusal(): it refuses to compare two results whose "
+        "profile, level or isolation mode differ, and no comparison site passes two "
+        "results through it"),
+}
+
+
+def declared_not_executed(levels: Iterable[Any]) -> tuple[dict[str, Any], ...]:
+    """One row per level and declared product that this build does not perform.
+
+    Takes the levels a session actually performs, so that the answer is about
+    this run rather than about the catalogue.
+    """
+    rows: list[dict[str, Any]] = []
+    for level in tuple(levels or ()):
+        products = getattr(level, "products", None)
+        for product, reason in NOT_EXECUTED.items():
+            if bool(getattr(products, product, False)):
+                rows.append({"level": str(getattr(level, "name", "")), "product": product,
+                             "declared": True, "executed": False, "reason": reason})
+    return tuple(rows)
+
+
 def overlap_screen(level: InvocationLevel, *, train_ids: Iterable[str],
                    eval_ids: Iterable[str]) -> OverlapReport:
     """Which evaluation items also appear in the declared training data.

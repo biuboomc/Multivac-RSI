@@ -55,6 +55,36 @@ def target(target_id: str, *, feedback: str = "aggregate") -> EvaluationTarget:
 
 
 # -------------------------------------------------------------- the purposes
+def test_the_products_that_are_declared_and_not_performed_say_so():
+    """Two of the three evaluator products have no caller anywhere.
+
+    ``overlap_screen`` and ``cross_mode_refusal`` are implemented in this
+    module, accepted by the level loader, declared by the built-in ``gate`` and
+    ``sealed`` levels and by five published algorithm packages -- and passed
+    nothing by anything. ``certify_threshold`` is the one that is performed
+    (``EvalBroker`` calls :func:`certify`), so it must not be listed here.
+
+    A run whose level declares an overlap screen has not had one. This is what
+    says so.
+    """
+    from multivac_rsi.eval_levels import (GATE_LEVEL, PROBE_LEVEL, SEALED_LEVEL,
+                                          NOT_EXECUTED, declared_not_executed)
+
+    assert set(NOT_EXECUTED) == {"overlap_screen", "refuse_cross_mode"}
+    assert "certify_threshold" not in NOT_EXECUTED
+
+    assert declared_not_executed([PROBE_LEVEL]) == (), "it declares neither"
+    gate = declared_not_executed([GATE_LEVEL])
+    assert [row["product"] for row in gate] == ["refuse_cross_mode"]
+    assert gate[0]["level"] == "gate"
+    assert gate[0]["declared"] is True and gate[0]["executed"] is False
+    assert "nothing calls cross_mode_refusal()" in gate[0]["reason"]
+
+    sealed = declared_not_executed([SEALED_LEVEL])
+    assert sorted(row["product"] for row in sealed) == ["overlap_screen", "refuse_cross_mode"]
+    assert all(row["level"] == "sealed" for row in sealed)
+
+
 def test_a_profile_says_what_it_is_for():
     assert profile("p", purpose="train").purpose == "train"
     assert profile_purpose(profile("p", purpose="train")) is ProfilePurpose.TRAIN

@@ -534,6 +534,7 @@ class EvalBroker:
         require_host(self.requester, op="EvalBroker")
         self.declared_references = self._validated_references(self.declared_references)
         self.levels = self._validated_levels(self.levels)
+        self._note_declared_not_executed()
         if self.final_protocol and self.levels:
             # Not a tightening for its own sake: an unbilled level may not use a
             # sealed profile at all (``InvocationLevel.__post_init__``), and the
@@ -1695,6 +1696,25 @@ class EvalBroker:
                 or _hash_path(binding.source_path)!=(binding.artifact.sha256,binding.artifact.size_bytes)):
             raise EvalBrokerError('trusted candidate source differs from its artifact identity','policy')
         return self._submit_attempt(req,requester=requester,binding=binding)
+
+    def _note_declared_not_executed(self) -> None:
+        """Record which declared evaluator products this build does not perform.
+
+        ``overlap_screen`` and ``refuse_cross_mode`` are accepted by the level
+        loader, declared by the built-in ``gate`` and ``sealed`` levels and by
+        five published algorithm packages, and called by nothing. A session that
+        says nothing about that leaves a record which reads as though the screen
+        had run, so each declaration this session carries gets a row of its own
+        naming what is not performed and why (``multivac_rsi.eval_levels``
+        ``NOT_EXECUTED``).
+        """
+        monitor = getattr(self, "monitor", None)
+        if monitor is None:
+            return
+        from multivac_rsi.eval_levels import GATE_LEVEL, SEALED_LEVEL, declared_not_executed
+        performed = ((SEALED_LEVEL if self.final_protocol else GATE_LEVEL),) + tuple(self.levels)
+        for row in declared_not_executed(performed):
+            monitor.note_gate("evaluation_product_not_executed", **row)
 
     @staticmethod
     def _validated_levels(levels: Any) -> tuple[Any, ...]:

@@ -283,6 +283,29 @@ def test_two_writers_of_the_brokers_state_neither_share_a_file_nor_skip_the_disk
     assert not list(state.parent.glob("*.tmp")), "a staged file was left behind"
 
 
+def test_a_session_records_the_screens_it_declares_and_does_not_run(tmp_path):
+    """The run's own record, because the configuration says these are on.
+
+    The gate level every session performs declares ``refuse_cross_mode``, and
+    nothing calls it. Saying nothing leaves a record that reads as though two
+    results had been checked for comparability before they were compared.
+    """
+    from multivac_rsi.monitor import TrajectoryJournal
+    target = {"adapter": "command", "suite": "demo", "candidate_kind": "code",
+              "metrics": [{"id": "score"}],
+              "evaluator_runtime": {"command": [sys.executable, "-c", "pass", "{receipt}"],
+                                    "fingerprint": "eval@sha256:test"}}
+    journal = TrajectoryJournal(tmp_path / "trajectory.jsonl")
+    EvalBroker.open_from_package(_external_package(target), workroot=tmp_path,
+                                 run_dir=tmp_path / "heval", journal=journal)
+    rows = [json.loads(line) for line in
+            (tmp_path / "trajectory.jsonl").read_text(encoding="utf-8").splitlines()]
+    said = [row for row in rows if row["event"] == "evaluation_product_not_executed"]
+    assert [row["product"] for row in said] == ["refuse_cross_mode"]
+    assert said[0]["level"] == "gate" and said[0]["executed"] is False
+    assert "nothing calls cross_mode_refusal()" in said[0]["reason"]
+
+
 def _external_package(target):
     package = load_task_package(Path(__file__).parents[1] / "examples/task_packages/demo_control")
     raw = package.host.run_intent.to_dict()
