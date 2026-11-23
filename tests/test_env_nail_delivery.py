@@ -439,8 +439,9 @@ def test_timed_out_session_reports_timeout_instead_of_live_env_breach(gpu_host, 
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
     )
     assert res.timed_out
-    # The runner was told to stop between turns before the exec limit.
-    assert began + 1200 - 120 - 5 <= seen["deadline"] <= time.time() + 1200 - 120
+    # The runner was told to stop between turns at the session's limit; the
+    # exec limit is that plus the grace (2026-11-23: no longer taken from it).
+    assert began + 1200 - 5 <= seen["deadline"] <= time.time() + 1200
 
 
 def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: Path, monkeypatch):
@@ -464,13 +465,17 @@ def test_configured_session_grace_sets_the_runner_deadline(gpu_host, tmp_path: P
         host_home=home, evidence_dir=tmp_path / "evid",
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
     )
-    assert began + 900 - 5 <= seen["deadline"] <= time.time() + 900
+    # The grace is added to the session's limit, never taken from it.
+    assert began + 1200 - 5 <= seen["deadline"] <= time.time() + 1200
     driver = {"kind": "openai_compatible", "base_url": "http://x/v1", "model": "m", "api_key_env": "K"}
     assert AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
                                           "session_grace_s": 300}).session_grace_s == 300
-    with pytest.raises(ValueError, match="session_grace_s"):
-        AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
-                                       "session_grace_s": 1200})
+    assert AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
+                                          "session_grace_s": 1200}).session_grace_s == 1200
+    for bad in (0, -5, 1.5):
+        with pytest.raises(ValueError, match="session_grace_s"):
+            AgentProcessSpec.from_mapping({"harness": "dsh", "driver": driver, "timeout_s": 1200,
+                                           "session_grace_s": bad})
 
 
 class _DroppedTransport:

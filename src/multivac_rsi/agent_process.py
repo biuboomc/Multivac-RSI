@@ -99,8 +99,9 @@ class AgentProcessSpec:
         if self.timeout_s < 1:
             raise ValueError("Agent process timeout_s must be positive")
         if self.session_grace_s is not None and (type(self.session_grace_s) is not int
-                                                 or not 0 < self.session_grace_s < self.timeout_s):
-            raise ValueError("Agent session_grace_s must be a positive integer below timeout_s")
+                                                 or not 0 < self.session_grace_s):
+            # Added to timeout_s for the lease, not taken from it, so it need not be below it.
+            raise ValueError("Agent session_grace_s must be a positive integer")
         if self.inactivity_timeout_s is not None and (type(self.inactivity_timeout_s) is not int
                                                       or not 0 < self.inactivity_timeout_s < self.timeout_s):
             raise ValueError(

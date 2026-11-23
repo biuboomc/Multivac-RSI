@@ -260,7 +260,13 @@ class RunConfig:
                 raise ValueError("worker resources must be positive numbers")
             if any(not isinstance(resources[key], int) for key in ("mem_gb", "disk_gb")):
                 raise ValueError("worker mem_gb and disk_gb must be integers")
-            agent_cpu_lease_spec(timeout_s=int(agent.get("timeout_s", 7200)), image=worker["image"], **resources)
+            from multivac_rsi.agent_cpu import default_session_grace_s
+            session_timeout = int(agent.get("timeout_s", 7200))
+            grace = agent.get("session_grace_s")
+            # The lease the worker will ask for: the session's limit plus its grace.
+            agent_cpu_lease_spec(timeout_s=session_timeout + (grace if type(grace) is int and grace > 0
+                                                              else default_session_grace_s(session_timeout)),
+                                 image=worker["image"], **resources)
             gate = _object(worker.get("gate"), "agent.worker.gate")
             _fields(gate, ("listen", "advertise_host"), "agent.worker.gate")
             if not isinstance(gate.get("listen"), str) or parse_gate_endpoint(gate["listen"], allow_zero=True)[0] != "tcp":
@@ -2219,9 +2225,16 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     return inherited
                 from multivac_rsi.agent_cpu import default_session_grace_s
                 grace = spec.session_grace_s if spec.session_grace_s is not None else default_session_grace_s(spec.timeout_s)
+                # The session's command now runs its grace past the session's
+                # limit, so the limit must end a grace before the wall's reserve:
+                # the wall left is counted less the grace, and with nothing left
+                # the session gets no time (its deadline already passed) and the
+                # grace to report in.
+                remaining = host.budget.remaining().wall_s
                 return _session_spent_with_reserve(
-                    timeout_s=spec.timeout_s, grace_s=grace, elapsed_s=time.monotonic() - entered,
-                    remaining_wall_s=host.budget.remaining().wall_s, reserve_s=reserve, inherited=inherited)
+                    timeout_s=spec.timeout_s, grace_s=0, elapsed_s=time.monotonic() - entered,
+                    remaining_wall_s=None if remaining is None else remaining - grace,
+                    reserve_s=reserve, inherited=inherited)
             def _on_ready(compute, lease):
                 if resume is None:
                     if config.self_iteration:

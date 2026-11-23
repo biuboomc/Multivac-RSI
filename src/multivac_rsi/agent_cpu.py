@@ -114,8 +114,16 @@ def exec_inactivity_s(compute, quiet, *, required: bool = True) -> int:
 
 
 def default_session_grace_s(timeout_s) -> int:
-    """Time a runner keeps after its session deadline to report and exit."""
-    return min(900, max(1, int(timeout_s) // 10))
+    """Time the lease is kept after the session's limit: the runner reports and exits, the Host collects.
+
+    Added to the session's ``timeout_s``, never taken from it (2026-11-23):
+    the runner's deadline is the session's whole limit, its command may run a
+    grace past it, and the lease lives for the limit plus the grace. A tenth
+    of the limit with no floor was 120 s on a 1200 s session -- shorter than
+    the six-minute gateway cut that lost that session's report -- so it is a
+    tenth with a 900 s floor and a one-hour ceiling.
+    """
+    return min(3600, max(900, int(timeout_s) // 10))
 
 
 def agent_cpu_lease_spec(*, timeout_s: int, image: str | None = None,
@@ -1005,7 +1013,10 @@ def _run_agent_cpu_worker(
         if key == AGENT_GATE_ENV:
             _reject_unix_gate(text)
         _reject_host_home(str(key), text, home)
-    spec = agent_cpu_lease_spec(timeout_s=timeout_s, image=image, cpu=cpu, mem_gb=mem_gb, disk_gb=disk_gb, lease_role=lease_role)
+    # The lease outlives the session by its grace, so the report and the
+    # evidence are collected even when the end of the session meets a cut.
+    grace = session_grace_s if session_grace_s is not None else default_session_grace_s(timeout_s)
+    spec = agent_cpu_lease_spec(timeout_s=timeout_s + grace, image=image, cpu=cpu, mem_gb=mem_gb, disk_gb=disk_gb, lease_role=lease_role)
     # Keys we temporarily push into policy env; restore previous or clear.
     pushed_keys: list[str] = []
     previous_extra: dict[str, str | None] = {}
@@ -1058,15 +1069,15 @@ def _run_agent_cpu_worker(
             ensure_workspace_agents_for_codex_sandbox(
                 compute, lid, work, host_home=home
             )
-            # The runner stops between turns before the exec limit kills it,
-            # so its report, trace and checkpoint are still written.
-            grace = session_grace_s if session_grace_s is not None else default_session_grace_s(timeout_s)
+            # The runner stops between turns at the session's limit; its command
+            # may run the grace past it, so its report, trace and checkpoint are
+            # still written, and the lease (limit + grace) outlives both.
             # The lease's wall started at READY: startup on it (and startup a
             # run node spent for this run) is not the session's to use again.
             used = time.monotonic() - ready_at
             if type(inherited) in (int, float) and inherited > 0:
                 used += inherited
-            session_s = max(1, int(timeout_s - used))
+            session_s = max(1, int(timeout_s - used)) + grace
             merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + session_s - grace)
             # Resolved before the session, because the snapshots are pulled
             # while it runs and they land beside the end-of-session copy.

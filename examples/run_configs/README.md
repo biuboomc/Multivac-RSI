@@ -109,7 +109,7 @@ python scripts/launch_example.py \
 的`transport_retries`/`transport_backoff_cap_s`/`rpc_margin_s`，AAR
 `judge_provider`的`max_attempts`/`backoff_cap_s`，Agent `env`的
 `RSI_DRIVER_RETRIES`/`RSI_DRIVER_RETRY_BACKOFF_S`/`RSI_DRIVER_RETRY_BACKOFF_CAP_S`，
-以及Agent的`session_grace_s`（省略时取min(900, timeout_s/10)）。
+以及Agent的`session_grace_s`（省略时取max(900, timeout_s/10)，最多3600）。宽限加在会话时限之后，不从会话里扣：会话用满`timeout_s`，租约寿命是`timeout_s`加宽限，收尾和取证在宽限里完成。
 
 训练失败时Agent默认只看到`training_failed`；训练配置`failure_feedback`设为
 `stderr_tail`时，状态里另带退出码和其训练作业stderr的末尾（有界、去除凭据）。

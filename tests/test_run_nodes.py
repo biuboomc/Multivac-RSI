@@ -379,5 +379,6 @@ def test_session_time_counts_lease_startup_and_inherited_node_time(gpu_host, tmp
         host_home=home, evidence_dir=tmp_path / "evid", on_ready=lambda compute, lease: 300.0,
         env={"RSI_TURN_TIMEOUT_S": "0", "RSI_CODEX_COMPUTE_HINT": "0", "RSI_LLM_API_KEY": "sk-test"},
     )
-    assert 890 <= seen["timeout"] <= 900
-    assert began + 800 - 5 <= seen["deadline"] <= time.time() + 800
+    # 1200 s less 300 s the node already spent, plus the 100 s grace on the exec only.
+    assert 990 <= seen["timeout"] <= 1000
+    assert began + 900 - 5 <= seen["deadline"] <= time.time() + 900
