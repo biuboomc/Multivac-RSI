@@ -57,6 +57,26 @@ def _shell_quote(s: str) -> str:
     return shlex.quote(str(s))
 
 
+#: How long, once the Agent session has ended, the Host waits for evaluations
+#: already running to finish before finalization goes on without them (task
+#: ``extra.evaluation_drain_timeout_s``, seconds; 0 waits without a bound, which
+#: is what every run did before 2026-11-23). Longer than an evaluation's own
+#: default allowances (an hour's script evaluation lease, two hours' placement),
+#: so it ends only an evaluation those did not.
+DEFAULT_EVALUATION_DRAIN_TIMEOUT_S = 10800.0
+#: After a drain that ran out, how long ``Host.close`` waits for the evaluation
+#: backend to close before it goes on, so the run's result is still written.
+EXPIRED_DRAIN_CLOSE_WAIT_S = 60.0
+
+
+def evaluation_drain_timeout_s(task: TaskSpec) -> float:
+    """The task's ``evaluation_drain_timeout_s``, checked."""
+    raw = task.extra.get("evaluation_drain_timeout_s", DEFAULT_EVALUATION_DRAIN_TIMEOUT_S)
+    if type(raw) not in (int, float) or not raw >= 0 or raw == float("inf"):
+        raise ValueError("evaluation_drain_timeout_s must be a finite number of seconds, 0 or more")
+    return float(raw)
+
+
 @dataclass
 class Host:
     task: TaskSpec
@@ -121,6 +141,7 @@ class Host:
         accounting_root = bind_execution_accounting(run_dir, accounting_host, resume=resume, persist=False)
         # Detach role policies and nested extras from caller-owned dictionaries.
         task = TaskSpec.from_dict(task.to_dict())
+        evaluation_drain_timeout_s(task)
         from multivac_rsi.compute.service_scope import configured_service_roles
         configured_service_roles(task)
         from multivac_rsi.service_execution import ServiceExecutionPolicy
@@ -852,7 +873,8 @@ class Host:
         """Ungated client for outer-loop components (heval, judge)."""
         return ComputeClient(self.gateway, Requester.HOST)
 
-    def stop_unstarted_research(self, reason: str = "the Agent session has ended", *, poll_s: float = 5.0) -> int:
+    def stop_unstarted_research(self, reason: str = "the Agent session has ended", *, poll_s: float = 5.0,
+                                drain_timeout_s: float | None = None) -> int:
         """Once the Agent session ends, do not wait for compute that has not started.
 
         Every gateway in this process refuses new research leases and kills
@@ -861,23 +883,66 @@ class Host:
         running evaluations finish; work that reaches for compute meanwhile is
         refused and fails promptly. The gateways reopen afterwards for
         finalization. Returns how many waiting leases were killed.
+
+        The wait for running evaluations ends at ``drain_timeout_s`` (default:
+        :func:`evaluation_drain_timeout_s`). Evaluations still running then are
+        left running and said: ``evaluations_unfinished_at_drain_deadline`` in
+        the trajectory journal, with how many and how long was waited, and
+        ``evaluations_left_running`` on the ``unstarted_research_stopped`` row;
+        finalization goes on with what has been scored.
         """
         import time
         from multivac_rsi.compute.gateway import close_research_leases
+        limit = evaluation_drain_timeout_s(self.task) if drain_timeout_s is None else float(drain_timeout_s)
+        deadline = time.monotonic() + limit if limit > 0 else None
+        left = 0
         killed = close_research_leases(reason)
         try:
             for action in (self._inference_action, self._training_action):
                 if action is not None:
                     action.close()
             active = getattr(self._eval_broker, "active_evaluations", None)
-            while callable(active) and active():
-                time.sleep(poll_s)
+            while callable(active):
+                running = active()
+                if not running:
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    left = running
+                    break
+                time.sleep(poll_s if deadline is None else max(0.0, min(poll_s, deadline - time.monotonic())))
                 killed += close_research_leases(reason)
             killed += close_research_leases(reason)
         finally:
             close_research_leases(None)
-        self.trajectory_journal().append("unstarted_research_stopped", reason=reason, killed_leases=killed)
+        extra = {}
+        if left:
+            self._evaluations_left_running = left
+            extra["evaluations_left_running"] = left
+            self.trajectory_journal().append("evaluations_unfinished_at_drain_deadline", still_running=left,
+                                             waited_s=limit, reason=reason)
+        self.trajectory_journal().append("unstarted_research_stopped", reason=reason, killed_leases=killed, **extra)
         return killed
+
+    def _close_evaluations_within(self, close, wait_s: float) -> None:
+        """Close the evaluation backend, waiting at most ``wait_s`` for evaluations a drain left running."""
+        import threading
+        failed = []
+
+        def run():
+            try:
+                close()
+            except BaseException as error:  # noqa: BLE001 - re-raised below, on this thread
+                failed.append(error)
+        closer = threading.Thread(target=run, name="multivac-rsi-evaluation-close", daemon=True)
+        closer.start()
+        closer.join(wait_s)
+        if closer.is_alive():
+            # Still joining an evaluation that did not finish. Go on, so the run's
+            # result is written; the evaluation's own thread is not ours to kill.
+            self.trajectory_journal().append("evaluation_close_abandoned", waited_s=wait_s,
+                                             evaluations_left_running=self._evaluations_left_running)
+        elif failed:
+            raise failed[0]
 
     def start_maintenance(self, interval_s: float | None = None) -> None:
         """Sweep expired leases without being asked. This thread does not beat.
@@ -987,7 +1052,10 @@ class Host:
             if self._eval_broker is not None:
                 close = getattr(self._eval_broker, "close", None)
                 if callable(close):
-                    close()
+                    if getattr(self, "_evaluations_left_running", 0):
+                        self._close_evaluations_within(close, EXPIRED_DRAIN_CLOSE_WAIT_S)
+                    else:
+                        close()
         finally:
             try:
                 try:
