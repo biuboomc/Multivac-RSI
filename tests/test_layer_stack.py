@@ -95,6 +95,10 @@ DECLARATION_DIGESTS = {
     "stack_host_loop_epfl_lut6_synthesis.json": "846b6244",
     "val_ai4ai_double_codex.json": "3f237e4e",
     "val_tasr26_double_dsh.json": "3f237e4e",
+    "smoke_accept_15_wildclaw_layer2_data27b_deepseek_dsh.json": "3f237e4e",
+    "smoke_accept_16_wildclaw_layer2_data27b_gemini_opencode.json": "3f237e4e",
+    "smoke_accept_17_wildclaw_layer2_data27b_gpt_codex.json": "3f237e4e",
+    "smoke_accept_18_wildclaw_layer2_data27b_sonnet_claudecode.json": "3f237e4e",
 }
 
 

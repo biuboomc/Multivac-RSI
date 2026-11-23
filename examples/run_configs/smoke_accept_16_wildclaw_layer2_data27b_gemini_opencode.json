@@ -1,0 +1,221 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/acc16s-wildclaw-opencode-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "acc16s-wildclaw-opencode-agent",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "pseudo_terminal_devices": true
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "opencode",
+    "python": "python3",
+    "timeout_s": 32400,
+    "session_id": "acc16s-wildclaw-opencode-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "gemini-4-carbon-official",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 32768
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:control_host}",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/wildclawbench_openclaw_weights_27b.json",
+          "base_patch": [
+            "{config_dir}/../config_fragments/accept_agent_gemini_opencode.json",
+            {
+              "agent": {
+                "harness": "opencode",
+                "worker": {
+                  "image": "{site:agent_runner_image}"
+                },
+                "env": {
+                  "RSI_GATE_STATUS_RETRIES": "20",
+                  "RSI_DRIVER_RETRIES": "60",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+                }
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "job_prefix": "acc16-wildclaw-opencode-lower",
+                  "pseudo_terminal_devices": true
+                }
+              }
+            },
+            {
+              "agent": {
+                "timeout_s": 21600
+              },
+              "compute": {
+                "options": {
+                  "job_prefix": "acc16s-wildclaw-opencode-lower"
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "overrides": {
+                    "iteration_stop": {
+                      "mode": "attempts",
+                      "min_attempts": 2,
+                      "max_attempts": 2
+                    },
+                    "budget": {
+                      "wall_s": 25200,
+                      "gpu_s": 36000,
+                      "lease_count": 60
+                    }
+                  },
+                  "evaluation": {
+                    "options": {
+                      "serve": {
+                        "execution_timeout_s": 14400,
+                        "queue_timeout_s": 21600
+                      },
+                      "container_unit": {
+                        "wall_s": 10800
+                      }
+                    }
+                  }
+                }
+              },
+              "training": {
+                "adapter_config": {
+                  "lease": {
+                    "timeout_s": 5400
+                  }
+                }
+              }
+            }
+          ],
+          "layer_harness": "{config_dir}/../multilayer/layer/harness",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              }
+            }
+          ],
+          "propagate_up": true,
+          "lower_ssh": true,
+          "final_review": true,
+          "budget": {
+            "wall_s": 25200,
+            "gpu_s": 36000,
+            "lease_count": 60,
+            "max_concurrent_leases": 6,
+            "max_gpu_per_lease": 1,
+            "max_concurrent_gpus": 2,
+            "max_cpu_per_lease": 8
+          },
+          "limits": {
+            "timeout_s": 28800,
+            "stop_grace_s": 900
+          }
+        }
+      },
+      "agent": {
+        "inventory": {
+          "goal": "Improve the harness of the layer directly below you. That layer is one WildClawBench OpenClaw research run whose subject is weights: its own Agent builds training data, the run's training service trains a LoRA adapter over the generation's Qwen3.8-27B base checkpoint, and the evaluation serves that adapter as the OpenClaw target's model. Its attempts are scored on a six-task gate split, one task per domain, while the twelve-task held-out split is kept for the final arms. You change how that Agent works -- not the data it writes, and not the weights.",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
+        },
+        "brief": [
+          "package:agent_protocol.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 36000,
+          "gpu_s": 36000,
+          "lease_count": 80,
+          "max_concurrent_leases": 8,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 2,
+          "max_cpu_per_lease": 8
+        },
+        "unselected_fallback": "best_scored",
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  }
+}
