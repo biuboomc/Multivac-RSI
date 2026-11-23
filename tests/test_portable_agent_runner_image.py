@@ -593,7 +593,12 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: Then 829 to 833 for the four OSWorld acceptance configurations -- accept_05, accept_06 and the smoke variant of each.
 #: Then 833 to 834 for the six-task held-out profile this branch adds beside them.
 #: Then 834 to 835 for the zero-card positive-control configuration on the practice split.
-EXAMPLE_FILES_READ = 835
+#: Then 835 to 849 for the WildClaw acceptance matrix on this branch, listed because the
+#: number alone says nothing about what appeared: four Agent fragments, the shared lower
+#: weights run, the L0 harness profile it reads and the four #15-#18 entries -- ten -- plus
+#: the four ``smoke_accept_*`` reductions of those entries, which live on the configuration
+#: branch only. So dropping the two smoke commits at merge means 845 here, not 849.
+EXAMPLE_FILES_READ = 849
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
