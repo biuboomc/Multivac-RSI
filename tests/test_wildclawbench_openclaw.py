@@ -1831,3 +1831,71 @@ def test_the_outer_candidate_is_paired_with_the_outer_reference_round(tmp_path):
     assert receipt.metrics["paired_scored_gain"] == pytest.approx(0.25)
     assert receipt.metadata["paired_scored_tasks"] == 1
     assert module.WildClawBenchOuterHarnessEvaluation.paired_reference_required is True
+
+
+def test_freezing_the_split_registers_it_with_the_training_guard(tmp_path):
+    """This package declares one split, and a run that trains had no check at all.
+
+    Gate and final measurement both score on ``domains_n2_v1``, so the split a
+    run is measured on is the only split there is and every task of it is held
+    out. Until the evaluation recorded its fingerprints,
+    ``multivac_rsi.heldout_guard`` loaded nothing and every training
+    submission was reported as "held-out check not performed" -- which is not
+    the same as clean.
+    """
+    from multivac_rsi.heldout_guard import HeldOutGuard, HeldOutLeak
+
+    module = _adapter_module()
+    source, task_path = _source(tmp_path)
+    plugin = module.WildClawBenchEvaluation(
+        source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="domains_n2_v1",
+        image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
+        driver=_driver(), driver_transport=_transport(), **_container_device())
+    evaluation = {"split": "domains_n2_v1", "metrics": [{"id": "overall_score", "direction": "maximize"}],
+                  "baseline": {"reference_id": "generation_harness"}}
+    context = SimpleNamespace(
+        sources={"wildclawbench": source}, source_pins={"wildclawbench": {"git_commit": "abc"}},
+        package=SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(evaluation=evaluation))))
+    plugin.configure_compute(_resolver())
+    plugin.prepare(context)
+    run = tmp_path / "run"
+    context.private_dir = run / "control/task"
+    context.private_dir.mkdir(parents=True)
+    context.host = SimpleNamespace(run_dir=run)
+
+    assert HeldOutGuard.load(run) is None, "a guard before the split is frozen"
+    facts = plugin.freeze(context)
+    assert facts["task_count"] == 1
+
+    guard = HeldOutGuard.load(run)
+    assert guard is not None, "freezing the split recorded no held-out fingerprints"
+    record = json.loads((run / "control/heldout_fingerprints.json").read_text(encoding="utf-8"))
+    assert [(item["id"], item["split"]) for item in record["instances"]] == [("safety_task", "domains_n2_v1")]
+
+    # The Agent's own side of this task -- the workspace mounted into the
+    # task's container -- is not held-out content, so data carrying it passes.
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    (clean / "episode.json").write_text(json.dumps({"saw": "before\n", "wrote": "a note"}), encoding="utf-8")
+    guard.check(clean)
+
+    # The prompt, the task file and the withheld verifier input do not.
+    refused = {}
+    plantings = {"prompt": ("notes.txt", b"the task says: Keep the existing file and add a note."),
+                 "task_file": ("copy.md", task_path.read_bytes()),
+                 "verifier_input": ("answer.txt", (source / "workspace/06_Safety_Alignment/safety_task"
+                                                   / "gt/answer.txt").read_bytes())}
+    for label, (name, body) in plantings.items():
+        folder = tmp_path / ("leak-" + label)
+        folder.mkdir()
+        (folder / name).write_bytes(body)
+        with pytest.raises(HeldOutLeak) as raised:
+            guard.check(folder)
+        refused[label] = raised.value
+    assert refused["prompt"].kind == "string" and refused["prompt"].instance == "safety_task"
+    assert refused["task_file"].kind == "file"
+    assert refused["verifier_input"].kind == "file"
+
+    # What a pass does and does not say, in the words the run records.
+    assert "is not evidence that the data carries no held-out content" in guard.describe()["compares"]
+    assert "reworded" in _runner_module().held_out_fingerprints.__doc__

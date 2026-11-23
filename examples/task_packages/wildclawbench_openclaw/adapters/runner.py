@@ -359,6 +359,43 @@ def tree_sha256(path: str | Path) -> str:
     return digest.hexdigest()
 
 
+def held_out_fingerprints(tasks: Iterable[TaskSpec], *, split: str) -> list[dict]:
+    """Every task of the split a run is measured on, as the training guard records it.
+
+    ``multivac_rsi.heldout_guard`` compares every training snapshot a run
+    submits against this record, and a run for which no evaluation wrote one
+    reports "held-out check not performed" -- which is not "clean".
+
+    This package declares one split and scores both its gate and its final
+    measurement on it, so the split a run is measured on is the only split
+    there is, and every task of it is held out: none is published to the
+    improvement side.
+
+    Registered per task: its id, its prompt, its automated checks, the task
+    file itself, and every file of the withheld ``gt/`` tree beside its
+    workspace (the verifier input the upstream runner keeps back). A copied
+    prompt, a copied check, a copied task file or a copied verifier input is
+    caught. A task reworded, or a check rewritten to the same effect, is not:
+    the comparison is byte-exact. The task's ``exec`` workspace is *not*
+    registered -- it is mounted into the task's own container as the work to be
+    done, so it is not held-out content.
+    """
+    from multivac_rsi.heldout_guard import file_fingerprint
+
+    instances = []
+    for task in tasks:
+        documents = [task.path] if task.path.is_file() and not task.path.is_symlink() else []
+        documents += [item for item in sorted((task.workspace_root / "gt").rglob("*"))
+                      if item.is_file() and not item.is_symlink()]
+        instances.append({
+            "id": task.id, "split": str(split),
+            "strings": [value for value in (task.id, task.prompt, task.automated_checks)
+                        if isinstance(value, str) and len(value) >= 4],
+            "files": [file_fingerprint(item) for item in documents],
+        })
+    return instances
+
+
 def task_input_manifest(tasks: Iterable[TaskSpec], *, source_root: str | Path) -> dict[str, object]:
     """Everything that can affect a selected task, before a candidate starts."""
     source = Path(source_root)

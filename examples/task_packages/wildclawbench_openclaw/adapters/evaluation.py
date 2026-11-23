@@ -26,6 +26,7 @@ from .runner import (
     TaskSpec,
     WildClawOpenClawRunner,
     aggregate_task_results,
+    held_out_fingerprints,
     parse_task,
     task_input_manifest,
 )
@@ -1049,6 +1050,17 @@ class WildClawBenchEvaluation:
             "input_manifest": self.input_manifest,
             "task_profile": self.task_profile,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # Register the measured split with the run's training guard: this
+        # package has one split, gate and final both score on it, and no task
+        # of it is published to the improvement side. What the record can and
+        # cannot catch is in ``held_out_fingerprints``; without it a run that
+        # trains reports that no check was performed.
+        host = getattr(context, "host", None)
+        held = held_out_fingerprints(self.tasks, split=self.split)
+        if held and host is not None:
+            from multivac_rsi.heldout_guard import record_fingerprints
+
+            record_fingerprints(host.run_dir, held, source=self.source_name)
         return {"candidate_kind": CANDIDATE_KIND, "generation_reference": "generation_harness",
                 "target_runtime": self.target_runtime, "task_profile": self.task_profile,
                 "task_count": len(self.tasks), "concurrency": self.concurrency}
