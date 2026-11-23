@@ -93,8 +93,8 @@ class ServiceExecutionPolicy:
             time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))
 
 
-def validate_task_service_execution(task,backend):
-    """Refuse a task package's tracked mode with the diagnosis, at startup.
+def validate_task_service_execution(task,backend,*,declared_in='its task package'):
+    """Refuse a configured tracked mode with the diagnosis, at startup.
 
     ``Host.create`` already refuses an impossible pairing as it builds, before
     anything is leased (host.py:126-133), but it says only that a configured
@@ -107,6 +107,14 @@ def validate_task_service_execution(task,backend):
     ``Host.create`` to call this too instead of keeping its own copy; that
     file belongs to another lane right now, so its copy stays as the backstop
     for callers that build a Host directly.
+
+    ``declared_in`` is where the mode was written, because by the time this
+    reads it there is only one answer in the prepared spec and two files it
+    could have come from: the task package, or a run configuration's
+    ``task_setup.options.overrides.service_execution``. An operator who is
+    told the task declares something its ``task_spec.json`` does not mention
+    goes and edits the wrong file -- and the package is shared, so editing it
+    changes other runs.
     """
     for role in ('train','infer'):
         policy=ServiceExecutionPolicy.from_task(task,role)
@@ -114,7 +122,8 @@ def validate_task_service_execution(task,backend):
         try:policy.validate_backend(backend)
         except ValueError as error:
             raise ValueError('task '+str(getattr(task,'task_id','') or '?')+' declares service_execution.'
-                +role+' mode tracked, and this run cannot carry it: '+str(error)+'. Refused here rather than '
-                'by the first '+role+' command, which runs after the Agent has worked and the lease is paid for')\
+                +role+' mode tracked in '+str(declared_in)+', and this run cannot carry it: '+str(error)
+                +'. Refused here rather than by the first '+role+' command, which runs after the Agent has '
+                'worked and the lease is paid for')\
                 from None
 

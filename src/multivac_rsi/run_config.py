@@ -2088,7 +2088,15 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # wrong: Host.create refuses the same pairing without saying which role
         # asked or what the backend lacks.
         from multivac_rsi.service_execution import validate_task_service_execution
-        validate_task_service_execution(package.task_spec, backend)
+        # Which file to edit, said in the refusal: the prepared spec carries
+        # the mode whether the package declared it or this run's overrides did,
+        # and those are different files -- one of them shared with every other
+        # run of the same package.
+        validate_task_service_execution(
+            package.task_spec, backend,
+            declared_in=("this run configuration's task_setup.options.overrides.service_execution"
+                         if "service_execution" in (getattr(setup, "overrides", {}) or {})
+                         else "its task package"))
         # Everything above this line is the window the heartbeat thread was
         # added to cover -- preparing the package, copying weights for a resume,
         # verifying images -- and it is minutes to hours long. Checking only

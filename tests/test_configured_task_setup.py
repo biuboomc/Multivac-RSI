@@ -788,3 +788,143 @@ def test_a_bad_retry_or_drain_override_is_refused_when_the_host_is_built(tmp_pat
     with pytest.raises(ValueError, match=key):
         Host.from_task_package(package, LocalProcessBackend(tmp_path / "units"),
                                config.run_dir, defer_evaluation=True)
+
+
+# ------------------------------------- how this run carries its service commands
+def _policy(spec, role):
+    from multivac_rsi.service_execution import ServiceExecutionPolicy
+
+    return ServiceExecutionPolicy.from_task(spec, role)
+
+
+def test_without_an_override_a_package_that_says_nothing_still_carries_commands_sync(tmp_path, plugin):
+    """The default, so the override below is the only difference that follows."""
+    config, package = _package(tmp_path)
+    prepared = ConfiguredTaskSetup(**_options(tmp_path)).prepare_package(package)
+    assert "service_execution" not in prepared.task_spec.extra
+    assert _policy(prepared.task_spec, "train").mode == "sync"
+    assert _policy(prepared.task_spec, "infer").mode == "sync"
+    # And a backend with no tracked execution carries it, which is what a
+    # package-level declaration would have taken away from every run of that
+    # package.
+    host = Host.from_task_package(prepared, LocalProcessBackend(tmp_path / "units"), config.run_dir,
+                                  defer_evaluation=True)
+    host.close()
+
+
+def test_a_run_may_declare_tracked_execution_without_editing_the_shared_package(tmp_path, plugin):
+    """The decision belongs to the run: the package is shared with other runs.
+
+    ``extra.service_execution`` could only be written in the task package, and
+    a package hosts more than one kind of run -- ``osworld_harness`` and
+    ``wildclawbench_openclaw`` each carry a harness variant and a weights
+    variant. Declaring tracked there refuses every harness run on a backend
+    without the capability, the local-process path among them. So a run says it
+    for itself, and the package file is left exactly as it was.
+    """
+    config, package = _package(tmp_path)
+    before = (config.package / "task.json").read_text(encoding="utf-8")
+    overrides = {"service_execution": {"train": {"mode": "tracked", "poll_interval_s": 2.0},
+                                       "infer": {"mode": "tracked", "poll_interval_s": 2.0}}}
+    prepared = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides}).prepare_package(package)
+    # The prepared spec is what the services read, so this is the policy the
+    # run really uses.
+    for role in ("train", "infer"):
+        policy = _policy(prepared.task_spec, role)
+        assert policy.mode == "tracked" and policy.poll_interval_s == 2.0
+    # Nothing was written to the package, so another run of it is unaffected.
+    assert (config.package / "task.json").read_text(encoding="utf-8") == before
+
+
+def test_the_override_merges_with_what_the_package_declared_role_by_role(tmp_path, plugin):
+    """A readiness window the package declared is not dropped by a mode override.
+
+    ``rsibench_aime_self27b`` declares ``{"train": {"ready_timeout_s": 172800}}``
+    and no mode. A run that wants tracked commands is answering a different
+    question, and a replacing override would silently take that two-day window
+    down to the default -- on a training job that needs it.
+    """
+    from dataclasses import replace
+
+    from multivac_rsi.spec import TaskSpec
+
+    config, package = _package(tmp_path)
+    spec = package.task_spec
+    replace(spec, extra={**spec.extra, "service_execution": {"train": {"ready_timeout_s": 172800}}}).save(
+        config.package / "task.json")
+    package = load_task_package(config.package)
+    overrides = {"service_execution": {"train": {"mode": "tracked"}}}
+    prepared = ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": overrides}).prepare_package(package)
+    policy = _policy(prepared.task_spec, "train")
+    assert policy.mode == "tracked"
+    assert policy.ready_timeout_s == 172800
+    assert isinstance(prepared.task_spec, TaskSpec)
+
+
+@pytest.mark.parametrize("override, message", [
+    ({"train": {"mode": "tracked"}, "deploy": {"mode": "tracked"}},
+     "declares policies for train, infer or both"),
+    ({}, "declares policies for train, infer or both"),
+    ({"train": {"mode": "tracked", "timeout_s": 5}}, "overrides.service_execution.train"),
+    ({"train": {"mode": "watched"}}, "mode must be sync or tracked"),
+    ({"train": {"mode": "tracked", "poll_interval_s": 0}}, "poll interval must be finite and positive"),
+    ({"train": ["tracked"]}, "overrides.service_execution.train must be an object"),
+])
+def test_an_unsound_service_execution_override_is_refused_when_the_configuration_is_read(tmp_path, override,
+                                                                                        message):
+    """Refused where it was written, not by the first Host that reads it.
+
+    The rules are ``ServiceExecutionPolicy``'s own -- the same ones the task
+    package's declaration is held to -- so the same text is refused for the
+    same reason wherever it was written, and an operator hears it before a run
+    starts rather than after.
+    """
+    with pytest.raises(ValueError, match=message):
+        ConfiguredTaskSetup(**{**_options(tmp_path), "overrides": {"service_execution": override}})
+
+
+def test_the_access_override_names_are_sliced_by_index_so_their_order_is_pinned():
+    """``_access`` slices ``_ACCESS`` by index, which no test used to notice.
+
+    ``keys = _ACCESS[:4] if lease_images else _ACCESS[:3]`` is which overrides
+    that method applies. Inserting a name anywhere in the first five silently
+    changes that set -- it would drop ``lease_images`` or ``service_only_roles``
+    out of the launch check's view, with every test still green. So the order
+    is the contract until the slice is replaced by names.
+    """
+    assert configured._ACCESS[:4] == ("roles", "agent_requestable", "service_only_roles", "lease_images")
+    assert configured._ACCESS[4] == "evaluation"
+    assert "service_execution" in configured._ACCESS[5:]
+
+
+def test_a_run_level_tracked_override_is_refused_at_startup_and_names_the_run_configuration(tmp_path, plugin):
+    """The refusal has to say which file to edit, and the two are different files.
+
+    By the time the check reads it the mode is in the prepared spec, whether
+    the package declared it or this run's overrides did. One of those files is
+    shared with every other run of the same package, so an operator sent to the
+    wrong one changes other runs to fix this one.
+    """
+    from multivac_rsi.run_config import run_from_config
+    from test_run_config import worker_settings
+
+    path, raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+    (config.package / "solver.txt").write_text("initial solver")
+    (config.package / "agent_protocol.md").write_text("Submit solver.txt and select a final attempt.")
+    overrides = {"service_execution": {"train": {"mode": "tracked", "poll_interval_s": 2.0}}}
+    # The compute backend is still the local-process one, which declares no
+    # tracked executions; the transport is only what this setup binds to.
+    raw["agent"].update(transport="compute_worker", worker=worker_settings())
+    raw["task_setup"] = {"plugin": "configured",
+                         "options": {**_options(tmp_path), "overrides": overrides}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError) as refusal:
+        run_from_config(RunConfig.load(path))
+    message = str(refusal.value)
+    assert "service_execution.train" in message and "tracked" in message
+    # Where it was written, and what the backend lacks.
+    assert "task_setup.options.overrides.service_execution" in message
+    assert "run configuration" in message
+    assert "local-process" in message and "tracked_executions=False" in message
+    assert "begin_execution" in message and "enable_sshd" in message

@@ -101,8 +101,22 @@ provision 确认丢失保留 PROVISIONING 和 admission，缺少后端原申请 
 
 mode 只能为 sync 或 tracked，默认 sync；poll_interval_s 必须有限且大于0。
 Host在启动时检查配置与所需Backend方法，服务在申请资源前再次检查能力。
-tracked不支持时直接拒绝，不回退到同步exec。实际rjob等现有生产后端仍未
-声明该能力，所以该配置目前只能用于实现契约的用户插件或协议测试后端。
+tracked不支持时直接拒绝，不回退到同步exec。
+
+rjob 后端在以 `enable_sshd` 为真构建时声明该能力（这是它的默认值），所以
+tracked 在这个集群上可用。2026-11-23 在一次真实的单卡 trl 训练上实测过两
+臂：把控制端到该租约的 ssh 连接切断 45 秒，sync 臂丢了整个作业、租约被销
+毁、连失败原因也丢了；tracked 臂的 22 次轮询连接全被杀，训练仍跑完 400
+步、产物收回、租约正常释放。
+
+**带训练的运行把 tracked 写在运行配置里，不要写进任务包**：
+`task_setup.options.overrides.service_execution` 按角色与任务包已有的声明
+合并（运行自己的键优先），所以一个包里只声明了 `ready_timeout_s` 的角色不
+会因为运行只想改 `mode` 而丢掉那个就绪窗口。之所以不写进任务包：一个任务包
+往往同时承载 harness 变体和 weights 变体（`osworld_harness`、
+`wildclawbench_openclaw`），而声明 tracked 会让没有该能力的后端上的
+harness 运行在启动校验处被拒——本机 local-process 这条路正是测试和外部用户
+用的那条。
 
 TrainService的库计划/脚本执行与InferService共用ServiceExecutionPolicy。
 同租约固定service-command身份，确认丢失和观察失败只查询原命令；只有

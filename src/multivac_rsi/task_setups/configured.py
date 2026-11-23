@@ -172,7 +172,10 @@ from multivac_rsi.task_evaluation import TaskContext, load_task_evaluation
 from multivac_rsi.evaluation_timing import TIMING_ALLOWANCES, check_allowances
 
 _ROOTS = ("package", "source", "workspace", "private")
-_ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation")
+#: What a run may say about its own access and execution. Appended to, never
+#: inserted into: ``_access`` below slices this tuple by index.
+_ACCESS = ("roles", "agent_requestable", "service_only_roles", "lease_images", "evaluation",
+           "service_execution")
 #: Per-run waiting limits. Each is a cap on how long the run waits for
 #: something it does not control, so neither is budget (which is what the run
 #: may spend) nor access policy (which is what it may ask for), and each lands
@@ -244,6 +247,20 @@ def _check_access(overrides):
             raise ValueError("overrides.lease_images values must be image references")
         if image.startswith(_FRAMEWORK) and image[len(_FRAMEWORK):].count("/") != 1:
             raise ValueError("framework image references are framework:<role>/<adapter>")
+    if "service_execution" in overrides:
+        # Checked here, where the configuration is read, rather than left to
+        # the first Host: the rules are the policy's own, so the same
+        # configuration is refused for the same reason whichever path reaches
+        # it, and an operator sees it before a run starts rather than after.
+        from multivac_rsi.service_execution import ServiceExecutionPolicy
+        policies = thaw_json(overrides["service_execution"])
+        if not isinstance(policies, dict) or not policies or set(policies) - {"train", "infer"}:
+            raise ValueError("overrides.service_execution declares policies for train, infer or both")
+        for role, body in policies.items():
+            if not isinstance(body, dict):
+                raise ValueError("overrides.service_execution." + role + " must be an object")
+            ServiceExecutionPolicy(**_keys(dict(body), ("mode", "poll_interval_s", "ready_timeout_s"),
+                                           "overrides.service_execution." + role))
     if "evaluation" in overrides:
         evaluation = _keys(dict(overrides["evaluation"]),
                            ("metrics", "feedback", "evaluator_env"), "overrides.evaluation")
@@ -1078,7 +1095,11 @@ class ConfiguredTaskSetup:
         because a role's image is not what it came to read.
         """
         from multivac_rsi.spec import TaskSpec
-        keys = _ACCESS[:4] if lease_images else _ACCESS[:3]
+        # ``service_execution`` is applied for either caller: it takes no
+        # lease and names no image, it only says how a service's command is
+        # carried, and the launch check has to read the mode the run will
+        # really use.
+        keys = (*(_ACCESS[:4] if lease_images else _ACCESS[:3]), "service_execution")
         if not any(key in self.overrides for key in keys):
             return spec
         raw = spec.to_dict()
@@ -1088,6 +1109,18 @@ class ConfiguredTaskSetup:
             raw["agent_requestable"] = thaw_json(self.overrides["agent_requestable"])
         if "service_only_roles" in self.overrides:
             raw["extra"]["service_only_roles"] = thaw_json(self.overrides["service_only_roles"])
+        if "service_execution" in self.overrides:
+            # Merged per role rather than replacing the block: a package that
+            # declares a role's ``ready_timeout_s`` and a run that declares
+            # its ``mode`` are answering different questions, and a replacing
+            # override would silently drop a two-day readiness window on a
+            # package that has one (rsibench_aime_self27b declares exactly
+            # that and no mode). The run's own keys win.
+            declared = {role: dict(policy) for role, policy
+                        in thaw_json(raw["extra"].get("service_execution", {}) or {}).items()}
+            for role, policy in thaw_json(self.overrides["service_execution"]).items():
+                declared[role] = {**declared.get(role, {}), **dict(policy)}
+            raw["extra"]["service_execution"] = declared
         if lease_images and "lease_images" in self.overrides:
             raw["extra"]["lease_images"] = {**dict(raw["extra"].get("lease_images", {})), **self._lease_images()}
         return TaskSpec.from_dict(raw)
