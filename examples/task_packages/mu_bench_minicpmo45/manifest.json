@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "package_kind": "task",
+  "package_id": "mu-bench-minicpmo45",
+  "task_spec": "task_spec.json",
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "mu_bench_minicpmo45",
+  "evaluation_config": "evaluation.json",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [
+    ".rsi/inventory.json"
+  ],
+  "harness_model": "configured-driver",
+  "target_model": "MiniCPM-o-4.5",
+  "improvement_objects": "improvement_objects.json"
+}

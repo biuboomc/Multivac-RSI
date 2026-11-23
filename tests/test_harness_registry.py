@@ -670,23 +670,26 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
     Recorded so that "which harnesses are actually exercised" is not a claim
     in a document.  This used to assert that opencode and pi were registered
     and smoke-tested but selected by nothing, which was honest while it held;
-    the AC001 validation set selects each of them once, because one run per
-    harness is the whole point of that set.  The asymmetry is named here
-    rather than folded away: three harnesses carry the platform's ordinary
-    usage, two are so far exercised only by the validation examples.
+        the AC001 validation set selects each of them once. OpenCode now also
+        appears in the mu-Bench task configuration; Pi remains selected only by
+        validation examples. This inventories configuration choices, not proof
+        that a real run with each choice has completed.
     """
     selected = agent_harness_names()
     assert set(selected) == set(harness_engine_names()) - {DOUBLE}
     established = {"dsh", "codex", "claude-code"}
-    validation_only = {"opencode", "pi"}
-    assert set(selected) == established | validation_only
+    validation_only = {"pi"}
+    # mu-Bench now selects OpenCode for an ordinary two-layer research task.
+    # A selected configuration is not evidence that its real run has completed.
+    assert set(selected) == established | {"opencode"} | validation_only
+    assert any(path.startswith("examples/run_configs/") and "/val_" not in path
+               for path in selected["opencode"])
     # The established three are selected by many configurations, so that is
     # the platform's actual harness usage and not one stray example each.
     assert all(len(selected[name]) > 1 for name in established), {
         name: selected[name] for name in established
     }
-    # The other two are selected by the validation configurations and nothing
-    # else.  When ordinary configurations start using them, this narrows.
+    # Pi is still selected only by the validation configurations.
     for name in sorted(validation_only):
         stray = [path for path in selected[name] if "/val_" not in path]
         assert not stray, (name, stray)

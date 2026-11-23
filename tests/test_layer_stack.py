@@ -27,9 +27,9 @@ from tests.test_layers import _one_round, _stack_of_one
 
 ROOT = Path(__file__).parents[1]
 
-#: The declaration digest of every shipped layered configuration, read from
-#: the base commit (4f945375) before this step. The declaration is what a run
-#: records, so it must not move when the executed cycle does.
+#: Existing declaration digests were captured at base commit 4f945375; later
+#: examples pin their initial declaration here too. The declaration is what a
+#: run records, so it must not move when the executed cycle does.
 DECLARATION_DIGESTS = {
     "framing_budget_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
     "framing_fewshots_p006_labs_100.json": "3f237e4e",
@@ -51,6 +51,10 @@ DECLARATION_DIGESTS = {
     "layered_miplib2017_primal.json": "4301b632",
     "layered_roadef2020_rte_maintenance.json": "4301b632",
     "layered_roadef2026_segment_routing.json": "4301b632",
+    "mu_bench_minicpmo45_l2_claude_code.json": "020f02f5",
+    "mu_bench_minicpmo45_l2_deepseek_dsh.json": "020f02f5",
+    "mu_bench_minicpmo45_l2_gemini_opencode.json": "020f02f5",
+    "mu_bench_minicpmo45_l2_gpt_codex.json": "020f02f5",
     "stack_host_loop_epfl_lut6_synthesis.json": "846b6244",
     "val_ai4ai_double_codex.json": "3f237e4e",
     "val_tasr26_double_dsh.json": "3f237e4e",

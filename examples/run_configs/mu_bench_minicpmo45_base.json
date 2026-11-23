@@ -1,0 +1,261 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "enforce_network_policy": true,
+      "job_prefix": "mu-bench",
+      "pseudo_terminal_devices": true
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 1209600,
+    "session_id": "mu-bench-l0",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:control_host}",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../task_packages/mu_bench_minicpmo45/baseline_harness"
+  },
+  "package": "../task_packages/mu_bench_minicpmo45",
+  "run_dir": "{site:rsi_root}/runs/mu-bench-l0-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "mu-bench-weights = package:adapters:MuBenchWeightsEvaluation",
+        "options": {
+          "image": "{site:mu_eval_image}",
+          "python": "{site:mu_eval_python}",
+          "native_python": "{site:mu_native_python}",
+          "benchmark_root": "{site:mu_image_source}",
+          "source": "upstream",
+          "model": "model",
+          "split": "validation",
+          "subsets": [
+            "tool_free",
+            "tool_augmented"
+          ],
+          "tts_endpoint": "{site:mu_tts_endpoint}",
+          "asr_base_url": "{site:mu_asr_url}",
+          "driver_transport": {
+            "kind": "budgeted_proxy",
+            "bounds_plugin": "declared-api-limits",
+            "options": {
+              "max_output_tokens": 65536
+            },
+            "listen_host": "0.0.0.0",
+            "advertise_host": "{site:control_host}",
+            "port": 0
+          },
+          "timeout_s": 604800,
+          "ready_timeout_s": 172800,
+          "case_timeout_s": 6000,
+          "text_driver": {
+            "kind": "openai_compatible",
+            "base_url": "{site:llm_gateway}",
+            "model": "{site:mu_judge_model}",
+            "api_key_env": "RSI_DRIVER_KEY",
+            "timeout_s": 7200,
+            "api_protocol": "chat_completions",
+            "output_limit_parameter": "max_tokens"
+          }
+        }
+      },
+      "sources": {
+        "upstream": {
+          "path": "{site:mu_source}",
+          "git_commit": "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
+        },
+        "model": {
+          "path": "{site:mu_model}"
+        }
+      },
+      "research_services": [
+        "training"
+      ],
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "target_model": "MiniCPM-o-4.5",
+          "candidate_kind": "weights",
+          "training_description": "multivac-rsi train describe",
+          "method": "methods/starter",
+          "development": "development",
+          "submission": "multivac-rsi train evaluate <job_id> --attempt-id <ID> --rationale <reason> --changed-surface data,weights",
+          "tracks": [
+            "tool_free",
+            "tool_augmented"
+          ],
+          "tool_protocol": "minicpmo-native-text-tool-v1"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "source:model",
+            "to": "self/base",
+            "verify": "training_model"
+          },
+          {
+            "from": "package:baseline",
+            "to": "methods/starter",
+            "mode": "777",
+            "file_mode": "666"
+          },
+          {
+            "from": "private:development",
+            "to": "development"
+          }
+        ],
+        "writable": [
+          "methods",
+          "scratch"
+        ]
+      },
+      "references": {
+        "pristine_model": {
+          "from": "workspace:self/base",
+          "as": "weights"
+        }
+      },
+      "improvement_objects": {
+        "mu-bench-training-method": "workspace:.",
+        "mu-bench-fixed-protocol": "package:."
+      },
+      "final": {
+        "candidates": [
+          "pristine_model",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "repeats": 1,
+        "report": {
+          "scope": "scenario-held-out both audio tracks; adapted tool protocol; n=1 unless repeats changed"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:agent_runner_image}",
+          "train": "{site:mu_train_image}",
+          "heval": "{site:mu_eval_image}"
+        }
+      }
+    }
+  },
+  "training": {
+    "adapter_config": {
+      "adapter": "python_method",
+      "algorithm": "sft",
+      "entrypoint": "run.py",
+      "output_subdir": "final_model",
+      "python": "{site:mu_train_python}",
+      "lease": {
+        "image": "{site:mu_train_image}",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 128,
+        "disk_gb": 160
+      },
+      "dependencies": {
+        "torch": "{site:mu_torch_version}",
+        "transformers": "{site:mu_transformers_version}",
+        "peft": "{site:mu_peft_version}"
+      },
+      "required_output_files": [
+        "config.json",
+        "tokenizer_config.json",
+        "assets/HT_ref_audio.wav"
+      ],
+      "nonempty_output_globs": [
+        "*.safetensors"
+      ]
+    },
+    "model": {
+      "path": "{site:mu_model}",
+      "sha256": "{site:mu_model_sha256}"
+    },
+    "recipe": {
+      "steps": 100,
+      "learning_rate": 2e-05,
+      "rank": 8,
+      "max_length": 2048,
+      "seed": 23
+    },
+    "mutable_fields": [
+      "/steps",
+      "/learning_rate",
+      "/rank",
+      "/max_length",
+      "/seed"
+    ],
+    "data_roots": [
+      "methods"
+    ],
+    "allow_model_evolution": false,
+    "failure_feedback": "stderr_tail"
+  }
+}

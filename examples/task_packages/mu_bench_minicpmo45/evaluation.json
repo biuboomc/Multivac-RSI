@@ -1,0 +1,58 @@
+{
+  "schema_version": "multivac_rsi.evaluation_config.v1",
+  "config_id": "mu-bench-minicpmo45",
+  "benchmark": "mu-Bench: native Tool-Free + adapted native Tool-Augmented",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "reference_id": "pristine_model",
+    "comparison": "matched_base_model",
+    "metric": "task_success_rate"
+  },
+  "targets": [
+    {
+      "id": "mu-bench-both-audio",
+      "modality": "audio",
+      "adapter": "mu_bench_minicpmo45",
+      "suite": "mu-bench",
+      "split": "validation",
+      "candidate_kind": "weights",
+      "feedback": "aggregate",
+      "metrics": [
+        {
+          "id": "task_success_rate",
+          "direction": "maximize"
+        },
+        {
+          "id": "tool_free.task_success_rate",
+          "direction": "maximize"
+        },
+        {
+          "id": "tool_augmented.task_success_rate",
+          "direction": "maximize"
+        },
+        {
+          "id": "attribution_score",
+          "direction": "maximize"
+        },
+        {
+          "id": "threading_score",
+          "direction": "maximize"
+        },
+        {
+          "id": "coordination_score",
+          "direction": "maximize"
+        }
+      ],
+      "stop": {
+        "mode": "agent_decides",
+        "min_attempts": 2
+      },
+      "backend_api_version": "multivac_rsi.evaluation_backend.v1",
+      "execution_mode": "async",
+      "required_capabilities": [
+        "asynchronous"
+      ]
+    }
+  ]
+}
