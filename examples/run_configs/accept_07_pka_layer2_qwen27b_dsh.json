@@ -81,13 +81,7 @@
         "plugin": "layer",
         "options": {
           "base_config": "{config_dir}/aisle_pka_estimation_self_weights.json",
-          "base_patch": [
-            {
-              "agent": {
-                "harness_profile": "{config_dir}/../self_iteration/aisle_harness_gen0"
-              }
-            }
-          ],
+          "base_patch": [],
           "layers": [
             {
               "activation": {
