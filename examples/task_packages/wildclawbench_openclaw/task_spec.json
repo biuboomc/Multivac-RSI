@@ -7,12 +7,12 @@
   "compute_mode": "interactive_worker",
   "budget": {
     "wall_s": 172800,
-    "gpu_s": 0,
+    "gpu_s": 172800,
     "llm_tokens": null,
     "lease_count": 48,
     "max_concurrent_leases": 6,
-    "max_gpu_per_lease": 0,
-    "max_concurrent_gpus": 0
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 2
   },
   "roles": {
     "agent": {"network": "open", "max_gpu": 0},
@@ -34,7 +34,7 @@
     "condition_label": "openclaw_target_harness_domains_n2_v1"
   },
   "extra": {
-    "budget_ceilings": ["gpu_s", "llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
+    "budget_ceilings": ["llm_tokens", "max_concurrent_leases", "max_gpu_per_lease", "max_concurrent_gpus"],
     "candidate_kind": "agent_harness",
     "metric": "overall_score_gain",
     "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1},
