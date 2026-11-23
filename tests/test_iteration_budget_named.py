@@ -83,3 +83,85 @@ def test_a_narrowed_budget_names_both_values_and_which_layer_won():
     wider = budget_record({"mode": "attempts", "min_attempts": 5, "max_attempts": 40},
                           INTENT["stop"], configured_as="overrides.iteration_stop")
     assert wider["differs_from_package"] is True and wider["narrowed"] is False
+
+
+# -------------------------------------- a cap the mode does not read is refused
+@pytest.mark.parametrize("raw, named", [
+    ({"mode": "attempts", "max_attempts": 30, "wall_s": 3600}, "wall_s"),
+    ({"mode": "wall_time", "wall_s": 3600, "max_attempts": 30}, "max_attempts"),
+    ({"mode": "agent_decides", "max_attempts": 30}, "max_attempts"),
+    ({"mode": "attempts", "max_attempts": 30, "threshold": 0.4}, "threshold"),
+    # A misspelling is the same defect wearing a different hat: it left the
+    # budget at its default, which is "until the Agent decides".
+    ({"mode": "attempts", "max_attemps": 30, "min_attempts": 1}, "max_attemps"),
+])
+def test_a_cap_the_mode_does_not_read_is_refused_rather_than_dropped(raw, named):
+    """It kept what its mode looks at and dropped the rest without a word.
+
+    `{"mode": "attempts", "max_attempts": 30, "wall_s": 3600}` ran with no wall
+    clock at all; `{"mode": "wall_time", "max_attempts": 30}` with no attempt
+    limit. Both are budgets an operator believed they had set.
+    """
+    from multivac_rsi.iteration_stop import IterationStop
+
+    # The behaviour first: before this, the call returned a budget with the cap
+    # silently gone, so what a reader has to see is that it no longer does.
+    with pytest.raises(ValueError) as refused:
+        IterationStop.from_mapping(raw)
+    text = str(refused.value)
+    assert named in text and repr(raw["mode"]) in text
+    # It says what this mode does read, so the next attempt is informed.
+    from multivac_rsi.iteration_stop import recognised_keys
+    for key in recognised_keys(str(raw["mode"])):
+        assert key in text
+
+
+def test_every_mode_declares_which_caps_it_reads_and_reads_what_it_declares():
+    """Two pins, one in each direction, over the modes the module itself names.
+
+    Narrower than reality and a legitimate budget is refused; wider, and a cap
+    that does nothing is accepted again. The universe is `STOP_MODES` and the
+    caps are `BUDGET_FIELDS`, both taken from the module rather than retyped
+    here, so a mode or a cap added there without a decision fails this.
+    """
+    from multivac_rsi.iteration_stop import (BUDGET_FIELDS, MODE_KEYS, STOP_MODES, IterationStop,
+                                             recognised_keys)
+
+    assert set(MODE_KEYS) == set(STOP_MODES)
+    example = {"max_attempts": 4, "wall_s": 60, "threshold": 0.5, "min_attempts": 2}
+    for mode in sorted(STOP_MODES):
+        reads = recognised_keys(mode)
+        base = {"mode": mode}
+        if mode == "score":
+            base["threshold"] = 0.5          # the mode's own requirement
+        if mode == "attempts":
+            base["max_attempts"] = 4
+        if mode == "wall_time":
+            base["wall_s"] = 60
+        for cap in BUDGET_FIELDS:
+            if cap == "mode":
+                continue
+            attempt = {**base, cap: example[cap]}
+            if cap in reads:
+                IterationStop.from_mapping(attempt)      # declared, so accepted
+            else:
+                with pytest.raises(ValueError, match=cap):
+                    IterationStop.from_mapping(attempt)  # not declared, so refused
+
+
+def test_a_recorded_budget_reads_back_as_the_same_budget():
+    """``to_dict`` writes every cap, as None for the ones the mode does not use.
+
+    A record of a budget goes back through ``from_mapping`` (``budget_mapping``
+    reads records written by ``RunIntent.to_dict``), so refusing a key purely
+    for being present would make a budget refuse itself. A None cap instructs
+    nothing in either direction, and only a key that carries a value is.
+    """
+    from multivac_rsi.iteration_stop import IterationStop
+
+    for raw in ({"mode": "attempts", "max_attempts": 30, "min_attempts": 5},
+                {"mode": "wall_time", "wall_s": 3600},
+                {"mode": "score", "threshold": 0.4, "max_attempts": 8},
+                {"mode": "agent_decides"}):
+        once = IterationStop.from_mapping(raw)
+        assert IterationStop.from_mapping(once.to_dict()).to_dict() == once.to_dict()

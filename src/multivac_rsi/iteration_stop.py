@@ -30,6 +30,30 @@ import math
 from typing import Any, Mapping
 
 STOP_MODES = frozenset({"attempts", "wall_time", "score", "agent_decides"})
+#: The two keys every mode reads.
+UNIVERSAL_KEYS = ("mode", "min_attempts")
+#: The caps each mode reads, beyond the two above. One entry per member of
+#: :data:`STOP_MODES`, which a test holds this to: a mode with no entry would
+#: otherwise silently read nothing but the universal two.
+#:
+#: ``from_mapping`` used to take whatever it was given and keep only what its
+#: mode looks at, so ``{"mode": "attempts", "max_attempts": 30, "wall_s": 3600}``
+#: ran with no wall clock at all, ``{"mode": "wall_time", "max_attempts": 30}``
+#: with no attempt limit, and a misspelling such as ``max_attemps`` left the
+#: budget at its default of "until the Agent decides" -- in every case with
+#: nothing said anywhere.
+MODE_KEYS: dict[str, tuple[str, ...]] = {
+    "attempts": ("max_attempts",),
+    "wall_time": ("wall_s",),
+    # ``score`` ends research on a metric, and its two caps still bound the run.
+    "score": ("threshold", "max_attempts", "wall_s"),
+    "agent_decides": (),
+}
+
+
+def recognised_keys(mode: str) -> tuple[str, ...]:
+    """The keys this mode reads: the universal two, then its own caps."""
+    return UNIVERSAL_KEYS + MODE_KEYS.get(mode, ())
 #: The unambiguous name of this policy, and the older spelling still accepted
 #: wherever a configuration or a frozen record may use it.
 BUDGET_KEY = "iteration_stop"
@@ -155,6 +179,18 @@ class IterationStop:
         mode = str(raw.get("mode") or "").strip()
         if mode not in STOP_MODES:
             raise ValueError("iteration_stop.mode must be attempts, wall_time, score, or agent_decides")
+        reads = recognised_keys(mode)
+        # A key this mode does not read is refused -- but only when it carries a
+        # value. ``to_dict`` writes every cap, as None for the ones the mode
+        # does not use, so a record of a budget read back through here would
+        # otherwise refuse itself; and a None cap instructs nothing either way.
+        unread = sorted(key for key in raw if key not in reads and raw[key] is not None)
+        if unread:
+            raise ValueError(
+                f"iteration_stop in mode {mode!r} does not read " + ", ".join(unread)
+                + "; it reads " + ", ".join(reads) + ". Such a key was accepted and dropped "
+                "before, so a budget could carry a cap that never applied, or a misspelled one "
+                "that left the budget at its default. Set the cap this mode reads, or change mode")
         minimum = int(raw.get("min_attempts", 1))
         if minimum < 1:
             raise ValueError("iteration_stop.min_attempts must be positive")
