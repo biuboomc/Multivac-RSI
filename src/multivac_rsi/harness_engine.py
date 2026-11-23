@@ -213,9 +213,16 @@ def _install_prefix(install_env: str) -> tuple[str, ...]:
 
 
 #: Names in one engine's namespace that the platform reads whichever engine
-#: runs: the runner's compute-hint nail, and the per-response allowance that
-#: ``generation_limits.resolve_max_tokens`` takes for every engine.
-CROSS_ENGINE_SETTINGS = frozenset({"RSI_CODEX_COMPUTE_HINT", "DSH_MAX_TOKENS", "RSI_PI_MAX_TOKENS"})
+#: runs, and are therefore not reported as belonging to another engine. The
+#: runner's compute-hint nail is one.
+#:
+#: ``DSH_MAX_TOKENS`` and ``RSI_PI_MAX_TOKENS`` were the others, on the grounds
+#: that ``generation_limits.resolve_max_tokens`` "takes [them] for every
+#: engine". It no longer does -- each is read only on a run of the engine whose
+#: namespace it is in (``generation_limits.ENGINE_ALLOWANCE_ENV``) -- so they
+#: are exactly what this set is for reporting: a name a run sets and the
+#: selected engine never reads. A test holds this set to the one reading.
+CROSS_ENGINE_SETTINGS = frozenset({"RSI_CODEX_COMPUTE_HINT"})
 
 
 def foreign_engine_settings(harness: str, names) -> dict[str, str]:

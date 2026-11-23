@@ -469,6 +469,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--export-native-trace", action="store_true",
                    help="export the running session's native trace beside it and exit (controller stop)")
     args = p.parse_args(argv)
+    if args.harness:
+        # The engine this process resolved to, back where everything that is
+        # not handed it explicitly looks for it. ``--harness`` already defaults
+        # *from* this variable, so the only case this changes is the one that
+        # was wrong: an engine selected on the command line while the
+        # environment named another or named none, where
+        # ``generation_limits.resolve_max_tokens`` would then read another
+        # engine's allowance name or fall back to the platform's.
+        os.environ["RSI_HARNESS"] = args.harness
 
     if args.list:
         print(json.dumps({"harnesses": list_harnesses()}, ensure_ascii=False))

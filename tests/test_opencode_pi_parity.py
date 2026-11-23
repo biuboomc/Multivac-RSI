@@ -438,7 +438,7 @@ def test_an_option_meant_for_another_engine_is_reported_not_silently_ignored(tmp
         "DSH_PERMISSION_MODE": "bypass",                # DSH's SDK name
         "RSI_PI_RESUME": "0",                           # Pi's own
         "RSI_CODEX_COMPUTE_HINT": "0",                  # read by the runner for every engine
-        "RSI_PI_MAX_TOKENS": "4096",                    # read for every engine's allowance
+        "RSI_PI_MAX_TOKENS": "4096",                    # Pi's own allowance, and this is Pi
     })
     path.write_text(json.dumps(raw), encoding="utf-8")
     config = RunConfig.load(path)

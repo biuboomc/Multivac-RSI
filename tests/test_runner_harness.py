@@ -1287,3 +1287,100 @@ def test_every_engine_with_its_own_allowance_name_is_a_registered_engine():
     for engine, name in sorted(ENGINE_ALLOWANCE_ENV.items()):
         prefixes = harness_engines()[engine].option_prefixes
         assert any(name.startswith(prefix) for prefix in prefixes), (engine, name, prefixes)
+
+
+# ----------------------------- each engine names itself where it reads an allowance
+def test_every_engine_that_reads_an_allowance_names_itself_when_it_does():
+    """Leaving it to RSI_HARNESS makes the reading depend on what the image set.
+
+    The universe is the registry, not a list of engines recalled here: every
+    registered engine class is walked for calls to `resolve_max_tokens`, and
+    each call must name an engine. Naming it with `self.engine_id` is what
+    makes the name the registered one rather than a second copy of it, so a
+    literal is refused even when it happens to be right today.
+    """
+    import ast
+    import inspect as _inspect
+    import textwrap
+
+    from multivac_rsi.harness_engine import harness_engine_classes
+
+    checked = 0
+    for name, engine_class in sorted(harness_engine_classes().items()):
+        try:
+            source = _inspect.getsource(engine_class)
+        except (OSError, TypeError):
+            continue                                  # a test double built at runtime
+        tree = ast.parse(textwrap.dedent(source))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "resolve_max_tokens"):
+                continue
+            given = {keyword.arg: keyword.value for keyword in node.keywords}
+            assert "harness" in given, (name, "reads an allowance without naming an engine")
+            chosen = given["harness"]
+            assert (isinstance(chosen, ast.Attribute) and chosen.attr == "engine_id"
+                    and isinstance(chosen.value, ast.Name) and chosen.value.id == "self"), (
+                name, "names an engine by something other than its own engine_id",
+                ast.dump(chosen))
+            checked += 1
+        if getattr(engine_class, "engine_id", None) is not None:
+            # The attribute the call sites use is the name the registry filed
+            # the class under, so one cannot drift from the other.
+            assert engine_class.engine_id == name, (engine_class.engine_id, name)
+    assert checked >= 4, "the four known allowance reads were not all found: %d" % checked
+
+
+def test_an_allowance_name_of_another_engine_is_now_reported_as_foreign():
+    """It was exempted on a reading that no longer holds.
+
+    `CROSS_ENGINE_SETTINGS` kept `DSH_MAX_TOKENS` and `RSI_PI_MAX_TOKENS` out
+    of the report because `resolve_max_tokens` "takes [them] for every engine".
+    Each is now read only on a run of its own engine, which makes a run that
+    sets one and selects another exactly the case this report exists for.
+    """
+    from multivac_rsi.generation_limits import ENGINE_ALLOWANCE_ENV
+    from multivac_rsi.harness_engine import CROSS_ENGINE_SETTINGS, foreign_engine_settings
+
+    # The two pins, over the allowance table rather than a list retyped here:
+    # a name in the table is not exempt, and on a run of its own engine it is
+    # still not reported, because it is that engine's own option.
+    for engine, name in sorted(ENGINE_ALLOWANCE_ENV.items()):
+        assert name not in CROSS_ENGINE_SETTINGS, name
+        assert foreign_engine_settings(engine, [name]) == {}
+        for other in sorted(ENGINE_ALLOWANCE_ENV):
+            if other != engine:
+                assert foreign_engine_settings(other, [name]) == {name: engine}
+    assert foreign_engine_settings("claude-code", ["DSH_MAX_TOKENS"]) == {"DSH_MAX_TOKENS": "dsh"}
+    # The compute-hint nail really is read for every engine, and stays exempt.
+    assert foreign_engine_settings("pi", ["RSI_CODEX_COMPUTE_HINT"]) == {}
+
+
+def test_the_runner_puts_the_engine_it_resolved_back_in_the_environment(monkeypatch):
+    """`--harness` defaults *from* RSI_HARNESS, so only the wrong case changes.
+
+    An engine selected on the command line while the environment named another
+    or named none: everything that is not handed the engine explicitly then
+    read the other engine's allowance name, or fell back to the platform's.
+    """
+    import os
+
+    from multivac_rsi.generation_limits import HARNESS_ENV, resolve_max_tokens
+    from multivac_rsi.runner import main as runner_main
+
+    def run(*argv):
+        try:
+            runner_main.main(list(argv))
+        except SystemExit:
+            pass
+
+    monkeypatch.setenv(HARNESS_ENV, "dsh")
+    monkeypatch.setenv("DSH_MAX_TOKENS", "4096")
+    monkeypatch.setenv("RSI_MAX_TOKENS", "65536")
+    run("--harness", "opencode", "--list")
+    assert os.environ[HARNESS_ENV] == "opencode"
+    assert resolve_max_tokens() == 65_536          # not dsh's 4096 any more
+
+    monkeypatch.delenv(HARNESS_ENV, raising=False)
+    run("--harness", "pi", "--list")
+    assert os.environ[HARNESS_ENV] == "pi"

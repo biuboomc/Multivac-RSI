@@ -554,6 +554,10 @@ class DshHarness(CliHarnessGlue):
         kwargs["max_tokens"] = resolve_max_tokens(
             model=str(kwargs.get("model") or "") or None,
             env=engine_env,
+            # This engine, by name: the allowance table reads a name in an
+            # engine's own namespace only for that engine, and leaving it to
+            # RSI_HARNESS makes the reading depend on what the image set.
+            harness=self.engine_id,
         )
         parameter = engine_env.get("RSI_AGENT_OUTPUT_LIMIT_PARAMETER", "max_tokens")
         protocol = settings["api_protocol"]
@@ -1400,7 +1404,8 @@ class OpenCodeHarness(CliHarnessGlue):
         # the ceiling exactly; for one it does know, the smaller of the two
         # wins, which is still never above what the run configured.
         env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(
-            resolve_max_tokens(model=self.driver_setting("model") or None))
+            resolve_max_tokens(model=self.driver_setting("model") or None,
+                               harness=self.engine_id))
         return env
 
     def gateway_config_path(self) -> Path:
@@ -1689,7 +1694,8 @@ class PiHarness(CliHarnessGlue):
                             "input": ["text", "image"] if self.image_input_enabled() else ["text"],
                             "contextWindow": 1_000_000,
                             "maxTokens": Computed(
-                                lambda values: resolve_max_tokens(model=values["model"])),
+                                lambda values: resolve_max_tokens(model=values["model"],
+                                                                  harness=self.engine_id)),
                             "cost": {
                                 "input": 0,
                                 "output": 0,
@@ -1930,7 +1936,8 @@ class ClaudeCodeHarness(CliHarnessGlue):
             "ANTHROPIC_BASE_URL": base[:-3] if base.endswith("/v1") else base,
             "ANTHROPIC_AUTH_TOKEN": settings["api_key"],
             **{alias: model for alias in self.model_aliases},
-            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(resolve_max_tokens(model=model)),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(resolve_max_tokens(model=model,
+                                                                    harness=self.engine_id)),
             "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
             # The worker is the sandbox; print mode cannot answer permission prompts.
