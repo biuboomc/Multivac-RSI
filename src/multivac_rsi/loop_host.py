@@ -880,7 +880,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     loop_dir = Path(host.run_dir) / LOOP_DIR
     steps_log = loop_dir / "steps.jsonl"
     laps_log = loop_dir / "laps.jsonl"
-    current: dict[str, Any] = {"round": 0, "candidate": None, "evaluated": False,
+    current: dict[str, Any] = {"round": 0, "step": None, "operation": None,
+                               "candidate": None, "evaluated": False,
                                # What an operation of this lap said about the
                                # staged candidate's validity, if one said
                                # anything. Reset with the candidate.
@@ -913,6 +914,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
 
     def before_step(step, operation):
         current["round"] = step.round
+        # Kept so that an operation which raises can be named: the exception
+        # leaves ``LoopRunner.lap`` with no step or operation in it.
+        current["step"], current["operation"] = step.id, operation.name
         journal.append("loop_step_started", step=step.id,
                        operation=operation.name, position=step.position.value,
                        performer=operation.performer.value)
@@ -1131,103 +1135,141 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     closed = ""
     carried: dict[str, Any] = {}
     index = 0
-    while True:
-        index += 1
-        if rounds is None:
-            closed = broker.research_closed() or ""
-            if closed:
-                journal.append("loop_stop_policy_closed", round=index, reason=closed)
+    #: What ended the loop other than its own stop conditions, and the
+    #: exception to raise once this function has written the loop down.
+    failure: dict[str, Any] | None = None
+    pending: BaseException | None = None
+    try:
+        while True:
+            index += 1
+            if rounds is None:
+                closed = broker.research_closed() or ""
+                if closed:
+                    journal.append("loop_stop_policy_closed", round=index, reason=closed)
+                    break
+            elif index > rounds:
                 break
-        elif index > rounds:
-            break
-        # The boundary, and only the boundary. A deadline is checked after the
-        # declared rounds and the stop policy, because a loop that has run
-        # every lap it was asked for finished -- it was not cut short -- and
-        # before the wait on the layer above, because waiting costs the wall
-        # time this check has just decided not to spend.
-        reading = wall_deadline_passed(host, reserve)
-        if reading is not None:
-            ended = WALL_DEADLINE
-            journal.append("loop_wall_deadline_reached", round=index, **reading)
-            break
-        if index > 1:
-            released = await_the_layer_above(host, journal, index - 1)
-            if released is None:
-                ended = "controller_stop"
+            # The boundary, and only the boundary. A deadline is checked after the
+            # declared rounds and the stop policy, because a loop that has run
+            # every lap it was asked for finished -- it was not cut short -- and
+            # before the wait on the layer above, because waiting costs the wall
+            # time this check has just decided not to spend.
+            reading = wall_deadline_passed(host, reserve)
+            if reading is not None:
+                ended = WALL_DEADLINE
+                journal.append("loop_wall_deadline_reached", round=index, **reading)
                 break
-            handed = released.get("loop") or {}
-            changed = False
-            if handed:
-                # ``apply_loop`` / ``apply_patch`` validated this and stored the
-                # structure's own serialisation, so reading it back is
-                # ``from_dict`` and not a second parse of a configuration form.
-                structure = LoopStructure.from_dict(dict(handed["loop"]))
-                kind = str(handed.get("kind") or "replace")
-                if handed.get("definitions"):
-                    store_definitions(opdefs, journal, handed["definitions"],
-                                      author=str(handed.get("author") or "layer_above"),
-                                      round_=index)
-                row = chain.record(structure, kind=kind,
-                                   author=str(handed.get("author") or "layer_above"),
-                                   round_=index, patch=handed.get("patch"),
-                                   note=str(handed.get("note") or ""),
-                                   ledger_version=handed.get("version") or None)
-                walking = dict(row)
-                if kind == "patch":
-                    patches.append({"round": index, "version": row["version"],
-                                    "parent": row["parent"], "author": row["author"],
-                                    "ops": list(handed.get("ops") or ())})
-                    journal.append("loop_structure_patched", round=index,
-                                   version=row["version"], parent=row["parent"],
-                                   digest=row["digest"], author=row["author"],
-                                   ops=ops_text(handed.get("ops") or ()))
-                else:
-                    replacements.append({"round": index, "version": handed.get("version"),
-                                         "depth": structure.depth,
-                                         "note": handed.get("note") or ""})
-                    journal.append("loop_structure_replaced", round=index,
-                                   version=handed.get("version"), depth=structure.depth,
-                                   structure_version=row["version"], parent=row["parent"],
-                                   operations=sorted(
-                                       op.name for _p, ops in structure.operations.items()
-                                       for op in ops))
-                changed = True
-            # An operator's patches (``multivac-rsi run patch-loop``) take effect at
-            # the same boundary, after the layer's, each against what is
-            # current by then -- so a stale one is refused, not merged.
-            for applied in apply_operator_patches(loop_dir, chain, journal, round_=index,
-                                                  package_root=package_root, allowed=allowed,
-                                                  opdefs=opdefs):
-                structure = applied["structure"]
-                walking = dict(applied["row"])
-                patches.append({"round": index, "version": walking["version"],
-                                "parent": walking["parent"], "author": walking["author"],
-                                "ops": applied["ops"]})
-                changed = True
-            if changed:
-                runner = build_runner(structure)
-        current.update(round=index, candidate=None, evaluated=False, invalid=None)
-        lap = runner.lap(index, carried=carried)
-        laps.append(lap)
-        carried = dict(lap.carried)
-        _append(laps_log, lap.to_dict())
-        if lap.refused:
-            # One candidate was declined, not the loop. The operations ran and
-            # the next lap produces a different candidate, so the round loop
-            # goes on; ending the run here is what left ac001-val-gepa-20261105a
-            # unable to answer a rejected child by trying another parent.
-            journal.append("loop_candidate_refused", round=index,
-                           reason=lap.stopped)
-            continue
-        if lap.stopped:
-            # A stopped lap settled this round against the candidate; running
-            # the remaining rounds would spend the budget on a loop that has
-            # already refused to continue.
-            ended = lap.stopped
-            break
+            if index > 1:
+                released = await_the_layer_above(host, journal, index - 1)
+                if released is None:
+                    ended = "controller_stop"
+                    break
+                handed = released.get("loop") or {}
+                changed = False
+                if handed:
+                    # ``apply_loop`` / ``apply_patch`` validated this and stored the
+                    # structure's own serialisation, so reading it back is
+                    # ``from_dict`` and not a second parse of a configuration form.
+                    structure = LoopStructure.from_dict(dict(handed["loop"]))
+                    kind = str(handed.get("kind") or "replace")
+                    if handed.get("definitions"):
+                        store_definitions(opdefs, journal, handed["definitions"],
+                                          author=str(handed.get("author") or "layer_above"),
+                                          round_=index)
+                    row = chain.record(structure, kind=kind,
+                                       author=str(handed.get("author") or "layer_above"),
+                                       round_=index, patch=handed.get("patch"),
+                                       note=str(handed.get("note") or ""),
+                                       ledger_version=handed.get("version") or None)
+                    walking = dict(row)
+                    if kind == "patch":
+                        patches.append({"round": index, "version": row["version"],
+                                        "parent": row["parent"], "author": row["author"],
+                                        "ops": list(handed.get("ops") or ())})
+                        journal.append("loop_structure_patched", round=index,
+                                       version=row["version"], parent=row["parent"],
+                                       digest=row["digest"], author=row["author"],
+                                       ops=ops_text(handed.get("ops") or ()))
+                    else:
+                        replacements.append({"round": index, "version": handed.get("version"),
+                                             "depth": structure.depth,
+                                             "note": handed.get("note") or ""})
+                        journal.append("loop_structure_replaced", round=index,
+                                       version=handed.get("version"), depth=structure.depth,
+                                       structure_version=row["version"], parent=row["parent"],
+                                       operations=sorted(
+                                           op.name for _p, ops in structure.operations.items()
+                                           for op in ops))
+                    changed = True
+                # An operator's patches (``multivac-rsi run patch-loop``) take effect at
+                # the same boundary, after the layer's, each against what is
+                # current by then -- so a stale one is refused, not merged.
+                for applied in apply_operator_patches(loop_dir, chain, journal, round_=index,
+                                                      package_root=package_root, allowed=allowed,
+                                                      opdefs=opdefs):
+                    structure = applied["structure"]
+                    walking = dict(applied["row"])
+                    patches.append({"round": index, "version": walking["version"],
+                                    "parent": walking["parent"], "author": walking["author"],
+                                    "ops": applied["ops"]})
+                    changed = True
+                if changed:
+                    runner = build_runner(structure)
+            current.update(round=index, candidate=None, evaluated=False, invalid=None)
+            lap = runner.lap(index, carried=carried)
+            laps.append(lap)
+            carried = dict(lap.carried)
+            _append(laps_log, lap.to_dict())
+            if lap.refused:
+                # One candidate was declined, not the loop. The operations ran and
+                # the next lap produces a different candidate, so the round loop
+                # goes on; ending the run here is what left ac001-val-gepa-20261105a
+                # unable to answer a rejected child by trying another parent.
+                journal.append("loop_candidate_refused", round=index,
+                               reason=lap.stopped)
+                continue
+            if lap.stopped:
+                # A stopped lap settled this round against the candidate; running
+                # the remaining rounds would spend the budget on a loop that has
+                # already refused to continue.
+                ended = lap.stopped
+                break
+    except Exception as error:
+        # An operation that raises used to take the loop out with it: no
+        # selection, no summary.json and no ``loop_finished`` row, so a run
+        # whose completed rounds were on disk in loop/laps.jsonl ended with
+        # nothing that said the loop had ended or why, and those rounds were
+        # never offered to the final selection. The exception still ends the
+        # run -- the caller names the stage (``run_config`` ->
+        # ``mark_failure_stage(error, "configured_loop")``) -- but not before
+        # what the loop did get through is written down.
+        #
+        # The exception's text is not recorded here: an operation is a
+        # plugin and its message is not known to be free of gold or
+        # secrets, which is the rule for this journal. The type, the round
+        # and the operation are what is kept; the text reaches the
+        # controller's own report by being raised.
+        pending = error
+        failure = {"stage": "lap", "round": int(current.get("round") or index),
+                   "step": current.get("step"), "operation": current.get("operation"),
+                   "error_type": type(error).__name__}
+        ended = ended or "operation_failed"
+        journal.append("loop_operation_failed", **failure)
     stopped = ended or closed
-    selection = perform_selection(host, config, journal, services=services,
-                                  laps=laps, broker=broker)
+    try:
+        selection = perform_selection(host, config, journal, services=services,
+                                      laps=laps, broker=broker)
+    except Exception as error:
+        # The selection is the loop's last act, and it can fail on its own (a
+        # declared chooser that raises) or on the partial state a failed lap
+        # left behind. The summary is what has to exist afterwards either way,
+        # so this is recorded and then raised after the summary is written.
+        selection = {"performer": None, "declared": None, "selected": False,
+                     "failed": True, "error_type": type(error).__name__}
+        journal.append("loop_selection_failed", error_type=type(error).__name__,
+                       after=(failure or {}).get("error_type"))
+        pending = pending if pending is not None else error
+        failure = failure or {"stage": "selection", "error_type": type(error).__name__}
     summary = {"schema_version": SCHEMA_VERSION,
                "structure": structure.to_dict(),
                "depth": structure.depth,
@@ -1254,12 +1296,20 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                         "reason": row.reason}
                               for p, row in structure.unoccupied.items()},
                "stopped": stopped,
+               # None on every loop that ended by its own conditions. Set when
+               # an operation or the selection raised: which stage, which round,
+               # which step and operation, and the exception's type.
+               "failure": failure,
                "selection": selection,
                "laps": [lap.to_dict() for lap in laps]}
     (loop_dir / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
         encoding="utf-8")
-    journal.append("loop_finished", rounds_run=len(laps), stopped=stopped)
+    journal.append("loop_finished", rounds_run=len(laps), stopped=stopped,
+                   **({"failed_at": failure["stage"], "error_type": failure["error_type"]}
+                      if failure else {}))
+    if pending is not None:
+        raise pending
     return {"schema_version": SCHEMA_VERSION,
             "rounds_configured": rounds_declared, "rounds_run": len(laps),
             # Both the file and the report carry this: a reader of the run

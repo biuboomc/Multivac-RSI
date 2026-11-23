@@ -66,6 +66,23 @@ def choose(call):
 
 def abstain(call):
     return {"note": "nothing here is worth finalizing"}
+
+
+def vary(call):
+    """A different candidate each lap: the gate refuses an identical payload."""
+    workspace = call["workspace"]
+    lap = len(list(workspace.glob("vary-*.txt"))) + 1
+    (workspace / ("vary-%d.txt" % lap)).write_text("improved %d" % lap, encoding="utf-8")
+    return {"candidate": "vary-%d.txt" % lap}
+
+
+def boom(call):
+    """Raise on the second lap, once the first one has completed."""
+    marker = call["workspace"] / "boomed.txt"
+    if marker.exists():
+        raise RuntimeError("the operation's own message, which the journal may not carry")
+    marker.write_text("first lap", encoding="utf-8")
+    return {"verdict": "keep"}
 '''
 
 #: An unbilled probe allowance wider than the built-in level's 64, declared the
@@ -570,6 +587,60 @@ def test_a_declared_selection_chooses_and_the_host_makes_the_call(tmp_path, monk
         ' is recorded rather than left to be discovered')
     assert json.loads((config.run_dir / 'loop/summary.json')
                       .read_text(encoding='utf-8'))['selection']['selected'] is True
+
+
+def test_a_loop_an_operation_broke_still_says_so_and_still_selects(tmp_path, monkeypatch):
+    """Two rounds, and the second round's operation raises.
+
+    Nothing came out of this: no selection, no ``loop/summary.json`` and no
+    ``loop_finished`` row. A run was left with its completed round in
+    ``loop/laps.jsonl``, nothing anywhere saying the loop had ended or why, and
+    that round never offered to the declared selection -- which is the one
+    thing the round was for.
+
+    The run still fails. What is being fixed is what it leaves behind, not
+    whether an operation that raises ends it.
+    """
+    config = launch_config(tmp_path, monkeypatch, {'loop': {
+        'schema_version': 'multivac_rsi.loop_structure.v1',
+        'rounds': 2,
+        'selection': {'name': 'pick', 'plugin': 'pick = package:ops.py:choose'},
+        'positions': {
+            # A new candidate each lap: an identical payload is refused by the
+            # anti-cheat before the lap reaches the step this test is about.
+            'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:vary',
+                        'outputs': ['candidate']}],
+            'experiment->observe': [{'name': 'blow', 'plugin': 'blow = package:ops.py:boom',
+                                     'inputs': ['gate'], 'outputs': ['verdict']}]},
+        'available': ['gate']}})
+    raised = report = None
+    try:
+        report = run_from_config(config)
+    except Exception as error:  # noqa: BLE001 - the run's own failure, not this test's subject
+        raised = error
+    assert raised is not None or report.get('ok') is False, 'the run still fails'
+
+    summary = json.loads((config.run_dir / 'loop/summary.json').read_text(encoding='utf-8'))
+    assert summary['rounds_run'] == 1, 'the completed round is in the summary'
+    assert summary['stopped'] == 'operation_failed'
+    assert summary['failure'] == {'stage': 'lap', 'round': 2,
+                                  'step': 'round/2/experiment->observe/0',
+                                  'operation': 'blow', 'error_type': 'RuntimeError'}
+    # And the round that completed is what the declared selection chose from.
+    assert summary['selection']['selected'] is True
+    assert summary['selection']['attempt_id']
+    assert len(summary['laps']) == 1
+
+    rows = [json.loads(line) for line in (config.run_dir / 'monitor_trajectory.jsonl')
+            .read_text(encoding='utf-8').splitlines()]
+    assert 'loop_finished' in [row['event'] for row in rows]
+    failed = [row for row in rows if row['event'] == 'loop_operation_failed']
+    assert len(failed) == 1 and failed[0]['operation'] == 'blow'
+    assert failed[0]['error_type'] == 'RuntimeError' and failed[0]['round'] == 2
+    assert "the operation's own message" not in json.dumps(failed[0]), (
+        "an operation is a plugin and its exception text is not known to be free of gold or "
+        "secrets, so this row carries the type, the round and the operation; the text reaches "
+        "the record through the run's own failure row, which names where it was raised")
 
 
 def test_a_selection_that_names_nothing_leaves_the_choice_where_it_was(
