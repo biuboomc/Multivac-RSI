@@ -1,0 +1,38 @@
+{
+  "schema_version": "multivac_rsi.improvement_object.v1",
+  "objects": [
+    {
+      "object_id": "mu-bench-training-method",
+      "kind": "harness",
+      "note": "Agent-owned synthetic data and training method bundle.",
+      "parts": [
+        {
+          "name": "method",
+          "role": "train_script",
+          "location": "methods",
+          "mutable": true
+        }
+      ]
+    },
+    {
+      "object_id": "mu-bench-fixed-protocol",
+      "kind": "data",
+      "note": "Official cases, splits, fixed native tool adapter and scorer are Host-owned.",
+      "parts": [
+        {
+          "name": "catalog",
+          "role": "data",
+          "location": "eval",
+          "mutable": false
+        },
+        {
+          "name": "scorer",
+          "role": "harness",
+          "location": "adapters",
+          "mutable": false
+        }
+      ],
+      "closed_root": false
+    }
+  ]
+}

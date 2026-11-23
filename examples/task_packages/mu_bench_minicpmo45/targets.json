@@ -1,0 +1,13 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "mu-bench-both-audio"
+  ],
+  "target_model": "MiniCPM-o-4.5",
+  "subsets": [
+    "tool_free",
+    "tool_augmented"
+  ],
+  "catalog": "eval/catalog.json",
+  "target_locked": true
+}

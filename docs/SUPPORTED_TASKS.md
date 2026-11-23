@@ -27,6 +27,13 @@ Per-task detail, including the CPU solver tasks and the AC001 tasks, is in [supp
 
 ## Every task
 
+The μ-Bench MiniCPM-o 4.5 [task package](../examples/task_packages/mu_bench_minicpmo45/README.md)
+now carries four two-layer free-Agent configurations, data-to-weights training and
+both audio tracks. Tool-Augmented uses the explicitly adapted native tool interface;
+this is package/interface validation, **not a completed training or speech run**.
+The historical acceptance matrix above is unchanged. The cyber difficulty fork's
+port is deferred pending access to its external generation pipeline source.
+
 
 How to read the state: ✅ a finished real run on the current release; ⏳ a real run on the current release is in progress or
 queued; 🟡 there are historical real runs and acceptance on the current release is still to do; ⚪ only configuration

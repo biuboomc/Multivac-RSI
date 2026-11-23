@@ -1,0 +1,107 @@
+"""A package's trusted command on a compute lease, with scoped metered models.
+
+The platform's command transport still owns transfer, hashing, usage and release.
+Only the private execution environment carries temporary proxy credentials; they
+are never put in the serialised target. The original provider key stays on Host.
+"""
+from contextlib import ExitStack
+from dataclasses import replace
+from pathlib import Path
+import os
+
+from multivac_rsi.adapters import EvaluationReceipt
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
+from multivac_rsi.evaluation_execution import configured_scoring_adapter
+from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter
+
+
+class _PrivateEnvironment:
+    def __init__(self, compute, values):
+        self.compute, self.values = compute, values
+
+    def __getattr__(self, name):
+        return getattr(self.compute, name)
+
+    def exec(self, handle, argv, *, env=None, timeout_s=3600):
+        return self.compute.exec(handle, argv, env={**dict(env or {}), **self.values}, timeout_s=timeout_s)
+
+
+class LeasedCommand:
+    def __init__(self, target, runtime_context, *, host, name, providers, transport,
+                 authorize=None, credential_env=None):
+        self.name, self.host = name, host
+        self.target, self.context = target, runtime_context
+        self.providers, self.transport, self.authorize = providers, transport, authorize
+        self.credential_env = dict(credential_env or {})
+        self._last, self._usage = None, {}
+
+    def prepare(self, target, *, run_dir):
+        Path(run_dir).mkdir(parents=True, exist_ok=True)
+        return Path(run_dir)
+
+    def score(self, candidate, target, *, run_dir):
+        from multivac_rsi.agent_driver import AgentDriverSpec
+        from multivac_rsi.driver_transport import budgeted_endpoint
+
+        self._last, self._usage = None, {}
+        if self.authorize is not None:
+            self.authorize(candidate, target)
+        # Construct a fresh adapter for this target, including a final split.
+        internal = thaw_json(target)
+        internal["adapter"] = "command"
+        with ExitStack() as stack:
+            environment = {}
+            for destination, source in self.credential_env.items():
+                if not os.environ.get(source):
+                    raise ValueError("missing configured evaluation credential environment: " + source)
+                environment[destination] = os.environ[source]
+            for label, declared in self.providers.items():
+                endpoint = stack.enter_context(budgeted_endpoint(
+                    self.host, AgentDriverSpec(**declared), self.transport,
+                    purpose=self.name + "_" + label))
+                if endpoint.delivery != "tcp":
+                    raise ValueError("this command consumer requires TCP model delivery")
+                prefix = "MULTIVAC_EVAL_" + label.upper()
+                environment.update({prefix + "_URL": endpoint.base_url,
+                                    prefix + "_TOKEN": endpoint.api_key,
+                                    prefix + "_MODEL": endpoint.model})
+            context = replace(self.context, compute=_PrivateEnvironment(self.context.compute, environment))
+            adapter = configured_scoring_adapter(CommandEvaluationAdapter.from_target, internal, context)
+            try:
+                result = adapter.score(candidate, internal, run_dir=run_dir)
+            finally:
+                self._usage = adapter.usage() if hasattr(adapter, "usage") else {}
+        self._last = EvaluationReceipt(
+            adapter=self.name, evaluator_fingerprint=result.evaluator_fingerprint,
+            model_fingerprint=result.model_fingerprint, metrics=result.metrics,
+            artifact=result.artifact, metadata=result.metadata)
+        return self._last
+
+    def receipt(self):
+        return self._last
+
+    def usage(self):
+        return self._usage
+
+    def project_feedback(self, receipt, *, policy):
+        allowed = policy.get("metric_allowlist")
+        return {"adapter": self.name, "metrics": {k: v for k, v in receipt.metrics.items()
+                                                  if allowed is None or k in allowed}}
+
+
+def register_leased_command(registry, *, name, capabilities, host, providers, transport,
+                            authorize=None, credential_env=None):
+    """Register one package's scorer; no library or benchmark names are known here."""
+    def adapter(target, runtime_context=None):
+        if runtime_context is None:
+            raise ValueError("a leased evaluator needs its Host runtime context")
+        return LeasedCommand(target, runtime_context, host=host, name=name, providers=providers,
+                             transport=transport, authorize=authorize, credential_env=credential_env)
+
+    def backend(target, runtime_context=None):
+        adapter(target, runtime_context)
+        return ThreadedEvaluationBackend(lambda t: adapter(t, runtime_context), capabilities)
+
+    registry.register("evaluation", name, adapter)
+    registry.register("evaluation_backend", name, backend)

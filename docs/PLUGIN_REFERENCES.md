@@ -60,7 +60,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 ## 那么哪些该再搬进任务包
 
-评测已经搬出平台：`plugins/` 下 8 个发行包、70 个文件、20219 行（不含 `__init__.py`）。
+评测已经搬出平台：`plugins/` 下 8 个发行包、71 个文件、20222 行（不含 `__init__.py`）。
 剩下的问题是其中哪些还可以再往下搬一层，搬进单个任务包。这不能一刀切：一个 `package:` 引用**只能指向它自己的任务包内部**
 （这是故意的，见上面的约束），所以被多个任务共用的插件搬进任何一个包，
 要么其余的包看不见它，要么每个包各存一份。
@@ -77,7 +77,6 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | `layer` | 1 | **11** | 平台能力：分层运行的骨架 |
 | `rsibench-gpqa-weights` | 0 | **4** | 平台能力：GPQA 的四种配置 |
 | `checked-plan-harness` | 0 | **4** | 平台能力：四个 AISLE 任务的 harness 自改进 |
-| `checked-plan-weights` | 0 | **2** | 平台能力：color_001 与 pKa 两个 AISLE 任务的参数自改进 |
 | `harbor-weights` | 1 | **3** | 平台能力：AIME26 的权重候选（4B 外层训练、两推理库对照、27B 自改 adapter） |
 | `harbor-harness` | 0 | **2** | 平台能力：Harbor 上的 harness 候选（权重固定，4B 与 27B 各一份），与 `harbor-weights` 共用打分端 |
 | `godel-solver` | 1 | 1 | 一个 benchmark |
@@ -99,12 +98,11 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
 | 合计（不含 1 行的 `__init__.py`） | **70** | **20750** |
 
-**可以再搬的 40 个文件 10035 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
+**可以再搬的 42 个文件 10847 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
-其中 GPU 评测是 26 个文件 4351 行：`aar-sycophancy-native`（11 个文件 2163 行，要判分端点加一次
-reviewed train）、`godel-solver`（6 个 1167 行）、`posttrain-aime-official`（7 个 682 行）、
-`rsibench-gpqa-harness`（2 个 339 行）；其余 14 个文件 5684 行是框架适配器，分在 13 个
-benchmark 名下（`lm-eval` 一个名下两个文件），各自只被一个评测目标选，
+其中 GPU 评测是 `aar-sycophancy-native`（11 个文件 2138 行，要判分端点加一次 reviewed train）、
+`godel-solver`（6 个 1167 行）、`posttrain-aime-official`（7 个 682 行）、
+`rsibench-gpqa-harness`（2 个 339 行）；其余 13 个是框架适配器，各自只被一个评测目标选，
 它们留在 `multivac-rsi-evals-frameworks` 里更合适，"可以搬"只是计数规则的结论。
 唯一能在纯 CPU 上跑出结果的 `solver_checker`，恰恰在共用那一桶里，不该搬。
 

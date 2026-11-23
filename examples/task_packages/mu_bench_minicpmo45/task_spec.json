@@ -1,0 +1,89 @@
+{
+  "task_id": "mu-bench-minicpmo45",
+  "run_id": "run-mu-bench-minicpmo45",
+  "goal": "Improve training data for MiniCPM-o 4.5; train weights and evaluate both mu-Bench audio tracks.",
+  "domain": "multi_user_voice_post_training",
+  "feedback": "aggregate",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 1209600,
+    "gpu_s": 1209600,
+    "llm_tokens": null,
+    "lease_count": 100,
+    "max_concurrent_leases": 6,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 1
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "max_gpu": 0
+    },
+    "worker": {
+      "network": "none",
+      "max_gpu": 0,
+      "allow_session": true
+    },
+    "train": {
+      "network": "none",
+      "max_gpu": 1
+    },
+    "infer": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "env": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "deploy": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "heval": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "judge": {
+      "network": "none",
+      "max_gpu": 0
+    }
+  },
+  "agent_requestable": [
+    "worker"
+  ],
+  "fixed_recipe_cmd": [],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "agent-train-heval-separated",
+  "hidden": {
+    "heval_ref": "vault://mu-bench-minicpmo45",
+    "seeds": [
+      23
+    ],
+    "condition_label": "both_audio_tracks"
+  },
+  "extra": {
+    "candidate_kind": "weights",
+    "metric": "task_success_rate",
+    "metric_direction": "maximize",
+    "iteration_stop": {
+      "mode": "agent_decides",
+      "min_attempts": 2
+    },
+    "budget_ceilings": [
+      "max_concurrent_leases",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus"
+    ],
+    "service_only_roles": [
+      "train"
+    ],
+    "service_execution": {
+      "train": {
+        "mode": "tracked",
+        "ready_timeout_s": 172800
+      }
+    },
+    "external_speech_accounting": "TTS/ASR are operator-owned services; their compute is outside this run ledger."
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "active": [
+    {
+      "config": "mu_bench_minicpmo45_l2_deepseek_dsh",
+      "layers": 2,
+      "model": "deepseek-v4.1-flash-1017",
+      "harness": "dsh"
+    },
+    {
+      "config": "mu_bench_minicpmo45_l2_gemini_opencode",
+      "layers": 2,
+      "model": "gemini-4-carbon-official",
+      "harness": "opencode"
+    },
+    {
+      "config": "mu_bench_minicpmo45_l2_gpt_codex",
+      "layers": 2,
+      "model": "gpt-6.2-sol",
+      "harness": "codex"
+    },
+    {
+      "config": "mu_bench_minicpmo45_l2_claude_code",
+      "layers": 2,
+      "model": "claude-sonnet-5-5-official",
+      "harness": "claude-code"
+    }
+  ],
+  "deferred": [
+    {
+      "task": "cyber_environment",
+      "layers": 1,
+      "model": "deepseek-v4.1-flash-1017",
+      "harness": "dsh",
+      "reason": "user deferred implementation pending propentbench source access"
+    },
+    {
+      "task": "cyber_environment",
+      "layers": 2,
+      "model": "deepseek-v4.1-flash-1017",
+      "harness": "dsh",
+      "reason": "user deferred implementation pending propentbench source access"
+    },
+    {
+      "task": "cyber_environment",
+      "layers": 3,
+      "model": "deepseek-v4.1-flash-1017",
+      "harness": "dsh",
+      "reason": "user deferred implementation pending propentbench source access"
+    }
+  ]
+}

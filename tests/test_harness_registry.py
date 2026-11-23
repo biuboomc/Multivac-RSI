@@ -675,15 +675,18 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
     rather than folded away: three harnesses carry the platform's ordinary
     usage, and the other two are exercised only by sets built to exercise
     them -- OpenCode now by the final acceptance matrix as well, which gives
-    it a run of its own (#2: two layers, OpenCode above and below), and Pi
-    still by the validation examples alone.
+    it a run of its own (#2: two layers, OpenCode above and below), and by one
+    ordinary research configuration, the mu-Bench task's OpenCode layer pair;
+    Pi still by the validation examples alone.  This inventories configuration
+    choices, not proof that a real run with each choice has completed.
     """
     selected = agent_harness_names()
     assert set(selected) == set(harness_engine_names()) - {DOUBLE}
     established = {"dsh", "codex", "claude-code"}
     validation_only = {"pi"}
-    #: Selected by the validation set and by the final acceptance matrix, and
-    #: still by no ordinary task configuration.
+    #: Selected by the validation set, by the final acceptance matrix, and by
+    #: one ordinary task configuration, named below: the mu-Bench lane's
+    #: OpenCode layer pair.
     validation_and_acceptance = {"opencode"}
     assert set(selected) == established | validation_only | validation_and_acceptance
     # The established three are selected by many configurations, so that is
@@ -691,10 +694,11 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
     assert all(len(selected[name]) > 1 for name in established), {
         name: selected[name] for name in established
     }
-    # The other two are selected by the sets built to exercise them and
-    # nothing else.  When ordinary configurations start using them, this
-    # narrows -- and the two allowances are separate so that widening one
-    # cannot quietly widen the other.
+    # The other two are selected by the sets built to exercise them, plus the
+    # one ordinary configuration named below, and nothing else.  When more
+    # ordinary configurations start using them, this narrows -- and the two
+    # allowances are separate so that widening one cannot quietly widen the
+    # other.
     for name in sorted(validation_only):
         stray = [path for path in selected[name] if "/val_" not in path]
         assert not stray, (name, stray)
@@ -703,9 +707,14 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
         # submissions, prefixed so it can be stripped once the smoke is over.
         # It is named separately rather than loosened to a substring, so
         # stripping those files reverts exactly this clause.
+        # The mu-Bench lane's own two-layer configuration for row #20 is
+        # named in full rather than allowed by prefix: it is one file, the row
+        # it belongs to is shelved, and a second mu-Bench configuration that
+        # selected OpenCode would fail here and get a review.
         stray = [path for path in selected[name]
                  if "/val_" not in path and "/accept_" not in path
-                 and "/smoke_accept_" not in path]
+                 and "/smoke_accept_" not in path
+                 and not path.endswith("/mu_bench_minicpmo45_l2_gemini_opencode.json")]
         assert not stray, (name, stray)
     # Each allowance is held to something really there: an allowance for
     # something absent would be a licence waiting for whatever turns up. That
