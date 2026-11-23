@@ -3170,7 +3170,22 @@ def _record_run_result(config, *, heartbeat=None) -> None:
             return
         temporary, target = stage_result(config.run_dir, derive_result(config.run_dir))
         try:
-            _put_on_the_disk(temporary)
+            try:
+                _put_on_the_disk(temporary)
+            except OSError as reason:
+                # Reported, and the rename goes ahead regardless. This fsync is
+                # here for durability, and it must not cost the file it was
+                # added to protect: unwrapped, its OSError reached the handler
+                # below, which reports "the write failed" and exits 3, while
+                # the ``finally`` removes the staged file -- so ``os.replace``
+                # was never tried and a result.json that would otherwise have
+                # been written is simply not there. An unsynced summary in the
+                # directory beats no summary at all.
+                print(json.dumps({"warning": "result_file_not_synced", "errno": reason.errno,
+                                  "strerror": reason.strerror,
+                                  "note": "the summary is written but may not survive a power "
+                                          "loss; the rename went ahead"}),
+                      file=sys.stderr, flush=True)
             if write_if_owned(config.run_dir, lambda: os.replace(temporary, target),
                               what="control/result.json", limits=_ownership_limits(config)):
                 try:

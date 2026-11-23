@@ -1189,3 +1189,45 @@ def test_the_staged_summary_is_on_the_disk_before_the_rename(tmp_path, monkeypat
     after = synced[len(before):]
     assert str(run / "control") in after, (
         "the directory the rename happened in was not synced; fsyncs after it: %r" % (after,))
+
+
+def test_a_failed_sync_of_the_staged_summary_does_not_cost_the_summary(tmp_path, monkeypatch,
+                                                                       capsys):
+    """The fsync was added for durability and could lose the file it protects.
+
+    Unwrapped, its OSError reached the handler that reports "the write failed"
+    and exits 3, while the `finally` removed the staged file -- so `os.replace`
+    was never tried, and a `result.json` the parent commit would have written
+    is simply not there. The second fsync was wrapped and the first was not,
+    which is what said it was an oversight rather than a decision.
+    """
+    from multivac_rsi import run_config
+    from multivac_rsi.run_takeover import claim_ownership, release_ownership
+
+    run = _unheld_run(tmp_path)
+    real = run_config._put_on_the_disk
+
+    def sync(path):
+        if Path(path).is_file():          # the staged summary, not the directory
+            raise OSError(5, "Input/output error", str(path))
+        return real(path)
+
+    monkeypatch.setattr(run_config, "_put_on_the_disk", sync)
+
+    class Config:
+        run_dir = run
+
+    claim_ownership(run)
+    try:
+        run_config._record_run_result(Config())
+    finally:
+        release_ownership(run)
+
+    # The summary is there. That is the whole point.
+    assert (run / "control/result.json").is_file()
+    lines = [json.loads(line) for line in capsys.readouterr().err.strip().splitlines() if line]
+    assert any(line.get("warning") == "result_file_not_synced" and line["errno"] == 5
+               for line in lines), lines
+    # And it is not reported as unwritten, because it was written.
+    assert not any(line.get("result_file") == "not written" for line in lines), lines
+    assert not run_config._RESULT_FILE_FAILURE
