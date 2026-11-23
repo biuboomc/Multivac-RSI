@@ -93,20 +93,23 @@
                   "overrides": {
                     "stop": {
                       "mode": "attempts",
-                      "min_attempts": 2,
+                      "min_attempts": 30,
                       "max_attempts": 30
                     },
                     "budget": {
                       "wall_s": 345600,
-                      "gpu_s": 540000,
+                      "gpu_s": 345600,
                       "lease_count": 240,
                       "max_concurrent_leases": 6,
                       "max_gpu_per_lease": 1,
-                      "max_concurrent_gpus": 3,
+                      "max_concurrent_gpus": 1,
                       "max_cpu_per_lease": 8
                     }
                   }
                 }
+              },
+              "self_iteration": {
+                "generations": 1
               }
             }
           ],
@@ -128,11 +131,11 @@
           },
           "budget": {
             "wall_s": 345600,
-            "gpu_s": 540000,
+            "gpu_s": 345600,
             "lease_count": 240,
             "max_concurrent_leases": 6,
             "max_gpu_per_lease": 1,
-            "max_concurrent_gpus": 3,
+            "max_concurrent_gpus": 1,
             "max_cpu_per_lease": 8
           },
           "propagate_up": true,
@@ -160,11 +163,11 @@
       "overrides": {
         "budget": {
           "wall_s": 345600,
-          "gpu_s": 885600,
+          "gpu_s": 691200,
           "lease_count": 400,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
-          "max_concurrent_gpus": 4,
+          "max_concurrent_gpus": 2,
           "max_cpu_per_lease": 8
         },
         "lease_images": {
@@ -173,7 +176,7 @@
         },
         "iteration_stop": {
           "mode": "attempts",
-          "min_attempts": 1,
+          "min_attempts": 30,
           "max_attempts": 30
         }
       }

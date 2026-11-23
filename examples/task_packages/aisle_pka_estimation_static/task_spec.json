@@ -198,16 +198,6 @@
       ],
       "note": "An instance is one indicator volume's spectra: its id, and the reference pKa the checker holds (checker-only, three decimals). The reference is the same in every split that has one, so a carried pKa applies on the final split."
     },
-    "service_execution": {
-      "train": {
-        "mode": "tracked",
-        "poll_interval_s": 2.0
-      },
-      "infer": {
-        "mode": "tracked",
-        "poll_interval_s": 2.0
-      }
-    },
     "budget_ceilings": [
       "wall_s",
       "gpu_s",
