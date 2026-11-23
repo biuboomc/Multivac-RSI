@@ -3481,6 +3481,13 @@ def main(argv=None):
             if plan.declared:
                 report["observation_digest"] = plan.digest
             report.update(findings)
+            # Under its own name, for the same reason ``harness`` is: the
+            # launcher's list of notes is pinned against this spelling
+            # (test_every_note_the_controller_writes_is_one_the_launcher_reads),
+            # and ``report.update(findings)`` would satisfy the launcher while
+            # leaving nothing for that test to find.
+            if "layers" in findings:
+                report["layers"] = findings["layers"]
         else:
             _install_stop_signals()
             from multivac_rsi.run_takeover import OwnershipLost as _OwnershipLost
