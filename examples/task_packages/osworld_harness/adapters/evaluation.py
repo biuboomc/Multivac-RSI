@@ -273,7 +273,49 @@ def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: M
     transport = validate_transport(driver_transport)
     if not transport or transport.get("service_binding"):
         raise ValueError("OSWorld evaluation requires an external metered driver transport")
-    return RunnerSettings(**settings), spec.to_dict(), dict(transport)
+    runner_settings = RunnerSettings(**settings)
+    check_step_allowance(spec, transport, int(runner_settings.model_max_tokens))
+    return runner_settings, spec.to_dict(), dict(transport)
+
+
+def check_step_allowance(spec, transport: Mapping[str, object], model_max_tokens: int) -> None:
+    """Refuse a configuration whose own driver bound refuses every model request a task sends.
+
+    ``unit_loop`` sends ``model_max_tokens`` as the output allowance of every
+    model call, and a ``declared-api-limits`` bound refuses an allowance above
+    its ``max_output_tokens`` -- two numbers in the same ``evaluation.options``.
+    In the acceptance smoke of 2026-11-23 they were 8192 and 4096: the check
+    passed and every call of the run was refused before it left, so every task
+    ended with zero steps. This builds the run's own bound and asks it the
+    proxy's question once, with a one-message body; it does not restate the
+    comparison. Only ``declared-api-limits`` is asked: another bound may refuse
+    that body for reasons that have nothing to do with the allowance, and only
+    when the cap is declared: without one the bound cannot be built at all,
+    which is not this question.
+    """
+    options = transport.get("options") or {}
+    if transport.get("bounds_plugin") != "declared-api-limits" or "max_output_tokens" not in options:
+        return
+    from multivac_rsi.driver_transport import selected_bound_entry
+
+    bound = selected_bound_entry(transport["bounds_plugin"]).load()(
+        driver=spec, **dict(options))
+    try:
+        body = json.dumps({"model": spec.model, "messages": [{"role": "user", "content": "one step"}],
+                           spec.output_limit_parameter: model_max_tokens})
+        try:
+            bound.bound_request("/chat/completions", body)
+        except ValueError as error:
+            raise ValueError(
+                "OSWorld model_max_tokens %d is refused by this configuration's own driver bound "
+                "(declared-api-limits, driver_transport.options.max_output_tokens %r: %s): every model "
+                "request a task sends would be refused before it leaves and every task would end with "
+                "zero steps. Lower model_max_tokens or raise max_output_tokens"
+                % (model_max_tokens, options.get("max_output_tokens"), error)) from error
+    finally:
+        close = getattr(bound, "close", None)
+        if close is not None:
+            close()
 
 
 def pin_runner_images(settings: RunnerSettings) -> RunnerSettings:
