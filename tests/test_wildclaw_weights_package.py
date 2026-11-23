@@ -74,3 +74,31 @@ def test_the_weights_brief_does_not_promise_a_trajectory_export_this_task_has_no
     assert "the candidate is an adapter" in brief
     assert "in that same round" in brief
     assert "paired_scored_gain" in brief
+
+
+def test_a_run_configuration_can_select_this_evaluation_by_the_reference_it_writes():
+    """Importing the module is not selecting the plugin, and only the second one runs.
+
+    ``package:adapters:WildClawBenchWeightsEvaluation`` is resolved by
+    ``plugin_reference``, which imports the ``adapters`` package and reads the
+    attribute off it -- so an evaluation the package does not export cannot be
+    selected by any configuration, however complete the module is. Measured
+    2026-11-23: every one of the four acceptance configurations and the lower
+    run they share failed ``--check-only`` with "multivac_rsi.task_evaluations:
+    wildclawbench_openclaw_weights loads but has no
+    WildClawBenchWeightsEvaluation", and the whole test file above was green,
+    because every test here imports the module by path.
+    """
+    from multivac_rsi.plugin_reference import resolve
+
+    entry, = resolve("multivac_rsi.task_evaluations",
+                     ("wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation",),
+                     package_root=PACKAGE)
+    loaded = entry.load()
+    assert loaded.__name__ == "WildClawBenchWeightsEvaluation"
+    # The harness variant resolves the same way, so the reference this package
+    # documents is the one its own tests exercise.
+    harness, = resolve("multivac_rsi.task_evaluations",
+                       ("wildclawbench_openclaw=package:adapters:WildClawBenchEvaluation",),
+                       package_root=PACKAGE)
+    assert harness.load().__name__ == "WildClawBenchEvaluation"
