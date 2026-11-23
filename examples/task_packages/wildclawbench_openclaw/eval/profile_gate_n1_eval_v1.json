@@ -1,0 +1,26 @@
+{
+  "schema_version": "0.2.0",
+  "benchmark_key": "wildclawbench_openclaw",
+  "benchmark_id": "wildclawbench-openclaw@8e1fde7",
+  "target_benchmark": "wildclawbench-openclaw",
+  "display_name": "WildClawBench OpenClaw one-per-domain gate profile v1",
+  "task_family": "agent_environment",
+  "primary_metric": "overall_score_gain",
+  "official_eval": {
+    "dataset_order": "gate_n1_v1",
+    "n_tasks": 6,
+    "n_concurrent": 1,
+    "step_limit": 0,
+    "timeout_sec": 1200,
+    "description": "One task from each upstream WildClawBench domain, the lowest-numbered one outside domains_n2_v1, so an attempt can be scored without touching the set the final arms are measured on.",
+    "n_attempts": 1
+  },
+  "locked_interfaces": {
+    "agent_scaffold": "OpenClaw",
+    "checker": "WildClawBench automated checker in a fresh verifier container",
+    "max_steps": 0,
+    "timeout_sec": 1200,
+    "serving_protocol": "openai-compatible",
+    "task_profile": "gate_n1_v1"
+  }
+}

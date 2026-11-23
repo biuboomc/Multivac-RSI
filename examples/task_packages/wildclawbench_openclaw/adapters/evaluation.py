@@ -39,6 +39,10 @@ TASK_PROFILE_SCHEMA = "multivac_rsi.wildclawbench.task-profile.v1"
 _TASK_PROFILES = {
     "domains_n2_v1": "profile_domains_n2_v1.json",
     "all_tasks_v1": "profile_all_tasks_v1.json",
+    # One task per domain, disjoint from domains_n2_v1: what a weights run
+    # scores its attempts on, so the set its final arms are measured on stays
+    # out of the Agent's reach. The harness variants do not select it.
+    "gate_n1_v1": "profile_gate_n1_v1.json",
 }
 _TASK_PATH = re.compile(r"tasks/[0-9][0-9]_[A-Za-z_]+/[A-Za-z0-9_.-]+\.md\Z")
 _TASK_SELECTION_SCOPES = frozenset({"fixed", "all_upstream_tasks"})
