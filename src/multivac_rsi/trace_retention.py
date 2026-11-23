@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import sys
+import threading
 import time
 
 from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE, exports_native_checkpoint
@@ -19,6 +21,58 @@ from multivac_rsi.runner.trace_evidence import (
 #: finds only this one must know the session did not get to export its own.
 SNAPSHOT_REL = "session_evidence_snapshot.tar.gz"
 SNAPSHOT_RECORD_REL = "snapshot.json"
+
+
+#: Beside a pulled snapshot: how every pull of it went (:func:`_note_pull`).
+PULLS_REL = "snapshot_pulls.json"
+#: Error types already said on stderr, per (destination, kind): once each.
+_SAID: set[tuple[str, str, str]] = set()
+_PULLS_LOCK = threading.Lock()
+
+
+def _note_pull(destination: Path, kind: str, outcome: str, error: BaseException | None = None) -> None:
+    """Count one pull in ``destination/snapshot_pulls.json``; never raises.
+
+    A pull either took a snapshot (``taken``), found none usable yet
+    (``nothing_usable``: no receipt, or the ordinary receipt/archive race), or
+    raised. A raise was swallowed with no trace, so a pull failing every time
+    -- a full volume, a permission fault, a transport that never answers --
+    looked exactly like a session with nothing to take. Now it is counted, and
+    by exception type (``error_types``), with the last one's time and redacted
+    text, and the first
+    of each type is one JSON line on stderr. Whether a raise was the ordinary
+    "not written yet" is not decided here: the count says what happened.
+    ``write_failed`` is a snapshot that validated and could not be kept.
+    """
+    try:
+        from multivac_rsi.loop_patch import atomic_write
+        from multivac_rsi.provider_errors import redact_provider_text
+        destination = Path(destination)
+        path = destination / PULLS_REL
+        with _PULLS_LOCK:
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(state, dict):
+                    state = {}
+            except (OSError, ValueError):
+                state = {}
+            entry = state.setdefault(kind, {})
+            entry["pulls"] = int(entry.get("pulls", 0)) + 1
+            entry[outcome] = int(entry.get(outcome, 0)) + 1
+            if error is not None:
+                kinds = entry.setdefault("error_types", {})
+                kinds[type(error).__name__] = int(kinds.get(type(error).__name__, 0)) + 1
+                entry["last_raised"] = {"outcome": outcome, "error_type": type(error).__name__, "at": time.time(),
+                                        "message": redact_provider_text(error)[-300:]}
+            destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, json.dumps(state, sort_keys=True) + "\n", mode=0o600)
+            said = (str(destination), kind, outcome + ":" + type(error).__name__) if error is not None else None
+            if said is not None and said not in _SAID:
+                _SAID.add(said)
+                print(json.dumps({"evidence_pull": outcome, "kind": kind, "error_type": type(error).__name__,
+                                  "record": str(path)}), file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001 - counting a pull must never fail the pull
+        return
 
 
 def _resolve(compute, ref, resolver):
@@ -50,6 +104,25 @@ def pull_native_trace_snapshot(compute, lease, *, workdir: str, destination: Pat
     if spec.native_trace == "disabled":
         return None
     try:
+        record = _pull_trace_snapshot(compute, lease, workdir=workdir, destination=destination, engine=engine,
+                                      session_id=session_id, spec=spec, secrets=secrets, resolver=resolver)
+    except _Raised as raised:
+        _note_pull(destination, "native_trace", raised.outcome, raised.error)
+        return None
+    _note_pull(destination, "native_trace", "nothing_usable" if record is None else "taken")
+    return record
+
+
+class _Raised(Exception):
+    """What a pull raised, and where: ``raised`` before a snapshot was usable, ``write_failed`` after."""
+
+    def __init__(self, outcome: str, error: BaseException):
+        super().__init__(outcome)
+        self.outcome, self.error = outcome, error
+
+
+def _pull_trace_snapshot(compute, lease, *, workdir, destination, engine, session_id, spec, secrets, resolver):
+    try:
         receipt_ref = compute.get(lease, str(PurePosixPath(workdir) / STREAM_RECEIPT_REL))
         receipt_path = _resolve(compute, receipt_ref, resolver)
         if receipt_path.stat().st_size > 512 * 1024:
@@ -67,8 +140,15 @@ def pull_native_trace_snapshot(compute, lease, *, workdir: str, destination: Pat
         if verified["archive_sha256"] != receipt.get("archive_sha256"):
             # The worker renamed a newer archive in before writing its receipt.
             return None
-    except Exception:
-        return None
+    except Exception as error:
+        raise _Raised("raised", error) from None
+    try:
+        return _keep_trace_snapshot(destination, path, verified, engine=engine, session_id=session_id)
+    except Exception as error:
+        raise _Raised("write_failed", error) from None
+
+
+def _keep_trace_snapshot(destination: Path, path: Path, verified: dict, *, engine: str, session_id: str) -> dict:
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(destination, 0o700)
     retained = destination / SNAPSHOT_REL
@@ -261,6 +341,20 @@ def pull_native_checkpoint_snapshot(compute, lease, *, workdir: str, destination
     if spec.native_checkpoint == "disabled" or not exports_native_checkpoint(engine):
         return None
     try:
+        record = _pull_checkpoint_snapshot(compute, lease, workdir=workdir, destination=destination,
+                                           engine=engine, session_id=session_id, spec=spec, secrets=secrets,
+                                           resolver=resolver)
+    except _Raised as raised:
+        _note_pull(destination, "native_checkpoint", raised.outcome, raised.error)
+        return None
+    _note_pull(destination, "native_checkpoint", "nothing_usable" if record is None else "taken")
+    return record
+
+
+def _pull_checkpoint_snapshot(compute, lease, *, workdir, destination, engine, session_id, spec, secrets, resolver):
+    from multivac_rsi.runner.native_checkpoint import (STREAM_ARCHIVE_REL as CP_ARCHIVE,
+        STREAM_RECEIPT_REL as CP_RECEIPT, validate_native_checkpoint)
+    try:
         receipt_path = _resolve(compute, compute.get(lease, str(PurePosixPath(workdir) / CP_RECEIPT)), resolver)
         if receipt_path.stat().st_size > 512 * 1024:
             return None
@@ -271,8 +365,15 @@ def pull_native_checkpoint_snapshot(compute, lease, *, workdir: str, destination
         verified = validate_native_checkpoint(path, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
         if any(receipt.get(key) != value for key, value in verified.items()):
             return None
-    except Exception:
-        return None
+    except Exception as error:
+        raise _Raised("raised", error) from None
+    try:
+        return _keep_checkpoint_snapshot(destination, path, verified)
+    except Exception as error:
+        raise _Raised("write_failed", error) from None
+
+
+def _keep_checkpoint_snapshot(destination: Path, path: Path, verified: dict) -> dict:
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(destination, 0o700)
     retained = destination / CHECKPOINT_SNAPSHOT_REL
