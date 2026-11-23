@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -101,6 +102,11 @@ def _copy_tree(src: Path, dst: Path, control: TransferControl | None) -> None:
         else:
             dst.unlink(missing_ok=True)
         raise
+
+
+def _text(value) -> str:
+    """Output a timed-out ``communicate`` kept, as text."""
+    return value.decode("utf-8", "replace") if isinstance(value, bytes) else (value or "")
 
 
 def _free_loopback_port() -> int:
@@ -197,6 +203,12 @@ class LocalProcessBackend:
             out.append(f"{key}={mapped}" if sep and target == val else str(mapped))
         return out
 
+    #: After a timeout kills the command's process group, how long its pipes are
+    #: waited for. A process the kill cannot reach (uninterruptible sleep in
+    #: the kernel) is then left behind and said, not waited for: before this,
+    #: ``subprocess.run`` waited for it without a bound (a 60 s exec took 112 s).
+    KILL_WAIT_S = 10.0
+
     def _run(self, u: _Unit, argv: list[str], env: Mapping[str, str], timeout_s: int) -> ExecResult:
         argv = list(argv)
         # The configured host interpreter is not an in-unit file. Other
@@ -208,20 +220,34 @@ class LocalProcessBackend:
         t0 = time.monotonic()
         timed_out = False
         try:
-            proc = subprocess.run(
-                argv, cwd=str(u.dir), env=self._env(env), capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=timeout_s,
+            # Its own session, so a timeout kills what the command started too
+            # (a killed parent used to leave its children running); no stdin,
+            # so a command that reads it cannot wait on the controller's.
+            proc = subprocess.Popen(
+                argv, cwd=str(u.dir), env=self._env(env), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", errors="replace", start_new_session=True,
             )
-            code, out, err = proc.returncode, proc.stdout, proc.stderr
-        except subprocess.TimeoutExpired as e:
-            timed_out = True
-            code = -9
-            out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-            err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
         except FileNotFoundError as e:
-            code, out, err = 127, "", f"{e}"
+            proc, code, out, err = None, 127, "", f"{e}"
         except OSError as e:
             raise BackendError(f"exec failed: {e}") from e
+        if proc is not None:
+            try:
+                out, err = proc.communicate(timeout=timeout_s)
+                code = proc.returncode
+            except subprocess.TimeoutExpired:
+                timed_out, code = True, -9
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.kill()
+                try:
+                    out, err = proc.communicate(timeout=self.KILL_WAIT_S)
+                except subprocess.TimeoutExpired as late:
+                    out, err = _text(late.stdout), _text(late.stderr)
+                    err += ("\n[multivac-rsi] the command's processes did not exit within %.0f s of the "
+                            "timeout's kill; returned without waiting for them\n" % self.KILL_WAIT_S)
         dt = time.monotonic() - t0
         with u.lock:
             u.wall_busy_s += dt
