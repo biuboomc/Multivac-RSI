@@ -197,7 +197,9 @@
           "worker": "{site:aisle_safety_image}"
         },
         "budget": {
-          "max_cpu_per_lease": 4
+          "max_cpu_per_lease": 4,
+          "wall_s": 388800,
+          "lease_count": 400
         },
         "iteration_stop": {
           "mode": "attempts",

@@ -25,7 +25,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 172800,
+    "timeout_s": 400000,
     "session_id": "acc14-color-opro-l1-agent",
     "evidence": {
       "native_trace": "optional",
@@ -107,16 +107,16 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 259200,
+            "wall_s": 400000,
             "gpu_s": 0,
-            "lease_count": 400,
+            "lease_count": 500,
             "max_concurrent_leases": 8,
             "max_gpu_per_lease": 0,
             "max_concurrent_gpus": 0,
             "max_cpu_per_lease": 4
           },
           "limits": {
-            "timeout_s": 180000,
+            "timeout_s": 396000,
             "stop_grace_s": 900
           }
         }
@@ -252,9 +252,9 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 259200,
+          "wall_s": 400000,
           "gpu_s": 0,
-          "lease_count": 400,
+          "lease_count": 500,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 0,
           "max_concurrent_gpus": 0,
