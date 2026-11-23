@@ -515,7 +515,8 @@ def test_a_site_may_record_where_a_browser_reaches_its_ports(tmp_path):
             module.load_site(path)
 
 
-def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None, uncommitted=None):
+def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None, uncommitted=None,
+                   commands=None):
     """main() without a git archive, a plugin check or a controller.
 
     ``uncommitted``: ``None`` reports a clean checkout (the tests run in
@@ -548,8 +549,10 @@ def _staged_launch(module, monkeypatch, tmp_path, *, check_rc=0, started=None, u
         # Only the controller's own check is stubbed. The launcher runs other
         # commands through subprocess.run -- git, chmod -- and a stub that
         # answered those too would make a test of them a test of itself.
-        if "--check-plugins" not in argv:
+        if "--check-plugins" not in list(argv):
             return real_run(argv, **kwargs)
+        if commands is not None:
+            commands.append(list(argv))
         Path(kwargs["cwd"], "check.log")  # the caller opened it; the check writes nothing here
         return _Checked()
 
@@ -979,3 +982,70 @@ def test_what_counts_as_uncommitted_is_what_git_status_names(tmp_path, monkeypat
 
     assert module.uncommitted_paths() == ["pyproject.toml", "src/snapfx/start.py",
                                           "staged.py", "untracked.py"]
+
+
+# --------------------------------------- the site's controller environment script
+def test_a_failing_controller_environment_script_stops_the_launch(tmp_path, monkeypatch):
+    """`source "$1" >/dev/null 2>&1 || true` discarded the failure and its reason.
+
+    The controller then started with a half-applied environment -- no proxy, no
+    PATH, a module not loaded -- which surfaces later as a model request that
+    cannot route or a binary that is not found, far from its cause.
+
+    Two failures, and they are not the same. A script that *returns* a failing
+    status -- which is what one ending in a command that failed does -- is the
+    one `|| true` discarded. A script that calls `exit` already ended the
+    sourcing shell, so the launch did stop, but with a bare code and nothing
+    said about where it came from.
+
+    The wrapper is taken from the argv the launch actually passes, then run
+    with a trivial program in place of the controller, so what is measured is
+    the command a launch issues rather than a reconstruction of it.
+    """
+    import subprocess
+    module = launcher()
+    issued: list = []
+    profile = _staged_launch(module, monkeypatch, tmp_path, commands=issued)
+    script = tmp_path / "controller-profile.sh"
+    profile["controller_profile"] = str(script)
+    script.write_text("echo banner-on-stdout\necho detail-on-stderr >&2\nfalse\n", encoding="utf-8")
+
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "prof-a",
+                        "--check-only"]) == 0
+    argv = issued[0]
+    assert argv[0] == "bash" and argv[3] == "_" and argv[4] == str(script)
+    wrapper = argv[:5]
+
+    def run(*program):
+        return subprocess.run(wrapper + list(program), capture_output=True, text=True)
+
+    done = run("printf", "the-controller-ran")
+    # The behaviour first, and in this order: with the failing status
+    # discarded, the wrapper handed over to the controller regardless.
+    assert "the-controller-ran" not in done.stdout      # exec never reached
+    assert done.returncode == module.CONTROLLER_PROFILE_FAILED
+    assert str(script) in done.stderr and "exit 1" in done.stderr
+    assert "detail-on-stderr" in done.stderr            # the script's own reason is kept
+    assert "banner-on-stdout" not in done.stdout        # its banner still is not
+
+    # A script that calls exit ends the wrapper itself, so the code is its own
+    # -- but it no longer does that without saying which file it was.
+    script.write_text("echo detail-on-stderr >&2\nexit 3\n", encoding="utf-8")
+    done = run("printf", "the-controller-ran")
+    assert done.returncode == 3 and "the-controller-ran" not in done.stdout
+    assert str(script) in done.stderr and "exit 3" in done.stderr
+
+    # A script that succeeds still hands over, and still says nothing.
+    script.write_text("echo banner-on-stdout\nexport PROVED_SOURCED=yes\n", encoding="utf-8")
+    done = run("sh", "-c", 'printf "%s" "$PROVED_SOURCED"')
+    assert done.returncode == 0 and done.stdout == "yes" and done.stderr == ""
+
+
+def test_a_check_that_died_in_the_site_script_says_so_rather_than_naming_the_configuration(
+        tmp_path, monkeypatch, capsys):
+    """97 is not a configuration finding: the check never ran."""
+    module = launcher()
+    _staged_launch(module, monkeypatch, tmp_path, check_rc=module.CONTROLLER_PROFILE_FAILED)
+    assert module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "prof-b"]) == 1
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["check_ok"] is False and summary["failure_stage"] == "controller_profile"

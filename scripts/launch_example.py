@@ -750,6 +750,59 @@ def probe_driver(config: dict, env: dict, config_dir: Path | None = None):
     return OpenAICompatibleDriver(spec, api_key=key).probe()
 
 
+#: Exit code the launch wrapper uses when the site's controller environment
+#: script fails, chosen outside the range ``run_config.main`` returns (0, 1, 2,
+#: 130) so that a check which ended this way is identifiable in the summary.
+CONTROLLER_PROFILE_FAILED = 97
+
+
+def controller_shell(site: dict) -> list[str]:
+    """The wrapper that applies the site's controller environment, then execs.
+
+    It used to be ``source "$1" >/dev/null 2>&1 || true``: the script's failing
+    status was discarded along with everything it had to say about it, and the
+    controller then started with a half-applied environment -- no proxy, no
+    PATH, a module not loaded -- which surfaces later as a model request that
+    cannot route or a binary that is not found, far from the cause.
+
+    The two ways such a script can fail are not the same, and only one of them
+    was being swallowed:
+
+    * it *returns* a failing status, which is what a script ending in a command
+      that failed does. ``|| true`` discarded exactly this, and the launch went
+      on. It now stops with :data:`CONTROLLER_PROFILE_FAILED` and names the
+      file and the status.
+    * it calls ``exit``, which in a sourced script ends the sourcing shell --
+      so the launch already stopped, but with a bare exit code and not one word
+      about where it came from. An ``EXIT`` trap says so; the code stays the
+      script's own, because nothing here runs after it.
+
+    The script's stdout stays discarded, because a login profile's banner is
+    not worth a run's log, but its stderr is kept: that is where it says why.
+
+    The cost is stated plainly: a site script whose last command may fail
+    benignly now blocks every launch until it ends in something that succeeds.
+    That is the intended trade -- the alternative is the environment silently
+    not being what the site says it is.
+    """
+    profile = site.get("controller_profile") or "/dev/null"
+    # The trap body is single-quoted for the shell, so $? is read when it
+    # fires, and carries no apostrophe of its own.
+    trap = ('rc=$?; if [ "$rc" -ne 0 ] && [ -z "$said" ]; then '
+            'echo "controller environment script $P ended the launch wrapper itself with exit $rc; '
+            'a sourced script that calls exit cannot be stopped any other way. The controller is '
+            'not started with a half-applied environment." >&2; fi')
+    script = (f"P=\"$1\"; trap '{trap}' EXIT; "
+              'source "$P" >/dev/null; rc=$?; '
+              'if [ "$rc" -ne 0 ]; then said=1; '
+              'echo "controller environment script $P failed with exit $rc. The controller is not '
+              'started with a half-applied environment. Fix the script, or let it end in a command '
+              'that succeeds if its last one may fail benignly." >&2; '
+              f'exit {CONTROLLER_PROFILE_FAILED}; fi; '
+              'trap - EXIT; shift; exec "$@"')
+    return ["bash", "-c", script, "_", str(profile)]
+
+
 def controller_env(site: dict, snap: Path, run_id: str, profile: Path | None = None) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(snap / "src")
@@ -953,8 +1006,7 @@ def main(argv=None) -> int:
     records = Path(site["records_root"])
     records.mkdir(parents=True, exist_ok=True)
     env = controller_env(site, snap, args.run_id, args.site)
-    profile = site.get("controller_profile") or "/dev/null"
-    shell = ['bash', '-c', 'source "$1" >/dev/null 2>&1 || true; shift; exec "$@"', '_', profile]
+    shell = controller_shell(site)
     command = [site["python"], "-m", "multivac_rsi.run_config", "launch.json"]
     # The pre-check runs in a staging directory beside the records, not in the
     # run's own. A run id names a run for good, and the record directory was
@@ -1013,6 +1065,10 @@ def main(argv=None) -> int:
             if checked.returncode != 0:
                 lines = (stage / "check.log").read_text(encoding="utf-8", errors="replace").splitlines()
                 summary["check_tail"] = [line for line in lines if line.strip()][-5:]
+                if checked.returncode == CONTROLLER_PROFILE_FAILED:
+                    # Not a configuration finding at all: the check never ran,
+                    # because the site's own environment script failed first.
+                    summary["failure_stage"] = "controller_profile"
             print(json.dumps(summary))
             return 0 if checked.returncode == 0 else 1
         if args.probe_driver:
