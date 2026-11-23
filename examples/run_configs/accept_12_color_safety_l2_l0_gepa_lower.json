@@ -1,0 +1,362 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/aisle_color_safety_openloop",
+  "run_dir": "{site:rsi_root}/runs/acc12-color-gepa-l0-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "acc12-color-gepa-l0-loop"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 72000,
+    "session_id": "acc12-color-gepa-l0-desk",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 4,
+        "mem_gb": 16,
+        "disk_gb": 40
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "solver-checker",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "acc12-color-gepa-l0-eval"
+            }
+          },
+          "image": "{site:aisle_safety_image}",
+          "source": "data",
+          "suite": "AISLE color-matching-safety, open loop, disjoint targets per split",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 1,
+          "agent_split": null,
+          "feedback_split": "validation",
+          "final_split": "test",
+          "solver": {
+            "argv": [
+              "sh",
+              "{solver}/run.sh",
+              "{instance}",
+              "{output}",
+              "{time_limit_s}"
+            ],
+            "time_limit_s": 300,
+            "grace_s": 60,
+            "output": "plan.json",
+            "cpu": 2,
+            "mem_gb": 8,
+            "disk_gb": 10,
+            "threads": 1
+          },
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 300,
+            "cpu": 2,
+            "mem_gb": 8
+          },
+          "metric": {
+            "id": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "score": "objective",
+            "infeasible_score": 120.0
+          },
+          "reference_id": "baseline-solver",
+          "max_candidate_mb": 64,
+          "max_output_mb": 4
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/aisle_color_safety_openloop",
+          "files": {
+            "SHA256SUMS": "e6896d0821df62da6e8906f704ae1f2c3bc78eee2b8dbbfa699ad288f9184c34"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "candidate_kind": "solver_program",
+          "source": "/workspace/mount_space/solver",
+          "scratch": "/workspace/mount_space/scratch",
+          "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline",
+            "to": "solver",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          "scratch"
+        ]
+      },
+      "references": {
+        "baseline-solver": {
+          "from": "package:baseline",
+          "as": "solver"
+        }
+      },
+      "final": {
+        "candidates": [
+          "baseline-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "scope": "open-loop colour matching under AISLE color-matching-safety's rule (a forbidden CIEDE2000 annulus [1.5, 5.0] around each target; any UNSAFE measurement scores the infeasible 120 for that target, as upstream fails the run), with AISLE's build-time XGBoost lab simulator, averaged over a split's target colours. Validation (gate) and test (held-out) hold disjoint target colours drawn by one rule. See the package's development_records/02_SOURCE_PREPARED.md"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:aisle_safety_image}"
+        },
+        "budget": {
+          "max_cpu_per_lease": 4
+        },
+        "iteration_stop": {
+          "mode": "attempts",
+          "min_attempts": 5,
+          "max_attempts": 30
+        }
+      },
+      "improvement_objects": {
+        "color-safety-solver": "workspace:",
+        "color-safety-data": "source:data"
+      },
+      "invocation_levels": [
+        {
+          "schema_version": "multivac_rsi.eval_levels.v1",
+          "name": "probe",
+          "receipt_root": "probe_evaluation",
+          "openness": {
+            "purpose": "train",
+            "granularity": "per_task"
+          },
+          "access": {
+            "billed": false,
+            "max_candidates": 4,
+            "max_calls": 200
+          },
+          "evaluates": "dev"
+        }
+      ],
+      "probe": {
+        "set": "dev",
+        "target": {
+          "split": "dev"
+        }
+      }
+    }
+  },
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}"
+  },
+  "loop": {
+    "schema_version": "multivac_rsi.loop_structure.v1",
+    "rounds": "until_stop",
+    "reference_timeout_s": 7200,
+    "gate_timeout_s": 7200,
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 1800,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens",
+      "reasoning_allowance": 16384
+    },
+    "note": "GEPA's genetic-Pareto reflective evolution on this task's plan program. Pareto parent selection over the per-target figures and the parent rollout that measures them at observe; the reflective rewrite at change; GEPA's pre-promotion filter on the change->experiment guard, in front of the framework's billed gate; the archive write at experiment->observe. experiment is the framework's -- GEPA's 'evaluate on the full validation set' is this platform's gate -- and observe->change is declared nobody with the reason, because GEPA's minibatch sampling has no counterpart on a platform whose evaluate measures a declared split whole. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than GEPA's is four values repeated in every operation's options -- the file to rewrite, the metric id, and the two directions -- plus the probe level that makes the per-target rows reach the operations at all (openness.granularity per_task; an aggregate level returns none). refuse_dominated is off because an ok-false validation ends the run here, where GEPA's own answer to a dominated child is to try another parent.",
+    "positions": {
+      "observe": [
+        {
+          "name": "pareto_select",
+          "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select",
+          "outputs": [
+            "parent",
+            "frontier"
+          ],
+          "options": {
+            "file": "design.py",
+            "metric": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "instance_objective": "minimize"
+          }
+        },
+        {
+          "name": "rollout",
+          "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "evidence"
+          ],
+          "options": {
+            "file": "design.py",
+            "metric": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "instance_objective": "minimize"
+          }
+        }
+      ],
+      "observe->change": {
+        "nobody": "GEPA puts minibatch sampling between selection and mutation, and this platform's evaluate measures a declared split whole -- there is no instance subset to ask for, so the step GEPA would place here has no counterpart. rollout therefore measures the whole dev split (4 target colours), which makes GEPA's 'minibatch then full set' one set measured twice at two prices."
+      },
+      "change": [
+        {
+          "name": "reflect_mutate",
+          "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate",
+          "inputs": [
+            "parent",
+            "evidence"
+          ],
+          "outputs": [
+            "candidate",
+            "mutation"
+          ],
+          "options": {
+            "file": "design.py",
+            "metric": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "instance_objective": "minimize"
+          }
+        }
+      ],
+      "change->experiment": [
+        {
+          "name": "accept_child",
+          "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child",
+          "inputs": [
+            "candidate",
+            "evidence"
+          ],
+          "outputs": [
+            "validation"
+          ],
+          "options": {
+            "file": "design.py",
+            "metric": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "instance_objective": "minimize",
+            "probe_child": true,
+            "refuse_dominated": false
+          }
+        }
+      ],
+      "experiment": {
+        "framework": "GEPA's 'evaluate on the full validation set' is the one evaluation that decides, and on this platform that is the framework's billed gate. It is a step name in GEPA and an operation in neither framework."
+      },
+      "experiment->observe": [
+        {
+          "name": "pool_update",
+          "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update",
+          "inputs": [
+            "gate",
+            "candidate",
+            "mutation",
+            "validation"
+          ],
+          "outputs": [
+            "pool",
+            "verdict"
+          ],
+          "options": {
+            "file": "design.py",
+            "metric": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "instance_objective": "minimize"
+          }
+        }
+      ]
+    }
+  }
+}

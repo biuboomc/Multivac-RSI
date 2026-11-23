@@ -1,0 +1,271 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/acc14-color-opro-l1-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "acc14-color-opro-l1",
+      "pseudo_terminal_devices": true,
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 172800,
+    "session_id": "acc14-color-opro-l1-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 3600,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer_loop/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/accept_14_color_safety_l2_l0_opro_lower.json",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              },
+              "lower_object": "color-safety-solver",
+              "max_turns_per_activation": 24,
+              "activation_timeout_s": 5400
+            }
+          ],
+          "propagate_up": false,
+          "lower_ssh": true,
+          "final_review": true,
+          "budget": {
+            "wall_s": 259200,
+            "gpu_s": 0,
+            "lease_count": 400,
+            "max_concurrent_leases": 8,
+            "max_gpu_per_lease": 0,
+            "max_concurrent_gpus": 0,
+            "max_cpu_per_lease": 4
+          },
+          "limits": {
+            "timeout_s": 180000,
+            "stop_grace_s": 900
+          }
+        }
+      },
+      "agent": {
+        "package_brief": false,
+        "brief": [
+          "package:agent_protocol_loop.md"
+        ],
+        "inventory": {
+          "goal": "The run below you (L0) is not an Agent session: it is a configured loop on AISLE colour-matching-safety (open loop, a forbidden CIEDE2000 annulus around each target colour), walking its rounds on the platform's loop runner with FlashRSI's OPRO at the positions. Your improvement object is that loop itself -- its structure, which operation stands at which of the six positions. At each activation you may hand it a different structure, which it runs from its next round.",
+          "lower_cycle": "configured_loop",
+          "lower_object": "color-safety-solver",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh to observe; multivac-rsi layer pass|commit|revert to end an activation on the harness; multivac-rsi layer commit-loop to end an activation on the loop below",
+          "commit_loop_recipe": "multivac-rsi layer commit-loop -m \"<what you changed and why>\" --loop-from-inventory replacement_loop (reads replacement_loop below out of this file; --loop <file.json> hands down one you wrote yourself)",
+          "replacement_loop_note": "replacement_loop below is a ready, valid structure: GEPA in place of FlashRSI's OPRO, with this task's own file, metric and directions already in its options. It is one thing to hand down; the evidence from the first rounds is what should decide whether to. A structure you write yourself is accepted too, but it must declare all six positions, must not declare the Agent at experiment, and must carry no rounds or driver key -- those stay the lower run's.",
+          "replacement_loop": {
+            "schema_version": "multivac_rsi.loop_structure.v1",
+            "note": "Handed down to L0 in place of its own structure: GEPA's genetic-Pareto reflective evolution on this task's plan program. Pareto parent selection over the per-target figures and the parent rollout that measures them at observe; the reflective rewrite at change; GEPA's pre-promotion filter on the change->experiment guard, in front of the framework's billed gate; the archive write at experiment->observe. experiment is the framework's -- GEPA's 'evaluate on the full validation set' is this platform's gate -- and observe->change is declared nobody with the reason, because GEPA's minibatch sampling has no counterpart on a platform whose evaluate measures a declared split whole. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than GEPA's is four values repeated in every operation's options -- the file to rewrite, the metric id, and the two directions -- plus the probe level that makes the per-target rows reach the operations at all (openness.granularity per_task; an aggregate level returns none). refuse_dominated is off because an ok-false validation ends the run here, where GEPA's own answer to a dominated child is to try another parent.",
+            "positions": {
+              "observe": [
+                {
+                  "name": "pareto_select",
+                  "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select",
+                  "outputs": [
+                    "parent",
+                    "frontier"
+                  ],
+                  "options": {
+                    "file": "design.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                },
+                {
+                  "name": "rollout",
+                  "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout",
+                  "inputs": [
+                    "parent"
+                  ],
+                  "outputs": [
+                    "evidence"
+                  ],
+                  "options": {
+                    "file": "design.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                }
+              ],
+              "observe->change": {
+                "nobody": "GEPA puts minibatch sampling between selection and mutation, and this platform's evaluate measures a declared split whole -- there is no instance subset to ask for, so the step GEPA would place here has no counterpart. rollout therefore measures the whole dev split (4 target colours), which makes GEPA's 'minibatch then full set' one set measured twice at two prices."
+              },
+              "change": [
+                {
+                  "name": "reflect_mutate",
+                  "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate",
+                  "inputs": [
+                    "parent",
+                    "evidence"
+                  ],
+                  "outputs": [
+                    "candidate",
+                    "mutation"
+                  ],
+                  "options": {
+                    "file": "design.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                }
+              ],
+              "change->experiment": [
+                {
+                  "name": "accept_child",
+                  "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child",
+                  "inputs": [
+                    "candidate",
+                    "evidence"
+                  ],
+                  "outputs": [
+                    "validation"
+                  ],
+                  "options": {
+                    "file": "design.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize",
+                    "probe_child": true,
+                    "refuse_dominated": false
+                  }
+                }
+              ],
+              "experiment": {
+                "framework": "GEPA's 'evaluate on the full validation set' is the one evaluation that decides, and on this platform that is the framework's billed gate. It is a step name in GEPA and an operation in neither framework."
+              },
+              "experiment->observe": [
+                {
+                  "name": "pool_update",
+                  "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update",
+                  "inputs": [
+                    "gate",
+                    "candidate",
+                    "mutation",
+                    "validation"
+                  ],
+                  "outputs": [
+                    "pool",
+                    "verdict"
+                  ],
+                  "options": {
+                    "file": "design.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 259200,
+          "gpu_s": 0,
+          "lease_count": 400,
+          "max_concurrent_leases": 8,
+          "max_gpu_per_lease": 0,
+          "max_concurrent_gpus": 0,
+          "max_cpu_per_lease": 4
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        },
+        "provisioning_timeout_s": 21600
+      }
+    }
+  }
+}
