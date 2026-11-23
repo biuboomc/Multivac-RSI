@@ -699,8 +699,13 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
         stray = [path for path in selected[name] if "/val_" not in path]
         assert not stray, (name, stray)
     for name in sorted(validation_and_acceptance):
+        # `smoke_accept_*` is the acceptance matrix too: the same run at two
+        # submissions, prefixed so it can be stripped once the smoke is over.
+        # It is named separately rather than loosened to a substring, so
+        # stripping those files reverts exactly this clause.
         stray = [path for path in selected[name]
-                 if "/val_" not in path and "/accept_" not in path]
+                 if "/val_" not in path and "/accept_" not in path
+                 and "/smoke_accept_" not in path]
         assert not stray, (name, stray)
     # Each allowance is held to something really there: an allowance for
     # something absent would be a licence waiting for whatever turns up. That

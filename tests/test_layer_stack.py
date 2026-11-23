@@ -35,6 +35,13 @@ DECLARATION_DIGESTS = {
     "accept_02_tasr26_layer2_gemini_opencode.json": "3f237e4e",
     "accept_03_tasr26_layer2_gpt_codex.json": "3f237e4e",
     "accept_04_tasr26_layer2_sonnet_claudecode.json": "3f237e4e",
+    # The acceptance matrix's smoke variants: the same four runs at two
+    # submissions, so the same declaration. Stripped when the smoke is over --
+    # these four lines and the one in test_harness_registry go with them.
+    "smoke_accept_01_tasr26_layer2_deepseek_dsh.json": "3f237e4e",
+    "smoke_accept_02_tasr26_layer2_gemini_opencode.json": "3f237e4e",
+    "smoke_accept_03_tasr26_layer2_gpt_codex.json": "3f237e4e",
+    "smoke_accept_04_tasr26_layer2_sonnet_claudecode.json": "3f237e4e",
     "framing_budget_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
     "framing_fewshots_p006_labs_100.json": "3f237e4e",
     "framing_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
