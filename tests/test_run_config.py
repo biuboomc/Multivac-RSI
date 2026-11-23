@@ -828,3 +828,50 @@ def test_a_layered_childs_carved_budget_is_not_held_to_its_package(tmp_path):
         assert 'task package allows' not in str(error)
     except Exception:
         pass
+
+
+class _AgentReached(Exception):
+    """Raised by the stubbed Agent process: startup finished and let it run."""
+
+
+def test_a_packages_tracked_service_execution_is_refused_with_what_the_backend_lacks(tmp_path, monkeypatch):
+    """The startup refusal has to say which role and what the backend lacks.
+
+    That a package asking for tracked commands is refused before anything is
+    leased is older than this test: ``Host.create`` checks both roles against
+    the backend as it builds (host.py:126-133). What it does not do is say
+    anything an operator can act on -- not the role, not the backend, not what
+    is missing -- and it duplicates the check that
+    ``ServiceExecutionPolicy.validate_backend`` exists to perform, so the two
+    can drift apart. This pins the diagnosis on the launch path.
+
+    Both launches below are the same run on the same ``local-process`` backend
+    (``tracked_executions=False``, no ``begin_execution``); the only difference
+    is the package task spec. So the second launch proves the refusal comes
+    from the declared mode and not from anything around it, and the first
+    proves a package that declares no mode still reaches its Agent.
+    """
+    from dataclasses import replace
+    path, raw = setup_config(tmp_path)
+
+    def reached(host, spec):
+        raise _AgentReached("the Agent process was started")
+
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", reached)
+    with pytest.raises(_AgentReached):
+        run_from_config(RunConfig.load(path))
+
+    task = make_task(strict=False, train_gpu=0)
+    replace(task, extra={**task.extra, "service_execution": {"train": {"mode": "tracked"}}}).save(
+        tmp_path / "package" / "task.json")
+    raw["run_dir"] = "run-tracked"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError) as refusal:
+        run_from_config(RunConfig.load(path))
+    message = str(refusal.value)
+    # Which task, which role, what the backend is, what it lacks, and the
+    # cause an operator can act on.
+    assert "service_execution.train" in message and "tracked" in message
+    assert "local-process" in message and "tracked_executions=False" in message
+    assert "begin_execution" in message and "enable_sshd" in message
+    assert "task " + make_task(strict=False, train_gpu=0).task_id + " declares" in message

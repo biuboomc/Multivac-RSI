@@ -51,13 +51,24 @@ class ServiceExecutionPolicy:
         if self.mode=='tracked':compute.require_tracked_execution()
 
     def validate_backend(self,backend):
-        """Trusted startup negotiation before any worker or command request."""
-        if self.mode=='tracked':
-            caps=backend.capabilities()
-            if caps.tracked_executions is not True or any(not callable(getattr(backend,name,None))
-                for name in ('begin_execution','lookup_execution','observe_execution','cancel_execution')):
-                raise ValueError('configured tracked execution requires backend original command identities')
+        """Trusted startup negotiation before any worker or command request.
 
+        The refusal names what is missing. An operator reading it has to know
+        which of the two reasons applies -- the backend does not declare the
+        capability, or it declares it and does not implement the four calls --
+        because the first is usually one option away (the rjob backend
+        declares ``tracked_executions`` only when it is built with
+        ``enable_sshd`` true) and the second is not configuration at all.
+        """
+        if self.mode!='tracked':return
+        caps=backend.capabilities()
+        missing=tuple(name for name in ('begin_execution','lookup_execution','observe_execution','cancel_execution')
+                      if not callable(getattr(backend,name,None)))
+        if caps.tracked_executions is not True or missing:
+            raise ValueError('configured tracked execution requires backend original command identities: backend '
+                +str(getattr(caps,'name','?'))+' declares tracked_executions='+repr(caps.tracked_executions)
+                +(' and does not implement '+', '.join(missing) if missing else '')
+                +' (the rjob backend declares the capability only when it is built with enable_sshd true)')
     def execute(self,compute,lease,argv,timeout_s,env=None,*,request_id='service-command'):
         if self.mode=='sync':return compute.exec(lease,argv,timeout_s=timeout_s,env=env)
         self.preflight(compute)
@@ -80,3 +91,30 @@ class ServiceExecutionPolicy:
             if observation.state=='failed':raise ServiceExecutionFailed('tracked command infrastructure failed')
             if observation.state=='cancelled':raise ServiceExecutionCancelled('tracked command was cancelled')
             time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))
+
+
+def validate_task_service_execution(task,backend):
+    """Refuse a task package's tracked mode with the diagnosis, at startup.
+
+    ``Host.create`` already refuses an impossible pairing as it builds, before
+    anything is leased (host.py:126-133), but it says only that a configured
+    service requires a tracked execution backend: not which role asked, not
+    which backend answered, not what the backend lacks. It also repeats the
+    check rather than asking the policy, so the two can drift.
+
+    This is the same question asked where the operator can still act on the
+    answer, and it is the policy that answers it. The eventual shape is for
+    ``Host.create`` to call this too instead of keeping its own copy; that
+    file belongs to another lane right now, so its copy stays as the backstop
+    for callers that build a Host directly.
+    """
+    for role in ('train','infer'):
+        policy=ServiceExecutionPolicy.from_task(task,role)
+        if policy.mode!='tracked':continue
+        try:policy.validate_backend(backend)
+        except ValueError as error:
+            raise ValueError('task '+str(getattr(task,'task_id','') or '?')+' declares service_execution.'
+                +role+' mode tracked, and this run cannot carry it: '+str(error)+'. Refused here rather than '
+                'by the first '+role+' command, which runs after the Agent has worked and the lease is paid for')\
+                from None
+
