@@ -205,7 +205,9 @@
           "mode": "attempts",
           "min_attempts": 30,
           "max_attempts": 30
-        }
+        },
+        "final_reserve_s": 18000,
+        "unselected_fallback": "best_scored"
       },
       "improvement_objects": {
         "color-safety-solver": "workspace:",
@@ -246,6 +248,9 @@
     "rounds": "until_stop",
     "reference_timeout_s": 7200,
     "gate_timeout_s": 7200,
+    "deadline": {
+      "remaining_wall_s": 18000
+    },
     "driver": {
       "kind": "openai_compatible",
       "base_url": "{site:llm_gateway}",
