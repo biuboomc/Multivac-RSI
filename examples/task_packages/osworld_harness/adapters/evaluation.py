@@ -183,9 +183,20 @@ def task_outcome(result: TaskResult) -> str:
     loop's deadline or the Host's exec bound) or failed otherwise (VM attach,
     task setup, a container command, an unreadable loop result). OSWorld has no
     separate "no answer": a task is checked on whatever state the Agent left.
+
+    Except a task that ended in an error before the Agent took a single step.
+    The loop still scores its VM, but that VM is in the task's own starting
+    state, so the score measures nothing the Agent did. In the acceptance
+    smoke of 2026-11-23 ten tasks each had their first model request refused
+    (``error: model_request_failed``, ``steps: 0``, ``score: 0.0``,
+    ``scored: true``) and the round read as ten measured zeros. Such a task is
+    an ``error`` -- or a ``timeout`` when that is what ended it. The receipt's
+    metrics are unchanged.
     """
     from multivac_rsi import outcome_classes
 
+    if result.error is not None and result.steps == 0:
+        return outcome_classes.TIMEOUT if result.timed_out else outcome_classes.ERROR
     if result.scored:
         return outcome_classes.SCORED
     return outcome_classes.TIMEOUT if result.timed_out else outcome_classes.ERROR
