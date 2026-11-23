@@ -26,6 +26,13 @@ def test_the_audit_example_no_longer_leaves_the_token():
     ("authorization: bearer " + BODY, BODY),
     ("Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ=", "dXNlcjpwYXNzd29yZDEyMzQ="),
     ("got 401 for bearer " + BODY + " from the gateway", BODY),
+    # The review's shapes (prereg 1.3): a key=value slot took the word Bearer as its value.
+    ("authorization=Bearer " + BODY + " rest", BODY),
+    ("token: Bearer " + BODY, BODY),
+    ("token=Bearer " + BODY, BODY),
+    ("Authorization: Basic " + BODY, BODY),
+    ("Bearer abc:DEF123456789", "DEF123456789"),
+    ("Bearer " + BODY[:10] + ":" + BODY[10:], BODY[10:]),
     ("x-api-key: " + BODY, BODY),
     ("X-Api-Key: " + BODY, BODY),
     ("curl -H 'x-api-key: " + BODY + "' https://api.example.invalid/v1", BODY),
@@ -82,3 +89,12 @@ def test_the_monitor_hides_a_bare_bearer_token_too(tmp_path):
     row = journal.load()[-1]
     assert BODY not in row["error"]
     assert row["error"].endswith("is expired for task-3")
+
+
+def test_the_monitor_and_provider_share_the_scheme_rule(tmp_path):
+    # The Monitor's rows go through the same function.
+    from multivac_rsi.provider_errors import redact_credentials
+    assert BODY not in redact_credentials("authorization=Bearer " + BODY)
+    journal = TrajectoryJournal(tmp_path / "monitor_trajectory.jsonl", render_md=False)
+    journal.append("lease.exec", command="curl -H authorization=Bearer " + BODY + " https://api.example.invalid")
+    assert BODY not in journal.path.read_text(encoding="utf-8")

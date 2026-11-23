@@ -10,13 +10,16 @@ from typing import Any, Callable, TypeVar
 
 _STATUS_RE = re.compile(r"\b(?:status(?:[_ ]code)?|http)\s*[:= ]\s*(\d{3})\b", re.I)
 #: Three shapes :func:`multivac_rsi.redaction.shown` leaves on purpose and a
-#: provider's text needs hidden: a ``Bearer`` token with no header name before
-#: it, a URL's ``key=`` query parameter (``shown`` reads a bare lower-case
+#: provider's text needs hidden: a ``Bearer`` or ``Basic`` credential wherever
+#: it stands (``:`` included, ``abc:DEF...``), taken before ``shown`` runs --
+#: its assignment rule reads ``authorization=Bearer <token>`` as a slot whose
+#: value is the word ``Bearer`` and masked only that, leaving the token after
+#: it, which is how the rule this replaced leaked too -- a URL's ``key=`` query parameter (``shown`` reads a bare lower-case
 #: ``key`` as an ordinary keyword argument), and an ``sk-`` word of at least
 #: eight more characters (the published shape wants twenty and a digit; an
 #: error from a test double or a proxy may carry a shorter one). Each needs an
 #: edge before it, so ``risk-adjusted``, ``Bearer of`` and ``sk-learn`` stay.
-_BARE_BEARER = re.compile(r"(?i)(?<![A-Za-z0-9_\-])(bearer[ \t]+)(?!\[REDACTED\])[A-Za-z0-9._~+/=\-]{16,}")
+_SCHEME_TOKEN = re.compile(r"(?i)(?<![A-Za-z0-9_\-])((?:bearer|basic)[ \t]+)(?!\[REDACTED\])[A-Za-z0-9._~+/=:\-]{16,}")
 _QUERY_KEY = re.compile(r"(?i)([?&]key=)(?!\[REDACTED\])[^&#\s\"'<>]{6,}")
 _SHORT_SK = re.compile(r"(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9_\-]{8,}")
 #: A text longer than this is redacted by value whole, then only its last
@@ -103,12 +106,17 @@ def redact_credentials(value: object, *, limit: int | None = None) -> str:
     key blocks, credentials of a published shape, the value of a slot whose
     name says it holds one (``Authorization: Bearer ...``, ``x-api-key: ...``,
     ``"api_key": "..."``, ``password: ...``, ``?api_key=...``) and private
-    addresses -- then :data:`_BARE_BEARER`, :data:`_QUERY_KEY` and
-    :data:`_SHORT_SK`. ``limit`` is ``shown``'s: the answer is at most that long.
+    addresses -- around :data:`_SCHEME_TOKEN` (before ``shown``, and after it
+    for what its cut leaves), then :data:`_QUERY_KEY` and :data:`_SHORT_SK`.
+    ``limit`` is ``shown``'s: the answer is at most that long.
     """
     from multivac_rsi import redaction
-    text = redaction.shown(str(value or ""), limit=limit)
-    text = _BARE_BEARER.sub(lambda match: match.group(1) + "[REDACTED]", text)
+
+    def scheme(match):
+        return match.group(1) + "[REDACTED]"
+    text = _SCHEME_TOKEN.sub(scheme, str(value or ""))
+    text = redaction.shown(text, limit=limit)
+    text = _SCHEME_TOKEN.sub(scheme, text)
     text = _QUERY_KEY.sub(lambda match: match.group(1) + "[REDACTED]", text)
     return _SHORT_SK.sub("[REDACTED]", text)
 
