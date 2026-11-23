@@ -105,6 +105,55 @@ def lower_run_preview(base_config, base_patch=None) -> dict:
     return apply_overlays(raw, lower_run_overlay(base_patch))
 
 
+def _no_lower_harness() -> ValueError:
+    """One wording for the refusal, raised from the two readings of a lower run."""
+    return ValueError("the base task config or base_patch must name agent.harness_profile, the harness "
+                      "L1 improves -- or, for a lower run that iterates on itself, "
+                      "self_iteration.initial.harness with scope outer_rsi_agent")
+
+
+def lower_agent_harness(config) -> Path:
+    """The directory holding the harness a layer above ``config`` edits.
+
+    A layer hands a new harness down each round, and the lower Agent reads it
+    from one directory -- the profile seeded before that Agent's first turn. So
+    the layer needs the same directory the lower run seeds its profile from,
+    which is ``RunConfig.seeded_harness_profile``: ``agent.harness_profile``, or
+    the generation harness of a run that iterates on itself.
+
+    Requiring ``agent.harness_profile`` by name left a self-iteration lower run
+    with no spelling that worked, which is why the first two configurations to
+    put a layer over one (the pKa acceptance runs) could not be written:
+    writing the field was refused by ``RunConfig.check`` -- it and the
+    self-iteration harness both select the Agent harness -- and leaving it out
+    was refused here. That pair of rules is kept; what changes is that this
+    reads the field the lower run is allowed to have.
+
+    ``generations > 1`` is refused, for either subject. Each generation of a
+    chain is a complete run (``run_config._run_generations`` calls
+    ``_run_from_config`` per slot), so each leases its own worker and seeds its
+    own Agent from its own generation harness (``_on_ready`` ->
+    ``self_iteration.seed_harness``). A harness this layer installed during one
+    generation is therefore not what the next generation's Agent reads: with
+    ``subject: harness`` the next generation is seeded with what the chain
+    promoted, and with ``driver_weights`` it is seeded again with the initial
+    harness. Either way the layer's work is silently dropped at a generation
+    boundary, which is worse than a refusal.
+    """
+    harness = config.seeded_harness_profile
+    if harness is None:
+        raise _no_lower_harness()
+    section = config.self_iteration["section"] if config.self_iteration else None
+    generations = int((section or {}).get("generations") or 1)
+    if generations > 1:
+        raise ValueError("a layer cannot sit above a self-iteration run of %d generations: each generation "
+                         "is a run of its own and seeds its Agent from its own generation harness, so the "
+                         "harness this layer installs is dropped at the next generation boundary. Set "
+                         "self_iteration.generations to 1, or run the layers without self-iteration below "
+                         "them" % generations)
+    return Path(harness)
+
+
 def lower_run_overlay(base_patch=None) -> list:
     """``base_patch`` as merge patches, with any item that names a file read from it.
 
@@ -448,17 +497,35 @@ class LayerEvaluation:
 
     def _lower(self, host):
         """(source, patches, initial harness, lower is a layer) of this run's lower layer."""
-        from multivac_rsi.run_config import RunConfig
+        from multivac_rsi.run_config import RunConfig, load_resolved_lower
         if self.index == 1:
             if isinstance(self.base_config, dict):
+                # The bound shape a launch produces, read as it always was while
+                # it names the field. Only a lower run that names none is loaded
+                # as a configuration, because the other place its Agent harness
+                # can be -- the resolved generation of a run that iterates on
+                # itself -- is not a key anyone can read off the mapping. Read
+                # cheaply first so every configuration that does name the field
+                # reaches the coordinator exactly as before, validated once by
+                # the start that follows rather than twice.
                 from multivac_rsi.child_runs import apply_overlays
-                harness = (apply_overlays(self.base_config, self.base_patch).get("agent") or {}).get("harness_profile")
-                harness = Path(harness) if isinstance(harness, str) and Path(harness).is_absolute() else None
+                merged = apply_overlays(self.base_config, self.base_patch)
+                named = (merged.get("agent") or {}).get("harness_profile")
+                harness = Path(named) if isinstance(named, str) and Path(named).is_absolute() else None
+                if harness is None:
+                    try:
+                        lower, _unresolved = load_resolved_lower(merged)
+                    except (ValueError, KeyError, TypeError, OSError):
+                        # A lower run that does not load as a configuration
+                        # names no generation harness either, and the start
+                        # that follows reports why it does not load far better
+                        # than this reading could.
+                        lower = None
+                    if lower is None:
+                        raise _no_lower_harness()
+                    harness = lower_agent_harness(lower)
             else:
-                harness = RunConfig.load(self.base_config, overlay=self.base_patch).harness_profile
-            if harness is None:
-                raise ValueError("the base task config or base_patch must name agent.harness_profile, "
-                                 "the harness L1 improves")
+                harness = lower_agent_harness(RunConfig.load(self.base_config, overlay=self.base_patch))
             return self.base_config, self._with_placement(host), harness, False
         from multivac_rsi.config_snapshot import thaw_json
         config = host.run_config

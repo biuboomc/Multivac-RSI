@@ -752,6 +752,29 @@ class ChildRunService:
             budget["wall_s"] = bound
         return budget
 
+    def _harness_binding(self, source, overlay: list, frozen: Path) -> dict:
+        """The patch pointing this child's Agent harness profile at the frozen copy.
+
+        Which field that is belongs to the child's own configuration, so it is
+        asked of the configuration the author wrote, before this binding is
+        added to it: a run that iterates on itself seeds its Agent from its
+        generation harness and is refused if ``agent.harness_profile`` is set
+        beside it. Binding the wrong field rejected the child configuration the
+        platform had just assembled -- the first two runs to put a layer over a
+        self-iteration run could not start at all.
+
+        A configuration that does not load is bound the usual way and left to
+        the check below, which reports why far better than this would -- as is
+        a configuration object that cannot answer the question at all, which is
+        what a test double here is.
+        """
+        try:
+            config = self._RunConfig.load(source, overlay=overlay)
+        except (ValueError, KeyError, TypeError, OSError):
+            return {"agent": {"harness_profile": str(frozen)}}
+        ask = getattr(config, "harness_overlay", None)
+        return ask(frozen) if callable(ask) else {"agent": {"harness_profile": str(frozen)}}
+
     # ---- lifecycle
     def start(self, *, purpose: str, harness: Path, name: str | None = None,
               extra_patch=None) -> str:
@@ -777,16 +800,22 @@ class ChildRunService:
             control = {"child_id": child_id, "purpose": purpose, "socket": str(folder / "control.sock"),
                        "parent_pid": os.getpid(), "ssh": self.limits.ssh}
             platform = {"run_dir": str(root / "run"), "child_control": control,
-                        "agent": {"harness_profile": str(frozen), "session_id": "child-" + child_id}}
+                        "agent": {"session_id": "child-" + child_id}}
             budget = self._bounded_budget()
             if budget:
                 platform["task_setup"] = {"options": {"overrides": {"budget": budget}}}
             # The config author's patches, then this platform binding.
-            overlay = [*self.patches, *overlay_list(extra_patch or [], "extra patch"), platform]
+            author = [*self.patches, *overlay_list(extra_patch or [], "extra patch")]
             source = self.source_path
             if source is None:
                 source = root / "source.json"
                 source.write_text(json.dumps(self.source_raw, indent=2) + "\n", encoding="utf-8")
+            # Decided on the configuration this start will check, platform
+            # binding included but for the harness itself: the platform layer
+            # supplies the child's run_dir and control, and a decision taken
+            # without them would fall back for a configuration that is fine.
+            platform = merge_overlay(platform, self._harness_binding(source, [*author, platform], frozen))
+            overlay = [*author, platform]
             (root / "overlay.json").write_text(json.dumps(overlay, indent=2) + "\n", encoding="utf-8")
             try:
                 self._RunConfig.load(source, overlay=overlay).check()

@@ -562,6 +562,60 @@ class RunConfig:
         agent = thaw_json(self.agent)
         return foreign_engine_settings(AgentProcessSpec.from_mapping(agent).harness, agent.get("env") or {})
 
+    @property
+    def seeded_harness_profile(self) -> Path | None:
+        """The directory this run's Agent harness profile is installed from.
+
+        Two configuration fields install it, and :meth:`check` refuses the pair:
+        ``agent.harness_profile``, and -- when this run iterates on itself with a
+        generation harness the outer RSI Agent owns -- that generation harness.
+        One accessor, because both end up in one place (the Agent workspace's
+        ``harness/<engine>/profile``, through ``self_iteration.install_harness``),
+        and a reader that knows only the first cannot see the Agent harness of a
+        self-iteration run at all.
+
+        Read from the resolved generation rather than from
+        ``self_iteration.initial.harness``, because the resolved generation is
+        what ``seed_harness`` installs: a run that starts from a parent
+        generation is seeded with the harness that parent promoted, and the
+        initial one is then not what its Agent reads.
+        """
+        if self.harness_profile is not None:
+            return self.harness_profile
+        if not self.self_iteration:
+            return None
+        harness = self.self_iteration["state"]["generation"].get("harness")
+        if harness is None or harness.get("scope") != "outer_rsi_agent":
+            # A target-Agent harness belongs to the benchmark's evaluator; no
+            # profile is installed for this run's own Agent from it.
+            return None
+        return Path(harness["path"])
+
+    def harness_overlay(self, harness: Path) -> dict:
+        """A merge patch making this run seed its Agent harness profile from ``harness``.
+
+        The mirror of :attr:`seeded_harness_profile`, and the reason the two are
+        written beside each other: one says where this run's Agent harness comes
+        from, the other points it somewhere else, and a layer needs both -- it
+        freezes a copy of the harness it hands down
+        (``ChildRunService.start``) and binds the child run to that copy.
+
+        Binding the usual field is refused rather than ignored for a run that
+        iterates on itself: ``check`` does not allow ``agent.harness_profile``
+        beside a self-iteration harness, so the child configuration the platform
+        itself assembled was rejected before the child started. Written as the
+        full descriptor rather than the string shorthand, so the scope and
+        runtime this run declared survive the patch, and the lineage records the
+        harness this generation actually ran under.
+        """
+        if self.harness_profile is None and self.self_iteration:
+            generation = self.self_iteration["state"]["generation"].get("harness")
+            if generation is not None and generation.get("scope") == "outer_rsi_agent":
+                return {"self_iteration": {"initial": {"harness": {
+                    "path": str(harness), "scope": generation["scope"],
+                    "runtime": generation["runtime"]}}}}
+        return {"agent": {"harness_profile": str(harness)}}
+
     def check(self, *, as_lower_run: bool = False):
         from multivac_rsi.compute.backends import available
         from multivac_rsi.task_package import load_task_package
@@ -979,9 +1033,8 @@ class RunConfig:
             raise ValueError("a layer's lower run is itself layered more than %d configurations deep; "
                              "a base_config that leads back to itself reads like this"
                              % LOWER_RUN_DEPTH)
-        import tempfile
-
-        from multivac_rsi.task_evaluations.layer import lower_run_overlay, lower_run_preview
+        from multivac_rsi.task_evaluations.layer import (lower_agent_harness, lower_run_overlay,
+                                                        lower_run_preview)
         lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
         receipt = _layer_receipt(self, settings, lower)
         if findings is not None:
@@ -1005,15 +1058,24 @@ class RunConfig:
             # rather than loaded against a directory that is not its own, since
             # a path resolved against the wrong directory refuses for a reason
             # that is not there.
-            unresolved = _paths_needing_a_directory(lower)
-            if unresolved:
+            config, unresolved = load_resolved_lower(lower)
+            if config is None:
                 receipt["lower"]["checked"] = "resolved only: " + ", ".join(unresolved) + " is relative"
                 return
-            with tempfile.TemporaryDirectory(prefix="rsi-lower-check-") as room:
-                written = Path(room) / "lower.json"
-                written.write_text(json.dumps(lower), encoding="utf-8")
-                config = RunConfig.load(written)
         try:
+            # Whether the layer can find the harness it edits was asked only
+            # when the layer bound its lower run, ten minutes into a launch. A
+            # lower run that iterates on itself passed this check and was
+            # refused there, for a field it is not allowed to carry.
+            #
+            # Asked here of a self-iteration lower run only. A plain one that
+            # names no harness is still refused at bind and not here: 27 shipped
+            # layered configurations and six tests name their lower run without
+            # one, so asking it of them is a change of its own -- worth making,
+            # and not inside this fix.
+            if (len(settings.get("layers") or []) == 1 and not _is_layered(lower)
+                    and config.self_iteration):
+                lower_agent_harness(config)
             config.check_plugins(lower_depth=lower_depth + 1)
         except Exception as error:
             # One prefix for every refusal, the wording ``_check_layer_lower_runs``
@@ -1831,6 +1893,35 @@ _DIRECTORY_PATHS = (("package",), ("run_dir",), ("framework_images",),
                     ("agent", "harness_profile"), ("artifact_object_store",))
 
 
+def load_resolved_lower(lower: Mapping):
+    """A layer's resolved lower run as a configuration, or (None, the paths that stop it).
+
+    One loader, because the check and the layer itself both have to read the
+    lower run, and reading it two ways is how a configuration came to pass the
+    check and be refused at bind. A bound configuration carries absolute paths
+    and loads from anywhere; one that does not is left unloaded rather than
+    resolved against a directory that is not its own, since a path resolved
+    against the wrong directory refuses for a reason that is not there.
+    """
+    import tempfile
+    unresolved = _paths_needing_a_directory(lower)
+    if unresolved:
+        return None, unresolved
+    with tempfile.TemporaryDirectory(prefix="rsi-lower-check-") as room:
+        written = Path(room) / "lower.json"
+        written.write_text(json.dumps(lower), encoding="utf-8")
+        return RunConfig.load(written), []
+
+
+def _is_layered(raw: Mapping) -> bool:
+    """Whether this configuration's own evaluation is a layer."""
+    if not isinstance(raw, Mapping):
+        return False
+    options = (raw.get("task_setup") or {}).get("options") or {}
+    evaluation = options.get("evaluation") if isinstance(options.get("evaluation"), Mapping) else None
+    return bool(evaluation and evaluation.get("plugin") == "layer")
+
+
 def _paths_needing_a_directory(raw: Mapping) -> list[str]:
     """The paths in ``raw`` that are relative, so only its own directory reads them."""
     found = []
@@ -2309,8 +2400,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             from multivac_rsi.child_runs import ChildControlServer
             if config.child_control["purpose"] == "layer":
                 from multivac_rsi.layer_link import AgentProfile, BaseLayerAction, LayerLink
+                # Seeded from wherever this run's profile comes from. The
+                # profile replaces the files it was seeded with and leaves the
+                # rest alone, so one seeded from nothing -- a self-iteration run
+                # names no agent.harness_profile -- would keep a file that the
+                # harness the layer above installs next does not have.
                 host.layer_link = LayerLink(host, AgentProfile(host, config.agent.get("harness", "dsh"),
-                                                               config.harness_profile))
+                                                               config.seeded_harness_profile))
                 if not getattr(getattr(setup, "plugin", None), "is_layer", False):
                     # The base task run: its rounds are the stack's boundaries.
                     host.layer_link.index = 0
