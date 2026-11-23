@@ -1228,3 +1228,62 @@ def test_codex_continues_one_session_across_turns_by_default(tmp_path: Path, mon
     other.run_turn("first", session_id="s")
     other.run_turn("continue", session_id="s")
     assert "--ephemeral" in calls[0] and "resume" not in calls[1]
+
+
+# ------------------------------------ one engine's allowance knob is only its own
+def test_an_allowance_in_another_engines_namespace_is_not_read(monkeypatch):
+    """`DSH_MAX_TOKENS` was read first whichever engine ran, and `RSI_PI_MAX_TOKENS` next.
+
+    Options for each engine live in its own namespace and an engine reads only
+    its own -- except here. A run that set DSH's allowance and then selected
+    Codex, OpenCode, Pi or claude-code had that engine's allowance decided by a
+    knob belonging to a different engine, with nothing saying so.
+    """
+    from multivac_rsi.generation_limits import DEFAULT_MAX_TOKENS, resolve_max_tokens
+
+    # The behaviour first, and in the signature callers already use: with no
+    # engine named anywhere, DSH's knob decided the allowance regardless.
+    assert resolve_max_tokens(env={"DSH_MAX_TOKENS": "4096", "RSI_MAX_TOKENS": "65536"}) == 65_536
+
+    both = {"DSH_MAX_TOKENS": "4096", "RSI_PI_MAX_TOKENS": "8192", "RSI_MAX_TOKENS": "65536"}
+    for engine in ("codex", "opencode", "claude-code"):
+        assert resolve_max_tokens(env=both, harness=engine) == 65_536
+    # Each engine's own name still wins, for that engine only.
+    assert resolve_max_tokens(env=both, harness="dsh") == 4096
+    assert resolve_max_tokens(env=both, harness="pi") == 8192
+
+    # Named nowhere: no engine namespace is read, which is the reading that
+    # cannot carry one engine's knob into another's session.
+    assert resolve_max_tokens(env={"DSH_MAX_TOKENS": "4096"}) == DEFAULT_MAX_TOKENS
+    assert resolve_max_tokens(env={"RSI_PI_MAX_TOKENS": "4096"}) == DEFAULT_MAX_TOKENS
+
+
+def test_the_selected_engine_is_read_from_the_environment_when_a_caller_says_nothing(monkeypatch):
+    """``runner.main`` takes ``--harness`` defaulting to RSI_HARNESS, and the images set it."""
+    from multivac_rsi.generation_limits import HARNESS_ENV, resolve_max_tokens
+
+    env = {HARNESS_ENV: "dsh", "DSH_MAX_TOKENS": "4096", "RSI_MAX_TOKENS": "65536"}
+    assert resolve_max_tokens(env=env) == 4096
+    assert resolve_max_tokens(env={**env, HARNESS_ENV: "Codex"}) == 65_536   # case and all
+    # An explicit name wins over the environment, so a call site can be exact.
+    assert resolve_max_tokens(env=env, harness="codex") == 65_536
+
+    monkeypatch.setenv(HARNESS_ENV, "pi")
+    monkeypatch.setenv("RSI_PI_MAX_TOKENS", "2048")
+    monkeypatch.setenv("RSI_MAX_TOKENS", "65536")
+    monkeypatch.setenv("DSH_MAX_TOKENS", "4096")
+    assert resolve_max_tokens() == 2048                                      # os.environ
+    assert resolve_max_tokens(harness="dsh") == 4096
+
+
+def test_every_engine_with_its_own_allowance_name_is_a_registered_engine():
+    """The table names engines, so a name that is not one reads nothing for ever."""
+    from multivac_rsi.generation_limits import ENGINE_ALLOWANCE_ENV
+    from multivac_rsi.harness_engine import harness_engines
+
+    registered = set(harness_engines())
+    assert set(ENGINE_ALLOWANCE_ENV) <= registered, sorted(set(ENGINE_ALLOWANCE_ENV) - registered)
+    # And each name belongs to the namespace of the engine it is filed under.
+    for engine, name in sorted(ENGINE_ALLOWANCE_ENV.items()):
+        prefixes = harness_engines()[engine].option_prefixes
+        assert any(name.startswith(prefix) for prefix in prefixes), (engine, name, prefixes)
