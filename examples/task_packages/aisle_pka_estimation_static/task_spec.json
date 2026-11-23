@@ -6,13 +6,13 @@
   "feedback": "aggregate",
   "compute_mode": "interactive_worker",
   "budget": {
-    "wall_s": 259200,
-    "gpu_s": 259200,
+    "wall_s": 345600,
+    "gpu_s": 540000,
     "llm_tokens": null,
-    "lease_count": 200,
+    "lease_count": 240,
     "max_concurrent_leases": 6,
     "max_gpu_per_lease": 1,
-    "max_concurrent_gpus": 1
+    "max_concurrent_gpus": 3
   },
   "roles": {
     "agent": {
@@ -207,6 +207,14 @@
         "mode": "tracked",
         "poll_interval_s": 2.0
       }
-    }
+    },
+    "budget_ceilings": [
+      "wall_s",
+      "gpu_s",
+      "lease_count",
+      "max_concurrent_leases",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus"
+    ]
   }
 }

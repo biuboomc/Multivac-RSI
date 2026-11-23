@@ -101,13 +101,13 @@
           ],
           "layer_harness": "{config_dir}/../multilayer/layer/harness",
           "limits": {
-            "timeout_s": 1209600,
+            "timeout_s": 345600,
             "stop_grace_s": 900
           },
           "budget": {
-            "wall_s": 1123200,
-            "gpu_s": 1728000,
-            "lease_count": 300,
+            "wall_s": 345600,
+            "gpu_s": 540000,
+            "lease_count": 240,
             "max_concurrent_leases": 6,
             "max_gpu_per_lease": 1,
             "max_concurrent_gpus": 3,
@@ -137,9 +137,9 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 1209600,
-          "gpu_s": 1900800,
-          "lease_count": 360,
+          "wall_s": 345600,
+          "gpu_s": 885600,
+          "lease_count": 400,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
           "max_concurrent_gpus": 4,
