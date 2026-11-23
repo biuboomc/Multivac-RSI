@@ -979,14 +979,40 @@ class RunConfig:
             raise ValueError("a layer's lower run is itself layered more than %d configurations deep; "
                              "a base_config that leads back to itself reads like this"
                              % LOWER_RUN_DEPTH)
+        import tempfile
+
         from multivac_rsi.task_evaluations.layer import lower_run_overlay, lower_run_preview
         lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
         receipt = _layer_receipt(self, settings, lower)
         if findings is not None:
             findings["layers"] = receipt
-        if not isinstance(settings.get("base_config"), str):
-            return
-        config = RunConfig.load(settings["base_config"], overlay=lower_run_overlay(settings.get("base_patch")))
+        base = settings.get("base_config")
+        if isinstance(base, str):
+            config = RunConfig.load(base, overlay=lower_run_overlay(settings.get("base_patch")))
+        else:
+            # The shape a controller is actually given. Every layered
+            # configuration in this repository names its lower run by path, and
+            # the launcher *binds that run inline* before the controller sees
+            # it (``launch_example.derive_launch``: "A ``child_config`` is bound
+            # the same way, inline"), so by the time this runs ``base_config``
+            # is a mapping. A check written for the path alone would have been
+            # idle on every launch while reading as though it covered them --
+            # measured: val_tasr26_double_dsh with a lower harness of
+            # ``no-such-engine`` still passed, and said ``resolved only``.
+            #
+            # A bound configuration carries absolute paths, so it can be loaded
+            # from anywhere; one that does not is left at the two refusals
+            # rather than loaded against a directory that is not its own, since
+            # a path resolved against the wrong directory refuses for a reason
+            # that is not there.
+            unresolved = _paths_needing_a_directory(lower)
+            if unresolved:
+                receipt["lower"]["checked"] = "resolved only: " + ", ".join(unresolved) + " is relative"
+                return
+            with tempfile.TemporaryDirectory(prefix="rsi-lower-check-") as room:
+                written = Path(room) / "lower.json"
+                written.write_text(json.dumps(lower), encoding="utf-8")
+                config = RunConfig.load(written)
         try:
             config.check_plugins(lower_depth=lower_depth + 1)
         except Exception as error:
@@ -1798,6 +1824,25 @@ def _image_digest(image) -> str:
     return "not pinned by digest"
 
 
+#: What ``RunConfig.load`` resolves against the configuration's own directory.
+#: A bound run has these absolute; one that does not cannot be read anywhere
+#: else.
+_DIRECTORY_PATHS = (("package",), ("run_dir",), ("framework_images",),
+                    ("agent", "harness_profile"), ("artifact_object_store",))
+
+
+def _paths_needing_a_directory(raw: Mapping) -> list[str]:
+    """The paths in ``raw`` that are relative, so only its own directory reads them."""
+    found = []
+    for trail in _DIRECTORY_PATHS:
+        value = raw
+        for key in trail:
+            value = value.get(key) if isinstance(value, Mapping) else None
+        if isinstance(value, str) and value and not Path(value).is_absolute():
+            found.append(".".join(trail))
+    return found
+
+
 def _layer_receipt(config, settings: Mapping, lower: Mapping) -> dict:
     """What each layer of this run is, for the launch summary to print.
 
@@ -1817,7 +1862,7 @@ def _layer_receipt(config, settings: Mapping, lower: Mapping) -> dict:
                 "api_protocol": driver.get("api_protocol"),
                 "image": _image_digest((agent.get("worker") or {}).get("image"))}
 
-    own = agent_of({"agent": thaw_json(config.agent)})
+    own = agent_of({"agent": {**thaw_json(config.agent), "worker": thaw_json(config.worker)}})
     below = agent_of(lower)
     return {"above_base": len(settings.get("layers") or []), "agent": own,
             "lower": {**below, "checked": "resolved only"},

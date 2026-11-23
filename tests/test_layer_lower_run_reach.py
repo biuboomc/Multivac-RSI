@@ -54,6 +54,25 @@ def _upper(tmp_path, lower: Path, patches=None, layers=1):
     return RunConfig.load(path)
 
 
+def _upper_with_inline(tmp_path, lower: dict, patches=None, layers=1, room="upper"):
+    """Like ``_upper``, with the lower run inline: the shape a launch produces.
+
+    ``room`` keeps two upper runs in one test apart -- ``setup_config`` writes a
+    package directory and will not write it twice.
+    """
+    from multivac_rsi.run_config import RunConfig
+
+    seat = tmp_path / room
+    seat.mkdir(exist_ok=True)
+    path, raw = setup_config(seat)
+    raw["task_setup"] = {"plugin": "configured", "options": {
+        "evaluation": {"plugin": "layer", "options": {
+            "base_config": lower, "layers": [{}] * layers,
+            **({"base_patch": patches} if patches is not None else {})}}}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return RunConfig.load(path)
+
+
 def _complete_lower(tmp_path, name="lower-run", **agent):
     """A lower run that is a whole configuration, not two keys of one."""
     room = tmp_path / name
@@ -139,6 +158,56 @@ def test_a_base_config_that_leads_back_to_itself_stops_at_the_cap(tmp_path):
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="configurations deep"):
         RunConfig.load(path)._check_lower_run({})
+
+
+def _bound(path: Path) -> dict:
+    """A lower run the way a launch hands it over: inline, with absolute paths.
+
+    ``launch_example.derive_launch`` binds a layered run's lower configuration
+    into the configuration it gives the controller, so a controller never sees
+    the path the file names.
+    """
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("package", "run_dir"):
+        raw[key] = str((path.parent / raw[key]).resolve())
+    return raw
+
+
+def test_an_inline_lower_run_is_checked_too_because_that_is_what_a_launch_gives(tmp_path):
+    """The path shape is what the files have; inline is what a controller gets.
+
+    A check written for the path alone was idle on every real launch while
+    reading as though it covered them: measured on val_tasr26_double_dsh, whose
+    own file names a path, where a lower harness of `no-such-engine` still
+    passed `--check-only`.
+    """
+    lower = _complete_lower(tmp_path)
+    config = _upper_with_inline(tmp_path, _bound(lower),
+                                patches=[{"agent": {"harness": "no-such-engine"}}])
+    with pytest.raises(ValueError, match="the layer's lower run:"):
+        config._check_lower_run({})
+
+    # And the same inline run, unbroken, is checked rather than waved through.
+    findings: dict = {}
+    _upper_with_inline(tmp_path, _bound(lower), room="upper-unbroken")._check_lower_run(findings)
+    assert findings["layers"]["lower"]["checked"] == "check_plugins"
+
+
+def test_an_inline_lower_run_that_needs_its_own_directory_is_not_read_elsewhere(tmp_path):
+    """A relative path resolved against the wrong directory refuses for nothing.
+
+    `setup_config` writes `package` and `run_dir` relative, which is what a
+    configuration in a repository looks like; only the binding makes them
+    absolute. Loading such a run from a temporary directory would look for its
+    package where there is none, and that refusal would name a path the
+    operator never wrote.
+    """
+    lower = _complete_lower(tmp_path)
+    relative = json.loads(lower.read_text(encoding="utf-8"))
+    assert relative["package"] == "package", "the premise: it is relative"
+    findings: dict = {}
+    _upper_with_inline(tmp_path, relative)._check_lower_run(findings)
+    assert findings["layers"]["lower"]["checked"] == "resolved only: package, run_dir is relative"
 
 
 def test_a_lower_run_named_by_path_is_read(tmp_path):
