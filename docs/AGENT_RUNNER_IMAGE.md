@@ -79,7 +79,7 @@ rejection rather than a silent downgrade.
 | Pi `0.85.1`：`@earendil-works/pi-coding-agent` + `{chord,pi-agent-core,pi-ai,pi-tui}` | 公开 npm | 否（`vendor/pi/`） | **可得** |
 | `libatomic.so.1`（Pi/Node 在 debian slim 上需要） | Debian `libatomic1` | 否（`vendor/lib/`） | **可得** |
 | Claude Code CLI（`:full`，也可用 `Dockerfile.claude-code` 加到别的 base 上） | 公开 npm `@anthropic-ai/claude-code`（本部署用 `2.1.306`） | 否（`vendor/bin/claude`） | **可得** |
-| `openssh-client`、`rsync`（仅 `Dockerfile.tools`） | Debian 镜像源，构建时 apt | 否 | **可得**，但这是唯一一个构建时要联网的变体 |
+| `openssh-client`、`rsync`（仅 `Dockerfile.tools`） | Debian 镜像源，构建时 apt；或 `--build-arg OFFLINE=1` 从 `docker/agent-runner/offline-packages` 装预取的 `.deb`，整个构建不跑 apt | 否（那个目录在 `.gitignore` 里，跟踪的只有一份 README） | **可得**。默认这条要联网；`OFFLINE=1` 这条不要 |
 | `docker/agent-runner/vendor/` 这个目录本身 | 由上面几行拼出来 | **不提供**（`.gitignore`，几百 MB 第三方二进制） | 需自己准备；输入都公开 |
 | 一个可写的、算力后端能拉到的 registry | 你自己的部署 | 不提供 | **不可得**，必须自备 |
 | 模型 API 凭据 | 你自己的账号 | 不提供（凭据不进仓库、不进镜像层） | **不可得**，必须自备 |
@@ -162,7 +162,32 @@ docker build -f docker/agent-runner/Dockerfile --target full \
 两个派生变体同理，`--build-arg BASE=` 填你自己刚构建并推送的镜像（带 `@sha256:`）：
 
 - `Dockerfile.tools`：加 `ssh`、`ssh-keygen`、`rsync`，`multivac-rsi ssh` / `multivac-rsi layer ssh` 需要。
-  **要能访问 Debian 镜像源**，是唯一一个构建时联网的变体。
+  默认走 apt，**要能访问 Debian 镜像源**。`--build-arg OFFLINE=1` 改成从
+  `docker/agent-runner/offline-packages` 装预取的 `.deb`，整个构建不联网：某个部署的出口代理
+  递不动大的 apt 归档（取失败 → apt 重试 → 构建进程越过 3 GiB 上限，连死三次），这条路是
+  为那种环境留的，不是给日常用的捷径。
+
+  **这一层缺了不会在构建时报错，所以它有一道出门检查。** 一个没有这三个工具的 runner 建得
+  出来、推得上去、拉得下来，要等到两层运行的上层 Agent 按它自己的协议文档去 exec `ssh`
+  才炸成 `No such file or directory`。实际发生过：改名之后连续四个构建都没有这一层，七个
+  任务镜像一起继承了它。所以配方末尾那句
+  `for tool in ssh ssh-keygen rsync; do command -v "$tool" || exit 1; done` **两条路都要过**。
+
+  离线这条路上的闸一共三道，强度递增。2026-11-23 用三个只差一个归档的构建实测过，三个结果
+  互不相同：
+
+  | 目录内容 | 结果 | 被谁拦下 |
+  |---|---|---|
+  | 十二个归档，齐 | 构建成功，末尾打出三个工具的路径 | — |
+  | 少一个**依赖**归档（`libkrb5-3`） | 构建失败 | `dpkg -i` 自己报 `Errors were encountered while processing` 并非零退出 |
+  | 少的是**那三个工具之一**（`openssh-client`） | 构建失败 | dpkg 什么都没报，末尾那句 `command -v` 拦下的 |
+
+  所以 `ls /offline-packages/*.deb` 那句只管"目录非空"，它是三道里最弱的一道，但不是唯一一道。
+
+  **仓库里没有任何测试读 `offline-packages`，而且读不了。** 那个目录在 `.gitignore` 里、
+  跟踪的只有一份 README，所以"这组归档对不对"只能在构建时成立，没法做成仓库里的断言。
+  还有一种情况三道闸都不管：归档**齐全但多装了别的东西**。那只有拿构建结果和 base 做差集
+  才看得见（差集必须正好等于装进去的那一组），而那个比对在构建脚本里，不在仓库里。
 - `Dockerfile.claude-code`：把 Claude Code 加到**一个还没有它的 base** 上。`:full` 自己已经
   装了 `claude`，所以 agent-runner 不再需要这个变体；需要它的是**任务自己的 solver 镜像**
   （`{site:user_images}@sha256:…`，由任务工具链构建而非由本 Dockerfile 构建，
