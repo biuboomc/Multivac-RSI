@@ -203,7 +203,7 @@
         },
         "iteration_stop": {
           "mode": "attempts",
-          "min_attempts": 5,
+          "min_attempts": 30,
           "max_attempts": 30
         }
       },
