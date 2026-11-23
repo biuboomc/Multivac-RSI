@@ -2091,12 +2091,11 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # Which file to edit, said in the refusal: the prepared spec carries
         # the mode whether the package declared it or this run's overrides did,
         # and those are different files -- one of them shared with every other
-        # run of the same package.
+        # run of the same package. The policy decides that per role, from
+        # whether the run's own override carried the ``mode`` key.
         validate_task_service_execution(
             package.task_spec, backend,
-            declared_in=("this run configuration's task_setup.options.overrides.service_execution"
-                         if "service_execution" in (getattr(setup, "overrides", {}) or {})
-                         else "its task package"))
+            run_overrides=(getattr(setup, "overrides", {}) or {}).get("service_execution"))
         # Everything above this line is the window the heartbeat thread was
         # added to cover -- preparing the package, copying weights for a resume,
         # verifying images -- and it is minutes to hours long. Checking only

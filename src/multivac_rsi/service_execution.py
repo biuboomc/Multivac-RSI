@@ -93,7 +93,7 @@ class ServiceExecutionPolicy:
             time.sleep(compute.execution_poll_delay(lease,self.poll_interval_s))
 
 
-def validate_task_service_execution(task,backend,*,declared_in='its task package'):
+def validate_task_service_execution(task,backend,*,run_overrides=None):
     """Refuse a configured tracked mode with the diagnosis, at startup.
 
     ``Host.create`` already refuses an impossible pairing as it builds, before
@@ -108,21 +108,32 @@ def validate_task_service_execution(task,backend,*,declared_in='its task package
     file belongs to another lane right now, so its copy stays as the backstop
     for callers that build a Host directly.
 
-    ``declared_in`` is where the mode was written, because by the time this
-    reads it there is only one answer in the prepared spec and two files it
-    could have come from: the task package, or a run configuration's
+    The refusal says which file to edit, because by the time this reads the
+    spec there is one answer in it and two files it could have come from: the
+    task package, or a run configuration's
     ``task_setup.options.overrides.service_execution``. An operator who is
     told the task declares something its ``task_spec.json`` does not mention
     goes and edits the wrong file -- and the package is shared, so editing it
     changes other runs.
+
+    ``run_overrides`` is that run configuration's block, and the answer is the
+    provenance of the ``mode`` key alone, per role. The two files merge per
+    role, so a run may override a role for a reason that has nothing to do
+    with the mode -- a readiness window the package left at the default -- over
+    a mode the package declared. Reading provenance off the block instead would
+    point at the run configuration for that role, where deleting what you find
+    changes nothing and the refusal repeats.
     """
+    overrides=dict(run_overrides or {})
     for role in ('train','infer'):
         policy=ServiceExecutionPolicy.from_task(task,role)
         if policy.mode!='tracked':continue
         try:policy.validate_backend(backend)
         except ValueError as error:
+            declared_in=("this run configuration's task_setup.options.overrides.service_execution"
+                if 'mode' in dict(overrides.get(role) or {}) else 'its task package')
             raise ValueError('task '+str(getattr(task,'task_id','') or '?')+' declares service_execution.'
-                +role+' mode tracked in '+str(declared_in)+', and this run cannot carry it: '+str(error)
+                +role+' mode tracked in '+declared_in+', and this run cannot carry it: '+str(error)
                 +'. Refused here rather than by the first '+role+' command, which runs after the Agent has '
                 'worked and the lease is paid for')\
                 from None

@@ -897,6 +897,51 @@ def test_the_access_override_names_are_sliced_by_index_so_their_order_is_pinned(
     assert "service_execution" in configured._ACCESS[5:]
 
 
+def _launch_refusal(tmp_path, package_policies, run_policies):
+    """Run a configured run to the point of the startup check and return the refusal."""
+    from dataclasses import replace
+
+    from multivac_rsi.run_config import run_from_config
+    from multivac_rsi.spec import TaskSpec
+    from test_run_config import worker_settings
+
+    path, raw = setup_config(tmp_path)
+    config = RunConfig.load(path)
+    (config.package / "solver.txt").write_text("initial solver")
+    (config.package / "agent_protocol.md").write_text("Submit solver.txt and select a final attempt.")
+    if package_policies is not None:
+        spec = TaskSpec.load(config.package / "task.json")
+        replace(spec, extra={**spec.extra, "service_execution": package_policies}).save(
+            config.package / "task.json")
+    overrides = {} if run_policies is None else {"service_execution": run_policies}
+    # The compute backend is still the local-process one, which declares no
+    # tracked executions; the transport is only what this setup binds to.
+    raw["agent"].update(transport="compute_worker", worker=worker_settings())
+    raw["task_setup"] = {"plugin": "configured",
+                         "options": {**_options(tmp_path), "overrides": overrides}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError) as refusal:
+        run_from_config(RunConfig.load(path))
+    return str(refusal.value)
+
+
+def test_the_refusal_names_the_file_the_mode_itself_came_from(tmp_path, plugin):
+    """Which file to edit is the ``mode`` key's provenance, not the block's.
+
+    A run may override a role for a reason that has nothing to do with the
+    mode -- a readiness window, say -- while the tracked mode is the task
+    package's. Deciding provenance by "does the overrides block mention this
+    role" then sends the operator to the run configuration, where deleting
+    what they find changes nothing and the refusal repeats. So the question is
+    narrower: did the run's override for this role carry ``mode``.
+    """
+    message = _launch_refusal(tmp_path, {"train": {"mode": "tracked"}},
+                              {"train": {"ready_timeout_s": 172800}})
+    assert "service_execution.train" in message and "tracked" in message
+    assert "its task package" in message
+    assert "run configuration" not in message
+
+
 def test_a_run_level_tracked_override_is_refused_at_startup_and_names_the_run_configuration(tmp_path, plugin):
     """The refusal has to say which file to edit, and the two are different files.
 
