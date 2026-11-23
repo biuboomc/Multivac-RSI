@@ -257,6 +257,18 @@ def _gpfs_uri(name: str, value: str) -> str:
     return prefix
 
 
+class SchedulerUnavailableBeforeDispatch(BackendError):
+    """The scheduler could not be asked about the job, so no command was sent.
+
+    Raised only where the call stops before anything reaches the unit: the
+    ``rjob get`` that precedes every exec and upload. ``dispatched = False`` is
+    what the gateway reads (an attribute, never the message) before it sends
+    the call again; every other error here stays unmarked.
+    """
+
+    dispatched = False
+
+
 @dataclass
 class _Job:
     job_name: str
@@ -965,7 +977,10 @@ class RjobRlaunchBackend:
         limit = timeout_s if timeout_s is not None else self._ready_timeout_s
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
-            st = self._refresh(job)
+            try:
+                st = self._refresh(job)
+            except BackendError as error:
+                raise SchedulerUnavailableBeforeDispatch(str(error)) from error
             if st == BackendState.RUNNING and job.replica and job.ssh_user:
                 self._check_credential_boundary(job)
                 return

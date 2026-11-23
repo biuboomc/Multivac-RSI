@@ -1337,12 +1337,16 @@ class PolicyGateway:
             rem_s = 1
         return min(want, rem_s)
 
-    def _outlive_backend_error(self, live: "_Live", op: str, error: BackendError, resend=None):
+    def _outlive_backend_error(self, live: "_Live", op: str, error: BackendError, resend=None,
+                               resend_if=None):
         """Whether ``live`` survived ``error`` from one backend call; see ``DEFAULT_TRANSIENT_RETRY_ATTEMPTS``.
 
         Returns ``resend()``'s value when it was sent again and succeeded.
+        With ``resend_if``, the call is sent again only while the current error
+        satisfies it (``_not_dispatched`` for exec and upload).
         Raises ``error`` (the last one) with the lease kept when the unit was
-        seen alive and the call is not one to send twice; fails the lease and
+        seen alive and the call is not one to send again, or when it was seen
+        alive at the last query and every resend failed; fails the lease and
         raises when the unit was seen gone or no query answered in time.
         """
         deadline = time.monotonic() + self._transient_retry_total_s
@@ -1364,7 +1368,7 @@ class PolicyGateway:
                 continue
             if seen in _UNIT_GONE:
                 break
-            if resend is None:
+            if resend is None or (resend_if is not None and not resend_if(error)):
                 self._note_transient(live, op, error, queries, "kept: the call was not sent again")
                 raise error
             try:
@@ -1374,12 +1378,20 @@ class PolicyGateway:
                 continue
             self._note_transient(live, op, error, queries, "recovered: sent again")
             return value
+        if resend is not None and isinstance(seen, BackendState) and seen not in _UNIT_GONE:
+            self._note_transient(live, op, error, queries, "kept: sent again, every attempt failed")
+            raise error
         reason = str(error)
         if queries:
             state = getattr(seen, "value", seen)
             reason += f" (after {queries} status queries; last: {state})"
         self._fail(live, reason)
         raise error
+
+    @staticmethod
+    def _not_dispatched(error: BaseException) -> bool:
+        """True only when the backend marked ``error`` as raised before the call left the Host."""
+        return getattr(error, "dispatched", None) is False
 
     def _note_transient(self, live, op, error, queries, outcome):
         self.budget.ledger.record(LedgerKind.NOTE, ref=str(live.rec.id), charged=False,
@@ -1424,8 +1436,13 @@ class PolicyGateway:
                 res = (self.backend.exec(h, argv, merged, effective, inactivity_timeout_s=quiet)
                        if quiet else self.backend.exec(h, argv, merged, effective))
             except BackendError as e:
+                def again():
+                    wall = self._exec_timeout_s(live, timeout_s)
+                    return (self.backend.exec(h, argv, merged, wall, inactivity_timeout_s=quiet)
+                            if quiet else self.backend.exec(h, argv, merged, wall))
                 try:
-                    self._outlive_backend_error(live, "exec", e)
+                    res = self._outlive_backend_error(live, "exec", e, resend=again,
+                                                      resend_if=self._not_dispatched)
                 finally:
                     if not live.rec.state.terminal:
                         if live.rec.state == LeaseState.RUNNING:
@@ -1818,7 +1835,9 @@ class PolicyGateway:
             try:
                 self.backend.copy_in(h, str(host_path), dst)
             except BackendError as e:
-                self._outlive_backend_error(live, "put", e)
+                self._outlive_backend_error(live, "put", e,
+                                            resend=lambda: self.backend.copy_in(h, str(host_path), dst),
+                                            resend_if=self._not_dispatched)
 
     def get(self, lid: LeaseId, src: str, requester: Requester = Requester.HOST) -> ArtifactRef:
         live = self._live_of(lid)
