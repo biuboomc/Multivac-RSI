@@ -217,11 +217,11 @@ shell 里留下的旧变量悄悄换掉。
 - **`vendor/` 的 lock 文件。** 上表的版本是从本部署当前镜像里实测出来的（`rsi.tip_sha`
   标签只记平台 tip，不记 harness 版本），仓库里没有一份可被校验的 vendor 清单；除 `bwrap`
   以外的 vendor 二进制也没有钉死的哈希。
-- **一个以上的 agent-runner 构建。** 这里只剩一个（`@sha256:14705c4c`，2026-11-15 起；Claude Code 2.1.306，wheel 带 `image_tokens_per_image`）：
+- **一个以上的 agent-runner 构建。** 这里只有一个在用（`@sha256:7c6423d2`，2026-11-23 起，从主干 `df7153c5` 构建；Claude Code 2.1.306）：
   本 Dockerfile 的 `--target full`（五个引擎的二进制都来自这一个文件）再加 `Dockerfile.tools`
   一层 apt。运行配置、配置片段和任务包都只认这一个；外部用户同样只需要一个构建，但它必须装齐
   五个引擎的二进制，否则选 harness 又会落到一个起不来的镜像上。
-  它上一版 `@sha256:f94bbcf9`（`all-five-f9832f87`）装的引擎相同，只是 Claude Code 和 wheel 较旧。
+  它上一版 `@sha256:63dddabe`（主干 `c5030408`，2026-11-22）是第一个 wheel、命令和 import 都已改名的构建，装的引擎相同；再上一版 `@sha256:14705c4c`（2026-11-15 起）是改名前的最后一个，wheel 带 `image_tokens_per_image`；再往前 `@sha256:f94bbcf9`（`all-five-f9832f87`）装的引擎相同，只是 Claude Code 和 wheel 较旧。
   再上一版（`@sha256:5e94acc8`）的 `claude` 是构建**之后**叠的一层
   （`Dockerfile.claude-code` 叠在 `Dockerfile.tools` 叠在 `:full` 上），仓库里没有任何一个
   Dockerfile 能产出它，`--target full` 重建出来的镜像仍然起不了 claude-code。现在 `:full`

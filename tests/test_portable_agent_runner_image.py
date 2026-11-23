@@ -183,7 +183,7 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: back from the registry, ``PREVIOUS_RUNNER`` 2026-11-05, the others
 #: 2026-11-03). The image's ``sh`` is dash, whose ``command -v`` answers for the
 #: first name only, so the 2026-11-15 measurement asked once per name.
-#: ``THE_RUNNER`` was rebuilt on 2026-11-22 from trunk ``c5030408`` -- the first build whose
+#: ``FIRST_RENAMED_RUNNER`` was built on 2026-11-22 from trunk ``c5030408`` -- the first build whose
 #: wheel, commands and import are the renamed distribution -- and measured in the image as
 #: *pulled back* from the registry, not in the one left on the build host: five engines
 #: (claude 2.1.306, codex-cli 0.154.0, opencode 1.18.31, pi 0.85.1, and dsh, whose
@@ -196,8 +196,23 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: node 8a22a371fd85aecf5411, opencode f9dab32248695e9ebd56, pi 2d640333392c9e8d9290,
 #: bwrap 01fb705f067bd5365b63.
 #:
-#: ``PRE_RENAME_RUNNER`` is the build it replaced, and the one a site value may still name
-#: while a deployment rebuilds and repoints: see ``CURRENT_RUNNERS``.
+#: ``THE_RUNNER`` replaced it on 2026-11-23, built from trunk ``df7153c5`` because the worker
+#: side of the runner changed there (``runner/live_stream.py``, ``runner/dsh_live_events.py``,
+#: ``runner/engines.py``, and the wheel rebuilt in the same commit). Built the same way --
+#: ``--no-cache``, ``--target full``, no network and no proxy argument -- in 208 seconds, and
+#: measured in the image as *pulled back* from the registry: five engines (claude, codex, dsh,
+#: opencode, pi), the agent command gate passing, every old command absent, the old
+#: distribution name no longer importable, and 297 of 297 ``.py`` files identical to the
+#: wheel in the tree, compared file by file rather than through RECORD, which pip rewrites
+#: on install. Its inputs by content:
+#: Dockerfile 86add95d7296b3e7, bwrap.codex-digest ca5934ceb9792cd0, entrypoint.sh
+#: 695600ac072af5c1, wheel 0b98a3de8dfa95d8, and the same vendored binaries as above, which
+#: is why only the wheel hash moved. The push echoed a digest, the pull echoed the same one,
+#: ``RepoDigests`` held the same one, and the image that came back had the id that was built.
+#:
+#: ``PRE_RENAME_RUNNER`` is the build ``FIRST_RENAMED_RUNNER`` replaced. It was the one a site
+#: value could still name during a rebuild: see ``SUPERSEDED_RUNNERS``, which that window is
+#: now closed in.
 #:
 #: ``PREVIOUS_RUNNER`` was the one runner until 2026-11-15. The build changed for
 #: Claude Code 2.1.306 and a wheel whose declared-api-limits bound charges
@@ -213,13 +228,15 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: it. ``PREVIOUS_RUNNER`` was the first build whose claude comes from the main
 #: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
 #: that one needs apt and the main build takes no network.
-THE_RUNNER = "63dddabefe550fb69906c30984a2fd7d41d2b99d8eae80d80de6ca7098d41d9e"
+THE_RUNNER = "7c6423d2f3b99fb7146fa09e0783a267cad4c12bd2a4e87bf9bdfeb2820a6747"
+FIRST_RENAMED_RUNNER = "63dddabefe550fb69906c30984a2fd7d41d2b99d8eae80d80de6ca7098d41d9e"
 PRE_RENAME_RUNNER = "14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
 PREVIOUS_RUNNER = "f94bbcf9a7da1fc4bd5e02a66a7b75ee943b0414632555d4555a3506c34a9592"
 DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd3023339"
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    FIRST_RENAMED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PRE_RENAME_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PREVIOUS_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     DERIVED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
@@ -292,10 +309,12 @@ RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
 #: write that form. Both are recorded because both are written. Composed, never spelled out: the
 #: old name comes from the one module allowed to say it, the new one from the distribution's name.
 USER_IMAGES = "{site:user_images}"
-RUNNER_TAG_TODAY = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-c5030408"
+RUNNER_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-df7153c5"
+FIRST_RENAMED_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-c5030408"
 PRE_RENAME_TAG = USER_IMAGES + ":" + RUNNER_REPOSITORY + "-02fdd459"
 WHERE_EACH_RUNNER_LIVES = {
-    THE_RUNNER: frozenset({USER_IMAGES, RUNNER_TAG_TODAY}),
+    THE_RUNNER: frozenset({USER_IMAGES, RUNNER_TAG}),
+    FIRST_RENAMED_RUNNER: frozenset({USER_IMAGES, FIRST_RENAMED_TAG}),
     PRE_RENAME_RUNNER: frozenset({USER_IMAGES, PRE_RENAME_TAG}),
     PREVIOUS_RUNNER: frozenset({RUNNER_REPOSITORY}),
     DERIVED_RUNNER: frozenset({RUNNER_REPOSITORY}),
@@ -374,12 +393,20 @@ REFERENCES_THAT_RESOLVE_NOWHERE = {
 #: second list in this file for its own digest to be accepted. What this catches is the real
 #: mistake -- a configuration left behind on a build that was replaced.
 #:
-#: ``PRE_RENAME_RUNNER`` joined on 2026-11-22. It was admitted for the window between a rebuild
-#: and the repointing of the site value, which are two steps by two different hands (the value
-#: lives in a git-ignored profile, this constant in a tracked test). That window has closed: the
-#: one profile this checkout enumerates names ``THE_RUNNER``. A build joins this set when nothing
-#: a deployment resolves names it any more -- not when a newer build exists.
-SUPERSEDED_RUNNERS = frozenset({PRE_RENAME_RUNNER, PREVIOUS_RUNNER, DERIVED_RUNNER, RETIRED_RUNNER})
+#: Derived from ``THE_RUNNER`` rather than written out: every recorded build except the one
+#: this checkout runs on. It was a hand-kept list until 2026-11-23, and the cost of that was
+#: exactly what it looks like -- the next rebuild has to remember to move a digest from one
+#: line to another, and a rebuild that forgets leaves the replaced build still acceptable.
+#: Derived, a deployment that builds its own runner adds it to ``RUNNER_BUILDS``, points
+#: ``THE_RUNNER`` at it, and everything else becomes superseded without a second edit.
+#:
+#: This admits nothing it did not admit before: the one profile this checkout enumerates
+#: names ``THE_RUNNER``, so the window between a rebuild and the repointing of the site value
+#: -- two steps by two different hands, the value in a git-ignored profile and this constant
+#: in a tracked test -- is a window in which the *site* names a build this set now refuses.
+#: On 2026-11-23 the two steps were taken in that order and the refusal was the measurement:
+#: the clause below went red the moment the value moved and green when this entry was added.
+SUPERSEDED_RUNNERS = frozenset(RUNNER_BUILDS) - {THE_RUNNER}
 #: Runner references that are deliberately somebody else's -- a fixture standing for the image an
 #: outside deployment builds, which lives in their registry and not ours. Enumerated with their
 #: counts rather than matched away, so a reference to our runner cannot pass as a stranger.
