@@ -8,6 +8,7 @@ import shutil
 import time
 
 from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE, exports_native_checkpoint
+from multivac_rsi.loop_patch import atomic_write
 from multivac_rsi.runner.trace_evidence import (
     ARCHIVE_REL, RECEIPT_REL, STREAM_ARCHIVE_REL, STREAM_RECEIPT_REL,
     AgentEvidenceSpec, TraceEvidenceError, validate_native_trace,
@@ -159,9 +160,12 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
         if verified["archive_sha256"] != receipt.get("archive_sha256"):
             raise TraceEvidenceError("worker export receipt differs from retained archive")
         retained = destination / "session_evidence.tar.gz"
-        with retained.open("xb") as output, path.open("rb") as source:
-            os.chmod(retained, 0o600)
-            shutil.copyfileobj(source, output)
+        if retained.exists():
+            raise FileExistsError(retained.name)
+        # Whole or not at all: a copy cut short (a full volume, a killed
+        # controller) used to stay under the final name, and the activity
+        # reader then took it over the good snapshot beside it.
+        atomic_write(retained, source=path, mode=0o600)
         # Compute.get made new per-artifact files; protect those private trace
         # copies when the platform owns the storage directory too.
         store = getattr(getattr(compute, "_gw", None), "artifacts", None)
@@ -182,11 +186,7 @@ def retain_worker_native_trace(compute, lease, *, workdir: str, destination: Pat
             if worker_error is not None:
                 result["worker_error"] = worker_error
         result.update(session_fact)
-    status = destination / "retention_receipt.json"
-    with status.open("w", encoding="utf-8") as stream:
-        os.chmod(status, 0o600)
-        json.dump(result, stream, indent=2)
-        stream.write("\n")
+    atomic_write(destination / "retention_receipt.json", json.dumps(result, indent=2) + "\n", mode=0o600)
     if not result.get("retained") and spec.native_trace == "required":
         raise TraceEvidenceError("required native session was not retained; inspect private retention receipt")
     return result

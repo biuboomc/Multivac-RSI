@@ -89,8 +89,10 @@ import copy
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -679,11 +681,71 @@ def check_committed(structure: LoopStructure, *, package_root: Path | str | None
 
 
 # ---------------------------------------------------------- version chain
-def _atomic_write(path: Path, text: str) -> None:
+def atomic_write(path: Path | str, data: str | bytes = b"", *, source: Path | str | None = None,
+                 mode: int | None = None) -> None:
+    """Write ``path`` whole or not at all.
+
+    A temporary file beside it (a name no other writer uses) is written,
+    fsynced and renamed over it, then the directory is fsynced. A reader sees
+    the old file or the new one, never a torn one; a crash or a full disk
+    leaves the old file and at most a ``.<name>.*.tmp`` beside it, which a
+    failed write removes. ``data`` (text as UTF-8), or ``source``, a file
+    copied in by stream (an archive can be large). ``mode`` is the file's
+    permission bits, set before any byte is written; left out, the process's
+    umask decides, as for a plain write. The writer the version chain, the
+    retained native trace and the image-assembly receipt share.
+    """
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(text, encoding="utf-8")
-    os.replace(temp, path)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode)
+            if source is not None:
+                with Path(source).open("rb") as reader:
+                    shutil.copyfileobj(reader, stream)
+            else:
+                stream.write(data.encode("utf-8") if isinstance(data, str) else bytes(data))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    try:
+        directory = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(directory)
+    except OSError:
+        pass
+    finally:
+        os.close(directory)
+
+
+_atomic_write = atomic_write
+
+
+def _version_number(name: object) -> int | None:
+    text = str(name or "")
+    if len(text) == 5 and text[0] == "v" and text[1:].isdigit():
+        return int(text[1:])
+    return None
+
+
+def _ends_torn(path: Path) -> bool:
+    try:
+        with path.open("rb") as stream:
+            stream.seek(-1, os.SEEK_END)
+            return stream.read(1) != b"\n"
+    except OSError:
+        return False
 
 
 class StructureChain:
@@ -718,14 +780,30 @@ class StructureChain:
         return LoopStructure.from_dict(raw)
 
     def next_version(self) -> str:
-        return f"v{len(self.records()):04d}"
+        """One past every version the log names and every ``vNNNN.json`` on disk.
+
+        Not the count of readable rows: one torn or corrupt line made that
+        count name a version that already existed, and the next record
+        rewrote its file under a second row of the same name. A file the log
+        never named (a crash between the two writes) is skipped, not reused.
+        """
+        return self._next_version(self.records())
+
+    def _next_version(self, rows: Sequence[Mapping[str, Any]]) -> str:
+        numbers = [_version_number(row.get("version")) for row in rows]
+        try:
+            numbers += [_version_number(path.stem) for path in self.root.glob("v*.json")]
+        except OSError:
+            pass
+        known = [number for number in numbers if number is not None]
+        return f"v{(max(known) + 1) if known else 0:04d}"
 
     def record(self, structure: LoopStructure, *, kind: str, author: str, round_: int,
                patch: Mapping[str, Any] | None = None, note: str = "",
                **extra: Any) -> dict[str, Any]:
         with self._lock:
             rows = self.records()
-            version = f"v{len(rows):04d}"
+            version = self._next_version(rows)
             _atomic_write(self.root / f"{version}.json",
                           json.dumps(structure.to_dict(), indent=2, sort_keys=True) + "\n")
             row = {"schema_version": CHAIN_SCHEMA, "version": version,
@@ -736,8 +814,15 @@ class StructureChain:
                 row["patch"] = dict(patch)
             row.update({key: value for key, value in extra.items() if value is not None})
             self.root.mkdir(parents=True, exist_ok=True)
-            with self.log.open("a", encoding="utf-8") as stream:
-                stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True, default=str) + "\n")
+            line = (json.dumps(row, ensure_ascii=False, sort_keys=True, default=str) + "\n").encode("utf-8")
+            with self.log.open("ab") as stream:
+                # A torn last line (a crash or a full disk mid-append) is closed
+                # off first, so this row is not joined onto it and lost too.
+                if stream.tell() and _ends_torn(self.log):
+                    line = b"\n" + line
+                stream.write(line)
+                stream.flush()
+                os.fsync(stream.fileno())
         return row
 
     def ensure_initial(self, structure: LoopStructure, *, author: str = "config") -> dict[str, Any]:

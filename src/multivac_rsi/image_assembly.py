@@ -1434,8 +1434,9 @@ def _receipt(receipts: Mapping, prior: Mapping) -> dict:
 
 
 def _write_receipt(root: Path, receipts: Mapping, prior: Mapping) -> None:
-    (root / "receipt.json").write_text(
-        json.dumps(_receipt(receipts, prior), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    """Whole or not at all: a receipt torn by a kill or a full disk made every later launch of the run fail."""
+    from multivac_rsi.loop_patch import atomic_write
+    atomic_write(root / "receipt.json", json.dumps(_receipt(receipts, prior), indent=2, sort_keys=True) + "\n")
 
 
 def _recorded_receipts(root: Path, specs: Mapping) -> dict[tuple[str, str], dict]:

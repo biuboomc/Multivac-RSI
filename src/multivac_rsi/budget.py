@@ -133,6 +133,28 @@ class LedgerEntry:
         return json.dumps(d, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
+def _cut_back(fd: int, start: int, line: bytes) -> bool:
+    """Truncate ``fd`` to ``start`` when what lies past it is a torn beginning of ``line``; True when the file is as before.
+
+    Only a torn line is taken back. A line that reached the file whole stays,
+    and the outcome is uncertain as before: its fsync failing does not make
+    the spend it records unreal, and a resumed run must still see it (a
+    driver request it records is never sent again).
+    """
+    try:
+        size = os.fstat(fd).st_size
+        written = size - start
+        if written == 0:
+            return True
+        if written < 0 or written >= len(line) or os.pread(fd, written, start) != line[:written]:
+            return False
+        os.ftruncate(fd, start)
+        os.fsync(fd)
+        return True
+    except OSError:
+        return False
+
+
 class Ledger:
     """Append-only, thread-safe. Optionally mirrored to a JSONL file."""
 
@@ -191,15 +213,37 @@ class Ledger:
                 raise LedgerIntegrityError('ledger write outcome is uncertain; recovery required')
             serialized=entry.to_json()
             if self._path:
-                try:
-                    with self._path.open("a", encoding="utf-8") as f:
-                        f.write(serialized + "\n")
-                        f.flush()
-                        os.fsync(f.fileno())
-                except OSError:
-                    self._write_failed=True
-                    raise
+                self._append_line((serialized + "\n").encode("utf-8"))
             self._entries.append(entry)
+
+    def _append_line(self, line: bytes) -> None:
+        """Append one whole line to the ledger file, or leave the file as it was.
+
+        One write on an append-only descriptor, then fsync. When the write
+        stops part-way -- a full volume, or a stop signal raising
+        ``ControllerStop`` in the middle of it -- the torn part of this line
+        is cut off again, so the ledger keeps no line that
+        :meth:`_load_existing` would refuse on resume, and later appends go
+        on. When the line reached the file whole (only its fsync failed), or
+        the cut cannot be made, the outcome is uncertain and every later
+        append is refused, as before.
+        """
+        assert self._path is not None
+        # Read as well as append: taking a torn line back reads what reached the file.
+        fd = os.open(self._path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            start = os.fstat(fd).st_size
+            try:
+                view = memoryview(line)
+                while view:
+                    view = view[os.write(fd, view):]
+                os.fsync(fd)
+            except BaseException:
+                if not _cut_back(fd, start, line):
+                    self._write_failed = True
+                raise
+        finally:
+            os.close(fd)
 
     def record(self, kind: LedgerKind, ref: str = "", **kw: Any) -> LedgerEntry:
         e = LedgerEntry(ts=time.time(), kind=kind, ref=ref, **kw)
