@@ -229,6 +229,22 @@ _SCHEDULER_REASON_CHARS = 500
 #: admission webhook timed out on ended a one-hour run.
 DEFAULT_LEASE_READY_RETRIES = 2
 
+#: How a lease outlives one failed backend call (an exec, put or get that raised
+#: ``BackendError``): the unit's status is asked again, at once and then after
+#: a doubling back-off, up to ``transient_retry_attempts`` queries within
+#: ``transient_retry_total_s`` (task ``extra``; 0 attempts is the old
+#: behaviour: fail at once). Only the query is retried. A download is sent
+#: again -- it changes nothing on the unit and lands in a fresh directory each
+#: time -- but an exec or an upload is never sent twice: the gateway cannot
+#: tell whether the first one reached the unit, so it reports the error and
+#: keeps the lease. The lease is failed and destroyed only when the unit is
+#: seen gone or the queries run out. Before this one scheduler query that timed
+#: out, or one ssh copy cut mid-way, destroyed the lease and everything on it.
+DEFAULT_TRANSIENT_RETRY_ATTEMPTS = 5
+DEFAULT_TRANSIENT_RETRY_TOTAL_S = 600.0
+_TRANSIENT_RETRY_FIRST_DELAY_S = 5.0
+_UNIT_GONE = (BackendState.EXITED, BackendState.GONE, BackendState.PREEMPTED)
+
 #: Backend text kept in a lease-failure note; the rest is the scheduler's log.
 _FAILURE_REASON_CHARS = 2000
 
@@ -427,6 +443,12 @@ class PolicyGateway:
         if type(retries) is not int or retries < 0:
             raise ValueError("lease_ready_retries must be a nonnegative integer")
         self.lease_ready_retries = retries
+        attempts = task.extra.get("transient_retry_attempts", DEFAULT_TRANSIENT_RETRY_ATTEMPTS)
+        if type(attempts) is not int or attempts < 0:
+            raise ValueError("transient_retry_attempts must be a nonnegative integer")
+        self._transient_retry_attempts = attempts
+        self._transient_retry_total_s = seconds("transient_retry_total_s", None, DEFAULT_TRANSIENT_RETRY_TOTAL_S)
+        self._transient_retry_first_delay_s = _TRANSIENT_RETRY_FIRST_DELAY_S
         self._live: dict[LeaseId, _Live] = {}
         self._research_closed: str | None = None
         _LIVE_GATEWAYS.add(self)
@@ -1315,6 +1337,56 @@ class PolicyGateway:
             rem_s = 1
         return min(want, rem_s)
 
+    def _outlive_backend_error(self, live: "_Live", op: str, error: BackendError, resend=None):
+        """Whether ``live`` survived ``error`` from one backend call; see ``DEFAULT_TRANSIENT_RETRY_ATTEMPTS``.
+
+        Returns ``resend()``'s value when it was sent again and succeeded.
+        Raises ``error`` (the last one) with the lease kept when the unit was
+        seen alive and the call is not one to send twice; fails the lease and
+        raises when the unit was seen gone or no query answered in time.
+        """
+        deadline = time.monotonic() + self._transient_retry_total_s
+        if live.ready_deadline is not None:
+            deadline = min(deadline, live.ready_deadline)
+        delay, queries, seen = self._transient_retry_first_delay_s, 0, None
+        while queries < self._transient_retry_attempts:
+            if queries:
+                wait = min(delay, deadline - time.monotonic())
+                if wait <= 0:
+                    break
+                time.sleep(wait)
+                delay *= 2
+            queries += 1
+            try:
+                seen = self.backend.status(live.handle)
+            except BackendError as unobserved:
+                seen = "unobserved: " + str(unobserved)[:200]
+                continue
+            if seen in _UNIT_GONE:
+                break
+            if resend is None:
+                self._note_transient(live, op, error, queries, "kept: the call was not sent again")
+                raise error
+            try:
+                value = resend()
+            except BackendError as again:
+                error = again
+                continue
+            self._note_transient(live, op, error, queries, "recovered: sent again")
+            return value
+        reason = str(error)
+        if queries:
+            state = getattr(seen, "value", seen)
+            reason += f" (after {queries} status queries; last: {state})"
+        self._fail(live, reason)
+        raise error
+
+    def _note_transient(self, live, op, error, queries, outcome):
+        self.budget.ledger.record(LedgerKind.NOTE, ref=str(live.rec.id), charged=False,
+                                  note="lease outlived a backend error",
+                                  data={"op": op, "error": str(error)[:_FAILURE_REASON_CHARS],
+                                        "status_queries": queries, "outcome": outcome})
+
     def exec(
         self,
         lid: LeaseId,
@@ -1352,8 +1424,14 @@ class PolicyGateway:
                 res = (self.backend.exec(h, argv, merged, effective, inactivity_timeout_s=quiet)
                        if quiet else self.backend.exec(h, argv, merged, effective))
             except BackendError as e:
-                self._fail(live, str(e))
-                raise
+                try:
+                    self._outlive_backend_error(live, "exec", e)
+                finally:
+                    if not live.rec.state.terminal:
+                        if live.rec.state == LeaseState.RUNNING:
+                            live.rec.transition(LeaseState.READY)
+                        live.untracked_active = False
+                        self._persist_retained(live)
             if live.rec.state == LeaseState.RUNNING:
                 live.rec.transition(LeaseState.READY)
             live.untracked_active=False
@@ -1740,8 +1818,7 @@ class PolicyGateway:
             try:
                 self.backend.copy_in(h, str(host_path), dst)
             except BackendError as e:
-                self._fail(live, str(e))
-                raise
+                self._outlive_backend_error(live, "put", e)
 
     def get(self, lid: LeaseId, src: str, requester: Requester = Requester.HOST) -> ArtifactRef:
         live = self._live_of(lid)
@@ -1756,9 +1833,13 @@ class PolicyGateway:
                 # what observe_execution reports; one transfer that could not
                 # reach it -- an evidence snapshot pulled during a cut -- must not
                 # destroy the lease the session is still running on.
-                if not self._tracked_execution_running(live):
-                    self._fail(live, str(e))
-                raise
+                if self._tracked_execution_running(live):
+                    raise
+                def again():
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    tmp.mkdir()
+                    self.backend.copy_out(h, src, str(tmp))
+                self._outlive_backend_error(live, "get", e, resend=again)
             items = list(tmp.iterdir())
             if len(items) != 1:
                 raise FileNotFoundError(f"{src} not found in lease {lid}")

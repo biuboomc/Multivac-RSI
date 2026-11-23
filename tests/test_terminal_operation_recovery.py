@@ -122,11 +122,19 @@ def test_terminal_publication_failure_never_reports_success_or_redispatches(infe
 
 
 def test_infrastructure_failure_restores_the_original_settlement(inference_entry,batch,monkeypatch):
-    from multivac_rsi.compute.backend import BackendError
+    from multivac_rsi.compute.backend import BackendError, BackendState
     old,action,cli,write=inference_entry
     _,candidate,_,configuration,_=batch
-    def fail(*args,**kwargs):raise BackendError('private infrastructure diagnostic')
+    # The unit dies under the exec: an error on a unit still running no longer
+    # fails its lease (the gateway asks its status first), so the infrastructure
+    # failure is a unit the backend then reports gone.
+    died=[]
+    def fail(*args,**kwargs):
+        died.append(True)
+        raise BackendError('private infrastructure diagnostic')
+    status=old.backend.status
     monkeypatch.setattr(old.backend,'exec',fail)
+    monkeypatch.setattr(old.backend,'status',lambda handle:BackendState.GONE if died else status(handle))
     write();cli('submit','--path','request.json','--request-id','one')
     result=cli('wait','one')['result']
     assert result['state']=='failed' and result['resource_receipts'][0]['infra_failure'] is True
