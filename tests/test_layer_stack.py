@@ -35,6 +35,10 @@ DECLARATION_DIGESTS = {
     "accept_02_tasr26_layer2_gemini_opencode.json": "3f237e4e",
     "accept_03_tasr26_layer2_gpt_codex.json": "3f237e4e",
     "accept_04_tasr26_layer2_sonnet_claudecode.json": "3f237e4e",
+    # Acceptance rows 5 and 6: the same one-entry schedule declaration as
+    # val_tasr26_double_dsh, which is why the digest is the same one.
+    "accept_05_osworld_layer2_weights_qwen27b_dsh.json": "3f237e4e",
+    "accept_06_osworld_layer2_harness_qwen27b_dsh.json": "3f237e4e",
     # Acceptance #12-#14 (AISLE colour-matching-safety under one layer each). One
     # digest for the three: the declaration is the layers and propagate_up, and the
     # three stacks differ only in which algorithm their lower run walks -- which is
