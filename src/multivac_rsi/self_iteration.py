@@ -883,6 +883,17 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
         record["reason"] = "promotion disabled"
     elif not finalization.get("ok") or selected is None:
         record["reason"] = "no finalized selected candidate"
+    elif _invalid_final_arms(finalization, policy):
+        # The evaluator said a compared arm's final round measured nothing a
+        # decision may read (and may have left its gain out for that reason).
+        # A round that cannot be compared, like one below a ``require`` floor:
+        # not a loss, not promoted, said by name -- rather than ``_pair``
+        # raising for the missing metric after the whole protocol was measured.
+        text = "final round invalid: " + "; ".join(
+            "%s: %s" % (arm, "; ".join(verdict.get("reasons") or ()) or "its evaluator judged it invalid")
+            for arm, verdict in _invalid_final_arms(finalization, policy))
+        record.update({"selected_attempt_id": finalization.get("selected_attempt_id"),
+                       "round_valid": False, "invalid_reason": text, "reason": text})
     else:
         record["selected_attempt_id"] = finalization.get("selected_attempt_id")
         exceeded, broken = None, []
@@ -1061,6 +1072,19 @@ def _arm_repeats(finalization: Mapping, metrics: Mapping, label: str, name: str)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("final protocol lacks the required metric %s for %s" % (name, label))
     return [(None, float(value))]
+
+
+def _invalid_final_arms(finalization: Mapping, policy: Mapping) -> list:
+    """The compared arms whose final round their evaluator judged invalid, with its verdict.
+
+    Read from ``finalization["round_validity"]``, which the final protocol
+    fills from each arm's receipt (``configured.receipt_round_validity``). An
+    arm with no verdict is not judged here.
+    """
+    verdicts = finalization.get("round_validity") or {}
+    arms = ["selected"] + ([policy["reference"]] if policy.get("reference") else [])
+    return [(arm, verdicts[arm]) for arm in arms
+            if isinstance(verdicts.get(arm), Mapping) and verdicts[arm].get("valid") is False]
 
 
 def _pair(metrics: Mapping, name: str, reference: str, *, kind: str = "promotion metric"):
