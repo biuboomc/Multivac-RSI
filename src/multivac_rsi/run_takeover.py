@@ -1115,14 +1115,28 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
     Idempotent for the records it drops: a second call over the same directory
     finds nothing to drop, which is what makes a repeated takeover safe.
     """
+    return reclaim_open_leases_detailed(run_dir, backend)["reclaimed"]
+
+
+def reclaim_open_leases_detailed(run_dir, backend, *, run_id: str | None = None) -> dict:
+    """:func:`reclaim_open_leases`, saying what became of every record.
+
+    Returns ``{"reclaimed": [lease ids], "needs_inspection": [{"lease_id",
+    "reason", ...}]}``. With ``run_id``, a record that names another run is
+    never touched: it is reported as ``belongs_to_another_run``.
+    """
     held = HeldLeases(held_dir(run_dir))
     entries = held.entries()
     if not entries:
-        return []
+        return {"reclaimed": [], "needs_inspection": []}
     reclaimed, inspect = [], []
     reclaims = _can_reclaim(backend)
     for entry in entries:
         lease_id, handle = str(entry["lease_id"]), entry.get("handle")
+        if run_id is not None and entry.get("run_id") != run_id:
+            inspect.append({"lease_id": lease_id, "reason": "belongs_to_another_run",
+                            "run_id": entry.get("run_id")})
+            continue
         if not handle:
             inspect.append({"lease_id": lease_id, "reason": entry.get("state") or "no_handle"})
             continue
@@ -1144,7 +1158,7 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
         reclaimed.append(lease_id)
     _append_history(run_dir, {"event": "leases_reclaimed", "reclaimed": reclaimed,
                               "needs_inspection": inspect})
-    return reclaimed
+    return {"reclaimed": reclaimed, "needs_inspection": inspect}
 
 
 __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE", "LOCK_FILE", "OWNER_FILE",
@@ -1156,4 +1170,4 @@ __all__ = ["HEARTBEAT_EXPIRY_INTERVALS", "HEARTBEAT_INTERVAL_S", "HISTORY_FILE",
            "lock_holders", "parse_ownership", "another_owner", "disown_run",
            "claim_ownership", "expiry_s", "machine_id", "now_wall", "only_ownership_records",
            "owner_record", "owner_verdict", "owns", "pid_namespace", "process_start_ticks",
-           "reclaim_open_leases", "release_ownership"]
+           "reclaim_open_leases", "reclaim_open_leases_detailed", "release_ownership"]

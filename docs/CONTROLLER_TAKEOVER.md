@@ -322,8 +322,24 @@ rsi_id, resolved_sha256, task_id, run_id, recorded_at_wall}`。
 3. `destroy` 抛错，或者没确认单元已停。
 
 幂等：第二次调用不会再回收任何东西，这才让"重复接管"安全。
-`reclaim_open_leases` 目前**没有生产调用方**——第 2 层的 `--resume-run` 才是它的调用点；
+`reclaim_open_leases` 在控制器启动路径上**没有调用方**——第 2 层的 `--resume-run` 才是那里的调用点；
 这一层只保证"磁盘上有东西可回收"，不自己在启动时回收。
+
+**手动回收：`multivac-rsi-reclaim-leases RUN_DIR`**（`multivac_rsi.lease_reclaim`，2026-11-23 起）。
+控制器被硬杀（`kill -9`、内存不足）之后由人来跑：
+
+* 默认**只列**：每个在册租约的 lease id、backend、handle、角色、卡数、状态、记录了多久，
+  以及这次运行的控制器现在是否还占着目录。列的东西就是到调度器上手工停作业要用的。
+* `--release` 才动手：从 `control/run_config.json` 构造这次运行自己的 backend，
+  交给 `reclaim_open_leases_detailed`，逐个租约打印 `released` 或 `NOT released: <原因>`，
+  有没放掉的就以 1 退出。`--json` 给机器读。
+* 三道闸：控制器还占着目录时一个也不放；只处理记录里 `run_id` 等于这个目录
+  `task_spec.json` 的那些（别的记成 `belongs_to_another_run`，原样留着，不碰）；
+  只有 backend 确认单元已停才算放掉。
+* 上面第 1 条仍然成立：**生产 rjob backend 不声明 `reclaims_foreign_units`**，所以今天
+  `--release` 对它每个租约都打印 `NOT released: backend_cannot_reclaim_foreign_units`
+  加 handle，交给人去停——不会谎称释放。让它真能释放，要 rjob backend 能按记录里的
+  作业名和命名空间停一个不是自己提交的作业，这一步不在这个命令里。
 
 **回收不是复活**：这一层不复活租约，释放完让 successor 重新租。
 "把活着的租约接回来"那条路（`Capabilities.retained_resources` / `attach_resource` /
