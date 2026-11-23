@@ -161,6 +161,10 @@
           "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
         }
       },
+      "improvement_objects": {
+        "color-safety-solver": "workspace:",
+        "color-safety-data": "source:data"
+      },
       "workspace": {
         "seed": [
           {
