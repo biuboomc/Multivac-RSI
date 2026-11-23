@@ -115,8 +115,81 @@ def read_caller_config(source: str) -> str:
     return text
 
 
-def snapshot(site: dict) -> tuple[Path, str]:
-    """Archive committed HEAD once per commit, make it read-only, and prove a reuse.
+#: How many extracted paths between progress lines while a snapshot is archived.
+#: The tree is some 3400 files and the shared volume takes minutes over it, and
+#: until this existed the whole step was silent: an operator watching a launch
+#: could not tell an archive in progress from a hung one, and the measured
+#: answer on that volume was "no output for more than ten minutes".
+ARCHIVE_PROGRESS_EVERY = 500
+
+#: Prefix of the directory a snapshot is built in before it is renamed into
+#: place. A launch only ever removes a directory with this prefix that it
+#: created itself; one left by an interrupted launch is named, never deleted,
+#: because the volume is shared and nothing here knows whose it is.
+ARCHIVING_PREFIX = ".archiving-"
+
+
+def head_commit() -> str:
+    """The short commit a launch archives: resolved once, used everywhere after."""
+    return subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _remove_our_archiving_directory(staging: Path) -> None:
+    """Remove a directory this launch built, read-only bits and all."""
+    if not staging.name.startswith(ARCHIVING_PREFIX):  # never anything else
+        raise RuntimeError(f"not this launch's archiving directory: {staging}")
+    subprocess.run(["chmod", "-R", "u+w", str(staging)], check=False)
+    subprocess.run(["rm", "-rf", str(staging)], check=False)
+
+
+def _extract_archive(commit: str, target: Path, report=None) -> int:
+    """``git archive | tar -x`` into ``target``, reporting progress; path count.
+
+    ``tar -v`` names each entry it extracts on its stdout (GNU tar 1.34,
+    measured), and that stream is the only thing here that knows how far the
+    extraction has got. Progress goes to stderr because this script's stdout is
+    one JSON summary that callers parse. Directories are entries too, so the
+    count is paths extracted, not files in the tree.
+    """
+    stream = sys.stderr if report is None else report
+    archive = subprocess.Popen(["git", "-C", str(REPO), "archive", commit], stdout=subprocess.PIPE)
+    extract = subprocess.Popen(["tar", "-x", "-v", "-C", str(target)], stdin=archive.stdout,
+                               stdout=subprocess.PIPE, text=True, errors="replace")
+    archive.stdout.close()  # tar holds the only read end, so a dead tar ends git archive
+    files = 0
+    print(f"archiving {commit} into {target.name}", file=stream, flush=True)
+    for _name in extract.stdout:
+        files += 1
+        if files % ARCHIVE_PROGRESS_EVERY == 0:
+            print(f"archiving {commit}: {files} paths", file=stream, flush=True)
+    extract.stdout.close()
+    if extract.wait() != 0:
+        raise RuntimeError(f"tar failed while extracting the archive of {commit}")
+    if archive.wait() != 0:
+        raise RuntimeError("git archive failed")
+    print(f"archived {commit}: {files} paths", file=stream, flush=True)
+    return files
+
+
+def snapshot(site: dict, commit: str | None = None) -> tuple[Path, str]:
+    """Archive a commit once, make it read-only, and prove a reuse.
+
+    The tree is built in a ``.archiving-`` directory beside the snapshot and
+    renamed into place when it is complete, so the snapshot's own name never
+    names a half-written tree. It used to be built at that name directly:
+    losing the shell during the archive -- a dropped ssh session sends SIGHUP
+    to the whole process group, python and the ``tar`` it pipes into -- left a
+    partial tree there, measured at 2159 of 3402 files, and from then on every
+    launch at that commit was refused by ``verify_snapshot``, permanently,
+    because the only way out was to move the directory aside by hand. The
+    rename is atomic within the one filesystem, and the staging directory is a
+    sibling so that it is that filesystem.
+
+    A launch removes only a directory it created itself. One left behind by an
+    interrupted launch is reported and kept: the volume is shared, a run may
+    point at it, and the hard rule on this deployment is that nobody deletes
+    another operator's tree.
 
     The archive alone is not a runnable tree. ``src/multivac_rsi.egg-info`` is build
     output and is git-ignored, so ``git archive`` never writes one, so
@@ -136,20 +209,49 @@ def snapshot(site: dict) -> tuple[Path, str]:
     these bytes are a function of the commit, so ``verify_snapshot`` recomputes
     and compares them, which the workaround could never allow.
     """
-    commit = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
-                            check=True, capture_output=True, text=True).stdout.strip()
-    target = Path(site["snapshots_root"]) / f"platform-snapshot-{commit}"
-    if not target.exists():
-        target.mkdir(parents=True)
-        archive = subprocess.Popen(["git", "-C", str(REPO), "archive", "HEAD"], stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", str(target)], stdin=archive.stdout, check=True)
-        if archive.wait() != 0:
-            raise RuntimeError("git archive failed")
-        write_metadata(target)
-        subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
-    else:
+    commit = head_commit() if commit is None else commit
+    root = Path(site["snapshots_root"])
+    target = root / f"platform-snapshot-{commit}"
+    if target.exists():
         verify_snapshot(target, commit)
         complete_metadata(target)
+        return target, commit
+    root.mkdir(parents=True, exist_ok=True)
+    left_behind = sorted(path.name for path in root.glob(f"{ARCHIVING_PREFIX}{commit}-*"))
+    if left_behind:
+        # Named, not removed, and not reused: this launch cannot tell a tree an
+        # interrupted launch of its own left from one another operator is
+        # extracting into right now.
+        print(f"{len(left_behind)} unfinished archive directory of {commit} is already here "
+              f"({', '.join(left_behind[:3])}); this launch archives its own and leaves those alone",
+              file=sys.stderr, flush=True)
+    staging = Path(tempfile.mkdtemp(prefix=f"{ARCHIVING_PREFIX}{commit}-", dir=root))
+    # mkdtemp makes it private to this user; a snapshot is read by workers that
+    # mount it, which on this deployment are not always this uid. The tree a
+    # directory ``mkdir`` produced was world-readable, and the rename must not
+    # quietly narrow that: ``chmod -R a-w`` below then leaves 0555 as before.
+    staging.chmod(0o755)
+    try:
+        _extract_archive(commit, staging)
+        write_metadata(staging)
+        subprocess.run(["chmod", "-R", "a-w", str(staging)], check=True)
+        try:
+            staging.replace(target)
+        except OSError:
+            # Another launch archived this commit while we were extracting; its
+            # tree is the one of record. Ours is removed, and only ours.
+            _remove_our_archiving_directory(staging)
+            staging = None
+            verify_snapshot(target, commit)
+            complete_metadata(target)
+        else:
+            staging = None
+    finally:
+        if staging is not None:
+            # Anything from a failed extraction to a SystemExit: the snapshot's
+            # own name was never created, so the next launch at this commit
+            # archives afresh instead of being refused for ever.
+            _remove_our_archiving_directory(staging)
     return target, commit
 
 
@@ -268,6 +370,29 @@ def verify_snapshot(target: Path, commit: str) -> None:
         shown = ", ".join(sorted(paths)[:5]) + (", ..." if len(paths) > 5 else "")
         return f"{len(paths)} {label} ({shown})"
 
+    if missing and not (added or changed):
+        # An interrupted archive, not an edited tree, and the two want
+        # different words: the operator who met this one had been told their
+        # snapshot was edited and that they should check what touched it, when
+        # in fact their own ssh session had dropped mid-extraction. This
+        # launcher cannot leave one of these any more -- it archives into a
+        # sibling directory and renames -- so one that is here was left by an
+        # older launcher or by another operator, and it is not removed
+        # automatically for exactly that reason.
+        #
+        # ``stale`` does not disqualify this reading, which is why it is not in
+        # the condition: the generated metadata is computed from the packages
+        # actually present, so absent sources make it differ by themselves. An
+        # edit is ``added`` or ``changed``; those two decide.
+        consequence = (f", and {len(stale)} generated metadata file(s) no longer match, which follows "
+                       "from the absent sources rather than from an edit" if stale else "")
+        raise SystemExit(
+            f"snapshot {target} is an incomplete archive of {commit}: {report('missing', missing)} "
+            f"of the commit's {len(archived)} paths are absent, which is what an interrupted archive "
+            f"leaves behind{consequence}. A run started on it would not be running this commit, so "
+            "this launch is refused. It is not deleted here: the volume is shared and a run may point "
+            "at it. Check which runs do, then move it aside so this commit is archived afresh:\n"
+            f"  chmod -R u+w {target} && mv {target} {target}.incomplete")
     differences = "; ".join(part for part in (report("added", added), report("edited", changed),
                                               report("missing", missing),
                                               report("no longer what pyproject.toml generates", stale)) if part)
@@ -484,6 +609,21 @@ def storage_check(site: dict) -> dict:
     if limits["warn_free_bytes"] is not None and free < limits["warn_free_bytes"]:
         return {"storage_warning": f"runs volume has {free} free bytes, below {limits['warn_free_bytes']}"}
     return {}
+
+
+def refuse_taken_name(site: dict, run_id: str) -> None:
+    """Refuse a run id that already names a launch record or a run directory.
+
+    Both were checked -- the record directory here in ``main`` and the run
+    directory inside ``derive_launch`` -- and both only after the whole tree
+    had been archived. Those checks stay where they are; this one is the same
+    answer given before the minutes are spent.
+    """
+    for field, what in (("records_root", "a launch record of that run id already exists"),
+                        ("runs_root", "a run directory of that run id already exists")):
+        root = site.get(field)
+        if root and (Path(root) / run_id).exists():
+            raise SystemExit(f"{what}: {Path(root) / run_id}")
 
 
 def self_iteration_values(config: dict, config_dir: Path | None) -> dict[str, str]:
@@ -734,6 +874,12 @@ def main(argv=None) -> int:
         parser.error(str(reason))
     site = load_site(args.site)
     storage = storage_check(site)
+    # Before the archive rather than after it. These two are the commonest
+    # refusals a launch has, they cost one stat each, and archiving first spent
+    # minutes of extraction on the shared volume to reach an answer that was
+    # knowable at the start. The record directory is still claimed exclusively
+    # further down, which is what separates two launches racing for one id.
+    refuse_taken_name(site, args.run_id)
     snap, commit = snapshot(site)
     try:
         config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch,

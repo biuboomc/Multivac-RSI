@@ -750,3 +750,124 @@ def test_a_missing_site_value_is_a_configuration_failure_in_the_usual_summary(tm
     assert summary["missing"] == "values.user_images"
     assert summary["placeholder"] == "{site:user_images}"
     assert not (Path(profile["records_root"]) / "run-cfg").exists()
+
+
+# ------------------------------------------------- the snapshot is written atomically
+def test_an_archive_that_fails_leaves_nothing_at_the_snapshots_own_name(tmp_path, monkeypatch,
+                                                                        capsys):
+    """A dropped shell used to refuse that commit for ever, with no way back.
+
+    The tree was extracted at the snapshot's own name, so losing the session
+    mid-archive -- SIGHUP reaches python and the ``tar`` it pipes into -- left a
+    partial tree there (measured: 2159 of 3402 paths), and every later launch
+    at that commit was refused by ``verify_snapshot``. The only way out was to
+    move the directory aside by hand, which on a shared volume nobody may do
+    for somebody else. Now the tree is built in a sibling directory and renamed
+    in, so a failure leaves the name free and the next launch archives afresh.
+    """
+    module = launcher()
+    repo, commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    root = tmp_path / "snapshots"
+    profile = {"snapshots_root": str(root)}
+
+    calls = []
+    generate = module.write_metadata
+
+    def fail_once(target):
+        calls.append(target)
+        if len(calls) == 1:
+            raise OSError("no space left on device")
+        return generate(target)
+
+    monkeypatch.setattr(module, "write_metadata", fail_once)
+    with pytest.raises(OSError, match="no space"):
+        module.snapshot(profile)
+    assert not (root / f"platform-snapshot-{commit}").exists()
+    assert [path.name for path in root.iterdir()] == []
+
+    # And the commit is still launchable, which is the whole point.
+    target, named = module.snapshot(profile)
+    assert named == commit and (target / "pyproject.toml").is_file()
+    assert [path.name for path in root.iterdir()] == [target.name]
+
+
+def test_the_archive_says_how_far_it_has_got_and_keeps_stdout_clean(tmp_path, monkeypatch, capsys):
+    """Ten minutes of silence on the shared volume looked exactly like a hang."""
+    module = launcher()
+    repo, commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    module.snapshot({"snapshots_root": str(tmp_path / "snapshots")})
+    out, err = capsys.readouterr()
+    assert f"archiving {commit}" in err
+    assert re.search(rf"archived {re.escape(commit)}: \d+ paths", err)
+    # stdout is one JSON summary a caller parses; progress may never go there.
+    assert out == ""
+
+
+def test_an_interrupted_snapshot_is_named_as_one_rather_than_as_an_edited_tree(tmp_path, monkeypatch):
+    """The operator who met this was told to find out what had edited their tree.
+
+    What had happened was that their own session dropped during the archive.
+    The refusal is the same -- a partial tree is not the commit it names, and
+    nothing here deletes another operator's directory -- but it has to say
+    which of the two it is, because the two have different remedies.
+    """
+    import subprocess
+    module = launcher()
+    repo, commit = _repo_with_a_pyproject(tmp_path)
+    monkeypatch.setattr(module, "REPO", repo)
+    profile = {"snapshots_root": str(tmp_path / "snapshots")}
+    target, _ = module.snapshot(profile)
+
+    subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+    # Not pyproject.toml: the generated metadata is declared from it, so
+    # removing it would turn the egg-info files into additions and this would
+    # be a different refusal.
+    (target / "src/snapfx/__init__.py").unlink()
+    subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
+    with pytest.raises(SystemExit) as refused:
+        module.snapshot(profile)
+    text = str(refused.value)
+    assert "incomplete archive" in text and "src/snapfx/__init__.py" in text
+    assert "edited" not in text
+    # The generated metadata is computed from the packages that are there, so
+    # an absent source makes it differ too. That is a consequence of the
+    # interruption, and saying so is the difference between a diagnosis and a
+    # second mystery.
+    assert "follows from the absent sources" in text
+    assert f"mv {target} {target}.incomplete" in text
+    assert target.is_dir()  # named, never removed
+
+    # An edit is still an edit: adding a file is not an interrupted archive.
+    subprocess.run(["chmod", "-R", "u+w", str(target)], check=True)
+    (target / "src/snapfx/__init__.py").write_text("", encoding="utf-8")
+    (target / "sneaked.py").write_text("", encoding="utf-8")
+    subprocess.run(["chmod", "-R", "a-w", str(target)], check=True)
+    with pytest.raises(SystemExit) as refused:
+        module.snapshot(profile)
+    assert "is not a git archive" in str(refused.value) and "1 added" in str(refused.value)
+
+
+def test_a_run_id_already_taken_is_refused_before_the_tree_is_archived(tmp_path, monkeypatch):
+    """Minutes of extraction for an answer one stat gives.
+
+    A launch archives some 3400 paths to the site's snapshots root before it
+    looks at whether the run id is free -- on the shared volume that was
+    measured as more than ten minutes with no output, after which the launch
+    said the name was taken.
+    """
+    module = launcher()
+    archived = []
+    profile = _staged_launch(module, monkeypatch, tmp_path)
+    monkeypatch.setattr(module, "snapshot", lambda given: archived.append(given) or (ROOT, "0000000"))
+
+    (Path(profile["records_root"]) / "taken-a").mkdir(parents=True)
+    with pytest.raises(SystemExit, match="a launch record of that run id already exists"):
+        module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "taken-a"])
+    assert archived == []
+
+    (Path(profile["runs_root"]) / "taken-b").mkdir(parents=True)
+    with pytest.raises(SystemExit, match="a run directory of that run id already exists"):
+        module.main(["--site", str(SITE), "epfl_lut6_synthesis_configured", "taken-b"])
+    assert archived == []
