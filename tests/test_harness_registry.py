@@ -702,8 +702,15 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
         stray = [path for path in selected[name]
                  if "/val_" not in path and "/accept_" not in path]
         assert not stray, (name, stray)
-    # Each allowance is held to something really there, so neither rots into a
-    # licence for whatever a prefix later covers.
+    # Each allowance is held to something really there: an allowance for
+    # something absent would be a licence waiting for whatever turns up. That
+    # is all this holds, and it is worth saying what it does not: `any()` does
+    # not stop a fifth `accept_*` configuration from selecting OpenCode without
+    # anyone looking. Naming the four files here instead would stop that, and
+    # would also fail the moment the acceptance matrix's own WildClawBench
+    # runs (#15-#18, one per Agent) add theirs -- which is a review somebody
+    # has to do, not a test somebody has to edit. The prefix is deliberate and
+    # the limit is written down.
     assert any("/accept_" in path for path in selected["opencode"]), selected["opencode"]
     assert all("/val_" in path for path in selected["pi"]), selected["pi"]
 

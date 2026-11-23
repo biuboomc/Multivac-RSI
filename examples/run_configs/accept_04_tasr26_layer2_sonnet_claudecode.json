@@ -129,7 +129,8 @@
                       "mode": "attempts",
                       "min_attempts": 30,
                       "max_attempts": 30
-                    }
+                    },
+                    "unselected_fallback": "best_scored"
                   }
                 }
               }
