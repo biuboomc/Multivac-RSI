@@ -3145,9 +3145,22 @@ def main(argv=None):
             findings = {}
             package = config.check_plugins(findings) if args.check_plugins else config.check()
             if resume is not None:resume.validate(config)
+            # The Agent is a harness and a model together, and the report named
+            # only the model: which engine a configuration had selected was
+            # nowhere in it, and nowhere in the launch summary built from it.
+            # An omitted ``agent.harness`` is refused rather than defaulted --
+            # ``AgentProcessSpec`` validates it to a non-empty, non-stub engine
+            # -- so this names what was selected rather than warning about a
+            # default, and a test pins the refusal so no default can appear here
+            # unnoticed.
+            agent = AgentProcessSpec.from_mapping(thaw_json(config.agent))
             report = {"ok": True, "mode": "plugin_configuration_check" if args.check_plugins else "configuration_check", "task_id": package.task_spec.task_id,
                       "transport": config.transport, "backend": config.backend,
-                      "driver": AgentProcessSpec.from_mapping(thaw_json(config.agent)).driver.to_dict()}
+                      "driver": agent.driver.to_dict()}
+            # Written under its own name, because the launcher's list of notes
+            # is pinned against this spelling
+            # (test_every_note_the_controller_writes_is_one_the_launcher_reads).
+            report["harness"] = agent.harness
             ignored = config.ignored_agent_env()
             if ignored:
                 report["ignored_agent_env"] = ignored

@@ -987,9 +987,14 @@ def check_warnings(log_text: str) -> list[str]:
 #: Report keys that say something about the run without refusing it. The
 #: controller prints them at the top level of its ``--check-plugins`` report (and
 #: ``ignored_agent_env`` to its stderr as well), which is exactly as far as they
-#: got: neither is a readiness finding, so neither was in the summary, and both
+#: got: none is a readiness finding, so none was in the summary, and all of them
 #: went away with the staging directory.
-CHECK_NOTES = ("ignored_agent_env", "observation_digest")
+#:
+#: ``harness`` is which engine the configuration selected. The Agent is a
+#: harness and a model together and the summary named only the model, so a
+#: launch could not be read back for the half of the Agent that decides how it
+#: is driven.
+CHECK_NOTES = ("harness", "ignored_agent_env", "observation_digest")
 
 
 def check_notes(log_text: str) -> dict:

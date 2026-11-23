@@ -939,3 +939,53 @@ def test_a_path_the_command_line_did_not_name_is_not_reported(tmp_path):
     reported = _reading_failure(inside, _Args())["io_error"]
     assert reported == {"errno": 13, "strerror": "Permission denied"}
     assert "path" not in reported
+
+
+# ---------------------------------------- which engine a configuration selected
+def test_a_check_says_which_harness_the_configuration_selected(tmp_path, capsys):
+    """The Agent is a harness and a model; the report named only the model.
+
+    Which engine a run had selected was in neither the check report nor the
+    launch summary built from it, so a finished launch could not be read back
+    for the half of the Agent that decides how it is driven.
+    """
+    from multivac_rsi.run_config import main
+
+    path, raw = setup_config(tmp_path)
+    assert main([str(path), "--check"]) == 0
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["harness"] == "dsh" == raw["agent"]["harness"]
+    assert report["driver"]["model"] == "controller"      # the other half, as before
+
+    # Another engine, with the protocol that engine speaks -- which is itself
+    # checked, so this cannot be done by changing the harness alone.
+    raw["agent"]["harness"] = "codex"
+    raw["agent"]["driver"].update(api_protocol="responses",
+                                  output_limit_parameter="max_output_tokens")
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert main([str(path), "--check"]) == 0
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["harness"] == "codex"
+
+
+def test_an_omitted_harness_is_refused_rather_than_defaulted(tmp_path, capsys):
+    """Measured, because the audit read it the other way.
+
+    `run_config.py` and `task_evaluations/layer.py` both read
+    `config.agent.get("harness", "dsh")`, which reads as an omitted engine
+    quietly becoming dsh -- the engine whose runtime wheel is the one an
+    outsider cannot install. It does not: `AgentProcessSpec.__post_init__`
+    refuses an empty or `stub` harness, so load fails before either default is
+    reached. This pins that, so a default appearing in the resolved path would
+    be caught here rather than inferred from a line of code again.
+    """
+    from multivac_rsi.run_config import main
+
+    path, raw = setup_config(tmp_path)
+    del raw["agent"]["harness"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert main([str(path), "--check"]) == 2
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["ok"] is False
+    assert report["error"] == "autonomous runs require an actual Agent harness"
+    assert "harness" not in report

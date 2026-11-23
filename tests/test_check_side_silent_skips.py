@@ -64,3 +64,14 @@ def test_every_note_the_controller_writes_is_one_the_launcher_reads():
     text = (ROOT / "src/multivac_rsi/run_config.py").read_text(encoding="utf-8")
     for key in module.CHECK_NOTES:
         assert 'report["%s"]' % key in text, key
+
+
+def test_the_summary_says_which_engine_the_check_resolved_to():
+    """The Agent is a harness and a model; only the model reached the summary.
+
+    The check report's own log goes away with the staging directory, so a key
+    the launcher does not read is a key no finished launch records.
+    """
+    module = launcher()
+    report = json.dumps({"ok": True, "harness": "dsh", "launch_readiness": {}})
+    assert module.check_notes("noise\n" + report + "\n") == {"harness": "dsh"}
