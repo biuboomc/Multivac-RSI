@@ -562,7 +562,7 @@ class RunConfig:
         agent = thaw_json(self.agent)
         return foreign_engine_settings(AgentProcessSpec.from_mapping(agent).harness, agent.get("env") or {})
 
-    def check(self):
+    def check(self, *, as_lower_run: bool = False):
         from multivac_rsi.compute.backends import available
         from multivac_rsi.task_package import load_task_package
         package = load_task_package(self.package)
@@ -630,10 +630,16 @@ class RunConfig:
         _check_task_evaluation_options(thaw_json(self.task_setup_options or {}), self.package)
         _check_layer_lower_runs(thaw_json(self.task_setup_options or {}))
         asked = (dict(thaw_json(self.task_setup_options or {})).get("overrides") or {}).get("budget")
-        if isinstance(asked, Mapping) and not self.child_control:
+        if isinstance(asked, Mapping) and not self.child_control and not as_lower_run:
             # A child's budget is carved by its parent from the parent's own
             # budget, which the child's usage is charged to (multivac_rsi.child_runs);
-            # the package's standalone budget is not its bound.
+            # the package's standalone budget is not its bound. ``as_lower_run``
+            # is the same case before the fact: the run below a layer is started
+            # as that layer's child (``ChildRunService``), and its
+            # ``child_control`` is written by the platform at that moment, so a
+            # configuration checked *as* a lower run does not have it yet.
+            # Without this, checking the lower run would refuse it for a ceiling
+            # that will never apply to it.
             from multivac_rsi.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
             _tighten_only_budget(package.task_spec.budget, dict(asked),
                                  declared_budget_ceilings(package.task_spec))
@@ -911,13 +917,18 @@ class RunConfig:
                 factories[label] = _load_configured_factory(entry, options, label)
         return factories
 
-    def check_plugins(self, findings: dict | None = None):
+    def check_plugins(self, findings: dict | None = None, *, lower_depth: int = 0):
         """Opt-in imports validate task/service arguments; no services, hooks or leases.
 
         Also runs :meth:`evaluation_capability_preflight`; what it checked is put
         in ``findings["evaluation_capabilities"]`` when a dict is passed.
+
+        For a layered run this then checks the run *below* it the same way
+        (:meth:`_check_lower_run`), and ``findings["layers"]`` says what each
+        layer is. ``lower_depth`` is how many layers above this configuration
+        the caller started at; it is not for callers to set.
         """
-        package = self.check()
+        package = self.check(as_lower_run=lower_depth > 0)
         factories = self._launch_factories()
         setup = self._checked_task_setup(factories)
         capability = self.evaluation_capability_preflight(package, factories, setup=setup)
@@ -926,7 +937,65 @@ class RunConfig:
         readiness = self.launch_readiness(package, factories, setup=setup)
         if findings is not None:
             findings["launch_readiness"] = readiness
+        self._check_lower_run(findings, lower_depth=lower_depth)
         return package
+
+    def _check_lower_run(self, findings: dict | None = None, *, lower_depth: int = 0) -> None:
+        """Check the run below a layer the way this run has just been checked.
+
+        ``check()`` resolves the lower run already, but only to refuse two
+        harness settings it can read off it (``_check_layer_lower_runs``):
+        a terminal it cannot open, a native checkpoint it cannot export.
+        Everything else about it -- its task package, its evaluation plugin and
+        options, the environment its plugins declare, whether anything in it
+        produces the candidate kind its evaluation scores, whether its leases
+        fit its own ceilings -- was first read when the layer launched it, ten
+        minutes into a run. Measured on the four TASR26 acceptance
+        configurations: the top-level check reports ``candidate_production:
+        not-checked`` while the same check run on the resolved lower run
+        reports it checked.
+
+        So the lower run gets this method, not a subset of it, and a refusal is
+        re-raised with the layer's own prefix -- the wording
+        ``_check_layer_lower_runs`` already uses, so one shape of message
+        covers both. The lower run is resolved by the plugin's own
+        ``lower_run_preview``/``lower_run_overlay``, and loaded from the file
+        ``base_config`` names so that paths inside it resolve against its own
+        directory, as they do when the layer launches it.
+
+        A lower run named inline cannot be loaded as a configuration (there is
+        no directory for its relative paths), so it keeps the two refusals and
+        the receipt says ``resolved only``. Every layered configuration in this
+        repository names its lower run by path.
+        """
+        options = dict(thaw_json(self.task_setup_options or {}))
+        evaluation = options.get("evaluation") if isinstance(options.get("evaluation"), Mapping) else None
+        if not evaluation or evaluation.get("plugin") != "layer":
+            return
+        settings = dict(evaluation.get("options") or {})
+        if settings.get("base_config") is None:
+            return
+        if lower_depth >= LOWER_RUN_DEPTH:
+            raise ValueError("a layer's lower run is itself layered more than %d configurations deep; "
+                             "a base_config that leads back to itself reads like this"
+                             % LOWER_RUN_DEPTH)
+        from multivac_rsi.task_evaluations.layer import lower_run_overlay, lower_run_preview
+        lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
+        receipt = _layer_receipt(self, settings, lower)
+        if findings is not None:
+            findings["layers"] = receipt
+        if not isinstance(settings.get("base_config"), str):
+            return
+        config = RunConfig.load(settings["base_config"], overlay=lower_run_overlay(settings.get("base_patch")))
+        try:
+            config.check_plugins(lower_depth=lower_depth + 1)
+        except Exception as error:
+            # One prefix for every refusal, the wording ``_check_layer_lower_runs``
+            # already uses, so a reader never has to work out which layer a
+            # message is about. ``LaunchRefusal`` is itself a ``ValueError``, so
+            # nothing that catches one loses it.
+            raise ValueError("the layer's lower run: " + str(error)) from None
+        receipt["lower"]["checked"] = "check_plugins"
 
     def _checked_task_setup(self, factories):
         """The configured task setup, built for the static check, or None.
@@ -1705,6 +1774,54 @@ def pty_device_refusal(harness, backend, options) -> str | None:
     return ("agent.harness %r drives its CLI through a terminal: on rjob set "
             "compute.options.pseudo_terminal_devices to true, or its first turn fails with "
             "'out of pty devices'" % harness)
+
+
+#: How many configurations deep a layer stack may be followed while checking
+#: it. Every layered configuration here is one deep; the cap is what stops a
+#: ``base_config`` that leads back to itself.
+LOWER_RUN_DEPTH = 4
+
+
+def _image_digest(image) -> str:
+    """An image reference as something safe to print: its digest, never its repository.
+
+    A worker image names a deployment's own registry, which no output of this
+    platform prints. The digest answers the question a receipt is for -- which
+    image is this, and is it the same one as that -- without naming where it
+    lives.
+    """
+    text = str(image or "")
+    if "@sha256:" in text:
+        return "sha256:" + text.split("@sha256:", 1)[1][:12]
+    if not text:
+        return "none"
+    return "not pinned by digest"
+
+
+def _layer_receipt(config, settings: Mapping, lower: Mapping) -> dict:
+    """What each layer of this run is, for the launch summary to print.
+
+    The launch summary said which harness the *top* layer selected and nothing
+    at all about the one below it, so an operator who had just configured two
+    layers could not tell from the receipt which engine or which model the
+    lower one would run -- and that is the half the pre-flight was also blind
+    to. Every layer above the base runs this configuration's own Agent: the
+    intermediate ones are this configuration with ``layers`` shrunk by one
+    (``task_evaluations.layer`` builds them that way), so they are named once
+    here rather than listed as if they could differ.
+    """
+    def agent_of(raw: Mapping) -> dict:
+        agent = dict((raw.get("agent") or {}))
+        driver = dict(agent.get("driver") or {})
+        return {"harness": agent.get("harness"), "model": driver.get("model"),
+                "api_protocol": driver.get("api_protocol"),
+                "image": _image_digest((agent.get("worker") or {}).get("image"))}
+
+    own = agent_of({"agent": thaw_json(config.agent)})
+    below = agent_of(lower)
+    return {"above_base": len(settings.get("layers") or []), "agent": own,
+            "lower": {**below, "checked": "resolved only"},
+            "lower_is_same_agent": own == below}
 
 
 def _check_layer_lower_runs(options) -> None:

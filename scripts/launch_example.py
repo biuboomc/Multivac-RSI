@@ -1142,7 +1142,7 @@ def check_warnings(log_text: str) -> list[str]:
 #: harness and a model together and the summary named only the model, so a
 #: launch could not be read back for the half of the Agent that decides how it
 #: is driven.
-CHECK_NOTES = ("harness", "ignored_agent_env", "observation_digest")
+CHECK_NOTES = ("harness", "ignored_agent_env", "observation_digest", "layers")
 
 
 def check_notes(log_text: str) -> dict:

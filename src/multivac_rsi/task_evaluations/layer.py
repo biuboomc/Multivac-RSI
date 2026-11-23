@@ -101,10 +101,25 @@ def lower_run_preview(base_config, base_patch=None) -> dict:
         raw = base_config
     else:
         raise ValueError("base_config must be a path or a run config object")
-    from multivac_rsi.child_runs import apply_overlays, overlay_list
+    from multivac_rsi.child_runs import apply_overlays
+    return apply_overlays(raw, lower_run_overlay(base_patch))
+
+
+def lower_run_overlay(base_patch=None) -> list:
+    """``base_patch`` as merge patches, with any item that names a file read from it.
+
+    The same list :func:`lower_run_preview` merges, for a caller that needs the
+    patches rather than the merged run: ``RunConfig.load`` takes an overlay of
+    patch *objects*, and a layered configuration may name patch files instead
+    (``layered_gpqa`` does, and so do the TASR26 acceptance configurations,
+    which reference one shared Agent fragment from both layers).
+    """
+    from multivac_rsi.child_runs import overlay_list
+    from multivac_rsi.config_snapshot import thaw_json
+    base_patch = thaw_json(base_patch)
     items = ([] if not base_patch else [base_patch]
              if isinstance(base_patch, (dict, str)) else list(base_patch))
-    return apply_overlays(raw, overlay_list([_patch_file(item) for item in items], "base_patch"))
+    return overlay_list([_patch_file(item) for item in items], "base_patch")
 
 
 _STACK_EDIT_EVENTS = {"layer_added": "insert", "layer_removed": "remove"}

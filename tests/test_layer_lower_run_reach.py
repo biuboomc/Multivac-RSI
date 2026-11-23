@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from test_run_config import setup_config
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "examples/run_configs"
 # OpenCode and Pi drive their CLI through a terminal; dsh does not.
@@ -32,6 +34,111 @@ def _lower(tmp_path, name="lower.json", harness="dsh", options=None) -> Path:
 def _options(base, patches=None) -> dict:
     return {"evaluation": {"plugin": "layer", "options": {
         "base_config": str(base), **({"base_patch": patches} if patches is not None else {})}}}
+
+
+def _upper(tmp_path, lower: Path, patches=None, layers=1):
+    """A loadable run config whose evaluation is a layer over ``lower``.
+
+    ``setup_config`` writes a complete run configuration and the package it
+    names, which is what the lower-run check now needs on both sides: it loads
+    the lower run as a configuration rather than reading two keys off it.
+    """
+    from multivac_rsi.run_config import RunConfig
+
+    path, raw = setup_config(tmp_path)
+    raw["task_setup"] = {"plugin": "configured", "options": {
+        "evaluation": {"plugin": "layer", "options": {
+            "base_config": str(lower), "layers": [{}] * layers,
+            **({"base_patch": patches} if patches is not None else {})}}}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return RunConfig.load(path)
+
+
+def _complete_lower(tmp_path, name="lower-run", **agent):
+    """A lower run that is a whole configuration, not two keys of one."""
+    room = tmp_path / name
+    room.mkdir()
+    path, raw = setup_config(room)
+    raw["agent"] = {**raw["agent"], **agent}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+def test_a_lower_run_that_cannot_pass_its_own_check_fails_the_layers_check(tmp_path):
+    """Everything but two harness settings was first read when the layer launched it.
+
+    The check resolves the lower run already, and refuses a terminal it cannot
+    open or a native checkpoint it cannot export. Its task package, its
+    evaluation plugin and options, its environment, whether anything in it
+    produces the candidate kind its evaluation scores -- all of that waited
+    until the layer started the run below, ten minutes into a launch. An engine
+    name with a typo in a `base_patch` is the cheapest example there is: the
+    patch is read, the name is not.
+    """
+    lower = _complete_lower(tmp_path)
+    config = _upper(tmp_path, lower, patches=[{"agent": {"harness": "no-such-engine"}}])
+    with pytest.raises(ValueError, match="the layer's lower run:"):
+        config._check_lower_run({})
+
+
+def test_a_lower_run_that_passes_is_recorded_layer_by_layer(tmp_path):
+    """The receipt said which harness the top layer selected and nothing below it.
+
+    An operator who had just configured two layers could not tell from the
+    launch summary which engine or which model the lower one would run -- the
+    same half the pre-flight could not see either.
+    """
+    lower = _complete_lower(tmp_path)
+    config = _upper(tmp_path, lower)
+    findings: dict = {}
+    config._check_lower_run(findings)
+    layers = findings["layers"]
+    assert layers["above_base"] == 1
+    assert layers["agent"]["harness"] == "dsh" and layers["lower"]["harness"] == "dsh"
+    assert layers["agent"]["model"] == "controller" and layers["lower"]["model"] == "controller"
+    assert layers["lower"]["checked"] == "check_plugins"
+    # The Agents are compared, not the receipt entries: `checked` is about the
+    # check, not about the Agent, and both layers here run the same one.
+    assert layers["lower_is_same_agent"] is True
+    # A deployment's registry is never printed; the digest answers the question.
+    assert layers["agent"]["image"] == "none" and layers["lower"]["image"] == "none"
+
+
+def test_a_lower_run_is_checked_as_the_child_a_layer_starts_it_as(tmp_path, monkeypatch):
+    """Its budget is carved by the layer, so the package ceiling is not its bound.
+
+    `check` already exempts a configuration that carries `child_control`, which
+    the platform writes when the parent starts the child -- after a check. A
+    configuration checked *as* a lower run does not have it yet, so without
+    this the new check would refuse a lower run for a ceiling that will never
+    apply to it, and that refusal would be a wrong answer arriving earlier.
+    """
+    from multivac_rsi import run_config as module
+
+    asked: list = []
+    monkeypatch.setattr("multivac_rsi.task_setups.configured._tighten_only_budget",
+                        lambda *args, **kwargs: asked.append(args))
+    path, raw = setup_config(tmp_path)
+    raw["task_setup"] = {"plugin": "configured", "options": {"overrides": {"budget": {"wall_s": 60}}}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    config = module.RunConfig.load(path)
+
+    config.check()
+    assert len(asked) == 1, "a run checked on its own is held to the package's ceiling"
+    config.check(as_lower_run=True)
+    assert len(asked) == 1, "a run checked as a layer's lower run is not"
+
+
+def test_a_base_config_that_leads_back_to_itself_stops_at_the_cap(tmp_path):
+    """A layer whose lower run is itself, which is a loop a check must not follow."""
+    from multivac_rsi.run_config import RunConfig
+
+    path, raw = setup_config(tmp_path)
+    raw["task_setup"] = {"plugin": "configured", "options": {"evaluation": {"plugin": "layer", "options": {
+        "base_config": str(path), "layers": [{}]}}}}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="configurations deep"):
+        RunConfig.load(path)._check_lower_run({})
 
 
 def test_a_lower_run_named_by_path_is_read(tmp_path):
