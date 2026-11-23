@@ -101,8 +101,8 @@ from .runner import (
 from .target_serving import (BASE_NAME_SUFFIX, ServeSettings, TaskSets, served_target,
                               session_endpoint, weights_form)
 from .trajectory_seal import (TRAJECTORY_DIRNAME, TrajectorySealError, assert_outside_agent_tree,
-                              assert_sealed, assert_under_agent_tree, publish, publish_round_facts,
-                              publishable)
+                              assert_sealed, assert_under_agent_tree, held_out_fingerprints, publish,
+                              publish_round_facts, publishable)
 
 
 #: The configuration names the fixed target harness by *source* id, in an
@@ -1179,6 +1179,18 @@ class OsWorldWeightsEvaluation:
             "serve": self.serve.protocol(),
             "fixed_harness_sha256": self.harness_sha256,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # Register the splits no Agent sees with the run's training guard. This
+        # is a weights run: the Agent trains the target model, and every
+        # snapshot it submits is compared against this record before it is
+        # accepted (``multivac_rsi.training_action``). Without the record the
+        # run states that no check was performed, which is not clean; what the
+        # record can and cannot catch is in ``held_out_fingerprints``.
+        host = getattr(context, "host", None)
+        held = held_out_fingerprints(self.task_sets, gate=self.task_sets.gate)
+        if held and host is not None:
+            from multivac_rsi.heldout_guard import record_fingerprints
+
+            record_fingerprints(host.run_dir, held, source=self.source_name)
         return {"candidate_kind": CANDIDATE_KIND, "generation_reference": REFERENCE_ID,
                 "target_runtime": self.target_runtime, "fixed_harness": True,
                 **self.task_sets.freeze_record()}

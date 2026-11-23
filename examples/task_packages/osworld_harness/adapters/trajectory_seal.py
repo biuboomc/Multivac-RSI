@@ -189,6 +189,33 @@ def held_out_task_dirnames(task_sets, *, gate: str) -> set[str]:
     return names
 
 
+def held_out_fingerprints(task_sets, *, gate: str) -> list[dict]:
+    """The held-out tasks in the shape the training guard records them.
+
+    ``multivac_rsi.heldout_guard`` compares every training snapshot a weights
+    run submits against this record, and reports "not performed" -- not
+    "clean" -- for a run where no evaluation wrote one.
+
+    What a task set holds of a task is its directory name and the digest of
+    the upstream task file, so that is what this registers: a held-out task id
+    copied into training data is caught, and so is a verbatim copy of the task
+    file. A task *reworded* in the Agent's own words is not caught; no
+    instruction text is read here, so none can be fingerprinted. That is the
+    limit of the check, not a statement about the data.
+    """
+    instances = []
+    for split in getattr(task_sets, "splits", ()) or ():
+        if publishable(split, gate=gate):
+            continue
+        for task in task_sets.of(split):
+            name = task_record_dirname(task)
+            # The guard's instance ids are at most 128 characters; a directory
+            # name is built from a 96-character category and task id.
+            instances.append({"id": name[:128], "split": split, "strings": [name],
+                              "files": [{"sha256": task.sha256}]})
+    return instances
+
+
 def assert_sealed(agent_root: str | Path | None, task_sets, *, gate: str) -> dict[str, object]:
     """Refuse if anything under the Agent's workspace belongs to a held-out task.
 
@@ -222,5 +249,5 @@ def assert_sealed(agent_root: str | Path | None, task_sets, *, gate: str) -> dic
 __all__ = ["MAX_SEAL_WALK_ENTRIES", "PUBLISHED_DIR_MODE", "PUBLISHED_FILE_MODE",
            "ROUND_FACTS_MEMBER", "TRAJECTORY_DIRNAME", "TrajectorySealError",
            "assert_outside_agent_tree", "assert_publishable", "assert_sealed",
-           "assert_under_agent_tree", "held_out_task_dirnames", "publish",
+           "assert_under_agent_tree", "held_out_fingerprints", "held_out_task_dirnames", "publish",
            "publish_round_facts", "publishable"]
