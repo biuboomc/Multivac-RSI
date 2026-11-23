@@ -321,6 +321,10 @@
         "service_only_roles": [
           "train"
         ],
+        "agent_requestable": [
+          "worker",
+          "train"
+        ],
         "roles": {
           "train": {
             "max_gpu": 1,
