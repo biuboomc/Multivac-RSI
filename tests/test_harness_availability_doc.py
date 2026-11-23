@@ -511,6 +511,75 @@ def test_every_use_of_the_notes_key_in_the_generator_is_declared():
         % (sorted(census.items()), sorted(probe.NOTE_CHANNEL_USES.items())))
 
 
+def _notes_key_occurrences(probe):
+    """Every ``"notes"`` constant in the generator, by the kind of node holding it.
+
+    A subscript is one way of naming the key, so the census above is a census
+    of one way. This one is of the name itself, and a constant no recognised
+    holder claims is counted as ``unclassified`` rather than skipped.
+    """
+    import ast
+    from collections import Counter
+
+    tree = ast.parse(Path(probe.__file__).read_text(encoding="utf-8"))
+    every = {id(node): node for node in ast.walk(tree)
+             if isinstance(node, ast.Constant) and isinstance(node.value, str)
+             and node.value == "notes"}
+    claims: dict = {}
+
+    def claim(node, how):
+        if id(node) in every:
+            claims.setdefault(id(node), []).append(how)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            for key in node.keys:
+                claim(key, "dict key")
+        elif isinstance(node, ast.Subscript):
+            claim(node.slice, "subscript slice")
+        elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for element in node.elts:
+                claim(element, "tuple element")
+        elif isinstance(node, ast.Call):
+            for argument in list(node.args) + [keyword.value for keyword in node.keywords]:
+                claim(argument, "call argument")
+
+    census = Counter()
+    for node_id in every:
+        census["+".join(sorted(claims.get(node_id) or ["unclassified"]))] += 1
+    return dict(census)
+
+
+def test_the_generator_names_the_notes_key_only_where_it_is_declared():
+    """The census above is of subscripts, and a subscript is not the only way in.
+
+    ``row.setdefault("notes", []).append(f"caps=... {machine text}")`` subscripts
+    nothing: the review that measured it counted eight subscripts, exactly as
+    declared, while the note it added printed this host's name on the page with
+    all eighteen tests green. And unlike ``row.update({...})`` -- which replaces
+    the whole list, so nobody writes it to add a note -- appending to a key you
+    are not sure is there is the ordinary idiom, in exactly the place these
+    declarations are written for: a new branch adding a sixth note.
+
+    So the name itself is counted, by the kind of node that holds it.
+    ``setdefault``, ``get`` and ``update`` all put the key in a kind nothing
+    declares. The chain stops here rather than going on: past a census of the
+    key's own occurrences lies ``"no" + "tes"`` or the key in a variable, which
+    is not an edit anyone makes by accident, and a guard against deliberate
+    obfuscation is a different thing from a guard against a Tuesday afternoon.
+    """
+    probe = probe_module()
+    census = _notes_key_occurrences(probe)
+    print('occurrences of the "notes" key examined: %d' % sum(census.values()))
+    for kind in sorted(census):
+        print("  %s: %d" % (kind, census[kind]))
+    assert census == probe.NOTE_KEY_OCCURRENCES, (
+        "the generator names the notes key in places the declaration does not know:"
+        " measured %s, declared %s. If the new one writes the list (setdefault, get,"
+        " update), the note it adds is covered by neither NOTE_PREFIXES nor"
+        " NOTE_VALUES." % (sorted(census.items()), sorted(probe.NOTE_KEY_OCCURRENCES.items())))
+
+
 def test_every_field_on_a_probed_row_is_declared_on_one_side_or_the_other(tmp_path):
     """What makes the sentinels above a universe and not a sample.
 

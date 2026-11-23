@@ -654,6 +654,29 @@ NOTE_CHANNEL_USES = {
     ("shown", "formatted"): 1,
 }
 
+#: Every string constant equal to ``notes`` in this file, by the kind of node
+#: that holds it.  The census above enumerates the *subscripts* of the key,
+#: which is one way of naming it and not the only one:
+#: ``row.setdefault("notes", []).append(...)`` subscripts nothing, so that
+#: census counts eight either way, and the review that measured it got a
+#: thirteenth note carrying this host's name onto the page with all eighteen
+#: tests green.  It is not an exotic shape -- appending when you are not sure
+#: the key is there is the ordinary idiom, it reads as an append, and the place
+#: it appears is a new branch adding a sixth note, which is the edit these
+#: declarations exist for.  Here it is a *call argument*, a kind nothing
+#: declares, so the count moves to thirteen and the test fails.
+#:
+#: This is the end of that chain rather than one more link in it: getting past
+#: a census of the key's own occurrences takes ``"no" + "tes"`` or the key in a
+#: variable, which is not a thing anyone writes by accident.  Naming the field
+#: in one of the declared tuples above moves one number here deliberately,
+#: which is what the declarations above cost too.
+NOTE_KEY_OCCURRENCES = {
+    "subscript slice": 8,
+    "dict key": 2,
+    "tuple element": 2,
+}
+
 
 def page_row(row: dict) -> dict:
     """The parts of a probed row the document may print, with sizes for the rest.
