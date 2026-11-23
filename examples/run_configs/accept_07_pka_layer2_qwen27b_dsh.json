@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 259200,
+    "timeout_s": 388800,
     "session_id": "accept-07-pka-l1-agent",
     "evidence": {
       "native_trace": "required",
@@ -137,8 +137,8 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 345600,
-          "gpu_s": 885600,
+          "wall_s": 388800,
+          "gpu_s": 928800,
           "lease_count": 400,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
@@ -165,7 +165,7 @@
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,
-      "ttl_s": 259200,
+      "ttl_s": 388800,
       "ready_timeout_s": 7200,
       "cpu": 8,
       "mem_gb": 64,

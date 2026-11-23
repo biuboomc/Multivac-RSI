@@ -201,10 +201,13 @@
     "budget_ceilings": [
       "wall_s",
       "gpu_s",
+      "llm_tokens",
       "lease_count",
       "max_concurrent_leases",
       "max_gpu_per_lease",
-      "max_concurrent_gpus"
+      "max_concurrent_gpus",
+      "max_concurrent_eval_gpus",
+      "max_cpu_per_lease"
     ]
   }
 }
