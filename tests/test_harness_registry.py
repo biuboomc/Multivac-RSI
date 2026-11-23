@@ -673,23 +673,39 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
     the AC001 validation set selects each of them once, because one run per
     harness is the whole point of that set.  The asymmetry is named here
     rather than folded away: three harnesses carry the platform's ordinary
-    usage, two are so far exercised only by the validation examples.
+    usage, and the other two are exercised only by sets built to exercise
+    them -- OpenCode now by the final acceptance matrix as well, which gives
+    it a run of its own (#2: two layers, OpenCode above and below), and Pi
+    still by the validation examples alone.
     """
     selected = agent_harness_names()
     assert set(selected) == set(harness_engine_names()) - {DOUBLE}
     established = {"dsh", "codex", "claude-code"}
-    validation_only = {"opencode", "pi"}
-    assert set(selected) == established | validation_only
+    validation_only = {"pi"}
+    #: Selected by the validation set and by the final acceptance matrix, and
+    #: still by no ordinary task configuration.
+    validation_and_acceptance = {"opencode"}
+    assert set(selected) == established | validation_only | validation_and_acceptance
     # The established three are selected by many configurations, so that is
     # the platform's actual harness usage and not one stray example each.
     assert all(len(selected[name]) > 1 for name in established), {
         name: selected[name] for name in established
     }
-    # The other two are selected by the validation configurations and nothing
-    # else.  When ordinary configurations start using them, this narrows.
+    # The other two are selected by the sets built to exercise them and
+    # nothing else.  When ordinary configurations start using them, this
+    # narrows -- and the two allowances are separate so that widening one
+    # cannot quietly widen the other.
     for name in sorted(validation_only):
         stray = [path for path in selected[name] if "/val_" not in path]
         assert not stray, (name, stray)
+    for name in sorted(validation_and_acceptance):
+        stray = [path for path in selected[name]
+                 if "/val_" not in path and "/accept_" not in path]
+        assert not stray, (name, stray)
+    # Each allowance is held to something really there, so neither rots into a
+    # licence for whatever a prefix later covers.
+    assert any("/accept_" in path for path in selected["opencode"]), selected["opencode"]
+    assert all("/val_" in path for path in selected["pi"]), selected["pi"]
 
 
 # ------------------------------------------------- the listing a release can print

@@ -31,6 +31,10 @@ ROOT = Path(__file__).parents[1]
 #: the base commit (4f945375) before this step. The declaration is what a run
 #: records, so it must not move when the executed cycle does.
 DECLARATION_DIGESTS = {
+    "accept_01_tasr26_layer2_deepseek_dsh.json": "3f237e4e",
+    "accept_02_tasr26_layer2_gemini_opencode.json": "3f237e4e",
+    "accept_03_tasr26_layer2_gpt_codex.json": "3f237e4e",
+    "accept_04_tasr26_layer2_sonnet_claudecode.json": "3f237e4e",
     "framing_budget_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
     "framing_fewshots_p006_labs_100.json": "3f237e4e",
     "framing_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
