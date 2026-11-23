@@ -1,0 +1,209 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/acc04-tasr26-claudecode-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "acc04-tasr26-claudecode-agent",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "claude-code",
+    "python": "python3",
+    "timeout_s": 1983600,
+    "session_id": "acc04-tasr26-claudecode-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "claude-sonnet-5-5-official",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "messages",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+      "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+      "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/roadef2026_segment_routing_configured.json",
+          "base_patch": [
+            {
+              "agent": {
+                "driver": {
+                  "model": "claude-sonnet-5-5-official",
+                  "api_protocol": "messages",
+                  "output_limit_parameter": "max_tokens"
+                },
+                "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
+                "env": {
+                  "RSI_GATE_STATUS_RETRIES": "20",
+                  "RSI_DRIVER_RETRIES": "60",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+                  "DSH_PERMISSION_MODE": null,
+                  "RSI_DSH_FILE_TOOLS": null,
+                  "RSI_DSH_ESCALATION_FIELDS": null,
+                  "RSI_DSH_CONTEXT_WINDOW": null,
+                  "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+                  "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+                },
+                "harness": "claude-code",
+                "session_id": "acc04-tasr26-claudecode-lower",
+                "timeout_s": 259200,
+                "evidence": {
+                  "native_checkpoint": "disabled"
+                }
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "charged_group": "{site:cpu_charged_group}",
+                  "namespace": "{site:cpu_namespace}",
+                  "ssh_namespace": "{site:cpu_namespace}"
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "evaluation": {
+                    "options": {
+                      "evaluator_compute": {
+                        "options": {
+                          "charged_group": "{site:cpu_charged_group}",
+                          "namespace": "{site:cpu_namespace}",
+                          "ssh_namespace": "{site:cpu_namespace}"
+                        }
+                      }
+                    }
+                  },
+                  "overrides": {
+                    "iteration_stop": {
+                      "mode": "attempts",
+                      "min_attempts": 30,
+                      "max_attempts": 30
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "layer_harness": "{config_dir}/../multilayer/layer/harness",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              }
+            }
+          ],
+          "propagate_up": true,
+          "lower_ssh": true,
+          "final_review": true,
+          "budget": {
+            "wall_s": 1209600,
+            "gpu_s": 0,
+            "lease_count": 600,
+            "max_cpu_per_lease": 4
+          },
+          "limits": {
+            "timeout_s": 1296000,
+            "stop_grace_s": 900
+          }
+        }
+      },
+      "agent": {
+        "inventory": {
+          "goal": "Improve the harness of the layer directly below you in a stack of Agents built on one research run on the ROADEF/EURO 2026 segment routing challenge (a traffic-engineering solver program scored by the official checker on held-out instances).",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
+        },
+        "brief": [
+          "package:agent_protocol.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 1296000,
+          "gpu_s": 0,
+          "lease_count": 1200,
+          "max_concurrent_leases": 12,
+          "max_gpu_per_lease": 0,
+          "max_concurrent_gpus": 0,
+          "max_cpu_per_lease": 4
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  }
+}
