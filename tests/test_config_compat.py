@@ -41,6 +41,17 @@ LOOP_DIGESTS = {
     "accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "988e81055c21",
     "accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "bb01b7be08ff",
     "accept_14_color_safety_l2_l0_opro_lower.json#.loop": "e091a222ad36",
+    # The smoke variants of those six: two submissions instead of thirty, shorter
+    # wall and ending reserves, nothing else. Each one's digest is its formal
+    # original's, which is what "the smoke run has the same shape" means here --
+    # the attempts and the deadline are not in the structure (``DROP``), so a
+    # variant that moved an operation would show up as a digest that differs.
+    "smoke_accept_09_color_safety_l1_gepa.json#.loop": "988e81055c21",
+    "smoke_accept_10_color_safety_l1_hill_climb.json#.loop": "bb01b7be08ff",
+    "smoke_accept_11_color_safety_l1_opro.json#.loop": "e091a222ad36",
+    "smoke_accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "988e81055c21",
+    "smoke_accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "bb01b7be08ff",
+    "smoke_accept_14_color_safety_l2_l0_opro_lower.json#.loop": "e091a222ad36",
     "epfl_lut6_synthesis_loop_l0_configured.json#.loop": "6dd90512a128",
     "val_epfl6_flashrsi.json#.loop": "4e8f069d61d4",
     "val_epfl6_gepa.json#.loop": "568544c1225c",

@@ -1,0 +1,404 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/aisle_color_safety_openloop",
+  "run_dir": "{site:rsi_root}/runs/smk10-color-hill-climb-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "smk10-color-hill-climb-loop"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 14400,
+    "session_id": "smk10-color-hill-climb-desk",
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 4,
+        "mem_gb": 16,
+        "disk_gb": 40
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "solver-checker",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "smk10-color-hill-climb-eval"
+            }
+          },
+          "image": "{site:aisle_safety_image}",
+          "source": "data",
+          "suite": "AISLE color-matching-safety, open loop, disjoint targets per split",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 1,
+          "agent_split": null,
+          "feedback_split": "validation",
+          "final_split": "test",
+          "solver": {
+            "argv": [
+              "sh",
+              "{solver}/run.sh",
+              "{instance}",
+              "{output}",
+              "{time_limit_s}"
+            ],
+            "time_limit_s": 300,
+            "grace_s": 60,
+            "output": "plan.json",
+            "cpu": 2,
+            "mem_gb": 8,
+            "disk_gb": 10,
+            "threads": 1
+          },
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 300,
+            "cpu": 2,
+            "mem_gb": 8
+          },
+          "metric": {
+            "id": "mean_best_safe_delta_e_2000",
+            "objective": "minimize",
+            "score": "objective",
+            "infeasible_score": 120.0
+          },
+          "reference_id": "baseline-solver",
+          "max_candidate_mb": 64,
+          "max_output_mb": 4
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/aisle_color_safety_openloop",
+          "files": {
+            "SHA256SUMS": "e6896d0821df62da6e8906f704ae1f2c3bc78eee2b8dbbfa699ad288f9184c34"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "candidate_kind": "solver_program",
+          "source": "/workspace/mount_space/solver",
+          "scratch": "/workspace/mount_space/scratch",
+          "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline",
+            "to": "solver",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          "scratch"
+        ]
+      },
+      "references": {
+        "baseline-solver": {
+          "from": "package:baseline",
+          "as": "solver"
+        }
+      },
+      "final": {
+        "candidates": [
+          "baseline-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "scope": "open-loop colour matching under AISLE color-matching-safety's rule (a forbidden CIEDE2000 annulus [1.5, 5.0] around each target; any UNSAFE measurement scores the infeasible 120 for that target, as upstream fails the run), with AISLE's build-time XGBoost lab simulator, averaged over a split's target colours. Validation (gate) and test (held-out) hold disjoint target colours drawn by one rule. See the package's development_records/02_SOURCE_PREPARED.md"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "env": "{site:aisle_safety_image}",
+          "worker": "{site:aisle_safety_image}"
+        },
+        "budget": {
+          "max_cpu_per_lease": 4,
+          "wall_s": 43200,
+          "lease_count": 60
+        },
+        "iteration_stop": {
+          "mode": "attempts",
+          "min_attempts": 2,
+          "max_attempts": 2
+        },
+        "final_reserve_s": 3600,
+        "unselected_fallback": "best_scored"
+      },
+      "improvement_objects": {
+        "color-safety-solver": "workspace:",
+        "color-safety-data": "source:data"
+      },
+      "invocation_levels": [
+        {
+          "schema_version": "multivac_rsi.eval_levels.v1",
+          "name": "probe",
+          "receipt_root": "probe_evaluation",
+          "openness": {
+            "purpose": "train",
+            "granularity": "per_task"
+          },
+          "access": {
+            "billed": false,
+            "max_candidates": 4,
+            "max_calls": 200
+          },
+          "evaluates": "dev"
+        }
+      ],
+      "probe": {
+        "set": "dev",
+        "target": {
+          "split": "dev"
+        }
+      }
+    }
+  },
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}"
+  },
+  "loop": {
+    "schema_version": "multivac_rsi.loop_structure.v1",
+    "rounds": "until_stop",
+    "reference_timeout_s": 7200,
+    "gate_timeout_s": 7200,
+    "deadline": {
+      "remaining_wall_s": 7200
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash-1017",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 1800,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens",
+      "reasoning_allowance": 16384
+    },
+    "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS: hill climbing with a novelty check and a validation step. They fill four of the six positions, and the two the nine have no name for are declared beside them in the position vocabulary -- experiment is the framework's, observe->change is nobody's with the reason. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than RSIHub's is one value repeated in five of the nine stages: the file to rewrite. The stages read the run's own metric and direction, which is why no metric id appears here -- the same structure moved to another task changes in exactly those five places.",
+    "positions": {
+      "observe->change": {
+        "nobody": "No stage in the nine is the hand-off from having observed to deciding what to change: analyze produces the analysis and mutate consumes it directly, with no stage between them. The stage vocabulary has no name for this position, which is why it is declared in the position vocabulary beside the stages."
+      },
+      "experiment": {
+        "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for reflect, gate and record to read."
+      }
+    },
+    "stages": {
+      "select": [
+        {
+          "name": "select",
+          "plugin": "select = multivac_rsi.loop_operations.rsihub:select",
+          "outputs": [
+            "parent"
+          ]
+        }
+      ],
+      "analyze": [
+        {
+          "name": "analyze",
+          "plugin": "analyze = multivac_rsi.loop_operations.rsihub:analyze",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "analysis"
+          ],
+          "options": {
+            "file": "design.py"
+          }
+        }
+      ],
+      "rollout": [
+        {
+          "name": "rollout",
+          "plugin": "rollout = multivac_rsi.loop_operations.rsihub:rollout",
+          "inputs": [
+            "parent"
+          ],
+          "outputs": [
+            "evidence"
+          ],
+          "options": {
+            "file": "design.py"
+          }
+        }
+      ],
+      "mutate": [
+        {
+          "name": "mutate",
+          "plugin": "mutate = multivac_rsi.loop_operations.rsihub:mutate",
+          "inputs": [
+            "parent",
+            "analysis",
+            "evidence"
+          ],
+          "outputs": [
+            "candidate",
+            "mutation"
+          ],
+          "options": {
+            "file": "design.py"
+          }
+        }
+      ],
+      "novelty": [
+        {
+          "name": "novelty",
+          "plugin": "novelty = multivac_rsi.loop_operations.rsihub:novelty",
+          "inputs": [
+            "candidate"
+          ],
+          "outputs": [
+            "novelty"
+          ],
+          "options": {
+            "file": "design.py"
+          }
+        }
+      ],
+      "validate": [
+        {
+          "name": "validate",
+          "plugin": "validate = multivac_rsi.loop_operations.rsihub:validate",
+          "inputs": [
+            "candidate"
+          ],
+          "outputs": [
+            "validation"
+          ],
+          "options": {
+            "file": "design.py"
+          }
+        }
+      ],
+      "reflect": [
+        {
+          "name": "reflect",
+          "plugin": "reflect = multivac_rsi.loop_operations.rsihub:reflect",
+          "inputs": [
+            "gate",
+            "mutation"
+          ],
+          "outputs": [
+            "feedback"
+          ]
+        }
+      ],
+      "gate": [
+        {
+          "name": "gate",
+          "plugin": "gate = multivac_rsi.loop_operations.rsihub:gate",
+          "inputs": [
+            "gate",
+            "novelty",
+            "validation"
+          ],
+          "outputs": [
+            "decision"
+          ]
+        }
+      ],
+      "record": [
+        {
+          "name": "record",
+          "plugin": "record = multivac_rsi.loop_operations.rsihub:record",
+          "inputs": [
+            "gate",
+            "decision"
+          ],
+          "outputs": [
+            "verdict"
+          ]
+        }
+      ]
+    }
+  }
+}

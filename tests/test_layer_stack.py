@@ -50,6 +50,12 @@ DECLARATION_DIGESTS = {
     "smoke_accept_02_tasr26_layer2_gemini_opencode.json": "3f237e4e",
     "smoke_accept_03_tasr26_layer2_gpt_codex.json": "3f237e4e",
     "smoke_accept_04_tasr26_layer2_sonnet_claudecode.json": "3f237e4e",
+    # Their smoke variants: the declaration is the layers and propagate_up, and a
+    # smoke run cuts the submissions and the time limits, neither of which is in
+    # the declaration -- so the three carry the formal digest unchanged.
+    "smoke_accept_12_color_safety_l2_l0_gepa.json": "848f2afd",
+    "smoke_accept_13_color_safety_l2_l0_hill_climb.json": "848f2afd",
+    "smoke_accept_14_color_safety_l2_l0_opro.json": "848f2afd",
     "framing_budget_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
     "framing_fewshots_p006_labs_100.json": "3f237e4e",
     "framing_fewshots_p008_aes_sbox_circuit.json": "3f237e4e",
