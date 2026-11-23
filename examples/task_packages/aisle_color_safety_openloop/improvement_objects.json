@@ -1,0 +1,56 @@
+{
+  "schema_version": "multivac_rsi.improvement_object.v1",
+  "objects": [
+    {
+      "object_id": "color-safety-solver",
+      "kind": "harness",
+      "note": "The open-loop plan program the improvement side changes. Its root is the research workspace, so the part is the submitted candidate surface itself (task_spec.extra.solver_surface, 'solver/'). Declared because every loop operation reads the run's improvement object to find the part it may edit: without this file an algorithm refuses with 'this run declared no improvement object' at its first lap.",
+      "parts": [
+        {
+          "name": "solver",
+          "role": "solver",
+          "location": "solver",
+          "mutable": true
+        }
+      ]
+    },
+    {
+      "object_id": "color-safety-data",
+      "kind": "data",
+      "note": "The target colours the plan is scored on, their split assignment, the frozen lab simulator the checker runs and the published references. Nothing here may change inside a run: a changed target or reference makes every score in the run a measurement of a different task. closed_root, so a file written anywhere under this root is a change even where no part is declared -- which is also what keeps the sealed witnesses out of the declared parts: the undeclared entry carries their paths and never their bytes.",
+      "parts": [
+        {
+          "name": "instances",
+          "role": "data",
+          "location": "instances",
+          "mutable": false
+        },
+        {
+          "name": "splits",
+          "role": "data",
+          "location": "splits.json",
+          "mutable": false
+        },
+        {
+          "name": "references",
+          "role": "data",
+          "location": "references.json",
+          "mutable": false
+        },
+        {
+          "name": "checker",
+          "role": "data",
+          "location": "checker",
+          "mutable": false
+        },
+        {
+          "name": "checksums",
+          "role": "data",
+          "location": "SHA256SUMS",
+          "mutable": false
+        }
+      ],
+      "closed_root": true
+    }
+  ]
+}
