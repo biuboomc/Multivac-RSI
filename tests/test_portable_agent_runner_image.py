@@ -579,7 +579,15 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: the acceptance matrix's four TASR26 runs, their four smoke variants and the four Agent
 #: fragments both reference -- twelve files, and the eight of them that name a task image name
 #: the rebuilt one, which is the other count above.
-EXAMPLE_FILES_READ = 809
+# 809 is that trunk. This branch (colour-safety acceptance #9-#14) adds 19 files on
+# top of it: nine formal run configurations (#9-#14 and the three stacks' lower
+# runs), their nine smoke variants, and the AISLE colour-safety package's
+# improvement_objects.json. It also carries four shared Agent fragments, but those
+# are already in the 809 above -- the TASR26 acceptance line adds the same four
+# files, byte for byte, so the overlap is counted once and the sum is 809+19, not
+# 809+23. None was removed, and none of the 19 names an image digest -- they name
+# site values -- so the two direction counts below are unchanged by them.
+EXAMPLE_FILES_READ = 828
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
