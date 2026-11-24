@@ -181,6 +181,75 @@ def test_an_unsigned_thinking_block_alone_in_its_turn_is_left_for_the_provider(t
     assert [(e["dropped"], e["reason"]) for e in events] == [(False, "turn_would_be_empty")]
 
 
+def test_a_payload_json_cannot_round_trip_is_left_to_the_platform_guard(tmp_path, monkeypatch):
+    """``NaN`` parses and will not re-serialize, so the edit stands down.
+
+    ``json.loads`` accepts ``NaN`` and ``Infinity``; a strict ``json.dumps``
+    refuses them, so the edit used to raise
+    ``Out of range float values are not JSON compliant`` and surface as
+    ``driver_request_or_usage_invalid``. Measured while reviewing fix-k: such a
+    request was never forwardable anyway -- ``agent_driver.py`` refuses
+    non-finite driver request JSON on purpose -- so the edit was not turning a
+    good request into a refusal; it was answering for a guard that already
+    exists and naming the wrong cause. Now the edit hands back the original
+    bytes, the dedicated guard is what refuses, and the blocks found are
+    journaled as *not* dropped: a row claiming ``dropped`` while the block is
+    still on the wire would be worse than no row, since being countable is the
+    whole point of these rows.
+    """
+    from multivac_rsi.driver_proxy import _unsigned_thinking_edit
+    body = json.loads(claude_request())
+    body["messages"][1]["content"][0]["signature"] = ""
+    body["temperature"] = float("nan")
+    raw = json.dumps(body).encode()
+    assert b"NaN" in raw
+
+    class OnlyASpec:
+        spec = spec()
+    out, records = _unsigned_thinking_edit(OnlyASpec(), raw)
+    assert out is raw  # the same object, not an equal copy
+    assert [(r["dropped"], r["reason"]) for r in records] == [(False, "payload_not_serializable")]
+
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, rawbytes: 60)
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, rawbytes: iter([messages_stream()]))
+    failures = []
+    with DriverStreamProxy(driver, on_failure=lambda **fields: failures.append(fields)) as proxy:
+        with pytest.raises(HTTPError) as error:
+            urlopen(Request(proxy.base_url + "/messages", data=raw,
+                            headers={"Authorization": "Bearer " + proxy.api_key,
+                                     "Content-Type": "application/json"}), timeout=5)
+        assert error.value.code == 400
+    assert [f["reason"] for f in failures] == ["nonfinite driver request JSON value"]
+
+
+def test_only_an_assistant_turn_is_edited(tmp_path, monkeypatch):
+    """A thinking block belongs to an assistant turn, so only those are read.
+
+    The provider refuses one in a user turn anyway, and leaving it alone keeps
+    the code no wider than what it says it does.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    events = []
+    body = json.loads(claude_request())
+    body["messages"][0]["content"] = [{"type": "thinking", "thinking": "t", "signature": ""},
+                                      {"type": "text", "text": "u"}]
+    body["messages"][1]["content"][0]["signature"] = "x"
+    raw = json.dumps(body).encode()
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        urlopen(Request(proxy.base_url + "/messages", data=raw,
+                        headers={"Authorization": "Bearer " + proxy.api_key,
+                                 "Content-Type": "application/json"}), timeout=5).read()
+    assert sent == [raw] and events == []
+
+
 def test_messages_driver_sends_anthropic_authentication():
     headers = OpenAICompatibleDriver(spec(), api_key="k")._auth_headers()
     assert headers == {"Authorization": "Bearer k", "x-api-key": "k", "anthropic-version": "2023-06-01"}

@@ -90,16 +90,21 @@ def _unsigned_thinking_edit(driver,payload):
     block removed is answered 200, which is why this is a request-side edit and
     not a retry.
 
-    Narrow by intent: the Messages protocol only, ``type`` exactly
-    ``thinking``, a ``signature`` that is the empty string (a signed block is
-    the provider's business and is never touched), and the turn must keep
-    another block -- sending an empty content list is a different refusal, so
-    such a turn is left for the provider to answer for. A payload with nothing
-    to drop is returned unchanged rather than re-serialized, so every other
-    request reaches the upstream byte for byte.
+    Narrow by intent: the Messages protocol only, an ``assistant`` turn (a
+    thinking block belongs to one, and the provider refuses it elsewhere),
+    ``type`` exactly ``thinking``, a ``signature`` that is the empty string --
+    a missing or null signature is a different shape and is left alone, so a
+    gateway that spells the defect another way is not silently assumed covered
+    -- and the turn must keep another block, since sending an empty content
+    list is a different refusal and such a turn is left for the provider to
+    answer for. A payload with nothing to drop is returned unchanged rather
+    than re-serialized, so every other request reaches the upstream byte for
+    byte.
 
     Returns the payload to forward and one record per block found, dropped or
     not: a refusal nobody can count afterwards is what made this cost an hour.
+    ``block_index`` is the position before removal, so two blocks dropped from
+    one turn report 0 and 1 rather than 0 twice.
     """
     if driver.spec.api_protocol!='messages':return payload,()
     try:request=json.loads(payload,object_pairs_hook=_unique_json_object)
@@ -108,7 +113,7 @@ def _unsigned_thinking_edit(driver,payload):
     if not isinstance(messages,list):return payload,()
     records=[];changed=False
     for index,message in enumerate(messages):
-        if not isinstance(message,dict):continue
+        if not isinstance(message,dict) or message.get('role')!='assistant':continue
         content=message.get('content')
         if not isinstance(content,list):continue
         found=[position for position,block in enumerate(content) if isinstance(block,dict)
@@ -129,7 +134,19 @@ def _unsigned_thinking_edit(driver,payload):
             message['content']=[block for position,block in enumerate(content) if position not in keep]
             changed=True
     if not changed:return payload,tuple(records)
-    return json.dumps(request,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8'),tuple(records)
+    try:
+        edited=json.dumps(request,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
+    except (TypeError,ValueError,UnicodeError):
+        # ``NaN`` and ``Infinity`` parse and will not re-serialize strictly.
+        # Such a request is refused either way -- the driver rejects non-finite
+        # request JSON on purpose -- but raising from here answers for that
+        # guard and names the wrong cause, so stand down and let it speak. Say
+        # so in the records too: a row claiming a block was dropped while it is
+        # still on the wire is worse than no row, since being countable is the
+        # whole point of these rows.
+        return payload,tuple(({**record,'dropped':False,'reason':'payload_not_serializable'}
+                              if record['dropped'] else record) for record in records)
+    return edited,tuple(records)
 
 
 def validate_request_identity(header,namespace):
