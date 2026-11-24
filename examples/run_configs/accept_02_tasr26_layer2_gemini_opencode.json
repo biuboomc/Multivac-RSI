@@ -131,7 +131,11 @@
                       "min_attempts": 30,
                       "max_attempts": 30
                     },
-                    "unselected_fallback": "best_scored"
+                    "unselected_fallback": "best_scored",
+                    "handover_triggers": [
+                      "session_time",
+                      "infrastructure_failure"
+                    ]
                   }
                 }
               }
