@@ -90,7 +90,7 @@
               "agent": {
                 "harness": "opencode",
                 "session_id": "acc02-tasr26-opencode-lower",
-                "timeout_s": 518400,
+                "timeout_s": 648000,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
                 "worker": {
                   "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
