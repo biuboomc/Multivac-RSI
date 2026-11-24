@@ -276,6 +276,9 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     assert fields['candidate_kind']=='weights'
     assert fields['evaluator_runtime']['execution']['lease']['gpu']==1
     assert set(fields['evaluator_runtime']['execution']['assets'])=={'base','runner','overlay','native_tools'}
+    from multivac_rsi.evaluation_execution import _identity as execution_identity
+    for asset in fields['evaluator_runtime']['execution']['assets'].values():
+        assert asset['sha256']==execution_identity(asset['source'])
     evaluator.freeze(context)
     assert sorted(p.name for p in (private/'development/tool_free').iterdir())==['dev.json']
     held=read(host.run_dir/'control/heldout_fingerprints.json')

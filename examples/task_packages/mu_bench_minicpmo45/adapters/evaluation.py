@@ -10,6 +10,7 @@ from multivac_rsi.evaluation_backend import EvaluationCapabilities
 from multivac_rsi.evaluation_execution import execution_config, runtime_source_identity
 from multivac_rsi.config_snapshot import thaw_json
 from multivac_rsi.artifacts import path_identity
+from multivac_rsi.monitor import payload_digest
 
 NAME = "mu_bench_minicpmo45"
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
@@ -101,7 +102,10 @@ class MuBenchWeightsEvaluation:
         assets = {name: {"source": str(PACKAGE / "adapters" / (name + ".py")),
                          "sha256": identity(PACKAGE / "adapters" / (name + ".py"))}
                   for name in ("runner", "overlay", "native_tools")}
-        assets["base"] = {"source": str(self.base), "sha256": identity(self.base)}
+        # Compute execution checks directory assets with payload_digest. The
+        # training artifact store's path_identity is a different hash domain.
+        assets["base"] = {"source": str(self.base), "sha256": payload_digest(
+            kind="code", answers={}, path=self.base)}
         tts = json.loads(Path(self.tts_endpoint).read_text(encoding="utf-8"))
         tts.pop("api_key_file", None)
         if not tts.get("ready") or not tts.get("base_url"):
