@@ -106,6 +106,81 @@ def test_proxy_meters_streamed_and_unstreamed_messages(tmp_path, monkeypatch):
     assert sent == ["/messages", "/messages"] and budget.remaining().llm_tokens == 400 - 39 - 31
 
 
+def test_the_proxy_drops_only_a_thinking_block_whose_signature_is_empty(tmp_path, monkeypatch):
+    """A block this gateway made, and then refuses, is removed before it is sent.
+
+    Measured on run ``tasr26smk04-20261123a``: the fifth reply carried a
+    ``thinking`` block with one character of text, an empty ``signature`` and
+    ``thinking_tokens`` 0 in the same receipt. Claude Code stores it as part of
+    the assistant turn and resends it, and the gateway then refuses the request
+    it produced -- 400 ``invalid_request_format``, 58 times in a row over an
+    hour, because the history only grows. The same history with that block
+    dropped is answered 200, so the request-side edit is the whole fix.
+
+    Narrow on purpose: an empty signature only, the turn must keep another
+    block, and a request with nothing to drop is forwarded byte for byte.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    monkeypatch.setattr(driver, "_send_request",
+                        lambda path, raw: (sent.append(raw), {"type": "message", "usage": USAGE,
+                                                              "content": [{"type": "text", "text": "OK"}]})[1])
+    events = []
+    unsigned = json.loads(claude_request())
+    unsigned["messages"][1]["content"][0]["signature"] = ""
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        def post(body):
+            return urlopen(Request(proxy.base_url + "/messages?beta=true", data=body,
+                                   headers={"Authorization": "Bearer " + proxy.api_key,
+                                            "Content-Type": "application/json"}), timeout=5).read()
+        post(json.dumps(unsigned).encode())
+        post(json.dumps({**unsigned, "stream": False}).encode())
+        signed = claude_request()
+        post(signed)
+
+    forwarded = [json.loads(raw) for raw in sent]
+    # The empty-signature block is gone on both the streamed and the plain path.
+    for request in forwarded[:2]:
+        assert [block["type"] for block in request["messages"][1]["content"]] == ["tool_use"]
+    # Nothing else moved: the request equals the original minus exactly that block.
+    expected = json.loads(json.dumps(unsigned))
+    expected["messages"][1]["content"] = expected["messages"][1]["content"][1:]
+    assert forwarded[0] == expected
+    assert forwarded[1] == {**expected, "stream": False}
+    # A signed block is not our business, so those bytes are never rewritten.
+    assert sent[2] == signed
+    assert [(e["role"], e["message_index"], e["block_index"], e["thinking_chars"], e["dropped"])
+            for e in events] == [("assistant", 1, 0, 1, True)] * 2
+
+
+def test_an_unsigned_thinking_block_alone_in_its_turn_is_left_for_the_provider(tmp_path, monkeypatch):
+    """Dropping it would send an empty content list, which is a different refusal.
+
+    So the narrow rule declines, and still journals the block it found: a
+    refusal nobody can count is how #4 cost an hour.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    events = []
+    body = json.loads(claude_request())
+    body["messages"][1]["content"] = [{"type": "thinking", "thinking": "t", "signature": ""}]
+    raw = json.dumps(body).encode()
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        urlopen(Request(proxy.base_url + "/messages", data=raw,
+                        headers={"Authorization": "Bearer " + proxy.api_key,
+                                 "Content-Type": "application/json"}), timeout=5).read()
+    assert sent == [raw]
+    assert [(e["dropped"], e["reason"]) for e in events] == [(False, "turn_would_be_empty")]
+
+
 def test_messages_driver_sends_anthropic_authentication():
     headers = OpenAICompatibleDriver(spec(), api_key="k")._auth_headers()
     assert headers == {"Authorization": "Bearer k", "x-api-key": "k", "anthropic-version": "2023-06-01"}
