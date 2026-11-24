@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 388800,
+    "timeout_s": 432000,
     "session_id": "acc11-color-opro-desk",
     "evidence": {
       "native_trace": "required",
@@ -200,7 +200,7 @@
         },
         "budget": {
           "max_cpu_per_lease": 4,
-          "wall_s": 388800,
+          "wall_s": 432000,
           "lease_count": 600
         },
         "evaluation": {

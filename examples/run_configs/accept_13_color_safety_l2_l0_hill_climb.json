@@ -25,7 +25,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 400000,
+    "timeout_s": 443200,
     "session_id": "acc13-color-hill-climb-l1-agent",
     "evidence": {
       "native_trace": "optional",
@@ -110,7 +110,7 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 400000,
+            "wall_s": 443200,
             "gpu_s": 0,
             "lease_count": 700,
             "max_concurrent_leases": 8,
@@ -119,7 +119,7 @@
             "max_cpu_per_lease": 4
           },
           "limits": {
-            "timeout_s": 396000,
+            "timeout_s": 439200,
             "stop_grace_s": 900
           }
         }
@@ -255,7 +255,7 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 400000,
+          "wall_s": 443200,
           "gpu_s": 0,
           "lease_count": 700,
           "max_concurrent_leases": 8,
