@@ -10,7 +10,9 @@
    Query the original job on a timeout before submitting another training job.
 4. Use `multivac-rsi train evaluate <job_id>` to hand off its full weights. Do not
    submit a service endpoint, a prompt, or weights without training provenance.
-5. Read aggregate TS, the separate TF/TA scores and ATC. Continue or stop under the
+5. Read the two task-success rates, one for Tool-Free and one for Tool-Augmented.
+   The full examples in `development/` illustrate the public task formats.
+   Continue or stop under the
    configured budget, and select the intended attempt explicitly through `eval`.
    Keeping the pristine reference is valid when no trained candidate improves it.
 

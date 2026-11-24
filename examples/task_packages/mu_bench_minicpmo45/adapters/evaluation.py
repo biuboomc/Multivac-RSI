@@ -11,6 +11,7 @@ from multivac_rsi.evaluation_execution import execution_config, runtime_source_i
 from multivac_rsi.config_snapshot import thaw_json
 from multivac_rsi.artifacts import path_identity
 from multivac_rsi.monitor import payload_digest
+from .runner import DEFAULT_SCORE_POLICY, validate_score_policy
 
 NAME = "mu_bench_minicpmo45"
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
@@ -35,7 +36,8 @@ class MuBenchWeightsEvaluation:
                  benchmark_root="/opt/mu-bench", tts_endpoint=None, asr_base_url=None,
                  tts_key_env="RSI_MUBENCH_TTS_TOKEN", asr_key_env="RSI_MUBENCH_ASR_TOKEN",
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
-                 ready_timeout_s=172800, case_timeout_s=6000):
+                 ready_timeout_s=172800, case_timeout_s=6000, score_policy=DEFAULT_SCORE_POLICY,
+                 visible_development_cases=()):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -57,6 +59,13 @@ class MuBenchWeightsEvaluation:
             raise ValueError("mu-Bench requires TCP delivery")
         self.provider = dict(text_driver)
         self.source, self.model, self.split, self.subsets = source, model, split, tuple(subsets)
+        self.score_policy = validate_score_policy(score_policy)
+        if not isinstance(visible_development_cases, (tuple, list)) or not all(
+                isinstance(case, str) and case for case in visible_development_cases):
+            raise ValueError("visible_development_cases must be a list of development case IDs")
+        self.visible_development_cases = frozenset(visible_development_cases)
+        if len(self.visible_development_cases) != len(visible_development_cases):
+            raise ValueError("duplicate visible development case")
         self.python, self.native_python, self.benchmark_root = python, native_python, benchmark_root
         self.tts_endpoint, self.asr_base_url = tts_endpoint, asr_base_url
         self.tts_key_env, self.asr_key_env = tts_key_env, asr_key_env
@@ -99,6 +108,9 @@ class MuBenchWeightsEvaluation:
         from .runner import validate_checkpoint, verify_cases
         validate_checkpoint(self.base)
         verify_cases(self.root, self.catalog["cases"])
+        available = {c["id"] for c in self.catalog["cases"] if c["split"] == "dev" and c["subset"] in self.subsets}
+        if self.visible_development_cases - available:
+            raise ValueError("visible_development_cases must belong to a configured development track")
         assets = {name: {"source": str(PACKAGE / "adapters" / (name + ".py")),
                          "sha256": identity(PACKAGE / "adapters" / (name + ".py"))}
                   for name in ("runner", "overlay", "native_tools")}
@@ -111,6 +123,7 @@ class MuBenchWeightsEvaluation:
         if not tts.get("ready") or not tts.get("base_url"):
             raise ValueError("TTS discovery must describe a ready service")
         protocol = {"revision": REVISION, "catalog": self.catalog, "subsets": self.subsets,
+                    "score_policy": self.score_policy,
                     "image": self.image, "base_sha256": assets["base"]["sha256"],
                     "adapter_sha256": {name: asset["sha256"] for name, asset in assets.items() if name != "base"},
                     "lifecycle_sha256": identity(__file__), "python": self.python,
@@ -138,10 +151,18 @@ class MuBenchWeightsEvaluation:
         private = Path(context.private_dir)
         development = private / "development"
         development.mkdir(parents=True, exist_ok=True)
+        visible_paths = {Path(c["subset"]) / Path(c["path"]).name for c in self.catalog["cases"]
+                         if c["split"] == "dev" and c["id"] in self.visible_development_cases}
+        allowed_paths = visible_paths | {path.parent for path in visible_paths}
+        if development.is_symlink() or any(p.is_symlink() or p.relative_to(development) not in allowed_paths
+                                           for p in development.rglob("*")):
+            raise ValueError("development workspace contains files outside the configured examples")
         held = []
         for case in self.catalog["cases"]:
             source = self.root / case["path"]
             if case["split"] == "dev":
+                if case["id"] not in self.visible_development_cases:
+                    continue
                 destination = development / case["subset"] / source.name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
@@ -152,6 +173,7 @@ class MuBenchWeightsEvaluation:
         record_fingerprints(context.host.run_dir, held, source="mu-bench")
         return {"candidate_kind": "weights", "target_model": "MiniCPM-o-4.5",
                 "subsets": list(self.subsets), "upstream_commit": REVISION,
+                "visible_development_cases": sorted(self.visible_development_cases),
                 "tool_augmented_protocol": "minicpmo-native-text-tool-v1"}
 
     def bind(self, context, registry, workspace):

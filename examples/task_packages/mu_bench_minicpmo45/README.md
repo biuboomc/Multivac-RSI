@@ -39,7 +39,7 @@ authored RSI split, not a claimed official train/test split.
 
 | Split | Tool-Free | Tool-Augmented | Total | Visibility/use |
 | --- | ---: | ---: | ---: | --- |
-| dev | 240 | 240 | 480 | Agent-visible, data design |
+| dev | 240 | 240 | 480 | Development pool. The shipped configuration exposes two selected examples per track. |
 | validation | 64 | 96 | 160 | Fixed aggregate feedback during iteration |
 | test | 88 | 72 | 160 | Final pristine/selected comparison only |
 
@@ -51,6 +51,23 @@ split compositions mean validation and test scores are not a paired improvement.
 The final protocol evaluates both pristine weights and the Agent's selection on
 the same held-out cases. One repeat is the template default, not evidence of a
 statistically reliable gain; increase `final.repeats` for a substantive comparison.
+
+Set `task_setup.options.evaluation.options.score_policy` in the L0 configuration
+before a run. The evaluator fingerprint records the selection for validation and test.
+The four research configurations use `upstream_sealed`. The Agent sees the full
+case files named in `visible_development_cases` and the two validation success
+rates. Detailed receipts and eligibility coverage remain in the Host record.
+
+| Score policy | Task Success denominator |
+| --- | --- |
+| `require_all_eligible` (adapter default) | Every requested case must be sealed and pass both upstream model eligibility flags. If any case falls short, the aggregate is withheld. |
+| `upstream_sealed` | Use the Task Success verdict of every requested, sealed case, following the published `mubench/summary.py` convention. A completed case can carry a failed verdict and a false model eligibility flag. |
+
+Both policies require the full requested case list, valid evaluations, original
+stereo audio and matching score hashes. Each track reports strict eligibility
+coverage. The private `eligibility.json` records the flags and termination state
+after the sealed cases have been verified, including when the strict policy
+withholds the aggregate.
 
 ## Native tool interface: an explicit adaptation
 
@@ -80,8 +97,8 @@ when a judge omits its token allowance. The original messages, case rules and
 business-state scoring remain intact. Before/after hashes are retained in `protocol_receipt.json`.
 TF uses native default instructions; TA uses the fixed adapted contract for both
 pristine and trained weights. TA results must be labelled as this adapted track,
-not as verified upstream-native MiniCPM tool support. GPU behavior and the learned
-model's willingness to emit these frames still require a real pilot.
+not as verified upstream-native MiniCPM tool support. Check the native tool events
+and the benchmark trace to establish whether a candidate actually used a tool.
 
 ## Training and boundaries
 

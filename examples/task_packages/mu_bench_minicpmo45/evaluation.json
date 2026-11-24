@@ -21,7 +21,8 @@
       "metrics": [
         {
           "id": "task_success_rate",
-          "direction": "maximize"
+          "direction": "maximize",
+          "public": false
         },
         {
           "id": "tool_free.task_success_rate",
@@ -29,18 +30,6 @@
         },
         {
           "id": "tool_augmented.task_success_rate",
-          "direction": "maximize"
-        },
-        {
-          "id": "attribution_score",
-          "direction": "maximize"
-        },
-        {
-          "id": "threading_score",
-          "direction": "maximize"
-        },
-        {
-          "id": "coordination_score",
           "direction": "maximize"
         }
       ],

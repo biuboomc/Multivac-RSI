@@ -24,6 +24,13 @@ from urllib.parse import urlsplit
 import wave
 
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
+DEFAULT_SCORE_POLICY = "require_all_eligible"
+
+
+def validate_score_policy(value):
+    if value not in (DEFAULT_SCORE_POLICY, "upstream_sealed"):
+        raise ValueError("score_policy must be require_all_eligible or upstream_sealed")
+    return value
 
 
 def sha(path):
@@ -121,8 +128,10 @@ def unit(value):
     return float(value)
 
 
-def collect_results(output, cases, from_rice):
+def collect_results(output, cases, from_rice, *, score_policy=DEFAULT_SCORE_POLICY, eligibility_path=None):
+    validate_score_policy(score_policy)
     rows = []
+    eligibility = []
     for case in cases:
         folder = Path(output) / "minicpm" / case["subset"] / "baseline/formal" / case["id"]
         seal = read(folder / "release_receipt.json")
@@ -136,9 +145,11 @@ def collect_results(output, cases, from_rice):
             if wav.getnchannels() != 2 or wav.getnframes() == 0:
                 raise ValueError("missing actual stereo audio")
         score, rice, atc = (read(folder / name) for name in ("score.json", "rice_score.json", "atc_score.json"))
-        if any(score.get(key) is not True for key in (
-                "evaluation_valid", "valid_model_result", "eligible_for_model_score_denominator")):
-            raise ValueError("invalid model episode cannot enter the score denominator")
+        if score.get("evaluation_valid") is not True:
+            raise ValueError("invalid evaluation cannot enter the score denominator")
+        flags = {k: score.get(k) for k in ("valid_model_result", "eligible_for_model_score_denominator")}
+        if any(type(value) is not bool for value in flags.values()):
+            raise ValueError("missing or invalid upstream model eligibility flags")
         if case["subset"] == "tool_augmented" and score.get("adapted_tool_protocol") != "minicpmo-native-text-tool-v1":
             raise ValueError("native tool episode did not use the configured tool contract")
         if type(score.get("task_success")) is not bool or score["task_success"] != seal.get("task_success"):
@@ -146,7 +157,8 @@ def collect_results(output, cases, from_rice):
         if rice.get("measurement_track") != "audio-logical" or rice.get("voice_comparable") is not True:
             raise ValueError("text diagnostics cannot be reported as voice evaluation")
         expected = from_rice(rice)
-        row = {"id": case["id"], "subset": case["subset"], "task_success_rate": float(score["task_success"])}
+        row = {"id": case["id"], "subset": case["subset"], "task_success_rate": float(score["task_success"]),
+               "strictly_eligible": all(flags.values())}
         for key in ("attribution_score", "threading_score", "coordination_score"):
             if unit(atc[key]) != unit(expected[key]):
                 raise ValueError("ATC does not match upstream RICE mapping")
@@ -157,8 +169,18 @@ def collect_results(output, cases, from_rice):
                 raise ValueError("invalid authorization diagnostic")
             row["authorization_success_rate"] = float(score["authorization_success"])
         rows.append(row)
+        eligibility.append({"id": case["id"], "subset": case["subset"], **flags,
+                            "interaction_mechanism_realized": score.get("interaction_mechanism_realized"),
+                            "termination_state": score.get("termination_state")})
     if not rows:
         raise ValueError("cannot score an empty split")
+    eligible_count = sum(r["strictly_eligible"] for r in rows)
+    if eligibility_path is not None:
+        write(eligibility_path, {"score_policy": score_policy, "sealed": len(rows),
+                                 "strictly_eligible": eligible_count, "cases": eligibility})
+    if score_policy == "require_all_eligible" and eligible_count != len(rows):
+        raise ValueError(f"strict score denominator requires every case to qualify; "
+                         f"{eligible_count}/{len(rows)} sealed episodes are eligible")
     metrics = {}
     for subset in (None, "tool_free", "tool_augmented"):
         chosen = [r for r in rows if subset is None or r["subset"] == subset]
@@ -170,6 +192,8 @@ def collect_results(output, cases, from_rice):
         if all("authorization_success_rate" in r for r in chosen):
             metrics[prefix + "authorization_success_rate"] = sum(r["authorization_success_rate"] for r in chosen) / len(chosen)
         metrics[prefix + "case_count"] = len(chosen)
+        metrics[prefix + "strict_eligible_case_count"] = sum(r["strictly_eligible"] for r in chosen)
+        metrics[prefix + "strict_eligibility_rate"] = metrics[prefix + "strict_eligible_case_count"] / len(chosen)
     return metrics, rows
 
 
@@ -220,6 +244,7 @@ def evaluate(candidate, target, run_dir):
 
 def _evaluate(candidate, target, run_dir, scratch):
     options = target["evaluator_runtime"]["mu_bench"]
+    score_policy = validate_score_policy(options.get("score_policy", DEFAULT_SCORE_POLICY))
     original = Path(options["benchmark_root"])
     revision = subprocess.check_output(["git", "-C", str(original), "rev-parse", "HEAD"], text=True).strip()
     if revision != REVISION:
@@ -301,12 +326,14 @@ def _evaluate(candidate, target, run_dir, scratch):
         spec = importlib.util.spec_from_file_location("mu_metrics", source / "mubench/metrics.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        metrics, rows = collect_results(run_dir / "episodes", cases, module.from_rice)
+        metrics, rows = collect_results(run_dir / "episodes", cases, module.from_rice,
+                                        score_policy=score_policy, eligibility_path=run_dir / "eligibility.json")
         write(run_dir / "per_case.json", rows)
         write(run_dir / "protocol_receipt.json", {"upstream": REVISION, "overlay": overlay,
               "native_checkpoint_overlay": model_overlay,
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
               "candidate_sha256": target["execution_context"]["candidate_sha256"], "split": target["split"],
+              "score_policy": score_policy,
               "counts": {s: sum(c["subset"] == s for c in cases) for s in options["subsets"]}})
         return metrics
     finally:

@@ -90,6 +90,13 @@
           "source": "upstream",
           "model": "model",
           "split": "validation",
+          "score_policy": "upstream_sealed",
+          "visible_development_cases": [
+            "airline_05_mobility_repeat__g-small__a-clean__c-strong",
+            "education_02_peer_whisper__g-small__a-clean__c-strong",
+            "airline_01_split_rebooking__g-small__a-clean__c-strong",
+            "family_coordination_01_pickup_assignments__g-small__a-clean__c-strong"
+          ],
           "subsets": [
             "tool_free",
             "tool_augmented"

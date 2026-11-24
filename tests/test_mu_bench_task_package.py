@@ -52,6 +52,17 @@ def test_requested_matrix_and_whole_scenario_splits():
     for split, expected in (("dev", 480), ("validation", 160), ("test", 160)):
         assert sum(c["split"] == split for c in cases) == expected
         assert {c["subset"] for c in cases if c["split"] == split} == {"tool_free", "tool_augmented"}
+    config = read(ROOT / "examples/run_configs/mu_bench_minicpmo45_base.json")
+    options = config["task_setup"]["options"]["evaluation"]["options"]
+    assert options["score_policy"] == "upstream_sealed"
+    visible = [c for c in cases if c["id"] in options["visible_development_cases"]]
+    assert len(visible) == len({c["scenario"] for c in visible}) == 4
+    assert all(c["split"] == "dev" for c in visible)
+    assert [sum(c["subset"] == track for c in visible) for track in ("tool_free", "tool_augmented")] == [2, 2]
+    target = read(PACKAGE / "evaluation.json")["targets"][0]
+    assert target["feedback"] == "aggregate"
+    assert {m["id"] for m in target["metrics"] if m.get("public", True)} == {
+        "tool_free.task_success_rate", "tool_augmented.task_success_rate"}
 
 
 def test_both_layers_use_requested_driver_and_free_sessions():
@@ -65,6 +76,17 @@ def test_both_layers_use_requested_driver_and_free_sessions():
             assert agent["driver"]["model"] == row["model"]
         assert "loop" not in config
         assert config["compute"]["options"]["ready_timeout_s"] == 172800
+
+
+def test_agent_feedback_shows_only_two_track_rates():
+    from multivac_rsi.eval_broker import EvalBroker
+    broker = object.__new__(EvalBroker)
+    broker.evaluation_target = read(PACKAGE / "evaluation.json")["targets"][0]
+    broker.evaluation_adapter = None
+    rates = {"tool_free.task_success_rate": 1.0, "tool_augmented.task_success_rate": 0.0}
+    receipt = SimpleNamespace(metrics={**rates, "task_success_rate": .5, "strict_eligibility_rate": .5,
+                                       "attribution_score": .25}, metadata={"per_task": {"private-case": {}}})
+    assert broker._project_receipt(receipt) == {"_adapter": rates, "_per_task": {}}
 
 
 def test_configs_resolve_through_current_platform(tmp_path, monkeypatch):
@@ -232,22 +254,46 @@ def test_real_audio_seals_and_upstream_metric_mapping(tmp_path):
         module('runner').collect_results(tmp_path,cases,from_rice)
 
 
-def test_missing_episode_does_not_reduce_denominator(tmp_path):
+@pytest.mark.parametrize("policy", ["require_all_eligible", "upstream_sealed"])
+def test_missing_episode_does_not_reduce_denominator(tmp_path, policy):
     cases=[{'id':'a','subset':'tool_free'},{'id':'missing','subset':'tool_augmented'}]
     episode(tmp_path,cases[0],True)
     with pytest.raises(FileNotFoundError):
-        module('runner').collect_results(tmp_path,cases,from_rice)
+        module('runner').collect_results(tmp_path,cases,from_rice,score_policy=policy)
 
 
-def test_sealed_infrastructure_failure_is_not_a_model_score(tmp_path):
+@pytest.mark.parametrize("policy", ["require_all_eligible", "upstream_sealed"])
+def test_sealed_infrastructure_failure_is_not_a_model_score(tmp_path, policy):
     runner=module('runner'); cases=[{'id':'bad','subset':'tool_free'}]
     path=episode(tmp_path,cases[0],False)
-    score=read(path/'score.json');score['eligible_for_model_score_denominator']=False
+    score=read(path/'score.json');score['evaluation_valid']=False
     runner.write(path/'score.json',score)
     seal=read(path/'release_receipt.json');seal['score_sha256']=runner.sha(path/'score.json')
     runner.write(path/'release_receipt.json',seal)
     with pytest.raises(ValueError,match='denominator'):
-        runner.collect_results(tmp_path,cases,from_rice)
+        runner.collect_results(tmp_path,cases,from_rice,score_policy=policy)
+
+
+@pytest.mark.parametrize("verdict", [True, False])
+def test_sealed_policy_preserves_upstream_verdict_and_strict_eligibility(tmp_path, verdict):
+    runner = module("runner")
+    cases = [{"id": "voice", "subset": "tool_free"}, {"id": "tools", "subset": "tool_augmented"}]
+    episode(tmp_path, cases[0], True)
+    case = episode(tmp_path, cases[1], verdict)
+    score = read(case / "score.json")
+    score.update(valid_model_result=False, eligible_for_model_score_denominator=False)
+    runner.write(case / "score.json", score)
+    seal = read(case / "release_receipt.json")
+    seal["score_sha256"] = runner.sha(case / "score.json")
+    runner.write(case / "release_receipt.json", seal)
+    diagnostic = tmp_path / "strict-eligibility.json"
+    with pytest.raises(ValueError, match="1/2"):
+        runner.collect_results(tmp_path, cases, from_rice, eligibility_path=diagnostic)
+    assert read(diagnostic)["strictly_eligible"] == 1
+    metrics, _ = runner.collect_results(tmp_path, cases, from_rice, score_policy="upstream_sealed")
+    assert metrics["tool_free.task_success_rate"] == 1
+    assert metrics["tool_augmented.task_success_rate"] == float(verdict)
+    assert metrics["strict_eligibility_rate"] == .5
 
 
 def test_prepare_freeze_and_training_provenance(tmp_path):
@@ -258,6 +304,7 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     tts=tmp_path/'tts.json'; tts.write_text('{"ready":true,"base_url":"http://tts.example"}')
     evaluator=load_task_evaluation('mu = package:adapters:MuBenchWeightsEvaluation',{
         'image':'example@sha256:'+'0'*64,'tts_endpoint':str(tts),'asr_base_url':'http://asr.example',
+        'visible_development_cases':['case_dev'],
         'text_driver':{'kind':'openai_compatible','base_url':'http://model.example/v1','model':'judge',
                        'api_key_env':'RSI_DRIVER_KEY'},
         'driver_transport':{'kind':'budgeted_proxy','bounds_plugin':'declared-api-limits',
@@ -268,6 +315,8 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
         cases.append({'id':'case_'+split,'scenario':'scenario_'+split,'split':split,'subset':'tool_free',
                       'path':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
     evaluator.catalog={'cases':cases}
+    cases.append({**cases[0], 'id':'other_dev','path':'other.json'})
+    (source/'other.json').write_bytes((source/'dev.json').read_bytes())
     authorized=[]
     host=SimpleNamespace(run_dir=tmp_path/'run',training_action=lambda:SimpleNamespace(
         authorize_artifact=lambda provenance,path,**kw: authorized.append((provenance,path,kw))))
@@ -283,6 +332,12 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
         assert asset['sha256']==execution_identity(asset['source'])
     evaluator.freeze(context)
     assert sorted(p.name for p in (private/'development/tool_free').iterdir())==['dev.json']
+    (private/'development/old.json').write_text('{}')
+    with pytest.raises(ValueError, match='outside the configured examples'):
+        evaluator.freeze(context)
+    evaluator.visible_development_cases=frozenset({'case_validation'})
+    with pytest.raises(ValueError, match='configured development track'):
+        evaluator.prepare(context)
     held=read(host.run_dir/'control/heldout_fingerprints.json')
     assert {row['split'] for row in held['instances']}=={'validation','test'}
     registry=AdapterRegistry()
