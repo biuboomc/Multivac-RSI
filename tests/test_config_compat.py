@@ -226,6 +226,102 @@ def test_every_colour_safety_config_can_pay_for_the_evaluations_its_attempts_nee
     assert len(seen) == 12, seen
 
 
+#: What the 11-23 smoke runs measured, per formal colour-safety configuration: the
+#: wall of the first lap and of the second, in seconds. Each pair is the span
+#: between ``loop_started`` and the first ``loop_framework_evaluation`` event, then
+#: between that one and the next, read from the loop's own journal -- for the three
+#: stacks, the lower run's journal, because the lower run is what walks laps.
+#:
+#: These are MEASUREMENTS OF SIX PARTICULAR RUNS, not properties of the algorithms.
+#: Two laps cannot separate growth from variance: three of the six had a second lap
+#: SHORTER than the first, and #13's longer second lap is the one in which the layer
+#: above it swapped the algorithm. Nothing here may be edited to make an assertion
+#: pass. The only honest way to move a pair is to run the smoke again and read the
+#: new journal, and a wall raised or lowered without re-measuring is exactly the
+#: mistake this guard exists to catch.
+COLOR_SAFETY_MEASURED_LAPS = {
+    "accept_09_color_safety_l1_gepa.json": (1463, 569),
+    "accept_10_color_safety_l1_hill_climb.json": (836, 751),
+    "accept_11_color_safety_l1_opro.json": (2546, 3310),
+    "accept_12_color_safety_l2_l0_gepa_lower.json": (1040, 1564),
+    "accept_13_color_safety_l2_l0_hill_climb_lower.json": (708, 1626),
+    "accept_14_color_safety_l2_l0_opro_lower.json": (2079, 1026),
+}
+#: How much worse than measured the per-lap growth may turn out while thirty
+#: submissions still fit. A judgement, not a measurement: with two points the slope
+#: is an upper bound on nothing, so the wall buys the right to be wrong about it by
+#: this much. Raising this number is a decision to buy more wall, and lowering it is
+#: a decision to accept a run that stops a lap short.
+COLOR_SAFETY_SLOPE_MARGIN = 0.20
+
+
+def test_every_colour_safety_wall_carries_thirty_submissions_at_a_worse_slope():
+    """The acceptance bar is thirty submissions, so the wall is sized from the slope.
+
+    If the laps grow linearly -- first lap ``a``, each lap ``s`` longer than the
+    one before -- then ``n`` submissions cost ``n*a + s*n*(n-1)/2``. The loop may
+    only spend ``wall - reserve`` on laps: ``loop.deadline.remaining_wall_s`` is
+    held back so the deadline hand-over can pay for the final evaluation, and
+    ``_session_spent_with_reserve`` holds the session to the same figure. So the
+    wall carries thirty submissions at a slope ``(1 + MARGIN)`` times the measured
+    one exactly when
+
+        n*a + s*n*(n-1)/2*(1 + MARGIN)  <=  wall - reserve
+
+    with ``n`` read from the configuration's own stop bounds rather than written in
+    here. The one-off costs -- the reference evaluation, the Agent's own session
+    after the laps -- are not in the sum; they are seconds and minutes against a
+    margin of hours, and the finals are what the reserve is for.
+
+    This is the check that was missing when the wall was 518,400: #13 needed
+    500,436 s and had 500,400 s, and nothing in the tree could tell. A mutation
+    that puts any of these walls back where it was fails here.
+    """
+    configs = sorted((ROOT / "examples/run_configs").glob("accept_*color_safety*.json"))
+    assert configs, "the acceptance configurations this guard sizes were not found"
+    seen = {}
+    for path in configs:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        options = config["task_setup"]["options"]
+        stop = options["overrides"].get("iteration_stop")
+        if stop is None:
+            # An upper run of a stack: it walks no laps of its own, and the lower
+            # configuration it names is in this sweep under its own name.
+            assert "_l2_l0_" in path.name and not path.name.endswith("_lower.json"), (
+                path.name + " declares no iteration_stop and is not a stack's upper run, so "
+                "this guard does not know whether it walks laps")
+            continue
+        attempts = stop["max_attempts"]
+        assert stop["min_attempts"] == attempts, (
+            path.name + ": the floor and the cap differ, so the number of laps the wall has "
+            "to pay for is not " + str(attempts))
+        wall = options["overrides"]["budget"]["wall_s"]
+        reserve = options["overrides"]["final_reserve_s"]
+        armed = config["loop"]["deadline"]["remaining_wall_s"]
+        assert armed == reserve, (
+            path.name + ": the loop arms its deadline at " + str(armed) + " s left but the run "
+            "keeps back " + str(reserve) + " s, so the wall available for laps is not one number")
+        measured = COLOR_SAFETY_MEASURED_LAPS.get(path.name)
+        assert measured is not None, (
+            path.name + " is a formal colour-safety configuration that walks laps, so its two "
+            "measured lap walls belong in COLOR_SAFETY_MEASURED_LAPS rather than letting this "
+            "guard skip it")
+        first, second = measured
+        slope = max(0, second - first)
+        pairs = attempts * (attempts - 1) // 2
+        need = attempts * first + pairs * slope * (1 + COLOR_SAFETY_SLOPE_MARGIN)
+        usable = wall - reserve
+        seen[path.name] = (need, usable)
+        assert need <= usable, (
+            path.name + ": " + str(attempts) + " submissions at a slope "
+            + str(int(COLOR_SAFETY_SLOPE_MARGIN * 100)) + "% worse than the measured "
+            + str(slope) + " s/lap need " + str(int(need)) + " s of laps, and the wall of "
+            + str(wall) + " s less the " + str(reserve) + " s reserve leaves "
+            + str(usable) + " s")
+    assert set(seen) == set(COLOR_SAFETY_MEASURED_LAPS), (
+        sorted(set(seen) ^ set(COLOR_SAFETY_MEASURED_LAPS)))
+
+
 def test_no_colour_safety_session_lease_expires_before_the_loop_can_end_gracefully():
     """A loop deadline is read off the run's wall, so the lease has to outlast it.
 
