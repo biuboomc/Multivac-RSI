@@ -229,7 +229,7 @@
       "overrides": {
         "budget": {
           "wall_s": 432000,
-          "gpu_s": 432000,
+          "gpu_s": 972000,
           "lease_count": 300,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
