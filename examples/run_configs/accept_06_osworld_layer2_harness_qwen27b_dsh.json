@@ -187,7 +187,7 @@
           "budget": {
             "wall_s": 172800,
             "gpu_s": 216000,
-            "lease_count": 150,
+            "lease_count": 400,
             "max_concurrent_leases": 8,
             "max_gpu_per_lease": 1,
             "max_concurrent_gpus": 3,
@@ -219,8 +219,8 @@
       "overrides": {
         "budget": {
           "wall_s": 216000,
-          "gpu_s": 216000,
-          "lease_count": 300,
+          "gpu_s": 288000,
+          "lease_count": 400,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
           "max_concurrent_gpus": 1,

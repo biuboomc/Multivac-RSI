@@ -62,7 +62,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 14400,
+    "timeout_s": 25200,
     "session_id": "smoke-06-osworld-layer2-harness-agent",
     "evidence": {
       "native_trace": "optional",
@@ -158,13 +158,13 @@
                     },
                     "unselected_fallback": "best_scored",
                     "budget": {
-                      "wall_s": 11520
+                      "wall_s": 21600
                     }
                   }
                 }
               },
               "agent": {
-                "timeout_s": 11520
+                "timeout_s": 21600
               }
             }
           ],
@@ -185,16 +185,16 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 11520,
-            "gpu_s": 14400,
-            "lease_count": 20,
+            "wall_s": 21600,
+            "gpu_s": 50400,
+            "lease_count": 150,
             "max_concurrent_leases": 8,
             "max_gpu_per_lease": 1,
             "max_concurrent_gpus": 3,
             "max_cpu_per_lease": 8
           },
           "limits": {
-            "timeout_s": 12960,
+            "timeout_s": 23400,
             "stop_grace_s": 900
           }
         }
@@ -218,8 +218,8 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 14400,
-          "gpu_s": 14400,
+          "wall_s": 25200,
+          "gpu_s": 86400,
           "lease_count": 60,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
