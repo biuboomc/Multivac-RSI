@@ -155,8 +155,8 @@
             "context": 65536,
             "python": "/usr/bin/python3.12",
             "port": 8001,
-        "max_lora_rank": 8,
-        "symmetric_lora": true,
+            "max_lora_rank": 8,
+            "symmetric_lora": true,
             "gpu": 1,
             "cpu": 8,
             "mem_gb": 128,
@@ -175,7 +175,7 @@
               "HF_HOME": "/tmp/multivac-rsi-hf-cache",
               "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
               "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
-                  "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
+              "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }
           },
@@ -243,13 +243,13 @@
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
             "options": {
-              "max_output_tokens": 4096,
+              "max_output_tokens": 8192,
               "image_tokens_per_image": 4096
             },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
-            "delivery": "shared_file"
+            "delivery": "tcp"
           },
           "task_profiles": [
             "practice_n1_v1",
@@ -344,6 +344,10 @@
       },
       "overrides": {
         "service_only_roles": [
+          "train"
+        ],
+        "agent_requestable": [
+          "worker",
           "train"
         ],
         "roles": {

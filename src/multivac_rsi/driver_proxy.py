@@ -76,6 +76,95 @@ def _normalize_nonstream_output_limit(driver,payload):
         return payload
 
 
+def _unsigned_thinking_edit(driver,payload):
+    """Drop a ``thinking`` block whose ``signature`` is empty before forwarding.
+
+    A gateway can answer a Messages request with a ``thinking`` block carrying
+    one character of text and an empty ``signature`` -- its own receipt saying
+    ``thinking_tokens`` 0 for that turn. A harness keeps the block, because it
+    is part of the assistant turn, and resends it on every later request; the
+    same gateway then refuses the request it produced, 400
+    ``invalid_request_format``, and a history only grows, so the session never
+    recovers. Measured 2026-11-23 on ``tasr26smk04-20261123a``: five answers,
+    then 58 consecutive refusals over an hour. The identical history with that
+    block removed is answered 200, which is why this is a request-side edit and
+    not a retry.
+
+    Narrow by intent: the Messages protocol only, an ``assistant`` turn (a
+    thinking block belongs to one, and the provider refuses it elsewhere),
+    ``type`` exactly ``thinking``, a ``signature`` that is the empty string --
+    a missing or null signature is a different shape and is left alone, so a
+    gateway that spells the defect another way is not silently assumed covered
+    -- and the turn must keep another block, since sending an empty content
+    list is a different refusal and such a turn is left for the provider to
+    answer for. A payload with nothing to drop is returned unchanged rather
+    than re-serialized, so every other request reaches the upstream byte for
+    byte.
+
+    Returns the payload to forward and at most one record, summing what this
+    request carried: ``found_blocks``, ``dropped_blocks``, ``kept_blocks``,
+    ``thinking_chars_total``, the distinct ``roles`` and ``reasons``, and the
+    span of turns (``first_message_index``, ``last_message_index``). One row
+    per request and not per block, because the gateway returns such a block on
+    nearly every reply while the harness resends every one it has accumulated:
+    measured 2026-11-24 on ``tasr26smk04-20261124a``, 343 blocks over about 29
+    settled calls, the per-request count climbing 1, 2, 3, ... 19. A row per
+    block would therefore grow with the square of the conversation -- hundreds
+    of thousands of rows in a 30-attempt run, slowing every reader of the
+    journal -- while saying nothing the sums do not. A request whose blocks
+    were all found and none dropped still reports: a refusal nobody can count
+    afterwards is what made this cost an hour.
+    """
+    if driver.spec.api_protocol!='messages':return payload,()
+    try:request=json.loads(payload,object_pairs_hook=_unique_json_object)
+    except (TypeError,ValueError,UnicodeError):return payload,()
+    messages=request.get('messages') if isinstance(request,dict) else None
+    if not isinstance(messages,list):return payload,()
+    roles=[];turns=[];reasons=[];found=0;dropped=0;chars=0;changed=False
+    for index,message in enumerate(messages):
+        if not isinstance(message,dict) or message.get('role')!='assistant':continue
+        content=message.get('content')
+        if not isinstance(content,list):continue
+        hits=[position for position,block in enumerate(content) if isinstance(block,dict)
+              and block.get('type')=='thinking' and block.get('signature')=='']
+        if not hits:continue
+        found+=len(hits);turns.append(index)
+        role=message.get('role')
+        if isinstance(role,str) and role not in roles:roles.append(role)
+        for position in hits:
+            text=content[position].get('thinking')
+            if isinstance(text,str):chars+=len(text)
+        # Every block in the turn is one of these, so removing them would send
+        # an empty content list; that is a refusal of its own, not a fix.
+        if len(hits)>=len(content):
+            if 'turn_would_be_empty' not in reasons:reasons.append('turn_would_be_empty')
+            continue
+        keep=set(hits)
+        message['content']=[block for position,block in enumerate(content) if position not in keep]
+        dropped+=len(hits);changed=True
+    if not found:return payload,()
+
+    def summary(dropped_blocks,extra=None):
+        why=reasons if extra is None or extra in reasons else [*reasons,extra]
+        return {'roles':roles or None,'found_blocks':found,'dropped_blocks':dropped_blocks,
+            'kept_blocks':found-dropped_blocks,'thinking_chars_total':chars,
+            'first_message_index':turns[0],'last_message_index':turns[-1],
+            'reasons':why or None}
+
+    if not changed:return payload,(summary(0),)
+    try:
+        edited=json.dumps(request,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
+    except (TypeError,ValueError,UnicodeError):
+        # ``NaN`` and ``Infinity`` parse and will not re-serialize strictly.
+        # Such a request is refused either way -- the driver rejects non-finite
+        # request JSON on purpose -- but raising from here answers for that
+        # guard and names the wrong cause, so stand down and let it speak. Say
+        # so in the row too: a row claiming blocks were dropped while they are
+        # still on the wire is worse than no row, since being countable is the
+        # whole point of it.
+        return payload,(summary(0,'payload_not_serializable'),)
+    return edited,(summary(dropped),)
+
 def validate_request_identity(header,namespace):
     if header is None and namespace is None:return
     if (not isinstance(header,str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,63}',header)
@@ -86,7 +175,8 @@ def validate_request_identity(header,namespace):
 
 class DriverStreamProxy:
     def __init__(self, driver, *, host='127.0.0.1',port=0,max_body_bytes=16777216,
-                 request_identity_header=None,request_identity_namespace=None,on_failure=None):
+                 request_identity_header=None,request_identity_namespace=None,on_failure=None,
+                 on_request_edit=None):
         validate_request_identity(request_identity_header,request_identity_namespace)
         if driver.request_budget_owner is None:
             raise ValueError('driver proxy requires a metered upstream transport')
@@ -97,6 +187,8 @@ class DriverStreamProxy:
         self._worker=None;self._closed=False
         # Receives only the exception class and upstream HTTP status, never text.
         self.on_failure=on_failure
+        # Receives the shape of a request block this proxy removed, never its text.
+        self.on_request_edit=on_request_edit
         owner=self
         class Handler(BaseHTTPRequestHandler):
             protocol_version='HTTP/1.1'
@@ -142,6 +234,17 @@ class DriverStreamProxy:
                 try:owner.on_failure(error_type=type(failure).__name__,code=code,
                     reason=str(failure)[:200] or None,response_started=started)
                 except Exception:pass
+            def edited(self,record):
+                """Journal one gateway-made thinking block this proxy found.
+
+                One event per block, dropped or not, so a session that hits it
+                can be counted from the journal instead of re-run. The record
+                carries shapes only -- role, position, text length -- never the
+                block's text.
+                """
+                if owner.on_request_edit is None:return
+                try:owner.on_request_edit(**record)
+                except Exception:pass
             def operation_path(self):
                 # Clients may add query flags (Claude Code sends ?beta=true);
                 # they are not forwarded, the Host driver owns the upstream URL.
@@ -180,6 +283,8 @@ class DriverStreamProxy:
                         # frame before closing, so unread body bytes cannot
                         # reset the connection and hide the rejection response.
                         self.error(400,'invalid_request_identity');return
+                    payload,edits=_unsigned_thinking_edit(owner.driver,payload)
+                    for record in edits:self.edited(record)
                     kwargs={'reject_unresolved':True}
                     if identity is not None:kwargs['request_id']=identity
                     if json.loads(payload).get('stream') is not True:

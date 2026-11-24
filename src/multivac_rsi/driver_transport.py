@@ -152,7 +152,9 @@ def configured_driver_transport(host,spec,*,worker=None):
             proxy=DriverStreamProxy(driver,host=config.get('listen_host','0.0.0.0' if worker is not None else '127.0.0.1'),
                 port=config.get('port',0),request_identity_header=config.get('request_identity_header'),
                 request_identity_namespace=config.get('request_identity_namespace'),
-                on_failure=lambda **fields:host.trajectory_journal().append(failure_event(fields),purpose='agent',**fields)).start()
+                on_failure=lambda **fields:host.trajectory_journal().append(failure_event(fields),purpose='agent',**fields),
+                on_request_edit=lambda **fields:host.trajectory_journal().append(
+                    'driver_unsigned_thinking_block',purpose='agent',**fields)).start()
             host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
             host_part='['+host_name+']' if ':' in host_name else host_name
             endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'

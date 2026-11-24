@@ -45,6 +45,27 @@ tokens by purpose (`by_purpose`, `unattributed`, `total`, `partial_settlements`)
 `monitor_result.json` records it as `token_accounting`, and the console's usage
 projection adds `tokens_by_purpose` and `partial_settlements`.
 
+Before either path forwards a Messages request, the proxy removes any
+`thinking` block whose `signature` is the empty string and journals one
+`driver_unsigned_thinking_block` event for the whole request, summing the
+blocks it found (`found_blocks`, `dropped_blocks`, `kept_blocks`,
+`thinking_chars_total`, `roles`, `reasons`, `first_message_index`,
+`last_message_index`). One row per request and not per block: such a block
+comes back on nearly every reply and the harness resends every one it has
+accumulated, so a row per block grows with the square of the conversation
+(measured 2026-11-24: 343 blocks over about 29 settled calls, the per-request
+count climbing 1, 2, 3, ... 19) without saying anything the sums do not. A
+gateway can return such a block -- one character of text, `thinking_tokens` 0
+in the same receipt -- and then refuse every later request that resends it with
+400 `invalid_request_format`; since the harness must keep the block as part of
+the assistant turn and the history only grows, the session cannot recover
+(measured 2026-11-23: five answers, then 58 refusals in an hour). Dropping the
+block from that same history is answered normally. A block with a non-empty
+signature is never touched, a request with nothing to drop is forwarded byte
+for byte, and a turn made only of such blocks is left alone, because an empty
+content list is a different refusal; that case is journaled with `dropped`
+false and `reason` `turn_would_be_empty`.
+
 When a `DriverStreamProxy` client goes away mid-reply (a write to it raises
 `BrokenPipeError`, `ConnectionResetError` or `ConnectionAbortedError`), the
 proxy reports `client_disconnect: true` and the journal event is

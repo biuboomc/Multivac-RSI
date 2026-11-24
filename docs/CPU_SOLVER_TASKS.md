@@ -57,6 +57,15 @@
    写 `references.json` 与 `SHA256SUMS` 并打印 digest，填进 run config 的
    `sources.data.files.SHA256SUMS`。
 5. 构建 `docker/cpu_tasks/<short>.Dockerfile`，推送，替换 run config 中的镜像 digest。
+   - 默认走网络装包，这是所有人该用的路径。只有在构建主机取不到 apt 包时才用 tasr26 的
+     `--build-arg OFFLINE=1`：它从 `docker/cpu_tasks/offline-packages` 装 `g++`/`make`，不跑 apt。
+     那个目录在仓库里是空的（只有 README，说明怎么填），因为 docker 的 `COPY` 不能有条件；
+     不传 `OFFLINE` 的构建与加这条分支之前完全一样。
+   - 这条分支只管 apt。numpy/networkx 两条路都还是走 pip 联网装：被实测到的故障在 apt 的
+     归档下载里，pip 穿那个代理会怎样**没有测过**，在这里要求离线提供 wheel 等于修一个没人见过的故障。
+   - **怎么把那个目录填上**：站点内网有自己的 Debian 源时，先从内网源取包，不要穿出口代理——
+     出口代理上大包会失败并被 apt 重取，而重取会把构建的内存撑爆（见 Dockerfile 头部）。取完
+     按 apt 索引里的大小和 SHA256 逐个核过再用。地址属于站点，不写在仓库里。
 6. `python scripts/launch_example.py <task>_configured <run_id> --check-only`，
    通过后去掉 `--check-only` 启动。
 

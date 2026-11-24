@@ -157,7 +157,7 @@
               "HF_HOME": "/tmp/multivac-rsi-hf-cache",
               "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
               "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
-                  "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
+              "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
               "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
             }
           },
@@ -220,13 +220,13 @@
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
             "options": {
-              "max_output_tokens": 4096,
+              "max_output_tokens": 8192,
               "image_tokens_per_image": 4096
             },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
-            "delivery": "shared_file"
+            "delivery": "tcp"
           },
           "task_profiles": [
             "practice_n1_v1",
@@ -289,8 +289,8 @@
       },
       "final": {
         "candidates": [
-          "selected",
-          "generation_harness"
+          "generation_harness",
+          "selected"
         ],
         "target": {
           "split": "domains_n3_v1",

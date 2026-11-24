@@ -17,6 +17,7 @@ import re
 from typing import Callable, Mapping, Sequence
 
 from .runner import (
+    NO_MODEL_ANSWER,
     GRADER_DEPS_ATTEMPTS,
     GRADER_DEPS_BACKOFF_S,
     PIP_WARMUP,
@@ -79,13 +80,19 @@ def task_outcome(result: TaskResult) -> str:
     deadline is part of the task, not an environment fault).
     An unscored task timed out because this evaluator's own bound cut the
     declared deadline short, or failed otherwise (a nonzero agent exit, a
-    container or grader fault). WildClaw has no separate "no answer": a run
-    that finishes is graded on whatever workspace it left.
+    container or grader fault, or ``NO_MODEL_ANSWER``: the evaluated model
+    answered none of its requests). WildClaw has no separate "no submission":
+    a run the model answered in is graded on whatever workspace it left.
+    A task the model answered nothing in is an ``error`` even where a deadline
+    also ran out: nothing about the model was measured, and a round of them
+    is one the Broker refuses (``EvalBroker._refuse_unmeasured_round``).
     """
     from multivac_rsi import outcome_classes
 
     if result.scored:
         return outcome_classes.SCORED
+    if (result.error or "").startswith(NO_MODEL_ANSWER):
+        return outcome_classes.ERROR
     return outcome_classes.TIMEOUT if result.agent_timed_out else outcome_classes.ERROR
 
 

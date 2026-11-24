@@ -246,9 +246,37 @@ def test_no_run_configuration_pins_the_shared_runner_by_digest(path):
 #: of ``Dockerfile.tools`` on top of ``:full`` -- so no single Dockerfile in this
 #: repository produced it and ``docker build --target full`` could not reproduce
 #: it. ``PREVIOUS_RUNNER`` was the first build whose claude comes from the main
-#: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is still derived, because
-#: that one needs apt and the main build takes no network.
-THE_RUNNER = "14dcbbea846a6ccb29b88ecad3a1931e29ba91710a68298040be7ea29dc5ec57"
+#: Dockerfile; the tools layer (ssh, ssh-keygen, rsync) is applied on top of it by
+#: ``Dockerfile.tools``, which needs packages the main build cannot fetch because it takes no
+#: network -- so that recipe now also installs them from a directory, and the layer can be
+#: applied where apt cannot run at all.
+#:
+#: ``THE_RUNNER`` was built on 2026-11-23 from trunk ``bd98d840`` by applying that layer to
+#: ``PRE_TOOLS_RUNNER``, offline, in 21 seconds under a 2 GiB cap whose sampled peak was
+#: 7 MiB. Measured in a copy pulled back *by digest*, with every local name for the content
+#: removed first so the pull was a round trip: five engines, the agent command present, every
+#: old command absent, the old distribution not importable, and ``ssh``, ``ssh-keygen`` and
+#: ``rsync`` all on PATH. Its difference from the build below it is exactly the twelve
+#: archives that were installed -- nothing lost, no version moved, and an identical
+#: ``pip list`` -- which is the check that a layer added what it says and nothing else.
+#:
+#: Why it had to exist. The four builds from the rename onwards carry no ssh, no ssh-keygen
+#: and no rsync: measured, one by one, on ``PRE_TOOLS_RUNNER``, ``PRE_ACCEPTANCE_RUNNER``,
+#: ``PRE_AUDIT_FIX_RUNNER`` and ``FIRST_RENAMED_RUNNER`` -- 87 installed packages each and
+#: none of the three tools. The layer was simply not applied after the rename. That is not
+#: cosmetic: ``multivac-rsi ssh`` and ``multivac-rsi layer ssh`` exec ssh directly, and a
+#: two-layer run tells its upper Agent in writing that it may reach a lease that way. An
+#: Agent that takes the protocol at its word got "No such file or directory", and nothing
+#: before that point said the tool was missing -- which is exactly how the layer came to be
+#: dropped without anybody noticing. ``RUNNER_TOOLS`` below is the test that replaces
+#: noticing.
+THE_RUNNER = "8ef0683566a6a47aba1a41cc3f84844da00369d490bce7f83af4a1738b0762e6"
+#: The build ``THE_RUNNER`` is that layer applied to. It was pushed, a site value named it,
+#: and seven task images were built on it -- the six CPU solver images and the first rebuild
+#: of tasr26 -- so all of those inherited the gap. It is recorded rather than dropped because
+#: a pushed build left out of ``RUNNER_BUILDS`` stops being refused as something a value may
+#: name, and this is the one build nothing should go back to.
+PRE_TOOLS_RUNNER = "14dcbbea846a6ccb29b88ecad3a1931e29ba91710a68298040be7ea29dc5ec57"
 #: The build before this one, from trunk ``59d4c1f1``. It was pushed and tasr26's package
 #: fetch ran on it, so it is recorded even though no site value ever named it: a pushed build
 #: left out of ``RUNNER_BUILDS`` is not refused as something a value may name.
@@ -262,6 +290,7 @@ DERIVED_RUNNER = "5e94acc836c0456755b190b38d53084f863417d9874a96a374ef673dd30233
 RETIRED_RUNNER = "e3b81a222dca57aa3665b09eaac5cc3a4938cc697c21ac74d8ab078c84dc1e5d"
 RUNNER_BUILDS = {
     THE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    PRE_TOOLS_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PRE_ACCEPTANCE_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     PRE_AUDIT_FIX_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     FIRST_RENAMED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
@@ -270,12 +299,74 @@ RUNNER_BUILDS = {
     DERIVED_RUNNER: frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     RETIRED_RUNNER: frozenset({"codex", "dsh", "opencode", "pi"}),
 }
+#: The three clients ``multivac-rsi ssh`` and ``multivac-rsi layer ssh`` exec. Named here so
+#: that a build's tools are a recorded property like its engines, rather than something an
+#: Agent discovers by failing.
+TOOLS = frozenset({"ssh", "ssh-keygen", "rsync"})
+#: Which recorded build holds them. Measured by running each image with no network, one build
+#: at a time, on 2026-11-23. ``None`` means nobody has measured that build: four of these are
+#: not on any host this was run from, and pulling them to fill a row no rule is strict about
+#: would cost about eleven gigabytes. An unmeasured row is written as unmeasured for the same
+#: reason ``RECOVERED_RUNNER`` is kept out of ``RUNNER_BUILDS``: a guessed entry is a claim
+#: nobody made.
+RUNNER_TOOLS = {
+    THE_RUNNER: TOOLS,
+    PRE_TOOLS_RUNNER: frozenset(),
+    PRE_ACCEPTANCE_RUNNER: frozenset(),
+    PRE_AUDIT_FIX_RUNNER: frozenset(),
+    FIRST_RENAMED_RUNNER: frozenset(),
+    PRE_RENAME_RUNNER: None,
+    PREVIOUS_RUNNER: None,
+    DERIVED_RUNNER: None,
+    RETIRED_RUNNER: None,
+}
 #: A task's own solver image, measured the same way. A configuration may select a
 #: harness on one of these instead of on the runner, because the image carries the
 #: task's solver toolchain as well as a harness -- and only some of them were built
 #: with Claude Code. Pairing claude-code with one of the five that hold no
 #: ``claude`` is the incident again on an image no site value can correct.
 SOLVER_BUILDS = {
+    # Rebuilt on 2026-11-23 on the runner that carries the tools layer again, because the
+    # images they replace were built on a runner that had lost it. Each was compared with the
+    # image it replaces, package by package: identical installed-package counts, nothing lost,
+    # and the one allowed substitution of the platform package's name. Engine sets measured by
+    # running each image. tasr26 first, then the two AISLE task images.
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    # The six solver images rebuilt on 2026-11-23 from ``THE_RUNNER``, so that each carries
+    # the ``multivac-rsi`` command the Agent types as well as its own solver toolchain. The
+    # six they replace are in ``SOLVER_REPLACEMENTS`` below, with the reference counts that
+    # moved. Engine sets measured by running each image, one ``command -v`` per name because
+    # the image's sh is dash and answers for the first name only.
+    "0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    # The AISLE task images, recorded because an unrecorded digest makes ``can_run`` answer
+    # False whatever the image holds. The conditional is the whole claim: no configuration here
+    # selects a harness on one of them. All nine aisle configurations put the runner placeholder
+    # at ``agent.worker.image``, which is the key ``can_run`` is asked about, while these digests
+    # sit at the evaluation and lease-image keys, which it does not read. Measured on the trunk
+    # that predates this registration, where neither of the first two digests appears at all:
+    # the test passed. Recording them is precautionary, which is what both recipes' own comments
+    # ask for -- record the digest if the image is ever also used for ``agent.worker.image``.
+    # The first two are superseded as of 2026-11-23 and are listed below as well.
+    "59ee3aace4eec469188ad4546c115c77ac103d69152f90de82fda7d56e818a0e":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
+    "db0f60f7bc15ac485ee97ec1a9c37176c0ac5d8061ecbdf0427d63a09f44efda":
+        frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     "04fe9040bf36dadd62c79124128d21c078c2d2c4e006f7481ff403cf126ec465":
         frozenset({"claude", "codex", "dsh", "opencode", "pi"}),
     "1cad8bbee04ba52722fd6487fd7eb6516103ae4c4a6dd7bee65f32fe9b849f29":
@@ -299,6 +390,193 @@ SOLVER_BUILDS = {
     "f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8":
         frozenset({"codex", "dsh", "opencode", "pi"}),
 }
+#: Each rebuilt solver image, the image it replaced, and how many references under
+#: ``examples/`` moved from the old digest to the new one.
+#:
+#: Pinned from both sides on purpose. A test that only asserted no old digest survives would
+#: pass on a rewrite that deleted references instead of moving them; one that only asserted
+#: the new digests appear would pass while an old digest still sat in a file nobody rewrote.
+#: The count is what makes it an invariant rather than a spot check: these references belong
+#: to runs, and a run that mixed one old image in with five new ones is the failure this is
+#: here to prevent.
+SOLVER_REPLACEMENTS = {
+    "epfl6": ("5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+              "0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed", 34),
+    "fsrec": ("572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",
+              "a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe", 36),
+    "iea37": ("f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8",
+              "04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78", 3),
+    "mip17": ("198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0",
+              "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b", 3),
+    "rte20": ("b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
+              "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9", 3),
+    "tasr26": ("a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
+               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 12),
+}
+#: Every solver digest that has ever been superseded, including the ones replaced twice. The
+#: table above holds one predecessor per task, which is what the counts are measured against;
+#: this holds all of them, because a digest that stopped being current does not stop being
+#: wrong to name. tasr26 has two: the image built before the rebuilds, and the rebuild that
+#: was made on the runner without the tools layer. The two AISLE images are here for the same
+#: reason and were nearly missed, because they are not in ``SOLVER_REPLACEMENTS`` -- that table
+#: is keyed by the tasks whose digests appear in example configurations, and these two are
+#: reached through a site value instead. Neither is named under ``examples/``; they are recorded
+#: so that a reference added later cannot name a retired image and pass.
+SUPERSEDED_SOLVERS_EVER = frozenset({
+    "5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",  # epfl6
+    "572877613a339efe1eb96581bb5ddabed213ee08bfe779c95512df9141bbf9e7",  # fsrec
+    "f42a10a8c8d635ac26aca20ed8d41d8b6a4ba529b7ba7e8a1489f25daf648ee8",  # iea37
+    "198805eb11b77d7532504560302616f6d52d0a9e203e473ed0699ddd50ba5dd0",  # mip17
+    "b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",  # rte20
+    "bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",  # tasr26, first
+    "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",  # tasr26, second
+    "59ee3aace4eec469188ad4546c115c77ac103d69152f90de82fda7d56e818a0e",  # pKa
+    "db0f60f7bc15ac485ee97ec1a9c37176c0ac5d8061ecbdf0427d63a09f44efda",  # safety
+})
+#: What this does NOT cover yet, written down because an unrecorded gap is the thing that let
+#: the tools layer go missing in the first place. Five of the six CPU solver images --
+#: epfl6, fsrec, iea37, mip17 and rte20 -- are still the builds made on the runner without
+#: ssh, ssh-keygen or rsync. They are not in the acceptance set, so they were deliberately
+#: left for after it; their digests are the current ones in ``SOLVER_REPLACEMENTS`` above.
+#: An Agent leasing one of them cannot exec ssh, exactly as on the runner they came from.
+STILL_BUILT_WITHOUT_THE_TOOLS = frozenset({
+    "0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed",  # epfl6
+    "a14c34e57c7dea02fe4a7ea142dc4f5b8649d3030cc42d634b91f0264698a1fe",  # fsrec
+    "04b7a6e0c7bfa08f3572f72fd01311b8214a230463a8151fc22b0f0fe5b6ce78",  # iea37
+    "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b",  # mip17
+    "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9",  # rte20
+})
+#: The images rebuilt on ``THE_RUNNER``, so that "holds the tools" and "does not" is a partition
+#: of what this deployment built rather than two lists that can drift apart.
+REBUILT_ON_THE_RUNNER = frozenset({
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68",  # tasr26
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95",  # pKa
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560",  # safety
+})
+#: Which image each rebuild was compared with, package by package. Worth recording separately
+#: because "the image it replaces" turned out to name two different things. tasr26 had already
+#: been rebuilt once on the runner that had lost the tools, and that intermediate build is its
+#: recorded predecessor; the comparison was made against the image from before the rename
+#: instead -- the last one that still held the tools, and 141 packages against the
+#: intermediate's 129. That is the stronger baseline, and it is not what the word "replaces"
+#: points at, so reading the replacement table as the comparison's baseline would be wrong.
+#:
+#: Identified from the saved inventories afterwards rather than from the command line that
+#: produced them: each baseline inventory is byte-identical to the one this image yields when
+#: run. The two AISLE baselines have identical OS package lists, so they were told apart by
+#: their pip lists, which differ.
+COMPARED_AGAINST = {
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68":
+        "bd8a57fda3c465af9b59c3eba185fb3179d86f6119bd92062e33769b315b7679",
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95":
+        "59ee3aace4eec469188ad4546c115c77ac103d69152f90de82fda7d56e818a0e",
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560":
+        "db0f60f7bc15ac485ee97ec1a9c37176c0ac5d8061ecbdf0427d63a09f44efda",
+}
+#: What moved besides the platform package's name, as ``(package, from, to)``. Measured from the
+#: inventories both images yield when run, not from the prose that reported them.
+#:
+#: There is deliberately no value meaning "not compared". A rebuild that was not compared cannot
+#: be recorded here, and a digest recorded in ``REBUILT_ON_THE_RUNNER`` must have a row -- so the
+#: comparison is a precondition of recording the build rather than a step that can be skipped.
+#: An empty set is a real answer: compared, and nothing moved. The reason the rule is shaped that
+#: way is the incident itself: the tools layer went missing between two builds and the comparison
+#: that would have shown it was never made.
+VERSIONS_THAT_MOVED = {
+    # Security updates that landed between the two builds, rsync among them: both of these
+    # builds hold rsync, at deb13u1 and deb13u2, so it belongs here as a version move and not as
+    # something gained. It reads as an addition only against the intermediate build, which has no
+    # rsync at all -- which is the baseline ``THE_COMPARISON_NOT_USED`` below records.
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68": frozenset({
+        ("libc-bin", "2.41-12+deb13u4", "2.41-12+deb13u5"),
+        ("libc-dev-bin", "2.41-12+deb13u4", "2.41-12+deb13u5"),
+        ("libc6", "2.41-12+deb13u4", "2.41-12+deb13u5"),
+        ("libc6-dev", "2.41-12+deb13u4", "2.41-12+deb13u5"),
+        ("linux-libc-dev", "6.12.113-1", "6.12.117-1"),
+        ("rsync", "3.5.0+ds1-0+deb13u1", "3.5.0+ds1-0+deb13u2"),
+    }),
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95": frozenset({
+        ("rsync", "3.5.0+ds1-0+deb13u1", "3.5.0+ds1-0+deb13u2"),
+    }),
+    # cloudpickle is not named anywhere in the recipe. It arrives through
+    # scikit-learn -> joblib -> cloudpickle>=3.0, asked of the image itself rather than inferred:
+    # see ``RECIPES_PINNING_ONLY_DIRECT_PACKAGES`` below.
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560": frozenset({
+        ("rsync", "3.5.0+ds1-0+deb13u1", "3.5.0+ds1-0+deb13u2"),
+        ("cloudpickle", "3.1.2", "3.1.3"),
+    }),
+}
+#: A check from a task's own needs list that could not be run as the list writes it. Recorded
+#: against the image, so that rebuilding the image forces this to be re-read: the rule below
+#: requires every digest here to still be the current one, and a rebuild makes it stale.
+#:
+#: An image that passed its checks with one of them weakened is not the same as an image that
+#: passed them, and the difference is invisible by the time anybody reads a green line.
+CHECKS_NOT_RUN_AS_WRITTEN = {
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95": (
+        "The needs list asks for a real 3570x2370 spectrum PNG from a task instance to be "
+        "opened. No instance exists on the host this image was built on, so a synthetic PNG of "
+        "the same dimensions was written and read back instead. That shows PIL encodes and "
+        "decodes an image of that size; it does not show it reads the task's own spectra.",
+    ),
+}
+#: Recipes that pin their direct packages and let the rest float, with the dependency that moved
+#: because of it. The safety recipe pins numpy, scipy and scikit-learn exactly and names nothing
+#: else; joblib, threadpoolctl and cloudpickle come in unpinned behind scikit-learn, and asking
+#: the built image which distribution requires cloudpickle answers ``joblib: cloudpickle>=3.0``.
+#: One of the three moved between two builds of the same recipe.
+#:
+#: This is recorded rather than fixed because the recipe is not what this batch is changing, and
+#: a rebuild to pin a dependency is a rebuild that has to be compared like any other. The rule
+#: below fails if the package becomes pinned, so the record cannot outlive the debt.
+RECIPES_PINNING_ONLY_DIRECT_PACKAGES = {
+    "docker/aisle_tasks/safety.Dockerfile": ("cloudpickle",),
+}
+#: The other half of the same comparison: which package names were there at all, and how many.
+#: ``(lost, gained, count before, count after)``, read from the same inventories as the moves.
+#:
+#: This is here because a row of ``VERSIONS_THAT_MOVED`` can only say that a version changed. A
+#: comparison in which a package appeared or vanished therefore renders as the empty set, which
+#: reads as "compared, and nothing moved" -- and that is not a corner case, it is this incident's
+#: own shape. Recording the counts beside the names is what makes "nothing moved" refutable: the
+#: rule below requires ``before - len(lost) + len(gained) == after``, so a set left empty while
+#: the count changed fails instead of passing quietly.
+#:
+#: These are operating-system packages. The platform package's own rename is a pip package and
+#: shows up in the pip inventory, not in this one, which is why nothing is lost or gained here.
+PACKAGES_THAT_CAME_AND_WENT = {
+    "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68":
+        (frozenset(), frozenset(), 141, 141),
+    "d44c82f19f7c7847cec4646f25cf349085262bf3ec70448dcb937e1ee32eda95":
+        (frozenset(), frozenset(), 99, 99),
+    "59295903c1b0e5c254371b6700b635d418dd77aab90ef4301a568971952c5560":
+        (frozenset(), frozenset(), 99, 99),
+}
+#: The comparison that was NOT the one used, kept as data because its shape is the whole argument
+#: for recording the counts. tasr26's recorded predecessor is the intermediate build, the one made
+#: on the runner that had lost the tools layer. Measured against it, the rebuild gains exactly the
+#: twelve archives that layer installs and moves no version whatsoever -- so read through
+#: ``VERSIONS_THAT_MOVED`` alone it is the empty set, and a whole missing layer renders as
+#: "nothing changed". The control test below asks the rule about this measurement rather than
+#: about a hypothetical one.
+THE_COMPARISON_NOT_USED = (
+    "a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
+    frozenset(),
+    frozenset({"libcbor0.10", "libcom-err2", "libedit2", "libfido2-1", "libgssapi-krb5-2",
+               "libk5crypto3", "libkeyutils1", "libkrb5-3", "libkrb5support0", "libpopt0",
+               "openssh-client", "rsync"}),
+    129,
+    141,
+)
+#: Tracked configurations whose name marks them as an acceptance or smoke run, as the walk below
+#: reached them. A floor, not an exact count: the acceptance set is expected to grow, and a new
+#: configuration should be checked by the rule rather than fail it. The floor is here so that a
+#: filter which stops matching fails instead of passing by reading nothing.
+ACCEPTANCE_CONFIGURATIONS = 31
+#: What the walk below reached when those counts were measured. Exact, because the universe is
+#: the point: a filter that stops matching must fail here rather than pass by reading nothing.
+#: Change it on purpose, having looked at what appeared or went away.
+EXAMPLE_FILES_READ = 797
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
@@ -337,7 +615,10 @@ RUNNER_REPOSITORY = OLD_PACKAGE + "-agent-runner"
 #: write that form. Both are recorded because both are written. Composed, never spelled out: the
 #: old name comes from the one module allowed to say it, the new one from the distribution's name.
 USER_IMAGES = "{site:user_images}"
-RUNNER_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-4a1beb91"
+RUNNER_TAG = (
+    USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-tools-bd98d840")
+PRE_TOOLS_TAG = (
+    USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-4a1beb91")
 PRE_ACCEPTANCE_TAG = (
     USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-claude-2.1.306-59d4c1f1")
 PRE_AUDIT_FIX_TAG = (
@@ -346,6 +627,7 @@ FIRST_RENAMED_TAG = USER_IMAGES + ":" + NEW_DISTRIBUTION + "-agent-runner-full-c
 PRE_RENAME_TAG = USER_IMAGES + ":" + RUNNER_REPOSITORY + "-02fdd459"
 WHERE_EACH_RUNNER_LIVES = {
     THE_RUNNER: frozenset({USER_IMAGES, RUNNER_TAG}),
+    PRE_TOOLS_RUNNER: frozenset({USER_IMAGES, PRE_TOOLS_TAG}),
     PRE_ACCEPTANCE_RUNNER: frozenset({USER_IMAGES, PRE_ACCEPTANCE_TAG}),
     PRE_AUDIT_FIX_RUNNER: frozenset({USER_IMAGES, PRE_AUDIT_FIX_TAG}),
     FIRST_RENAMED_RUNNER: frozenset({USER_IMAGES, FIRST_RENAMED_TAG}),
@@ -479,6 +761,34 @@ RUNNER_REFERENCES, RUNNER_PAIRS, RECORDED_DIGESTS = 68, 49, 49
 #: that check over was missed, so a name with anything appended to it passed while still counting
 #: towards the floor above.
 UNPINNED_REFERENCES = 16
+
+
+def task_image_recipes() -> list:
+    """Every tracked recipe that builds a task's own solver image.
+
+    The partition below takes its universe from ``SOLVER_REPLACEMENTS``, which only knows images
+    that have a predecessor on record. A task image built for the first time therefore has no
+    predecessor, enters no partition, and would be classified by nothing -- the same shape as the
+    two AISLE images that were nearly left out of ``SUPERSEDED_SOLVERS_EVER``. This is the
+    producing side of the same question, anchored on what git has: eight recipes, and eight
+    digests in the partition.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z",
+                              "docker/cpu_tasks", "docker/aisle_tasks"],
+                             capture_output=True, text=True, check=True)
+    return sorted(name for name in filter(None, listing.stdout.split("\0"))
+                  if "Dockerfile" in name.rsplit("/", 1)[-1])
+
+
+def recipe_body(relative: str) -> str:
+    """A recipe with its comment lines dropped, so documentation cannot be read as an instruction.
+
+    The same three lines as ``body_of`` in :mod:`tests.test_dockerfile_build_arguments`, written
+    again rather than imported, because importing one test module into another ties their
+    collection together for the sake of three lines.
+    """
+    text = (ROOT / relative).read_text(encoding="utf-8")
+    return "\n".join(line for line in text.split("\n") if not line.lstrip().startswith("#"))
 
 
 def engine_binaries(harness: str) -> frozenset:
@@ -897,3 +1207,360 @@ def test_every_runner_reference_names_a_place_that_holds_its_digest():
     assert unpinned >= UNPINNED_REFERENCES, (
         "read %d of %d references naming our runner with no digest. Lower this on purpose if a "
         "page stopped showing the shape." % (unpinned, UNPINNED_REFERENCES))
+
+
+def solver_reference_state(contents: dict) -> tuple:
+    """Which files still name a superseded solver image, and how many references each rebuilt
+    image has, given a mapping of path to text.
+
+    Taking the contents as an argument rather than reading the tree is what lets the test below
+    exercise this with shapes the repository cannot show while it is clean. A control that
+    re-implemented the predicate instead of calling it would pass while this drifted.
+    """
+    left_behind, moved = {}, {}
+    for task, (old_digest, new_digest, _expected) in SOLVER_REPLACEMENTS.items():
+        stale = sorted(name for name, body in contents.items() if old_digest in body)
+        if stale:
+            left_behind[task] = stale
+        moved[task] = sum(body.count(new_digest) for body in contents.values())
+    return left_behind, moved
+
+
+def test_every_reference_to_a_rebuilt_solver_image_moved_with_it():
+    """All of a task's references or none of them: a run must not mix the two images.
+
+    The six solver images were rebuilt because the ones they replace carry a harness but not the
+    ``multivac-rsi`` command the Agent types. A configuration that still names an old digest would
+    lease an image the Agent cannot start its own command in -- and because these digests are
+    spread over run configurations, config fragments and algorithm packages, the half-moved state
+    is the one that looks fine in a diff and fails in a run.
+
+    Both directions are checked, and the file count with them, because each alone can pass while
+    the repointing is wrong: see ``SOLVER_REPLACEMENTS``.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    files = sorted(filter(None, listing.stdout.split("\0")))
+    assert len(files) == EXAMPLE_FILES_READ, (
+        "%d tracked files under examples/, not the %d these counts were measured on: change the "
+        "number on purpose, having looked at what appeared or went away"
+        % (len(files), EXAMPLE_FILES_READ))
+
+    contents = {}
+    for relative in files:
+        contents[relative] = (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+
+    left_behind, moved = solver_reference_state(contents)
+    assert not left_behind, (
+        "a file still names a superseded solver image, so a run would lease an image without the "
+        "agent command: %r" % left_behind)
+    short = {task: (count, SOLVER_REPLACEMENTS[task][2])
+             for task, count in moved.items() if count != SOLVER_REPLACEMENTS[task][2]}
+    assert not short, (
+        "references to a rebuilt solver image do not add up to what moved, as "
+        "{task: (found, measured)}: %r. A reference that was deleted rather than rewritten leaves "
+        "no old digest behind, which is why this side is checked too." % short)
+
+
+def test_both_sides_of_that_rule_can_still_fail():
+    """The rule above passes on a clean tree, so neither half can be seen working there.
+
+    A guard whose failing case has no instance is a guard nobody can tell is connected. Three
+    shapes are put through the same function the rule uses, and they have to disagree: a reference
+    left on the old digest, a reference deleted rather than rewritten -- which leaves no old digest
+    behind and is the case the count exists for -- and the state the repository is meant to be in.
+    """
+    task, (old_digest, new_digest, expected) = sorted(SOLVER_REPLACEMENTS.items())[0]
+
+    left, _moved = solver_reference_state({"examples/x.json": "image@sha256:" + old_digest})
+    assert left == {task: ["examples/x.json"]}, left
+
+    left, moved = solver_reference_state({"examples/x.json": "no image here at all"})
+    assert left == {} and moved[task] == 0 and expected != 0, (left, moved[task], expected)
+
+    whole = {"examples/x.json": ("image@sha256:" + new_digest + "\n") * expected}
+    left, moved = solver_reference_state(whole)
+    assert left == {} and moved[task] == expected, (left, moved[task])
+
+
+def test_a_runner_a_site_value_may_name_carries_the_tools_its_agent_is_promised():
+    """The one runner a deployment may point at must hold ssh, ssh-keygen and rsync.
+
+    This is the test that replaces noticing. Four builds in a row were pushed without the tools
+    layer and nothing failed until an Agent in a two-layer run tried to use what its own protocol
+    document told it it had. Nothing compared those builds with the ones before them, because
+    comparing package lists is not something anybody does unprompted.
+
+    The set a site value may name is exactly ``{THE_RUNNER}``: every other recorded build is in
+    ``SUPERSEDED_RUNNERS``, which
+    :func:`test_the_runner_a_profile_names_is_a_build_that_was_measured` refuses. So pinning
+    ``THE_RUNNER`` here pins every value that can be green, and does it without parsing a profile
+    a second time.
+
+    The universe is pinned too: a build added to ``RUNNER_BUILDS`` with no row here fails, so the
+    next rebuild cannot skip the decision rather than make it.
+    """
+    assert set(RUNNER_TOOLS) == set(RUNNER_BUILDS), (
+        "these builds are recorded with engines but not with tools: %r; and these with tools but "
+        "not with engines: %r. Measure the build and write the row down."
+        % (sorted(set(RUNNER_BUILDS) - set(RUNNER_TOOLS)),
+           sorted(set(RUNNER_TOOLS) - set(RUNNER_BUILDS))))
+    held = RUNNER_TOOLS[THE_RUNNER]
+    assert held is not None, (
+        "the current runner's tools were never measured. Run it and record them: a value may name "
+        "this build, and an Agent is told it can exec ssh on it.")
+    assert held == TOOLS, (
+        "the current runner holds %r, not %r. `multivac-rsi ssh` and `multivac-rsi layer ssh` exec "
+        "these directly, and a two-layer run's upper Agent is told in writing that it may: apply "
+        "docker/agent-runner/Dockerfile.tools on top of the build before recording it."
+        % (sorted(held), sorted(TOOLS)))
+
+
+def test_that_rule_would_have_caught_the_build_it_exists_because_of():
+    """The repository is green, so the rule above cannot be seen working on it.
+
+    The arms disagree on purpose, and the first one is not hypothetical: it is the build that was
+    actually shipped. ``PRE_TOOLS_RUNNER`` is recorded as holding no tools, so asking the rule's
+    question about it is asking what the rule would have said at the time.
+    """
+    assert RUNNER_TOOLS[PRE_TOOLS_RUNNER] == frozenset()
+    assert RUNNER_TOOLS[PRE_TOOLS_RUNNER] != TOOLS
+    assert RUNNER_TOOLS[FIRST_RENAMED_RUNNER] != TOOLS
+    assert RUNNER_TOOLS[THE_RUNNER] == TOOLS
+    # An unmeasured build must not read as a passing one.
+    assert RUNNER_TOOLS[PRE_RENAME_RUNNER] is None
+    assert RUNNER_TOOLS[PRE_RENAME_RUNNER] != TOOLS
+
+
+def test_no_example_names_a_solver_image_that_was_ever_superseded():
+    """Every digest that stopped being current, not just each task's one predecessor.
+
+    tasr26 has been rebuilt twice, so the table of replacements holds only its latest predecessor
+    and a reference to the first one would pass that rule while naming an image with no agent
+    command in it.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    files = sorted(filter(None, listing.stdout.split("\0")))
+    assert len(files) == EXAMPLE_FILES_READ, (
+        "%d tracked files under examples/, not the %d measured: change it on purpose"
+        % (len(files), EXAMPLE_FILES_READ))
+    offending = {}
+    for relative in files:
+        body = (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+        for digest in SUPERSEDED_SOLVERS_EVER:
+            if digest in body:
+                offending.setdefault(digest[:12], []).append(relative)
+    assert not offending, (
+        "a file names a solver image that was superseded: %r. Every reference to a task's image "
+        "moves together, or a run mixes two of them." % offending)
+    # And the superseded set must actually contain the predecessors the replacement table names,
+    # so that growing one and forgetting the other cannot pass.
+    named = {old for old, _new, _count in SOLVER_REPLACEMENTS.values()}
+    assert named <= SUPERSEDED_SOLVERS_EVER, (
+        "these predecessors are in SOLVER_REPLACEMENTS but not in SUPERSEDED_SOLVERS_EVER: %r"
+        % sorted(d[:12] for d in named - SUPERSEDED_SOLVERS_EVER))
+
+
+def test_every_image_built_here_says_whether_it_holds_the_tools():
+    """Holding the tools and not holding them must cover every TASK image built here.
+
+    Not every recorded image: of the images in :data:`SOLVER_BUILDS`, this covers the eight built
+    from a recipe in this repository and leaves the rest, which this deployment leases rather than
+    builds, to the rules about what a configuration may name.
+
+    ``STILL_BUILT_WITHOUT_THE_TOOLS`` was declared by the commit that found the gap and read by
+    nothing, which is the shape the gap itself had: a fact written down where no rule consults it.
+    The partition is what gives it force. One side of the universe is computed from
+    :data:`SOLVER_REPLACEMENTS`, so rebuilding one of the five moves a digest into it and fails
+    here until the new digest is classified -- which is exactly the moment the classification is
+    worth making, and exactly the moment nobody would think to. The other side is the count of
+    recipes, because a replacement table cannot see a task image built for the first time.
+    """
+    built = frozenset(new for _old, new, _count in SOLVER_REPLACEMENTS.values())
+    built |= REBUILT_ON_THE_RUNNER
+    classified = REBUILT_ON_THE_RUNNER | STILL_BUILT_WITHOUT_THE_TOOLS
+    assert classified == built, (
+        "these images were built here and are not classified by whether they hold the tools: %r; "
+        "and these are classified but are not images built here: %r. Measure the image and put "
+        "its digest in one of the two sets."
+        % (sorted(d[:12] for d in built - classified), sorted(d[:12] for d in classified - built)))
+    overlap = REBUILT_ON_THE_RUNNER & STILL_BUILT_WITHOUT_THE_TOOLS
+    assert not overlap, (
+        "these digests are recorded as both carrying the tools and lacking them: %r"
+        % sorted(d[:12] for d in overlap))
+    recipes = task_image_recipes()
+    assert len(classified) == len(recipes), (
+        "%d task-image recipes are tracked and %d digests are classified. A recipe builds an "
+        "image and an image is either carrying the tools or not, so these move together: %r"
+        % (len(recipes), len(classified), [name.rsplit("/", 1)[-1] for name in recipes]))
+    for digest in sorted(STILL_BUILT_WITHOUT_THE_TOOLS):
+        assert digest in SOLVER_BUILDS, (
+            "%s... is recorded as outstanding debt but is not a recorded image at all" % digest[:12])
+        assert digest not in SUPERSEDED_SOLVERS_EVER, (
+            "%s... is recorded as debt still to be rebuilt, and also as superseded. If it was "
+            "rebuilt, the debt is paid and this entry goes; if not, it is not superseded."
+            % digest[:12])
+
+
+def test_every_rebuild_recorded_here_was_compared_with_a_named_image():
+    """A rebuild is recorded together with what it was compared against and what moved.
+
+    The baseline matters as much as the result. tasr26's baseline is not its recorded predecessor
+    but the image from before the rename, and a reader who assumed otherwise would conclude the
+    comparison was against 129 packages when it was against 141.
+    """
+    assert set(COMPARED_AGAINST) == REBUILT_ON_THE_RUNNER, (
+        "rebuilt with no baseline recorded: %r; baseline recorded but not a rebuild here: %r"
+        % (sorted(d[:12] for d in REBUILT_ON_THE_RUNNER - set(COMPARED_AGAINST)),
+           sorted(d[:12] for d in set(COMPARED_AGAINST) - REBUILT_ON_THE_RUNNER)))
+    assert set(VERSIONS_THAT_MOVED) == REBUILT_ON_THE_RUNNER, (
+        "rebuilt with no comparison result recorded: %r; result recorded but not a rebuild "
+        "here: %r. The comparison is a precondition of recording the build."
+        % (sorted(d[:12] for d in REBUILT_ON_THE_RUNNER - set(VERSIONS_THAT_MOVED)),
+           sorted(d[:12] for d in set(VERSIONS_THAT_MOVED) - REBUILT_ON_THE_RUNNER)))
+    for new, baseline in sorted(COMPARED_AGAINST.items()):
+        assert baseline in SUPERSEDED_SOLVERS_EVER, (
+            "%s... was compared against %s..., which is not recorded as superseded. Either the "
+            "baseline is still current -- in which case two images are -- or it is missing from "
+            "SUPERSEDED_SOLVERS_EVER." % (new[:12], baseline[:12]))
+        assert new not in SUPERSEDED_SOLVERS_EVER, (
+            "%s... is recorded as a current rebuild and as superseded" % new[:12])
+        assert new in SOLVER_BUILDS, (
+            "%s... is recorded as a rebuild but not as an image" % new[:12])
+    for digest, moved in sorted(VERSIONS_THAT_MOVED.items()):
+        for row in sorted(moved):
+            assert len(row) == 3, "%s...: %r is not (package, from, to)" % (digest[:12], row)
+            package, came_from, went_to = row
+            assert came_from != went_to, (
+                "%s...: %s is recorded as moving from %s to the same version"
+                % (digest[:12], package, came_from))
+
+
+def test_a_check_that_could_not_be_run_as_written_is_recorded_against_a_current_image():
+    """And goes stale the moment that image is rebuilt, which is when it must be re-read.
+
+    A weakened check reads exactly like a passed one once the run is over. Tying the note to the
+    digest means the next rebuild cannot inherit the exemption silently: it either runs the check
+    as written and deletes this, or records it again against the new digest on purpose.
+    """
+    for digest, reasons in sorted(CHECKS_NOT_RUN_AS_WRITTEN.items()):
+        assert digest in REBUILT_ON_THE_RUNNER, (
+            "%s... has a weakened check recorded but is not one of the images built here"
+            % digest[:12])
+        assert digest not in SUPERSEDED_SOLVERS_EVER, (
+            "%s... has a weakened check recorded and has since been superseded: run the check as "
+            "written on the image that replaced it, or record it against that digest" % digest[:12])
+        assert reasons, "%s... has an empty reason" % digest[:12]
+        for reason in reasons:
+            assert reason.strip(), "%s... has a blank reason" % digest[:12]
+
+
+def test_the_unpinned_dependency_that_moved_is_still_unpinned_in_its_recipe():
+    """The debt record cannot outlive the debt.
+
+    If the recipe starts naming the package, this fails and the entry has to go. That is the
+    point: a note saying "this recipe lets its dependencies float" is worth nothing once it is no
+    longer true, and worse than nothing if somebody reads it as current.
+    """
+    moved_anywhere = {row[0] for rows in VERSIONS_THAT_MOVED.values() for row in rows}
+    for relative, packages in sorted(RECIPES_PINNING_ONLY_DIRECT_PACKAGES.items()):
+        recipe = ROOT / relative
+        assert recipe.is_file(), "%s is recorded as a recipe and is not a file" % relative
+        body = recipe_body(relative)
+        assert packages, "%s is recorded with no package" % relative
+        for package in packages:
+            assert package not in body, (
+                "%s now installs %s, so it no longer lets that dependency float: remove this "
+                "entry. A comment naming the package does not count -- comments are stripped "
+                "before this check, because explaining why a dependency is left unpinned is "
+                "exactly what a reader of this record would add." % (relative, package))
+            assert package in moved_anywhere, (
+                "%s is recorded as the unpinned dependency that moved, but no rebuild records it "
+                "moving. Record the move, or drop the claim." % package)
+
+
+def test_a_comparison_that_moved_nothing_still_accounts_for_the_package_count():
+    """A version move is not the only thing a rebuild can do, and the record has to say so.
+
+    ``VERSIONS_THAT_MOVED`` can only express that a version changed. Left on its own it reports a
+    comparison in which twelve packages appeared as the empty set, which is indistinguishable from
+    a comparison in which nothing happened -- and "a layer silently stopped being installed" is
+    precisely the first of those two. So the counts are recorded as well, and they have to add up.
+    """
+    assert set(PACKAGES_THAT_CAME_AND_WENT) == REBUILT_ON_THE_RUNNER, (
+        "rebuilt with no package accounting: %r; accounted for but not a rebuild here: %r"
+        % (sorted(d[:12] for d in REBUILT_ON_THE_RUNNER - set(PACKAGES_THAT_CAME_AND_WENT)),
+           sorted(d[:12] for d in set(PACKAGES_THAT_CAME_AND_WENT) - REBUILT_ON_THE_RUNNER)))
+    for digest, row in sorted(PACKAGES_THAT_CAME_AND_WENT.items()):
+        lost, gained, before, after = row
+        assert before - len(lost) + len(gained) == after, (
+            "%s...: %d packages before, %d after, %d lost and %d gained -- that does not add up, "
+            "so either a name is missing from one of the two sets or a count is wrong. A package "
+            "that stopped being installed must appear in `lost`; it cannot be left implicit."
+            % (digest[:12], before, after, len(lost), len(gained)))
+        moved = {name for name, _came_from, _went_to in VERSIONS_THAT_MOVED[digest]}
+        assert not (moved & lost), (
+            "%s...: %r are recorded as moving version and as lost. A version moved means the "
+            "package is in both images." % (digest[:12], sorted(moved & lost)))
+        assert not (moved & gained), (
+            "%s...: %r are recorded as moving version and as gained. A version moved means the "
+            "package is in both images; a package that is only in the new one was gained."
+            % (digest[:12], sorted(moved & gained)))
+
+
+def test_the_comparison_that_was_not_used_is_why_the_count_is_recorded():
+    """The arms disagree, and the one that fails is a measurement rather than an invention.
+
+    This is the comparison against tasr26's recorded predecessor. It is the shape the rule above
+    exists for: nothing moved, and twelve packages appeared.
+    """
+    digest, lost, gained, before, after = THE_COMPARISON_NOT_USED
+    assert digest in SUPERSEDED_SOLVERS_EVER
+    assert digest not in REBUILT_ON_THE_RUNNER
+    # It is a predecessor on record, and it is not the baseline anything was compared against --
+    # which is the fact the whole correction was about.
+    assert digest in {old for old, _new, _count in SOLVER_REPLACEMENTS.values()}
+    assert digest not in set(COMPARED_AGAINST.values())
+    # Through the move table alone, this comparison and "nothing happened" are the same answer.
+    assert not lost
+    assert len(gained) == 12
+    assert before != after
+    assert before - len(lost) + len(gained) == after
+    # And this is the falsifier: with the sets emptied, as the move table alone would leave them,
+    # the arithmetic refuses the row instead of accepting it.
+    assert before - 0 + 0 != after, (
+        "the counts no longer distinguish this comparison from one in which nothing changed, "
+        "which is the only reason they are recorded")
+
+
+def test_no_acceptance_configuration_leases_an_image_that_still_lacks_the_tools():
+    """The partition says a rebuild must be classified. It does not say where a known-bad one
+    may be used.
+
+    Five solver images are recorded as still built on the runner without ssh, ssh-keygen or
+    rsync. They were left for after the acceptance set, which is only safe while the acceptance
+    set does not reach them. That is true today and nothing says it has to stay true, so this
+    says it.
+    """
+    listing = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "examples"],
+                             capture_output=True, text=True, check=True)
+    files = sorted(filter(None, listing.stdout.split("\0")))
+    # The whole path, not the basename: a configuration can be marked as part of an acceptance
+    # run by the directory holding it, and fourteen of these are. Matching the basename alone
+    # read seventeen files where the count was measured over thirty-one, which the floor caught.
+    acceptance = [name for name in files if "accept" in name or "smoke" in name]
+    assert len(acceptance) >= ACCEPTANCE_CONFIGURATIONS, (
+        "%d configurations look like acceptance or smoke runs, fewer than the %d this was "
+        "measured against: a filter that stops matching must fail here rather than pass by "
+        "reading nothing" % (len(acceptance), ACCEPTANCE_CONFIGURATIONS))
+    offending = {}
+    for relative in acceptance:
+        body = (ROOT / relative).read_text(encoding="utf-8", errors="replace")
+        for digest in STILL_BUILT_WITHOUT_THE_TOOLS:
+            if digest in body:
+                offending.setdefault(digest[:12], []).append(relative)
+    assert not offending, (
+        "an acceptance or smoke configuration leases an image that cannot exec ssh: %r. Either "
+        "rebuild that image on the runner carrying the tools layer and move it out of "
+        "STILL_BUILT_WITHOUT_THE_TOOLS, or take it out of the run." % offending)

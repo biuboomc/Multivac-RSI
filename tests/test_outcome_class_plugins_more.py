@@ -35,7 +35,8 @@ from test_outcome_class_plugins import POSIX, _sessions
 # ---- OSWorld ------------------------------------------------------------------
 def _osworld_results(runner):
     return [runner.TaskResult("chrome", "t-a", 1.0, True, 3, 10.0, None),
-            # The loop scores the VM even after a model request failed mid-task.
+            # The loop scores the VM even after a model request failed mid-task;
+            # the task is still an error -- the target never answered it.
             runner.TaskResult("chrome", "t-b", 0.0, True, 2, 9.0, "model_request_failed"),
             runner.TaskResult("os", "t-c", 0.0, False, 5, 600.0, "task_timeout", timed_out=True),
             runner.TaskResult("os", "t-d", 0.0, False, 0, 3.0, "vm_attach_failed")]
@@ -64,9 +65,9 @@ def test_an_osworld_task_is_scored_where_the_checker_ran_and_the_receipt_still_n
     assert receipt.metrics == {"overall_score": 0.25, "scored_task_rate": 0.5, "agent_error_rate": 0.75,
                                "overall_score_gain": 0.0, "paired_scored_gain": 0.0}
     record = receipt.metadata["outcomes"]
-    assert record["classes"] == {"task-001": "scored", "task-002": "scored", "task-003": "timeout",
+    assert record["classes"] == {"task-001": "scored", "task-002": "error", "task-003": "timeout",
                                  "task-004": "error"}
-    assert record["scored_mean"] == pytest.approx(0.5) and record["metric"] == "overall_score"
+    assert record["scored_mean"] == pytest.approx(1.0) and record["metric"] == "overall_score"
     written = (tmp_path / "reference/receipt.json").read_text(encoding="utf-8")
     assert not any(name in written for name in ("t-a", "t-b", "t-c", "t-d"))
 
@@ -89,8 +90,8 @@ def test_the_outer_osworld_path_records_the_same_classes(tmp_path):
                                                 baseline_receipt_path=tmp_path / "baseline-receipt.json")
     receipt = adapter.score(baseline, {"split": "unit", "execution_context": {"purpose": "reference",
                             "candidate_sha256": "outer-baseline"}}, run_dir=tmp_path / "reference")
-    assert receipt.metadata["outcomes"]["counts"] == {"scored": 2, "rejected": 0, "no_submission": 0,
-                                                      "timeout": 1, "error": 1}
+    assert receipt.metadata["outcomes"]["counts"] == {"scored": 1, "rejected": 0, "no_submission": 0,
+                                                      "timeout": 1, "error": 2}
 
 
 # ---- Harbor (AIME26) -----------------------------------------------------------

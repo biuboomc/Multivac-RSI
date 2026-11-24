@@ -745,6 +745,48 @@ def embedded_run_timeout_ms(gateway_output: str | None, *, session_id: str = _AG
     return deadline
 
 
+#: The ``error`` a task ends with when the evaluated model answered none of
+#: its requests (``model_request_record``): the evaluation was not
+#: established, so the task is an ``error`` unit, never a graded zero.
+NO_MODEL_ANSWER = "no_model_answer"
+
+
+def model_request_record(transcript_text: str | None) -> tuple[int, int, str | None]:
+    """How many of the session's model requests were answered, how many failed, and the first failure.
+
+    OpenClaw writes one ``assistant`` entry per model request into the session
+    transcript, and writes a request that got no answer too: ``stopReason:
+    "error"``, no content, no output tokens, the failure in ``errorMessage``.
+    Verbatim from run wcw15smk-20261123h, where the evaluated model refused
+    every request (HTTP 400) and its proxy answered ``502``::
+
+      {"type": "message", ..., "message": {"role": "assistant", "content": [],
+       ..., "usage": {"input": 0, "output": 0, ...}, "stopReason": "error",
+       "errorMessage": "502 driver_upstream_failed scope=..."}}
+
+    Any other stop reason (``toolUse``, ``stop``, ``aborted`` in the earlier
+    runs' 194 answered units) is an answer. Unreadable lines are skipped. The
+    transcript, not the gateway log, because the gateway log is a bounded tail.
+    """
+    answered = failed = 0
+    first = None
+    for line in (transcript_text or "").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) and entry.get("type") == "message" else None
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        if message.get("stopReason") == "error":
+            failed += 1
+            if first is None and isinstance(message.get("errorMessage"), str):
+                first = message["errorMessage"]
+        else:
+            answered += 1
+    return answered, failed, first
+
+
 class WildClawOpenClawRunner:
     """Run one candidate workspace through fresh target and verifier containers.
 
@@ -1261,6 +1303,22 @@ class WildClawOpenClawRunner:
                                  + str(task.timeout_seconds) + " s to " + str(effective)
                                  + " s (task_timeout_s " + str(self.settings.task_timeout_s)
                                  + ", model_timeout_s " + str(self.settings.model_timeout_s) + ")")
+                    if error is None or verdict == DEADLINE_TRUNCATED:
+                        # OpenClaw exits 0 when every model request failed
+                        # (wcw15smk-20261123h: the served model refused each
+                        # one, and all 18 units were graded on a workspace the
+                        # agent never touched and counted as scored). A run the
+                        # model answered nothing in did not measure the model:
+                        # an error, before grading, whatever deadline it also
+                        # ran out of or was cut to (an ``error`` unit, not a
+                        # ``timeout`` one). A model that answered at all is graded as
+                        # before, wrong answers included. A transcript with no
+                        # request recorded is not judged here.
+                        answered, failed, first = model_request_record(transcript_text)
+                        if failed and not answered:
+                            error = (NO_MODEL_ANSWER + ": the evaluated model answered none of this task's "
+                                     + str(failed) + " model requests"
+                                     + (" (first failure: " + first[:200] + ")" if first else ""))
                     if error is None or self.settings.grade_on_agent_error:
                         verifier_workspace = apply_workspace_delta(task.workspace, target_output, delta,
                                                                   root / "verifier-workspace",

@@ -568,6 +568,32 @@ def _receipt_label(label: str, repeat: int) -> str:
     return label if repeat == 1 else "%s.repeat-%d" % (label, repeat)
 
 
+def receipt_round_validity(answer) -> dict | None:
+    """An evaluator's own verdict on whether a measured round may be read, from its receipt.
+
+    An evaluator that judges a completed round to have measured nothing a
+    decision may read says so in ``metadata["round_validity"]`` as
+    ``{"valid": bool, "reasons": [...]}`` (the OSWorld weights evaluator does,
+    and then writes no gain). The final protocol carries that verdict to
+    promotion, which stops on it by name instead of raising for the metric the
+    evaluator left out. None when the receipt carries no verdict or cannot be
+    read: no verdict is inferred from scores.
+    """
+    directory = (answer or {}).get("receipt_dir") if isinstance(answer, Mapping) else None
+    if not directory:
+        return None
+    try:
+        receipt = json.loads((Path(str(directory)) / "receipt.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    metadata = receipt.get("metadata") if isinstance(receipt, Mapping) else None
+    verdict = metadata.get("round_validity") if isinstance(metadata, Mapping) else None
+    if not isinstance(verdict, Mapping) or not isinstance(verdict.get("valid"), bool):
+        return None
+    reasons = verdict.get("reasons")
+    return {"valid": verdict["valid"], "reasons": [str(item) for item in reasons] if isinstance(reasons, list) else []}
+
+
 def _mean_metrics(rounds) -> dict:
     """One scalar per metric over repeated measurements of one label.
 
@@ -1886,7 +1912,7 @@ class ConfiguredTaskSetup:
             final.close()
             return {"ok": False, "reason": "fixed final protocol cannot pair its arms",
                     "error": str(error), **annotations}
-        metrics, same_candidate_as, rounds = {}, {}, {}
+        metrics, same_candidate_as, rounds, validity = {}, {}, {}, {}
         try:
             # Repeat-major: repeat 1 measures the reference and then the
             # candidate, repeat 2 does it again, and so on. Label-major would
@@ -1925,6 +1951,13 @@ class ConfiguredTaskSetup:
                                                        for key, rows in rounds.items()}
                     return {**failure, **annotations}
                 rounds.setdefault(label, []).append(dict(answer["metrics"]))
+                verdict = receipt_round_validity(answer)
+                if verdict is not None:
+                    if not verdict["valid"] and repeats != 1:
+                        verdict = {**verdict, "repeat": index}
+                    # An arm is as valid as its first invalid measurement.
+                    if label not in validity or (validity[label]["valid"] and not verdict["valid"]):
+                        validity[label] = verdict
                 # What selection, promotion and require read stays one scalar
                 # per metric per label: with repeats it is the mean over them.
                 try:
@@ -1950,6 +1983,7 @@ class ConfiguredTaskSetup:
                     "metric_spread": {label: _metric_spread(rows) for label, rows in rounds.items()}}
                    if repeats != 1 else {}),
                 **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
+                **({"round_validity": validity} if validity else {}),
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
 

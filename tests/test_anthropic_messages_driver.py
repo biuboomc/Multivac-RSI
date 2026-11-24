@@ -106,6 +106,203 @@ def test_proxy_meters_streamed_and_unstreamed_messages(tmp_path, monkeypatch):
     assert sent == ["/messages", "/messages"] and budget.remaining().llm_tokens == 400 - 39 - 31
 
 
+def test_the_proxy_drops_only_a_thinking_block_whose_signature_is_empty(tmp_path, monkeypatch):
+    """A block this gateway made, and then refuses, is removed before it is sent.
+
+    Measured on run ``tasr26smk04-20261123a``: the fifth reply carried a
+    ``thinking`` block with one character of text, an empty ``signature`` and
+    ``thinking_tokens`` 0 in the same receipt. Claude Code stores it as part of
+    the assistant turn and resends it, and the gateway then refuses the request
+    it produced -- 400 ``invalid_request_format``, 58 times in a row over an
+    hour, because the history only grows. The same history with that block
+    dropped is answered 200, so the request-side edit is the whole fix.
+
+    Narrow on purpose: an empty signature only, the turn must keep another
+    block, and a request with nothing to drop is forwarded byte for byte.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    monkeypatch.setattr(driver, "_send_request",
+                        lambda path, raw: (sent.append(raw), {"type": "message", "usage": USAGE,
+                                                              "content": [{"type": "text", "text": "OK"}]})[1])
+    events = []
+    unsigned = json.loads(claude_request())
+    unsigned["messages"][1]["content"][0]["signature"] = ""
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        def post(body):
+            return urlopen(Request(proxy.base_url + "/messages?beta=true", data=body,
+                                   headers={"Authorization": "Bearer " + proxy.api_key,
+                                            "Content-Type": "application/json"}), timeout=5).read()
+        post(json.dumps(unsigned).encode())
+        post(json.dumps({**unsigned, "stream": False}).encode())
+        signed = claude_request()
+        post(signed)
+
+    forwarded = [json.loads(raw) for raw in sent]
+    # The empty-signature block is gone on both the streamed and the plain path.
+    for request in forwarded[:2]:
+        assert [block["type"] for block in request["messages"][1]["content"]] == ["tool_use"]
+    # Nothing else moved: the request equals the original minus exactly that block.
+    expected = json.loads(json.dumps(unsigned))
+    expected["messages"][1]["content"] = expected["messages"][1]["content"][1:]
+    assert forwarded[0] == expected
+    assert forwarded[1] == {**expected, "stream": False}
+    # A signed block is not our business, so those bytes are never rewritten.
+    assert sent[2] == signed
+    assert [(e["roles"], e["found_blocks"], e["dropped_blocks"], e["kept_blocks"],
+             e["thinking_chars_total"], e["first_message_index"], e["last_message_index"])
+            for e in events] == [(["assistant"], 1, 1, 0, 1, 1, 1)] * 2
+
+
+def test_an_unsigned_thinking_block_alone_in_its_turn_is_left_for_the_provider(tmp_path, monkeypatch):
+    """Dropping it would send an empty content list, which is a different refusal.
+
+    So the narrow rule declines, and still journals the block it found: a
+    refusal nobody can count is how #4 cost an hour.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    events = []
+    body = json.loads(claude_request())
+    body["messages"][1]["content"] = [{"type": "thinking", "thinking": "t", "signature": ""}]
+    raw = json.dumps(body).encode()
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        urlopen(Request(proxy.base_url + "/messages", data=raw,
+                        headers={"Authorization": "Bearer " + proxy.api_key,
+                                 "Content-Type": "application/json"}), timeout=5).read()
+    assert sent == [raw]
+    assert [(e["found_blocks"], e["dropped_blocks"], e["kept_blocks"], e["reasons"])
+            for e in events] == [(1, 0, 1, ["turn_would_be_empty"])]
+
+
+def test_a_payload_json_cannot_round_trip_is_left_to_the_platform_guard(tmp_path, monkeypatch):
+    """``NaN`` parses and will not re-serialize, so the edit stands down.
+
+    ``json.loads`` accepts ``NaN`` and ``Infinity``; a strict ``json.dumps``
+    refuses them, so the edit used to raise
+    ``Out of range float values are not JSON compliant`` and surface as
+    ``driver_request_or_usage_invalid``. Measured while reviewing fix-k: such a
+    request was never forwardable anyway -- ``agent_driver.py`` refuses
+    non-finite driver request JSON on purpose -- so the edit was not turning a
+    good request into a refusal; it was answering for a guard that already
+    exists and naming the wrong cause. Now the edit hands back the original
+    bytes, the dedicated guard is what refuses, and the blocks found are
+    journaled as *not* dropped: a row claiming ``dropped`` while the block is
+    still on the wire would be worse than no row, since being countable is the
+    whole point of these rows.
+    """
+    from multivac_rsi.driver_proxy import _unsigned_thinking_edit
+    body = json.loads(claude_request())
+    body["messages"][1]["content"][0]["signature"] = ""
+    body["temperature"] = float("nan")
+    raw = json.dumps(body).encode()
+    assert b"NaN" in raw
+
+    class OnlyASpec:
+        spec = spec()
+    out, records = _unsigned_thinking_edit(OnlyASpec(), raw)
+    assert out is raw  # the same object, not an equal copy
+    assert [(r["found_blocks"], r["dropped_blocks"], r["kept_blocks"], r["reasons"])
+            for r in records] == [(1, 0, 1, ["payload_not_serializable"])]
+
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, rawbytes: 60)
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, rawbytes: iter([messages_stream()]))
+    failures = []
+    with DriverStreamProxy(driver, on_failure=lambda **fields: failures.append(fields)) as proxy:
+        with pytest.raises(HTTPError) as error:
+            urlopen(Request(proxy.base_url + "/messages", data=raw,
+                            headers={"Authorization": "Bearer " + proxy.api_key,
+                                     "Content-Type": "application/json"}), timeout=5)
+        assert error.value.code == 400
+    assert [f["reason"] for f in failures] == ["nonfinite driver request JSON value"]
+
+
+def test_only_an_assistant_turn_is_edited(tmp_path, monkeypatch):
+    """A thinking block belongs to an assistant turn, so only those are read.
+
+    The provider refuses one in a user turn anyway, and leaving it alone keeps
+    the code no wider than what it says it does.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    events = []
+    body = json.loads(claude_request())
+    body["messages"][0]["content"] = [{"type": "thinking", "thinking": "t", "signature": ""},
+                                      {"type": "text", "text": "u"}]
+    body["messages"][1]["content"][0]["signature"] = "x"
+    raw = json.dumps(body).encode()
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        urlopen(Request(proxy.base_url + "/messages", data=raw,
+                        headers={"Authorization": "Bearer " + proxy.api_key,
+                                 "Content-Type": "application/json"}), timeout=5).read()
+    assert sent == [raw] and events == []
+
+
+def test_one_request_journals_one_event_however_many_blocks_it_drops(tmp_path, monkeypatch):
+    """One event per request, not one per block: the count grows, the rows do not.
+
+    The gateway returns such a block on nearly every reply, and a harness
+    resends every one it has accumulated, so the blocks in a single request
+    grow with the conversation rather than staying at one. Measured 2026-11-24
+    on ``tasr26smk04-20261124a``: 343 blocks over about 29 settled calls, the
+    per-request count climbing 1, 2, 3, ... 19. A row per block therefore makes
+    the journal grow with the square of the conversation -- a formal run of 30
+    attempts would write hundreds of thousands of rows and slow every reader of
+    the journal, the console and a watcher included -- while saying nothing a
+    sum does not. So one request contributes one row carrying the totals.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    events = []
+    body = json.loads(claude_request())
+    # Two unsigned blocks in one turn and a third in a later turn, so the row
+    # has to sum across turns and not just within one; each turn keeps a block
+    # of its own, so neither is the "would be emptied" case.
+    body["messages"][1]["content"] = [{"type": "thinking", "thinking": "a", "signature": ""},
+                                      {"type": "thinking", "thinking": "bb", "signature": ""},
+                                      body["messages"][1]["content"][1]]
+    body["messages"].append({"role": "assistant",
+                             "content": [{"type": "thinking", "thinking": "ccc", "signature": ""},
+                                         {"type": "text", "text": "done"}]})
+    raw = json.dumps(body).encode()
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        urlopen(Request(proxy.base_url + "/messages", data=raw,
+                        headers={"Authorization": "Bearer " + proxy.api_key,
+                                 "Content-Type": "application/json"}), timeout=5).read()
+
+    # Exactly one row for the request, and it counts instead of repeating.
+    assert len(events) == 1
+    assert events[0]["dropped_blocks"] == 3
+    assert events[0]["found_blocks"] == 3
+    assert events[0]["kept_blocks"] == 0
+    assert events[0]["thinking_chars_total"] == 1 + 2 + 3
+    assert events[0]["roles"] == ["assistant"]
+    assert (events[0]["first_message_index"], events[0]["last_message_index"]) == (1, 3)
+    # And all three blocks really left the request.
+    forwarded = json.loads(sent[0])
+    assert [block["type"] for block in forwarded["messages"][1]["content"]] == ["tool_use"]
+    assert [block["type"] for block in forwarded["messages"][3]["content"]] == ["text"]
+
+
 def test_messages_driver_sends_anthropic_authentication():
     headers = OpenAICompatibleDriver(spec(), api_key="k")._auth_headers()
     assert headers == {"Authorization": "Bearer k", "x-api-key": "k", "anthropic-version": "2023-06-01"}

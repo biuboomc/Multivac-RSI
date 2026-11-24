@@ -106,7 +106,12 @@ def _driver():
 
 
 def _transport():
-    return {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits", "options": {"max_output_tokens": 64},
+    # A cap that admits what the evaluated model is asked for (OSWorld's default
+    # model_max_tokens, 4096). The old 64 was a configuration in which every
+    # model request is refused before it leaves, which the plugin now refuses
+    # at construction (check_step_allowance) -- before the device check this
+    # file is about.
+    return {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits", "options": {"max_output_tokens": 4096},
             "listen_host": "0.0.0.0", "advertise_host": "127.0.0.1", "port": 0}
 
 

@@ -50,7 +50,7 @@
       "RSI_DSH_CONTEXT_WINDOW": "262144"
     },
     "worker": {
-      "image": "{site:user_images}@sha256:b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
+      "image": "{site:user_images}@sha256:25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9",
       "resources": {
         "cpu": 4,
         "mem_gb": 32,
@@ -95,7 +95,7 @@
               "job_prefix": "rte20-eval"
             }
           },
-          "image": "{site:user_images}@sha256:b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
+          "image": "{site:user_images}@sha256:25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9",
           "source": "data",
           "suite": "ROADEF/EURO 2020 RTE grid maintenance planning",
           "splits": "splits.json",
@@ -192,7 +192,7 @@
       },
       "overrides": {
         "lease_images": {
-          "worker": "{site:user_images}@sha256:b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a"
+          "worker": "{site:user_images}@sha256:25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9"
         },
         "budget": {
           "max_cpu_per_lease": 4

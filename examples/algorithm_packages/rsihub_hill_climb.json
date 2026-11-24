@@ -19,7 +19,7 @@
     "checker_timeout_s": 900,
     "evaluation": {
       "evaluator_compute": {"backend": "local", "options": {}},
-      "image": "{site:user_images}@sha256:5c87537bbfd7269435cb17114f92d2f3351a584fb29ed1c75b6f4081415c1de6",
+      "image": "{site:user_images}@sha256:0a0cf8550b3a17f866a61fb465826ca58697f91849132c3b7e24256eb78112ed",
       "require_offline": false,
       "shards": 1,
       "max_evaluator_leases": 8000,
