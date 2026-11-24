@@ -101,6 +101,7 @@ def test_training_role_is_available_only_through_the_training_service():
 def test_configs_resolve_through_current_platform(tmp_path, monkeypatch):
     from multivac_rsi.run_config import RunConfig
     from multivac_rsi.site_profile import bind_values, load_site
+    from multivac_rsi.task_evaluations.layer import lower_run_preview
     monkeypatch.setenv("RSI_DRIVER_KEY", "fixture-not-a-real-credential")
     site = load_site(ROOT / "examples/sites/example.json")
     # This uses the normal loader and recursively checks lower configurations.
@@ -121,7 +122,8 @@ def test_configs_resolve_through_current_platform(tmp_path, monkeypatch):
         evaluator = raw["task_setup"]["options"]["evaluation"]
         if evaluator["plugin"] == "layer":
             evaluator["options"]["base_config"] = str(bound["mu_bench_minicpmo45_base.json"][0])
-            evaluator["options"]["base_patch"][0]["agent"]["worker"]["runtime_source_root"] = str(ROOT)
+            lower = lower_run_preview(bound["mu_bench_minicpmo45_base.json"][1], evaluator["options"]["base_patch"])
+            assert (Path(lower["agent"]["worker"]["runtime_source_root"]) / "src/multivac_rsi").is_dir()
         path.write_text(json.dumps(raw), encoding="utf-8")
     for path, raw in bound.values():
         config = RunConfig.load(path)

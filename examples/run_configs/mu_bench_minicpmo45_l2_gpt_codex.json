@@ -120,21 +120,6 @@
                   "RSI_DSH_ESCALATION_FIELDS": null,
                   "RSI_DSH_CONTEXT_WINDOW": null
                 },
-                "worker": {
-                  "image": "{site:agent_runner_image}",
-                  "resources": {
-                    "cpu": 2,
-                    "mem_gb": 8,
-                    "disk_gb": 20
-                  },
-                  "workdir": "/workspace",
-                  "tool_gate_transport": "unix_relay",
-                  "runtime_source_root": "../..",
-                  "gate": {
-                    "listen": "tcp://0.0.0.0:0",
-                    "advertise_host": "{site:control_host}"
-                  }
-                },
                 "driver_transport": {
                   "kind": "budgeted_proxy",
                   "bounds_plugin": "declared-api-limits",
