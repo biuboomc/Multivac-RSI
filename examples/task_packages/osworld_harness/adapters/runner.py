@@ -54,7 +54,10 @@ _PROFILE_FILES = {"domains_n3_v1": "profile_domains_n3_v1.json",
                   "practice_n1_v1": "profile_practice_n1_v1.json",
                   # Five tasks for a settings and timing measurement. Not a score:
                   # these five are the first five of the practice profile.
-                  "smoke_n5_v1": "profile_smoke_n5_v1.json"}
+                  "smoke_n5_v1": "profile_smoke_n5_v1.json",
+                  # Six held-out tasks, one per category, for a smoke whose final
+                  # protocol must run on a split that is not its gate split.
+                  "smoke_heldout_n6_v1": "profile_smoke_heldout_n6_v1.json"}
 _CREDENTIAL_SETUP_TYPES = frozenset({"googledrive", "login"})
 #: Where the loop container keeps the upstream tree, the loop and per-task files.
 _LOOP_ROOT = "/opt/rsi-osworld"

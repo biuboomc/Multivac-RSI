@@ -591,7 +591,8 @@ ACCEPTANCE_CONFIGURATIONS = 31
 # removed, and none of the 20 names an image digest -- they name site values -- so
 # the two direction counts below are unchanged by them.
 #: Then 829 to 833 for the four OSWorld acceptance configurations -- accept_05, accept_06 and the smoke variant of each.
-EXAMPLE_FILES_READ = 833
+#: Then 833 to 834 for the six-task held-out profile this branch adds beside them.
+EXAMPLE_FILES_READ = 834
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded

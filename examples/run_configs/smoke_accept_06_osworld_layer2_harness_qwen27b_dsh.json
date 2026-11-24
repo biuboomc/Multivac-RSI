@@ -62,7 +62,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 25200,
+    "timeout_s": 18000,
     "session_id": "smoke-06-osworld-layer2-harness-agent",
     "evidence": {
       "native_trace": "optional",
@@ -150,6 +150,30 @@
             {
               "task_setup": {
                 "options": {
+                  "evaluation": {
+                    "options": {
+                      "task_profiles": [
+                        "practice_n1_v1",
+                        "smoke_heldout_n6_v1"
+                      ]
+                    }
+                  },
+                  "final": {
+                    "target": {
+                      "split": "smoke_heldout_n6_v1"
+                    },
+                    "report_targets": {
+                      "held_out_repeat": {
+                        "split": "smoke_heldout_n6_v1"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "task_setup": {
+                "options": {
                   "overrides": {
                     "stop": {
                       "mode": "attempts",
@@ -158,13 +182,13 @@
                     },
                     "unselected_fallback": "best_scored",
                     "budget": {
-                      "wall_s": 21600
+                      "wall_s": 15300
                     }
                   }
                 }
               },
               "agent": {
-                "timeout_s": 21600
+                "timeout_s": 15300
               }
             }
           ],
@@ -185,16 +209,16 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 21600,
-            "gpu_s": 50400,
-            "lease_count": 150,
+            "wall_s": 15300,
+            "gpu_s": 30600,
+            "lease_count": 80,
             "max_concurrent_leases": 8,
             "max_gpu_per_lease": 1,
             "max_concurrent_gpus": 3,
             "max_cpu_per_lease": 8
           },
           "limits": {
-            "timeout_s": 23400,
+            "timeout_s": 17100,
             "stop_grace_s": 900
           }
         }
@@ -218,8 +242,8 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 25200,
-          "gpu_s": 86400,
+          "wall_s": 18000,
+          "gpu_s": 57600,
           "lease_count": 60,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,

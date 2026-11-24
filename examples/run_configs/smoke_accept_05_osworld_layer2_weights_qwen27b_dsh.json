@@ -209,7 +209,7 @@
           "budget": {
             "wall_s": 18000,
             "gpu_s": 25200,
-            "lease_count": 30,
+            "lease_count": 150,
             "max_concurrent_leases": 8,
             "max_gpu_per_lease": 1,
             "max_concurrent_gpus": 4,

@@ -1,0 +1,60 @@
+{
+  "schema_version": "multivac_rsi.osworld.task-profile.v1",
+  "profile_id": "smoke_heldout_n6_v1",
+  "display_name": "OSWorld Ubuntu six-task held-out smoke profile v1, one task from each of six domains_n3_v1 categories",
+  "selection_scope": "fixed",
+  "selection_rule": "The first pinned task of each of six categories of domains_n3_v1, in that profile's own order: chrome, gimp, libreoffice_calc, libreoffice_impress, libreoffice_writer, multi_apps. Taken from that profile rather than selected again, so every entry keeps its upstream task_id, path and sha256. It exists so a smoke's final protocol runs the shape a formal one runs -- a split that is not the gate split, which is what makes the evaluator compare the arms with each other and write no gain (adapters/evaluation.py:601-606) -- at a sixth of the cost of the thirty-task split. Disjoint from practice_n1_v1 by construction, since every task of domains_n3_v1 is excluded from that profile. Six tasks is a shape and timing measurement, never a score: one task per category is not a score on any category.",
+  "upstream": {
+    "repository": "https://github.com/xlang-ai/OSWorld.git",
+    "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
+  },
+  "selection": [
+    {
+      "category": "chrome",
+      "task_id": "030eeff7-b492-4218-b312-701ec99ee0cc",
+      "task_path": "evaluation_examples/examples/chrome/030eeff7-b492-4218-b312-701ec99ee0cc.json",
+      "sha256": "87760f82205787708a1a3a9cf5e0dfb6bab405919a7733d761786054346c41c6"
+    },
+    {
+      "category": "gimp",
+      "task_id": "5ca86c6f-f317-49d8-b6a7-b527541caae8",
+      "task_path": "evaluation_examples/examples/gimp/5ca86c6f-f317-49d8-b6a7-b527541caae8.json",
+      "sha256": "adb3b34dc4572180fb4079568666ab0d613f8a43b1a1a8a1e417b1f71adbbc0c"
+    },
+    {
+      "category": "libreoffice_calc",
+      "task_id": "01b269ae-2111-4a07-81fd-3fcd711993b0",
+      "task_path": "evaluation_examples/examples/libreoffice_calc/01b269ae-2111-4a07-81fd-3fcd711993b0.json",
+      "sha256": "e2e6b2ff285afa8c5bb10703a34b046eb92fd0159b3ee03e02a24bceaf87b074"
+    },
+    {
+      "category": "libreoffice_impress",
+      "task_id": "2cd43775-7085-45d8-89fa-9e35c0a915cf",
+      "task_path": "evaluation_examples/examples/libreoffice_impress/2cd43775-7085-45d8-89fa-9e35c0a915cf.json",
+      "sha256": "4f3699c92303b83da81e1ad44753fb333d7934f5e2f881f574db4d976254ac51"
+    },
+    {
+      "category": "libreoffice_writer",
+      "task_id": "0810415c-bde4-4443-9047-d5f70165a697",
+      "task_path": "evaluation_examples/examples/libreoffice_writer/0810415c-bde4-4443-9047-d5f70165a697.json",
+      "sha256": "25b48b75bbe896e3b50f5304c831ff8c768ddf6057c4cca2f1901ba1ad6a4e3d"
+    },
+    {
+      "category": "multi_apps",
+      "task_id": "69acbb55-d945-4927-a87b-8480e1a5bb7e",
+      "task_path": "evaluation_examples/examples/multi_apps/69acbb55-d945-4927-a87b-8480e1a5bb7e.json",
+      "sha256": "48a34bed15ad94557262412093f924c57d7ba656057625ccfa5bf3ec06b15cc6"
+    }
+  ],
+  "coverage": {
+    "task_count": 6,
+    "category_counts": {
+      "chrome": 1,
+      "gimp": 1,
+      "libreoffice_calc": 1,
+      "libreoffice_impress": 1,
+      "libreoffice_writer": 1,
+      "multi_apps": 1
+    }
+  }
+}
