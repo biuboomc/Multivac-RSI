@@ -57,7 +57,7 @@ CONFIGS = sorted((ROOT / "examples/run_configs").glob("*.json"))
 #: Layered configurations this sweep reaches. Exact, because the universe is the
 #: point: a reader that stops matching must fail here rather than pass by
 #: finding nothing. Change it when a layered configuration is added or removed.
-LAYERED_CONFIGURATIONS = 35
+LAYERED_CONFIGURATIONS = 41
 
 
 #: Layered configurations whose parent serves its own model, so its own GPU
