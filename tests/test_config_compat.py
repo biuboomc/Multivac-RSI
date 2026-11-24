@@ -98,3 +98,56 @@ def test_the_check_only_sweep_names_every_example_config():
     names = module.example_names(ROOT)
     assert names == sorted(path.stem for path in (ROOT / "examples/run_configs").glob("*.json"))
     assert module.command("val_epfl6_gepa", "sweep-x")[-3:] == ["val_epfl6_gepa", "sweep-x", "--check-only"]
+
+
+#: Evaluation leases are **not** drawn from the run's own ``budget.lease_count``.
+#: The solver-checker plugin opens an evaluator scope with a budget of its own
+#: (``solver_checker.py``: ``lease_count=self.limits["max_evaluator_leases"]``),
+#: and that option defaults to ``SOLVER_CHECKER_DEFAULT_EVALUATOR_LEASES`` below.
+#: One evaluation costs two ``heval`` leases (one solver lease per shard, then one
+#: checker lease), so a run that evaluates more than ~200 times silently runs the
+#: evaluator scope out of leases hours in -- which is what this guard is for.
+SOLVER_CHECKER_DEFAULT_EVALUATOR_LEASES = 400
+#: Evaluation leases **per attempt** as the 11-23 smokes of the six colour-safety
+#: acceptance runs actually spent them (two attempts each, steady-state lap; the
+#: reference evaluation and the finals are added separately below). These are
+#: measurements, not a property of the algorithm: an algorithm that evaluates more
+#: candidates per lap moves its own number, and then this guard has to be re-measured.
+COLOR_SAFETY_EVAL_LEASES_PER_ATTEMPT = {
+    "accept_09_color_safety_l1_gepa": 6,
+    "accept_10_color_safety_l1_hill_climb": 5,
+    "accept_11_color_safety_l1_opro": 11,
+    "accept_12_color_safety_l2_l0_gepa_lower": 6,
+    "accept_13_color_safety_l2_l0_hill_climb_lower": 6,
+    "accept_14_color_safety_l2_l0_opro_lower": 11,
+}
+#: The reference evaluation (2) plus the two finals passes (4), in leases.
+COLOR_SAFETY_EVAL_LEASES_FIXED = 6
+#: ``accept-smoke-rules.md``: a ceiling with less than 1.3x headroom over the
+#: measured projection is raised to at least 1.5x before the formal run.
+COLOR_SAFETY_MIN_HEADROOM = 1.5
+
+
+def test_every_colour_safety_config_can_pay_for_the_evaluations_its_attempts_need():
+    seen = {}
+    for path in sorted((ROOT / "examples/run_configs").glob("*color_safety*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        options = config.get("task_setup", {}).get("options", {})
+        evaluation = options.get("evaluation", {})
+        if evaluation.get("plugin") != "solver-checker":
+            continue
+        stem = path.stem
+        if stem.startswith("smoke_"):
+            stem = stem.split("smoke_", 1)[1]
+        per_attempt = COLOR_SAFETY_EVAL_LEASES_PER_ATTEMPT.get(stem)
+        if per_attempt is None:
+            continue
+        attempts = options["overrides"]["iteration_stop"]["max_attempts"]
+        ceiling = evaluation.get("options", {}).get(
+            "max_evaluator_leases", SOLVER_CHECKER_DEFAULT_EVALUATOR_LEASES)
+        need = attempts * per_attempt + COLOR_SAFETY_EVAL_LEASES_FIXED
+        seen[path.name] = (need, ceiling)
+        assert ceiling >= need * COLOR_SAFETY_MIN_HEADROOM, (
+            path.name + ": " + str(attempts) + " attempts need " + str(need)
+            + " evaluator leases and the evaluator scope is capped at " + str(ceiling))
+    assert len(seen) == 12, seen
