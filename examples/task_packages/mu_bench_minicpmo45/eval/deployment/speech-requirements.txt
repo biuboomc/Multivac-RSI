@@ -1,0 +1,16 @@
+# Inference dependencies of the bundled CosyVoice 3 PyTorch backend.
+conformer==0.3.2
+diffusers==0.29.0
+HyperPyYAML==1.2.2
+ruamel.yaml<0.19
+inflect==7.3.1
+librosa==0.10.2
+lightning==2.2.4
+matplotlib>=3.7,<3.10
+modelscope>=1.20,<2
+x-transformers==2.11.24
+wget==3.2
+rich>=13,<15
+scipy>=1.10,<1.16
+# Lightning 2.2 constrains packaging below 25; this virtualenv supports it.
+virtualenv==20.32.0

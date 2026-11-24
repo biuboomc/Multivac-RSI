@@ -252,7 +252,7 @@ def _evaluate(candidate, target, run_dir, scratch):
         bypass = ",".join(filter(None, (os.environ.get("NO_PROXY", ""), "localhost", "127.0.0.1",
             urlsplit(os.environ["MULTIVAC_EVAL_TEXT_URL"]).hostname, urlsplit(options["asr_base_url"]).hostname,
             urlsplit(tts["base_url"]).hostname)))
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", NO_PROXY=bypass,
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", NO_PROXY=bypass, no_proxy=bypass,
                    TEXT_API_KEY=os.environ["MULTIVAC_EVAL_TEXT_TOKEN"], TEXT_BASE_URL=os.environ["MULTIVAC_EVAL_TEXT_URL"],
                    MUBENCH_GATEWAY_KEY=gateway_key, ASR_BASE_URL=options["asr_base_url"],
                    ASR_API_KEY=os.environ["MULTIVAC_ASR_TOKEN"], MULTIVAC_GATEWAY_TOKEN=gateway_key)
@@ -272,10 +272,17 @@ def _evaluate(candidate, target, run_dir, scratch):
                           "multivac_native_tools": subset == "tool_augmented"}
                 write(private / "model.json", config)
                 native_env = {**env, "MULTIVAC_NATIVE_TOOLS": "1" if subset == "tool_augmented" else "0"}
+                # The model process authenticates with its loopback token file. Only
+                # the benchmark runner and gateway need credentials for other services.
+                native_service_env = native_env.copy()
+                for secret_name in ("RSI_DRIVER_KEY", "TEXT_API_KEY", "ASR_API_KEY", "MUBENCH_GATEWAY_KEY",
+                                    "MULTIVAC_GATEWAY_TOKEN", "MULTIVAC_EVAL_TEXT_TOKEN", "MULTIVAC_ASR_TOKEN",
+                                    "MULTIVAC_TTS_TOKEN"):
+                    native_service_env.pop(secret_name, None)
                 argv = [options["native_python"], str(source / "services/native/server.py"), "--model", "minicpm",
                         "--config", str(private / "model.json"), "--output-root", str(run_dir / "native" / subset),
                         "--token-file", str(private / "native.key"), "--endpoint-file", str(endpoint), "--port", str(native_port)]
-                with service(argv, env=native_env, cwd=source, log=run_dir / (subset + ".native.log"),
+                with service(argv, env=native_service_env, cwd=source, log=run_dir / (subset + ".native.log"),
                              health_url="http://127.0.0.1:%d/health" % native_port, token=native_key):
                     cfg = {"output_root": str(run_dir / "episodes"), "auto_cleanup": True,
                            "case_timeout_seconds": options["case_timeout_s"],

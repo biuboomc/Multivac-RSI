@@ -102,6 +102,20 @@ official download script. The protocol receipt records the before/after hashes.
 
 ## Deployment inputs (no installation or launch is part of package validation)
 
+`eval/deployment/Dockerfile.eval` builds the benchmark runner at `/opt/mu-eval`
+and the native model runtime at `/opt/train` from the pinned training image. Its
+build context contains the dependency files beside the Dockerfile and a clean,
+detached checkout of the upstream revision named above, under `upstream/`.
+The native checkpoint toolkit requires librosa 0.9.0. `Dockerfile.speech` uses
+the evaluation image as its base, gives CosyVoice its own librosa version and
+installs faster-whisper in `/opt/mu-asr`. Bind external weights read-only.
+
+On a speech worker, `/usr/bin/python3 /opt/mu-deploy/serve_speech.py --help`
+lists the checkpoint paths, private token files, development probe case, device
+and service lifetime. The worker binds to its cluster interface and keeps the
+upstream ASR process on loopback behind an authenticated gateway. Its `ready`
+record includes the duration of real synthesized audio and its ASR transcript.
+
 Copy and complete `examples/sites/example.json` outside version control. Required
 `values` begin with `mu_`: source checkout, target checkpoint/hash, digest-pinned
 train/eval images, interpreters, installed dependency versions, image source root,
