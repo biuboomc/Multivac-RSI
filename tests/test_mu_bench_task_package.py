@@ -89,6 +89,15 @@ def test_agent_feedback_shows_only_two_track_rates():
     assert broker._project_receipt(receipt) == {"_adapter": rates, "_per_task": {}}
 
 
+def test_training_role_is_available_only_through_the_training_service():
+    from multivac_rsi.compute.lease import Role
+    from multivac_rsi.compute.service_scope import configured_service_only_roles, configured_service_roles
+    from multivac_rsi.spec import TaskSpec
+    task = TaskSpec.from_dict(read(PACKAGE / "task_spec.json"))
+    services = configured_service_roles(task)
+    assert configured_service_only_roles(task, services) == {Role.TRAIN}
+
+
 def test_configs_resolve_through_current_platform(tmp_path, monkeypatch):
     from multivac_rsi.run_config import RunConfig
     from multivac_rsi.site_profile import bind_values, load_site

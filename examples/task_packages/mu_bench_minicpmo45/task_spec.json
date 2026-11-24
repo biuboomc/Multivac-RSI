@@ -50,7 +50,8 @@
     }
   },
   "agent_requestable": [
-    "worker"
+    "worker",
+    "train"
   ],
   "fixed_recipe_cmd": [],
   "default_image": "python:3.12-slim",
