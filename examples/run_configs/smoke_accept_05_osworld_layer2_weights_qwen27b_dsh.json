@@ -150,6 +150,30 @@
             {
               "task_setup": {
                 "options": {
+                  "evaluation": {
+                    "options": {
+                      "task_profiles": [
+                        "practice_n1_v1",
+                        "smoke_heldout_n6_v1"
+                      ]
+                    }
+                  },
+                  "final": {
+                    "target": {
+                      "split": "smoke_heldout_n6_v1"
+                    },
+                    "report_targets": {
+                      "held_out_repeat": {
+                        "split": "smoke_heldout_n6_v1"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "task_setup": {
+                "options": {
                   "overrides": {
                     "stop": {
                       "mode": "attempts",
