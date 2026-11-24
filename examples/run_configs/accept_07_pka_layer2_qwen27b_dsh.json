@@ -95,7 +95,7 @@
           ],
           "layer_harness": "{config_dir}/../multilayer/layer/harness",
           "limits": {
-            "timeout_s": 345600,
+            "timeout_s": 346500,
             "stop_grace_s": 900
           },
           "budget": {

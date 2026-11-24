@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 25200,
+    "timeout_s": 27900,
     "session_id": "accept-07-pka-l1-agent",
     "evidence": {
       "native_trace": "required",
@@ -84,7 +84,7 @@
           "base_patch": [
             {
               "agent": {
-                "timeout_s": 21600
+                "timeout_s": 16200
               },
               "driver_service": {
                 "options": {
@@ -140,7 +140,7 @@
           ],
           "layer_harness": "{config_dir}/../multilayer/layer/harness",
           "limits": {
-            "timeout_s": 21600,
+            "timeout_s": 22500,
             "stop_grace_s": 900
           },
           "budget": {
@@ -176,8 +176,8 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 25200,
-          "gpu_s": 100800,
+          "wall_s": 27900,
+          "gpu_s": 111600,
           "lease_count": 60,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
@@ -204,7 +204,7 @@
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,
-      "ttl_s": 25200,
+      "ttl_s": 27900,
       "ready_timeout_s": 7200,
       "cpu": 8,
       "mem_gb": 64,
