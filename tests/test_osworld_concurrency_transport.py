@@ -27,11 +27,23 @@ def _concurrency_option():
     return module.concurrency_option
 
 
-#: Scoped to this package's own consumers. The same pair is refused for any
-#: package whose evaluation uses this validator -- measured on 2026-11-23, the
-#: two ``wildclawbench_openclaw`` "full" configurations fail it too -- but a
-#: test shipped beside this package pins this package's configurations, and
-#: that package's own sweep is its line's to write.
+#: Scoped to this package's own consumers, because the rule is this package's
+#: own and not a property of the pair. Measured 2026-11-24:
+#: ``wildclawbench_openclaw`` has a ``concurrency_option`` of its own whose
+#: signature takes the value alone and no transport, and it returns 4 for both
+#: of its "full" configurations, which declare ``concurrency: 4`` beside
+#: ``delivery: "shared_file"``. Its own docstring says why that pair is fine
+#: there: each unit gets its own lease, its own Host-shared mount and its own
+#: scoped endpoint on it, so there is one bridge per unit rather than one
+#: bridge for the round.
+#:
+#: An earlier version of this comment said those two configurations fail this
+#: rule too. They do not, and the mistake is worth keeping written down: the
+#: claim came from running *this* package's validator over them, which does
+#: refuse the pair -- but it is not the validator that binds them, so its
+#: refusal said nothing about those runs. Read the other way round it would
+#: send someone to "fix" two correct configurations, or to build that
+#: package's sweep out of this package's rule.
 PACKAGE = "osworld_harness"
 
 
