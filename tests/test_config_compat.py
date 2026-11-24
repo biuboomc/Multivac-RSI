@@ -30,6 +30,56 @@ ROOT = Path(__file__).resolve().parents[1]
 #: a configuration the loader accepts.
 DROP = ("rounds", "driver", "reference_timeout_s", "gate_timeout_s", "deadline",
         "selection", "session_positions")
+#: A shipped loop block that parses, used below to ask the loader what it drops.
+#: One of the trunk's own, not one of the acceptance configurations, so the probe
+#: outlives them.
+PROBE_LOOP_CONFIG = "val_epfl6_gepa.json"
+#: A value of the right shape for each key in :data:`DROP`, so that the probe
+#: fails only on the key being dropped or not, never on the value.
+DROP_PROBE_VALUES = {"rounds": 1, "driver": {"harness": "dsh"}, "reference_timeout_s": 60,
+                     "gate_timeout_s": 60, "deadline": {"remaining_wall_s": 60},
+                     "selection": {"unselected_fallback": "none"},
+                     "session_positions": {"timeout_s": 60}}
+
+
+def loader_drops(key, value) -> bool:
+    """Does ``RunConfig.loop_structure()`` drop this run-level key before parsing?
+
+    ``DROP`` used to be a hand-written mirror of what the loader pops, and the
+    loader pops its keys one literal line at a time
+    (``RunConfig.loop_structure``), so there is no constant to import. This asks
+    it instead, which closes the direction that rots toward false green: a key
+    removed from the loader while ``DROP`` keeps stripping it would hide a
+    configuration that declares a key nothing reads.
+
+    The answer is readable because a key the loader does not pop reaches
+    ``LoopStructure.from_dict``, which refuses it by name ("loop structure
+    declares what nothing reads").
+    """
+    from multivac_rsi.run_config import RunConfig
+    base = json.loads((ROOT / "examples/run_configs" / PROBE_LOOP_CONFIG).read_text(
+        encoding="utf-8"))["loop"]
+    block = {name: item for name, item in base.items() if name not in DROP}
+    block[key] = value
+    config = RunConfig.__new__(RunConfig)
+    object.__setattr__(config, "loop", block)
+    try:
+        config.loop_structure()
+    except Exception:                           # noqa: BLE001 - any refusal means "not dropped"
+        return False
+    return True
+
+
+def test_the_run_level_keys_this_sweep_strips_are_the_ones_the_loader_drops():
+    """``DROP`` is checked against the producer, not kept in step with it by hand."""
+    dropped = {key for key, value in DROP_PROBE_VALUES.items() if loader_drops(key, value)}
+    assert dropped == set(DROP), (
+        "the loader no longer drops %s, so stripping it here would hide a configuration "
+        "that declares a key nothing reads" % sorted(set(DROP) - dropped))
+    # The probe has to be able to say no, or the assertion above passes on anything.
+    assert not loader_drops("no_such_run_level_key", 1), (
+        "the probe cannot tell a dropped key from an undropped one: "
+        "LoopStructure.from_dict accepted a key nothing reads")
 
 LOOP_DIGESTS = {
     # Acceptance #9-#14 (AISLE colour-matching-safety). Each two-layer stack's lower
@@ -103,11 +153,23 @@ def test_the_check_only_sweep_names_every_example_config():
 #: Evaluation leases are **not** drawn from the run's own ``budget.lease_count``.
 #: The solver-checker plugin opens an evaluator scope with a budget of its own
 #: (``solver_checker.py``: ``lease_count=self.limits["max_evaluator_leases"]``),
-#: and that option defaults to ``SOLVER_CHECKER_DEFAULT_EVALUATOR_LEASES`` below.
-#: One evaluation costs two ``heval`` leases (one solver lease per shard, then one
-#: checker lease), so a run that evaluates more than ~200 times silently runs the
-#: evaluator scope out of leases hours in -- which is what this guard is for.
-SOLVER_CHECKER_DEFAULT_EVALUATOR_LEASES = 400
+#: and that option's default is read from the plugin itself by
+#: :func:`solver_checker_default_evaluator_leases` below -- it was a hand-written
+#: 400 here, which a change to the plugin's own default would have drifted past in
+#: silence. One evaluation costs two ``heval`` leases (one solver lease per shard,
+#: then one checker lease), so a run that evaluates more than ~200 times silently
+#: runs the evaluator scope out of leases hours in -- which is what this guard is for.
+
+
+def solver_checker_default_evaluator_leases() -> int:
+    """The plugin's own default for ``max_evaluator_leases``, from its signature."""
+    import inspect
+
+    from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
+    default = inspect.signature(SolverCheckerEvaluation.__init__).parameters[
+        "max_evaluator_leases"].default
+    assert isinstance(default, int) and not isinstance(default, bool), default
+    return default
 #: Evaluation leases **per attempt** as the 11-23 smokes of the six colour-safety
 #: acceptance runs actually spent them (two attempts each, steady-state lap; the
 #: reference evaluation and the finals are added separately below). These are
@@ -130,21 +192,32 @@ COLOR_SAFETY_MIN_HEADROOM = 1.5
 
 def test_every_colour_safety_config_can_pay_for_the_evaluations_its_attempts_need():
     seen = {}
-    for path in sorted((ROOT / "examples/run_configs").glob("*color_safety*.json")):
+    # The universe is the acceptance configurations of this task, formal and smoke:
+    # ``aisle_color_safety_openloop_configured.json`` is the task's own shipped run
+    # and has no measured per-attempt cost of ours. Narrowing the glob rather than
+    # skipping what the table does not name is what lets the loop below fail on a
+    # configuration nobody measured, instead of passing by reading nothing: a
+    # thirteenth acceptance configuration used to be skipped in silence, and the
+    # count below could not see it, because the count only ever went up.
+    configs = sorted(set((ROOT / "examples/run_configs").glob("accept_*color_safety*.json"))
+                     | set((ROOT / "examples/run_configs").glob("smoke_accept_*color_safety*.json")))
+    for path in configs:
         config = json.loads(path.read_text(encoding="utf-8"))
         options = config.get("task_setup", {}).get("options", {})
         evaluation = options.get("evaluation", {})
         if evaluation.get("plugin") != "solver-checker":
-            continue
+            continue                      # the stacks' upper runs: the layer plugin, no evaluations of their own
         stem = path.stem
         if stem.startswith("smoke_"):
             stem = stem.split("smoke_", 1)[1]
         per_attempt = COLOR_SAFETY_EVAL_LEASES_PER_ATTEMPT.get(stem)
-        if per_attempt is None:
-            continue
+        assert per_attempt is not None, (
+            path.name + " is an acceptance configuration of this task whose per-attempt "
+            "evaluation cost was never measured; measure it and add it to "
+            "COLOR_SAFETY_EVAL_LEASES_PER_ATTEMPT rather than letting this guard skip it")
         attempts = options["overrides"]["iteration_stop"]["max_attempts"]
         ceiling = evaluation.get("options", {}).get(
-            "max_evaluator_leases", SOLVER_CHECKER_DEFAULT_EVALUATOR_LEASES)
+            "max_evaluator_leases", solver_checker_default_evaluator_leases())
         need = attempts * per_attempt + COLOR_SAFETY_EVAL_LEASES_FIXED
         seen[path.name] = (need, ceiling)
         assert ceiling >= need * COLOR_SAFETY_MIN_HEADROOM, (
