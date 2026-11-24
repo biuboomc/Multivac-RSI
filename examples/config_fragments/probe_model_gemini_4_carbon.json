@@ -1,7 +1,0 @@
-{
-  "agent": {
-    "driver": {
-      "model": "gemini-4-carbon-official"
-    }
-  }
-}
