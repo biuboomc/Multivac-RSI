@@ -75,6 +75,69 @@ def _json_object(raw: bytes) -> dict[str, object]:
     return decoded
 
 
+def _stream_usage_edit(driver, payload: bytes, request: dict[str, object]):
+    """Ask a streamed chat request for the terminal usage this bridge meters.
+
+    A streamed OpenAI-compatible chat reply carries ``usage`` only when the
+    request asked for it with ``stream_options.include_usage``, and an
+    evaluated harness does not ask: OpenClaw's rounds were all refused
+    ``driver stream has no complete terminal usage receipt`` from
+    ``driver_streams.finish()``. The server side cannot stand in for it --
+    vLLM 0.32.0's ``--enable-force-include-usage`` returns ``(True, True)`` and
+    so also turns on *continuous* usage, putting a different cumulative receipt
+    on every chunk, which the metering then refuses as ``conflicting streaming
+    usage receipts``. Measured on WildClaw #15-#18 (2026-11-23/24): six units
+    each way. Only the request field yields the single trailing receipt, and
+    only the forwarder can set it.
+
+    Narrow by intent: ``chat_completions`` only (``stream_options`` is a chat
+    field; Messages and Responses streams carry their own usage), ``stream``
+    exactly ``True``, and ``include_usage`` is the only key touched.
+    ``continuous_usage_stats`` is never added, and never removed either -- a
+    consumer that asked for continuous usage chose its receipts, and the
+    metering's existing rule answers for that. A ``stream_options`` that is not
+    an object is left exactly as it is for the request-bound validator to
+    refuse, rather than repaired here.
+
+    Returns the bytes to forward and at most one record, so a request
+    contributes at most one journal row. A request that already asks is
+    returned as the *same bytes object* and reports nothing: it was not edited,
+    and a row for it would make the count unreadable.
+    """
+    if getattr(getattr(driver, 'spec', None), 'api_protocol', None) != 'chat_completions':
+        return payload, None
+    if request.get('stream') is not True:
+        return payload, None
+    options = request.get('stream_options')
+    if options is not None and not isinstance(options, dict):
+        # Not our shape to repair: the configured request-bound validator
+        # refuses it, and naming it here would answer for that guard.
+        return payload, None
+    had = options is not None
+    if had and options.get('include_usage') is True:
+        return payload, None
+    edited = {**request, 'stream_options': {**(options or {}), 'include_usage': True}}
+    record = {'added': not (had and 'include_usage' in options),
+              'rewritten': bool(had and 'include_usage' in options),
+              'had_stream_options': had,
+              'continuous_present': bool(had and 'continuous_usage_stats' in options)}
+    try:
+        forwarded = json.dumps(edited, ensure_ascii=False, separators=(",", ":"),
+                               allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError):
+        # ``NaN``/``Infinity`` parse and will not re-serialize strictly. Such a
+        # request is refused either way, so stand down and let the dedicated
+        # guard name the cause -- and say in the row that nothing was added,
+        # because a row claiming an edit that is not on the wire is worse than
+        # no row.
+        return payload, {**record, 'added': False, 'rewritten': False,
+                         'reason': 'payload_not_serializable'}
+    # Only now does the parsed request match what is sent, so the shape a
+    # rejection reports is the shape that went upstream.
+    request.update(edited)
+    return forwarded, record
+
+
 def _request_shape(request: dict[str, object]) -> dict[str, object]:
     """Diagnostic structure only; never retain prompt, tool, or token values."""
     messages = request.get("messages")
@@ -389,6 +452,7 @@ class SharedFileDriverBridge:
                  on_failure: Callable[..., None] | None = None,
                  on_rejection: Callable[..., None] | None = None,
                  on_limit: Callable[..., None] | None = None,
+                 on_request_edit: Callable[..., None] | None = None,
                  max_files: int | None = None, max_bytes: int | None = None,
                  max_in_flight: int | None = None, response_ttl_s: float | None = None,
                  private: bool = False):
@@ -414,6 +478,7 @@ class SharedFileDriverBridge:
         self.api_key, self.scope_id = api_key, scope_id
         self.max_body_bytes, self.poll_s = max_body_bytes, float(poll_s)
         self.on_failure, self.on_rejection, self.on_limit = on_failure, on_rejection, on_limit
+        self.on_request_edit = on_request_edit
         self.max_files, self.max_bytes, self.max_in_flight = max_files, max_bytes, max_in_flight
         self.response_ttl_s = None if response_ttl_s is None else float(response_ttl_s)
         #: The consumer's breach, for the caller that scores it; ``None`` if the
@@ -525,7 +590,17 @@ class SharedFileDriverBridge:
                     result = self._error(409, "bridge_stopped")
                 else:
                     request = _json_object(payload)
+                    # Before the shape is read and before anything is sent, so
+                    # the bytes the driver bounds, meters and keys its ledger
+                    # ``ref`` on are the same bytes -- there is no unedited
+                    # second copy anywhere below this line.
+                    payload, usage_edit = _stream_usage_edit(self.driver, payload, request)
                     shape = _request_shape(request)
+                    if usage_edit is not None and self.on_request_edit is not None:
+                        try:
+                            self.on_request_edit(**usage_edit)
+                        except Exception:  # noqa: BLE001 - a journal never fails a request
+                            pass
                     if request.get("stream") is True:
                         stream = self.driver.stream_request(payload, reject_unresolved=True)
                         try:

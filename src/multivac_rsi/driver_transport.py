@@ -240,6 +240,8 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
     def rejection(**fields):
         if on_rejection is not None:on_rejection(**fields)
         if journal is not None:journal.append('driver_request_rejected',purpose=purpose,**fields)
+    def edited(**fields):
+        if journal is not None:journal.append('driver_stream_usage_requested',purpose=purpose,**fields)
     caps=bridge_limits_kwargs(bridge_limits)
     def limit(**fields):
         # The journal line first, and whether or not anyone is listening: a
@@ -264,6 +266,7 @@ def budgeted_endpoint(host,driver_spec,transport,*,shared_root=None,consumer_sha
             if delivery=='shared_file':
                 bridge=SharedFileDriverBridge(client,api_key=proxy.api_key,scope_id=proxy.scope_id,root_parent=shared_root,
                                               on_failure=failure,on_rejection=rejection,on_limit=limit,
+                                              on_request_edit=edited,
                                               private=private_bridge,**caps).start()
                 consumer_root=(str(bridge.root) if consumer_shared_root is None
                                else str(consumer_shared_root).rstrip('/')+'/'+bridge.root.name)
