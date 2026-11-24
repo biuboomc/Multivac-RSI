@@ -32,7 +32,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 432000,
+    "timeout_s": 421200,
     "session_id": "wildclaw-weights-27b-agent",
     "harness_profile": "{config_dir}/../multilayer/wildclaw_weights_l0/harness",
     "evidence": {

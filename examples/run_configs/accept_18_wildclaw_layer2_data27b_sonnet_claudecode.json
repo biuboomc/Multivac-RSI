@@ -23,7 +23,7 @@
     "transport": "compute_worker",
     "harness": "claude-code",
     "python": "python3",
-    "timeout_s": 475200,
+    "timeout_s": 464400,
     "session_id": "acc18-wildclaw-claudecode-agent",
     "evidence": {
       "native_trace": "optional",

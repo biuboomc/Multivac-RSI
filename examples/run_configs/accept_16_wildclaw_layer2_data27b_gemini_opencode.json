@@ -24,7 +24,7 @@
     "transport": "compute_worker",
     "harness": "opencode",
     "python": "python3",
-    "timeout_s": 475200,
+    "timeout_s": 464400,
     "session_id": "acc16-wildclaw-opencode-agent",
     "evidence": {
       "native_trace": "optional",

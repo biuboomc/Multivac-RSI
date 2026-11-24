@@ -23,7 +23,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 475200,
+    "timeout_s": 464400,
     "session_id": "acc15-wildclaw-dsh-agent",
     "evidence": {
       "native_trace": "optional",
