@@ -101,39 +101,57 @@ def _unsigned_thinking_edit(driver,payload):
     than re-serialized, so every other request reaches the upstream byte for
     byte.
 
-    Returns the payload to forward and one record per block found, dropped or
-    not: a refusal nobody can count afterwards is what made this cost an hour.
-    ``block_index`` is the position before removal, so two blocks dropped from
-    one turn report 0 and 1 rather than 0 twice.
+    Returns the payload to forward and at most one record, summing what this
+    request carried: ``found_blocks``, ``dropped_blocks``, ``kept_blocks``,
+    ``thinking_chars_total``, the distinct ``roles`` and ``reasons``, and the
+    span of turns (``first_message_index``, ``last_message_index``). One row
+    per request and not per block, because the gateway returns such a block on
+    nearly every reply while the harness resends every one it has accumulated:
+    measured 2026-11-24 on ``tasr26smk04-20261124a``, 343 blocks over about 29
+    settled calls, the per-request count climbing 1, 2, 3, ... 19. A row per
+    block would therefore grow with the square of the conversation -- hundreds
+    of thousands of rows in a 30-attempt run, slowing every reader of the
+    journal -- while saying nothing the sums do not. A request whose blocks
+    were all found and none dropped still reports: a refusal nobody can count
+    afterwards is what made this cost an hour.
     """
     if driver.spec.api_protocol!='messages':return payload,()
     try:request=json.loads(payload,object_pairs_hook=_unique_json_object)
     except (TypeError,ValueError,UnicodeError):return payload,()
     messages=request.get('messages') if isinstance(request,dict) else None
     if not isinstance(messages,list):return payload,()
-    records=[];changed=False
+    roles=[];turns=[];reasons=[];found=0;dropped=0;chars=0;changed=False
     for index,message in enumerate(messages):
         if not isinstance(message,dict) or message.get('role')!='assistant':continue
         content=message.get('content')
         if not isinstance(content,list):continue
-        found=[position for position,block in enumerate(content) if isinstance(block,dict)
-               and block.get('type')=='thinking' and block.get('signature')=='']
-        if not found:continue
+        hits=[position for position,block in enumerate(content) if isinstance(block,dict)
+              and block.get('type')=='thinking' and block.get('signature')=='']
+        if not hits:continue
+        found+=len(hits);turns.append(index)
+        role=message.get('role')
+        if isinstance(role,str) and role not in roles:roles.append(role)
+        for position in hits:
+            text=content[position].get('thinking')
+            if isinstance(text,str):chars+=len(text)
         # Every block in the turn is one of these, so removing them would send
         # an empty content list; that is a refusal of its own, not a fix.
-        would_empty=len(found)>=len(content)
-        for position in found:
-            text=content[position].get('thinking')
-            records.append({'role':message.get('role') if isinstance(message.get('role'),str) else None,
-                'message_index':index,'block_index':position,
-                'thinking_chars':len(text) if isinstance(text,str) else None,
-                'dropped':not would_empty,
-                'reason':'turn_would_be_empty' if would_empty else None})
-        if not would_empty:
-            keep=set(found)
-            message['content']=[block for position,block in enumerate(content) if position not in keep]
-            changed=True
-    if not changed:return payload,tuple(records)
+        if len(hits)>=len(content):
+            if 'turn_would_be_empty' not in reasons:reasons.append('turn_would_be_empty')
+            continue
+        keep=set(hits)
+        message['content']=[block for position,block in enumerate(content) if position not in keep]
+        dropped+=len(hits);changed=True
+    if not found:return payload,()
+
+    def summary(dropped_blocks,extra=None):
+        why=reasons if extra is None or extra in reasons else [*reasons,extra]
+        return {'roles':roles or None,'found_blocks':found,'dropped_blocks':dropped_blocks,
+            'kept_blocks':found-dropped_blocks,'thinking_chars_total':chars,
+            'first_message_index':turns[0],'last_message_index':turns[-1],
+            'reasons':why or None}
+
+    if not changed:return payload,(summary(0),)
     try:
         edited=json.dumps(request,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
     except (TypeError,ValueError,UnicodeError):
@@ -141,13 +159,11 @@ def _unsigned_thinking_edit(driver,payload):
         # Such a request is refused either way -- the driver rejects non-finite
         # request JSON on purpose -- but raising from here answers for that
         # guard and names the wrong cause, so stand down and let it speak. Say
-        # so in the records too: a row claiming a block was dropped while it is
+        # so in the row too: a row claiming blocks were dropped while they are
         # still on the wire is worse than no row, since being countable is the
-        # whole point of these rows.
-        return payload,tuple(({**record,'dropped':False,'reason':'payload_not_serializable'}
-                              if record['dropped'] else record) for record in records)
-    return edited,tuple(records)
-
+        # whole point of it.
+        return payload,(summary(0,'payload_not_serializable'),)
+    return edited,(summary(dropped),)
 
 def validate_request_identity(header,namespace):
     if header is None and namespace is None:return

@@ -153,8 +153,9 @@ def test_the_proxy_drops_only_a_thinking_block_whose_signature_is_empty(tmp_path
     assert forwarded[1] == {**expected, "stream": False}
     # A signed block is not our business, so those bytes are never rewritten.
     assert sent[2] == signed
-    assert [(e["role"], e["message_index"], e["block_index"], e["thinking_chars"], e["dropped"])
-            for e in events] == [("assistant", 1, 0, 1, True)] * 2
+    assert [(e["roles"], e["found_blocks"], e["dropped_blocks"], e["kept_blocks"],
+             e["thinking_chars_total"], e["first_message_index"], e["last_message_index"])
+            for e in events] == [(["assistant"], 1, 1, 0, 1, 1, 1)] * 2
 
 
 def test_an_unsigned_thinking_block_alone_in_its_turn_is_left_for_the_provider(tmp_path, monkeypatch):
@@ -178,7 +179,8 @@ def test_an_unsigned_thinking_block_alone_in_its_turn_is_left_for_the_provider(t
                         headers={"Authorization": "Bearer " + proxy.api_key,
                                  "Content-Type": "application/json"}), timeout=5).read()
     assert sent == [raw]
-    assert [(e["dropped"], e["reason"]) for e in events] == [(False, "turn_would_be_empty")]
+    assert [(e["found_blocks"], e["dropped_blocks"], e["kept_blocks"], e["reasons"])
+            for e in events] == [(1, 0, 1, ["turn_would_be_empty"])]
 
 
 def test_a_payload_json_cannot_round_trip_is_left_to_the_platform_guard(tmp_path, monkeypatch):
@@ -208,7 +210,8 @@ def test_a_payload_json_cannot_round_trip_is_left_to_the_platform_guard(tmp_path
         spec = spec()
     out, records = _unsigned_thinking_edit(OnlyASpec(), raw)
     assert out is raw  # the same object, not an equal copy
-    assert [(r["dropped"], r["reason"]) for r in records] == [(False, "payload_not_serializable")]
+    assert [(r["found_blocks"], r["dropped_blocks"], r["kept_blocks"], r["reasons"])
+            for r in records] == [(1, 0, 1, ["payload_not_serializable"])]
 
     _, budget, _ = gateway(tmp_path, 4000)
     driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
@@ -248,6 +251,56 @@ def test_only_an_assistant_turn_is_edited(tmp_path, monkeypatch):
                         headers={"Authorization": "Bearer " + proxy.api_key,
                                  "Content-Type": "application/json"}), timeout=5).read()
     assert sent == [raw] and events == []
+
+
+def test_one_request_journals_one_event_however_many_blocks_it_drops(tmp_path, monkeypatch):
+    """One event per request, not one per block: the count grows, the rows do not.
+
+    The gateway returns such a block on nearly every reply, and a harness
+    resends every one it has accumulated, so the blocks in a single request
+    grow with the conversation rather than staying at one. Measured 2026-11-24
+    on ``tasr26smk04-20261124a``: 343 blocks over about 29 settled calls, the
+    per-request count climbing 1, 2, 3, ... 19. A row per block therefore makes
+    the journal grow with the square of the conversation -- a formal run of 30
+    attempts would write hundreds of thousands of rows and slow every reader of
+    the journal, the console and a watcher included -- while saying nothing a
+    sum does not. So one request contributes one row carrying the totals.
+    """
+    _, budget, _ = gateway(tmp_path, 4000)
+    driver = OpenAICompatibleDriver(spec(kind="local_serve", api_key_env=""), budget=budget,
+                                    request_token_bound=lambda path, raw: 60)
+    sent = []
+    monkeypatch.setattr(driver, "_send_stream_request",
+                        lambda path, raw: (sent.append(raw), iter([messages_stream()]))[1])
+    events = []
+    body = json.loads(claude_request())
+    # Two unsigned blocks in one turn and a third in a later turn, so the row
+    # has to sum across turns and not just within one; each turn keeps a block
+    # of its own, so neither is the "would be emptied" case.
+    body["messages"][1]["content"] = [{"type": "thinking", "thinking": "a", "signature": ""},
+                                      {"type": "thinking", "thinking": "bb", "signature": ""},
+                                      body["messages"][1]["content"][1]]
+    body["messages"].append({"role": "assistant",
+                             "content": [{"type": "thinking", "thinking": "ccc", "signature": ""},
+                                         {"type": "text", "text": "done"}]})
+    raw = json.dumps(body).encode()
+    with DriverStreamProxy(driver, on_request_edit=lambda **fields: events.append(fields)) as proxy:
+        urlopen(Request(proxy.base_url + "/messages", data=raw,
+                        headers={"Authorization": "Bearer " + proxy.api_key,
+                                 "Content-Type": "application/json"}), timeout=5).read()
+
+    # Exactly one row for the request, and it counts instead of repeating.
+    assert len(events) == 1
+    assert events[0]["dropped_blocks"] == 3
+    assert events[0]["found_blocks"] == 3
+    assert events[0]["kept_blocks"] == 0
+    assert events[0]["thinking_chars_total"] == 1 + 2 + 3
+    assert events[0]["roles"] == ["assistant"]
+    assert (events[0]["first_message_index"], events[0]["last_message_index"]) == (1, 3)
+    # And all three blocks really left the request.
+    forwarded = json.loads(sent[0])
+    assert [block["type"] for block in forwarded["messages"][1]["content"]] == ["tool_use"]
+    assert [block["type"] for block in forwarded["messages"][3]["content"]] == ["text"]
 
 
 def test_messages_driver_sends_anthropic_authentication():
