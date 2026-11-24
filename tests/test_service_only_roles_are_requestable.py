@@ -65,11 +65,16 @@ SHIPPED = _configured_runs()
 def test_the_sweep_reaches_the_runs_that_have_service_only_roles():
     """A filter that stops matching must fail here rather than pass by reading nothing."""
     names = [name for name, _, _ in SHIPPED]
-    assert len(names) == 13, names
+    # Thirteen on the trunk this branch sits on, fourteen here: the WildClaw
+    # weights run declares overrides.service_only_roles and the trunk's copy of
+    # that file does not, so dropping this branch takes the count back to 13.
+    assert len(names) == 14, names
     # The shapes the rule exists for: a weights run, a harness run that trains,
-    # and an inference-library comparison.
+    # an inference-library comparison, and the two runs whose own configurations
+    # were found wanting by this sweep.
     for name in ("rsibench_aime26_weights_27b_self.json", "self_weights_gpqa.json",
-                 "val_aime26_two_inference_libraries.json", "self_osworld_weights_27b.json"):
+                 "val_aime26_two_inference_libraries.json", "self_osworld_weights_27b.json",
+                 "wildclawbench_openclaw_weights_27b.json"):
         assert name in names, (name, names)
 
 
