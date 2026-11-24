@@ -8,9 +8,11 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from types import SimpleNamespace
+import urllib.request
 import wave
 
 import pytest
@@ -296,7 +298,7 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
         evaluator.validate_backend(SimpleNamespace(capabilities=lambda:SimpleNamespace(env_out_of_band=False)))
 
 
-def test_overlay_on_actual_pinned_release(tmp_path):
+def test_overlay_on_actual_pinned_release(tmp_path, monkeypatch):
     source=os.environ.get('MUBENCH_TEST_SOURCE')
     if not source:
         pytest.skip('set MUBENCH_TEST_SOURCE for pinned upstream transport compatibility test')
@@ -320,8 +322,43 @@ def test_overlay_on_actual_pinned_release(tmp_path):
         text=(tmp_path/relative).read_text(encoding='utf-8')
         compile(text,relative,'exec')
         assert changed[relative]['upstream_sha256'] != changed[relative]['adapted_sha256']
+    for key, value in {'MUBENCH_GATEWAY_KEY':'gateway-test', 'TEXT_API_KEY':'text-test',
+                       'TEXT_BASE_URL':'http://text.test', 'ASR_BASE_URL':'http://asr.test',
+                       'ASR_API_KEY':'asr-test', 'MULTIVAC_EVAL_TEXT_MODEL':'selected-judge'}.items():
+        monkeypatch.setenv(key,value)
+    gateway=runpy.run_path(str(tmp_path/'services/gateway.py'))
+    forwarded=[]
+    def receive(request, timeout):
+        forwarded.append((request.full_url, request.get_header('Authorization'), json.loads(request.data)))
+        response=io.BytesIO(b'{}');response.status=200
+        return response
+    monkeypatch.setattr(urllib.request,'urlopen',receive)
+    text_body={'model':'gpt-6-luna','messages':[{'role':'user','content':'return json'}],
+               'response_format':{'type':'json_object'}}
+    audio_body={'model':'gpt-audio-1.5','messages':[{'role':'user','content':[{'type':'input_audio'}]}]}
+    for payload in (text_body, audio_body):
+        body=json.dumps(payload).encode();statuses=[]
+        handle=SimpleNamespace(path='/v1/chat/completions', headers={'Content-Length':str(len(body))},
+                               auth=lambda:True,rfile=io.BytesIO(body),reply=lambda status,data:statuses.append(status))
+        gateway['Handler'].do_POST(handle)
+        assert statuses == [200]
+    assert forwarded == [('http://text.test/v1/chat/completions','Bearer text-test',{**text_body,'model':'selected-judge'}),
+                         ('http://asr.test/v1/chat/completions','Bearer asr-test',audio_body)]
     with pytest.raises(ValueError,match='does not match'):
         module('overlay').apply(tmp_path)
+
+
+def test_fixed_json_judge_request_is_forwardable_and_bounded():
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.declared_driver_bounds import create
+    opts=read(ROOT/'examples/run_configs/mu_bench_minicpmo45_base.json')['task_setup']['options']['evaluation']['options']
+    spec=AgentDriverSpec(**{**opts['text_driver'],'base_url':'https://judge.test/v1','model':'selected-judge'})
+    bound=create(driver=spec,**opts['driver_transport']['options'])
+    body={'model':spec.model,'temperature':0,'messages':[{'role':'user','content':'return json'}],
+          'response_format':{'type':'json_object'}}
+    prepared=bound.prepare_request('/chat/completions',json.dumps(body).encode())
+    assert json.loads(prepared)['max_tokens'] == opts['driver_transport']['options']['max_output_tokens']
+    assert bound.bound_request('/chat/completions',prepared) >= json.loads(prepared)['max_tokens']
 
 
 def test_all_800_hashes_match_git_blobs_not_checkout_conversion():

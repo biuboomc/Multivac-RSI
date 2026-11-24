@@ -1,0 +1,3 @@
+# Compile pyworld against the runtime NumPy ABI.
+numpy==1.26.4
+Cython==0.29.37

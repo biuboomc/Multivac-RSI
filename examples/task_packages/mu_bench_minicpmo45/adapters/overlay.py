@@ -65,8 +65,17 @@ def apply(root, native_tools_path=None):
 
     native = "adapters/native/minicpm/src/experiments/mu_bench/logical_time/openweight/"
     edit("runtime/runners/tool_augmented_audio/run_mu_logical_voice.py", episode)
-    edit("services/gateway.py", lambda text: replace_once(text,
-        "KEY if kind=='asr' else TEXT_KEY", "os.environ['ASR_API_KEY'] if kind=='asr' else TEXT_KEY"))
+    def gateway(text):
+        text = replace_once(text, "KEY if kind=='asr' else TEXT_KEY",
+                            "os.environ['ASR_API_KEY'] if kind=='asr' else TEXT_KEY")
+        # Several pinned judges name the upstream default model in their HTTP
+        # payload. Bind text to the configured judge; ASR retains its audio route.
+        anchor = "    upstream=url(ASR_URL if kind=='asr' else TEXT_URL,self.path)"
+        return replace_once(text, anchor, "    if kind=='text':\n"
+                            "     data['model']=os.environ['MULTIVAC_EVAL_TEXT_MODEL']\n"
+                            "     raw=json.dumps(data,ensure_ascii=False).encode('utf-8')\n" + anchor)
+
+    edit("services/gateway.py", gateway)
     edit(native + "session.py", lambda text: replace_once(text,
         "['trusted_routing','structured_user_input','ablation_protocol']",
         "['trusted_routing','structured_user_input','ablation_protocol','tool_contract','tool_result']"))

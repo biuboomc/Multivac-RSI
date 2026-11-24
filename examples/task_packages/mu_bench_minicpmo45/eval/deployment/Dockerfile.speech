@@ -1,10 +1,11 @@
 ARG EVAL_IMAGE
 FROM ${EVAL_IMAGE}
 ARG DOWNLOAD_PROXY
-COPY speech-requirements.txt /opt/mu-deploy/
+COPY speech-requirements.txt speech-build-constraints.txt /opt/mu-deploy/
 RUN /opt/train/bin/uv pip uninstall --python /opt/train/bin/python minicpmo-utils
 RUN HTTP_PROXY="$DOWNLOAD_PROXY" HTTPS_PROXY="$DOWNLOAD_PROXY" UV_INDEX_URL=https://pypi.org/simple \
     UV_HTTP_TIMEOUT=180 UV_CONCURRENT_DOWNLOADS=4 /opt/train/bin/uv pip install --no-cache --python /opt/train/bin/python \
+    --build-constraint /opt/mu-deploy/speech-build-constraints.txt \
     -c /opt/mu-deploy/compute-constraints.txt -r /opt/mu-deploy/speech-requirements.txt
 RUN /usr/bin/python3 -m venv /opt/mu-asr && \
     HTTP_PROXY="$DOWNLOAD_PROXY" HTTPS_PROXY="$DOWNLOAD_PROXY" UV_INDEX_URL=https://pypi.org/simple \
@@ -15,5 +16,6 @@ RUN cd /opt/mu-bench && /opt/mu-asr/bin/python -c 'from faster_whisper import Wh
     /opt/train/bin/python services/tts/server.py --help >/dev/null && \
     /opt/mu-asr/bin/python services/asr/server.py --help >/dev/null && \
     /opt/train/bin/python -m pip check && /opt/mu-asr/bin/python -m pip check
-COPY serve_speech.py /opt/mu-deploy/
+COPY serve_speech.py check_speech_modules.py /opt/mu-deploy/
+RUN chmod 0644 /opt/mu-deploy/serve_speech.py /opt/mu-deploy/check_speech_modules.py
 LABEL org.opencontainers.image.title="mu-Bench CosyVoice3 and faster-whisper speech services"

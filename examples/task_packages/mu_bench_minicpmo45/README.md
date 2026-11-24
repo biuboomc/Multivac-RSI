@@ -72,9 +72,12 @@ The delimiters are ordinary text. The upstream duplex decoder uses
 could disappear before reaching the tool parser.
 
 `adapters/overlay.py` applies exact source-checked changes to a per-evaluation copy
-of the pinned upstream transport. It also lets the existing speech router use a
-separate ASR credential. Judges, cases, authorization and business-state scoring
-are unchanged. Before/after hashes are retained in `protocol_receipt.json`.
+of the pinned upstream transport. The speech router uses a separate ASR credential.
+For text requests, including upstream judges that name their default model in the
+HTTP body, it binds the model to `mu_judge_model`. The evaluator's metered proxy
+admits upstream JSON-format requests and supplies the configured output ceiling
+when a judge omits its token allowance. The original messages, case rules and
+business-state scoring remain intact. Before/after hashes are retained in `protocol_receipt.json`.
 TF uses native default instructions; TA uses the fixed adapted contract for both
 pristine and trained weights. TA results must be labelled as this adapted track,
 not as verified upstream-native MiniCPM tool support. GPU behavior and the learned

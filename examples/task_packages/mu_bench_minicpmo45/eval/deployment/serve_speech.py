@@ -79,7 +79,7 @@ def tts_command(repo, model, key, work, host, device, replica_id):
             '--endpoint-file', str(work/'tts.json'), '--replica-id', replica_id]
 
 
-def round_trip(repo, case_id, tts_url, tts_key, asr_url, asr_key):
+def round_trip(repo, case_id, tts_url, tts_key, asr_url, asr_key, work):
     bindings = json.loads((repo / 'assets/voices/bindings.json').read_text())
     rows = [r for r in bindings['bindings'] if r['case_id'] == case_id]
     if not rows:
@@ -90,8 +90,10 @@ def round_trip(repo, case_id, tts_url, tts_key, asr_url, asr_key):
         {**common,'assignment_seed':bindings['assignment_seed'],'profiles':profiles}, timeout=300))
     session = {**common, 'registration_id': registered['registration_id']}
     try:
+        start=time.monotonic()
         pcm = request(tts_url + '/mu/v1/tts/synthesize', tts_key,
             {**session, 'voice_id': profiles[0]['voice_id'], 'text': 'The morning train leaves at nine.'}, timeout=600)
+        tts_seconds=time.monotonic()-start
     finally:
         request(tts_url + '/mu/v1/tts/cases/release', tts_key, session)
     if len(pcm) < 3200 or len(pcm) % 2:
@@ -101,14 +103,19 @@ def round_trip(repo, case_id, tts_url, tts_key, asr_url, asr_key):
         writer.setparams((1,2,16000,0,'NONE','not compressed'))
         writer.writeframes(pcm)
     wav = audio.getvalue()
+    (work/'speech-probe.wav').write_bytes(wav)
     payload = {'model':'gpt-audio-1.5','messages':[{'role':'user','content':[
         {'type':'input_audio','input_audio':{'format':'wav','data':base64.b64encode(wav).decode()}}]}]}
+    start=time.monotonic()
     answer=json.loads(request(asr_url+'/v1/chat/completions',asr_key,payload,timeout=300))
+    asr_seconds=time.monotonic()-start
     transcript=json.loads(answer['choices'][0]['message']['content'])
+    (work/'speech-probe-asr.json').write_text(json.dumps(transcript,indent=2)+'\n')
     text=transcript.get('text') or transcript.get('transcript') or transcript.get('asr_text')
     if not isinstance(text,str) or not text.strip():
         raise RuntimeError('ASR returned no transcript for synthesized speech')
     return {'pcm_seconds':len(pcm)/32000,'pcm_sha256':hashlib.sha256(pcm).hexdigest(),
+            'tts_seconds':round(tts_seconds,2),'asr_seconds':round(asr_seconds,2),
             'asr_backend':answer.get('asr_backend'),'probe_transcript':text}
 
 
@@ -165,7 +172,7 @@ def main():
             ready(local_asr+'/health',None,processes,stopped);ready(asr_url+'/health',key,processes,stopped)
             ready(tts_url+'/health/ready',voice_key,processes,stopped)
             auth_required(asr_url+'/health');auth_required(tts_url+'/mu/v1/tts/capabilities')
-            proof=round_trip(repo,args.probe_case,tts_url,voice_key,asr_url,key)
+            proof=round_trip(repo,args.probe_case,tts_url,voice_key,asr_url,key,work)
             state('ready',device=args.device,tts_discovery=str(work/'tts.json'),asr_base_url=asr_url+'/v1',round_trip=proof)
             end=time.monotonic()+3600*args.ttl_hours
             while time.monotonic()<end and not stopped.wait(10):
