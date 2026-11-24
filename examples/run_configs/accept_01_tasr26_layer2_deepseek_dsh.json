@@ -93,7 +93,7 @@
               "agent": {
                 "harness": "dsh",
                 "session_id": "acc01-tasr26-dsh-lower",
-                "timeout_s": 259200,
+                "timeout_s": 432000,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
                 "worker": {
                   "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
@@ -123,7 +123,8 @@
                           "namespace": "{site:cpu_namespace}",
                           "ssh_namespace": "{site:cpu_namespace}"
                         }
-                      }
+                      },
+                      "max_evaluator_leases": 600
                     }
                   },
                   "overrides": {
