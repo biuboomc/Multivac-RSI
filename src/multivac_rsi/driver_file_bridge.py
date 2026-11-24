@@ -95,9 +95,12 @@ def _stream_usage_edit(driver, payload: bytes, request: dict[str, object]):
     exactly ``True``, and ``include_usage`` is the only key touched.
     ``continuous_usage_stats`` is never added, and never removed either -- a
     consumer that asked for continuous usage chose its receipts, and the
-    metering's existing rule answers for that. A ``stream_options`` that is not
-    an object is left exactly as it is for the request-bound validator to
-    refuse, rather than repaired here.
+    metering's existing rule answers for that. ``stream_options: null`` counts
+    as not having asked and is filled in like an absent field: the key is
+    optional, and JSON ``null`` is how a serializer writes "none of these"
+    rather than a shape someone meant to send. Any *other* non-object -- a
+    string, a number, a list -- is left exactly as it is, for the request-bound
+    validator upstream to refuse, rather than repaired here.
 
     Returns the bytes to forward and at most one record, so a request
     contributes at most one journal row. A request that already asks is
@@ -113,6 +116,8 @@ def _stream_usage_edit(driver, payload: bytes, request: dict[str, object]):
         # Not our shape to repair: the configured request-bound validator
         # refuses it, and naming it here would answer for that guard.
         return payload, None
+    # ``None`` here is both an absent key and an explicit ``null``; the
+    # docstring says why the two are treated alike.
     had = options is not None
     if had and options.get('include_usage') is True:
         return payload, None
