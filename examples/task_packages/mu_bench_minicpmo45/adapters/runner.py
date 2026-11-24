@@ -93,6 +93,28 @@ def hydrate_checkpoint(base, candidate, destination):
     return destination
 
 
+def apply_upstream_checkpoint_code(checkout, destination):
+    """Match the pinned release's scripts/download_weights.py on a private copy."""
+    tree = REVISION + ':adapters/native/minicpm/checkpoint_code'
+    git = ['git', '-C', str(checkout)]
+    names = subprocess.check_output([*git, 'ls-tree', '-z', '--name-only', tree]).split(b'\0')
+    changes = {}
+    for encoded in names:
+        name = os.fsdecode(encoded)
+        if not name.endswith('.py'):
+            continue
+        if Path(name).name != name or not name[:-3].isidentifier():
+            raise ValueError('invalid upstream checkpoint module')
+        data = subprocess.check_output([*git, 'show', f'{tree}/{name}'])
+        path = Path(destination) / name
+        changes[name] = {'base_sha256': sha(path) if path.is_file() else None,
+                         'serving_sha256': hashlib.sha256(data).hexdigest()}
+        path.write_bytes(data)
+    if 'modeling_minicpmo.py' not in changes:
+        raise ValueError('missing pinned MiniCPM-o serving overlay')
+    return changes
+
+
 def unit(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
         raise ValueError("invalid benchmark metric")
@@ -191,6 +213,12 @@ def service(argv, *, env, cwd, log, health_url, token, timeout_s=900):
 
 def evaluate(candidate, target, run_dir):
     run_dir = Path(run_dir).resolve()
+    run_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='mu-work-', dir=run_dir.parent) as scratch:
+        return _evaluate(candidate, target, run_dir, Path(scratch))
+
+
+def _evaluate(candidate, target, run_dir, scratch):
     options = target["evaluator_runtime"]["mu_bench"]
     original = Path(options["benchmark_root"])
     revision = subprocess.check_output(["git", "-C", str(original), "rev-parse", "HEAD"], text=True).strip()
@@ -205,11 +233,11 @@ def evaluate(candidate, target, run_dir):
     # The compute transport collects run_dir in full. Keep the disposable
     # upstream copy and hydrated model outside it: the frozen candidate already
     # has its own artifact, and re-exporting these would duplicate tens of GB.
-    scratch = Path(tempfile.mkdtemp(prefix="mu-work-", dir=run_dir.parent))
     source = scratch / "upstream"
     shutil.copytree(original, source, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv*", "outputs", "external"))
     overlay = runpy.run_path(options["overlay"])["apply"](source, options["native_tools"])
     model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
+    model_overlay = apply_upstream_checkpoint_code(original, model)
     private = scratch / "private-services"
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -269,6 +297,7 @@ def evaluate(candidate, target, run_dir):
         metrics, rows = collect_results(run_dir / "episodes", cases, module.from_rice)
         write(run_dir / "per_case.json", rows)
         write(run_dir / "protocol_receipt.json", {"upstream": REVISION, "overlay": overlay,
+              "native_checkpoint_overlay": model_overlay,
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
               "candidate_sha256": target["execution_context"]["candidate_sha256"], "split": target["split"],
               "counts": {s: sum(c["subset"] == s for c in cases) for s in options["subsets"]}})

@@ -96,7 +96,9 @@ are accepted. Held-out IDs, scenario IDs and case-file hashes are registered wit
 the platform's training-data guard; this detects those fingerprints, not semantic
 paraphrases. The Agent receives only dev cases. The evaluator reconstructs model
 code/configuration from the pinned base and accepts only safe tensor shards from
-the candidate, preventing a submitted Python loader from replacing the judge.
+the candidate. For both pristine and trained weights it applies the pinned μ-Bench
+release's checkpoint Python modules to the private serving copy, matching its
+official download script. The protocol receipt records the before/after hashes.
 
 ## Deployment inputs (no installation or launch is part of package validation)
 

@@ -303,6 +303,14 @@ def test_overlay_on_actual_pinned_release(tmp_path):
     native='adapters/native/minicpm/src/experiments/mu_bench/logical_time/openweight/'
     paths=['runtime/runners/tool_augmented_audio/run_mu_logical_voice.py','services/gateway.py',native+'native.py',native+'session.py']
     revision=module('runner').REVISION
+    serving = tmp_path / 'serving'
+    serving.mkdir()
+    (serving / 'modeling_minicpmo.py').write_bytes(b'base implementation')
+    modules = module('runner').apply_upstream_checkpoint_code(source, serving)
+    expected = subprocess.check_output(['git','-C',source,'show',
+        revision + ':adapters/native/minicpm/checkpoint_code/modeling_minicpmo.py'])
+    assert (serving / 'modeling_minicpmo.py').read_bytes() == expected
+    assert modules['modeling_minicpmo.py']['base_sha256'] != modules['modeling_minicpmo.py']['serving_sha256']
     for relative in paths:
         data=subprocess.check_output(['git','-C',source,'show',revision+':'+relative])
         path=tmp_path/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
