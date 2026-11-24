@@ -583,12 +583,13 @@ ACCEPTANCE_CONFIGURATIONS = 31
 # top of it: nine formal run configurations (#9-#14 and the three stacks' lower
 # runs), their nine smoke variants, the AISLE colour-safety package's
 # improvement_objects.json, and the seed harness the three stacks' lower Agents
-# read (examples/multilayer/color_safety_l0). It also carries four shared Agent
-# fragments, but those are already in the 809 above -- the TASR26 acceptance line
-# adds the same four files, byte for byte, so the overlap is counted once and the
-# sum is 809+20, not 809+24. None was removed, and none of the 20 names an image
-# digest -- they name site values -- so the two direction counts below are
-# unchanged by them.
+# read (examples/multilayer/color_safety_l0). Twenty-four files are this branch's
+# own -- 4+9+9+1+1, the four shared Agent fragments included -- but those four are
+# already in the 809 above: the TASR26 acceptance line adds the same four files,
+# byte for byte, so the overlap is counted once and the sum is 809+20, not 809+24.
+# Adding the two increments is the mistake this sentence exists to stop. None was
+# removed, and none of the 20 names an image digest -- they name site values -- so
+# the two direction counts below are unchanged by them.
 EXAMPLE_FILES_READ = 829
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
