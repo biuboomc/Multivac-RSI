@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 216000,
+    "timeout_s": 388800,
     "session_id": "acc09-color-gepa-desk",
     "evidence": {
       "native_trace": "required",

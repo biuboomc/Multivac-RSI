@@ -151,3 +151,35 @@ def test_every_colour_safety_config_can_pay_for_the_evaluations_its_attempts_nee
             path.name + ": " + str(attempts) + " attempts need " + str(need)
             + " evaluator leases and the evaluator scope is capped at " + str(ceiling))
     assert len(seen) == 12, seen
+
+
+def test_no_colour_safety_session_lease_expires_before_the_loop_can_end_gracefully():
+    """A loop deadline is read off the run's wall, so the lease has to outlast it.
+
+    ``loop.deadline.remaining_wall_s`` is the reserve the loop keeps back, and
+    the loop decides at each round boundary by reading the **run's** remaining
+    wall budget (``loop_host.py``: ``left = float(budget.remaining().wall_s)``;
+    it arms only once ``left <= reserve``). The Agent session, meanwhile, sits in
+    a lease whose timeout is ``agent.timeout_s`` plus its grace
+    (``run_config.py``: ``agent_cpu_lease_spec(timeout_s=session_timeout + grace)``).
+    So a configuration whose ``agent.timeout_s`` is below its ``budget.wall_s``
+    has its session killed on the lease timeout while the loop still believes it
+    has wall left: no deadline, no fixed final evaluation, no ``result.json`` --
+    the loop just stops existing. Above it, the session's own limit becomes
+    ``wall - reserve`` (``_session_spent_with_reserve``) and an over-long run ends
+    the way it is designed to: fewer submissions, finals paid out of the reserve.
+    """
+    seen = {}
+    for path in sorted((ROOT / "examples/run_configs").glob("*color_safety*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        reserve = config.get("loop", {}).get("deadline", {}).get("remaining_wall_s")
+        if reserve is None:
+            continue
+        session = config["agent"]["timeout_s"]
+        wall = config["task_setup"]["options"]["overrides"]["budget"]["wall_s"]
+        seen[path.name] = (session, wall)
+        assert session >= wall, (
+            path.name + ": the Agent session lease expires at " + str(session)
+            + " s + grace, before the run's wall of " + str(wall)
+            + " s that the loop's deadline is measured against")
+    assert len(seen) == 12, seen

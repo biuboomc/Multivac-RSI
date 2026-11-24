@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 14400,
+    "timeout_s": 43200,
     "session_id": "smk10-color-hill-climb-desk",
     "evidence": {
       "native_trace": "required",
