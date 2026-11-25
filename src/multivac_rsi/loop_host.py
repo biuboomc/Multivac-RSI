@@ -867,7 +867,78 @@ def batch_size_refusal(options: Mapping[str, Any], levels: Mapping[str, Any]) ->
     return candidate_batch_refusal(level, size)
 
 
-def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None) -> str | None:
+def stored_definition(opdefs: Any, extra: Mapping[str, Any] | None = None) -> Any:
+    """Resolve an op definition reference the way a lap would, or to None.
+
+    ``extra`` is what the arriving patch defines: at a boundary and in an
+    operator patch the definitions are not in the store yet -- they are written
+    only once the patch takes effect -- so a check that read the store alone
+    would see nothing for the very operation being inserted.
+    """
+    known = dict(extra or {})
+
+    def resolve(ref: Any) -> Any:
+        if not isinstance(ref, str) or not ref:
+            return None
+        if ref in known:
+            return known[ref]
+        if opdefs is None:
+            return None
+        try:
+            return opdefs.get(ref)
+        except Exception:  # noqa: BLE001 - an unreadable definition is the lap's to refuse
+            return None
+
+    return resolve
+
+
+def level_refusal(options: Mapping[str, Any], levels: Mapping[str, Any],
+                  definitions: Any = None) -> str | None:
+    """Why the level this operation would evaluate at is not one it may use.
+
+    The two arrival checks FIX-2 asked for and the first version left out: a
+    level this run does not perform, and a level that bills.
+    ``loop_operations.declared._unbilled`` refuses both at the lap, in these
+    words; saying it when the structure arrives means the patch is refused
+    instead of the run's next lap, and on an ``until_stop`` lower, instead of
+    every lap after it.
+
+    Checked only for an operation whose definition this run can read and which
+    declares ``max_evaluations > 0``, because that is the condition under which
+    ``declared.script`` reaches ``_unbilled`` at all. An operation that asks for
+    no evaluations never reaches that refusal, so it is not refused here: the
+    part-file check was sent back by review for being wider than the validator
+    it stands in for, and this one is held to the same line.
+    """
+    options = dict(options or {})
+    if definitions is None:
+        return None
+    definition = definitions(options.get("definition"))
+    if not isinstance(definition, Mapping):
+        return None
+    try:
+        wants = int(definition.get("max_evaluations") or 0) > 0
+    except (TypeError, ValueError):
+        return None
+    if not wants:
+        return None
+    named = options.get("evaluate_level")
+    if not isinstance(named, str) or not named:
+        return ("a script that asks for evaluations names options.evaluate_level, "
+                "an unbilled level this run declared")
+    pairs = dict(levels or {})
+    if named not in pairs:
+        return ("evaluate_level %r is not a level this run performs (%s)"
+                % (named, ", ".join(sorted(pairs)) or "none"))
+    billed = getattr(getattr(pairs[named], "access", None), "billed", None)
+    if billed is True or (billed is None and named == "gate"):
+        return ("evaluate_level %r is billed; a script's evaluations are performed "
+                "only at an unbilled level" % named)
+    return None
+
+
+def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None,
+                    definitions: Any = None) -> str | None:
     """Why the operations of ``structure`` cannot run as their options stand.
 
     Called when a structure arrives -- handed down at a boundary, or queued by
@@ -888,6 +959,7 @@ def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None
             registered = registered_operation(plugin)
             if declaration is not None and registered in PART_FILE_OPERATIONS:
                 reasons.append(part_file_refusal(declaration, roots, options))
+            reasons.append(level_refusal(options, levels, definitions))
             reasons.append(batch_size_refusal(options, levels))
             for reason in reasons:
                 if reason:
@@ -950,7 +1022,8 @@ def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: 
                             resolve=package_root is not None, allowed=allowed,
                             definitions=(lambda ref: known[ref] if ref in known
                                          else opdefs.get(ref)) if opdefs is not None else None)
-            shape = options_refusal(result.structure, services)
+            shape = options_refusal(result.structure, services,
+                                    stored_definition(opdefs, result.definitions))
             if shape:
                 # The same refusal a stale patch gets: this one is refused, the
                 # structure is untouched and the run goes on with what it had.
@@ -1317,7 +1390,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     # ``options_refusal`` never saw, and it is the only structure that can
     # refuse on the first lap -- where ``completed_on`` is None, so there is no
     # earlier version to roll back to and every later lap refuses the same way.
-    launch_refusal = options_refusal(structure, services)
+    launch_refusal = options_refusal(structure, services, stored_definition(opdefs))
     if launch_refusal:
         journal.append("loop_structure_refused", round=0, author="config",
                        kind="compile", op_index=None, code="options",
@@ -1369,7 +1442,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     # ``from_dict`` and not a second parse of a configuration form.
                     structure = LoopStructure.from_dict(dict(handed["loop"]))
                     kind = str(handed.get("kind") or "replace")
-                    shape = options_refusal(structure, services)
+                    shape = options_refusal(
+                        structure, services,
+                        stored_definition(opdefs, handed.get("definitions")))
                     if shape:
                         # Checked here because the alternative is the lap: on
                         # 2026-11-24 three two-layer runs committed a structure

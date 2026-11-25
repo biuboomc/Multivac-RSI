@@ -405,3 +405,274 @@ def test_an_operation_that_reads_no_part_file_is_not_asked_for_one(tmp_path):
     for name in ("select", "gate", "record", "reflect"):
         plugin = "%s = multivac_rsi.loop_operations.rsihub:%s" % (name, name)
         assert options_refusal(structure_of(plugin, {}), services_with(tmp_path)) is None
+
+
+# ------------------------------------- the operator's patch, the same arrival
+#: An operation that writes a candidate and asks for nothing, so that what ends
+#: these runs is the arrival check and never the lap.
+QUIET_OPS = '''
+def mutate_each_round(call):
+    (call["workspace"] / "cand.txt").write_text(
+        "candidate for round %d" % call["round"], encoding="utf-8")
+    return {"candidate": {"path": "cand.txt", "changed_surface": "solver"}}
+'''
+
+
+def operator_queued(tmp_path, monkeypatch, population, *, rounds=2):
+    """A configured run whose operator queues one patch before round 2.
+
+    ``multivac-rsi run patch-loop`` writes into ``loop/patches/inbox``; the run
+    picks it up at the next boundary, which is the third place a structure
+    arrives and the one the review found unguarded -- its mutation (the check
+    deleted) left 411 tests passing, and the smoke pre-registration drives the
+    refusal path through this very channel.
+    """
+    from multivac_rsi.loop_patch import StructureChain, queue_operator_patch
+
+    config = launch_config(tmp_path, monkeypatch, {
+        'invocation_levels': [{'name': 'probe', 'openness': {'purpose': 'train'},
+                               'access': {'billed': False, 'max_candidates': 4},
+                               'receipt_root': 'probe_evaluation'}],
+        'loop': {'schema_version': 'multivac_rsi.loop_structure.v1', 'rounds': rounds,
+                 'positions': {'change': [
+                     {'name': 'mutate',
+                      'plugin': 'mutate = package:ops.py:mutate_each_round',
+                      'outputs': ['candidate']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(QUIET_OPS, encoding='utf-8')
+
+    def queue(host, journal, round_):
+        if round_ == 1:
+            chain = StructureChain(Path(host.run_dir) / 'loop/structures')
+            queue_operator_patch(Path(host.run_dir) / 'loop', {
+                'schema_version': 'multivac_rsi.loop_patch.v1',
+                'base_version': chain.current()['digest'],
+                'ops': [{'op': 'set_options', 'at': 'change:mutate',
+                         'merge': {'population': population}}]})
+        return {}
+
+    monkeypatch.setattr('multivac_rsi.loop_host.await_the_layer_above', queue)
+    report = run_from_config(config)
+    rows = [json.loads(line) for line in
+            (Path(config.run_dir) / 'monitor_trajectory.jsonl')
+            .read_text(encoding='utf-8').splitlines() if line.strip()]
+    return config, report['loop'], rows
+
+
+def test_an_operator_patch_whose_batch_cannot_fit_is_refused_not_walked(
+        tmp_path, monkeypatch):
+    """A patch out of the operator's hand gets the arrival check too.
+
+    A population of six is a batch of seven against this run's cap of four --
+    acc12g-1124a's shape, arriving through the other door. The patch is refused,
+    the run keeps walking the structure it had, and the outcome is filed beside
+    the patch so the operator is answered.
+    """
+    config, loop, rows = operator_queued(tmp_path, monkeypatch, 6)
+
+    assert loop['rounds_run'] == 2
+    assert loop['stopped'] == ''
+    refused = [row for row in rows if row.get('event') == 'loop_patch_refused']
+    assert [(row['round'], row['code'], row['source']) for row in refused] == [
+        (2, 'options', 'operator')]
+    assert 'evaluates at most 4 candidate(s) per call, got 7' in refused[0]['reason']
+    # The structure is untouched: one version, and its options are the launch's.
+    summary = json.loads((Path(config.run_dir) / 'loop/summary.json')
+                         .read_text(encoding='utf-8'))
+    assert [row['kind'] for row in summary['structure_versions']] == ['compile']
+    assert summary['failure'] is None
+    assert [row for row in rows if row.get('event') == 'loop_structure_patched'] == []
+    # Filed, not deleted, with the reason the operator has to read.
+    outcomes = sorted((Path(config.run_dir) / 'loop/patches/refused').glob('*.outcome.json'))
+    assert len(outcomes) == 1
+    outcome = json.loads(outcomes[0].read_text(encoding='utf-8'))
+    assert outcome['code'] == 'options' and outcome['round'] == 2
+    assert 'got 7' in outcome['reason']
+    assert not list((Path(config.run_dir) / 'loop/patches/applied').glob('*.outcome.json'))
+
+
+def test_an_operator_patch_whose_batch_fits_is_applied(tmp_path, monkeypatch):
+    """The other half, on the same channel: the check admits what fits.
+
+    Without this a check that refused every arriving patch would pass the test
+    above, and the operator channel would be shut rather than guarded. Three
+    variants plus the baseline is four, which is the cap exactly.
+    """
+    config, loop, rows = operator_queued(tmp_path, monkeypatch, 3)
+
+    assert loop['rounds_run'] == 2
+    assert [row for row in rows if row.get('event') == 'loop_patch_refused'] == []
+    patched = [row for row in rows if row.get('event') == 'loop_structure_patched']
+    assert [(row['author'], row['version']) for row in patched] == [('operator', 'v0001')]
+    from multivac_rsi.loop_patch import StructureChain
+    chain = StructureChain(Path(config.run_dir) / 'loop/structures')
+    assert chain.structure('v0001').operation_at('change', 0).options['population'] == 3
+    assert len(list((Path(config.run_dir) / 'loop/patches/applied')
+                    .glob('*.outcome.json'))) == 1
+
+
+# ------------------------------- the level a script would evaluate at
+def definition(**rest):
+    """An op definition as ``loop/opdefs`` stores one, narrowed to what is read."""
+    row = {'kind': 'script', 'name': 'probe_it', 'outputs': ['candidate'],
+           'max_evaluations': 2}
+    row.update(rest)
+    return row
+
+
+def resolving(ref, row):
+    from multivac_rsi.loop_host import stored_definition
+    return stored_definition(None, {ref: row})
+
+
+SCRIPT_REF = 'probe_it@sha256:' + '7' * 64
+
+
+def script_options(**rest):
+    options = {'definition': SCRIPT_REF, 'file': 'design.py'}
+    options.update(rest)
+    return options
+
+
+def test_a_level_the_run_does_not_perform_is_refused_on_arrival(tmp_path):
+    """``declared._unbilled``'s first refusal, a round earlier.
+
+    The lap refuses it and the lap is what FIX-1 now survives -- but on an
+    ``until_stop`` lower every later lap refuses the same way, which is the
+    spin the bound had to be invented for. Refusing the patch instead costs the
+    run nothing.
+    """
+    from multivac_rsi.loop_host import options_refusal
+    structure = structure_of('script', script_options(evaluate_level='rehearsal'))
+    reason = options_refusal(structure, services_with(tmp_path, {'gate': GATE,
+                                                                 'probe': probe_level(4)}),
+                             resolving(SCRIPT_REF, definition()))
+    assert reason is not None
+    assert "evaluate_level 'rehearsal' is not a level this run performs (gate, probe)" in reason
+
+
+def test_a_billed_level_is_refused_on_arrival(tmp_path):
+    """The second: a script's evaluations are not submissions.
+
+    ``gate`` is the run's thirty. A script that evaluated there would spend them
+    on its own search, and ``_unbilled`` has refused that at the lap all along.
+    """
+    from multivac_rsi.loop_host import options_refusal
+    structure = structure_of('script', script_options(evaluate_level='gate'))
+    reason = options_refusal(structure, services_with(tmp_path, {'gate': GATE,
+                                                                 'probe': probe_level(4)}),
+                             resolving(SCRIPT_REF, definition()))
+    assert reason is not None and "is billed" in reason
+
+
+def test_a_script_that_asks_for_evaluations_and_names_no_level_is_refused(tmp_path):
+    """The third, and the one a structure reaches by saying nothing at all."""
+    from multivac_rsi.loop_host import options_refusal
+    structure = structure_of('script', script_options())
+    reason = options_refusal(structure, services_with(tmp_path, {'probe': probe_level(4)}),
+                             resolving(SCRIPT_REF, definition()))
+    assert reason is not None and 'options.evaluate_level' in reason
+
+
+def test_an_unbilled_level_the_run_performs_passes(tmp_path):
+    """The admit side, so the check is a check and not a wall."""
+    from multivac_rsi.loop_host import options_refusal
+    structure = structure_of('script', script_options(evaluate_level='probe'))
+    assert options_refusal(structure, services_with(tmp_path, {'gate': GATE,
+                                                               'probe': probe_level(4)}),
+                           resolving(SCRIPT_REF, definition())) is None
+
+
+def test_a_script_that_asks_for_no_evaluations_is_not_asked_for_a_level(tmp_path):
+    """Where the lap does not refuse, nor does the arrival.
+
+    ``declared.script`` reaches ``_unbilled`` only when the definition declares
+    ``max_evaluations > 0``. A definition that declares none never gets there,
+    so a level it names -- or does not -- is nobody's business, and refusing it
+    would be the part-file check's mistake over again.
+    """
+    from multivac_rsi.loop_host import options_refusal
+    structure = structure_of('script', script_options(evaluate_level='rehearsal'))
+    assert options_refusal(structure, services_with(tmp_path, {'probe': probe_level(4)}),
+                           resolving(SCRIPT_REF, definition(max_evaluations=0))) is None
+
+
+def test_a_definition_this_run_cannot_read_is_left_to_the_lap(tmp_path):
+    """No definition, no claim: the lap refuses an unreadable reference itself.
+
+    ``declared._definition`` is where a missing or tampered definition is
+    refused, with its own words and its own recoverable marker. An arrival check
+    that guessed here would refuse structures for a store it had not read.
+    """
+    from multivac_rsi.loop_host import options_refusal, stored_definition
+    structure = structure_of('script', script_options(evaluate_level='rehearsal'))
+    services = services_with(tmp_path, {'probe': probe_level(4)})
+    assert options_refusal(structure, services, stored_definition(None)) is None
+    assert options_refusal(structure, services) is None
+
+
+def test_the_definitions_an_arriving_patch_carries_are_read_before_they_are_stored():
+    """The resolver reads the patch's own definitions, then the run's store.
+
+    A patch that inserts a script defines it in the same patch, and definitions
+    are written to ``loop/opdefs`` only once the patch takes effect -- after
+    this check. A resolver that read the store alone would see nothing for the
+    one operation being inserted, which is the operation most likely to be
+    wrong.
+    """
+    from multivac_rsi.loop_host import stored_definition
+
+    class Store:
+        def get(self, ref):
+            if ref == 'stored@sha256:' + '1' * 64:
+                return definition(name='stored')
+            raise KeyError(ref)
+
+    resolve = stored_definition(Store(), {SCRIPT_REF: definition(name='carried')})
+    assert resolve(SCRIPT_REF)['name'] == 'carried'
+    assert resolve('stored@sha256:' + '1' * 64)['name'] == 'stored'
+    assert resolve('absent@sha256:' + '2' * 64) is None
+    assert resolve(None) is None and resolve('') is None
+
+
+def test_a_handed_structure_whose_level_is_billed_is_refused_at_the_boundary(
+        tmp_path, monkeypatch):
+    """The wiring, end to end: the layer hands one down and the run goes on.
+
+    The definition arrives with the patch, which is why the resolver has to read
+    it: ``store_definitions`` runs after this check, and only if the patch is
+    admitted.
+    """
+    from tests.test_configured_loop_layer_boundary import handed
+
+    release = handed({'change': [{'name': 'probe_it', 'plugin': 'script',
+                                  'options': script_options(evaluate_level='gate'),
+                                  'outputs': ['candidate']}]},
+                     version='v009', note='a script evaluating at the gate')
+    release['definitions'] = {SCRIPT_REF: definition()}
+    config = launch_config(tmp_path, monkeypatch, {
+        'invocation_levels': [{'name': 'probe', 'openness': {'purpose': 'train'},
+                               'access': {'billed': False, 'max_candidates': 4},
+                               'receipt_root': 'probe_evaluation'}],
+        'loop': {'schema_version': 'multivac_rsi.loop_structure.v1', 'rounds': 2,
+                 'positions': {'change': [
+                     {'name': 'mutate',
+                      'plugin': 'mutate = package:ops.py:mutate_each_round',
+                      'outputs': ['candidate']}]}}})
+    (tmp_path / 'package' / 'ops.py').write_text(QUIET_OPS, encoding='utf-8')
+    monkeypatch.setattr('multivac_rsi.loop_host.await_the_layer_above',
+                        lambda host, journal, round_: ({'loop': release}
+                                                       if round_ == 1 else {}))
+
+    loop = run_from_config(config)['loop']
+
+    assert loop['rounds_run'] == 2 and loop['stopped'] == ''
+    assert loop['structure_replacements'] == []
+    rows = [json.loads(line) for line in
+            (Path(config.run_dir) / 'monitor_trajectory.jsonl')
+            .read_text(encoding='utf-8').splitlines() if line.strip()]
+    refused = [row for row in rows if row.get('event') == 'loop_patch_refused']
+    assert [(row['round'], row['code'], row['source']) for row in refused] == [
+        (2, 'options', 'layer_above')]
+    assert "is billed" in refused[0]['reason']
+    # Refused before the definition was stored, so nothing was written for it.
+    assert not list((Path(config.run_dir) / 'loop/opdefs').glob('**/*.json'))
