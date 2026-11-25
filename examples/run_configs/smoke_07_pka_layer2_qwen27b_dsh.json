@@ -104,11 +104,11 @@
                     },
                     "budget": {
                       "wall_s": 105300,
-                      "gpu_s": 315900,
+                      "gpu_s": 210600,
                       "lease_count": 40,
                       "max_concurrent_leases": 6,
                       "max_gpu_per_lease": 1,
-                      "max_concurrent_gpus": 3,
+                      "max_concurrent_gpus": 2,
                       "max_cpu_per_lease": 8
                     }
                   }
@@ -145,11 +145,11 @@
           },
           "budget": {
             "wall_s": 105300,
-            "gpu_s": 315900,
+            "gpu_s": 210600,
             "lease_count": 40,
             "max_concurrent_leases": 6,
             "max_gpu_per_lease": 1,
-            "max_concurrent_gpus": 3,
+            "max_concurrent_gpus": 2,
             "max_cpu_per_lease": 8
           },
           "propagate_up": true,
@@ -177,7 +177,7 @@
       "overrides": {
         "budget": {
           "wall_s": 108000,
-          "gpu_s": 423900,
+          "gpu_s": 318600,
           "lease_count": 60,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
