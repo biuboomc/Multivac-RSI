@@ -115,6 +115,45 @@ def run_bytes(run_dir) -> int:
     return total
 
 
+#: Where a run records what its weight budget removed, relative to the run
+#: directory. Read on a failure path, never on a hot one.
+EVICTION_RECORD = "control/weight_evictions.jsonl"
+
+#: The one reason that says a path is another run's to give up.
+CHILD_RUN_REASON = "the path belongs to a child run, which gives up its own products"
+
+
+def _artifacts(record) -> list:
+    """The artifact ids an evicted set's paths ran through."""
+    return sorted({part for path in record["paths"] for part in Path(path).parts
+                   if part.startswith("art-")})
+
+
+def evicted_artifacts(run_dir) -> dict:
+    """Artifact id -> what the weight budget recorded when it removed it.
+
+    Empty when the run has given nothing up, which is the common case; this is
+    read only when something asks for bytes that are not there.
+    """
+    found: dict = {}
+    path = Path(run_dir) / EVICTION_RECORD
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        for artifact in row.get("artifacts") or ():
+            if isinstance(artifact, str):
+                found[artifact] = row
+    return found
+
+
 class StorageGuard:
     """Refuses research submissions while a run's storage limits are reached."""
 
@@ -181,6 +220,25 @@ class StorageGuard:
         # The submission about to run adds one, so the run has to be at limit-1
         # before it starts rather than at the limit.
         room = limit - 1
+        # Refuse before removing anything that cannot be enough. Measured
+        # before this: a run at 4 sets with one evictable and a ceiling of 3
+        # deleted that one and was refused anyway -- an irreversible delete for
+        # nothing. The sets a child run holds are counted and are not this
+        # run's to remove, so they are named rather than tried.
+        givable = []
+        for one in census.evictable:
+            reason = next((self._refuse_eviction(p) for p in one.paths
+                           if self._refuse_eviction(p) is not None), None)
+            if reason is None:
+                givable.append(one)
+            else:
+                # Journalled here rather than at the removal, because the
+                # removal is not attempted: the reason a set could not be given
+                # up is the evidence an operator needs either way.
+                self._note("weight_eviction_refused", op=op, limit=limit, reason=reason,
+                           path=str(one.paths[0]), weight_set=one.record(self.run_dir))
+        if census.count - len(givable) > room:
+            self._refuse_weight_budget(op, limit, census, held_back=len(census.evictable) - len(givable))
         for one in census.evictable:
             if census.count <= room:
                 break
@@ -188,35 +246,67 @@ class StorageGuard:
                 census = weight_sets_module.census(self.run_dir, records=census.records)
         if census.count <= room:
             return
+        self._refuse_weight_budget(op, limit, census)
+
+    def _refuse_weight_budget(self, op, limit, census, *, held_back: int = 0) -> None:
+        """Say no, and name every set that is holding a slot."""
+        from multivac_rsi.task_actions import TaskActionError
         holders = census.holders()
+        children = sum(1 for one in census.sets
+                       if any(self._refuse_eviction(p) == CHILD_RUN_REASON for p in one.paths))
         self._note("weight_budget_refused", op=op, limit=limit, weight_sets=census.count,
-                   kept=holders)
-        held = "; ".join("%s (%s)" % (one["paths"][0], ", ".join(one["protected"]))
+                   kept=holders, child_run_sets=children, held_back=held_back)
+        held = "; ".join("%s (%s)" % (one["paths"][0], ", ".join(one["protected"]) or "a child run")
                          for one in holders[:4])
+        extra = ""
+        if children:
+            extra = ("; %d of them belong to child runs, which give up their own products"
+                     % children)
         raise TaskActionError(
             "weight retention budget reached: this run keeps %d weight sets on disk and its "
-            "budget allows %d at once, and none of the rest may be given up%s; research "
-            "submissions are refused" % (census.count, limit, ": " + held if held else ""))
+            "budget allows %d at once, and none of the rest may be given up%s%s; research "
+            "submissions are refused" % (census.count, limit, ": " + held if held else "", extra))
 
     def _refuse_eviction(self, path) -> str | None:
-        """Why this path may not be removed, or ``None`` when it may be."""
+        """Why this path may not be removed, or ``None`` when it may be.
+
+        The run directory itself is refused: this function is the boundary, and
+        a boundary that answers "yes" for the root would let a cleanup path
+        remove the whole run. Nothing reaches it today -- a product path is at
+        least two levels deeper -- which is exactly why it has to be written
+        here rather than relied on elsewhere.
+
+        A child run's directory is refused too. The census counts a child's
+        products, because that is where a layered run's weights live and a
+        parent that did not count them would report a number no disk agrees
+        with. Deleting them is a different question, and the answer is no: a
+        child run is another run, with its own records, its own budget, its own
+        result page and its own guard. Measured before this clause: a parent's
+        ``train.submit`` removed a child's scored candidate and journalled the
+        eviction in the *parent's* ledger, so replaying the child's own ledger
+        could not account for its own disk. The parent now refuses at the gate
+        instead, naming how many sets its children hold, and each run gives up
+        only what it produced.
+
+        There is no separate object-store clause: the store is required to live
+        outside any single run directory (``run_config`` refuses a
+        configuration that puts it inside one), so containment above is what
+        protects it, and a second clause would only look like the protection
+        while never being the one that fired.
+        """
         root = self.run_dir.resolve()
         path = Path(path)
         try:
             resolved = path.resolve()
         except OSError:
             return "the path cannot be resolved"
-        if resolved != root and root not in resolved.parents:
+        if resolved == root or root not in resolved.parents:
             return "the path resolves outside this run directory"
-        if self.object_store is not None:
-            try:
-                store = self.object_store.resolve()
-            except OSError:
-                store = self.object_store
-            if resolved == store or store in resolved.parents:
-                return "the path is inside the shared object store"
-        if path != root and root not in path.parents:
+        if path == root or root not in path.parents:
             return "the path is not under this run directory"
+        from multivac_rsi.child_runs import CHILDREN_DIR
+        if path.relative_to(root).parts[0] == CHILDREN_DIR:
+            return CHILD_RUN_REASON
         # Every component of the path as given, because a link between the run
         # directory and the product would let a removal reach bytes this run
         # does not own -- and the resolved path above cannot show it.
@@ -240,19 +330,52 @@ class StorageGuard:
                 self._note("weight_eviction_refused", op=op, limit=limit, reason=reason,
                            path=str(path), weight_set=record)
                 return False
-        freed = 0 if one.links_outside else one.bytes
+        freed = record["frees_bytes"]
+        started = time.monotonic()
         for path in one.paths:
             try:
                 remove_tree(path)
-            except OSError as error:
+            except Exception as error:  # noqa: BLE001
                 # A run does not fail because it could not give up a product;
-                # if the ceiling still cannot be met, the refusal above says so.
+                # if the ceiling still cannot be met, the refusal above says
+                # so. Not ``OSError`` alone: the cleanup path's own escape
+                # guard raises ValueError, and that reached the Agent as a bare
+                # ValueError from train.submit with nothing in the journal.
                 self._note("weight_eviction_failed", op=op, limit=limit, path=str(path),
-                           error=type(error).__name__, weight_set=record)
+                           error=type(error).__name__, weight_set=record,
+                           took_s=round(time.monotonic() - started, 3))
                 return False
+        # The removal happens while this guard's lock is held and every
+        # *.submit goes through that lock, so how long it took is part of the
+        # record rather than something to reconstruct from timestamps.
+        took = round(time.monotonic() - started, 3)
         self._note("weight_set_evicted", op=op, limit=limit, weight_sets_before=before,
-                   weight_sets_after=before - 1, freed_bytes=freed, weight_set=record)
+                   weight_sets_after=before - 1, freed_bytes=freed, weight_set=record,
+                   took_s=took)
+        self._record_eviction(record, freed=freed, took_s=took)
         return True
+
+    def _record_eviction(self, record, *, freed: int, took_s: float) -> None:
+        """Append what the budget removed to the run's own record of it.
+
+        The journal already carries the row; this file is what the *failure*
+        path reads. A run that is later asked for a candidate whose bytes the
+        budget gave up has to say so by name rather than raise a bare
+        FileNotFoundError, and it cannot scan a trajectory journal to find out
+        (``multivac_rsi.training_action.candidate_for_job``).
+        """
+        path = self.run_dir / EVICTION_RECORD
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"schema_version": "multivac_rsi.weight_eviction.v1",
+                                         "paths": record["paths"], "artifacts": _artifacts(record),
+                                         "frees_bytes": freed, "took_s": took_s},
+                                        sort_keys=True) + "\n")
+        except OSError:
+            # Recording is not the eviction: a run that cannot write this file
+            # has still given the bytes up, and the journal row is already out.
+            pass
 
 
 # Inspection ----------------------------------------------------------------

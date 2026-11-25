@@ -566,14 +566,42 @@ class TrainingAction:
         close_pool(self._pool)
 
     def candidate_for_job(self,identifier):
-        """Trusted source resolver for completed, run-owned training outputs."""
+        """Trusted source resolver for completed, run-owned training outputs.
+
+        A candidate whose bytes the weight retention budget gave up is refused
+        *by that name*. The budget evicts a candidate a later round has
+        superseded (multivac_rsi.weight_sets), and before this the resolver
+        raised a bare FileNotFoundError on the path -- which is what a run
+        asking for an old generation saw, with nothing saying the platform had
+        removed it on purpose or which row recorded that.
+        """
         with self._lock:
             entry=self._jobs.get(identifier)
             if entry is None or entry['state']!='completed' or entry['candidate'] is None:
                 raise TaskActionError('model source is not a completed owned training job')
             candidate=entry['candidate']
-            for ref in candidate.artifacts:self.artifacts.resolve(ref)
+            for ref in candidate.artifacts:
+                try:
+                    self.artifacts.resolve(ref)
+                except (OSError,ValueError) as error:
+                    raise self._gone(ref,error) from None
             return candidate
+
+    def _gone(self,ref,error):
+        """The refusal for a candidate artifact that is no longer on disk."""
+        from multivac_rsi.storage import evicted_artifacts
+        identifier=getattr(ref,'id',None) or (ref.get('id') if isinstance(ref,dict) else str(ref))
+        row=evicted_artifacts(self.root.parent.parent).get(identifier) if self.root else {}
+        if row:
+            return TaskActionError(
+                'this training candidate was given up by the run weight retention budget: %s is no '
+                'longer on disk (%s, %d bytes freed). The budget keeps the newest candidate, the '
+                'selected one, the current best and anything an evaluation or a deployment lease '
+                'still holds; a run that needs more generations on disk at once declares a larger '
+                'max_concurrent_weight_sets'%(identifier,', '.join(row.get('paths') or ()),
+                                              int(row.get('frees_bytes') or 0)))
+        return TaskActionError('this training candidate is no longer on disk: %s (%s)'
+                               %(identifier,type(error).__name__))
 
     def recipe_provenance(self,job_id):
         """How a completed training job produced its artifact: library and recipe.

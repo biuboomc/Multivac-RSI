@@ -733,9 +733,15 @@ class ChildRunService:
 
         ``wall_s = min(own, remaining - reserve)``, and
         ``max_concurrent_weight_sets = min(own, parent's ceiling - what the
-        parent already holds outside this child)``. Either is written only when
-        it is the tighter one, so a child that already fits is configured as
-        before.
+        parent's subtree already holds)``. Either is written only when it is
+        the tighter one, so a child that already fits is configured as before.
+
+        The weight bound counts the parent's whole subtree, this child's own
+        directory included. At start time that directory is empty, so it makes
+        no difference then; on a resume, or when a second child starts, it is
+        the number the parent's own guard will compare against, and a bound
+        taken from anything else would promise a child room the parent does not
+        have.
 
         The weight bound is counted over the parent's **subtree**, children
         included, because that is where a layered run's weight products

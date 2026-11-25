@@ -57,6 +57,9 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     # it to record, and an entry in that table would assert a provenance that
     # never existed.
     "multivac_rsi.finish_request.v1",
+    # What the weight retention budget removed, so a run asked for a candidate
+    # it gave up can say so by name (storage.EVICTION_RECORD), 2026-11-25.
+    "multivac_rsi.weight_eviction.v1",
 })
 
 

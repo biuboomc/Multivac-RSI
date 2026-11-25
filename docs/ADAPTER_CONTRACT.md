@@ -87,10 +87,14 @@ capability check.
 
 `max_concurrent_weight_sets` is held at `train.submit`, not in the gateway: the
 run gives up its own unprotected weight products first and the submission is
-refused only when none of the rest may be given up, naming each holder. A
-training job's own candidate output is never given up (research recovery
-re-resolves it by path), so this ceiling also bounds how many training rounds a
-run can keep.
+refused only when none of the rest may be given up, naming each holder. What it
+keeps is the newest candidate no evaluation has settled on, the selected one,
+the current best, a reference arm, anything an evaluation or a deployment lease
+still holds, and any base snapshot; a generation none of those hold is given
+up. Measured at the default of three: thirty training rounds of thirty
+admitted, with scores rising and with scores falling. A run gives up only
+products of its own -- a child run's are counted and left to the child's own
+guard -- and a run asked for a candidate the budget removed is told so by name.
 
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.

@@ -44,12 +44,18 @@ records, never from file times:
     is neither ``completed`` nor ``failed``. Its bytes are being read or written
     right now.
 ``training_candidate``
-    an artifact a training job of this run produced. Never evicted, whatever
-    its score: research recovery re-resolves every retained job's candidate by
-    path (``TrainingAction.candidate_for_job``), so a run that gave one up
-    could not resume. The consequence is deliberate and is what the refusal
-    says: the ceiling bounds how many training rounds a run can keep, and a run
-    that wants more rounds declares a larger one.
+    the output of the run's **newest** training job, while no evaluation has
+    settled on it: the frontier it is about to evaluate, which
+    ``train.evaluate`` resolves by path. Once an evaluation has scored it, or
+    once a later job has superseded it, it keeps no protection of its own -- it is claimed,
+    and therefore evictable unless the Broker's records still hold it (best,
+    selected, a reference arm, an evaluation with no score yet). Protecting
+    every candidate ever produced made the ceiling a wall: measured on a
+    per-round fixture, the evictable set was empty from the first round and a
+    run got ``ceiling - 1`` training rounds before its submissions were refused
+    for good. A run that asks for a candidate whose bytes were given up is told
+    so by name (``TrainingAction.candidate_for_job``), from the run's own
+    record of what the budget removed.
 ``unclaimed``
     no record names it. It still counts -- that is how the duplicate base shows
     up as pressure instead of silently filling the volume -- but the platform
@@ -117,24 +123,32 @@ def run_roots(run_dir) -> list[Path]:
     return roots
 
 
-def weight_dirs(run_dir) -> list[Path]:
-    """Directories holding weight files, in the product directories only."""
+def weight_dirs(run_dir, *, deeper=None) -> list[Path]:
+    """Directories holding weight files, in the product directories only.
+
+    ``deeper`` is called once for every directory the depth bound stopped at
+    while it still had subdirectories. The bound is deliberate -- walking a
+    live run tree raises on scratch directories that vanish -- but a bound that
+    says nothing is a bound that hides exactly the case this budget exists for:
+    a 51.77 GiB tree in a shape nobody counted.
+    """
     found: list[Path] = []
     for root in run_roots(run_dir):
         for relative in PRODUCT_DIRS:
             base = root / relative
             if not base.is_dir():
                 continue
-            _collect(base, PRODUCT_DEPTH, found)
+            _collect(base, PRODUCT_DEPTH, found, deeper)
     return sorted(set(found))
 
 
-def _collect(directory: Path, depth: int, found: list[Path]) -> None:
+def _collect(directory: Path, depth: int, found: list[Path], deeper=None) -> None:
     try:
         entries = sorted(directory.iterdir())
     except OSError:
         return
     here = False
+    stopped = False
     for entry in entries:
         try:
             info = entry.lstat()
@@ -142,10 +156,39 @@ def _collect(directory: Path, depth: int, found: list[Path]) -> None:
             continue
         if stat.S_ISREG(info.st_mode) and _is_weight_file(entry.name):
             here = True
-        elif stat.S_ISDIR(info.st_mode) and depth > 0:
-            _collect(entry, depth - 1, found)
+        elif stat.S_ISDIR(info.st_mode):
+            if depth > 0:
+                _collect(entry, depth - 1, found, deeper)
+            else:
+                stopped = True
+    if stopped and deeper is not None:
+        deeper()
     if here:
         found.append(directory)
+
+
+def _tree_files(directory: Path):
+    """Every regular file under ``directory``: (inode key, size, nlink, 1).
+
+    What eviction removes is the directory, so what it frees is this, not the
+    weight files alone.
+    """
+    stack = [Path(directory)]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                info = entry.lstat()
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                stack.append(entry)
+            elif stat.S_ISREG(info.st_mode):
+                yield (info.st_dev, info.st_ino), info.st_size, info.st_nlink, 1
 
 
 def _weight_files(directory: Path):
@@ -184,11 +227,22 @@ class WeightSet:
     inodes: frozenset
     paths: tuple
     kind: str
+    #: Everything the directories hold, not only the weight files: eviction
+    #: removes the whole directory, and a real training output carries
+    #: ``optimizer.pt`` and friends, which measured several times the adapter's
+    #: own size. A number a person reads to decide whether to delete has to be
+    #: the number deleting changes.
     bytes: int
+    #: Only the files that made this a weight product, for the census to say
+    #: what it identified the set by.
+    weight_bytes: int
     links_outside: bool
     attempts: tuple = ()
     claimed_by: tuple = ()
     protected: tuple = ()
+    #: What ``bytes`` of this set a delete would actually give back: a file the
+    #: object store or another run also links to frees nothing.
+    frees_bytes: int = 0
 
     @property
     def path(self) -> Path:
@@ -197,7 +251,8 @@ class WeightSet:
     def record(self, run_dir) -> dict:
         run_dir = Path(run_dir)
         return {"paths": [_relative(p, run_dir) for p in self.paths], "kind": self.kind,
-                "bytes": self.bytes, "frees_bytes": 0 if self.links_outside else self.bytes,
+                "bytes": self.bytes, "weight_bytes": self.weight_bytes,
+                "frees_bytes": self.frees_bytes,
                 "attempts": list(self.attempts), "claimed_by": list(self.claimed_by),
                 "protected": list(self.protected)}
 
@@ -216,6 +271,9 @@ class Census:
     run_dir: Path
     sets: list = field(default_factory=list)
     records: dict = field(default_factory=dict)
+    #: Directories the depth bound stopped at while they still had
+    #: subdirectories: weight bytes this census cannot see.
+    stopped_at_depth: int = 0
 
     @property
     def count(self) -> int:
@@ -232,6 +290,7 @@ class Census:
     def summary(self) -> dict:
         records = [one.record(self.run_dir) for one in self.sets]
         return {"weight_sets": self.count,
+                "stopped_at_depth": self.stopped_at_depth,
                 "bytes": sum(one["bytes"] for one in records),
                 # What deleting every one of them would actually give back: a
                 # set the object store also holds frees nothing, and saying so
@@ -257,12 +316,13 @@ def read_records(run_dir) -> dict:
                "scored": set(), "served_digests": set(), "deploy_leases_open": False,
                "attempt_digests": {}, "artifact_attempts": {},
                "training_inputs": set(), "training_outputs": set(),
-               "unfinished_training": set()}
+               "unfinished_training": set(), "latest_training_outputs": set()}
     for root in run_roots(run_dir):
         _read_broker(root, records)
         _read_lineage(root, records)
         _read_leases(root, records)
         _read_training(root, records)
+        _read_handoffs(root, records)
     return records
 
 
@@ -376,10 +436,16 @@ def _read_training(root: Path, records: dict) -> None:
     evictable, which turns the budget into a wall rather than a bound.
 
     Inputs and outputs are kept apart because they are protected differently:
-    an output is this run's own lineage and is never evicted, while an input is
-    a snapshot the job consumed -- including the adopted base copy that
-    accept05-osworld-1125h left behind at 51.77 GiB, which is exactly what a
-    weights run needs to be able to give up.
+    an output is this run's own lineage, while an input is a snapshot the job
+    consumed -- including the adopted base copy that accept05-osworld-1125h
+    left behind at 51.77 GiB, which is exactly what a weights run needs to be
+    able to give up.
+
+    Of the outputs, only the **newest** job's is the frontier, so only that one
+    is protected for being a candidate at all. Jobs are ordered by the time the
+    platform recorded for the candidate (``candidate.created_at``), falling
+    back to the state file's own mtime, because job names do not sort:
+    ``round-10`` precedes ``round-2`` in every lexical order.
     """
     directory = root / "control/training"
     jobs = []
@@ -388,6 +454,7 @@ def _read_training(root: Path, records: dict) -> None:
             jobs = sorted(directory.iterdir())
         except OSError:
             jobs = []
+    newest: tuple = (float("-inf"), set())
     for job in jobs:
         state = _load(job / "state.json")
         if not isinstance(state, dict):
@@ -395,14 +462,49 @@ def _read_training(root: Path, records: dict) -> None:
         inputs = _manifest_input_ids(_load(job / "manifest.json"))
         outputs = set()
         candidate = state.get("candidate")
+        when = None
         if isinstance(candidate, dict):
             for item in candidate.get("artifacts") or ():
                 if isinstance(item, dict) and isinstance(item.get("id"), str):
                     outputs.add(item["id"])
+            if isinstance(candidate.get("created_at"), (int, float)):
+                when = float(candidate["created_at"])
+        if when is None:
+            try:
+                when = (job / "state.json").stat().st_mtime
+            except OSError:
+                when = 0.0
         records["training_inputs"].update(inputs)
         records["training_outputs"].update(outputs)
         if state.get("state") not in TRAINING_TERMINAL:
             records["unfinished_training"].update(inputs | outputs)
+        if outputs and when >= newest[0]:
+            newest = (when, set(outputs))
+    records["latest_training_outputs"].update(newest[1])
+
+
+def _read_handoffs(root: Path, records: dict) -> None:
+    """Which attempt each handed-off artifact was submitted as.
+
+    ``control/training_handoffs/<attempt>/manifest.json`` is a plain file whose
+    ``manifest.inputs.candidate.id`` is the artifact that attempt evaluates. It
+    is the only link from a training product to a Broker attempt -- the attempt
+    appears nowhere in the artifact's path -- and without it a superseded
+    candidate whose evaluation has no score yet would read as unprotected while
+    the Broker was still working on it.
+    """
+    directory = root / "control/training_handoffs"
+    entries = []
+    if directory.is_dir():
+        try:
+            entries = sorted(directory.iterdir())
+        except OSError:
+            entries = []
+    for entry in entries:
+        if entry.name == "broker_binding.json":
+            continue
+        for artifact in _manifest_input_ids(_load(entry / "manifest.json")):
+            records["artifact_attempts"].setdefault(artifact, set()).add(entry.name)
 
 
 
@@ -428,7 +530,10 @@ def census(run_dir, *, records=None) -> Census:
     records = read_records(run_dir) if records is None else records
     by_inode: dict = {}
     groups: list = []
-    for directory in weight_dirs(run_dir):
+    stops = [0]
+    def deeper():
+        stops[0] += 1
+    for directory in weight_dirs(run_dir, deeper=deeper):
         files = list(_weight_files(directory))
         if not files:
             continue
@@ -460,11 +565,23 @@ def census(run_dir, *, records=None) -> Census:
         # so removing this set's directories frees none of its bytes.
         links_outside = any(links[key] > seen_here[key] for key in links)
         attempts = tuple(sorted({a for a in (_attempt_of(p, run_dir) for p in paths) if a}))
+        # Everything the directories hold, each inode once however many of this
+        # set's paths reach it, and only counted as freed when nothing outside
+        # this set links to it.
+        held: dict = {}
+        for path in paths:
+            for key, size, nlink, here in _tree_files(path):
+                kept = held.setdefault(key, [size, nlink, 0])
+                kept[2] += here
+        total = sum(value[0] for value in held.values())
+        frees = sum(value[0] for value in held.values() if value[1] <= value[2])
         sets.append(WeightSet(inodes=frozenset(group["inodes"]), paths=paths,
-                              kind=_kind(paths[0]), bytes=sum(sizes.values()),
+                              kind=_kind(paths[0]), bytes=total,
+                              weight_bytes=sum(sizes.values()), frees_bytes=frees,
                               links_outside=links_outside, attempts=attempts))
     sets = [_classify(one, records) for one in sets]
-    return Census(run_dir=run_dir, sets=sets, records=records)
+    return Census(run_dir=run_dir, sets=sets, records=records,
+                  stopped_at_depth=stops[0])
 
 
 def _classify(one: WeightSet, records: dict) -> WeightSet:
@@ -476,6 +593,12 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
     if adopted:
         claimed.append("broker.candidate")
     attempts = set(one.attempts) | adopted
+    # Whether an evaluation has settled on these bytes. Until one has, this is
+    # the frontier and nothing may take it; once one has, the Broker's own
+    # records decide -- best, selected, a reference arm, an evaluation still
+    # without a score -- and a candidate none of them holds is a generation the
+    # run has moved past.
+    settled = any(attempt in records.get("scored", ()) for attempt in attempts)
     for attempt in sorted(attempts):
         if attempt in records.get("scored", ()):
             claimed.append("broker.scored")
@@ -506,7 +629,7 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
             claimed.append("training.manifest")
         if artifact in records.get("unfinished_training", ()):
             protected.append("unfinished_training")
-        elif artifact in outputs:
+        elif artifact in records.get("latest_training_outputs", ()) and not settled:
             protected.append("training_candidate")
     if one.kind == BASE:
         protected.append("base_snapshot")
@@ -515,6 +638,7 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
         protected.append("unclaimed")
     order = {name: index for index, name in enumerate(PROTECTIONS)}
     return WeightSet(inodes=one.inodes, paths=one.paths, kind=one.kind, bytes=one.bytes,
+                     weight_bytes=one.weight_bytes, frees_bytes=one.frees_bytes,
                      links_outside=one.links_outside, attempts=one.attempts,
                      claimed_by=tuple(dict.fromkeys(claimed)),
                      protected=tuple(sorted(dict.fromkeys(protected), key=lambda n: order.get(n, 99))))

@@ -135,6 +135,11 @@ class BudgetSpec:
                 f"{PLATFORM_MAX_CONCURRENT_GPUS} GPUs at once for one run"
             )
         sets = self.max_concurrent_weight_sets
+        if type(sets) is int and sets > PLATFORM_MAX_CONCURRENT_WEIGHT_SETS:
+            raise ValueError("max_concurrent_weight_sets must be at most %d: this dimension exists "
+                             "to protect a shared volume, and a run that may keep an unbounded "
+                             "number of weight sets on it is not bounded by it"
+                             % PLATFORM_MAX_CONCURRENT_WEIGHT_SETS)
         if type(sets) is not int or sets < 1:
             raise ValueError(
                 "max_concurrent_weight_sets must be a positive integer: a run allowed no "
@@ -170,6 +175,14 @@ class BudgetSpec:
 #: GPUs per run" -- a platform limit on one run, not a site value. This is the
 #: one place the number lives.
 PLATFORM_MAX_CONCURRENT_GPUS = 8
+
+#: How many weight sets any one run may be configured to keep on disk at once.
+#: Like the GPU ceiling above, this is a platform limit on one run rather than a
+#: site value: the dimension exists to protect a shared volume, and without an
+#: upper bound "3" is only a default a run configuration could write as
+#: 1,000,000. 16 is four times the default, which is well above the largest
+#: generation chain any configuration here declares (3) and still a bound.
+PLATFORM_MAX_CONCURRENT_WEIGHT_SETS = 16
 
 
 #: Budget fields whose ``None`` means *no cap at all*, which is the loosest

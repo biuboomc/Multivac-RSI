@@ -87,8 +87,12 @@ def test_three_hard_linked_paths_are_one_set(tmp_path):
     one = census.sets[0]
     assert len(one.paths) == 3
     assert one.attempts == ("eval-1",)
-    # 4096 bytes once, not three times.
-    assert one.bytes == 4096
+    # 4096 bytes once, not three times -- and ``bytes`` is everything the
+    # directory holds, because that is what removing it gives back, while
+    # ``weight_bytes`` is only what made it a weight product.
+    assert one.weight_bytes == 4096
+    assert one.bytes > one.weight_bytes == 4096
+    assert one.frees_bytes == one.bytes
 
 
 def test_two_base_copies_with_different_inodes_are_two_sets(tmp_path):
@@ -367,8 +371,11 @@ def test_an_unprotected_set_is_given_up_to_make_room(tmp_path):
     assert weight_sets.census(tmp_path).count == 2
     row = next(r for r in journal.rows if r["event"] == "weight_set_evicted")
     assert row["weight_sets_before"] == 3 and row["weight_sets_after"] == 2
-    assert row["freed_bytes"] == 2048
+    # The whole directory went, so the row says the whole directory's bytes.
+    assert row["freed_bytes"] == row["weight_set"]["bytes"] > 2048
+    assert row["weight_set"]["weight_bytes"] == 2048
     assert row["weight_set"]["attempts"] == ["eval-1"]
+    assert row["took_s"] >= 0
 
 
 def test_a_run_whose_sets_are_all_protected_is_refused_and_told_who_holds_them(tmp_path):
@@ -421,19 +428,36 @@ def test_a_link_inside_the_run_is_refused_by_the_component_check(tmp_path):
     assert reason == "a path component is a symbolic link"
 
 
-def test_a_path_inside_the_shared_object_store_is_refused(tmp_path):
-    """Store payloads are reclaimed by gc, which counts links across runs."""
+def test_the_shared_object_store_is_out_of_reach_by_containment(tmp_path):
+    """Store payloads are reclaimed by gc, which counts links across runs.
+
+    The store is required to live outside any single run directory
+    (``run_config`` refuses a configuration that puts it inside one), so what
+    keeps eviction out of it is containment, and this test names the rule that
+    actually fires. A separate object-store clause read like the protection
+    while never being the one that answered.
+    """
     run = tmp_path / "run"
-    store = run / "artifact_objects"
+    store = tmp_path / "artifact_objects"
     payload = _adapter(store / "objects/abc/payload")
     guard = _guard(run, Journal(), limit=1, object_store=store)
-    assert guard._refuse_eviction(payload) == "the path is inside the shared object store"
+    assert guard._refuse_eviction(payload) == "the path resolves outside this run directory"
     # And a product of the run itself is not refused by any of these rules.
     product = _adapter(run / "heval/frozen_candidates/eval-1/output")
     assert guard._refuse_eviction(product) is None
+    # The boundary says no to the run directory itself, although no census path
+    # is ever that shallow: it is the boundary, so it answers for the root too.
+    outside = "the path resolves outside this run directory"
+    assert guard._refuse_eviction(run) == outside
+
 
 
 def test_a_removal_that_fails_is_recorded_and_does_not_fail_the_run(tmp_path, monkeypatch):
+    """Ceiling two, so giving up the one evictable set would have been enough.
+
+    At a ceiling of one the guard refuses without removing anything -- see
+    ``test_nothing_is_removed_when_removing_everything_would_not_be_enough``.
+    """
     _adapter(tmp_path / "heval/frozen_candidates/eval-1/output")
     _adapter(tmp_path / "heval/frozen_candidates/eval-2/output")
     _broker(tmp_path, scores={"eval-1": 0.1, "eval-2": 0.9})
@@ -445,7 +469,7 @@ def test_a_removal_that_fails_is_recorded_and_does_not_fail_the_run(tmp_path, mo
     monkeypatch.setattr("multivac_rsi.artifacts.remove_tree", refuse)
     journal = Journal()
     with pytest.raises(TaskActionError):
-        _guard(tmp_path, journal, limit=1).check("train.submit")
+        _guard(tmp_path, journal, limit=2).check("train.submit")
     failed = next(r for r in journal.rows if r["event"] == "weight_eviction_failed")
     # OSError(13) is a PermissionError; the row names what was raised.
     assert failed["error"] == "PermissionError"
@@ -491,7 +515,8 @@ def test_an_eviction_that_frees_nothing_says_so(tmp_path):
     row = next(r for r in journal.rows if r["event"] == "weight_set_evicted")
     assert row["weight_set"]["attempts"] == ["eval-1"]
     assert row["freed_bytes"] == 0
-    assert row["weight_set"]["bytes"] == 4096
+    assert row["weight_set"]["weight_bytes"] == 4096
+    assert row["weight_set"]["bytes"] > 4096
     # The run's link is gone; the payload the store holds is untouched.
     assert not (run / "heval/frozen_candidates/eval-1/output").exists()
     assert (shared / "adapter_model.safetensors").is_file()
@@ -508,9 +533,13 @@ def test_a_finished_run_reports_the_weights_it_still_holds(tmp_path):
     _broker(tmp_path, selected_attempt_id="eval-1", scores={"eval-1": 0.4})
     report = _weights_on_disk(tmp_path)
     assert report["weight_sets"] == 2
-    # 8192*2 bytes of base shards plus one 2048-byte adapter, counted once.
-    assert report["bytes"] == 8192 * 2 + 2048
+    # 8192*2 bytes of base shards plus one 2048-byte adapter, counted once --
+    # as ``weight_bytes``, while ``bytes`` is every file in those directories,
+    # which is what removing them would give back.
+    assert sum(one["weight_bytes"] for one in report["sets"]) == 8192 * 2 + 2048
+    assert report["bytes"] > 8192 * 2 + 2048
     assert report["frees_bytes"] == report["bytes"]
+    assert report["stopped_at_depth"] == 0
     kept = {tuple(one["attempts"]): one["protected"] for one in report["sets"]}
     # ``record()`` is the json form, so the protections come back as a list.
     assert kept[("eval-1",)] == ["selected", "best"]
@@ -537,7 +566,9 @@ def test_the_storage_status_counts_a_runs_weight_sets(tmp_path):
     report = status(runs, store)
     rows = {row["run"]: row for row in report["runs"]}
     assert rows["run-a"]["weight_sets"] == 2
-    assert rows["run-a"]["weight_set_bytes"] == 4096 + 4096 * 2
+    # The directories, not only their weight files: the column answers "how
+    # much would this run give back".
+    assert rows["run-a"]["weight_set_bytes"] > 4096 + 4096 * 2
     assert rows["run-b"]["weight_sets"] == 0
 
 
@@ -551,6 +582,235 @@ def test_the_report_separates_the_bytes_held_from_the_bytes_a_delete_frees(tmp_p
     _broker(run, scores={"eval-1": 0.1, "eval-2": 0.9})
     report = _weights_on_disk(run)
     assert report["weight_sets"] == 2
-    assert report["bytes"] == 4096 + 1024
-    # Only the set nothing else links frees anything.
-    assert report["frees_bytes"] == 1024
+    assert report["bytes"] > 4096 + 1024
+    # Only the set nothing else links frees anything -- and only the files that
+    # are not linked elsewhere, which is why this is not the whole directory.
+    assert 1024 <= report["frees_bytes"] < report["bytes"]
+
+# ------------------------------------------- round after round, at the default
+
+
+def _round(run: Path, index: int, *, score: float, created: float, state: str = "completed"):
+    """One finished training round: the job record and the adapter it wrote."""
+    artifact = "art-out%010d" % index
+    _adapter(run / ("artifacts/%s/output" % artifact), size=2048)
+    folder = run / "control/training" / ("round-%d" % index)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "manifest.json").write_text(json.dumps(
+        {"manifest": {"inputs": {"plan.model": {"id": "art-basebasebase", "name": "models--Fixture--Tiny"}}}}),
+        encoding="utf-8")
+    (folder / "state.json").write_text(json.dumps(
+        {"job_id": "round-%d" % index, "state": state,
+         "candidate": {"id": "cand-%d" % index, "kind": "weights", "created_at": created,
+                       "artifacts": [{"id": artifact, "name": "output", "is_dir": True}]}}),
+        encoding="utf-8")
+    return artifact
+
+
+def _rounds(tmp_path, limit=3, count=6, improving=True):
+    """Submit ``count`` rounds in a row through the real guard; report each.
+
+    The shape is the measured one: a base snapshot the run adopted (which the
+    census counts and never deletes), one adapter per round, and a Broker whose
+    scores move. Each row is what the guard saw *before* that round's submit.
+    """
+    run = tmp_path / "run"
+    run.mkdir()
+    _base(run / "artifacts/art-basebasebase/models--Fixture--Tiny", size=8192)
+    journal = Journal()
+    guard = _guard(run, journal, limit=limit)
+    scores: dict = {}
+    rows = []
+    for index in range(1, count + 1):
+        census = weight_sets.census(run)
+        before, evictable = census.count, len(census.evictable)
+        try:
+            guard.check("train.submit")
+            outcome = "admitted"
+        except TaskActionError as refused:
+            rows.append({"round": index, "before": before, "evictable": evictable,
+                         "outcome": "refused", "message": str(refused)})
+            break
+        artifact = _round(run, index, score=0.0, created=1000.0 + index)
+        attempt = "eval-%d" % index
+        scores[attempt] = (0.1 * index) if improving else (1.0 - 0.1 * index)
+        # The Broker's own copy of the candidate it scored, which is how a real
+        # run reaches a frozen attempt: hard-linked, so it is the same set.
+        _link_into(run / ("artifacts/%s/output" % artifact),
+                   run / ("heval/frozen_candidates/%s/output" % attempt))
+        _broker(run, scores=dict(scores))
+        rows.append({"round": index, "before": before, "evictable": evictable,
+                     "outcome": outcome, "after": weight_sets.census(run).count})
+    return run, journal, rows
+
+
+def test_a_run_trains_round_after_round_at_the_default_ceiling(tmp_path):
+    """Six rounds at the default of three, which is what a formal run needs.
+
+    Measured before the superseded-candidate rule, with every candidate
+    protected for ever: the evictable set was empty from the first round and
+    the run was refused at round 3 -- a ceiling of N gave N-1 rounds, every
+    time, and nothing was ever deleted. The ceiling was a wall.
+
+    The base snapshot keeps counting. It is real pressure on the volume, it is
+    what "how many weight sets are on disk at once" means, and with superseded
+    candidates evictable it costs no rounds: what the run holds at a submit is
+    the base, the current best and the newest candidate, and the newest
+    candidate is the one about to be replaced.
+    """
+    _run, journal, rows = _rounds(tmp_path, limit=3, count=6)
+    assert [row["outcome"] for row in rows] == ["admitted"] * 6, rows
+    # Never above the ceiling, and from round three on the guard is really
+    # giving something up rather than finding room for free.
+    assert max(row["after"] for row in rows) <= 3
+    evicted = [r for r in journal.rows if r["event"] == "weight_set_evicted"]
+    assert len(evicted) >= 3
+    assert all(row["weight_sets_after"] <= 2 for row in evicted)
+    # And what it gave up is always a candidate an attempt superseded, never
+    # the base and never the best.
+    for row in evicted:
+        assert row["weight_set"]["kind"] == weight_sets.ADAPTER
+        assert row["weight_set"]["protected"] == []
+
+
+def test_the_best_round_is_kept_however_late_the_run_stops_improving(tmp_path):
+    """Scores falling: round one stays best and the newer candidates go."""
+    run, journal, rows = _rounds(tmp_path, limit=3, count=6, improving=False)
+    assert [row["outcome"] for row in rows] == ["admitted"] * 6, rows
+    assert (run / "heval/frozen_candidates/eval-1/output").is_dir()
+    kept = {tuple(one.attempts) for one in weight_sets.census(run).sets}
+    assert ("eval-1",) in kept
+
+
+def test_a_candidate_a_later_round_superseded_may_be_given_up(tmp_path):
+    """Only the newest job's output is the frontier."""
+    run = tmp_path / "run"
+    run.mkdir()
+    first = _round(run, 1, score=0.1, created=1000.0)
+    second = _round(run, 2, score=0.2, created=2000.0)
+    by_artifact = {tuple(one.paths)[0].parent.name: one for one in weight_sets.census(run).sets}
+    assert by_artifact[first].protected == ()
+    assert by_artifact[first].claimed_by == ("training.manifest",)
+    assert by_artifact[second].protected == ("training_candidate",)
+
+
+def test_job_order_is_the_recorded_time_not_the_job_name(tmp_path):
+    """``round-10`` precedes ``round-2`` in every lexical order."""
+    run = tmp_path / "run"
+    run.mkdir()
+    _round(run, 2, score=0.1, created=1000.0)
+    tenth = _round(run, 10, score=0.2, created=2000.0)
+    frontier = [one for one in weight_sets.census(run).sets if one.protected]
+    assert [tuple(one.paths)[0].parent.name for one in frontier] == [tenth]
+
+
+def test_an_evaluation_with_no_score_yet_keeps_a_superseded_candidate(tmp_path):
+    """Its handoff names the attempt; the attempt is nowhere in its path."""
+    run = tmp_path / "run"
+    run.mkdir()
+    first = _round(run, 1, score=0.1, created=1000.0)
+    _round(run, 2, score=0.2, created=2000.0)
+    handoff = run / "control/training_handoffs/eval-1"
+    handoff.mkdir(parents=True)
+    (handoff / "manifest.json").write_text(json.dumps(
+        {"manifest": {"inputs": {"candidate": {"id": first, "name": "output"}}}}), encoding="utf-8")
+    _broker(run, candidate_evaluations={"eval-1": {"candidate_sha256": "a" * 64}})
+    by_artifact = {tuple(one.paths)[0].parent.name: one for one in weight_sets.census(run).sets}
+    assert by_artifact[first].protected == ("unsettled_evaluation",)
+    assert "broker.candidate" in by_artifact[first].claimed_by
+
+
+def test_a_candidate_the_budget_gave_up_is_named_by_the_resolver(tmp_path):
+    """Not a bare FileNotFoundError on a path the platform removed on purpose."""
+    from multivac_rsi.storage import EVICTION_RECORD, evicted_artifacts
+    run = tmp_path / "run"
+    (run / "control").mkdir(parents=True)
+    (run / EVICTION_RECORD).write_text(json.dumps(
+        {"schema_version": "multivac_rsi.weight_eviction.v1",
+         "paths": ["artifacts/art-000000000001/output"], "artifacts": ["art-000000000001"],
+         "frees_bytes": 4096, "took_s": 0.1}) + "\n", encoding="utf-8")
+    found = evicted_artifacts(run)
+    assert found["art-000000000001"]["frees_bytes"] == 4096
+    assert evicted_artifacts(tmp_path / "nothing-here") == {}
+
+
+# ------------------------------------------- each run gives up only its own
+
+
+def test_a_parent_run_does_not_give_up_a_childs_weight_products(tmp_path):
+    """Counted in the parent's census, removed only by the child's own guard.
+
+    Measured before this: a parent's train.submit removed a child's scored
+    candidate and journalled the eviction in the parent's ledger, so replaying
+    the child's own ledger could not account for the child's own disk. The
+    user's rule is that a run deletes only what it produced, and a child run is
+    another run -- its own records, its own budget, its own result page.
+    """
+    run = tmp_path / "run"
+    child = run / "children/l001-abcdef/run"
+    _adapter(run / "heval/frozen_candidates/eval-1/output")
+    _adapter(child / "heval/frozen_candidates/eval-2/output")
+    _adapter(child / "heval/frozen_candidates/eval-3/output")
+    _broker(run, scores={"eval-1": 0.5})
+    _broker(child, scores={"eval-2": 0.1, "eval-3": 0.9})
+    journal = Journal()
+    assert weight_sets.census(run).count == 3
+    with pytest.raises(TaskActionError) as refused:
+        _guard(run, journal, limit=2).check("train.submit")
+    # Every one of the child's files is still there.
+    assert (child / "heval/frozen_candidates/eval-2/output").is_dir()
+    assert (child / "heval/frozen_candidates/eval-3/output").is_dir()
+    message = str(refused.value)
+    assert "belong to child runs" in message
+    row = next(r for r in journal.rows if r["event"] == "weight_budget_refused")
+    assert row["child_run_sets"] == 2
+    reasons = {r["reason"] for r in journal.rows if r["event"] == "weight_eviction_refused"}
+    assert reasons == {"the path belongs to a child run, which gives up its own products"}
+
+
+def test_nothing_is_removed_when_removing_everything_would_not_be_enough(tmp_path):
+    """An irreversible delete for no gain is worse than an early refusal."""
+    for attempt in ("eval-1", "eval-2", "eval-3", "eval-4"):
+        _adapter(tmp_path / ("heval/frozen_candidates/%s/output" % attempt))
+    _broker(tmp_path, scores={"eval-1": 0.1, "eval-2": 0.9}, selected_attempt_id="eval-2")
+    journal = Journal()
+    with pytest.raises(TaskActionError):
+        _guard(tmp_path, journal, limit=2).check("train.submit")
+    assert weight_sets.census(tmp_path).count == 4
+    assert [r["event"] for r in journal.rows] == ["weight_budget_refused"]
+
+
+def test_a_removal_that_raises_something_other_than_oserror_is_recorded(tmp_path, monkeypatch):
+    """The cleanup path's own escape guard raises ValueError, not OSError."""
+    _adapter(tmp_path / "heval/frozen_candidates/eval-1/output")
+    _adapter(tmp_path / "heval/frozen_candidates/eval-2/output")
+    _broker(tmp_path, scores={"eval-1": 0.1, "eval-2": 0.9})
+
+    def escaped(path):
+        raise ValueError("artifact cleanup path escaped its temporary directory")
+
+    monkeypatch.setattr("multivac_rsi.artifacts.remove_tree", escaped)
+    journal = Journal()
+    with pytest.raises(TaskActionError):
+        _guard(tmp_path, journal, limit=2).check("train.submit")
+    failed = next(r for r in journal.rows if r["event"] == "weight_eviction_failed")
+    assert failed["error"] == "ValueError" and failed["took_s"] >= 0
+
+
+def test_the_census_says_where_its_depth_bound_stopped(tmp_path):
+    """A bound that says nothing hides the shape this budget exists for."""
+    deep = tmp_path / "artifacts/art-000000000001/models--V--N/snapshots/rev1"
+    _adapter(deep)
+    census = weight_sets.census(tmp_path)
+    assert census.count == 0 and census.stopped_at_depth >= 1
+    assert census.summary()["stopped_at_depth"] >= 1
+    _adapter(tmp_path / "artifacts/art-000000000002/output")
+    assert weight_sets.census(tmp_path).count == 1
+
+
+def test_a_run_may_not_be_configured_to_keep_an_unbounded_number(tmp_path):
+    from multivac_rsi.spec import PLATFORM_MAX_CONCURRENT_WEIGHT_SETS
+    assert PLATFORM_MAX_CONCURRENT_WEIGHT_SETS == 16
+    BudgetSpec(wall_s=60, max_concurrent_weight_sets=PLATFORM_MAX_CONCURRENT_WEIGHT_SETS)
+    with pytest.raises(ValueError, match="must be at most 16"):
+        BudgetSpec(wall_s=60, max_concurrent_weight_sets=1000000)
