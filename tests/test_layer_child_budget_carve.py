@@ -57,7 +57,13 @@ CONFIGS = sorted((ROOT / "examples/run_configs").glob("*.json"))
 #: Layered configurations this sweep reaches. Exact, because the universe is the
 #: point: a reader that stops matching must fail here rather than pass by
 #: finding nothing. Change it when a layered configuration is added or removed.
-LAYERED_CONFIGURATIONS = 41
+#:
+#: 49 = the trunk's 41 plus this branch's eight: the four WildClawBench
+#: acceptance rows #15-#18 and the four ``smoke_accept_*`` reductions of them.
+#: All eight meet this sweep's own test -- ``evaluation.plugin == "layer"`` with
+#: ``gpu_s`` in both the child and the parent budget -- so dropping the two
+#: smoke commits at merge leaves 45 here, not 49.
+LAYERED_CONFIGURATIONS = 49
 
 
 #: Layered configurations whose parent serves its own model, so its own GPU
