@@ -1325,7 +1325,24 @@ class PolicyGateway:
                 # not take the lock while a request held it. The overrun is
                 # bounded by the requests already admitted, as it was then.
                 live.service_draining = True
-                live.service_slots.notify_all()
+                # Tell the queue, but do not block for the lock to do it: nine
+                # of this function's ten call sites hold the lease's lifecycle
+                # lock and `_require_ready` does not, and `notify_all` on a
+                # condition whose lock the caller does not hold is a
+                # RuntimeError -- which would reach `ssh_grant` and
+                # `open_ssh_tunnel` (through `_ssh_state`, which yields without
+                # the lock) as an error neither path handles, with the flag
+                # above already set. Blocking here is what this whole branch
+                # stands in for ("a sweep could not take the lock while a
+                # request held it"), so a lock someone else holds means the
+                # queue learns at the next retirement, as it did before this
+                # notify existed. The lock is an RLock, so the nine callers
+                # that hold it re-enter and still wake their waiters.
+                if live.lock.acquire(blocking=False):
+                    try:
+                        live.service_slots.notify_all()
+                    finally:
+                        live.lock.release()
                 return
             self._close_interactive(live)
             usage = None

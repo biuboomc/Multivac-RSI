@@ -683,3 +683,72 @@ def test_a_request_that_ends_in_an_error_leaves_no_slot_and_no_ref_held(gpu_host
     monkeypatch.setattr(driver, '_send_request', lambda path, body=None: dict(REPLY))
     driver.forward_request(payload(2))
     assert not live.service_inflight, 'and the service still admits and retires a request'
+
+
+def test_the_wall_deferral_does_not_need_its_caller_to_hold_the_lease_lock(gpu_host, monkeypatch):
+    """`_enforce_timeout` has callers on both sides of the lease's lock.
+
+    `Condition.notify_all` raises `RuntimeError: cannot notify on un-acquired
+    lock` when the calling thread does not hold the condition's own lock, and
+    this function takes no lock of its own. Nine of its ten call sites arrive
+    holding one -- seven under `with live.lock`, and `sweep` and `state` under
+    `live.lock.acquire(blocking=False)` -- while `_require_ready` arrives
+    without, and through it `ssh_grant` and `open_ssh_tunnel`, whose
+    `_ssh_state` yields without the lifecycle lock when another thread holds it
+    and the lease is RUNNING.
+
+    Telling the queue must not turn those callers' deadline check into an
+    exception their own paths have no handler for: not `LeaseRejected`, not
+    `BackendObservationError`. The flag is set before the notify, so the side
+    effect would land and the caller would get the error anyway.
+
+    The deferral deliberately does not block for the lock -- "a sweep could not
+    take the lock while a request held it" is what this branch is standing in
+    for -- so the notify is attempted without blocking and skipped when someone
+    else holds the lock, which is the behaviour before the notify existed: the
+    queue learns at the next retirement.
+    """
+    _, lease, spec, guard = service(gpu_host)
+    driver = metered(gpu_host, spec, guard)
+    live = gpu_host.gateway._live[lease]
+    entered, hold = threading.Event(), threading.Event()
+
+    def send(path, body=None):
+        entered.set()
+        assert hold.wait(WAIT_S), 'the test never let the in-flight request finish'
+        return dict(REPLY)
+
+    monkeypatch.setattr(driver, '_send_request', send)
+    slots = CountedSlots(live.service_slots)
+    live.service_slots = slots
+    thread, errors = start(lambda: driver.forward_request(payload(1)), 'in-flight')
+    refused = []
+
+    def queued():
+        try:
+            driver.forward_request(payload(2))
+        except DriverServiceUnavailable as error:
+            refused.append(str(error))
+
+    second, second_errors = start(queued, 'queued')
+    try:
+        assert entered.wait(WAIT_S), 'the request reached the upstream'
+        until(lambda: slots.waiting == 1, 'the second request is waiting for the slot')
+        live.ready_deadline = time.monotonic() - 1.0
+        # No lock held here, which is the whole point of the clause.
+        gpu_host.gateway._enforce_timeout(live)
+        assert live.service_draining, 'the wall still stops the service admitting'
+        assert not live.rec.state.terminal, 'and the lease is not torn down under the request'
+        # And the queue is told even from here: a waiter sits inside
+        # ``wait()``, which holds no lock, so the non-blocking acquire gets it.
+        second.join(WAIT_S / 3)
+        assert not second.is_alive(), (
+            'the queued request is still waiting: the deferral set the flag but nothing '
+            'woke the queue, so its refusal waits for the request in flight')
+        assert refused, second_errors or 'the queued request was not refused at all'
+    finally:
+        hold.set()
+        thread.join(WAIT_S)
+        second.join(WAIT_S)
+    assert not errors, errors
+    assert not second_errors, second_errors
