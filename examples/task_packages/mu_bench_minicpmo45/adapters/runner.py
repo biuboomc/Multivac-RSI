@@ -109,7 +109,7 @@ def load_bridge(path):
     return module
 
 
-def stage_tool_protocol(candidate, options, scratch, mask_paths):
+def stage_tool_protocol(candidate, options, scratch, mask_paths, override=None):
     """Put exactly one tool protocol module where the episodes will load it.
 
     The candidate's own ``harness/tool_protocol.py`` if the artifact carries
@@ -117,12 +117,26 @@ def stage_tool_protocol(candidate, options, scratch, mask_paths):
     loader, the same static gate and the same side process, so the original
     arm and a submitted arm differ in which file was staged and in nothing
     else, the cost of the process boundary included.
+
+    ``override`` is the target's ``tool_protocol``, which is how a run reads
+    the two surfaces apart. One attempt changes data, weights and the tool
+    protocol together, so an arm measured against the pristine arm says only
+    that something helped. ``package_default`` measures the same submitted
+    weights with the package's own protocol, and the difference between that
+    and the submitted arm is the protocol's own contribution. ``candidate``
+    says the arm is about a submitted protocol and refuses an artifact that
+    carries none, rather than silently measuring the default twice.
     """
+    if override not in (None, "candidate", "package_default"):
+        raise ValueError("target tool_protocol is 'candidate', 'package_default' or unset")
     bridge = load_bridge(options["candidate_bridge"])
     submitted = Path(candidate) / bridge.CANDIDATE_RELATIVE_PATH
-    from_candidate = submitted.is_file() and not submitted.is_symlink()
-    if submitted.exists() and not from_candidate:
+    carried = submitted.is_file() and not submitted.is_symlink()
+    if submitted.exists() and not carried:
         raise ValueError("a submitted tool protocol must be a regular file")
+    if override == "candidate" and not carried:
+        raise ValueError("this arm measures a submitted tool protocol and the artifact carries none")
+    from_candidate = carried and override != "package_default"
     source = submitted if from_candidate else Path(options["tool_protocol_default"])
     # Refused, not scored zero: a module outside the declared surface is a
     # submission the contract does not accept, which is a different fact from
@@ -138,6 +152,8 @@ def stage_tool_protocol(candidate, options, scratch, mask_paths):
             "sandbox": root / "sessions", "mask_paths": [str(p) for p in mask_paths],
             "require_mask": options.get("require_mount_mask", True),
             "from_candidate": from_candidate, "module_sha256": sha(module),
+            "source": "candidate" if from_candidate else "package_default",
+            "override": override,
             "errors": root / "failures.jsonl"}
 
 
@@ -393,7 +409,8 @@ def evaluate(candidate, target, run_dir):
     # scored evidence. They exist before it starts so they can be covered.
     episodes = run_dir / "episodes"
     episodes.mkdir(parents=True, exist_ok=True)
-    harness = stage_tool_protocol(candidate, options, scratch, (source, episodes))
+    harness = stage_tool_protocol(candidate, options, scratch, (source, episodes),
+                                  target.get("tool_protocol"))
     private = scratch / "private-services"
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -466,6 +483,7 @@ def evaluate(candidate, target, run_dir):
                                 "mount_mask_required": harness["require_mask"],
                                 "module_sha256": harness["module_sha256"],
                                 "from_candidate": harness["from_candidate"],
+                                "source": harness["source"], "override": harness["override"],
                                 "masked_paths": harness["mask_paths"],
                                 "failed_cases": sorted(failures)},
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
@@ -483,8 +501,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     target = read(args.target)
     metrics = evaluate(args.candidate, target, args.run_dir)
+    # Which harness produced this number. The evaluator fingerprint cannot say
+    # it (one prepared protocol serves every arm) and the candidate digest
+    # cannot either (an arm may measure a submitted checkpoint with the
+    # package's own protocol), so the receipt says it in its own field.
+    protocol = read(args.run_dir / "protocol_receipt.json")["tool_protocol"]
     write(args.receipt, {"metrics": metrics, "evaluator_fingerprint": target["evaluator_runtime"]["fingerprint"],
-                         "model_fingerprint": target["execution_context"]["candidate_sha256"]})
+                         "model_fingerprint": target["execution_context"]["candidate_sha256"],
+                         "tool_protocol_sha256": protocol["module_sha256"],
+                         "tool_protocol_source": protocol["source"]})
 
 
 if __name__ == "__main__":

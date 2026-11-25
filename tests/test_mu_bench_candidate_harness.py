@@ -395,3 +395,50 @@ def test_a_failure_nobody_can_charge_to_a_case_is_refused(tmp_path):
     with pytest.raises(ValueError, match="could not be charged to a case"):
         runner.candidate_failures(path)
     assert runner.candidate_failures(tmp_path / "absent.jsonl") == {}
+
+
+# ------------------------------------------- reading the two surfaces apart
+def staged(tmp_path, carried=True, override=None):
+    """Stage a tool protocol the way the lease does, and say which one it got."""
+    runner = module("runner")
+    adapters = PACKAGE / "adapters"
+    candidate = tmp_path / "artifact"
+    if carried:
+        (candidate / "harness").mkdir(parents=True)
+        (candidate / "harness/tool_protocol.py").write_text(
+            DEFAULT.read_text(encoding="utf-8") + "\n# submitted\n", encoding="utf-8")
+    else:
+        candidate.mkdir(parents=True)
+    options = {"candidate_bridge": str(adapters / "candidate_bridge.py"),
+               "candidate_sidecar": str(adapters / "candidate_sidecar.py"),
+               "tool_protocol_default": str(adapters / "tool_protocol_default.py")}
+    scratch = tmp_path / ("scratch-%s-%s" % (carried, override))
+    scratch.mkdir()
+    return runner.stage_tool_protocol(candidate, options, scratch, (tmp_path,), override)
+
+
+def test_an_arm_takes_the_submitted_protocol_by_default(tmp_path):
+    assert staged(tmp_path)["source"] == "candidate"
+
+
+def test_an_arm_may_measure_the_submitted_weights_with_the_package_protocol(tmp_path):
+    """The third reading: this one minus the pristine arm is the weights' own."""
+    harness = staged(tmp_path, override="package_default")
+    assert harness["source"] == "package_default"
+    assert harness["module_sha256"] == module("runner").sha(DEFAULT)
+
+
+def test_an_attempt_that_submitted_no_protocol_gets_the_package_one(tmp_path):
+    assert staged(tmp_path, carried=False)["source"] == "package_default"
+
+
+def test_an_arm_about_a_submitted_protocol_refuses_an_artifact_without_one(tmp_path):
+    """Rather than quietly measure the default twice and call them two arms."""
+    with pytest.raises(ValueError, match="carries none"):
+        staged(tmp_path, carried=False, override="candidate")
+
+
+def test_an_unknown_override_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="'candidate', 'package_default' or unset"):
+        staged(tmp_path, override="whatever")
+

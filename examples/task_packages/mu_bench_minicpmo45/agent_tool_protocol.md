@@ -98,6 +98,23 @@ denominator it is measured over. If every case of a track fails this way, the
 evaluation is reported as **failed**, not as a zero: a track that never ran is
 not a track that scored nothing.
 
+## Reading the two surfaces apart
+
+An attempt changes data, weights and this protocol together, so an arm measured
+against the pristine arm says that something helped and not what. A run
+therefore measures a third reading: the same submitted weights with the
+package's own protocol, declared as `tool_protocol: "package_default"` on a
+report target. The submitted arm minus that one is this protocol's own
+contribution; that one minus the pristine arm is the weights'. It is a report
+target rather than a fourth arm because selection must not read it, and because
+the platform's arms name a fixed artifact, which an arm mixing one artifact's
+weights with another's protocol is not.
+
+The evaluation receipt carries `tool_protocol_source` and
+`tool_protocol_sha256` beside the candidate digest, because neither the
+evaluator fingerprint nor the candidate digest can say which protocol produced
+a number when an arm overrides it.
+
 ## The default is a candidate
 
 `adapters/tool_protocol_default.py` is the package's own implementation of
