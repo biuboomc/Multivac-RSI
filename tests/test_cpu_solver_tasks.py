@@ -27,7 +27,21 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / "examples/task_packages"
 # One built image each; the Few Shots tasks are ten problems that share one image.
 SOLVER_TASKS = ("roadef2020_rte_maintenance", "epfl_lut6_synthesis", "roadef2026_segment_routing",
+                # The same benchmark, the same frozen source, checker and
+                # baseline, scored by its worst instance instead of the mean
+                # relative gap. It is a package of its own because the scored
+                # metric is what the Agent is told it is measured by
+                # (``initialization``: the inventory carries
+                # ``evaluation_goals``, which comes from the package), and the
+                # last assertion below is the check that the two agree.
+                "roadef2026_segment_routing_worst",
                 "miplib2017_primal", "iea37_wind_layout")
+#: Packages that score the same benchmark and therefore share its built image
+#: and its frozen source. One entry per such group.
+SHARED_BENCHMARK_IMAGES = (("roadef2026_segment_routing", "roadef2026_segment_routing_worst"),)
+#: The benchmarks behind ``SOLVER_TASKS``: one built image and one Dockerfile each.
+BENCHMARKS = tuple(task for task in SOLVER_TASKS
+                   if not any(task in group[1:] for group in SHARED_BENCHMARK_IMAGES))
 FEWSHOTS_TASKS = ("fewshots_p001_kissing_number_11d",
                   "fewshots_p002_matrix_multiplication_5x5",
                   "fewshots_p003_ramsey_r46",
@@ -352,12 +366,22 @@ def test_task_images_derive_from_the_pinned_runner():
         assert "ARG BASE\nFROM ${BASE}" in text and "USER root" in text
     names = {path.stem for path in (ROOT / "docker/cpu_tasks").glob("*.Dockerfile")}
     configs = {task: example(ROOT / "examples/run_configs" / (task + "_configured.json")) for task in TASKS}
-    # One Dockerfile per solver task, plus the one the ten Few Shots tasks share.
-    assert len(names) == len(SOLVER_TASKS) + 1
+    # One Dockerfile per *benchmark*, plus the one the ten Few Shots tasks
+    # share. Not one per task: two packages scoring the same benchmark by
+    # different objectives share its image, because what an image carries is
+    # the solver runtime and the checker's dependencies, and those are the
+    # benchmark's. roadef2026_segment_routing_worst is the first such pair,
+    # and it names the same digest as its sibling -- which the image set below
+    # is what pins, instead of a count that read a shared image as a missing one.
+    assert len(names) == len(BENCHMARKS) + 1
     images = {task: config["task_setup"]["options"]["evaluation"]["options"]["image"]
               for task, config in configs.items()}
-    # Each solver task has its own built image; the Few Shots tasks all run the same one.
-    assert len({images[task] for task in SOLVER_TASKS}) == len(SOLVER_TASKS)
+    # One built image per benchmark; the Few Shots tasks all run the same one.
+    assert len({images[task] for task in SOLVER_TASKS}) == len(BENCHMARKS)
+    for group in SHARED_BENCHMARK_IMAGES:
+        assert len({images[task] for task in group}) == 1, (
+            "these packages score the same benchmark, so they run the same built image: "
+            + ", ".join(group))
     assert len({images[task] for task in FEWSHOTS_TASKS}) == 1
     assert not {images[task] for task in FEWSHOTS_TASKS} & {images[task] for task in SOLVER_TASKS}
     # Every image is pinned by digest and shared by the Agent worker and its worker leases.

@@ -50,6 +50,20 @@ from multivac_rsi import outcome_classes
 NAME = "solver_checker"
 SCORES = ("relative_gap", "primal_gap", "ratio", "objective")
 FEASIBLE_RATE = "feasible_rate"
+#: How a split's instance scores become the one number a target reports.
+#:
+#: ``mean`` is what this plugin did and still does by default -- a split's
+#: score is the average over its instances, and an instance that no attempt
+#: improves is averaged away with the rest. ``max`` reports the worst instance
+#: instead, which is a different statement about what the task is: that the
+#: result is only as good as its hardest case. It is the ROADEF/EURO 2026
+#: T-ASR objective read as a worst case ("the worst link's utilisation"),
+#: which is why it exists.
+#:
+#: Both are oriented the same way as the score they aggregate -- every score
+#: mode here is already "lower is better" -- so ``max`` is the worst instance
+#: under either ``metric.objective``.
+AGGREGATES = ("mean", "max")
 # A split of one instance also reports what was measured and what it is
 # measured against, in the problem's own unit. A gap alone reads as a ceiling
 # once it reaches zero, which is where several open-problem runs stopped.
@@ -244,6 +258,49 @@ def extra_metrics(protocol, split):
     if protocol["metric"]["score"] == "objective":
         return ()
     return (MEASURED, RECORD) if len(protocol["splits"].get(split) or ()) == 1 else ()
+
+
+def aggregate_of(metric) -> str:
+    """How ``metric`` turns per-instance scores into one number.
+
+    Absent means ``mean``, because that is what every protocol frozen before
+    this key existed did, and a protocol that does not declare the key does not
+    carry it -- so those protocols' evaluator fingerprints are unchanged.
+    """
+    how = metric.get("aggregate", "mean")
+    if how not in AGGREGATES:
+        raise SolverCheckerError("metric.aggregate is one of " + ", ".join(AGGREGATES))
+    return how
+
+
+def aggregate_scores(scores, metric) -> float:
+    """One number for a split, by ``metric.aggregate``."""
+    values = list(scores)
+    if not values:
+        raise SolverCheckerError("a split with no instances has no score")
+    return max(values) if aggregate_of(metric) == "max" else sum(values) / len(values)
+
+
+def reported_metrics(protocol) -> tuple[dict, ...]:
+    """The metrics a target reports beside ``feasible_rate``: the scored one, then the rest.
+
+    Each entry of ``also`` is the scored metric with its own fields over it, so
+    a second metric says only what differs from the first -- usually its own
+    ``score`` mode -- and inherits the objective, the penalty and the scale
+    floor rather than restating them. Reported, never optimised: the gate, the
+    stop threshold and the selection all read the first.
+
+    The one field that is **not** inherited is the aggregate: an entry that
+    does not state one is a mean, as every metric here was before the key
+    existed. Inheriting it instead would make a reported metric's aggregate
+    depend on the scored metric's, so ``{"score": "relative_gap"}`` under a
+    worst-case score would be the worst instance's gap while reading as the
+    mean gap -- and the front end validates these entries against a default of
+    ``mean``, so the two halves would also disagree.
+    """
+    primary = dict(protocol["metric"])
+    extra = protocol.get("also") or ()
+    return (primary, *({**primary, "aggregate": "mean", **dict(item)} for item in extra))
 
 
 def instance_score(result, reference, metric):
@@ -520,8 +577,18 @@ class SolverCheckerRunner:
                          "outcome": outcomes[name]}
                   for name in ids}
         (run_dir / "private_instance_results.json").write_text(json.dumps(detail, indent=2) + "\n", encoding="utf-8")
-        metrics = {metric["id"]: sum(scores.values()) / len(ids),
+        # The scored metric first, then the ones this protocol also reports --
+        # each over its own per-instance scores, each by its own aggregate. The
+        # scored one is computed from ``scores`` above rather than again, so the
+        # number in the receipt and the numbers in
+        # ``private_instance_results.json`` cannot come apart.
+        metrics = {metric["id"]: aggregate_scores(scores.values(), metric),
                    FEASIBLE_RATE: sum(r.get("feasible") is True for r in results.values()) / len(ids)}
+        for declared in reported_metrics(self.protocol)[1:]:
+            also = (scores if declared["score"] == metric["score"]
+                    and declared.get("infeasible_score") == metric.get("infeasible_score")
+                    else {name: instance_score(results[name], references[name], declared) for name in ids})
+            metrics[declared["id"]] = aggregate_scores(also.values(), declared)
         if len(ids) == 1 and metric["score"] != "objective":
             objective = results[ids[0]].get("objective")
             if (isinstance(objective, (int, float)) and not isinstance(objective, bool)
@@ -568,11 +635,14 @@ class SolverCheckerAdapter:
         if target.get("split") not in self.protocol["splits"]:
             raise SolverCheckerError("evaluation requires one frozen Host split")
         names = [m.get("id") if isinstance(m, dict) else None for m in target.get("metrics", ())]
-        scored = [self.protocol["metric"]["id"], FEASIBLE_RATE]
+        scored = [self.protocol["metric"]["id"], FEASIBLE_RATE,
+                  *(item["id"] for item in reported_metrics(self.protocol)[1:])]
         # A one-instance gap score reports its measurement and record after the scored two.
         reported = scored + list(extra_metrics(self.protocol, target.get("split")))
         if names not in (scored, reported):
-            raise SolverCheckerError("solver-checker reports the configured score, then feasible_rate")
+            raise SolverCheckerError(
+                "solver-checker reports the configured score, then feasible_rate, then every metric "
+                "the protocol also reports, in that order: " + ", ".join(scored))
         feedback = target.get("feedback", "aggregate")
         if feedback not in FEEDBACK_MODES:
             raise SolverCheckerError("solver-checker supports " + ", ".join(FEEDBACK_MODES)
@@ -609,7 +679,8 @@ class SolverCheckerAdapter:
             raw = dict(self.runner(Path(candidate), split=target["split"], run_dir=run_dir))
         except BackendError as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=True) from error
-        names = (protocol["metric"]["id"], FEASIBLE_RATE)
+        names = (protocol["metric"]["id"], FEASIBLE_RATE,
+                 *(item["id"] for item in reported_metrics(protocol)[1:]))
         # A one-instance gap score may also report the measurement and its record.
         allowed = {*names, *extra_metrics(protocol, target["split"])}
         metrics = raw.get("metrics")

@@ -310,6 +310,130 @@ def test_a_many_instance_split_keeps_reporting_the_gap_alone(tmp_path):
     evaluation.close(None)
 
 
+#: The worst-instance protocol of ``roadef2026_segment_routing_worst``, in the
+#: toy task's terms: the problem's own figure, the worst instance of the split,
+#: and the mean of the same figures reported beside it and never optimised.
+WORST = {"id": "worst_instance", "objective": "minimize", "score": "objective",
+         "infeasible_score": 20.0, "aggregate": "max"}
+ALSO_MEAN = [{"id": "mean_instance", "score": "objective", "aggregate": "mean"}]
+
+
+def test_a_protocol_that_declares_no_aggregate_does_not_carry_the_key(tmp_path):
+    """Which is why every protocol frozen before this key existed keeps its fingerprint.
+
+    The evaluator fingerprint is a digest of the protocol dict, so a key that
+    appears with its default value would move the fingerprint of nine shipped
+    packages and refuse every run resumed against one.
+    """
+    evaluation = plugin(tmp_path)
+    bound(tmp_path, evaluation)
+    try:
+        assert "aggregate" not in evaluation.protocol["metric"]
+        assert "also" not in evaluation.protocol
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_the_worst_instance_aggregate_reports_the_worst_and_not_the_mean(tmp_path):
+    """Validation is two instances; ``first`` is optimal on one and not the other.
+
+    The mean averages that away -- which is the whole reason this aggregate
+    exists -- so the two numbers are different numbers on the same results, and
+    the worst one is the one the gate reads.
+    """
+    evaluation = plugin(tmp_path, metric=dict(WORST), also=list(ALSO_MEAN))
+    target, facts, _, registry = bound(tmp_path, evaluation)
+    try:
+        assert [m["id"] for m in target["metrics"]] == ["worst_instance", "feasible_rate",
+                                                        "mean_instance"]
+        assert facts["metrics"] == ["worst_instance", "feasible_rate", "mean_instance"]
+        assert facts["primary_metric"] == "worst_instance" and facts["aggregate"] == "max"
+        metrics, detail = _evaluate(tmp_path, evaluation, registry, target, FIRST, "worst")
+        objectives = sorted(detail[name]["objective"] for name in detail)
+        assert objectives == [2, 4], "index order needs four items on b and is optimal on c"
+        assert metrics == {"worst_instance": 4.0, "mean_instance": 3.0, "feasible_rate": 1.0}
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_one_unanswered_instance_makes_the_whole_attempt_the_worst_it_can_be(tmp_path):
+    """What ``max`` and the penalty say together, and the reason to say it.
+
+    A worst-case objective that let an infeasible instance be averaged away
+    would be answering a different question than the one it was configured for.
+    """
+    evaluation = plugin(tmp_path, metric=dict(WORST), also=list(ALSO_MEAN),
+                        solver={"argv": ["python3", "{solver}/solve.py", "{instance}", "{output}"],
+                                "time_limit_s": 1, "grace_s": 1, "output": "picked.json"})
+    target, _, _, registry = bound(tmp_path, evaluation)
+    program = ('import json, sys, time\nname = sys.argv[1].rstrip("/").split("/")[-1]\n'
+               'time.sleep(5) if name == "b" else json.dump([0, 1], open(sys.argv[2], "w"))\n')
+    try:
+        metrics, detail = _evaluate(tmp_path, evaluation, registry, target, program, "timeout")
+        assert detail["b"]["reason"] == "timeout" and detail["c"]["feasible"] is True
+        assert metrics["worst_instance"] == 20.0, "the penalty, which is worse than any answer"
+        assert metrics["mean_instance"] == 11.0 and metrics["feasible_rate"] == 0.5
+    finally:
+        evaluation.close(None)
+
+
+@pytest.mark.parametrize("changes,message", [
+    ({"metric": {**WORST, "aggregate": "median"}}, "metric.aggregate is one of"),
+    ({"metric": dict(WORST), "also": [{"id": "worst_instance", "score": "objective"}]},
+     "distinct from the scored metric"),
+    ({"metric": dict(WORST), "also": [{"id": "feasible_rate", "score": "objective"}]},
+     "distinct from the scored metric"),
+    ({"metric": dict(WORST), "also": [{"id": "x", "score": "objective"},
+                                      {"id": "x", "score": "relative_gap"}]},
+     "from each other"),
+    ({"metric": dict(WORST), "also": [{"id": "x", "score": "nonsense"}]}, "also\\[\\].score is one of"),
+    ({"metric": dict(WORST), "also": [{"id": "x", "score": "objective", "aggregate": "p95"}]},
+     "also\\[\\].aggregate is one of"),
+    ({"metric": dict(WORST), "also": [{"score": "objective"}]}, "also"),
+])
+def test_a_second_metric_that_shadows_or_misnames_itself_is_refused(tmp_path, changes, message):
+    with pytest.raises(ValueError, match=message):
+        plugin(tmp_path, **changes)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_a_second_metric_may_score_differently_from_the_one_that_is_optimised(tmp_path):
+    """``also`` inherits the scored metric and states only what differs.
+
+    Here the reported one is the old mean relative gap over the same results,
+    which is how one line can be read in another's terms without the gate ever
+    reading it. It states no aggregate and is a mean, not the worst case it
+    would inherit: the entry reads ``mean_gap`` and that is what it is.
+    """
+    evaluation = plugin(tmp_path, metric=dict(WORST),
+                        also=[{"id": "mean_gap", "score": "relative_gap", "infeasible_score": 1.0}])
+    target, _, _, registry = bound(tmp_path, evaluation)
+    try:
+        metrics, _ = _evaluate(tmp_path, evaluation, registry, target, FIRST, "mixed")
+        # The same numbers the mean-gap protocol reports for this candidate.
+        assert metrics == {"worst_instance": 4.0, "mean_gap": pytest.approx(0.5),
+                           "feasible_rate": 1.0}
+    finally:
+        evaluation.close(None)
+
+
+def test_a_target_that_leaves_out_a_reported_metric_is_refused(tmp_path):
+    """The adapter is held to the metric list its protocol declares, in order."""
+    evaluation = plugin(tmp_path, metric=dict(WORST), also=list(ALSO_MEAN))
+    target, _, _, _ = bound(tmp_path, evaluation)
+    from multivac_rsi_evals_solvers.solver_checker_backend import SolverCheckerAdapter, SolverCheckerError
+    checker = SolverCheckerAdapter(None, evaluation.protocol, evaluation.fingerprint)
+    try:
+        checker.validate_target(target)
+        thinner = {**target, "metrics": [m for m in target["metrics"] if m["id"] != "mean_instance"]}
+        with pytest.raises(SolverCheckerError, match="then every metric the protocol also reports"):
+            checker.validate_target(thinner)
+    finally:
+        evaluation.close(None)
+
+
 def test_a_wrong_contract_is_rejected(tmp_path):
     """``{"split": "dev"}`` used to be in this list, as a stand-in for "a split
     the Host never froze". Every split is frozen now, so an unknown split is

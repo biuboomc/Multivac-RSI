@@ -37,7 +37,7 @@ import shutil
 _SOLVER_FIELDS = {"argv", "time_limit_s", "grace_s", "overrun_s", "setup_s", "output", "cpu", "mem_gb", "disk_gb",
                   "threads"}
 _CHECKER_FIELDS = {"argv", "timeout_s", "setup_s", "cpu", "mem_gb", "disk_gb", "threads"}
-_METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor"}
+_METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor", "aggregate"}
 #: The ``task_spec.json`` ``extra`` key under which a task package declares what
 #: identifies one of its instances (:func:`fingerprint_declaration`).
 FINGERPRINT_DECLARATION = "instance_fingerprints"
@@ -268,8 +268,8 @@ class SolverCheckerEvaluation:
                  feedback_split="validation", final_split="test", agent_split="dev", suite="solver task",
                  candidate_kind="solver_program", entrypoint="run.sh", require_offline=True, checksums=None,
                  shards=1, max_candidate_mb=64, max_output_mb=512, ready_timeout_s=7200, max_evaluator_leases=400,
-                 checker_only=(), feedback_detail="measure"):
-        from multivac_rsi_evals_solvers.solver_checker_backend import FEEDBACK_DETAILS, SCORES, _ID
+                 checker_only=(), feedback_detail="measure", also=()):
+        from multivac_rsi_evals_solvers.solver_checker_backend import AGGREGATES, FEEDBACK_DETAILS, SCORES, _ID
         self.compute_config, self.image, self.source = evaluator_compute, image, source
         self.reference_id, self.suite = reference_id, suite
         self.paths = {"instances": instances_dir, "checker": checker_dir, "references": references}
@@ -314,6 +314,30 @@ class SolverCheckerEvaluation:
             raise ValueError("ratio scores need a minimized objective; use relative_gap otherwise")
         if not _ID.fullmatch(str(self.metric["id"])) or self.metric["id"] == "feasible_rate":
             raise ValueError("metric.id must be a safe name other than feasible_rate")
+        if self.metric.get("aggregate", "mean") not in AGGREGATES:
+            raise ValueError("metric.aggregate is one of " + ", ".join(AGGREGATES))
+        # Metrics this target also reports and never optimises. Each is the
+        # scored metric with its own fields over it, so one says only what
+        # differs -- its ``score`` mode, its ``aggregate`` -- and inherits the
+        # objective, the penalty and the scale floor. The point of having them
+        # is a worst-case score: with ``aggregate: max`` the scored number says
+        # nothing about the instances that are not the worst, and an algorithm
+        # (or a person deciding when to stop a run) needs the level beside the
+        # worst case to tell "everything improved" from "one case moved".
+        self.also = tuple(dict(item) for item in (also or ()))
+        seen = {self.metric["id"], "feasible_rate"}
+        for item in self.also:
+            entry = _require(item, _METRIC_FIELDS, {"id", "score"}, "also")
+            if not _ID.fullmatch(str(entry["id"])) or entry["id"] in seen:
+                raise ValueError("every also[].id must be a safe name, distinct from the scored "
+                                 "metric, from feasible_rate and from each other")
+            seen.add(entry["id"])
+            if entry["score"] not in SCORES:
+                raise ValueError("also[].score is one of " + ", ".join(SCORES))
+            if entry.get("aggregate", "mean") not in AGGREGATES:
+                raise ValueError("also[].aggregate is one of " + ", ".join(AGGREGATES))
+            if entry.get("objective", self.metric["objective"]) not in {"minimize", "maximize"}:
+                raise ValueError("also[].objective is minimize or maximize")
         self.candidate_kind, self.entrypoint = candidate_kind, entrypoint
         self.require_offline = require_offline
         self.limits = {"max_candidate_bytes": int(max_candidate_mb) << 20, "max_output_bytes": int(max_output_mb) << 20,
@@ -514,6 +538,7 @@ class SolverCheckerEvaluation:
             "source_pin": {k: v for k, v in context.source_pins.get(self.source, {}).items() if k != "path"},
             "shards": self.shards,
             # Only when declared, so a protocol that declares none keeps its fingerprint.
+            **({"also": [dict(item) for item in self.also]} if self.also else {}),
             **({"checker_only": list(self.checker_only)} if self.checker_only else {}),
             **({"feedback_detail": self.feedback_detail} if self.feedback_detail != "measure" else {}),
             **{k: v for k, v in self.limits.items() if k != "max_evaluator_leases"}}
@@ -523,6 +548,12 @@ class SolverCheckerEvaluation:
         metric = {"id": self.metric["id"], "direction": "minimize", "public": disclosed}
         return {**self.evaluation_fields(), "suite": self.suite, "split": self.split_names["feedback"],
                 "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
+                            # The scored metric is first, and the broker reads the
+                            # first public goal as the primary one: the stop
+                            # threshold, ``improved`` and the selection are all
+                            # that one. These are reported beside it.
+                            *({"id": item["id"], "direction": "minimize", "public": disclosed}
+                              for item in self.also),
                             # Reported, never optimised: the Agent reads its own number and the record.
                             # An objective score is already that number and names no record.
                             *({"id": name, "direction": self.metric["objective"], "public": disclosed}
@@ -556,7 +587,9 @@ class SolverCheckerEvaluation:
         (context.private_dir / "solver_checker_protocol.json").write_text(json.dumps(self.protocol, indent=2) + "\n")
         self._record_instance_fingerprints(context)
         solver = self.solver
-        return {"metrics": [self.metric["id"], "feasible_rate"], "primary_metric": self.metric["id"],
+        return {"metrics": [self.metric["id"], "feasible_rate", *(item["id"] for item in self.also)],
+                "primary_metric": self.metric["id"],
+                "aggregate": self.metric.get("aggregate", "mean"),
                 "baseline_reference": self.reference_id, "candidate_kind": self.candidate_kind,
                 "solver_entrypoint": self.entrypoint, "solver_argv": solver["argv"], "solver_output": solver["output"],
                 "time_limit_s": solver["time_limit_s"], "timeout_after_s": solver["time_limit_s"] + solver["overrun_s"],

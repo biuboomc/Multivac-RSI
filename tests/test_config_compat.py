@@ -352,3 +352,94 @@ def test_no_colour_safety_session_lease_expires_before_the_loop_can_end_graceful
             + " s + grace, before the run's wall of " + str(wall)
             + " s that the loop's deadline is measured against")
     assert len(seen) == 12, seen
+
+
+#: Evaluation leases **per attempt** as the three finished TASR26 formal runs
+#: spent them: 260, 264 and 264 lease rows in each run's
+#: ``evaluator_host/ledger.jsonl`` over 33 evaluations (30 attempts, one
+#: reference, two final candidates). Four shards, one solver lease and one
+#: checker lease each. A measurement of those runs, not a property of the task:
+#: a different ``shards`` moves it, and then this has to be measured again.
+TASR26_EVAL_LEASES_PER_ATTEMPT = 8
+#: The reference evaluation and the two final passes, in leases.
+TASR26_EVAL_LEASES_FIXED = 24
+#: Seconds per attempt, measured on ``tasr26acc01-20261124a``: the median gap
+#: between its 30 ``eval_started`` events (its last twenty gaps were 19-23
+#: minutes, of which about 14 are the evaluation itself).
+TASR26_SECONDS_PER_ATTEMPT = 1284
+#: How many attempts each worst-instance configuration's evaluator scope has to
+#: pay for. **Neither number is a stop.** That line ends at its score threshold
+#: or when an operator closes its research; the one ending that arrives on its
+#: own is the session clock, so the formal run's figure is derived from that
+#: clock below rather than chosen, and the leases are sized past it -- the
+#: evaluator scope must never be the first bound the run meets. The smoke's is
+#: its ``min_attempts``, because its threshold is met by its first attempt.
+TASR26_ATTEMPTS_PAID_FOR = {
+    "accept_19_tasr26_layer3_deepseek_dsh.json": 2018,
+    "smoke_accept_19_tasr26_layer3_deepseek_dsh.json": 6,
+}
+
+
+def _lower_evaluation(config: dict) -> dict:
+    """The base run's evaluation options, wherever this configuration keeps them.
+
+    A stack states them in the layer plugin's ``base_patch``; a base run states
+    them itself. Both are read, because the ceiling that matters is the one the
+    run that evaluates will have.
+    """
+    options = config.get("task_setup", {}).get("options", {})
+    evaluation = options.get("evaluation", {})
+    if evaluation.get("plugin") != "layer":
+        return dict(evaluation.get("options") or {})
+    for item in evaluation.get("options", {}).get("base_patch", ()):
+        if isinstance(item, dict):
+            lower = item.get("task_setup", {}).get("options", {}).get("evaluation", {})
+            if lower.get("options"):
+                return dict(lower["options"])
+    return {}
+
+
+def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make():
+    """A run with no attempt limit still has to be able to pay for its attempts.
+
+    Every other bound on that line was raised deliberately and written down;
+    this is the one that would otherwise run out in silence hours in, which is
+    what the sibling colour-safety guard exists for. The attempt count is not a
+    configured limit here, so it is derived from the session clock -- and the
+    derivation is asserted too, so the figure in the table above cannot drift
+    away from the configuration it describes.
+    """
+    configs = sorted(set((ROOT / "examples/run_configs").glob("accept_*tasr26_layer3*.json"))
+                     | set((ROOT / "examples/run_configs").glob("smoke_accept_*tasr26_layer3*.json"))
+                     | set((ROOT / "examples/run_configs").glob("roadef2026_segment_routing_worst*.json")))
+    seen = {}
+    for path in configs:
+        config = json.loads(path.read_text(encoding="utf-8"))
+        evaluation = _lower_evaluation(config)
+        assert evaluation, path.name + " declares no evaluation options to read a ceiling from"
+        attempts = TASR26_ATTEMPTS_PAID_FOR.get(path.name)
+        if attempts is None:
+            assert path.name == "roadef2026_segment_routing_worst_configured.json", (
+                path.name + " is a configuration of the worst-instance TASR26 line whose attempt "
+                "count nobody wrote down; work out what it may make and add it to "
+                "TASR26_ATTEMPTS_PAID_FOR rather than letting this guard skip it")
+            continue              # the base run as shipped: driven by a stack, which carries the stop
+        ceiling = evaluation.get("max_evaluator_leases", solver_checker_default_evaluator_leases())
+        need = attempts * TASR26_EVAL_LEASES_PER_ATTEMPT + TASR26_EVAL_LEASES_FIXED
+        seen[path.name] = (attempts, need, ceiling)
+        assert ceiling >= need, (
+            path.name + ": the evaluator scope is capped at " + str(ceiling) + " leases and "
+            + str(attempts) + " attempts need " + str(need) + ", so the leases would end the run")
+        stack = config["task_setup"]["options"]["evaluation"]["options"]
+        lower, = [item for item in stack["base_patch"] if isinstance(item, dict)
+                  and "task_setup" in item]
+        stop = lower["task_setup"]["options"]["overrides"]["stop"]
+        assert stop["mode"] == "score" and "max_attempts" not in stop, (
+            path.name + ": this guard is for a run with no attempt limit")
+        if path.name.startswith("smoke_"):
+            assert attempts == stop["min_attempts"]
+        else:
+            assert attempts == stack["budget"]["wall_s"] // TASR26_SECONDS_PER_ATTEMPT, (
+                "the attempts this run may make is its wall divided by the measured seconds per "
+                "attempt; one of the three moved and the table did not")
+    assert len(seen) == 2, seen

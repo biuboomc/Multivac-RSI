@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "roadef2026-segment-routing-worst",
+  "package_kind": "task",
+  "task_spec": "task_spec.json",
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "solver_checker",
+  "evaluation_config": "evaluation.json",
+  "monitor_rules": "monitor_rules.json",
+  "improvement_objects": "improvement_objects.json",
+  "readable_files": [
+    ".rsi/inventory.json"
+  ],
+  "harness_model": "platform-owned",
+  "target_model": "solver-program"
+}
