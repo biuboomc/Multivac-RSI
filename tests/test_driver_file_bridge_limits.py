@@ -273,8 +273,17 @@ def test_a_breach_is_recorded_with_nobody_listening(tmp_path):
                                                    root_parent=parent, poll_s=0.005, **ALL)
     with bridge:
         (bridge.root / "nested").mkdir()
-        assert _wait(lambda: bridge.stopped is not None)
-        assert (bridge.root / bridge_module.STOP_MARKER).exists()
+        # Wait for the last of the three things this test claims, not the first.
+        # _breach() sets `stopped`, then `limit_breach`, then writes the marker
+        # (src/multivac_rsi/driver_file_bridge.py:745-749), so waiting on
+        # `stopped` and then asserting the marker races the two statements in
+        # between -- the same window a4104faf closed in
+        # test_a_breach_is_recorded_even_when_the_caller_raises and left open
+        # here. Waiting on the marker loses nothing: all three are still
+        # asserted, and `stopped is not None` keeps the last line from being
+        # vacuously true.
+        assert _wait(lambda: (bridge.root / bridge_module.STOP_MARKER).exists())
+        assert bridge.stopped is not None
     assert bridge.limit_breach == bridge.stopped
 
 
