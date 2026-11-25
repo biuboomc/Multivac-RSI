@@ -58,14 +58,16 @@ class ManagedVllmService(ManagedModelService):
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
                  environment=None, server_args=None, tool_parser=None, adapter_source=None,
                  max_lora_rank=None, adapter_serving='native',
-                 native_adapter_unsupported_architectures=(), base_revision=None):
+                 native_adapter_unsupported_architectures=(), base_revision=None,
+                 max_concurrent_requests=1):
         super().__init__(image=image, model_source=model_source, runtime_source_root=runtime_source_root,
                          context=context, output_allowance=output_allowance, ttl_s=ttl_s,
                          ready_timeout_s=ready_timeout_s, gpu=gpu, cpu=cpu, mem_gb=mem_gb,
                          python=python, port=port, identity_profile=identity_profile,
                          environment=environment, adapter_source=adapter_source,
                          adapter_serving=adapter_serving, base_revision=base_revision,
-                         native_adapter_unsupported_architectures=native_adapter_unsupported_architectures)
+                         native_adapter_unsupported_architectures=native_adapter_unsupported_architectures,
+                         max_concurrent_requests=max_concurrent_requests)
         reserved=set(RESERVED_SERVER_ARGS)
         self.max_lora_rank=None
         if self.adapter_source is not None:

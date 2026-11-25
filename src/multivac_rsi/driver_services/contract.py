@@ -176,7 +176,8 @@ class ManagedModelService:
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
                  environment=None, adapter_source=None, adapter_serving='native',
-                 native_adapter_unsupported_architectures=(), base_revision=None):
+                 native_adapter_unsupported_architectures=(), base_revision=None,
+                 max_concurrent_requests=1):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         self.image = assert_image_digest_pinned(image)
         self.model_source = Path(model_source)
@@ -218,6 +219,16 @@ class ManagedModelService:
             raise ValueError('invalid managed service assets or port')
         if identity_profile not in {'executable','lifecycle'}:
             raise ValueError('invalid process identity profile')
+        # How many requests this one service answers at once, shared by
+        # everything that points at it: the Agent, the Agent of a layer below
+        # that shares the service, and every evaluated session. Not a number
+        # each of them gets. It belongs with the session deadlines, because
+        # more requests at once is a slower reply to each of them, and with the
+        # serving library's own limit -- a server started with one running
+        # sequence stays serial whatever this says.
+        if type(max_concurrent_requests) is not int or not 1<=max_concurrent_requests<=64:
+            raise ValueError('max_concurrent_requests must be an integer from 1 to 64')
+        self.max_concurrent_requests = max_concurrent_requests
         # A serving library that runs on CPU asks for no accelerator, so this is
         # a count and not a flag; it is the only resource that may be zero.
         if type(gpu) is not int or gpu < 0:
@@ -402,7 +413,8 @@ class ManagedModelService:
         probe=json.loads(proof.stdout.strip().splitlines()[-1])
         if probe.get('ok') is not True:
             raise RuntimeError('Driver proof is not successful')
-        binding=register_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer)
+        binding=register_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer,
+            max_concurrent_requests=self.max_concurrent_requests)
         if binding.process_identity!=identity_before:
             raise RuntimeError('Driver identity changed before binding')
         # Fixed infrastructure inference follows the same reservation/settlement

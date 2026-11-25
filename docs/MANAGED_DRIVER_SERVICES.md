@@ -131,6 +131,7 @@ establish it, is in
       "mem_gb": 128,
       "identity_profile": "lifecycle",
       "environment": {},
+      "max_concurrent_requests": 1,
       "server_args": ["--max-num-seqs", "1"]
     }
   }
@@ -139,9 +140,26 @@ establish it, is in
 
 Contract options: `image`, `model_source`, `runtime_source_root`, `context`,
 `output_allowance`, `ttl_s`, `ready_timeout_s`, `gpu`, `cpu`, `mem_gb`,
-`python`, `port`, `identity_profile`, `environment`. `gpu` defaults to 1 and is
+`python`, `port`, `identity_profile`, `environment`,
+`max_concurrent_requests`. `gpu` defaults to 1 and is
 the only resource that may be 0 — a serving library that runs on CPU asks for
-no accelerator. `python` is the interpreter inside the image the platform uses
+no accelerator.
+
+`max_concurrent_requests` is how many requests this service answers at once,
+and it defaults to 1. **It is one number shared by everything the run points at
+this service**: the Agent, the Agent of a layer below that shares the service
+(acceptance rows 5 and 6 serve one 27B to both layers), and every evaluated
+session of a harness evaluation that runs on the run's own Driver. It is not a
+number each of them gets. Raising it is a decision to take together with the
+evaluated sessions' deadlines (`evaluation.options.session.session_timeout_s`
+and `split_session_timeout_s`): more requests at once is more throughput and a
+slower reply to each one, so a limit raised alone can push a session that used
+to finish past a deadline that did not move. Two further limits sit behind it
+and are not raised by it — the serving library's own (`--max-num-seqs` for
+vLLM, `--max-running-requests` for SGLang: a server started with one running
+sequence stays serial whatever this says), and the token budget's, since
+requests whose bytes are identical are serialized on their shared ledger `ref`
+however high this is set. `python` is the interpreter inside the image the platform uses
 for its *own* probes (the process-identity observer and the bound probe); an
 implementation may or may not also start its server with it.
 

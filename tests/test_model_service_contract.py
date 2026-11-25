@@ -61,6 +61,12 @@ def test_the_contract_surface_names_no_serving_library():
     assert parameters == {'image', 'model_source', 'runtime_source_root', 'context',
                           'output_allowance', 'ttl_s', 'ready_timeout_s', 'gpu', 'cpu',
                           'mem_gb', 'python', 'port', 'identity_profile', 'environment',
+                          # How many requests the service answers at once. Not
+                          # one library's idea either: it is a statement about
+                          # the endpoint the contract fixes, shared by every
+                          # caller the run points at it, and it says nothing
+                          # about the flag a library would take to match it.
+                          'max_concurrent_requests',
                           # An adapter over the weights is not one library's
                           # idea: it is a second artifact the contract
                           # transfers, and every serving library that has LoRA
@@ -106,6 +112,24 @@ def test_resources_are_declared_and_an_accelerator_count_may_be_zero(tmp_path):
         with pytest.raises(ValueError, match='GPU count'):
             Example(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path,
                     context=16, output_allowance=8, ttl_s=60, gpu=bad)
+
+
+def test_the_requests_a_service_answers_at_once_are_declared_and_default_to_one(tmp_path):
+    """One number for the whole service, not one for each caller.
+
+    Everything a run points at this service shares it: the Agent, the Agent of
+    a layer below that shares the service, and every evaluated session. The
+    default is 1, which is what the lease's lifecycle lock enforced for all of
+    them together before the limit was declarable.
+    """
+    def example(**options):
+        return Example(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path,
+                       context=16, output_allowance=8, ttl_s=60, **options)
+    assert example().max_concurrent_requests == 1
+    assert example(max_concurrent_requests=4).max_concurrent_requests == 4
+    for bad in (0, -1, 65, 1.0, True, '2'):
+        with pytest.raises(ValueError, match='max_concurrent_requests'):
+            example(max_concurrent_requests=bad)
 
 
 # -- the registered implementations --------------------------------------
