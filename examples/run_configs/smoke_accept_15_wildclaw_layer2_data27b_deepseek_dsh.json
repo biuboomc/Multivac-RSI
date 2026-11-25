@@ -135,6 +135,7 @@
                   },
                   "evaluation": {
                     "options": {
+                      "concurrency": 2,
                       "serve": {
                         "queue_timeout_s": 21600
                       }
