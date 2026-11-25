@@ -6,6 +6,8 @@ import curses
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from multivac_rsi import runs_web, storage
-from multivac_rsi.runs import (Console, GROUPS, HERE, SizeScan, cache_path, load_sizes, operator_ssh,
-                          score_text, site_roots, web_public_base)
+from multivac_rsi.runs import (Console, GROUPS, HERE, SizeScan, cache_path, load_sizes,
+                          lock_path, operator_ssh, score_text, site_roots, web_public_base)
 from multivac_rsi.run_facts import FRAMEWORK_STEP, cycle, list_facts, read_facts, receipts
 
 
@@ -255,8 +257,58 @@ def test_a_missing_or_damaged_cache_is_not_an_error(tmp_path):
     damaged.parent.mkdir(parents=True)
     damaged.write_text("{not json", encoding="utf-8")
     assert load_sizes(damaged) == {}
+    # What the volume really holds, measured by the product's own scanner, so the
+    # claim below is about where a number came from rather than about a size
+    # written out by hand here.
+    truth = SizeScan(runs, store)
+    truth.run()
+    assert set(truth.total) == {"run-one", "run-two"} and truth.completed_at
+
     console = Console(runs, store, quiet_s=0.0, cache=damaged, sizes=True)
-    assert all(item.total_bytes is None for item in console.facts)
+    # The damaged file contributed nothing: not through `remembered`, and not as a
+    # size on any run. Until 2026-11-25 this was `all(total_bytes is None)`, which
+    # is a different claim and a race -- the same reload() starts the size scan and
+    # then publishes what it already has through resort(), so on a fast machine the
+    # first runs are measured before __init__ returns. That is the console doing its
+    # job ("the columns fill in as runs are counted"), and a run's number can only
+    # be one the scan measured; what a damaged cache must never do is put a number
+    # of its own there, which is what these two lines say.
+    assert console.remembered == {}
+    assert console.scan_note == "measuring", "the sizes path has to have been taken"
+    assert len(console.facts) == 2, "an empty list would satisfy every claim below"
+    assert all(item.total_bytes in (None, truth.total[item.name]) for item in console.facts)
+    assert all(item.reclaim_bytes in (None, truth.reclaim[item.name]) for item in console.facts)
+
+
+def test_with_nothing_remembered_the_size_columns_start_empty(tmp_path):
+    """The other half of that claim, in a console with no scan of its own to race.
+
+    While another console measures this volume, ScanGuard starts no scan here, so
+    a size on this screen could only have come from the cache -- and a damaged
+    cache remembers nothing, so the columns are empty. Which is the assertion the
+    test above carried until the scan it starts itself grew fast enough to beat it.
+    """
+    runs, store = store_with_shared_payload(tmp_path)
+    damaged = tmp_path / "cache/bad.json"
+    damaged.parent.mkdir(parents=True)
+    damaged.write_text("{not json", encoding="utf-8")
+    lock = lock_path(runs, store)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl, sys, time\n"
+         "handle = open(sys.argv[1], 'a+')\nfcntl.flock(handle.fileno(), fcntl.LOCK_EX)\n"
+         "print('held', flush=True)\ntime.sleep(60)\n", str(lock)],
+        stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        console = Console(runs, store, quiet_s=0.0, cache=damaged, sizes=True)
+        assert console.scan is None, "no scan may start while another console holds the lock"
+        assert console.scan_note == "another console is measuring this volume"
+        assert len(console.facts) == 2, "an empty list would satisfy the claim below"
+        assert all(item.total_bytes is None and item.reclaim_bytes is None for item in console.facts)
+    finally:
+        holder.kill()
+        holder.wait(10)
 
 
 def test_the_cache_is_separate_for_each_pair_of_roots(tmp_path):
