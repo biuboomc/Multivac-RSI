@@ -7,6 +7,11 @@ before anyone has measured a single one. These tests pin the two properties
 that make the option safe to add to a package somebody else wrote: asking for
 nothing leaves the protocol -- and so the evaluator fingerprint -- exactly as
 it was, and asking for something is deterministic and visible in the protocol.
+
+The same two properties are pinned for ``workers`` (episode concurrency inside
+one evaluation lease) and for the phase log the acceptance lane added, because
+they were added to that package by this lane for the same reason: the cost of
+one submission, and where a card's time and power actually go.
 """
 from __future__ import annotations
 
@@ -93,3 +98,46 @@ def test_a_nonsense_limit_is_refused_rather_than_rounded():
     for bad in (0, -1, 1.5, True, "4"):
         with pytest.raises(ValueError):
             runner.gate_subset(cases, bad)
+
+
+# ---------------------------------------------- episode concurrency in one lease
+def test_the_protocol_gains_nothing_at_one_worker():
+    """Serial is what the package's author measured, so it stays byte-identical."""
+    evaluation = module("evaluation")
+    assert evaluation.protocol_extras({}, 1) == {}
+    assert evaluation.protocol_extras({}, 4) == {"workers": 4}
+    assert evaluation.protocol_extras({"validation": 8}, 4) == {
+        "max_cases_per_subset": {"validation": 8}, "workers": 4}
+
+
+def test_the_runner_asks_for_the_configured_concurrency():
+    """The command carries the option, not the constant it used to carry."""
+    runner = Path(__file__).resolve().parents[1] / (
+        "examples/task_packages/mu_bench_minicpmo45/adapters/runner.py")
+    text = runner.read_text(encoding="utf-8")
+    assert '"--workers", str(options.get("workers", 1))' in text
+    assert '"--workers", "1"' not in text
+
+
+# ------------------------------------------------------------------ the phase log
+def test_a_phase_writes_one_line_with_its_span(tmp_path):
+    runner = module("runner")
+    with runner.phase(tmp_path, "copy_upstream"):
+        pass
+    with runner.phase(tmp_path, "episodes:tool_free"):
+        pass
+    lines = [json.loads(line) for line in
+             (tmp_path / "phases.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["phase"] for row in lines] == ["copy_upstream", "episodes:tool_free"]
+    for row in lines:
+        assert row["end"] >= row["begin"] and row["seconds"] >= 0
+
+
+def test_a_phase_that_raises_is_still_recorded(tmp_path):
+    """Otherwise the span that failed is the one span nobody can measure."""
+    runner = module("runner")
+    with pytest.raises(ValueError):
+        with runner.phase(tmp_path, "hydrate_checkpoint"):
+            raise ValueError("no space left")
+    row = json.loads((tmp_path / "phases.jsonl").read_text(encoding="utf-8").strip())
+    assert row["phase"] == "hydrate_checkpoint"

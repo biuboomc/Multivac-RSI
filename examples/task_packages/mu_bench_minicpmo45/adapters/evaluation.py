@@ -44,9 +44,19 @@ def case_limits(declared):
     return dict(sorted(limits.items()))
 
 
-def protocol_extras(limits):
-    """What the limits add to the protocol: nothing at all when there are none."""
-    return {"max_cases_per_subset": dict(limits)} if limits else {}
+def protocol_extras(limits, workers=1):
+    """What these options add to the protocol: nothing at all at the defaults.
+
+    ``workers`` is in the protocol for the same reason the case limits are: it
+    changes what was measured. Several episodes in flight at once share one
+    model server, so ordering, queueing and timeouts are not the ones a serial
+    pass had, and a score measured at four is not the same measurement as a
+    score measured at one -- the evaluator fingerprint says so.
+    """
+    extras = {"max_cases_per_subset": dict(limits)} if limits else {}
+    if workers != 1:
+        extras["workers"] = workers
+    return extras
 
 
 class MuBenchWeightsEvaluation:
@@ -57,7 +67,8 @@ class MuBenchWeightsEvaluation:
                  benchmark_root="/opt/mu-bench", tts_endpoint=None, asr_base_url=None,
                  tts_key_env="RSI_MUBENCH_TTS_TOKEN", asr_key_env="RSI_MUBENCH_ASR_TOKEN",
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
-                 ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None):
+                 ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None,
+                 workers=1):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -91,6 +102,9 @@ class MuBenchWeightsEvaluation:
             raise ValueError("mu-Bench requires a GPU and a lease covering the evaluation")
         self.catalog = json.loads((PACKAGE / "eval/catalog.json").read_text(encoding="utf-8"))
         self.case_limits = case_limits(max_cases_per_subset)
+        if type(workers) is not int or not 1 <= workers <= 16:
+            raise ValueError("workers must be an integer from 1 to 16")
+        self.workers = workers
         self.base = self.root = self.fingerprint = None
         self.bound_reference = None
 
@@ -139,7 +153,7 @@ class MuBenchWeightsEvaluation:
                     "asr_base_url": self.asr_base_url, "benchmark_root": self.benchmark_root,
                     "lease": self.lease, "timeout_s": self.timeout_s, "driver_transport": self.transport,
                     "tool_transport": "minicpmo-native-text-tool-v1",
-                    **protocol_extras(self.case_limits)}
+                    **protocol_extras(self.case_limits, self.workers)}
         self.fingerprint = NAME + "@sha256:" + hashlib.sha256(
             json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         execution = thaw_json(execution_config({"transport": "compute", "lease": self.lease,

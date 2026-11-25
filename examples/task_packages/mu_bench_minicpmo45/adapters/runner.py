@@ -44,6 +44,27 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+@contextmanager
+def phase(run_dir, name):
+    """One line in ``phases.jsonl`` per span of this evaluation's own work.
+
+    The card's time is not the same thing as the card's work: an evaluation
+    lease copies the upstream tree, hydrates a full checkpoint and loads the
+    model before a single case runs, and those spans hold a GPU without using
+    one. A power trace alone cannot say which span it is looking at, so the
+    spans are written here and joined to the trace by timestamp.
+    """
+    begin = time.time()
+    try:
+        yield
+    finally:
+        end = time.time()
+        line = json.dumps({"phase": name, "begin": begin, "end": end,
+                           "seconds": round(end - begin, 3)}, allow_nan=False)
+        with (Path(run_dir) / "phases.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(line + "\n")
+
+
 def gate_subset(cases, limit):
     """The first ``limit`` cases of each subset, spread over the domains.
 
@@ -246,9 +267,12 @@ def evaluate(candidate, target, run_dir):
     # has its own artifact, and re-exporting these would duplicate tens of GB.
     scratch = Path(tempfile.mkdtemp(prefix="mu-work-", dir=run_dir.parent))
     source = scratch / "upstream"
-    shutil.copytree(original, source, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv*", "outputs", "external"))
-    overlay = runpy.run_path(options["overlay"])["apply"](source, options["native_tools"])
-    model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
+    with phase(run_dir, "copy_upstream"):
+        shutil.copytree(original, source, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv*", "outputs", "external"))
+    with phase(run_dir, "apply_overlay"):
+        overlay = runpy.run_path(options["overlay"])["apply"](source, options["native_tools"])
+    with phase(run_dir, "hydrate_checkpoint"):
+        model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
     private = scratch / "private-services"
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -295,17 +319,24 @@ def evaluate(candidate, target, run_dir):
                            "speech": {"tts_endpoint": str(private / "tts.json")},
                            "sut": {"provider": "native", "model": "minicpm", "transport": "audio", "endpoints": [str(endpoint)]}}
                     write(private / "run.json", cfg)
+                    # One lease, several episodes in flight: the card is shared by
+                    # them, and a voice case spends much of its wall clock waiting
+                    # on speech synthesis, transcription and the text judge rather
+                    # than on the model. Serial is the default and the only shape
+                    # the author measured; anything else is in the fingerprint.
                     command = [sys.executable, "-m", "mubench", "run", "--config", str(private / "run.json"),
-                               "--subset", subset, "--workers", "1"]
+                               "--subset", subset, "--workers", str(options.get("workers", 1))]
                     for case in selected:
                         command.extend(["--case", case["id"]])
-                    with (run_dir / (subset + ".episodes.log")).open("wb") as log:
+                    with (run_dir / (subset + ".episodes.log")).open("wb") as log, \
+                            phase(run_dir, "episodes:" + subset):
                         subprocess.run(command, cwd=source, env=native_env, stdout=log, stderr=subprocess.STDOUT,
                                        check=True, timeout=target["evaluator_runtime"]["timeout_s"])
         spec = importlib.util.spec_from_file_location("mu_metrics", source / "mubench/metrics.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        metrics, rows = collect_results(run_dir / "episodes", cases, module.from_rice)
+        with phase(run_dir, "collect_results"):
+            metrics, rows = collect_results(run_dir / "episodes", cases, module.from_rice)
         write(run_dir / "per_case.json", rows)
         write(run_dir / "protocol_receipt.json", {"upstream": REVISION, "overlay": overlay,
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
