@@ -106,7 +106,9 @@ def test_release_waits_for_stream_to_finish_accounting(gpu_host,monkeypatch):
     waiting=threading.Event();released=threading.Event()
     live.service_slots=WatchedCondition(live.service_slots,waiting)
     def release():compute.release(lease);released.set()
-    thread=threading.Thread(target=release);thread.start()
+    # daemon: if the slot is never returned this thread blocks forever, and a
+    # hung job tells a reader nothing. The assertions below report the red.
+    thread=threading.Thread(target=release,daemon=True);thread.start()
     try:
         assert waiting.wait(60),'the release reached the registry and found the stream in flight'
         assert not released.is_set(),'so it cannot have got any further'
