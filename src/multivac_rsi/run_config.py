@@ -2393,9 +2393,15 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         if fork is not None:
             from multivac_rsi.run_nodes import begin_fork
             begin_fork(host, fork, config)
-        if config.storage:
-            from multivac_rsi.storage import StorageGuard
-            host.bind_storage_guard(StorageGuard(host.run_dir, thaw_json(config.storage), host.trajectory_journal()))
+        # Bound whether or not the configuration sets storage limits: the
+        # weight-set ceiling lives in the budget, and an empty limits map means
+        # only that no byte limit refuses anything.
+        from multivac_rsi.storage import StorageGuard
+        host.bind_storage_guard(StorageGuard(
+            host.run_dir, thaw_json(config.storage) if config.storage else {},
+            host.trajectory_journal(),
+            weight_sets=host.budget.spec.max_concurrent_weight_sets,
+            object_store=config.artifact_object_store))
         if config.child_control:
             from multivac_rsi.child_runs import ChildControlServer
             if config.child_control["purpose"] == "layer":

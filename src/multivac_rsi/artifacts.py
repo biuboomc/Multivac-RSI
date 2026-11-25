@@ -90,6 +90,15 @@ class _CopyBudget:
             output.write(chunk);self.remaining-=len(chunk)
 
 
+def remove_tree(directory) -> None:
+    """Remove a tree the platform owns, even one copied from a read-only asset.
+
+    Widening is bounded by the tree being removed: a cleanup path that resolved
+    outside it is an error, not something to chmod.
+    """
+    _discard_snapshot(Path(directory))
+
+
 def _discard_snapshot(directory):
     root=directory.resolve()
     def writable_remove(function,path,error):

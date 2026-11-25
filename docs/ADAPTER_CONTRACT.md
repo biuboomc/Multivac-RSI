@@ -82,7 +82,15 @@ capability check.
 | `max_concurrent_gpus` | **4** | Sum of `spec.gpu` over non-terminal occupying leases (Dean 2026-09-19) |
 | `max_cpu_per_lease` | none | Single `lease request` CPU ceiling (`null` sets none) |
 | `max_concurrent_leases` | 4 | Concurrent lease count (existing) |
+| `max_concurrent_weight_sets` | **3** | Weight-set directories the run keeps on disk at once, counted by inode |
 | `lease_count` / `gpu_s` | (budget) | Run meters (existing) |
+
+`max_concurrent_weight_sets` is held at `train.submit`, not in the gateway: the
+run gives up its own unprotected weight products first and the submission is
+refused only when none of the rest may be given up, naming each holder. A
+training job's own candidate output is never given up (research recovery
+re-resolves it by path), so this ceiling also bounds how many training rounds a
+run can keep.
 
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.

@@ -836,6 +836,20 @@ def _evidence(runs, paths: _Paths) -> dict | None:
 
 
 # ---- the result -------------------------------------------------------------
+def _weights_on_disk(run: Path) -> dict | None:
+    """Every weight product still on the volume, and why each one was kept.
+
+    The list a person needs in order to decide what to delete, produced by the
+    platform rather than measured by hand afterwards: accept05-osworld-1125h
+    ended holding 103.54 GiB of weights and nothing in its own result said so.
+    A run that produced none has no such field, so every other result keeps
+    exactly the shape it had.
+    """
+    from multivac_rsi import weight_sets
+    census = weight_sets.census(run)
+    return census.summary() if census.sets else None
+
+
 def derive_result(run: Path) -> dict:
     """The result of a run directory, read from its records. Never writes."""
     run = Path(run).resolve()
@@ -891,6 +905,9 @@ def derive_result(run: Path) -> dict:
         # what the task package declared. A run that did one round when its
         # package asked for five says so here.
         result["agent_iteration_budget"] = budget
+    weights = _weights_on_disk(run)
+    if weights is not None:
+        result["weights_on_disk"] = weights
     if isinstance(observation, dict):
         # Only a run whose package declares observations has one; the result
         # of every other run keeps exactly the shape it had.

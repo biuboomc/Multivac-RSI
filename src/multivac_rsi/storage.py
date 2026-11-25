@@ -60,6 +60,9 @@ LEVELS = ("compact", "payload", "delete")
 #: Files below this size are evidence, never worth relinking or dropping.
 MIN_PAYLOAD_BYTES = 1 << 20
 DAY = 86400
+#: The one Agent operation that adds a weight set, and so the one that has to
+#: make room for it (``BudgetSpec.max_concurrent_weight_sets``).
+WEIGHT_PRODUCING_OP = "train.submit"
 #: Files whose changes mean a run is still active.
 ACTIVITY = ("ledger.jsonl", "monitor_trajectory.jsonl", "gate_audit.jsonl", "heval/broker_state.json")
 
@@ -115,12 +118,20 @@ def run_bytes(run_dir) -> int:
 class StorageGuard:
     """Refuses research submissions while a run's storage limits are reached."""
 
-    def __init__(self, run_dir, limits, journal=None, *, recount_s=300.0):
+    def __init__(self, run_dir, limits, journal=None, *, recount_s=300.0,
+                 weight_sets=None, object_store=None):
         self.run_dir, self.limits, self.journal = Path(run_dir), dict(limits), journal
         self.recount_s = recount_s
         self._size = None
         self._warned_at = None
         self._lock = threading.Lock()
+        #: How many weight sets may sit on this run's disk at once. ``None``
+        #: leaves the count unbounded, which is what every run did before this
+        #: dimension existed.
+        self.weight_set_limit = None if weight_sets is None else int(weight_sets)
+        #: The shared object store, so eviction can refuse to touch it: its
+        #: payloads are reclaimed by ``gc``, which counts links across runs.
+        self.object_store = Path(object_store) if object_store else None
 
     def _run_bytes(self):
         now = time.monotonic()
@@ -150,6 +161,98 @@ class StorageGuard:
             if warn is not None and free < warn and (self._warned_at is None or time.monotonic() - self._warned_at > 3600):
                 self._warned_at = time.monotonic()
                 self._note("storage_low", op=op, free_bytes=free)
+            if op == WEIGHT_PRODUCING_OP:
+                self._hold_weight_budget(op)
+
+    def _hold_weight_budget(self, op) -> None:
+        """Make room for one more weight set, or refuse and name what holds them.
+
+        Nothing is journalled while a run stays under its ceiling: a row per
+        submission would say only that the budget was not reached, and the rows
+        that do appear -- an eviction, a refusal -- are the ones the count can
+        be replayed from.
+        """
+        from multivac_rsi.task_actions import TaskActionError
+        from multivac_rsi import weight_sets as weight_sets_module
+        limit = self.weight_set_limit
+        if limit is None:
+            return
+        census = weight_sets_module.census(self.run_dir)
+        # The submission about to run adds one, so the run has to be at limit-1
+        # before it starts rather than at the limit.
+        room = limit - 1
+        for one in census.evictable:
+            if census.count <= room:
+                break
+            if self._evict(one, op=op, limit=limit, before=census.count):
+                census = weight_sets_module.census(self.run_dir, records=census.records)
+        if census.count <= room:
+            return
+        holders = census.holders()
+        self._note("weight_budget_refused", op=op, limit=limit, weight_sets=census.count,
+                   kept=holders)
+        held = "; ".join("%s (%s)" % (one["paths"][0], ", ".join(one["protected"]))
+                         for one in holders[:4])
+        raise TaskActionError(
+            "weight retention budget reached: this run keeps %d weight sets on disk and its "
+            "budget allows %d at once, and none of the rest may be given up%s; research "
+            "submissions are refused" % (census.count, limit, ": " + held if held else ""))
+
+    def _refuse_eviction(self, path) -> str | None:
+        """Why this path may not be removed, or ``None`` when it may be."""
+        root = self.run_dir.resolve()
+        path = Path(path)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return "the path cannot be resolved"
+        if resolved != root and root not in resolved.parents:
+            return "the path resolves outside this run directory"
+        if self.object_store is not None:
+            try:
+                store = self.object_store.resolve()
+            except OSError:
+                store = self.object_store
+            if resolved == store or store in resolved.parents:
+                return "the path is inside the shared object store"
+        if path != root and root not in path.parents:
+            return "the path is not under this run directory"
+        # Every component of the path as given, because a link between the run
+        # directory and the product would let a removal reach bytes this run
+        # does not own -- and the resolved path above cannot show it.
+        current = root
+        for part in path.relative_to(root).parts:
+            current = current / part
+            try:
+                if current.is_symlink():
+                    return "a path component is a symbolic link"
+            except OSError:
+                return "a path component cannot be read"
+        return None
+
+    def _evict(self, one, *, op, limit, before) -> bool:
+        """Remove one weight set. A refusal or a failure is journalled, not raised."""
+        from multivac_rsi.artifacts import remove_tree
+        record = one.record(self.run_dir)
+        for path in one.paths:
+            reason = self._refuse_eviction(path)
+            if reason is not None:
+                self._note("weight_eviction_refused", op=op, limit=limit, reason=reason,
+                           path=str(path), weight_set=record)
+                return False
+        freed = 0 if one.links_outside else one.bytes
+        for path in one.paths:
+            try:
+                remove_tree(path)
+            except OSError as error:
+                # A run does not fail because it could not give up a product;
+                # if the ceiling still cannot be met, the refusal above says so.
+                self._note("weight_eviction_failed", op=op, limit=limit, path=str(path),
+                           error=type(error).__name__, weight_set=record)
+                return False
+        self._note("weight_set_evicted", op=op, limit=limit, weight_sets_before=before,
+                   weight_sets_after=before - 1, freed_bytes=freed, weight_set=record)
+        return True
 
 
 # Inspection ----------------------------------------------------------------
@@ -252,9 +355,16 @@ def status(runs_root, store) -> dict:
               "runs": []}
     for name in unique:
         run = runs_root / name
+        from multivac_rsi import weight_sets as weight_sets_module
+        weights = weight_sets_module.census(run)
         report["runs"].append({"run": name, "files": files[name], "run_unique_bytes": unique[name],
                                "store_exclusive_bytes": exclusive[name],
                                "reclaim_if_released_bytes": unique[name] + exclusive[name],
+                               # Against BudgetSpec.max_concurrent_weight_sets:
+                               # a count, beside the bytes the rest of this row
+                               # reports, because the ceiling is a count.
+                               "weight_sets": weights.count,
+                               "weight_set_bytes": sum(one.bytes for one in weights.sets),
                                "pinned": (run / PIN_FILE).is_file(),
                                "released": (run / RELEASE_FILE).is_file(),
                                "nodes": [item["node_id"] for item in list_nodes(run)]})

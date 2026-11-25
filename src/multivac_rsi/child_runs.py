@@ -729,10 +729,19 @@ class ChildRunService:
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
     def _bounded_budget(self) -> dict:
-        """This child's budget overrides, with wall_s bounded by the parent's remaining wall.
+        """This child's budget overrides, bounded by what the parent has left.
 
-        ``wall_s = min(own, remaining - reserve)``: written only when the bound
-        is the tighter one, so a child that already fits is configured as before.
+        ``wall_s = min(own, remaining - reserve)``, and
+        ``max_concurrent_weight_sets = min(own, parent's ceiling - what the
+        parent already holds outside this child)``. Either is written only when
+        it is the tighter one, so a child that already fits is configured as
+        before.
+
+        The weight bound is counted over the parent's **subtree**, children
+        included, because that is where a layered run's weight products
+        actually live: every one of accept05-osworld-1125h's sat under
+        ``children/l001-6ce3e6/run``. A parent that did not count its children
+        would report a number no disk agrees with.
         """
         budget = dict(self.budget)
         raw = apply_overlays(self.source_raw, self.patches)
@@ -750,6 +759,26 @@ class ChildRunService:
         own = self._own_wall_s()
         if own is None or bound < own:
             budget["wall_s"] = bound
+        budget = self._bounded_weight_sets(budget)
+        return budget
+
+    def _bounded_weight_sets(self, budget: dict) -> dict:
+        """The child's share of the parent's weight-set ceiling."""
+        from multivac_rsi import weight_sets
+        ceiling = getattr(self.host.budget.spec, "max_concurrent_weight_sets", None)
+        if ceiling is None:
+            return budget
+        ceiling = int(ceiling)
+        held = weight_sets.census(self.host.run_dir).count
+        bound = ceiling - held
+        if bound <= 0:
+            raise ChildRunError(
+                "the run's weight budget leaves no weight set for a child: it allows %d at once "
+                "and already holds %d" % (ceiling, held), "budget")
+        asked = budget.get("max_concurrent_weight_sets")
+        own = int(asked) if type(asked) is int else ceiling
+        if bound < own:
+            budget["max_concurrent_weight_sets"] = bound
         return budget
 
     def _harness_binding(self, source, overlay: list, frozen: Path) -> dict:

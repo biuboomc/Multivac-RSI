@@ -44,6 +44,15 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     manifest=config.package/'manifest.json';raw=json.loads(manifest.read_text())
     raw['evaluation_config']['targets'][0].update(candidate_kind='final_model',execution_mode='async')
     manifest.write_text(json.dumps(raw))
+    # This fixture's stub candidates are separate copies, not hard links, so one
+    # training round leaves three weight sets on disk -- the training output, the
+    # Broker's adopted copy and the frozen copy -- where a real run leaves those
+    # three paths sharing one inode, hence one set (accept05-osworld-1125h:
+    # nlink 4 on the adapter). Declare a ceiling that fits, so this test
+    # exercises resume rather than the weight retention budget.
+    budget_path=config.package/raw['task_spec'];budget_body=json.loads(budget_path.read_text())
+    budget_body['budget']={**budget_body['budget'],'max_concurrent_weight_sets':8}
+    budget_path.write_text(json.dumps(budget_body))
     state={'launches':0,'trained':None,'deadline':None}
     class Backend(LocalProcessBackend):
         def __init__(self,root):super().__init__(root);self.workspace=Path(root).parent/'rsi-20261010-retained'

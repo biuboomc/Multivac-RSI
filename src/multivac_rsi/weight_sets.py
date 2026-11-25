@@ -39,6 +39,17 @@ records, never from file times:
     the generation a service is serving (``control/self_iteration/lineage.json``
     names its adapter's digest; the broker maps that digest to an attempt)
     while any deployment lease is open (``control/compute_leases/open``).
+``unfinished_training``
+    an input or output of a training job whose ``control/training/<job>/state.json``
+    is neither ``completed`` nor ``failed``. Its bytes are being read or written
+    right now.
+``training_candidate``
+    an artifact a training job of this run produced. Never evicted, whatever
+    its score: research recovery re-resolves every retained job's candidate by
+    path (``TrainingAction.candidate_for_job``), so a run that gave one up
+    could not resume. The consequence is deliberate and is what the refusal
+    says: the ceiling bounds how many training rounds a run can keep, and a run
+    that wants more rounds declares a larger one.
 ``unclaimed``
     no record names it. It still counts -- that is how the duplicate base shows
     up as pressure instead of silently filling the volume -- but the platform
@@ -77,7 +88,12 @@ UNCLEAR = "unclear"
 #: Protections that forbid eviction. ``base_snapshot`` and ``unclaimed`` are
 #: structural; the rest are read from the run's own records.
 PROTECTIONS = ("selected", "best", "reference", "unsettled_evaluation",
-               "loaded_by_lease", "unclaimed", "base_snapshot")
+               "loaded_by_lease", "training_candidate", "unfinished_training",
+               "unclaimed", "base_snapshot")
+
+#: A training job that reached one of these is done reading its inputs and
+#: writing its output (``training_action.py:155`` names the same two).
+TRAINING_TERMINAL = ("completed", "failed")
 
 
 def _is_weight_file(name: str) -> bool:
@@ -214,9 +230,14 @@ class Census:
         return [s.record(self.run_dir) for s in self.sets if s.protected]
 
     def summary(self) -> dict:
+        records = [one.record(self.run_dir) for one in self.sets]
         return {"weight_sets": self.count,
-                "bytes": sum(s.bytes for s in self.sets),
-                "sets": [s.record(self.run_dir) for s in self.sets]}
+                "bytes": sum(one["bytes"] for one in records),
+                # What deleting every one of them would actually give back: a
+                # set the object store also holds frees nothing, and saying so
+                # is the difference between a cleanup list and a wrong number.
+                "frees_bytes": sum(one["frees_bytes"] for one in records),
+                "sets": records}
 
 
 def _eviction_key(one: WeightSet):
@@ -234,11 +255,14 @@ def read_records(run_dir) -> dict:
     run_dir = Path(run_dir)
     records = {"selected": set(), "best": set(), "references": set(), "unsettled": set(),
                "scored": set(), "served_digests": set(), "deploy_leases_open": False,
-               "attempt_digests": {}}
+               "attempt_digests": {}, "artifact_attempts": {},
+               "training_inputs": set(), "training_outputs": set(),
+               "unfinished_training": set()}
     for root in run_roots(run_dir):
         _read_broker(root, records)
         _read_lineage(root, records)
         _read_leases(root, records)
+        _read_training(root, records)
     return records
 
 
@@ -258,6 +282,20 @@ def _read_broker(root: Path, records: dict) -> None:
         value = state.get(key)
         if isinstance(value, str) and value:
             records["selected"].add(value)
+    # The copy the Broker adopted for an attempt carries an object-store id of
+    # its own and the attempt appears nowhere in its path, so without this the
+    # Broker's own candidate copy would read as unclaimed whenever it is a real
+    # copy rather than a link to the training output.
+    history = state.get("history")
+    if isinstance(history, list):
+        for item in history:
+            if not isinstance(item, dict):
+                continue
+            attempt = item.get("attempt_id")
+            artifact = (((item.get("candidate_ref") or {}).get("artifact") or {}).get("id")
+                        if isinstance(item.get("candidate_ref"), dict) else None)
+            if isinstance(attempt, str) and attempt and isinstance(artifact, str) and artifact:
+                records["artifact_attempts"].setdefault(artifact, set()).add(attempt)
     scores = state.get("scores")
     if isinstance(scores, dict):
         # A scored attempt is claimed by the records even when nothing protects
@@ -315,6 +353,63 @@ def _read_leases(root: Path, records: dict) -> None:
         held = _load(entry)
         if isinstance(held, dict) and held.get("role") == "deploy":
             records["deploy_leases_open"] = True
+
+
+def _manifest_input_ids(manifest) -> set:
+    """The artifact ids a training manifest names as inputs."""
+    ids = set()
+    body = manifest.get("manifest") if isinstance(manifest, dict) else None
+    inputs = (body or {}).get("inputs") if isinstance(body, dict) else None
+    if isinstance(inputs, dict):
+        for item in inputs.values():
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                ids.add(item["id"])
+    return ids
+
+
+def _read_training(root: Path, records: dict) -> None:
+    """Training jobs claim the artifacts they read and the ones they wrote.
+
+    Without this a run's own ``artifacts/`` products are claimed by nothing --
+    the Broker only knows the candidates it was handed, under ids of its own --
+    so a training input or output would count against the ceiling and never be
+    evictable, which turns the budget into a wall rather than a bound.
+
+    Inputs and outputs are kept apart because they are protected differently:
+    an output is this run's own lineage and is never evicted, while an input is
+    a snapshot the job consumed -- including the adopted base copy that
+    accept05-osworld-1125h left behind at 51.77 GiB, which is exactly what a
+    weights run needs to be able to give up.
+    """
+    directory = root / "control/training"
+    jobs = []
+    if directory.is_dir():
+        try:
+            jobs = sorted(directory.iterdir())
+        except OSError:
+            jobs = []
+    for job in jobs:
+        state = _load(job / "state.json")
+        if not isinstance(state, dict):
+            continue
+        inputs = _manifest_input_ids(_load(job / "manifest.json"))
+        outputs = set()
+        candidate = state.get("candidate")
+        if isinstance(candidate, dict):
+            for item in candidate.get("artifacts") or ():
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    outputs.add(item["id"])
+        records["training_inputs"].update(inputs)
+        records["training_outputs"].update(outputs)
+        if state.get("state") not in TRAINING_TERMINAL:
+            records["unfinished_training"].update(inputs | outputs)
+
+
+
+def _artifact_ids(paths) -> tuple:
+    """The artifact directories a set's paths run through (``art-<12 hex>``)."""
+    return tuple(sorted({part for path in paths for part in Path(path).parts
+                         if part.startswith("art-")}))
 
 
 def _attempt_of(path: Path, run_dir: Path) -> str | None:
@@ -375,7 +470,12 @@ def census(run_dir, *, records=None) -> Census:
 def _classify(one: WeightSet, records: dict) -> WeightSet:
     claimed: list = []
     protected: list = []
-    attempts = set(one.attempts)
+    artifacts = _artifact_ids(one.paths)
+    adopted = {attempt for artifact in artifacts
+               for attempt in records.get("artifact_attempts", {}).get(artifact, ())}
+    if adopted:
+        claimed.append("broker.candidate")
+    attempts = set(one.attempts) | adopted
     for attempt in sorted(attempts):
         if attempt in records.get("scored", ()):
             claimed.append("broker.scored")
@@ -399,6 +499,15 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
             claimed.append("lineage.served")
             if records.get("deploy_leases_open"):
                 protected.append("loaded_by_lease")
+    for artifact in artifacts:
+        inputs = records.get("training_inputs", ())
+        outputs = records.get("training_outputs", ())
+        if artifact in inputs or artifact in outputs:
+            claimed.append("training.manifest")
+        if artifact in records.get("unfinished_training", ()):
+            protected.append("unfinished_training")
+        elif artifact in outputs:
+            protected.append("training_candidate")
     if one.kind == BASE:
         protected.append("base_snapshot")
     if not claimed:

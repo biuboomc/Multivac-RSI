@@ -670,6 +670,48 @@ def test_no_child_starts_once_only_the_finalization_reserve_is_left(parent, tmp_
     service.close()
 
 
+def _adapter_set(directory):
+    """One weight product, the shape a training round leaves behind."""
+    directory.mkdir(parents=True)
+    (directory / "adapter_model.safetensors").write_bytes(b"w" * 2048)
+    (directory / "adapter_config.json").write_text('{"r": 8}', encoding="utf-8")
+
+
+def test_a_child_gets_what_is_left_of_the_parents_weight_set_ceiling(parent, tmp_path):
+    """Counted over the parent's subtree: that is where a layered run's weights live."""
+    service = _bound_service(parent, tmp_path, 'weights')
+    ceiling = parent.budget.spec.max_concurrent_weight_sets
+    assert ceiling == 3
+    # Nothing held yet: the child's own default already is the ceiling, so the
+    # overlay stays exactly as it was before this bound existed.
+    assert 'max_concurrent_weight_sets' not in service._bounded_budget()
+    _adapter_set(parent.run_dir / 'artifacts/art-000000000001/output')
+    assert service._bounded_budget()['max_concurrent_weight_sets'] == 2
+    _adapter_set(parent.run_dir / 'children/l001-aaaaaa/run/artifacts/art-000000000002/output')
+    # The child's own products count against the parent as well.
+    assert service._bounded_budget()['max_concurrent_weight_sets'] == 1
+    service.close()
+
+
+def test_no_child_starts_once_the_parent_holds_its_whole_weight_ceiling(parent, tmp_path):
+    service = _bound_service(parent, tmp_path, 'full')
+    for index in range(3):
+        _adapter_set(parent.run_dir / ('artifacts/art-00000000000%d/output' % index))
+    with pytest.raises(ChildRunError, match='weight budget') as refused:
+        service._bounded_budget()
+    assert refused.value.code == 'budget'
+    service.close()
+
+
+def test_a_child_that_asks_for_less_keeps_its_own_weight_ceiling(parent, tmp_path):
+    service = _bound_service(parent, tmp_path, 'modest',
+                             budget={'max_concurrent_weight_sets': 1})
+    _adapter_set(parent.run_dir / 'artifacts/art-00000000000a/output')
+    # The parent would allow 2; the child asked for 1 and keeps it.
+    assert service._bounded_budget()['max_concurrent_weight_sets'] == 1
+    service.close()
+
+
 def test_the_deadline_reserve_is_never_more_than_a_quarter_of_what_is_left(parent, tmp_path, monkeypatch):
     service = _bound_service(parent, tmp_path, 'big')
     monkeypatch.setattr(parent.budget, 'remaining',
