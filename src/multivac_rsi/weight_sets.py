@@ -1,0 +1,411 @@
+"""Weight products a run has on disk: how many, which may go, and what goes with them.
+
+A run that trains keeps every weight product it ever wrote. Measured on
+``accept05-osworld-1125h``: two 51.77 GiB copies of one 27B base, 103.54 GiB,
+plus an adapter in three places that is one inode. Nothing pruned them -- the
+storage limits only *refuse* new submissions, and the reclaiming commands are
+run by hand after a run ends. So "how many weight sets may exist at once"
+becomes a budget dimension, ``BudgetSpec.max_concurrent_weight_sets``.
+
+**What one set is.** One directory that directly holds weight files, counted
+after deduplicating by inode: the same inodes reached through three paths
+(``artifacts/art-*/output``, ``heval/candidate_artifacts/art-*/output``,
+``heval/frozen_candidates/<attempt>/output``) are **one** set, while two
+directories with equal names and sizes but different inodes are **two** --
+because that is what the disk holds. Counting by digest would call those two
+base copies one and leave 51.77 GiB unaccounted.
+
+**Where they are looked for.** The three product directories above, under the
+run and under each child run, each with a bounded depth -- not a walk of the
+run tree. A live run's tree has scratch directories that come and go, and an
+iterator over it raises; admission must not. The reporting path (a run's own
+``weights_on_disk``, and ``storage status``) may walk more widely once the run
+has ended.
+
+**Who may be evicted.** Only a set the run's own records claim, that is not
+protected, and that is not a base-model snapshot. The protections are read from
+records, never from file times:
+
+``selected`` / ``best``
+    ``heval/broker_state.json``: ``selected_attempt_id`` / ``target_attempt_id``,
+    and the highest of ``scores`` (ties: the earliest attempt).
+``reference``
+    a reference arm the broker names, or a ``frozen_candidates/reference-*``
+    directory: the final evaluation reads those bytes.
+``unsettled_evaluation``
+    an evaluation the broker opened whose result is not in ``scores`` yet. On
+    2026-11-25 ``accept06-osworld-1125a`` sat in exactly this state for 2 h 46 m.
+``loaded_by_lease``
+    the generation a service is serving (``control/self_iteration/lineage.json``
+    names its adapter's digest; the broker maps that digest to an attempt)
+    while any deployment lease is open (``control/compute_leases/open``).
+``unclaimed``
+    no record names it. It still counts -- that is how the duplicate base shows
+    up as pressure instead of silently filling the volume -- but the platform
+    will not delete what it cannot prove is unreferenced.
+``base_snapshot``
+    never evicted at all. One copy per digest is the object store's job
+    (``multivac_rsi.artifacts``), not the eviction path's.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import fnmatch
+import json
+import os
+from pathlib import Path
+import stat
+
+#: Files that make a directory a weight product. Only used to find products and
+#: to count them; what may be *deleted* is decided by the records above.
+WEIGHT_FILES = ("*.safetensors", "adapter_model.bin", "adapter_model.safetensors",
+                "pytorch_model.bin", "pytorch_model-*.bin", "*.gguf")
+
+#: Where a run writes weight products, relative to a run directory. Bounded on
+#: purpose: see the module docstring on walking a live run tree.
+PRODUCT_DIRS = ("artifacts", "heval/candidate_artifacts", "heval/frozen_candidates")
+
+#: How deep below a product directory a weight directory can sit
+#: (``artifacts/art-abc123/output/adapter_model.safetensors`` is 2).
+PRODUCT_DEPTH = 3
+
+ADAPTER = "adapter"
+MERGED = "merged_model"
+BASE = "base_snapshot"
+UNCLEAR = "unclear"
+
+#: Protections that forbid eviction. ``base_snapshot`` and ``unclaimed`` are
+#: structural; the rest are read from the run's own records.
+PROTECTIONS = ("selected", "best", "reference", "unsettled_evaluation",
+               "loaded_by_lease", "unclaimed", "base_snapshot")
+
+
+def _is_weight_file(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in WEIGHT_FILES)
+
+
+def run_roots(run_dir) -> list[Path]:
+    """This run and every child run under it, deepest last."""
+    run_dir = Path(run_dir)
+    roots = [run_dir]
+    children = run_dir / "children"
+    if children.is_dir():
+        try:
+            entries = sorted(children.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            inner = entry / "run"
+            if inner.is_dir():
+                roots.extend(run_roots(inner))
+    return roots
+
+
+def weight_dirs(run_dir) -> list[Path]:
+    """Directories holding weight files, in the product directories only."""
+    found: list[Path] = []
+    for root in run_roots(run_dir):
+        for relative in PRODUCT_DIRS:
+            base = root / relative
+            if not base.is_dir():
+                continue
+            _collect(base, PRODUCT_DEPTH, found)
+    return sorted(set(found))
+
+
+def _collect(directory: Path, depth: int, found: list[Path]) -> None:
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return
+    here = False
+    for entry in entries:
+        try:
+            info = entry.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and _is_weight_file(entry.name):
+            here = True
+        elif stat.S_ISDIR(info.st_mode) and depth > 0:
+            _collect(entry, depth - 1, found)
+    if here:
+        found.append(directory)
+
+
+def _weight_files(directory: Path):
+    try:
+        entries = sorted(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            info = entry.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and _is_weight_file(entry.name):
+            yield entry, info
+
+
+def _kind(directory: Path) -> str:
+    names = set()
+    try:
+        names = {entry.name for entry in directory.iterdir()}
+    except OSError:
+        pass
+    if "adapter_config.json" in names or "adapter_model.safetensors" in names:
+        return ADAPTER
+    if directory.name.startswith("models--"):
+        return BASE
+    if any(fnmatch.fnmatch(name, "model-*-of-*.safetensors") for name in names):
+        return MERGED
+    return UNCLEAR
+
+
+@dataclass(frozen=True)
+class WeightSet:
+    """One set of weight bytes, however many directories reach it."""
+
+    inodes: frozenset
+    paths: tuple
+    kind: str
+    bytes: int
+    links_outside: bool
+    attempts: tuple = ()
+    claimed_by: tuple = ()
+    protected: tuple = ()
+
+    @property
+    def path(self) -> Path:
+        return self.paths[0]
+
+    def record(self, run_dir) -> dict:
+        run_dir = Path(run_dir)
+        return {"paths": [_relative(p, run_dir) for p in self.paths], "kind": self.kind,
+                "bytes": self.bytes, "frees_bytes": 0 if self.links_outside else self.bytes,
+                "attempts": list(self.attempts), "claimed_by": list(self.claimed_by),
+                "protected": list(self.protected)}
+
+
+def _relative(path: Path, run_dir: Path) -> str:
+    try:
+        return str(Path(path).relative_to(run_dir))
+    except ValueError:
+        return str(path)
+
+
+@dataclass
+class Census:
+    """Every weight set a run has on disk, and what the records say about them."""
+
+    run_dir: Path
+    sets: list = field(default_factory=list)
+    records: dict = field(default_factory=dict)
+
+    @property
+    def count(self) -> int:
+        return len(self.sets)
+
+    @property
+    def evictable(self) -> list:
+        """Claimed, unprotected sets, in the order they should be given up."""
+        return sorted((s for s in self.sets if not s.protected), key=_eviction_key)
+
+    def holders(self) -> list:
+        return [s.record(self.run_dir) for s in self.sets if s.protected]
+
+    def summary(self) -> dict:
+        return {"weight_sets": self.count,
+                "bytes": sum(s.bytes for s in self.sets),
+                "sets": [s.record(self.run_dir) for s in self.sets]}
+
+
+def _eviction_key(one: WeightSet):
+    # Oldest attempt first, then the largest bytes: give up what the run is
+    # least likely to look at again, and free the most while doing it.
+    return (one.attempts[0] if one.attempts else "", -one.bytes)
+
+
+def read_records(run_dir) -> dict:
+    """What the run's own records say about its weight products.
+
+    Returns empty sets rather than raising: a run that has not reached its
+    first evaluation has no broker state, and a census must still count.
+    """
+    run_dir = Path(run_dir)
+    records = {"selected": set(), "best": set(), "references": set(), "unsettled": set(),
+               "scored": set(), "served_digests": set(), "deploy_leases_open": False,
+               "attempt_digests": {}}
+    for root in run_roots(run_dir):
+        _read_broker(root, records)
+        _read_lineage(root, records)
+        _read_leases(root, records)
+    return records
+
+
+def _load(path: Path):
+    try:
+        with path.open("rb") as stream:
+            return json.loads(stream.read(1 << 22))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_broker(root: Path, records: dict) -> None:
+    state = _load(root / "heval/broker_state.json")
+    if not isinstance(state, dict):
+        return
+    for key in ("selected_attempt_id", "target_attempt_id"):
+        value = state.get(key)
+        if isinstance(value, str) and value:
+            records["selected"].add(value)
+    scores = state.get("scores")
+    if isinstance(scores, dict):
+        # A scored attempt is claimed by the records even when nothing protects
+        # it -- that is what makes it evictable rather than unclaimed.
+        records["scored"].update(k for k in scores if isinstance(k, str))
+    if isinstance(scores, dict) and scores:
+        numeric = {k: v for k, v in scores.items() if isinstance(v, (int, float))}
+        if numeric:
+            top = max(numeric.values())
+            # Ties: the earliest attempt keeps the protection, so a later equal
+            # score cannot make the incumbent evictable.
+            records["best"].add(sorted(k for k, v in numeric.items() if v == top)[0])
+    for key in ("references", "reference_evaluations"):
+        entries = state.get(key)
+        if isinstance(entries, dict):
+            for name, item in entries.items():
+                attempt = (item or {}).get("attempt_id") if isinstance(item, dict) else None
+                records["references"].add(attempt or name)
+                if isinstance(item, dict) and isinstance(item.get("candidate_sha256"), str):
+                    records["attempt_digests"].setdefault(item["candidate_sha256"], set()).add(
+                        attempt or name)
+    settled = set(state.get("scores") or {})
+    for key in ("reference_evaluations", "candidate_evaluations"):
+        entries = state.get(key)
+        if isinstance(entries, dict):
+            for attempt, item in entries.items():
+                if isinstance(item, dict) and isinstance(item.get("candidate_sha256"), str):
+                    records["attempt_digests"].setdefault(item["candidate_sha256"], set()).add(attempt)
+                if attempt not in settled:
+                    records["unsettled"].add(attempt)
+
+
+def _read_lineage(root: Path, records: dict) -> None:
+    lineage = _load(root / "control/self_iteration/lineage.json")
+    if not isinstance(lineage, dict):
+        return
+    weights = ((lineage.get("generation") or {}).get("weights") or {})
+    for key in ("adapter", "parent_adapter_sha256"):
+        value = weights.get(key)
+        if isinstance(value, str) and value:
+            records["served_digests"].add(value)
+        elif isinstance(value, dict) and isinstance(value.get("sha256"), str):
+            records["served_digests"].add(value["sha256"])
+
+
+def _read_leases(root: Path, records: dict) -> None:
+    directory = root / "control/compute_leases/open"
+    if not directory.is_dir():
+        return
+    try:
+        entries = sorted(directory.glob("*.json"))
+    except OSError:
+        return
+    for entry in entries:
+        held = _load(entry)
+        if isinstance(held, dict) and held.get("role") == "deploy":
+            records["deploy_leases_open"] = True
+
+
+def _attempt_of(path: Path, run_dir: Path) -> str | None:
+    """The attempt id a frozen-candidate path names, when it names one."""
+    parts = Path(path).parts
+    if "frozen_candidates" in parts:
+        index = parts.index("frozen_candidates")
+        if index + 1 < len(parts):
+            return parts[index + 1]
+    return None
+
+
+def census(run_dir, *, records=None) -> Census:
+    """Every weight set under ``run_dir``, deduplicated by inode."""
+    run_dir = Path(run_dir)
+    records = read_records(run_dir) if records is None else records
+    by_inode: dict = {}
+    groups: list = []
+    for directory in weight_dirs(run_dir):
+        files = list(_weight_files(directory))
+        if not files:
+            continue
+        inodes = frozenset((info.st_dev, info.st_ino) for _entry, info in files)
+        group = None
+        for candidate in groups:
+            if candidate["inodes"] & inodes:
+                group = candidate
+                break
+        if group is None:
+            group = {"inodes": set(), "paths": [], "files": []}
+            groups.append(group)
+        group["inodes"] |= inodes
+        group["paths"].append(directory)
+        group["files"].extend(files)
+    sets = []
+    for group in groups:
+        paths = tuple(group["paths"])
+        sizes = {}
+        links = {}
+        for _entry, info in group["files"]:
+            sizes[(info.st_dev, info.st_ino)] = info.st_size
+            links[(info.st_dev, info.st_ino)] = info.st_nlink
+        seen_here = {}
+        for entry, info in group["files"]:
+            seen_here[(info.st_dev, info.st_ino)] = seen_here.get((info.st_dev, info.st_ino), 0) + 1
+        # A weight file with more links than the ones this set holds is also
+        # reachable from somewhere else -- the object store, or another run --
+        # so removing this set's directories frees none of its bytes.
+        links_outside = any(links[key] > seen_here[key] for key in links)
+        attempts = tuple(sorted({a for a in (_attempt_of(p, run_dir) for p in paths) if a}))
+        sets.append(WeightSet(inodes=frozenset(group["inodes"]), paths=paths,
+                              kind=_kind(paths[0]), bytes=sum(sizes.values()),
+                              links_outside=links_outside, attempts=attempts))
+    sets = [_classify(one, records) for one in sets]
+    return Census(run_dir=run_dir, sets=sets, records=records)
+
+
+def _classify(one: WeightSet, records: dict) -> WeightSet:
+    claimed: list = []
+    protected: list = []
+    attempts = set(one.attempts)
+    for attempt in sorted(attempts):
+        if attempt in records.get("scored", ()):
+            claimed.append("broker.scored")
+        if attempt in records.get("selected", ()):
+            claimed.append("broker.selected")
+            protected.append("selected")
+        if attempt in records.get("best", ()):
+            claimed.append("broker.best")
+            protected.append("best")
+        # A reference arm, by the broker's own record or by the name the
+        # platform freezes it under (``frozen_candidates/reference-*``): the
+        # final evaluation reads those bytes.
+        if attempt in records.get("references", ()) or attempt.startswith("reference-"):
+            claimed.append("broker.reference")
+            protected.append("reference")
+        if attempt in records.get("unsettled", ()):
+            claimed.append("broker.evaluation")
+            protected.append("unsettled_evaluation")
+        if any(attempt in named for digest, named in records.get("attempt_digests", {}).items()
+               if digest in records.get("served_digests", ())):
+            claimed.append("lineage.served")
+            if records.get("deploy_leases_open"):
+                protected.append("loaded_by_lease")
+    if one.kind == BASE:
+        protected.append("base_snapshot")
+    if not claimed:
+        claimed.append("none")
+        protected.append("unclaimed")
+    order = {name: index for index, name in enumerate(PROTECTIONS)}
+    return WeightSet(inodes=one.inodes, paths=one.paths, kind=one.kind, bytes=one.bytes,
+                     links_outside=one.links_outside, attempts=one.attempts,
+                     claimed_by=tuple(dict.fromkeys(claimed)),
+                     protected=tuple(sorted(dict.fromkeys(protected), key=lambda n: order.get(n, 99))))

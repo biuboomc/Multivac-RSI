@@ -99,6 +99,16 @@ class BudgetSpec:
       separating them is not a way to ask for more GPUs.
     * ``max_cpu_per_lease`` — single request CPU ceiling; ``None`` (default)
       sets none
+    * ``max_concurrent_weight_sets`` — how many weight products may sit on this
+      run's disk at once (default **3**), counted by inode over the run's
+      subtree (``multivac_rsi.weight_sets``): one adapter reachable through three
+      directories is one, two copies of one base with different inodes are two.
+      Enforced where the platform already refuses submissions for storage
+      reasons (``multivac_rsi.storage.StorageGuard``) at ``train.submit``: the
+      run gives up what its own records leave unprotected, and is refused --
+      naming what holds the slots -- when it cannot get below the ceiling.
+      ``accept05-osworld-1125h`` kept 103.54 GiB of duplicated base weights that
+      no reclamation tool could see, which is what this ceiling is for.
     * ``max_concurrent_leases`` / ``lease_count`` / ``gpu_s`` — existing
       concurrency & run meters (one BudgetSpec, not a second config tree)
     * ``llm_tokens`` — cumulative LLM token cap. ``None`` (JSON ``null``) sets
@@ -116,12 +126,19 @@ class BudgetSpec:
     max_concurrent_gpus: int = 4
     max_concurrent_eval_gpus: int | None = None
     max_cpu_per_lease: float | None = None
+    max_concurrent_weight_sets: int = 3
 
     def __post_init__(self) -> None:
         if int(self.max_concurrent_gpus) > PLATFORM_MAX_CONCURRENT_GPUS:
             raise ValueError(
                 f"max_concurrent_gpus={self.max_concurrent_gpus} exceeds the platform ceiling of "
                 f"{PLATFORM_MAX_CONCURRENT_GPUS} GPUs at once for one run"
+            )
+        sets = self.max_concurrent_weight_sets
+        if type(sets) is not int or sets < 1:
+            raise ValueError(
+                "max_concurrent_weight_sets must be a positive integer: a run allowed no "
+                "weight set on disk could never finish a training submission"
             )
         cap = self.max_concurrent_eval_gpus
         if cap is None:
