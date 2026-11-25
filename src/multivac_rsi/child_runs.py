@@ -728,26 +728,14 @@ class ChildRunService:
             return None
         return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
-    def _bounded_budget(self) -> dict:
+    def _bounded_budget(self, child_run_dir: Path | None = None) -> dict:
         """This child's budget overrides, bounded by what the parent has left.
 
         ``wall_s = min(own, remaining - reserve)``, and
         ``max_concurrent_weight_sets = min(own, parent's ceiling - what the
-        parent's subtree already holds)``. Either is written only when it is
-        the tighter one, so a child that already fits is configured as before.
-
-        The weight bound counts the parent's whole subtree, this child's own
-        directory included. At start time that directory is empty, so it makes
-        no difference then; on a resume, or when a second child starts, it is
-        the number the parent's own guard will compare against, and a bound
-        taken from anything else would promise a child room the parent does not
-        have.
-
-        The weight bound is counted over the parent's **subtree**, children
-        included, because that is where a layered run's weight products
-        actually live: every one of accept05-osworld-1125h's sat under
-        ``children/l001-6ce3e6/run``. A parent that did not count its children
-        would report a number no disk agrees with.
+        parent's subtree holds outside this child)``. Either is written only
+        when it is the tighter one, so a child that already fits is configured
+        as before.
         """
         budget = dict(self.budget)
         raw = apply_overlays(self.source_raw, self.patches)
@@ -765,24 +753,67 @@ class ChildRunService:
         own = self._own_wall_s()
         if own is None or bound < own:
             budget["wall_s"] = bound
-        budget = self._bounded_weight_sets(budget)
+        budget = self._bounded_weight_sets(budget, child_run_dir)
         return budget
 
-    def _bounded_weight_sets(self, budget: dict) -> dict:
-        """The child's share of the parent's weight-set ceiling."""
+    def _child_trains(self) -> bool:
+        """Whether the configuration this service starts declares training.
+
+        A run without a ``training`` section produces no weight set of its own:
+        it holds at most the base it serves from, so one set is all it needs.
+        """
+        raw = apply_overlays(self.source_raw, self.patches)
+        return bool(raw.get("training")) if isinstance(raw, Mapping) else False
+
+    def _bounded_weight_sets(self, budget: dict, child_run_dir: Path | None = None) -> dict:
+        """The child's share of the parent's weight-set ceiling.
+
+        Counted over the parent's **subtree**, because that is where a layered
+        run's weight products actually live -- every one of
+        accept05-osworld-1125h's sat under ``children/l001-6ce3e6/run``, and a
+        parent that did not count them would report a number no disk agrees
+        with. Never over *this* child's own directory, though: a child started
+        again over a directory that still holds its last attempt's sets would
+        be charged for them twice and handed a bound smaller than its own disk.
+
+        A ceiling cannot be divided below the working set a run that trains
+        needs (``weight_sets.WEIGHT_WORKING_SET``): the base it adopted, the
+        current best candidate and the newest one. Measured before this, with
+        the parent holding two of three: the child was handed one, its own
+        adopted base filled it, and its **first** ``train.submit`` was refused
+        for a resource limit hours into the run -- the same wall this budget's
+        review found at the top layer, left standing one layer down. So a
+        child that cannot be given a working set is refused here, naming the
+        number its configuration has to declare, and the default ceiling is
+        exactly that working set: a layered weights run declares a larger one
+        or there is nothing to divide.
+        """
         from multivac_rsi import weight_sets
         ceiling = getattr(self.host.budget.spec, "max_concurrent_weight_sets", None)
         if ceiling is None:
             return budget
         ceiling = int(ceiling)
-        held = weight_sets.census(self.host.run_dir).count
+        mine = Path(child_run_dir).resolve() if child_run_dir is not None else None
+        held = sum(1 for one in weight_sets.census(self.host.run_dir).sets
+                   if mine is None
+                   or not all(path == mine or mine in path.parents for path in one.paths))
         bound = ceiling - held
-        if bound <= 0:
-            raise ChildRunError(
-                "the run's weight budget leaves no weight set for a child: it allows %d at once "
-                "and already holds %d" % (ceiling, held), "budget")
         asked = budget.get("max_concurrent_weight_sets")
         own = int(asked) if type(asked) is int else ceiling
+        trains = self._child_trains()
+        need = weight_sets.WEIGHT_WORKING_SET if trains else 1
+        if min(bound, own) < need:
+            raise ChildRunError(
+                "the run's weight budget leaves no weight set for a child: a child that %s needs "
+                "%d on disk at once (%s) and %s. The run allows %d at once and already holds %d, "
+                "so a configuration that puts a run below this one declares "
+                "max_concurrent_weight_sets %d"
+                % ("trains" if trains else "serves one model", need,
+                   "the base it adopted, the current best candidate and the newest one" if trains
+                   else "the base it serves from",
+                   "this run's ceiling leaves %d" % bound if bound <= own
+                   else "the child asks for %d" % own,
+                   ceiling, held, held + need), "budget")
         if bound < own:
             budget["max_concurrent_weight_sets"] = bound
         return budget
@@ -836,7 +867,7 @@ class ChildRunService:
                        "parent_pid": os.getpid(), "ssh": self.limits.ssh}
             platform = {"run_dir": str(root / "run"), "child_control": control,
                         "agent": {"session_id": "child-" + child_id}}
-            budget = self._bounded_budget()
+            budget = self._bounded_budget(root / "run")
             if budget:
                 platform["task_setup"] = {"options": {"overrides": {"budget": budget}}}
             # The config author's patches, then this platform binding.

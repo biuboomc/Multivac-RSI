@@ -220,6 +220,14 @@ class StorageGuard:
         # The submission about to run adds one, so the run has to be at limit-1
         # before it starts rather than at the limit.
         room = limit - 1
+        if census.count <= room:
+            # Under the ceiling: nothing to give up, and nothing to say. The
+            # pre-check below journals a row for every set it cannot give up,
+            # and running it here added one row per submission that recorded
+            # only that the budget was not reached -- unbounded, and against
+            # the rule that the rows which appear are the ones the count can be
+            # replayed from.
+            return
         # Refuse before removing anything that cannot be enough. Measured
         # before this: a run at 4 sets with one evictable and a ceiling of 3
         # deleted that one and was refused anyway -- an irreversible delete for

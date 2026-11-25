@@ -20,6 +20,7 @@ from multivac_rsi.storage import StorageGuard
 from multivac_rsi.task_actions import TaskActionError
 from multivac_rsi.spec import BudgetSpec
 from multivac_rsi.task_package import _budget_summary
+from test_python_method_training import method_task  # noqa: F401  (a real training round)
 
 
 def _adapter(directory: Path, *, size: int = 4096) -> Path:
@@ -226,16 +227,25 @@ def test_a_finished_training_jobs_candidate_is_claimed_and_never_given_up(tmp_pa
     assert weight_sets.census(tmp_path).evictable == []
 
 
-def test_a_training_input_is_claimed_and_may_be_given_up(tmp_path):
-    """The generation before: a 51.77 GiB adopted base is exactly this case."""
+def test_the_base_a_training_job_read_is_claimed_and_kept(tmp_path):
+    """The first cut let this one go, and measured below that ends the run.
+
+    An adopted base is resolved again by every later round and by every resume,
+    and nothing re-materialises it: ``resolve`` reads the index or the path, so
+    a base the budget gave up is a run that cannot train again. The first cut
+    made it evictable on purpose -- to reclaim a duplicated 51.77 GiB base --
+    but that is the object store's job (one base, one object, many links) and
+    not a delete this budget can make safely. A duplicate still *counts*, which
+    is what turns it into pressure and into a refusal that names it.
+    """
     _base(tmp_path / "artifacts/art-0000000000ba/initial")
     _training_job(tmp_path, "round-1", state="completed", inputs=("art-0000000000ba",),
                   outputs=("art-000000000011",))
     census = weight_sets.census(tmp_path)
     one = census.sets[0]
     assert one.claimed_by == ("training.manifest",)
-    assert one.protected == ()
-    assert [one.paths[0].name for one in census.evictable] == ["initial"]
+    assert one.protected == ("training_input",)
+    assert census.evictable == []
 
 
 def test_nothing_a_running_training_job_touches_is_given_up(tmp_path):
@@ -245,7 +255,9 @@ def test_nothing_a_running_training_job_touches_is_given_up(tmp_path):
     _training_job(tmp_path, "round-1", state="running", inputs=("art-0000000000ba",),
                   outputs=("art-000000000011",))
     census = weight_sets.census(tmp_path)
-    assert [one.protected for one in census.sets] == [("unfinished_training",)] * 2
+    # The output sorts first; its input, the base, says both things.
+    assert [one.protected for one in census.sets] == [
+        ("unfinished_training",), ("unfinished_training", "training_input")]
     assert census.evictable == []
 
 
@@ -344,6 +356,30 @@ def test_a_run_under_its_ceiling_submits_and_records_nothing(tmp_path):
     _broker(tmp_path, scores={"eval-1": 0.3})
     journal = Journal()
     _guard(tmp_path, journal).check("train.submit")
+    assert journal.rows == []
+
+
+def test_a_run_under_its_ceiling_says_nothing_about_a_set_it_could_not_give_up(tmp_path):
+    """Measured: one row per submission, for a budget that was never reached.
+
+    The pre-check that names a set it cannot give up ran before the question
+    "is this run even at its ceiling", so a parent with a child's product on
+    disk journalled a ``weight_eviction_refused`` at every ``train.submit``
+    while sitting comfortably under its limit -- unbounded growth, and a row
+    recording that nothing happened.
+    """
+    child = tmp_path / "children/l001-abcdef/run"
+    _adapter(tmp_path / "heval/frozen_candidates/eval-1/output")
+    _adapter(child / "heval/frozen_candidates/eval-c1/output")
+    _adapter(child / "heval/frozen_candidates/eval-c2/output")
+    _broker(tmp_path, scores={"eval-1": 0.5})
+    _broker(child, scores={"eval-c1": 0.1, "eval-c2": 0.9})
+    journal = Journal()
+    guard = _guard(tmp_path, journal, limit=4)
+    # Three sets, one of them a child's and evictable from here, room for three.
+    assert weight_sets.census(tmp_path).count == 3
+    for _ in range(5):
+        guard.check("train.submit")
     assert journal.rows == []
 
 
@@ -590,14 +626,15 @@ def test_the_report_separates_the_bytes_held_from_the_bytes_a_delete_frees(tmp_p
 # ------------------------------------------- round after round, at the default
 
 
-def _round(run: Path, index: int, *, score: float, created: float, state: str = "completed"):
+def _round(run: Path, index: int, *, score: float, created: float, state: str = "completed",
+           model: str = "art-basebasebase", model_name: str = "models--Fixture--Tiny"):
     """One finished training round: the job record and the adapter it wrote."""
     artifact = "art-out%010d" % index
     _adapter(run / ("artifacts/%s/output" % artifact), size=2048)
     folder = run / "control/training" / ("round-%d" % index)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "manifest.json").write_text(json.dumps(
-        {"manifest": {"inputs": {"plan.model": {"id": "art-basebasebase", "name": "models--Fixture--Tiny"}}}}),
+        {"manifest": {"inputs": {"plan.model": {"id": model, "name": model_name}}}}),
         encoding="utf-8")
     (folder / "state.json").write_text(json.dumps(
         {"job_id": "round-%d" % index, "state": state,
@@ -673,6 +710,63 @@ def test_a_run_trains_round_after_round_at_the_default_ceiling(tmp_path):
         assert row["weight_set"]["protected"] == []
 
 
+def test_the_base_a_run_trains_from_is_never_given_up_whatever_it_is_called(tmp_path):
+    """Measured on a real training round: a base of one ``model.safetensors``.
+
+    ``base_snapshot`` recognises a Hugging Face cache directory name
+    (``models--Vendor--Name``). This is the other real shape: a configured
+    ``model_source`` that is an ordinary directory, adopted by
+    ``ArtifactStore.add_path`` under that directory's own name. It was claimed
+    as a training input and protected by nothing, so the budget would have
+    given up the model every retained job trains from, and which every resume
+    resolves -- while the user's rule is that the base is never deleted.
+    """
+    run = tmp_path / "run"
+    plain = run / "artifacts/art-plainbase001/model"
+    plain.mkdir(parents=True)
+    (plain / "model.safetensors").write_bytes(b"w" * 4096)
+    (plain / "config.json").write_text('{"architectures": ["Fixture"]}', encoding="utf-8")
+    first = _round(run, 1, score=0.1, created=1000.0, model="art-plainbase001", model_name="model")
+    _round(run, 2, score=0.2, created=2000.0, model="art-plainbase001", model_name="model")
+    by_artifact = {tuple(one.paths)[0].parent.name: one for one in weight_sets.census(run).sets}
+    base = by_artifact["art-plainbase001"]
+    assert base.kind == weight_sets.UNCLEAR and base.claimed_by == ("training.manifest",)
+    assert base.protected == ("training_input",)
+    # And it is not a wall: the round a later one superseded is still evictable.
+    assert by_artifact[first].protected == ()
+    assert [tuple(one.paths)[0].parent.name for one in weight_sets.census(run).evictable] == [first]
+    # Six more rounds through the real guard at the default ceiling, with the
+    # base still there at the end. Measured before this: the guard gave up the
+    # base at round three -- it was the first evictable set it reached -- and
+    # the next round could not resolve its own model.
+    journal = Journal()
+    guard = _guard(run, journal, limit=3)
+    for index in range(3, 9):
+        guard.check("train.submit")
+        _round(run, index, score=0.1 * index, created=1000.0 * index,
+               model="art-plainbase001", model_name="model")
+    assert (plain / "model.safetensors").is_file()
+    assert all(row["weight_set"]["kind"] == weight_sets.ADAPTER
+               for row in journal.rows if row["event"] == "weight_set_evicted")
+
+
+def test_a_chained_generation_is_an_input_without_becoming_unevictable(tmp_path):
+    """Model evolution makes every round the next round's input.
+
+    Protecting a job's inputs as such would make every candidate somebody's
+    input and the ceiling a wall again, which is the defect this whole pass is
+    about; only a set the run never produced is its foundation.
+    """
+    run = tmp_path / "run"
+    first = _round(run, 1, score=0.1, created=1000.0)
+    second = _round(run, 2, score=0.2, created=2000.0, model=first, model_name="output")
+    _round(run, 3, score=0.3, created=3000.0, model=second, model_name="output")
+    by_artifact = {tuple(one.paths)[0].parent.name: one for one in weight_sets.census(run).sets}
+    assert by_artifact[first].protected == () and by_artifact[second].protected == ()
+    assert set(tuple(one.paths)[0].parent.name
+               for one in weight_sets.census(run).evictable) == {first, second}
+
+
 def test_the_best_round_is_kept_however_late_the_run_stops_improving(tmp_path):
     """Scores falling: round one stays best and the newer candidates go."""
     run, journal, rows = _rounds(tmp_path, limit=3, count=6, improving=False)
@@ -720,8 +814,8 @@ def test_an_evaluation_with_no_score_yet_keeps_a_superseded_candidate(tmp_path):
     assert "broker.candidate" in by_artifact[first].claimed_by
 
 
-def test_a_candidate_the_budget_gave_up_is_named_by_the_resolver(tmp_path):
-    """Not a bare FileNotFoundError on a path the platform removed on purpose."""
+def test_the_eviction_record_is_read_back_by_artifact_id(tmp_path):
+    """The row a refusal is built from; the refusals themselves are below."""
     from multivac_rsi.storage import EVICTION_RECORD, evicted_artifacts
     run = tmp_path / "run"
     (run / "control").mkdir(parents=True)
@@ -732,6 +826,85 @@ def test_a_candidate_the_budget_gave_up_is_named_by_the_resolver(tmp_path):
     found = evicted_artifacts(run)
     assert found["art-000000000001"]["frees_bytes"] == 4096
     assert evicted_artifacts(tmp_path / "nothing-here") == {}
+
+
+def _two_rounds(host, model, cfg):
+    """Two real training rounds, through the platform's own submission path.
+
+    Real plans, real leases, real outputs, real candidates: the first round's
+    output is the generation a later round supersedes, which is the only kind
+    the budget may give up. The refusals below are then measured on the records
+    a real run leaves, not on records written by this test.
+    """
+    from multivac_rsi.training import TrainingRecipePolicy
+    from multivac_rsi.training_action import TrainingAction
+    from multivac_rsi.training_runtime import training_adapter_from_config
+    action = TrainingAction(
+        adapter=training_adapter_from_config(cfg), service=host.agent_context().train,
+        artifacts=host.artifacts, model=model,
+        policy=TrainingRecipePolicy({"steps": 1}, ("/steps",)), workroot=host.workspace,
+        data_roots=("methods",), run_dir=host.run_dir / "control/training",
+        journal=host.trajectory_journal(), startup_authority={"fixture": "method"})
+    host.bind_training_action(action)
+    request = host.workspace / "request.json"
+    for job, changes in (("one", {}), ("two", {"/steps": 2})):
+        request.write_text(json.dumps({"data_path": "methods/one", "changes": changes}),
+                           encoding="utf-8")
+        action.submit({"path": "request.json", "request_id": job})
+        assert action.call("wait", {"job_id": job, "timeout_s": 120})["state"] == "completed"
+    return action
+
+
+def _the_budget_gives_up_the_first_round(host, action):
+    """The real guard, on the real run: three sets, a ceiling of three."""
+    journal = Journal()
+    first = action.candidate_for_job("one").artifacts[0]
+    before = weight_sets.census(host.run_dir)
+    assert before.count == 3 and len(before.evictable) == 1
+    _guard(host.run_dir, journal, limit=3).check("train.submit")
+    assert [row["event"] for row in journal.rows] == ["weight_set_evicted"]
+    assert weight_sets.census(host.run_dir).count == 2
+    return first
+
+
+def test_a_candidate_the_budget_gave_up_is_named_by_the_resolver(method_task):
+    """In the process that removed it, where the path is already in the index."""
+    host, model, _bundle, cfg = method_task
+    action = _two_rounds(host, model, cfg)
+    first = _the_budget_gives_up_the_first_round(host, action)
+    with pytest.raises(TaskActionError) as refused:
+        action.candidate_for_job("one")
+    message = str(refused.value)
+    assert "weight retention budget" in message and first.id in message
+    assert "max_concurrent_weight_sets" in message
+    assert action.candidate_for_job("two").artifacts[0].id != first.id
+
+
+def test_a_resumed_run_asking_for_a_given_up_candidate_is_told_which_budget(method_task):
+    """A restored run's artifact store has resolved nothing, so it raises KeyError.
+
+    Measured on the first cut, which caught only OSError and ValueError: the
+    refusal by name worked in the process that had already resolved the path
+    and a resume -- the only reason it exists -- got a bare
+    ``KeyError: unknown artifact art-...``, which says less than the
+    FileNotFoundError it replaced. Resume is this path's whole case: recovery
+    re-resolves every retained job's candidate, and at the default ceiling a
+    thirty-round run has given up twenty-eight of them.
+    """
+    from multivac_rsi.artifacts import ArtifactStore
+    host, model, _bundle, cfg = method_task
+    action = _two_rounds(host, model, cfg)
+    first = _the_budget_gives_up_the_first_round(host, action)
+    # What a resume builds: a new store over the same root, index empty.
+    cold = ArtifactStore(host.artifacts.root)
+    assert cold._index == {}
+    action.artifacts = cold
+    with pytest.raises(TaskActionError) as refused:
+        action.candidate_for_job("one")
+    message = str(refused.value)
+    assert "weight retention budget" in message and first.id in message
+    # And the candidate the run still has resolves through the cold store.
+    assert cold.resolve(action.candidate_for_job("two").artifacts[0]).is_dir()
 
 
 # ------------------------------------------- each run gives up only its own

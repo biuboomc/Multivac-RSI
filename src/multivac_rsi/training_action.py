@@ -574,6 +574,14 @@ class TrainingAction:
         raised a bare FileNotFoundError on the path -- which is what a run
         asking for an old generation saw, with nothing saying the platform had
         removed it on purpose or which row recorded that.
+
+        KeyError is the one a resume raises. ``ArtifactStore`` starts with an
+        empty index, so a store built by a restored run has never resolved the
+        id and says ``unknown artifact`` rather than opening the path; the
+        named refusal reached only a store that had resolved it earlier in the
+        same process, which is the case that needs it least. Measured on the
+        first cut: a resumed run asking for a given-up candidate got a bare
+        KeyError, which says less than the FileNotFoundError it replaced.
         """
         with self._lock:
             entry=self._jobs.get(identifier)
@@ -583,7 +591,7 @@ class TrainingAction:
             for ref in candidate.artifacts:
                 try:
                     self.artifacts.resolve(ref)
-                except (OSError,ValueError) as error:
+                except (OSError,ValueError,KeyError) as error:
                     raise self._gone(ref,error) from None
             return candidate
 

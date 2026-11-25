@@ -620,16 +620,22 @@ def test_an_unknown_child_limit_is_still_refused_with_the_new_one():
 
 
 # ------------------------------------------------- the parent's deadline
-def _configured_source(tmp_path, name):
+def _configured_source(tmp_path, name, *, training=False):
     source = _child_source(tmp_path, name)
     raw = json.loads(source.read_text())
     raw['task_setup'] = {'plugin': 'configured', 'options': {}}  # budget overrides go to the task setup
+    if training:
+        # What marks a run that produces weight sets of its own. The fields are
+        # the ones every weights config carries (examples/run_configs/
+        # self_osworld_weights_27b.json); nothing here reads them.
+        raw['training'] = {'model': 'base', 'adapter_config': {'adapter': 'trl'}, 'data_roots': ['data']}
     source.write_text(json.dumps(raw))
     return source
 
 
-def _bound_service(parent, tmp_path, name, budget=None):
-    service = ChildRunService(parent, source=_configured_source(tmp_path, name), budget=budget,
+def _bound_service(parent, tmp_path, name, budget=None, *, training=False):
+    service = ChildRunService(parent, source=_configured_source(tmp_path, name, training=training),
+                              budget=budget,
                               limits=ChildLimits(stop_grace_s=5), python=_fake_python(tmp_path), poll_s=0.05)
     # Only the overlay is under test; the bare test package has no configured evaluation to check.
     service._RunConfig = SimpleNamespace(load=lambda source, overlay=None: SimpleNamespace(check=lambda: None))
@@ -678,7 +684,11 @@ def _adapter_set(directory):
 
 
 def test_a_child_gets_what_is_left_of_the_parents_weight_set_ceiling(parent, tmp_path):
-    """Counted over the parent's subtree: that is where a layered run's weights live."""
+    """Counted over the parent's subtree: that is where a layered run's weights live.
+
+    This child does not train, so one set -- the base it serves from -- is all
+    it needs, and any positive bound is given to it.
+    """
     service = _bound_service(parent, tmp_path, 'weights')
     ceiling = parent.budget.spec.max_concurrent_weight_sets
     assert ceiling == 3
@@ -709,6 +719,133 @@ def test_a_child_that_asks_for_less_keeps_its_own_weight_ceiling(parent, tmp_pat
     _adapter_set(parent.run_dir / 'artifacts/art-00000000000a/output')
     # The parent would allow 2; the child asked for 1 and keeps it.
     assert service._bounded_budget()['max_concurrent_weight_sets'] == 1
+    service.close()
+
+
+def _weights_parent(tmp_path, folder, ceiling):
+    """A parent run whose weight ceiling is ``ceiling``."""
+    from multivac_rsi.spec import BudgetSpec
+    task = make_task(strict=False, train_gpu=0,
+                     budget=BudgetSpec(wall_s=600, gpu_s=10_000, llm_tokens=100_000, lease_count=100,
+                                       max_concurrent_leases=4, max_concurrent_weight_sets=ceiling))
+    return Host.create(task, LocalProcessBackend(tmp_path / (folder + '-units')), tmp_path / folder)
+
+
+def _thirty_rounds(child_dir, bound, *, improving=True):
+    """Thirty training rounds through the child's own guard, as a run does them.
+
+    The shape is the measured one: the base the child adopted, one adapter per
+    round, and the Broker's frozen copy hard-linked to it. Returns what the
+    guard saw and what the whole tree held at each round.
+    """
+    from multivac_rsi.storage import StorageGuard
+    from test_weight_set_budget import Journal, _base, _broker, _link_into, _round
+    from multivac_rsi import weight_sets
+    _base(child_dir / 'artifacts/art-basebasebase/models--Fixture--Tiny', size=8192)
+    journal = Journal()
+    guard = StorageGuard(child_dir, {}, journal, weight_sets=bound)
+    scores, rounds, own = {}, [], []
+    for index in range(1, 31):
+        guard.check('train.submit')
+        artifact = _round(child_dir, index, score=0.0, created=1000.0 + index)
+        attempt = 'eval-%d' % index
+        scores[attempt] = (0.1 * index) if improving else (1.0 - 0.02 * index)
+        _link_into(child_dir / ('artifacts/%s/output' % artifact),
+                   child_dir / ('heval/frozen_candidates/%s/output' % attempt))
+        _broker(child_dir, scores=dict(scores))
+        rounds.append(index)
+        own.append(weight_sets.census(child_dir).count)
+    evicted = [row for row in journal.rows if row['event'] == 'weight_set_evicted']
+    return rounds, own, evicted
+
+
+def test_a_training_child_runs_round_after_round_within_the_bound_it_was_carved(parent, tmp_path):
+    """The two-layer weights shape: the upper layer holds nothing, the lower trains.
+
+    #5's shape. The parent carves its ceiling once, at the child's start; the
+    child's own guard enforces the carve for the whole run; and the number the
+    user set bounds the **whole tree** at every round, which is what "how many
+    weight sets are on disk at once" has to mean when the weights all live one
+    layer down.
+    """
+    from multivac_rsi import weight_sets
+    ceiling = parent.budget.spec.max_concurrent_weight_sets
+    assert ceiling == 3
+    service = _bound_service(parent, tmp_path, 'rounds', training=True)
+    child_dir = parent.run_dir / 'children/l001-abcdef/run'
+    child_dir.mkdir(parents=True)
+    carved = service._bounded_budget(child_dir)
+    bound = carved.get('max_concurrent_weight_sets', ceiling)
+    assert bound == weight_sets.WEIGHT_WORKING_SET == 3
+    rounds, own, evicted = _thirty_rounds(child_dir, bound)
+    assert rounds == list(range(1, 31)) and max(own) <= bound and len(evicted) == 28
+    # The parent's census is the tree's, and the tree never passes the ceiling.
+    assert weight_sets.census(parent.run_dir).count <= ceiling
+    service.close()
+
+
+def test_a_training_child_the_ceiling_cannot_fit_is_refused_before_it_starts(parent, tmp_path):
+    """Measured before this: it was handed one set and refused at round one.
+
+    A bound of one is a wall for a run that trains -- its own adopted base
+    fills it and the base is never given up -- so the run was started, spent
+    hours reaching its first ``train.submit``, and was refused there for a
+    resource limit. The refusal belongs at the start, with the number the
+    configuration has to declare.
+    """
+    service = _bound_service(parent, tmp_path, 'nofit', training=True)
+    _adapter_set(parent.run_dir / 'artifacts/art-000000000001/output')
+    child_dir = parent.run_dir / 'children/l001-abcdef/run'
+    with pytest.raises(ChildRunError, match='weight budget') as refused:
+        service._bounded_budget(child_dir)
+    assert refused.value.code == 'budget'
+    message = str(refused.value)
+    assert 'needs 3 on disk at once' in message and 'max_concurrent_weight_sets 4' in message
+    service.close()
+
+
+def test_a_run_that_declares_the_room_gives_its_lower_run_a_working_set(parent, tmp_path):
+    """The same shape at a ceiling of four: the parent's own set and the child's three."""
+    from multivac_rsi import weight_sets
+    host = _weights_parent(tmp_path, 'declared-run', 4)
+    try:
+        service = _bound_service(host, tmp_path, 'declared', training=True)
+        _adapter_set(host.run_dir / 'artifacts/art-000000000001/output')
+        child_dir = host.run_dir / 'children/l001-abcdef/run'
+        child_dir.mkdir(parents=True)
+        bound = service._bounded_budget(child_dir)['max_concurrent_weight_sets']
+        assert bound == 3
+        rounds, own, evicted = _thirty_rounds(child_dir, bound, improving=False)
+        assert rounds == list(range(1, 31)) and max(own) <= 3 and len(evicted) == 28
+        assert weight_sets.census(host.run_dir).count == 4
+        service.close()
+    finally:
+        host.close()
+
+
+def test_a_child_started_again_is_not_charged_for_what_is_already_its_own(parent, tmp_path):
+    """A set inside this child's directory is the child's to give up, not a charge.
+
+    Counting it against the carve hands the child a bound smaller than its own
+    disk: a child resumed over two of its own sets at a ceiling of three would
+    be given one, below what it already holds, and its guard would then refuse
+    every submission with nothing it is allowed to remove.
+    """
+    # Not a training child: the floor a training child needs is the next test's
+    # subject, and what this one measures is which sets are charged to it.
+    service = _bound_service(parent, tmp_path, 'again')
+    child_dir = parent.run_dir / 'children/l001-abcdef/run'
+    _adapter_set(child_dir / 'artifacts/art-00000000000a/output')
+    _adapter_set(child_dir / 'artifacts/art-00000000000b/output')
+    # Three on disk in the parent's subtree, two of them this child's own.
+    _adapter_set(parent.run_dir / 'children/l002-bbbbbb/run/artifacts/art-00000000000c/output')
+    from multivac_rsi import weight_sets
+    assert weight_sets.census(parent.run_dir).count == 3
+    assert service._bounded_weight_sets({}, child_dir) == {'max_concurrent_weight_sets': 2}
+    # Without the child's own directory it is charged for all three and refused.
+    # (Three of three held, so there is nothing left for even one set.)
+    with pytest.raises(ChildRunError, match='weight budget'):
+        service._bounded_weight_sets({}, None)
     service.close()
 
 

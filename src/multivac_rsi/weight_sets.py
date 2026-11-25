@@ -91,11 +91,21 @@ MERGED = "merged_model"
 BASE = "base_snapshot"
 UNCLEAR = "unclear"
 
+#: What a run that trains holds at a submission: the base it adopted, the
+#: current best candidate and the newest one. Measured (the per-round table in
+#: the fix-o review): at three, thirty rounds of thirty are admitted with
+#: scores rising and with scores falling, with a steady state of exactly these
+#: three; at two, a run is refused at round two in both directions, because the
+#: two it holds are both protected. A ceiling below this is a wall rather than
+#: a bound, so a ceiling cannot be divided below it either
+#: (multivac_rsi.child_runs._bounded_weight_sets).
+WEIGHT_WORKING_SET = 3
+
 #: Protections that forbid eviction. ``base_snapshot`` and ``unclaimed`` are
 #: structural; the rest are read from the run's own records.
 PROTECTIONS = ("selected", "best", "reference", "unsettled_evaluation",
                "loaded_by_lease", "training_candidate", "unfinished_training",
-               "unclaimed", "base_snapshot")
+               "training_input", "unclaimed", "base_snapshot")
 
 #: A training job that reached one of these is done reading its inputs and
 #: writing its output (``training_action.py:155`` names the same two).
@@ -631,6 +641,18 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
             protected.append("unfinished_training")
         elif artifact in records.get("latest_training_outputs", ()) and not settled:
             protected.append("training_candidate")
+        # The base this run trains from, whatever its directory is called.
+        # ``base_snapshot`` only recognises a Hugging Face cache name
+        # (``models--Vendor--Name``); a run whose model_source is a plain
+        # directory of one ``model.safetensors`` adopts it under that
+        # directory's own name, and such a set was claimed as a training input
+        # and protected by nothing -- so the budget could give up the model
+        # every retained job trains from, and every resume resolves. Only a set
+        # this run never produced: a chained generation is an input too, and
+        # protecting those would make every candidate somebody's input and the
+        # ceiling a wall again.
+        if artifact in inputs and artifact not in outputs:
+            protected.append("training_input")
     if one.kind == BASE:
         protected.append("base_snapshot")
     if not claimed:

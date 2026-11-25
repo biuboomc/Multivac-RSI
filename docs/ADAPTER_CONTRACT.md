@@ -90,11 +90,24 @@ run gives up its own unprotected weight products first and the submission is
 refused only when none of the rest may be given up, naming each holder. What it
 keeps is the newest candidate no evaluation has settled on, the selected one,
 the current best, a reference arm, anything an evaluation or a deployment lease
-still holds, and any base snapshot; a generation none of those hold is given
-up. Measured at the default of three: thirty training rounds of thirty
-admitted, with scores rising and with scores falling. A run gives up only
-products of its own -- a child run's are counted and left to the child's own
-guard -- and a run asked for a candidate the budget removed is told so by name.
+still holds, the base it trains from, and any base snapshot; a generation none
+of those hold is given up. Measured at the default of three: thirty training
+rounds of thirty admitted, with scores rising and with scores falling. A run
+gives up only products of its own -- a child run's are counted and left to the
+child's own guard -- and a run asked for a candidate the budget removed is told
+so by name, in the process that removed it and after a resume.
+
+The default is also the working set a run that trains holds at a submission:
+the base it adopted, the current best candidate and the newest one
+(`multivac_rsi.weight_sets.WEIGHT_WORKING_SET`). So there is nothing left over
+to divide, and **a run that puts another run below it declares a larger
+ceiling**: a child's bound is its parent's ceiling less what the parent's
+subtree holds outside that child, and a child that trains is refused at its
+start -- naming the number to declare -- rather than handed a bound its first
+`train.submit` would refuse hours later. Measured in the two-layer weights
+shape: at four, with the upper layer holding one set, the lower run is carved
+three and completes thirty rounds of thirty in both score directions, with the
+whole tree never above four.
 
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.
