@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 import re
+import time
 
 from multivac_rsi.compute.backend import BackendState
 from multivac_rsi.compute.lease import LeaseState,Requester,Role
@@ -25,6 +26,14 @@ class DriverServiceBinding:
     model: str
     identity_observer: object = None
     process_identity: str | None = None
+    #: How many requests this service answers at once. One service serves
+    #: everything a run points at it -- the Agent, the Agent of a lower layer
+    #: that shares it, and every evaluated session -- so this is the number
+    #: they share, not a number each of them gets. It defaults to 1, which is
+    #: what the lifecycle lock used to enforce for all of them together, and
+    #: raising it belongs with the session deadlines: more requests at once is
+    #: more throughput and a slower reply to each one.
+    max_concurrent_requests: int = 1
 
 
 def _observe_identity(observer):
@@ -36,9 +45,12 @@ def _observe_identity(observer):
     return value
 
 
-def register_driver_service(host,*,name,lease_id,base_url,model,identity_observer=None):
+def register_driver_service(host,*,name,lease_id,base_url,model,identity_observer=None,
+                            max_concurrent_requests=1):
     if not isinstance(name,str) or not name.strip() or not isinstance(model,str) or not model.strip():
         raise ValueError('driver service name/model is required')
+    if type(max_concurrent_requests) is not int or not 1<=max_concurrent_requests<=64:
+        raise ValueError('driver service max_concurrent_requests must be an integer from 1 to 64')
     url=urlsplit(base_url)
     if url.scheme not in {'http','https'} or not url.hostname or url.username or url.password or url.query or url.fragment:
         raise ValueError('driver service endpoint must not contain credentials or query data')
@@ -54,10 +66,12 @@ def register_driver_service(host,*,name,lease_id,base_url,model,identity_observe
         if identity_observer is not None and not callable(identity_observer):
             raise ValueError('driver identity observer must be callable')
         identity=_observe_identity(identity_observer) if identity_observer is not None else None
-        binding=DriverServiceBinding(lease_id,live.handle,base_url.rstrip('/'),model,identity_observer,identity)
+        binding=DriverServiceBinding(lease_id,live.handle,base_url.rstrip('/'),model,identity_observer,identity,
+            max_concurrent_requests)
         bindings[name]=binding
         host.trajectory_journal().append('driver_service_bound',service=name,lease_id=str(lease_id),
-            driver_model=model,process_identity=identity,initiator='configured_transport')
+            driver_model=model,process_identity=identity,initiator='configured_transport',
+            max_concurrent_requests=max_concurrent_requests)
         return binding
 
 
@@ -71,22 +85,54 @@ class DriverServiceGuard:
             raise ValueError('selected driver service has no process identity observer')
         self.host=host;self.name=name;self.binding=binding
 
+    def _admit(self,live):
+        """Everything that has to be true of the deployment to send to it.
+
+        Read under the lease's lifecycle lock, so no state transition can land
+        between these and the registration that follows them. They say nothing
+        about the remote process *during* a request: a container that restarts
+        mid-call is what the identity check catches on the next one, which is
+        how it worked when this lock was held across the whole call too.
+        """
+        if (getattr(self.host,'_driver_service_bindings',{}).get(self.name)!=self.binding
+                or live.handle!=self.binding.handle or live.rec.requester is not Requester.HOST
+                or live.rec.spec.role is not Role.DEPLOY
+                or live.rec.state not in {LeaseState.READY,LeaseState.RUNNING}):
+            raise DriverServiceUnavailable('bound driver deployment changed or stopped')
+        if live.service_draining:
+            raise DriverServiceUnavailable('bound driver deployment is stopping')
+        try:state=self.host.backend.status(self.binding.handle)
+        except Exception as error:
+            raise DriverServiceUnavailable('driver deployment observation unavailable') from error
+        if state is not BackendState.RUNNING:
+            raise DriverServiceUnavailable('driver deployment is not running')
+        if (self.binding.identity_observer is not None
+                and _observe_identity(self.binding.identity_observer)!=self.binding.process_identity):
+            raise DriverServiceUnavailable('bound driver process was replaced')
+
     @contextmanager
     def request(self):
+        """Admit one request, hand it the service, retire it.
+
+        The lock is held to check the deployment and to register the request,
+        and again to retire it; the upstream call itself runs outside it. A
+        caller that arrives at the limit waits for a slot rather than being
+        refused -- at the default limit of 1 that is the queue the lock itself
+        was, and the deployment is re-checked after every wait, because a slot
+        can free at the moment the service stops.
+        """
         live=self.host.gateway._live.get(self.binding.lease_id)
         if live is None:raise DriverServiceUnavailable('bound driver deployment is missing')
+        token=object()
         with live.lock:
-            if (getattr(self.host,'_driver_service_bindings',{}).get(self.name)!=self.binding
-                    or live.handle!=self.binding.handle or live.rec.requester is not Requester.HOST
-                    or live.rec.spec.role is not Role.DEPLOY
-                    or live.rec.state not in {LeaseState.READY,LeaseState.RUNNING}):
-                raise DriverServiceUnavailable('bound driver deployment changed or stopped')
-            try:state=self.host.backend.status(self.binding.handle)
-            except Exception as error:
-                raise DriverServiceUnavailable('driver deployment observation unavailable') from error
-            if state is not BackendState.RUNNING:
-                raise DriverServiceUnavailable('driver deployment is not running')
-            if (self.binding.identity_observer is not None
-                    and _observe_identity(self.binding.identity_observer)!=self.binding.process_identity):
-                raise DriverServiceUnavailable('bound driver process was replaced')
+            self._admit(live)
+            while len(live.service_inflight)>=self.binding.max_concurrent_requests:
+                live.service_slots.wait()
+                self._admit(live)
+            live.service_inflight[token]=time.monotonic()
+        try:
             yield
+        finally:
+            with live.lock:
+                live.service_inflight.pop(token,None)
+                live.service_slots.notify_all()

@@ -19,36 +19,32 @@ def service(host):
     return compute,lease,driver,DriverServiceGuard(host,'controller-v1',driver),binding
 
 
-class WatchedLock:
-    """A lease lifecycle lock that says when another thread starts waiting for it.
+class WatchedCondition:
+    """A lease's in-flight-slot condition that says when a thread waits on it.
 
-    Wraps the real ``RLock`` and sets ``waiting`` the moment an acquire from
-    another thread finds it held. That turns "the release is blocked on the
-    open stream" into something a test can wait for instead of something it
-    infers from a span of wall clock.
+    Wraps the real ``Condition`` and sets ``waiting`` the moment someone waits
+    for a request to retire. That turns "the release is blocked on the open
+    stream" into something a test can wait for instead of something it infers
+    from a span of wall clock. It replaces a wrapper around the lifecycle lock,
+    which is no longer what a release waits for: the request holds a slot in
+    the registry, not the lock (``DriverServiceGuard.request``).
     """
 
     def __init__(self, inner, waiting):
         self._inner, self._waiting = inner, waiting
 
-    def acquire(self, blocking=True, timeout=-1):
-        if self._inner.acquire(blocking=False):
-            return True  # free, or already held by this very thread (it is an RLock)
-        if not blocking:
-            return False
+    def wait(self, timeout=None):
         self._waiting.set()
-        return self._inner.acquire(blocking, timeout)
+        return self._inner.wait(timeout)
 
-    def release(self):
-        self._inner.release()
+    def notify_all(self):
+        self._inner.notify_all()
 
     def __enter__(self):
-        self.acquire()
-        return self
+        return self._inner.__enter__()
 
     def __exit__(self, *exception):
-        self._inner.release()
-        return False
+        return self._inner.__exit__(*exception)
 
 
 def test_stopped_lease_refuses_without_reserving_or_sending(gpu_host):
@@ -100,18 +96,19 @@ def test_release_waits_for_stream_to_finish_accounting(gpu_host,monkeypatch):
     monkeypatch.setattr(driver,'_send_stream_request',upstream)
     stream=driver.stream_request(json.dumps({'model':'model','stream':True}).encode())
     next(stream)
-    # The open stream holds the lease's lifecycle lock for its whole length
-    # (``DriverServiceGuard.request``), and that lock is what a release has to
-    # wait for. Watching it makes "the release is waiting" an event: the
-    # 50 ms sleep that used to stand for it decided this test on a loaded
-    # machine, and the 2 s join behind it was the reported flake (load 15+).
+    # The open stream holds a slot in the lease's in-flight registry for its
+    # whole length (``DriverServiceGuard.request``), and that registry is what
+    # a release has to wait for (``PolicyGateway._drain_driver_service``).
+    # Watching the wait makes "the release is waiting" an event: the 50 ms
+    # sleep that used to stand for it decided this test on a loaded machine,
+    # and the 2 s join behind it was the reported flake (load 15+).
     live=gpu_host.gateway._live[lease]
     waiting=threading.Event();released=threading.Event()
-    live.lock=WatchedLock(live.lock,waiting)
+    live.service_slots=WatchedCondition(live.service_slots,waiting)
     def release():compute.release(lease);released.set()
     thread=threading.Thread(target=release);thread.start()
     try:
-        assert waiting.wait(60),'the release reached the lease lock and found it held'
+        assert waiting.wait(60),'the release reached the registry and found the stream in flight'
         assert not released.is_set(),'so it cannot have got any further'
         list(stream)
         # Waited for, not polled after a fixed join: the assertion is that

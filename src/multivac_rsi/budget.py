@@ -14,6 +14,7 @@ Rules encoded here:
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import hashlib
 import json
@@ -296,6 +297,11 @@ class Budget:
         self._tokens = 0
         self._leases = 0
         self._lock = threading.Lock()
+        #: The thread that holds each identical-request-bytes slot. Its own
+        #: lock: ``_lock`` is held while a reservation commits, never while one
+        #: waits for another request to settle.
+        self._driver_refs: dict[str, int] = {}
+        self._driver_ref_slots = threading.Condition()
         self._charges = {}
         self._token_requests: dict[str, TokenRequest] = {}
         self._token_request_events: dict[tuple[str, str], dict] = {}
@@ -622,6 +628,49 @@ class Budget:
                 or type(self.spec.wall_s) not in (int, float)
                 or not math.isfinite(self.spec.wall_s) or self.spec.wall_s < 0):
             raise LedgerIntegrityError('invalid configured driver token budget or deadline')
+
+    @contextlib.contextmanager
+    def driver_ref_gate(self, ref: str):
+        """Hold the only in-flight slot for these request bytes.
+
+        :meth:`reserve_tokens` refuses a reservation whose ``ref`` another
+        reserved or dispatched request already holds, when a cumulative token
+        cap is set (``TokenUsageUnresolved``): that is what keeps a client's
+        own resend, which arrives as the same bytes under a new identity, from
+        being admitted and billed twice. Requests to one bound service used to
+        take turns, so two could never meet that clause; more than one at a
+        time can, and identical bytes from *another* thread wait here instead
+        of being refused. Different bytes never wait for each other, and the
+        thread that already holds these bytes' slot does not wait at all: its
+        own second send is the resend the clause is there to refuse.
+
+        The wait is as unbounded as the queue the service's lock used to be. A
+        holder that never settles therefore holds these bytes rather than
+        failing them fast, which is worth a bound the caller's own request
+        timeout could give -- it is not reachable from here.
+        """
+        if not isinstance(ref, str) or not ref:
+            raise ValueError('a driver request ref is required')
+        mine = threading.get_ident()
+        with self._driver_ref_slots:
+            # A thread cannot wait for itself, and it must not: one caller
+            # sending these bytes again while its own first request is
+            # unsettled is the resend this ledger refuses
+            # (``test_inflight_equal_payload_does_not_admit_another_send``),
+            # and a refusal is what it has to get -- not a wait for a request
+            # only it could finish.
+            while self._driver_refs.get(ref, mine) != mine:
+                self._driver_ref_slots.wait()
+            held = ref in self._driver_refs
+            if not held:
+                self._driver_refs[ref] = mine
+        try:
+            yield
+        finally:
+            if not held:
+                with self._driver_ref_slots:
+                    self._driver_refs.pop(ref, None)
+                    self._driver_ref_slots.notify_all()
 
     def reserve_tokens(self, request_id: str, max_tokens: int, *, ref: str = 'driver',
                        reject_unresolved: bool = False, purpose: str | None = None) -> TokenRequest:

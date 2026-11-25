@@ -118,6 +118,11 @@ class BudgetedDriverRequests:
             raise ValueError('driver operation and exact request bytes are required')
         identity = request_id if request_id is not None else 'driver-'+uuid4().hex
         binding = hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
+        with self.budget.driver_ref_gate('driver-request:'+binding):
+            return self._execute_once(operation=operation, payload=payload, token_bound=token_bound,
+                send=send, usage=usage, identity=identity, binding=binding, reply=reply)
+
+    def _execute_once(self, *, operation, payload, token_bound, send, usage, identity, binding, reply):
         self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding, purpose=self.purpose)
         if not self.budget.dispatch_token_request(identity):
             raise DriverRequestAlreadySent('driver request identity already dispatched or terminated')
@@ -151,12 +156,24 @@ class BudgetedDriverRequests:
         Admission is lazy at first iteration. The HTTP owner must iterate once
         before committing successful response headers. Sender is never retried.
         """
-        from multivac_rsi.driver_streams import OpenAIStreamUsage
-        parser=OpenAIStreamUsage(protocol,max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes)
         if not isinstance(operation,str) or not operation or not isinstance(payload,bytes):
             raise ValueError('driver operation and exact request bytes are required')
-        identity=request_id if request_id is not None else 'driver-'+uuid4().hex
         binding=hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
+        # The gate is held from the reservation to the settlement, so these
+        # bytes' one slot covers the stream's whole life and not its admission
+        # alone. A generator holds it until it is exhausted or closed, which is
+        # when its accounting is settled either way.
+        with self.budget.driver_ref_gate('driver-request:'+binding):
+            yield from self._execute_stream_once(operation=operation,payload=payload,
+                token_bound=token_bound,send=send,protocol=protocol,request_id=request_id,
+                max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes,
+                reject_unresolved=reject_unresolved,binding=binding)
+
+    def _execute_stream_once(self,*,operation,payload,token_bound,send,protocol,request_id,
+                             max_event_bytes,max_chunk_bytes,reject_unresolved,binding):
+        from multivac_rsi.driver_streams import OpenAIStreamUsage
+        parser=OpenAIStreamUsage(protocol,max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes)
+        identity=request_id if request_id is not None else 'driver-'+uuid4().hex
         self.budget.reserve_tokens(identity,token_bound,ref='driver-request:'+binding,
             reject_unresolved=reject_unresolved,purpose=self.purpose)
         if not self.budget.dispatch_token_request(identity):

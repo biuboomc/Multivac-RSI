@@ -292,6 +292,18 @@ class _Live:
     placement_timeout: dict | None = None
     lock: threading.RLock = field(default_factory=threading.RLock)
     ssh_lock: threading.Lock = field(default_factory=threading.Lock)
+    #: The requests a bound Driver service has in flight on this lease, by the
+    #: token its guard registered, and whether a teardown is waiting for them.
+    #: ``DriverServiceGuard.request`` holds ``lock`` to admit a request and to
+    #: retire it, never for the upstream call itself, so what a release waits
+    #: for is this registry (``PolicyGateway._drain_driver_service``) rather
+    #: than the lock -- which is what it used to wait for, by accident.
+    service_inflight: dict = field(default_factory=dict)
+    service_draining: bool = False
+    service_slots: object = field(init=False, default=None, repr=False)
+
+    def __post_init__(self):
+        self.service_slots = threading.Condition(self.lock)
 
 
 _LIVE_GATEWAYS: "weakref.WeakSet[PolicyGateway]" = weakref.WeakSet()
@@ -1305,6 +1317,15 @@ class PolicyGateway:
                         self._fail(live, message)
                     return
         if live.ready_deadline is not None and not rec.state.terminal and time.monotonic() > live.ready_deadline:
+            if live.service_inflight:
+                # The wall ran out while a bound Driver service is mid-request.
+                # Refuse the next one and come back on the next sweep: a request
+                # cut here settles as uncertain and takes the ending with it,
+                # and the lifecycle lock deferred exactly this -- a sweep could
+                # not take the lock while a request held it. The overrun is
+                # bounded by the requests already admitted, as it was then.
+                live.service_draining = True
+                return
             self._close_interactive(live)
             usage = None
             try:
@@ -2278,10 +2299,40 @@ class PolicyGateway:
         # Platform performs the stop as HOST (adapter destroy → rjob stop).
         return self.release(previous_lid, requester=Requester.HOST)
 
+    # ----------------------------------------------- bound Driver services
+    def _drain_driver_service(self, live: "_Live") -> None:
+        """Stop admitting requests, then wait for the ones in flight.
+
+        What a release used to wait for was the lifecycle lock, which the
+        service guard held for the whole upstream call -- that is the contract
+        ``test_release_waits_for_stream_to_finish_accounting`` pins, and a
+        request cut here settles as uncertain instead of settling on measured
+        usage. The wait is as unbounded as the lock's was, deliberately: a
+        release exists to collect an ending, and there is nothing it gains by
+        refusing to wait for one.
+        """
+        with live.lock:
+            live.service_draining = True
+            while live.service_inflight:
+                live.service_slots.wait()
+
+    def _interrupt_driver_service(self, live: "_Live") -> int:
+        """Stop admitting, and say how many in-flight requests this cuts.
+
+        A safety kill does not wait -- that is what makes it a kill -- so the
+        count is recorded instead, and a reader can tell a clean stop from one
+        that took requests with it.
+        """
+        with live.lock:
+            live.service_draining = True
+            return len(live.service_inflight)
+
     # ---------------------------------------------------------------- release
     def release(self, lid: LeaseId, requester: Requester = Requester.HOST) -> LeaseReceipt:
         live = self._live_of(lid)
         self._authorize(live, requester, op="release")
+        if not live.rec.state.terminal:
+            self._drain_driver_service(live)
         with live.lock:
             rec = live.rec
             if rec.state.terminal:
@@ -2312,6 +2363,7 @@ class PolicyGateway:
     def kill(self, lid: LeaseId, reason: str) -> LeaseReceipt:
         """Supervisor / safety kill. Held time IS billed (the agent held the GPU)."""
         live = self._live_of(lid)
+        interrupted = self._interrupt_driver_service(live)
         with live.lock:
             rec = live.rec
             if rec.state.terminal:
@@ -2325,6 +2377,9 @@ class PolicyGateway:
                 pass
             rec.transition(LeaseState.KILLED)
             self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False, note=f"killed: {reason}")
+            if interrupted:
+                self.budget.ledger.record(LedgerKind.NOTE, ref=str(lid), charged=False,
+                                          note=f"driver_service_requests_interrupted: {interrupted}")
             return self._receipt(live, infra_failure=False, usage=usage)
 
     def close_research(self, reason: str | None) -> int:
