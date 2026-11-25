@@ -25,6 +25,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -47,19 +50,30 @@ def chat_spec(**changes):
 
 
 class _Capture:
-    """Records the exact bytes it is handed; never meters."""
+    """Records the exact bytes it is handed; never meters.
+
+    ``called`` is set once per call, so a clause can wait for the call rather
+    than wait for the bridge's answer and then assume the two are the same
+    thing. They are not: an answer the bridge produced *instead* of calling
+    the driver -- a rejected envelope is a 400 -- arrives just as promptly, and
+    the assertion that then fails is "the capture is empty", which says nothing
+    about why.
+    """
 
     def __init__(self, protocol="chat_completions"):
         self.spec = SimpleNamespace(operation=CHAT, api_protocol=protocol)
         self.streamed: list[bytes] = []
         self.forwarded: list[bytes] = []
+        self.called = threading.Event()
 
     def stream_request(self, payload, **kwargs):
         self.streamed.append(payload)
+        self.called.set()
         return iter([b"data: [DONE]\n\n"])
 
     def forward_request(self, payload):
         self.forwarded.append(payload)
+        self.called.set()
         return {"id": "reply", "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
 
 
@@ -74,16 +88,43 @@ def _bridge(tmp_path, driver, **options):
 
 
 def _send(bridge, body: dict | bytes, request_id=None):
+    """Put one request where the bridge will claim it -- atomically.
+
+    The bridge's serve loop scans this directory every ``poll_s`` (5 ms here),
+    claims whatever looks like a request by renaming it, and parses what it
+    then reads; a malformed envelope is answered 400 and never reaches the
+    driver (``_handle``). A plain ``write_text`` is not atomic, so the loop can
+    claim the file mid-write and read a truncated document -- and the clause
+    that follows sees an answer, an empty capture, and nothing to say why. The
+    real client does not write that way either: ``driver_file_bridge`` builds
+    the file under a temporary name, fsyncs it and ``os.replace``s it into
+    place. This does the same. The temporary name deliberately has no ``.json``
+    suffix, which is what the loop filters on, so the half-written file is
+    never a candidate.
+    """
     raw = body if isinstance(body, bytes) else json.dumps(body).encode()
     envelope = {"authorization": "Bearer scoped", "path": "/v1" + CHAT,
                 "body_b64": base64.b64encode(raw).decode("ascii")}
     request_id = request_id or uuid4().hex
-    (bridge.requests / (request_id + ".json")).write_text(json.dumps(envelope), encoding="utf-8")
+    temporary = bridge.requests / (request_id + ".partial")
+    temporary.write_text(json.dumps(envelope), encoding="utf-8")
+    os.replace(temporary, bridge.requests / (request_id + ".json"))
     return request_id, raw
 
 
-def _wait(predicate, timeout_s=5.0):
-    import time
+#: How long a clause here is willing to wait for something that takes
+#: milliseconds when the machine is idle. It is an **upper bound on patience**,
+#: not a budget being asserted: nothing in this file measures how fast the
+#: bridge is, and a bound that expires means the thing never happened, not that
+#: it was slow. The old 5.0 s read as a deadline and made these clauses
+#: sensitive to the load on the host -- measured on 2026-11-25 by the review of
+#: FIX-P, on two unrelated heads: 0.05 s turns 5 and 6 of the 7 clauses red,
+#: 60 s turns all 7 green on both. A clause that fails here now waits longer
+#: before it does, and says what did not happen.
+WAIT_S = 60.0
+
+
+def _wait(predicate, timeout_s=WAIT_S):
     deadline = time.monotonic() + timeout_s
     while not predicate():
         if time.monotonic() > deadline:
@@ -92,8 +133,34 @@ def _wait(predicate, timeout_s=5.0):
     return True
 
 
-def _served(bridge, request_id):
-    return _wait(lambda: (bridge.responses / (request_id + ".json")).exists())
+def _answer(bridge, request_id):
+    """The bridge's own answer to one request, or ``None`` if it wrote none."""
+    path = bridge.responses / (request_id + ".json")
+    if not _wait(path.exists):
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _served(bridge, request_id, driver=None, status=200):
+    """Wait for the bridge to answer, and refuse to pass on an answer it made alone.
+
+    Every clause in this file is about what the driver was handed, so an answer
+    the bridge produced without reaching the driver is not a pass -- it is the
+    one failure mode that used to show up as an empty capture list two lines
+    later. The status is read, and where the clause hands over its capture the
+    call itself is waited for.
+    """
+    answer = _answer(bridge, request_id)
+    assert answer is not None, (
+        "the bridge wrote no answer for %s within %.0f s" % (request_id, WAIT_S))
+    assert answer.get("status") == status, (
+        "the bridge answered %r, which it does without reaching the driver: %r"
+        % (answer.get("status"), answer))
+    if driver is not None:
+        assert driver.called.wait(WAIT_S), (
+            "the bridge answered %r but the driver was never called" % (answer.get("status"),))
+        driver.called.clear()
+    return True
 
 
 def _streaming_body(model="m", **extra):
@@ -112,7 +179,7 @@ def test_a_streaming_chat_request_that_does_not_ask_for_usage_is_given_include_u
     bridge, edits = _bridge(tmp_path, driver)
     with bridge:
         request_id, _ = _send(bridge, _streaming_body())
-        assert _served(bridge, request_id)
+        assert _served(bridge, request_id, driver)
     assert len(driver.streamed) == 1
     sent = json.loads(driver.streamed[0])
     assert sent["stream_options"] == {"include_usage": True}
@@ -130,7 +197,7 @@ def test_a_request_that_already_asks_is_forwarded_byte_for_byte(tmp_path):
     bridge, edits = _bridge(tmp_path, driver)
     with bridge:
         request_id, raw = _send(bridge, _streaming_body(stream_options={"include_usage": True}))
-        assert _served(bridge, request_id)
+        assert _served(bridge, request_id, driver)
     assert driver.streamed == [raw], "an asking request must be forwarded unchanged, byte for byte"
     assert edits == [], "nothing was done, so nothing is journalled"
 
@@ -146,9 +213,9 @@ def test_an_existing_stream_options_map_keeps_its_other_keys(tmp_path):
     bridge, edits = _bridge(tmp_path, driver)
     with bridge:
         first, _ = _send(bridge, _streaming_body(stream_options={"include_usage": False}))
-        assert _served(bridge, first)
+        assert _served(bridge, first, driver)
         second, _ = _send(bridge, _streaming_body(stream_options={"continuous_usage_stats": True}))
-        assert _served(bridge, second)
+        assert _served(bridge, second, driver)
     rewritten = json.loads(driver.streamed[0])["stream_options"]
     kept = json.loads(driver.streamed[1])["stream_options"]
     assert rewritten == {"include_usage": True}
@@ -163,7 +230,7 @@ def test_a_non_streaming_chat_request_is_untouched(tmp_path):
     with bridge:
         request_id, raw = _send(bridge, {"model": "m", "messages": [{"role": "user", "content": "hi"}],
                                          "max_tokens": 4})
-        assert _served(bridge, request_id)
+        assert _served(bridge, request_id, driver)
     assert driver.forwarded == [raw] and driver.streamed == [] and edits == []
 
 
@@ -174,7 +241,7 @@ def test_only_chat_completions_is_edited(tmp_path, protocol):
     bridge, edits = _bridge(tmp_path, driver)
     with bridge:
         request_id, raw = _send(bridge, _streaming_body())
-        assert _served(bridge, request_id)
+        assert _served(bridge, request_id, driver)
     assert driver.streamed == [raw] and edits == []
 
 
@@ -230,3 +297,34 @@ def test_the_bridge_meters_a_stream_that_only_answers_when_asked(tmp_path, monke
     with pytest.raises(DriverUsageUnavailable) as error:
         list(driver.stream_request(raw, reject_unresolved=True))
     assert "terminal usage receipt" in str(error.value)
+
+
+def test_an_envelope_the_bridge_cannot_read_is_answered_without_reaching_the_driver(tmp_path):
+    """Why the send above is atomic, pinned as behaviour rather than asserted in a comment.
+
+    The serve loop claims anything named like a request and parses what it
+    reads; a document it cannot read is answered 400
+    (``driver_request_or_usage_invalid``) and the driver is never called. That
+    is correct -- bytes the bridge cannot authorize or decode must not reach an
+    upstream -- and it is also exactly what a half-written request file looks
+    like, which is how a non-atomic ``write_text`` in this file's own helper
+    turned into four clauses failing on an empty capture list, on two heads,
+    with nothing in the output to say the envelope had been rejected.
+
+    So: a truncated envelope, written under the name the loop claims, and the
+    two facts that follow from it.
+    """
+    driver = _Capture()
+    bridge, edits = _bridge(tmp_path, driver)
+    with bridge:
+        request_id = uuid4().hex
+        whole = json.dumps({"authorization": "Bearer scoped", "path": "/v1" + CHAT,
+                            "body_b64": base64.b64encode(json.dumps(_streaming_body()).encode()).decode("ascii")})
+        (bridge.requests / (request_id + ".json")).write_text(whole[:len(whole) // 2], encoding="utf-8")
+        answer = _answer(bridge, request_id)
+    assert answer is not None, "the bridge answers a request it cannot read, rather than dropping it"
+    assert answer["status"] == 400, answer
+    assert answer["code"] == "driver_request_or_usage_invalid", answer
+    assert (driver.forwarded, driver.streamed, edits) == ([], [], []), (
+        "nothing the bridge could not read may reach the driver")
+    assert not driver.called.is_set(), "and the capture was never called at all"
