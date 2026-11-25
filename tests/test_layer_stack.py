@@ -39,6 +39,16 @@ DECLARATION_DIGESTS = {
     # val_tasr26_double_dsh, which is why the digest is the same one.
     "accept_05_osworld_layer2_weights_qwen27b_dsh.json": "3f237e4e",
     "accept_06_osworld_layer2_harness_qwen27b_dsh.json": "3f237e4e",
+    # Acceptance rows 7 and 8 (AISLE pKa estimation under one layer, the weights
+    # subject and the harness subject). One entry in the schedule, propagate_up
+    # left at its default, so the declaration is the same one rows 5 and 6 carry;
+    # what differs between the two is the lower configuration's subject, which the
+    # declaration does not hold. Their smoke variants cut the submissions and the
+    # clocks, neither of which is in the declaration.
+    "accept_07_pka_layer2_qwen27b_dsh.json": "3f237e4e",
+    "accept_08_pka_layer2_qwen27b_dsh.json": "3f237e4e",
+    "smoke_07_pka_layer2_qwen27b_dsh.json": "3f237e4e",
+    "smoke_08_pka_layer2_qwen27b_dsh.json": "3f237e4e",
     # Acceptance #12-#14 (AISLE colour-matching-safety under one layer each). One
     # digest for the three: the declaration is the layers and propagate_up, and the
     # three stacks differ only in which algorithm their lower run walks -- which is
