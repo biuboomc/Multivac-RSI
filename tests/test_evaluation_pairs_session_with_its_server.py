@@ -25,8 +25,8 @@ nothing -- a file-wide scan for these keys reports those two as a disagreement,
 which is how this check was first written and why it is not written that way.
 
 The quantity is written more than one way in this repository, so what is
-reached is pinned below rather than assumed: thirteen committed configurations
-bring up a candidate server, one of them states an evaluated session beside it,
+reached is pinned below rather than assumed: fourteen committed configurations
+bring up a candidate server, two of them state an evaluated session beside it,
 and the other twelve are listed with the reason they are not reached. Five of
 those twelve arrived with the WildClawBench acceptance rows, and four of the
 five leave again when the two ``smoke_accept_*`` commits are dropped at merge
@@ -49,8 +49,18 @@ CAP = "RSI_MAX_TOKENS"
 #: Which comparisons the committed configurations admit today -- the set, not
 #: the count. A count stays green when one configuration loses a comparison
 #: while another gains one, which is the swap most worth seeing.
+#:
+#: ``aisle_pka_estimation_self_weights.json`` joined the set the way a
+#: configuration is supposed to: the same shape as the colour one -- a
+#: ``candidate_service`` whose ``server_args`` carry ``--max-model-len``, and an
+#: evaluated ``session`` in the same mapping -- so both sides of both
+#: quantities are stated and the check reaches them. Measured, not assumed:
+#: the sessions are told 131072 and 32768 and the server and transport enforce
+#: 131072 and 32768.
 EXPECTED_COMPARISONS = {("aisle_color_001_self_weights.json", CONTEXT),
-                        ("aisle_color_001_self_weights.json", CAP)}
+                        ("aisle_color_001_self_weights.json", CAP),
+                        ("aisle_pka_estimation_self_weights.json", CONTEXT),
+                        ("aisle_pka_estimation_self_weights.json", CAP)}
 
 #: Configurations that bring up a candidate server this check does not reach,
 #: each for a stated reason. Listed rather than skipped: a new configuration
@@ -105,7 +115,7 @@ EXPECTED_COMPARISONS = {("aisle_color_001_self_weights.json", CONTEXT),
 #: sweep's count is: dropping the two ``smoke_accept_*`` commits at merge takes
 #: the four fragment configurations out of ``declaring``, and ``stale`` then
 #: turns this check red until those four names are dropped from the set as
-#: well. That leaves nine declaring, one reached and eight listed. The
+#: well. That leaves ten declaring, two reached and eight listed. The
 #: ``wildclawbench_openclaw_weights_27b.json`` entry stays either way.
 #:
 #: Whoever writes that extension should know that the relation it looks like it
