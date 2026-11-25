@@ -761,6 +761,114 @@ def store_definitions(store: Any, journal: Any, definitions: Mapping[str, Any], 
     return refs
 
 
+#: The operation modules whose operations rewrite a file inside a part, so that
+#: their options have to name that file when the part is a directory. This is
+#: the refusal acc13h-1124a (22:53:32Z) and acc14o-1124a (23:52:54Z) died on.
+#:
+#: The limit is stated rather than left to be discovered: an operation out of a
+#: task package (``package:ops.py:fn``) is not on this list and its options are
+#: not checked here. Only the platform's own operation modules are, because only
+#: for those does the platform know that ``target_inside`` is reached.
+PART_FILE_MODULES = ("loop_operations.flashrsi", "loop_operations.gepa",
+                     "loop_operations.rsihub", "loop_operations.panel",
+                     "loop_operations.declared")
+
+
+def part_file_refusal(declaration: Any, roots: Mapping[str, Any],
+                      options: Mapping[str, Any]) -> str | None:
+    """Why this operation's ``options`` do not name a file it could rewrite.
+
+    Asked of the real validator rather than of a copy of its rule: the part is
+    located the way the operation would locate it and ``target_inside`` is
+    called with the options as given, so this cannot drift from what the lap
+    would do. Only a refusal the operation could answer is returned -- one about
+    the run's own setup (no mutable part, no bound root) is not this patch's
+    fault and is left for the lap to raise.
+    """
+    from multivac_rsi.loop_operations.part_edit import (PartEditRefused, mutable_part,
+                                                        part_path, read_target,
+                                                        target_inside)
+    call = {"options": dict(options or {}), "object_roots": dict(roots or {}),
+            "declaration": declaration}
+    try:
+        part = mutable_part(declaration,
+                            flashrsi_role_wanted=(options or {}).get("part_role") or None)
+        source = part_path(call, declaration, part)
+    except PartEditRefused:
+        return None
+    if not source.is_dir() and not source.exists():
+        return None
+    try:
+        read_target(call, source, target_inside(call, source))
+    except PartEditRefused as error:
+        return str(error) if getattr(error, "lap_recoverable", False) else None
+    return None
+
+
+def batch_size_refusal(options: Mapping[str, Any], levels: Mapping[str, Any]) -> str | None:
+    """Why this operation would offer more candidates than a level will take.
+
+    ``population`` is the search's own knob and the call it produces is one
+    baseline plus that many variants -- 1 + 8 by default
+    (``loop_operations.flashrsi.DEFAULT_POPULATION``). The cap is the level's
+    ``max_candidates``, which no operation can read: ``grep -rn max_candidates``
+    reaches ``eval_levels`` and nowhere else, which is why acc12g's layer could
+    hand down a batch of 7 against a cap of 4 without seeing the conflict.
+
+    Returns None rather than guessing when the level cannot be identified: an
+    operation that names no ``evaluate_level`` and a run that performs more than
+    one unbilled level leave nothing to check against.
+    """
+    from multivac_rsi.eval_levels import candidate_batch_refusal
+    options = dict(options or {})
+    if "population" in options:
+        try:
+            size = 1 + int(options["population"])
+        except (TypeError, ValueError):
+            return "options.population is a whole number of variants"
+    else:
+        return None
+    named = str(options.get("evaluate_level") or "").strip()
+    unbilled = {name: level for name, level in dict(levels or {}).items()
+                if not getattr(getattr(level, "access", None), "billed", True)}
+    if named:
+        level = dict(levels or {}).get(named)
+    elif len(unbilled) == 1:
+        level = next(iter(unbilled.values()))
+    else:
+        return None
+    if level is None or getattr(level, "access", None) is None:
+        return None
+    return candidate_batch_refusal(level, size)
+
+
+def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None) -> str | None:
+    """Why the operations of ``structure`` cannot run as their options stand.
+
+    Called when a structure arrives -- handed down at a boundary, or queued by
+    the operator -- against the declaration and the levels the run already has.
+    The first refusal is returned with the operation named: a patch is refused
+    whole, so the author needs the first reason and not a list.
+    """
+    if not services:
+        return None
+    declaration = services.get("declaration")
+    roots = services.get("object_roots") or {}
+    levels = services.get("levels") or {}
+    for position in CYCLE_ORDER:
+        for operation in structure.at(position):
+            options = dict(operation.options or {})
+            plugin = str(operation.plugin or "")
+            reasons = []
+            if declaration is not None and any(part in plugin for part in PART_FILE_MODULES):
+                reasons.append(part_file_refusal(declaration, roots, options))
+            reasons.append(batch_size_refusal(options, levels))
+            for reason in reasons:
+                if reason:
+                    return "%s (%s): %s" % (operation.name, plugin, reason)
+    return None
+
+
 def run_allowlist(chain: Any, config: Any) -> Any:
     """The plugin allow-list, fixed from the launch structure (``v0000``)."""
     from multivac_rsi.loop_patch import PluginAllowlist
@@ -780,7 +888,8 @@ def run_allowlist(chain: Any, config: Any) -> Any:
 
 def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: int,
                            package_root: Any = None, allowed: Any = None,
-                           opdefs: Any = None) -> list[dict[str, Any]]:
+                           opdefs: Any = None,
+                           services: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     """Apply what ``multivac-rsi run patch-loop`` queued, in the order it was queued.
 
     The operator is one more author, held to the same rule as a layer: the
@@ -815,6 +924,11 @@ def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: 
                             resolve=package_root is not None, allowed=allowed,
                             definitions=(lambda ref: known[ref] if ref in known
                                          else opdefs.get(ref)) if opdefs is not None else None)
+            shape = options_refusal(result.structure, services)
+            if shape:
+                # The same refusal a stale patch gets: this one is refused, the
+                # structure is untouched and the run goes on with what it had.
+                raise LoopPatchError(shape, code="options")
         except LoopPatchError as error:
             journal.append("loop_patch_refused", round=round_, author=author, kind="patch",
                            op_index=error.op_index, code=error.code,
@@ -1186,6 +1300,25 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     # ``from_dict`` and not a second parse of a configuration form.
                     structure = LoopStructure.from_dict(dict(handed["loop"]))
                     kind = str(handed.get("kind") or "replace")
+                    shape = options_refusal(structure, services)
+                    if shape:
+                        # Checked here because the alternative is the lap: on
+                        # 2026-11-24 three two-layer runs committed a structure
+                        # at a boundary and died on its first lap, each with one
+                        # of thirty submissions spent. The patch is refused, the
+                        # run keeps the structure it was walking, and the reason
+                        # goes to the layer that wrote it.
+                        journal.append("loop_patch_refused", round=index,
+                                       author=str(handed.get("author") or "layer_above"),
+                                       kind=kind, op_index=None, code="options",
+                                       reason=shape[:600], source="layer_above")
+                        link = getattr(host, "layer_link", None)
+                        if link is not None and hasattr(link, "note_refusal"):
+                            link.note_refusal(round_=index, step="", operation="",
+                                              error_type="StructureOptionsRefused", text=shape)
+                        structure = chain.structure(walking["version"])
+                        handed = {}
+                if handed:
                     if handed.get("definitions"):
                         store_definitions(opdefs, journal, handed["definitions"],
                                           author=str(handed.get("author") or "layer_above"),
@@ -1220,7 +1353,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 # current by then -- so a stale one is refused, not merged.
                 for applied in apply_operator_patches(loop_dir, chain, journal, round_=index,
                                                       package_root=package_root, allowed=allowed,
-                                                      opdefs=opdefs):
+                                                      opdefs=opdefs, services=services):
                     structure = applied["structure"]
                     walking = dict(applied["row"])
                     patches.append({"round": index, "version": walking["version"],
