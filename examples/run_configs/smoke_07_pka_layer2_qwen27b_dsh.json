@@ -84,8 +84,7 @@
           "base_patch": [
             {
               "agent": {
-                "timeout_s": 46800,
-                "session_grace_s": 16200
+                "timeout_s": 46800
               },
               "driver_service": {
                 "options": {

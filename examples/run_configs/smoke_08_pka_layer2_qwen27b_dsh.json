@@ -108,8 +108,7 @@
                 "generations": 1
               },
               "agent": {
-                "timeout_s": 36000,
-                "session_grace_s": 16200
+                "timeout_s": 36000
               },
               "driver_service": {
                 "options": {

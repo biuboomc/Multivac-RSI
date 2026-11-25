@@ -107,8 +107,7 @@
       "listen_host": "0.0.0.0",
       "advertise_host": "REPLACE_WITH_CONTROL_HOST",
       "port": 0
-    },
-    "session_grace_s": 16200
+    }
   },
   "task_setup": {
     "plugin": "configured",
