@@ -44,6 +44,42 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+def gate_subset(cases, limit):
+    """The first ``limit`` cases of each subset, spread over the domains.
+
+    Deterministic: the catalog own order inside each (subset, domain) group,
+    one case taken from each domain in turn until the limit is reached, and the
+    result returned in catalog order so the episodes run in the order they
+    would have run without a limit. A subset with fewer cases than the limit
+    contributes all of them; the receipt per-subset ``case_count`` is what says
+    how many were really scored.
+    """
+    if limit is None:
+        return cases
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("max_cases_per_subset must be a positive integer")
+    groups = {}
+    for position, case in enumerate(cases):
+        groups.setdefault((case["subset"], case["domain"]), []).append((position, case))
+    chosen = []
+    for subset in dict.fromkeys(case["subset"] for case in cases):
+        domains = [key for key in groups if key[0] == subset]
+        taken, rank = [], 0
+        while len(taken) < limit:
+            added = False
+            for key in domains:
+                if rank < len(groups[key]):
+                    taken.append(groups[key][rank])
+                    added = True
+                    if len(taken) == limit:
+                        break
+            if not added:
+                break
+            rank += 1
+        chosen.extend(taken)
+    return [case for _, case in sorted(chosen, key=lambda item: item[0])]
+
+
 def verify_cases(root, cases):
     root = Path(root).resolve()
     for case in cases:
@@ -201,6 +237,9 @@ def evaluate(candidate, target, run_dir):
     cases = [c for c in options["catalog"]["cases"] if c["split"] == target["split"] and c["subset"] in options["subsets"]]
     if not cases:
         raise ValueError("no cases in the configured split")
+    # A gate subset is per split, so one run can score attempts on part of its
+    # gate split and still measure its final arms on the whole held-out split.
+    cases = gate_subset(cases, (options.get("max_cases_per_subset") or {}).get(target["split"]))
     verify_cases(original, cases)
     # The compute transport collects run_dir in full. Keep the disposable
     # upstream copy and hydrated model outside it: the frozen candidate already

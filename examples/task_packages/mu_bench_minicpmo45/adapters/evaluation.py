@@ -26,6 +26,29 @@ def capabilities():
                                   feedback_modes=frozenset({"aggregate", "none"}))
 
 
+def case_limits(declared):
+    """``{split: cases per subset}``, the gate subset a run may ask to score.
+
+    A run that scores every case of its split says nothing and gets ``{}``,
+    which leaves the evaluation protocol -- and therefore the fingerprint --
+    byte-identical to one written before this option existed. A run that does
+    name a limit changes the fingerprint, so a score measured on a subset is
+    not comparable with one measured on the whole split by the platform own
+    reading and not by a reader remembering to check.
+    """
+    limits = thaw_json(declared or {})
+    if not isinstance(limits, dict) or set(limits) - {"dev", "validation", "test"}:
+        raise ValueError("max_cases_per_subset maps mu-Bench splits to a per-subset case limit")
+    if any(type(value) is not int or value <= 0 for value in limits.values()):
+        raise ValueError("each max_cases_per_subset limit must be a positive integer")
+    return dict(sorted(limits.items()))
+
+
+def protocol_extras(limits):
+    """What the limits add to the protocol: nothing at all when there are none."""
+    return {"max_cases_per_subset": dict(limits)} if limits else {}
+
+
 class MuBenchWeightsEvaluation:
     supports_resume = True
 
@@ -34,7 +57,7 @@ class MuBenchWeightsEvaluation:
                  benchmark_root="/opt/mu-bench", tts_endpoint=None, asr_base_url=None,
                  tts_key_env="RSI_MUBENCH_TTS_TOKEN", asr_key_env="RSI_MUBENCH_ASR_TOKEN",
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
-                 ready_timeout_s=172800, case_timeout_s=6000):
+                 ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -67,6 +90,7 @@ class MuBenchWeightsEvaluation:
         if self.lease["gpu"] < 1 or self.lease["timeout_s"] < timeout_s:
             raise ValueError("mu-Bench requires a GPU and a lease covering the evaluation")
         self.catalog = json.loads((PACKAGE / "eval/catalog.json").read_text(encoding="utf-8"))
+        self.case_limits = case_limits(max_cases_per_subset)
         self.base = self.root = self.fingerprint = None
         self.bound_reference = None
 
@@ -114,7 +138,8 @@ class MuBenchWeightsEvaluation:
                     "text_driver": self.provider, "tts_endpoint": tts,
                     "asr_base_url": self.asr_base_url, "benchmark_root": self.benchmark_root,
                     "lease": self.lease, "timeout_s": self.timeout_s, "driver_transport": self.transport,
-                    "tool_transport": "minicpmo-native-text-tool-v1"}
+                    "tool_transport": "minicpmo-native-text-tool-v1",
+                    **protocol_extras(self.case_limits)}
         self.fingerprint = NAME + "@sha256:" + hashlib.sha256(
             json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         execution = thaw_json(execution_config({"transport": "compute", "lease": self.lease,
