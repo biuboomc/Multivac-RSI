@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 27900,
+    "timeout_s": 53100,
     "session_id": "accept-08-pka-l1-agent",
     "evidence": {
       "native_trace": "required",
@@ -88,12 +88,12 @@
                   "overrides": {
                     "stop": {
                       "mode": "attempts",
-                      "min_attempts": 2,
-                      "max_attempts": 2
+                      "min_attempts": 1,
+                      "max_attempts": 1
                     },
                     "budget": {
-                      "wall_s": 21600,
-                      "gpu_s": 21600,
+                      "wall_s": 51300,
+                      "gpu_s": 51300,
                       "lease_count": 40,
                       "max_concurrent_leases": 6,
                       "max_gpu_per_lease": 1,
@@ -108,11 +108,12 @@
                 "generations": 1
               },
               "agent": {
-                "timeout_s": 16200
+                "timeout_s": 36000,
+                "session_grace_s": 16200
               },
               "driver_service": {
                 "options": {
-                  "ttl_s": 21600
+                  "ttl_s": 51300
                 }
               }
             }
@@ -130,12 +131,12 @@
           ],
           "layer_harness": "{config_dir}/../multilayer/layer/harness",
           "limits": {
-            "timeout_s": 22500,
+            "timeout_s": 52200,
             "stop_grace_s": 900
           },
           "budget": {
-            "wall_s": 21600,
-            "gpu_s": 21600,
+            "wall_s": 51300,
+            "gpu_s": 51300,
             "lease_count": 40,
             "max_concurrent_leases": 6,
             "max_gpu_per_lease": 1,
@@ -166,8 +167,8 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 27900,
-          "gpu_s": 55800,
+          "wall_s": 53100,
+          "gpu_s": 106200,
           "lease_count": 60,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
@@ -180,8 +181,8 @@
         },
         "iteration_stop": {
           "mode": "attempts",
-          "min_attempts": 2,
-          "max_attempts": 2
+          "min_attempts": 1,
+          "max_attempts": 1
         }
       }
     }
@@ -194,7 +195,7 @@
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,
-      "ttl_s": 27900,
+      "ttl_s": 53100,
       "ready_timeout_s": 7200,
       "cpu": 8,
       "mem_gb": 64,
