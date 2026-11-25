@@ -52,12 +52,39 @@ def payload(n):
     return json.dumps({'model': 'model', 'messages': [{'role': 'user', 'content': 'q%d' % n}]}).encode()
 
 
+def start(target, name='worker'):
+    """Start one thread now and keep what it raised.
+
+    Several clauses here depend on an order -- the request is inside the
+    upstream *before* the teardown begins -- and a helper that starts every
+    thread at once cannot establish one: a release that wins the race is
+    refused at admission instead of waiting, which is a different story than
+    the one being measured.
+    """
+    errors = []
+
+    def guarded():
+        try:
+            target()
+        except BaseException as error:  # noqa: BLE001 - read from the main thread
+            errors.append(error)
+
+    thread = threading.Thread(target=guarded, name=name, daemon=True)
+    thread.start()
+    return thread, errors
+
+
 class Threads:
     """Run callables at once and re-raise what they raised, in the main thread."""
 
     def __init__(self, *targets):
         self.errors = []
-        self.threads = [threading.Thread(target=self._guarded, args=(target,)) for target in targets]
+        # Daemons: a clause that fails because a request never got its slot
+        # leaves that thread waiting, and a non-daemon thread would hold the
+        # interpreter open at shutdown -- a mutation run of this file sat at
+        # that for its whole 1800 s budget instead of reporting a red.
+        self.threads = [threading.Thread(target=self._guarded, args=(target,), daemon=True)
+                        for target in targets]
 
     def _guarded(self, target):
         try:
@@ -107,27 +134,41 @@ def test_two_requests_overlap_in_time_when_the_limit_admits_two(gpu_host, monkey
 
 
 def test_the_default_limit_keeps_one_request_in_flight(gpu_host, monkeypatch):
-    """A configuration that declares nothing behaves as it did before this change."""
+    """A configuration that declares nothing behaves as it did before this change.
+
+    What is counted is how many callers were inside the upstream at once, with
+    a barrier giving the second one a real chance to be there: a pair of short
+    sends measured by their wall clock passes this whether the limit holds or
+    not, because starting the second thread takes longer than the send does.
+    Both requests must also be answered, so a limit that admits one and never
+    frees its slot fails here rather than looking like a limit that held.
+    """
     _, _, spec, guard = service(gpu_host)
     driver = metered(gpu_host, spec, guard)
-    spans, lock = [], threading.Lock()
+    inside, peak, answered, lock = set(), [0], [], threading.Lock()
+    both = threading.Barrier(2)
 
     def send(path, body=None):
-        start = time.monotonic()
-        time.sleep(0.05)
+        me = threading.get_ident()
         with lock:
-            spans.append((start, time.monotonic()))
+            inside.add(me)
+            peak[0] = max(peak[0], len(inside))
+        try:
+            both.wait(timeout=2.0)
+        except threading.BrokenBarrierError:
+            pass  # the default limit is why the other caller cannot arrive
+        with lock:
+            inside.discard(me)
         return dict(REPLY)
 
+    def ask(index):
+        answered.append(driver.forward_request(payload(index)))
+
     monkeypatch.setattr(driver, '_send_request', send)
-    with Threads(lambda: driver.forward_request(payload(1)),
-                 lambda: driver.forward_request(payload(2))):
+    with Threads(lambda: ask(1), lambda: ask(2)):
         pass
-    assert len(spans) == 2, spans
-    (first_in, first_out), (second_in, second_out) = sorted(spans)
-    assert first_out <= second_in, (
-        'two upstream calls overlapped under the default limit: %.3f..%.3f and %.3f..%.3f'
-        % (first_in, first_out, second_in, second_out))
+    assert len(answered) == 2, len(answered)
+    assert peak[0] == 1, 'callers inside the upstream at once under the default limit: %d' % peak[0]
 
 
 def test_a_release_waits_for_the_request_in_flight(gpu_host, monkeypatch):
@@ -149,23 +190,41 @@ def test_a_release_waits_for_the_request_in_flight(gpu_host, monkeypatch):
 
     monkeypatch.setattr(driver, '_send_request', send)
 
+    settled, released_at = [], []
+
+    def ask():
+        driver.forward_request(payload(1))
+        settled.append(time.monotonic())
+
     def release():
         compute.release(lease)
+        released_at.append(time.monotonic())
         released.set()
 
-    with Threads(lambda: driver.forward_request(payload(1)), release) as threads:
-        assert entered.wait(WAIT_S), 'the request reached the upstream'
-        time.sleep(0.2)
-        assert not released.is_set(), 'and the release cannot finish while it is in flight'
-        proceed.set()
-        assert released.wait(WAIT_S), 'it finishes once the request has settled'
-        del threads
+    requester, request_errors = start(ask, 'requester')
+    assert entered.wait(WAIT_S), 'the request reached the upstream'
+    releaser, release_errors = start(release, 'releaser')
+    # Two recorded instants, not a duration: without the drain the release
+    # returns while the request is still in the upstream (measured at 0.09 s
+    # after it starts), and a clause that waited a fixed span for that to
+    # become visible would depend on which thread the scheduler runs first.
+    time.sleep(0.2)
+    proceed.set()
+    assert released.wait(WAIT_S), 'the release finishes'
+    requester.join(WAIT_S)
+    releaser.join(WAIT_S)
+    assert not request_errors and not release_errors, (request_errors, release_errors)
+    assert settled and released_at, (settled, released_at)
+    assert released_at[0] >= settled[0], (
+        'the release returned %.3f s before the request settled its accounting'
+        % (settled[0] - released_at[0]))
 
 
 def test_a_draining_service_refuses_a_new_request(gpu_host, monkeypatch):
     """Once a teardown is waiting, the next request is refused rather than queued."""
     compute, lease, spec, guard = service(gpu_host)
     driver = metered(gpu_host, spec, guard)
+    live = gpu_host.gateway._live[lease]
     entered, proceed = threading.Event(), threading.Event()
 
     def send(path, body=None):
@@ -174,15 +233,20 @@ def test_a_draining_service_refuses_a_new_request(gpu_host, monkeypatch):
         return dict(REPLY)
 
     monkeypatch.setattr(driver, '_send_request', send)
-    with Threads(lambda: driver.forward_request(payload(1)),
-                 lambda: compute.release(lease)) as threads:
-        assert entered.wait(WAIT_S), 'the request reached the upstream'
-        time.sleep(0.2)
-        with pytest.raises(DriverServiceUnavailable):
-            with guard.request():
-                pass
-        proceed.set()
-        del threads
+    requester, request_errors = start(lambda: driver.forward_request(payload(1)), 'requester')
+    assert entered.wait(WAIT_S), 'the request reached the upstream'
+    releaser, release_errors = start(lambda: compute.release(lease), 'releaser')
+    deadline = time.monotonic() + WAIT_S
+    while not live.service_draining and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert live.service_draining, 'the release reached the registry and is waiting'
+    with pytest.raises(DriverServiceUnavailable):
+        with guard.request():
+            pass
+    proceed.set()
+    requester.join(WAIT_S)
+    releaser.join(WAIT_S)
+    assert not request_errors and not release_errors, (request_errors, release_errors)
 
 
 def test_a_forced_kill_does_not_wait_and_records_what_it_interrupted(gpu_host, monkeypatch):
@@ -255,7 +319,8 @@ def test_a_request_waiting_for_a_slot_is_refused_when_the_service_stops(gpu_host
     """
     compute, lease, spec, guard = service(gpu_host)
     driver = metered(gpu_host, spec, guard)
-    entered, proceed, draining = threading.Event(), threading.Event(), threading.Event()
+    live = gpu_host.gateway._live[lease]
+    entered, proceed = threading.Event(), threading.Event()
     outcome = []
 
     def send(path, body=None):
@@ -266,29 +331,34 @@ def test_a_request_waiting_for_a_slot_is_refused_when_the_service_stops(gpu_host
     monkeypatch.setattr(driver, '_send_request', send)
 
     def waiter():
-        assert draining.wait(WAIT_S), 'the release had set the service draining'
         try:
             with guard.request():
                 outcome.append('admitted')
         except DriverServiceUnavailable:
             outcome.append('refused')
 
-    def release():
-        compute.release(lease)
-
-    live = gpu_host.gateway._live[lease]
-    with Threads(lambda: driver.forward_request(payload(1)), release, waiter) as threads:
-        assert entered.wait(WAIT_S), 'the request reached the upstream'
-        for _ in range(int(WAIT_S * 20)):
-            if live.service_draining:
-                break
-            time.sleep(0.05)
-        assert live.service_draining, 'the release reached the registry'
-        draining.set()
-        time.sleep(0.2)
-        proceed.set()
-        del threads
+    # The order is the whole clause: the second caller has to be *waiting for a
+    # slot* before the teardown starts, or its first check sees the draining
+    # flag and the re-check after the wait is never reached.
+    requester, request_errors = start(lambda: driver.forward_request(payload(1)), 'requester')
+    assert entered.wait(WAIT_S), 'the request reached the upstream'
+    queued, queued_errors = start(waiter, 'queued')
+    deadline = time.monotonic() + WAIT_S
+    while len(live.service_inflight) < 1 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.3)
+    assert not outcome, 'the second caller is waiting for a slot, not through it'
+    releaser, release_errors = start(lambda: compute.release(lease), 'releaser')
+    while not live.service_draining and time.monotonic() < deadline + WAIT_S:
+        time.sleep(0.02)
+    assert live.service_draining, 'the release reached the registry'
+    proceed.set()
+    queued.join(WAIT_S)
+    requester.join(WAIT_S)
+    releaser.join(WAIT_S)
     assert outcome == ['refused'], outcome
+    assert not request_errors and not queued_errors and not release_errors, (
+        request_errors, queued_errors, release_errors)
 
 
 def test_the_declared_limit_reaches_the_binding_and_is_bounded(gpu_host):
