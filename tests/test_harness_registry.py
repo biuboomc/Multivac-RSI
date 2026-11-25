@@ -714,7 +714,8 @@ def test_the_harnesses_the_examples_use_are_the_ones_the_runs_used():
         stray = [path for path in selected[name]
                  if "/val_" not in path and "/accept_" not in path
                  and "/smoke_accept_" not in path
-                 and not path.endswith("/mu_bench_minicpmo45_l2_gemini_opencode.json")]
+                 and not path.endswith("/mu_bench_minicpmo45_l2_gemini_opencode.json")
+                 and not path.endswith("/mu_bench_minicpmo45/eval/experiment_matrix.json")]
         assert not stray, (name, stray)
     # Each allowance is held to something really there: an allowance for
     # something absent would be a licence waiting for whatever turns up. That

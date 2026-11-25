@@ -197,6 +197,10 @@
         }
       },
       "overrides": {
+        "agent_requestable": [
+          "worker",
+          "train"
+        ],
         "lease_images": {
           "worker": "{site:agent_runner_image}",
           "train": "{site:mu_train_image}",
