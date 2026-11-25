@@ -633,3 +633,56 @@ def test_nothing_to_mask_is_refused_as_no_isolation_at_all(bridge, tmp_path):
     """The namespaces are only entered on the masked path, so an empty list is none."""
     with pytest.raises(bridge.CandidateProtocolError, match="no directory to mask"):
         bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR)
+
+
+# ------------------------------- the one configuration allowed to relax the mask
+#: The timing pilot, and only it. Named rather than pattern-matched, so adding
+#: a second relaxed configuration is a change to this line that a reviewer sees.
+MASK_EXCEPTION = "smoke_mu_bench_minicpmo45_timing_pilot.json"
+
+
+def declared_mask_requirements():
+    """Every ``require_mount_mask`` anywhere under examples/, with its file.
+
+    Searched recursively rather than read from a known place, because a run
+    configuration can also set it inside a layer's ``base_patch``, and that is
+    exactly where a relaxation would be easy to miss.
+    """
+    found = []
+
+    def walk(node, path):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "require_mount_mask":
+                    found.append((path, value))
+                else:
+                    walk(value, path)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item, path)
+
+    for directory in ("run_configs", "config_fragments", "multilayer"):
+        root = ROOT / "examples" / directory
+        for file in sorted(root.rglob("*.json")) if root.is_dir() else ():
+            try:
+                walk(json.loads(file.read_text(encoding="utf-8")), file.name)
+            except ValueError:
+                continue
+    return found
+
+
+def test_only_the_timing_pilot_relaxes_the_isolation():
+    """The user asked for real isolation; one run measures it, none avoids it."""
+    declared = declared_mask_requirements()
+    assert declared, "no configuration declares require_mount_mask any more"
+    relaxed = sorted({name for name, value in declared if value is not True})
+    assert relaxed == [MASK_EXCEPTION], relaxed
+    # And the pilot relaxes it exactly once, to exactly false.
+    assert [value for name, value in declared if name == MASK_EXCEPTION] == [False]
+
+
+def test_the_runs_that_produce_results_require_it():
+    """Named individually: a run that stopped declaring it would read as fine."""
+    declared = dict(declared_mask_requirements())
+    for name in ("mu_bench_minicpmo45_weights_accept.json",):
+        assert declared.get(name) is True, name

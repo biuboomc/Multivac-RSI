@@ -124,7 +124,7 @@
             "validation": 8,
             "all": 8
           },
-          "require_mount_mask": true
+          "require_mount_mask": false
         }
       },
       "sources": {
@@ -200,7 +200,7 @@
         },
         "repeats": 1,
         "report": {
-          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight of the whole catalog, so the whole run scores 80 cases: sixteen for the submission, sixteen for each of the two final arms, and sixteen for each arm again under the default_harness report target, which is how this pilot exercises the tool-protocol override before a formal run does. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. It also measures what the candidate tool protocol costs: whether the side process starts under the evaluation image's kernel at all, whether the mount mask holds there, and what the per-call pipe adds to a case. The gate split and the final target also differ in composition, so even a of this shape could not read one against the other as a paired improvement."
+          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight of the whole catalog, so the whole run scores 80 cases: sixteen for the submission, sixteen for each of the two final arms, and sixteen for each arm again under the default_harness report target, which is how this pilot exercises the tool-protocol override before a formal run does. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. It also measures what the candidate tool protocol costs, and this is the one run configured with require_mount_mask false. That flag decides only whether the absence of the side process's namespaces refuses the evaluation; the side process still takes them when the kernel grants them, so this run's receipt reports mount_masked and namespaces either way, measured inside a real evaluation lease rather than inferred from a probe job -- one was submitted on 2026-11-25 and never got capacity. Every other configuration here keeps the default, which refuses. Read it accordingly: this run's scores do not count under any reading, so the weaker condition costs no result, and if it reports the namespaces absent then the smoke does not inherit the exception. The gate split and the final target also differ in composition, so even a of this shape could not read one against the other as a paired improvement."
         },
         "report_targets": {
           "default_harness": {
