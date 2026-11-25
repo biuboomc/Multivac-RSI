@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -30,19 +31,102 @@ from multivac_rsi.loop_operations.flashrsi import DEFAULT_POPULATION
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "examples/run_configs"
 
-#: The two-layer colour-safety arms: the layer's configuration and the lower
-#: run's. Both the formal pair and the smoke pair, because a smoke that admits a
-#: batch the formal run refuses is a smoke that cannot see the formal run's
-#: death -- which is what happened on 11-23.
-TWO_LAYER = [
-    ("accept_12_color_safety_l2_l0_gepa", "accept_12_color_safety_l2_l0_gepa_lower"),
-    ("accept_13_color_safety_l2_l0_hill_climb", "accept_13_color_safety_l2_l0_hill_climb_lower"),
-    ("accept_14_color_safety_l2_l0_opro", "accept_14_color_safety_l2_l0_opro_lower"),
-    ("smoke_accept_12_color_safety_l2_l0_gepa", "smoke_accept_12_color_safety_l2_l0_gepa_lower"),
+def two_layer_arms():
+    """Every two-layer arm in ``examples/run_configs``, derived from the files.
+
+    An upper is a configuration whose evaluation plugin is ``layer``; its lower
+    is a configuration it names whose own declaration carries an unbilled level
+    with a ``max_candidates``, because that cap is what the property here is
+    about. Derived rather than listed: the hand-written list this replaces had
+    the six colour-safety arms, and review found a seventh arm it did not name
+    (``layered_epfl_lut6_synthesis``, cap 4), which is how a list fails -- the
+    arms it leaves out are exactly the ones nothing checks.
+    """
+    arms = []
+    for path in sorted(CONFIGS.glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        upper = json.loads(text)
+        options = ((upper.get("task_setup") or {}).get("options") or {})
+        if ((options.get("evaluation") or {}).get("plugin")) != "layer":
+            continue
+        for name in sorted(set(re.findall(r"[A-Za-z0-9_.-]+[.]json", text))):
+            if name == path.name or not (CONFIGS / name).is_file():
+                continue
+            lower = json.loads((CONFIGS / name).read_text(encoding="utf-8"))
+            declared = ((lower.get("task_setup") or {}).get("options") or {})
+            unbilled = [row for row in (declared.get("invocation_levels") or [])
+                        if not (row.get("access") or {}).get("billed", True)]
+            if not unbilled:
+                continue
+            arms.append((path.stem, (CONFIGS / name).stem,
+                         int((unbilled[0].get("access") or {})["max_candidates"])))
+    return sorted(arms)
+
+
+#: The arms as they stand, so that a two-layer arm cannot arrive unclassified:
+#: a new one fails this and has to be put in one of the two groups below.
+CENSUS = {
+    ("accept_12_color_safety_l2_l0_gepa", "accept_12_color_safety_l2_l0_gepa_lower"): 9,
+    ("accept_13_color_safety_l2_l0_hill_climb",
+     "accept_13_color_safety_l2_l0_hill_climb_lower"): 9,
+    ("accept_14_color_safety_l2_l0_opro", "accept_14_color_safety_l2_l0_opro_lower"): 9,
+    ("smoke_accept_12_color_safety_l2_l0_gepa",
+     "smoke_accept_12_color_safety_l2_l0_gepa_lower"): 9,
     ("smoke_accept_13_color_safety_l2_l0_hill_climb",
-     "smoke_accept_13_color_safety_l2_l0_hill_climb_lower"),
-    ("smoke_accept_14_color_safety_l2_l0_opro", "smoke_accept_14_color_safety_l2_l0_opro_lower"),
-]
+     "smoke_accept_13_color_safety_l2_l0_hill_climb_lower"): 9,
+    ("smoke_accept_14_color_safety_l2_l0_opro",
+     "smoke_accept_14_color_safety_l2_l0_opro_lower"): 9,
+    ("layered2_loop_epfl_lut6_synthesis", "epfl_lut6_synthesis_loop_l0_configured"): 24,
+    ("layered2_loop_epfl_lut6_synthesis_accepted_top",
+     "epfl_lut6_synthesis_loop_l0_configured"): 24,
+    ("stack_host_loop_epfl_lut6_synthesis", "epfl_lut6_synthesis_loop_l0_configured"): 24,
+    ("layered_epfl_lut6_synthesis", "epfl_lut6_synthesis_configured"): 4,
+}
+
+#: The two-layer colour-safety arms, read out of the census: the layer's
+#: configuration and the lower run's. Both the formal pair and the smoke pair,
+#: because a smoke that admits a batch the formal run refuses is a smoke that
+#: cannot see the formal run's death -- which is what happened on 11-23.
+TWO_LAYER = [pair for pair in sorted(CENSUS) if "color_safety" in pair[0]]
+
+#: The two-layer arms this change does not touch, with the cap each runs on.
+#: They are measured on their own records and re-sizing their caps would make
+#: those records incomparable, which is the same reason the single-layer colour
+#: arms keep theirs.
+OUT_OF_SCOPE = {pair: cap_ for pair, cap_ in CENSUS.items() if "color_safety" not in pair[0]}
+
+
+def test_the_two_layer_arms_are_the_ones_the_files_declare():
+    """The coverage is derived, so a new arm cannot be missing from it.
+
+    This is the test the hand-written list could not be: it fails when a
+    configuration becomes two-layer, or names a different lower, or its lower's
+    cap moves -- and then the arm has to be put in ``TWO_LAYER`` or in
+    ``OUT_OF_SCOPE`` deliberately.
+    """
+    derived = {(upper, lower): cap_ for upper, lower, cap_ in two_layer_arms()}
+    assert derived == CENSUS
+    assert len(TWO_LAYER) == 6 and len(OUT_OF_SCOPE) == 4
+
+
+@pytest.mark.parametrize("pair", sorted(OUT_OF_SCOPE), ids=lambda pair: pair[0])
+def test_an_arm_outside_this_change_has_its_cap_on_the_record(pair):
+    """Named, with its number, and one of them carries the same contradiction.
+
+    The three ``epfl_lut6_synthesis_loop_l0_configured`` arms admit 24
+    candidates a call, which takes anything a layer can hand down, the default
+    ``evolve`` (1 + 8) included. ``layered_epfl_lut6_synthesis``'s lower admits
+    **4**, which is acc12g-1124a's contradiction exactly: a layer that hands
+    down an ``evolve`` there offers 9 against a cap of 4. It is not changed
+    here -- that arm has its own records and its own acceptance, and re-sizing
+    its cap is a decision for whoever owns them -- but it is written down
+    rather than left out, which is what the list did.
+    """
+    assert CENSUS[pair] == OUT_OF_SCOPE[pair]
+    if pair[1] == "epfl_lut6_synthesis_configured":
+        assert OUT_OF_SCOPE[pair] < 1 + DEFAULT_POPULATION
+    else:
+        assert OUT_OF_SCOPE[pair] >= 1 + DEFAULT_POPULATION
 
 #: The single-layer arms, whose records exist and are not being re-measured.
 SINGLE_LAYER = {"accept_09_color_safety_l1_gepa": (4, 600),
