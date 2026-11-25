@@ -1,0 +1,148 @@
+"""Every clock of a pKa two-layer run outlasts the clock inside it, and the
+child's session ends early enough to run its own ending.
+
+``pkasmoke08-20261123zb`` was killed by the ring outside it: the layer's
+``limits.timeout_s`` and the lower run's own ``agent.timeout_s`` were both
+21600, so ``child_runs._reap`` sent SIGTERM at 02:07:20Z while the child's own
+session deadline was 02:07:23.5Z. The child never ran its ``session_time``
+handover or its task finalization, so ``result.task_finalization`` and
+``held_out`` are null in a run whose files are otherwise complete.
+
+Four of the clauses here are the ones ``test_osworld_layer_session_outlasts_wall``
+asserts for the OSWorld rows, read the same way -- from the assembled lower run
+and from the modules that own the arithmetic, never mirrored. The fifth is the
+one that run needed and no guard had: **a child's session has to end at least
+one held-out wave before its own wall**, because what a child does after its
+session ends is the final protocol on the held-out splits, and that wave is
+bounded by the split's own deadline rather than by anything measured.
+
+Scope. The universe is the rows whose assembled lower run is the pKa package,
+so a new pKa two-layer row joins this guard without anyone remembering to add
+it, and ``PKA_LAYERED_ROWS`` is exact so the clauses cannot pass by reaching
+nothing. This is not asserted repository-wide: other rows size their clocks on
+other principles, and the OSWorld file states that case already.
+"""
+import json
+from pathlib import Path
+
+import pytest
+
+from multivac_rsi.agent_cpu import default_session_grace_s
+from multivac_rsi.child_runs import ChildLimits
+from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi.run_config import RunConfig
+from multivac_rsi.task_evaluations.layer import lower_run_preview
+
+from site_examples import site_patch
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIGS = ROOT / "examples/run_configs"
+#: accept_07, accept_08 and the smoke variant of each.
+PKA_LAYERED_ROWS = 4
+PACKAGE = "aisle_pka_estimation_static"
+#: What a child still has to do once its final protocol has returned: choose
+#: the submission and write the results. Measured at 41 s on
+#: pkasmoke08-20261123zb (SIGTERM 02:07:20Z, lower control/result.json
+#: 02:08:01Z); the figure here is one ``stop_grace_s``, which is the smallest
+#: round number above it.
+RESULT_WRITE_S = 900.0
+
+
+def _session_lease_s(agent) -> float:
+    """What the worker's lease will ask for, by the producer's own arithmetic."""
+    session = int((agent or {}).get("timeout_s", 7200))
+    grace = (agent or {}).get("session_grace_s")
+    if type(grace) is int and grace > 0:
+        return float(session + grace)
+    return float(session + default_session_grace_s(session))
+
+
+def _held_out_wave_s(lower_options) -> float:
+    """The longest held-out session this lower run admits.
+
+    One wave is one session per concurrency slot and every slot runs to the
+    same deadline, so the wave is as long as its longest session: the split
+    deadline the lower run declares for the held-out splits.
+    """
+    session = ((lower_options.get("evaluation") or {}).get("options") or {}).get("session") or {}
+    per_split = session.get("split_session_timeout_s") or {}
+    return float(max([*per_split.values(), session.get("session_timeout_s", 7200)]))
+
+
+def _rows():
+    found = []
+    for path in sorted(CONFIGS.glob("*.json")):
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        evaluation = ((raw.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+        if evaluation.get("plugin") != "layer":
+            continue
+        config = RunConfig.load(path, overlay=site_patch(path))
+        options = thaw_json(config.task_setup_options or {})
+        settings = (options.get("evaluation") or {}).get("options") or {}
+        lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
+        if Path(str(lower.get("package") or "")).name != PACKAGE:
+            continue
+        lower_options = ((lower.get("task_setup") or {}).get("options") or {})
+        found.append({
+            "name": path.name,
+            "upper_session_lease_s": _session_lease_s(raw.get("agent")),
+            "upper_wall_s": float((options.get("overrides") or {})["budget"]["wall_s"]),
+            "child_wall_limit_s": float((settings.get("limits") or {}).get(
+                "timeout_s", ChildLimits.timeout_s)),
+            "lower_session_s": float((lower.get("agent") or {})["timeout_s"]),
+            "lower_session_lease_s": _session_lease_s(lower.get("agent")),
+            "lower_wall_s": float((lower_options.get("overrides") or {})["budget"]["wall_s"]),
+            "held_out_wave_s": _held_out_wave_s(lower_options),
+        })
+    return found
+
+
+ROWS = _rows()
+IDS = [row["name"] for row in ROWS]
+
+
+def test_the_sweep_reaches_the_pka_layered_rows():
+    assert len(ROWS) == PKA_LAYERED_ROWS, IDS
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_lower_session_lease_outlasts_the_lower_wall(row):
+    assert row["lower_session_lease_s"] >= row["lower_wall_s"], (
+        "%s: the lower Agent's session lease ends at %.0f s and the lower run's wall is %.0f s, "
+        "so the session is killed while the run still has wall to spend"
+        % (row["name"], row["lower_session_lease_s"], row["lower_wall_s"]))
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_child_wall_limit_outlasts_the_lower_wall(row):
+    assert row["child_wall_limit_s"] >= row["lower_wall_s"], (
+        "%s: the layer stops its child at %.0f s while the child's own wall is %.0f s, "
+        "so the lower run loses its ending to the parent's limit"
+        % (row["name"], row["child_wall_limit_s"], row["lower_wall_s"]))
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_upper_session_lease_outlasts_the_upper_wall(row):
+    assert row["upper_session_lease_s"] >= row["upper_wall_s"], (
+        "%s: the upper Agent's session lease ends at %.0f s and the run's wall is %.0f s"
+        % (row["name"], row["upper_session_lease_s"], row["upper_wall_s"]))
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_upper_wall_outlasts_the_child_wall_limit(row):
+    assert row["upper_wall_s"] >= row["child_wall_limit_s"], (
+        "%s: the run's wall is %.0f s and it allows its child %.0f s, so the parent can be "
+        "gone before the child it has to finalize" % (row["name"], row["upper_wall_s"],
+                                                      row["child_wall_limit_s"]))
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_child_session_ends_a_held_out_wave_before_its_own_wall(row):
+    """The clause pkasmoke08-20261123zb needed: room for the child's own ending."""
+    margin = row["lower_wall_s"] - row["lower_session_s"]
+    needed = row["held_out_wave_s"] + RESULT_WRITE_S
+    assert margin >= needed, (
+        "%s: the child's session ends %.0f s before its wall, and its ending needs %.0f s "
+        "(one held-out wave of %.0f s plus %.0f s to choose and write), so the final protocol "
+        "is cut off and held_out stays null"
+        % (row["name"], margin, needed, row["held_out_wave_s"], RESULT_WRITE_S))
