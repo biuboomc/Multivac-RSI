@@ -1,0 +1,47 @@
+{
+  "note": "FlashRSI's integral group of operations as one coarse operation: OPRO does its baseline evaluation, its re-ranking selection and its probe evaluations inside one evolve(), so this one operation is anchored at the change fill and covers observe, change and experiment. The candidate's own official evaluation is still the framework's billed gate. All six positions are declared: evolve's covers accounts for three, and the three connections are declared nobody with the reason each. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than OPRO's is four values in the one options block -- the part role, the file to rewrite, the metric id and its direction -- and the population size, which is the search's own knob. part_role is written 'solver', this platform's own role name for the part: FlashRSI's five-role vocabulary calls it 'tool', and that name is retired on our side (improvement_object.RETIRED_PART_ROLES), so the run says which part it means in the taxonomy the records use.",
+  "positions": {
+    "change": [
+      {
+        "covers": {
+          "change": [
+            "candidate",
+            "selection"
+          ],
+          "experiment": [
+            "probes"
+          ],
+          "observe": [
+            "population"
+          ]
+        },
+        "name": "evolve",
+        "options": {
+          "file": "design.py",
+          "metric": "mean_best_safe_delta_e_2000",
+          "objective": "minimize",
+          "part_role": "solver",
+          "population": 6
+        },
+        "outputs": [
+          "population",
+          "candidate",
+          "probes",
+          "selection"
+        ],
+        "performer": "plugin",
+        "plugin": "evolve = multivac_rsi.loop_operations.flashrsi:evolve"
+      }
+    ],
+    "change->experiment": {
+      "nobody": "FlashRSI has no pre-promotion guard. evolve states whether its winner beats the baseline (selection.beats_baseline) and does not act on it -- what it covers is the search, not the verdict -- so nothing filters the candidate before the framework's billed gate."
+    },
+    "experiment->observe": {
+      "nobody": "evolve baselines the part as it stands at the start of every lap rather than carrying a pool forward, so there is no archive for this connection to write: whatever the framework's gate accepted is the part the next lap observes."
+    },
+    "observe->change": {
+      "nobody": "OPRO does its baseline evaluation, its re-ranking selection and its proposal inside one evolve(), so the hand-off from having observed to deciding what to change happens inside that call. There is no step between two positions evolve already covers."
+    }
+  },
+  "schema_version": "multivac_rsi.loop_structure.v1"
+}

@@ -23,6 +23,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from multivac_rsi.eval_levels import load_invocation_level
 from multivac_rsi.improvement_object import (ObjectDeclaration, ObjectKind, ObjectPart,
                                              PartRole)
@@ -252,3 +254,154 @@ def offer_seven(call):
     assert [(row['round'], row['code'], row['source']) for row in refused] == [
         (2, 'options', 'layer_above')]
     assert 'evaluates at most 4 candidate(s) per call, got 7' in refused[0]['reason']
+
+
+# ------------------------- the structures the three dead runs actually wrote
+#: Every structure version the three two-layer runs of 2026-11-24 walked, copied
+#: out of their own ``loop/structures/``. Hand-built structures are what let the
+#: first version of this check pass review while admitting one of the three
+#: killers and refusing a structure that had completed two laps, so the cases
+#: below are the runs' own files and the expectations are what each run did.
+STRUCTURES = Path(__file__).parent / "data/loop_structures"
+
+#: (file, what the arrival check must answer, why).
+REPLAY = [
+    ("acc12g-v0000.json", None,
+     "gepa's five, every one naming its file: acc12g's launch structure, which "
+     "completed a lap"),
+    ("acc12g-v0001.json", "at most 4 candidate(s) per call, got 7",
+     "acc12g's killer: the layer handed down evolve with population 6 against a "
+     "cap of 4, and the lower run ended 22:47:04Z"),
+    ("acc13h-v0000.json", None,
+     "acc13h's launch structure: nine rsihub operations, four of them without a "
+     "file because select, gate, record and reflect read none. It completed two "
+     "laps, and the first version of this check refused it"),
+    ("acc13h-v0001.json", None, "gepa's five, every one naming its file"),
+    ("acc13h-v0002.json", "set options.file to one of design.py, run.sh",
+     "acc13h's killer: sanitize_candidate, plugin 'script', options {definition} "
+     "and no file. A declared operation's plugin is a bare registered name, so a "
+     "module-keyed check never saw it"),
+    ("acc14o-v0000.json", None, "evolve with population 6 against a cap of 7"),
+    ("acc14o-v0001.json", None, "gepa's five, every one naming its file"),
+    ("acc14o-v0002.json", "set options.file to one of design.py, run.sh",
+     "acc14o's killer: rsihub:analyze inserted with no options at all. The "
+     "prompt operation beside it is not checked -- prompt hands back text, "
+     "prompt_edit is the one that writes it into the part"),
+]
+
+#: The cap each arm actually ran with, so the batch refusal is replayed at the
+#: number that produced it rather than at a convenient one.
+ARM_CAP = {"acc12g": 4, "acc13h": 4, "acc14o": 7}
+
+
+def replayed(name, tmp_path):
+    """One real structure, against this task's real part shape."""
+    from multivac_rsi.loop_structure import LoopStructure
+    raw = json.loads((STRUCTURES / name).read_text(encoding="utf-8"))
+    structure = LoopStructure.from_dict(raw)
+    cap = ARM_CAP[name.split("-")[0]]
+    services = services_with(tmp_path, {"gate": GATE, "probe": probe_level(cap)})
+    return options_refusal(structure, services)
+
+
+@pytest.mark.parametrize("name,expected,why", REPLAY, ids=[row[0] for row in REPLAY])
+def test_the_arrival_check_against_the_structures_those_runs_walked(
+        name, expected, why, tmp_path):
+    reason = replayed(name, tmp_path)
+    if expected is None:
+        assert reason is None, "%s: %s\nrefused with: %s" % (name, why, reason)
+    else:
+        assert reason is not None, "%s: %s" % (name, why)
+        assert expected in reason, "%s: %s\ngot: %s" % (name, why, reason)
+
+
+def test_each_killer_is_refused_and_each_structure_that_ran_is_admitted(tmp_path):
+    """The same eight files as one statement, so a half-fixed check cannot pass.
+
+    Two of the three killers were refused before this; the count is what says so.
+    """
+    verdicts = {name: replayed(name, tmp_path) for name, _expected, _why in REPLAY}
+    refused = {name for name, reason in verdicts.items() if reason}
+    assert refused == {"acc12g-v0001.json", "acc13h-v0002.json", "acc14o-v0002.json"}
+
+
+# ------------------------------- the set is derived, not read off the source
+def test_the_part_file_operations_are_the_ones_that_reach_the_validator():
+    """Re-derive the set and refuse a difference.
+
+    The set names the registered operations that must be told which file inside
+    the part to rewrite. It is derived here the way it was derived to begin with
+    -- a per-module call graph of the functions that reach part_edit's file-level
+    entry points -- so an operation that starts editing a part file cannot stay
+    out of the set, and one that stops cannot stay in. A module-keyed check was
+    wrong in both directions at once; a hand-kept list of operations would rot
+    in the same two directions more quietly.
+    """
+    import ast
+    from multivac_rsi.loop_operations import PART_FILE_OPERATIONS, REGISTERED_OPERATIONS
+
+    seeds = {"target_inside", "read_target", "full_target_text", "stage_candidate"}
+    root = Path(__file__).resolve().parents[1] / "src"
+
+    def reaching(path):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        calls = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = set()
+                for inner in ast.walk(node):
+                    if isinstance(inner, ast.Call):
+                        func = inner.func
+                        if isinstance(func, ast.Name):
+                            names.add(func.id)
+                        elif isinstance(func, ast.Attribute):
+                            names.add(func.attr)
+                calls[node.name] = names
+        reach = {name for name, names in calls.items() if names & seeds}
+        changed = True
+        while changed:
+            changed = False
+            for name, names in calls.items():
+                if name not in reach and names & reach:
+                    reach.add(name)
+                    changed = True
+        return reach
+
+    derived = set()
+    for registered, reference in REGISTERED_OPERATIONS.items():
+        module, _, attr = reference.partition(":")
+        path = root / (module.replace(".", "/") + ".py")
+        assert path.exists(), reference
+        if attr in reaching(path):
+            derived.add(registered)
+    assert derived == set(PART_FILE_OPERATIONS), {
+        "reach the validator but are not in the set": sorted(derived - set(PART_FILE_OPERATIONS)),
+        "are in the set but reach nothing": sorted(set(PART_FILE_OPERATIONS) - derived)}
+
+
+@pytest.mark.parametrize("plugin,expected", [
+    ("script", "script"),
+    ("prompt", "prompt"),
+    ("sanitize = script", "script"),
+    ("evolve = multivac_rsi.loop_operations.flashrsi:evolve", "flashrsi.evolve"),
+    ("select = multivac_rsi.loop_operations.rsihub:select", "rsihub.select"),
+    ("mutate = package:ops.py:mutate", None),
+    ("", None),
+])
+def test_a_plugin_selection_resolves_to_the_name_the_registry_knows(plugin, expected):
+    """Both spellings a real structure carries, and the one that is not ours.
+
+    The declared operations in acc13h-v0002 and acc14o-v0002 are the bare words
+    ``script`` and ``prompt``; everything a configuration writes is
+    ``label = module:attr``. A task package's operation resolves to nothing,
+    which is what keeps it out of a check the platform cannot answer for it.
+    """
+    from multivac_rsi.loop_operations import registered_operation
+    assert registered_operation(plugin) == expected
+
+
+def test_an_operation_that_reads_no_part_file_is_not_asked_for_one(tmp_path):
+    """The four rsihub operations the first version of this check refused."""
+    for name in ("select", "gate", "record", "reflect"):
+        plugin = "%s = multivac_rsi.loop_operations.rsihub:%s" % (name, name)
+        assert options_refusal(structure_of(plugin, {}), services_with(tmp_path)) is None

@@ -87,4 +87,58 @@ REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "panel.deliberate": "multivac_rsi.loop_operations.panel:deliberate",
 })
 
-__all__: list[str] = ["REGISTERED_OPERATIONS"]
+#: The registered operations that rewrite a file inside a part, and so have to
+#: be told which file when the part is a directory
+#: (``multivac_rsi.loop_operations.part_edit.target_inside``).
+#:
+#: Derived from the source, not from a reading of it: every operation here
+#: reaches one of part_edit's file-level entry points -- ``target_inside``,
+#: ``read_target``, ``full_target_text``, ``stage_candidate`` -- through its
+#: module's own call graph. ``tests/test_loop_options_check.py`` re-derives the
+#: set and refuses a difference, so an operation that starts editing a part file
+#: cannot quietly stay out of it and one that stops cannot quietly stay in.
+#:
+#: Why this is keyed to the operation and not to the module: a module is not
+#: uniform. ``rsihub.select``, ``gate``, ``record`` and ``reflect`` read the
+#: ledger and the declaration and never touch a part file; ``prompt`` asks a
+#: model and hands back text while ``prompt_edit`` writes it into the part. The
+#: arrival check (``multivac_rsi.loop_host.options_refusal``) refused acc13h's
+#: own launch structure -- nine rsihub operations, two completed laps -- for
+#: want of an ``options.file`` on ``select``, which reads none.
+PART_FILE_OPERATIONS: frozenset[str] = frozenset({
+    "flashrsi.evolve",
+    "gepa.accept_child",
+    "gepa.reflect_mutate",
+    "gepa.rollout",
+    "panel.deliberate",
+    "prompt_edit",
+    "rsihub.analyze",
+    "rsihub.mutate",
+    "rsihub.novelty",
+    "rsihub.rollout",
+    "rsihub.validate",
+    "script",
+})
+
+
+def registered_operation(plugin: str) -> str | None:
+    """The registered name a plugin selection resolves to, or None.
+
+    A selection is either a bare registered name (``script``, ``rsihub.select``
+    -- which is what a declared operation and a hand-written structure carry) or
+    ``label = module:attr`` as a configuration writes it. Anything else is
+    another distribution's or a task package's operation
+    (``package:ops.py:fn``), which this distribution cannot answer for.
+    """
+    text = str(plugin or "").strip()
+    target = text.partition("=")[2].strip() or text
+    if target in REGISTERED_OPERATIONS:
+        return target
+    for name, reference in REGISTERED_OPERATIONS.items():
+        if reference == target:
+            return name
+    return None
+
+
+__all__: list[str] = ["PART_FILE_OPERATIONS", "REGISTERED_OPERATIONS",
+                      "registered_operation"]

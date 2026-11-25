@@ -1,0 +1,138 @@
+{
+  "note": "RSIHub's nine stages, placed by loop_structure.RSIHUB_STAGE_POSITIONS: hill climbing with a novelty check and a validation step. They fill four of the six positions, and the two the nine have no name for are declared beside them in the position vocabulary -- experiment is the framework's, observe->change is nobody's with the reason. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than RSIHub's is one value repeated in five of the nine stages: the file to rewrite. The stages read the run's own metric and direction, which is why no metric id appears here -- the same structure moved to another task changes in exactly those five places.",
+  "positions": {
+    "change": [
+      {
+        "inputs": [
+          "parent",
+          "analysis",
+          "evidence"
+        ],
+        "name": "mutate",
+        "options": {
+          "file": "design.py"
+        },
+        "outputs": [
+          "candidate",
+          "mutation"
+        ],
+        "performer": "plugin",
+        "plugin": "mutate = multivac_rsi.loop_operations.rsihub:mutate"
+      }
+    ],
+    "change->experiment": [
+      {
+        "inputs": [
+          "candidate"
+        ],
+        "name": "novelty",
+        "options": {
+          "file": "design.py"
+        },
+        "outputs": [
+          "novelty"
+        ],
+        "performer": "plugin",
+        "plugin": "novelty = multivac_rsi.loop_operations.rsihub:novelty"
+      },
+      {
+        "inputs": [
+          "candidate"
+        ],
+        "name": "validate",
+        "options": {
+          "file": "design.py"
+        },
+        "outputs": [
+          "validation"
+        ],
+        "performer": "plugin",
+        "plugin": "validate = multivac_rsi.loop_operations.rsihub:validate"
+      }
+    ],
+    "experiment": {
+      "framework": "Evaluating the candidate is framework-owned in RSIHub too and is a stage name in neither framework. The harness runs it and deposits gate for reflect, gate and record to read."
+    },
+    "experiment->observe": [
+      {
+        "inputs": [
+          "gate",
+          "mutation"
+        ],
+        "name": "reflect",
+        "outputs": [
+          "feedback"
+        ],
+        "performer": "plugin",
+        "plugin": "reflect = multivac_rsi.loop_operations.rsihub:reflect"
+      },
+      {
+        "inputs": [
+          "gate",
+          "novelty",
+          "validation"
+        ],
+        "name": "gate",
+        "outputs": [
+          "decision"
+        ],
+        "performer": "plugin",
+        "plugin": "gate = multivac_rsi.loop_operations.rsihub:gate"
+      },
+      {
+        "inputs": [
+          "gate",
+          "decision"
+        ],
+        "name": "record",
+        "outputs": [
+          "verdict"
+        ],
+        "performer": "plugin",
+        "plugin": "record = multivac_rsi.loop_operations.rsihub:record"
+      }
+    ],
+    "observe": [
+      {
+        "name": "select",
+        "outputs": [
+          "parent"
+        ],
+        "performer": "plugin",
+        "plugin": "select = multivac_rsi.loop_operations.rsihub:select"
+      },
+      {
+        "inputs": [
+          "parent"
+        ],
+        "name": "analyze",
+        "options": {
+          "file": "design.py"
+        },
+        "outputs": [
+          "analysis"
+        ],
+        "performer": "plugin",
+        "plugin": "analyze = multivac_rsi.loop_operations.rsihub:analyze"
+      },
+      {
+        "inputs": [
+          "parent"
+        ],
+        "name": "rollout",
+        "options": {
+          "file": "design.py"
+        },
+        "outputs": [
+          "evidence"
+        ],
+        "performer": "plugin",
+        "plugin": "rollout = multivac_rsi.loop_operations.rsihub:rollout"
+      }
+    ],
+    "observe->change": {
+      "nobody": "No stage in the nine is the hand-off from having observed to deciding what to change: analyze produces the analysis and mutate consumes it directly, with no stage between them. The stage vocabulary has no name for this position, which is why it is declared in the position vocabulary beside the stages."
+    }
+  },
+  "schema_version": "multivac_rsi.loop_structure.v1"
+}

@@ -111,6 +111,7 @@ from multivac_rsi.evaluation_backend import TERMINAL_STATES
 from multivac_rsi.loop_patch import StructureChain, ops_text
 from multivac_rsi.op_definitions import OpDefStore
 from multivac_rsi.human_step import OutsideDesk, desk_for_run
+from multivac_rsi.loop_operations import PART_FILE_OPERATIONS, registered_operation
 from multivac_rsi.loop_structure import (
     CYCLE_ORDER,
     FRAMEWORK_OWNED_OUTPUT,
@@ -761,17 +762,16 @@ def store_definitions(store: Any, journal: Any, definitions: Mapping[str, Any], 
     return refs
 
 
-#: The operation modules whose operations rewrite a file inside a part, so that
-#: their options have to name that file when the part is a directory. This is
-#: the refusal acc13h-1124a (22:53:32Z) and acc14o-1124a (23:52:54Z) died on.
+#: Which operations have to be told the file inside the part, by name, from the
+#: registry that resolves operation names:
+#: ``multivac_rsi.loop_operations.PART_FILE_OPERATIONS``. Keyed to the operation
+#: because a module is not uniform -- ``rsihub.select`` reads the ledger and
+#: ``rsihub.analyze`` rewrites the part -- and because a declared operation's
+#: plugin field is a bare registered name, which no module string matches.
 #:
 #: The limit is stated rather than left to be discovered: an operation out of a
-#: task package (``package:ops.py:fn``) is not on this list and its options are
-#: not checked here. Only the platform's own operation modules are, because only
-#: for those does the platform know that ``target_inside`` is reached.
-PART_FILE_MODULES = ("loop_operations.flashrsi", "loop_operations.gepa",
-                     "loop_operations.rsihub", "loop_operations.panel",
-                     "loop_operations.declared")
+#: task package (``package:ops.py:fn``) resolves to no registered name and its
+#: options are not checked here.
 
 
 def part_file_refusal(declaration: Any, roots: Mapping[str, Any],
@@ -860,7 +860,8 @@ def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None
             options = dict(operation.options or {})
             plugin = str(operation.plugin or "")
             reasons = []
-            if declaration is not None and any(part in plugin for part in PART_FILE_MODULES):
+            registered = registered_operation(plugin)
+            if declaration is not None and registered in PART_FILE_OPERATIONS:
                 reasons.append(part_file_refusal(declaration, roots, options))
             reasons.append(batch_size_refusal(options, levels))
             for reason in reasons:

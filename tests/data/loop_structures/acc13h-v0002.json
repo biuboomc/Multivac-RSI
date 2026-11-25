@@ -1,0 +1,127 @@
+{
+  "note": "Handed down to L0 in place of its own structure: GEPA's genetic-Pareto reflective evolution on this task's plan program. Pareto parent selection over the per-target figures and the parent rollout that measures them at observe; the reflective rewrite at change; GEPA's pre-promotion filter on the change->experiment guard, in front of the framework's billed gate; the archive write at experiment->observe. experiment is the framework's -- GEPA's 'evaluate on the full validation set' is this platform's gate -- and observe->change is declared nobody with the reason, because GEPA's minibatch sampling has no counterpart on a platform whose evaluate measures a declared split whole. The Agent is declared nowhere: this run is the algorithm. What is this task's rather than GEPA's is four values repeated in every operation's options -- the file to rewrite, the metric id, and the two directions -- plus the probe level that makes the per-target rows reach the operations at all (openness.granularity per_task; an aggregate level returns none). refuse_dominated is off because an ok-false validation ends the run here, where GEPA's own answer to a dominated child is to try another parent.",
+  "positions": {
+    "change": [
+      {
+        "inputs": [
+          "parent",
+          "evidence"
+        ],
+        "name": "reflect_mutate",
+        "options": {
+          "file": "design.py",
+          "instance_objective": "minimize",
+          "metric": "mean_best_safe_delta_e_2000",
+          "objective": "minimize"
+        },
+        "outputs": [
+          "candidate",
+          "mutation"
+        ],
+        "performer": "plugin",
+        "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate"
+      }
+    ],
+    "change->experiment": [
+      {
+        "inputs": [
+          "candidate"
+        ],
+        "name": "sanitize_candidate",
+        "options": {
+          "definition": "sanitize_candidate@sha256:2e60858b5fbd3de01553cf27bcc40782e84e628d1323d12bd8f74c863053ad65"
+        },
+        "outputs": [
+          "candidate",
+          "mutation"
+        ],
+        "performer": "plugin",
+        "plugin": "script"
+      },
+      {
+        "inputs": [
+          "candidate",
+          "evidence"
+        ],
+        "name": "accept_child",
+        "options": {
+          "file": "design.py",
+          "instance_objective": "minimize",
+          "metric": "mean_best_safe_delta_e_2000",
+          "objective": "minimize",
+          "probe_child": true,
+          "refuse_dominated": false
+        },
+        "outputs": [
+          "validation"
+        ],
+        "performer": "plugin",
+        "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child"
+      }
+    ],
+    "experiment": {
+      "framework": "GEPA's 'evaluate on the full validation set' is the one evaluation that decides, and on this platform that is the framework's billed gate. It is a step name in GEPA and an operation in neither framework."
+    },
+    "experiment->observe": [
+      {
+        "inputs": [
+          "gate",
+          "candidate",
+          "mutation",
+          "validation"
+        ],
+        "name": "pool_update",
+        "options": {
+          "file": "design.py",
+          "instance_objective": "minimize",
+          "metric": "mean_best_safe_delta_e_2000",
+          "objective": "minimize"
+        },
+        "outputs": [
+          "pool",
+          "verdict"
+        ],
+        "performer": "plugin",
+        "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update"
+      }
+    ],
+    "observe": [
+      {
+        "name": "pareto_select",
+        "options": {
+          "file": "design.py",
+          "instance_objective": "minimize",
+          "metric": "mean_best_safe_delta_e_2000",
+          "objective": "minimize"
+        },
+        "outputs": [
+          "parent",
+          "frontier"
+        ],
+        "performer": "plugin",
+        "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select"
+      },
+      {
+        "inputs": [
+          "parent"
+        ],
+        "name": "rollout",
+        "options": {
+          "file": "design.py",
+          "instance_objective": "minimize",
+          "metric": "mean_best_safe_delta_e_2000",
+          "objective": "minimize"
+        },
+        "outputs": [
+          "evidence"
+        ],
+        "performer": "plugin",
+        "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout"
+      }
+    ],
+    "observe->change": {
+      "nobody": "GEPA puts minibatch sampling between selection and mutation, and this platform's evaluate measures a declared split whole -- there is no instance subset to ask for, so the step GEPA would place here has no counterpart. rollout therefore measures the whole dev split (4 target colours), which makes GEPA's 'minibatch then full set' one set measured twice at two prices."
+    }
+  },
+  "schema_version": "multivac_rsi.loop_structure.v1"
+}
