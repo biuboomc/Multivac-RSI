@@ -1830,7 +1830,14 @@ class EvalBroker:
             offered = tuple(item.strip() for item in raw)
         reason = candidate_batch_refusal(level, len(offered))
         if reason:
-            raise EvalBrokerError(reason, "policy")
+            error = EvalBrokerError(reason, "policy")
+            # An operation that offers a batch this level will not take has
+            # mis-sized its own call: this lap cannot proceed, the run can.
+            # ``multivac_rsi.loop_runner.LAP_RECOVERABLE`` is the attribute the
+            # round loop reads, set here rather than by a shared base class so
+            # that this module keeps importing nothing from the runner.
+            setattr(error, "lap_recoverable", True)
+            raise error
         return offered
 
     def _probe_log(self, level: Any) -> Path:

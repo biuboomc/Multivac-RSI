@@ -57,6 +57,15 @@ ROUND_START_OPS = frozenset({"eval.submit_attempt", "train.submit", "train.evalu
 #: an activation, so the run that knows is the one that says it
 #: (:meth:`LayerLink.declare_cycle`).
 CYCLE_KINDS = ("agent_session", "configured_loop")
+#: How much of one refusal's text travels up to the layer above, and how many
+#: refusals a boundary carries. Both are bounds on something a plugin wrote, and
+#: the text is what the layer needs in full: the three refusals that ended the
+#: two-layer runs of 2026-11-24 were 60 to 130 characters and each named its own
+#: fix. Eight is more laps than a boundary spans; the oldest are dropped, which
+#: is said in the row count rather than silently.
+REFUSAL_CHARS = 2000
+REFUSALS_HELD = 8
+
 #: How much of a new ``AGENTS.md`` travels in a boundary notice.
 NOTICE_HARNESS_CHARS = 16000
 #: A driver other than the owner that has not heartbeaten for this long loses
@@ -159,6 +168,9 @@ class LayerLink:
         self.index = index
         self.declare_cycle(cycle)
         self.boundary: dict | None = None
+        #: Operation refusals this run's round loop has recorded since the last
+        #: release: what the layer above has to read to fix what it wrote.
+        self.refusals: list[dict] = []
         self.released_round = 0
         self.rounds_source: Callable[[], list] = lambda: round_scores(host.run_dir)
         self.propagations: list[dict] = []
@@ -315,6 +327,24 @@ class LayerLink:
             raise ValueError("a run's cycle is one of " + ", ".join(CYCLE_KINDS))
         self.cycle = cycle
 
+    # -- what the run below records for the layer above
+    def note_refusal(self, *, round_: int, step: str, operation: str,
+                     error_type: str, text: str) -> None:
+        """An operation refused the inputs it was given, and the layer wrote them.
+
+        Called by ``multivac_rsi.loop_host``'s round loop when a lap ends in a
+        recoverable refusal (``loop_runner.LAP_RECOVERABLE``). The text is
+        scrubbed and bounded here rather than at the call site, so every refusal
+        that crosses this boundary crosses it the same way.
+        """
+        with self._cond:
+            self.refusals.append({
+                "round": int(round_), "step": str(step), "operation": str(operation),
+                "error_type": str(error_type),
+                "text": scrub(str(text or ""))[:REFUSAL_CHARS]})
+            if len(self.refusals) > REFUSALS_HELD:
+                del self.refusals[:-REFUSALS_HELD]
+
     # -- status for the layer above
     def status(self) -> dict:
         with self._cond:
@@ -322,6 +352,11 @@ class LayerLink:
                    "boundary": dict(self.boundary) if self.boundary else None,
                    "released_round": self.released_round, "rounds": self.rounds_source(),
                    "propagations": list(self.propagations), "harness_version": self.profile.version,
+                   # Every refusal since the last release. A layer that reads
+                   # this at the boundary is being handed the fix: each of the
+                   # three that ended the 2026-11-24 two-layer runs named the
+                   # option to set and the values it could take.
+                   "refusals": [dict(row) for row in self.refusals],
                    "finished": self.finished}
             if self.driver is not None:
                 self._expire()
@@ -393,6 +428,9 @@ class LayerLink:
                              "notice": scrub(str(notice or ""))[:20000], "harness": harness,
                              "loop": loop, "observation": observation}
             self.released_round = round_
+            # The layer has read them and is answering now; what the next
+            # boundary carries is what happened after this one.
+            self.refusals = []
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_boundary_released", round=round_,
                                               harness_version=(harness or {}).get("version"),

@@ -196,6 +196,33 @@ class CandidateRefused(StopLap):
     """
 
 
+#: An exception may say that the lap it ends is recoverable: that it refuses the
+#: inputs *this operation* was given -- its options, its target, the size of the
+#: batch it offered -- and not the run's ability to go on. :meth:`LoopRunner.lap`
+#: reads this attribute off the exception and ends the lap the way a
+#: :class:`CandidateRefused` does, leaving the round loop to roll the structure
+#: back and hand the refusal to whoever wrote the operation.
+#:
+#: It is an attribute rather than a base class because the same exception class
+#: covers both kinds of refusal: ``PartEditRefused`` says both "set options.file
+#: to one of design.py, run.sh" -- which the next lap can satisfy -- and "this
+#: run declared no improvement object", which no lap can. The recoverable half
+#: is a property of the raise site, so the raise site is what marks it. It is
+#: also what lets a module below this one (``eval_broker``) mark its own refusal
+#: without importing the runner.
+#:
+#: Measured, not supposed: ``acc12g-1124a`` 22:47:04Z, ``acc13h-1124a``
+#: 22:53:32Z and ``acc14o-1124a`` 23:52:54Z each ended with one of the thirty
+#: submissions they were given, on a refusal whose own text named the fix.
+LAP_RECOVERABLE = "lap_recoverable"
+
+
+def recoverable_refusal(error: BaseException) -> bool:
+    """Whether ``error`` says the lap it ends is recoverable (see
+    :data:`LAP_RECOVERABLE`)."""
+    return bool(getattr(error, LAP_RECOVERABLE, False))
+
+
 def selection_name(selection: str) -> str:
     """The name half of a plugin selection.
 
@@ -463,6 +490,13 @@ class LapOutcome:
     #: True when :attr:`stopped` was a :class:`CandidateRefused`, so the round
     #: loop may run another lap instead of ending the run.
     refused: bool = False
+    #: The class name of the exception by which an operation refused the inputs
+    #: it was given, or empty when this lap did not end that way. The refusal's
+    #: own text is in :attr:`stopped`, where a refused candidate's reason also
+    #: is; this says which kind of refusal produced it, which is what tells the
+    #: round loop to roll the structure back rather than to try another
+    #: candidate on the same one.
+    refusal_kind: str = ""
 
     @property
     def performed(self) -> tuple[OperationOutcome, ...]:
@@ -495,6 +529,7 @@ class LapOutcome:
         return {"schema_version": SCHEMA_VERSION, "round": int(self.round),
                 "path": self.path, "carried": sorted(self.carried),
                 "stopped": self.stopped, "refused": bool(self.refused),
+                "refusal_kind": self.refusal_kind,
                 "satisfied": [row.to_dict() for row in self.satisfied()],
                 "free_positions": [p.value for p in self.free_positions()],
                 "steps": [row.to_dict() for row in self.steps]}
@@ -559,6 +594,7 @@ class LoopRunner:
         rows: list[OperationOutcome] = []
         stopped = ""
         refused = False
+        refusal_kind = ""
         for step in self.structure.steps(int(round_), path=path):
             operation = self.structure.operation_at(step.position, step.index)
             try:
@@ -568,6 +604,17 @@ class LoopRunner:
             except StopLap as stop:
                 stopped = stop.reason
                 refused = isinstance(stop, CandidateRefused)
+                break
+            except Exception as error:
+                # An operation that refuses the inputs it was given settles this
+                # lap and nothing more: the round loop can roll the structure
+                # back and hand the refusal to its author. Anything else is
+                # still the run's end, and is re-raised untouched.
+                if not recoverable_refusal(error):
+                    raise
+                stopped = str(error) or type(error).__name__
+                refused = True
+                refusal_kind = type(error).__name__
                 break
             rows.append(outcome)
             pool.update(outcome.outputs)
@@ -579,10 +626,18 @@ class LoopRunner:
                 stopped = stop.reason
                 refused = isinstance(stop, CandidateRefused)
                 break
+            except Exception as error:
+                if not recoverable_refusal(error):
+                    raise
+                stopped = str(error) or type(error).__name__
+                refused = True
+                refusal_kind = type(error).__name__
+                break
             if added:
                 pool.update(dict(added))
         return LapOutcome(round=int(round_), path=path, steps=tuple(rows),
-                          carried=dict(pool), stopped=stopped, refused=refused)
+                          carried=dict(pool), stopped=stopped, refused=refused,
+                          refusal_kind=refusal_kind)
 
     def laps(self, rounds: int, *, path: str = "",
              carried: Mapping[str, Any] | None = None) -> tuple[LapOutcome, ...]:
@@ -829,6 +884,8 @@ class LoopRunner:
 
 __all__ = [
     "CandidateRefused",
+    "LAP_RECOVERABLE",
+    "recoverable_refusal",
     "LapOutcome",
     "LoopRunError",
     "LoopRunner",

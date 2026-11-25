@@ -1093,6 +1093,10 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     # layer above writes its patches against the digest of the current one.
     chain = StructureChain(loop_dir / "structures")
     walking: dict[str, Any] = dict(chain.ensure_initial(structure))
+    # The version of the structure under which a lap last completed. A rollback
+    # goes back to this and to nothing else: a structure that has only ever
+    # refused is not evidence of anything that works.
+    completed_on: str | None = None
     package_root = getattr(config, "package", None)
     # Fixed here from the launch structure, so no committed structure widens
     # what the next one may select.
@@ -1230,6 +1234,53 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             laps.append(lap)
             carried = dict(lap.carried)
             _append(laps_log, lap.to_dict())
+            if lap.refusal_kind:
+                # An operation refused the inputs it was given: its options, its
+                # target, the size of the batch it offered. That ends this lap
+                # and nothing more. Before this, the exception left
+                # ``LoopRunner.lap`` and ended the whole run -- which is how
+                # acc12g-1124a, acc13h-1124a and acc14o-1124a each finished
+                # 2026-11-24 with one of their thirty submissions, every one of
+                # them on the first or second lap after the layer above rewrote
+                # the structure.
+                #
+                # The text is not in this row, by the same rule as the outer
+                # handler's: what is kept here is the type, the round and the
+                # operation. The text goes where it can be acted on.
+                journal.append("loop_operation_refused", round=index,
+                               step=current.get("step"), operation=current.get("operation"),
+                               error_type=lap.refusal_kind)
+                link = getattr(host, "layer_link", None)
+                if link is not None and hasattr(link, "note_refusal"):
+                    # The layer above wrote the operation, so it is the only
+                    # party that can answer the refusal -- and each of those
+                    # three messages already named the fix ("set options.file to
+                    # one of design.py, run.sh"). It reads this off ``status()``
+                    # at the next boundary.
+                    link.note_refusal(round_=index, step=str(current.get("step") or ""),
+                                      operation=str(current.get("operation") or ""),
+                                      error_type=lap.refusal_kind, text=lap.stopped)
+                if completed_on is not None and walking.get("version") != completed_on:
+                    # Back to the structure that last completed a lap. Appended
+                    # as a new version rather than rewound: ``loop/structures/``
+                    # is the record of what this run walked, and a rollback is
+                    # one more thing it walked, not an erasure of the attempt.
+                    from_version = walking.get("version")
+                    row = chain.record(chain.structure(completed_on), kind="rollback",
+                                       author="platform", round_=index,
+                                       note=("an operation of %s refused the inputs it was "
+                                             "given (%s), so the run went back to %s, the "
+                                             "last structure that completed a lap"
+                                             % (from_version, lap.refusal_kind, completed_on)),
+                                       rolled_back_from=from_version,
+                                       rolled_back_to=completed_on)
+                    structure = chain.structure(row["version"])
+                    walking = dict(row)
+                    runner = build_runner(structure)
+                    journal.append("loop_structure_rolled_back", round=index,
+                                   from_version=from_version, to_version=completed_on,
+                                   version=row["version"], error_type=lap.refusal_kind)
+                continue
             if lap.refused:
                 # One candidate was declined, not the loop. The operations ran and
                 # the next lap produces a different candidate, so the round loop
@@ -1244,6 +1295,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 # already refused to continue.
                 ended = lap.stopped
                 break
+            completed_on = walking.get("version")
     except Exception as error:
         # An operation that raises used to take the loop out with it: no
         # selection, no summary.json and no ``loop_finished`` row, so a run

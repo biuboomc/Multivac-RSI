@@ -70,14 +70,30 @@ STAGED_PREFIX = "prompt_edit"
 
 
 class DeclaredOpRefused(RuntimeError):
-    """A defined operation that cannot run as defined."""
+    """A defined operation that cannot run as defined.
+
+    ``recoverable`` says the refusal is about the definition, the options or
+    what the script returned -- what *this* lap was given, which the next lap
+    can be given differently -- so the lap ends and the run goes on
+    (``multivac_rsi.loop_runner.LAP_RECOVERABLE``). It is False for the refusals
+    about the run's own wiring: no run directory to read a definition from, no
+    compute lease to run a script in, no model to call. No lap can answer those.
+
+    acc13h-1124a (2026-11-24 22:53:32Z) ended with one of its thirty
+    submissions on a recoverable one, raised by an operation the layer above had
+    declared sixty seconds earlier.
+    """
+
+    def __init__(self, message: str, *, recoverable: bool = False) -> None:
+        super().__init__(message)
+        self.lap_recoverable = bool(recoverable)
 
 
 def _definition(call: Mapping[str, Any], kind: str) -> tuple[str, dict[str, Any]]:
     options = call.get("options") or {}
     ref = options.get("definition")
     if not isinstance(ref, str) or not ref:
-        raise DeclaredOpRefused(f"a {kind} operation names its definition in options.definition")
+        raise DeclaredOpRefused(f"a {kind} operation names its definition in options.definition", recoverable=True)
     run_dir = call.get("run_dir")
     if run_dir is None:
         raise DeclaredOpRefused("a defined operation reads its definition from the run directory, "
@@ -85,10 +101,10 @@ def _definition(call: Mapping[str, Any], kind: str) -> tuple[str, dict[str, Any]
     try:
         definition = OpDefStore(Path(run_dir) / STORE).get(ref)
     except OpDefError as error:
-        raise DeclaredOpRefused(str(error)) from None
+        raise DeclaredOpRefused(str(error), recoverable=True) from None
     if definition.get("kind") != kind:
         raise DeclaredOpRefused(f"{ref} is a {definition.get('kind')} definition, and this "
-                                f"operation interprets {kind}")
+                                f"operation interprets {kind}", recoverable=True)
     return ref, definition
 
 
@@ -133,23 +149,23 @@ def _json_reply(text: str) -> Any:
                 return json.loads(body[start:end + 1])
             except ValueError:
                 pass
-    raise DeclaredOpRefused("the model's reply is not JSON, which this definition's output_schema requires")
+    raise DeclaredOpRefused("the model's reply is not JSON, which this definition's output_schema requires", recoverable=True)
 
 
 def _unbilled(call: Mapping[str, Any], name: Any) -> str:
     """``options.evaluate_level``, if the run performs it and it bills nothing."""
     if not isinstance(name, str) or not name:
         raise DeclaredOpRefused("a script that asks for evaluations names options.evaluate_level, "
-                                "an unbilled level this run declared")
+                                "an unbilled level this run declared", recoverable=True)
     levels = call.get("levels") or ()
     pairs = dict(levels.items()) if isinstance(levels, Mapping) else {str(item): None for item in levels}
     if name not in pairs:
         raise DeclaredOpRefused(f"evaluate_level {name!r} is not a level this run performs "
-                                f"({', '.join(sorted(pairs)) or 'none'})")
+                                f"({', '.join(sorted(pairs)) or 'none'})", recoverable=True)
     billed = getattr(getattr(pairs[name], "access", None), "billed", None)
     if billed is True or (billed is None and name == "gate"):
         raise DeclaredOpRefused(f"evaluate_level {name!r} is billed; a script's evaluations are "
-                                "performed only at an unbilled level")
+                                "performed only at an unbilled level", recoverable=True)
     return name
 
 
@@ -168,13 +184,13 @@ def _script_outputs(ref: str, definition: Mapping[str, Any], value: Mapping[str,
     unknown = sorted(set(value) - allowed)
     if unknown:
         raise DeclaredOpRefused(f"{ref}: the script returned {', '.join(unknown)}, which its definition "
-                                "does not declare")
+                                "does not declare", recoverable=True)
     schema = definition.get("output_schema")
     if schema:
         try:
             check_output(definition, {key: value[key] for key in value if key in declared})
         except OpDefError as error:
-            raise DeclaredOpRefused(f"{ref}: {error}") from None
+            raise DeclaredOpRefused(f"{ref}: {error}", recoverable=True) from None
     return dict(value)
 
 
@@ -199,7 +215,7 @@ def script(call: Mapping[str, Any]) -> dict[str, Any]:
                   if "candidate" in definition["outputs"] or wants_evaluations else None)
         base, origin = _staged_base(call, source, target or "")
     except PartEditRefused as error:
-        raise DeclaredOpRefused(str(error)) from None
+        raise DeclaredOpRefused(str(error), recoverable=getattr(error, 'lap_recoverable', False)) from None
     inputs = call.get("inputs") or {}
     given = {"round": call.get("round"), "metric": options.get("metric", ""),
              "objective": options.get("objective", ""),
@@ -216,11 +232,11 @@ def script(call: Mapping[str, Any]) -> dict[str, Any]:
             if requests:
                 if not wants_evaluations:
                     raise DeclaredOpRefused(f"{ref} asked for evaluations and declares "
-                                            "max_evaluations 0")
+                                            "max_evaluations 0", recoverable=True)
                 if not isinstance(requests, list) or not all(
                         isinstance(item, Mapping) and isinstance(item.get("text"), str) for item in requests):
                     raise DeclaredOpRefused(f"{ref}: evaluate_requests is a list of "
-                                            "{text, note} objects")
+                                            "{text, note} objects", recoverable=True)
                 cap = int(definition["max_evaluations"])
                 kept, meta["evaluate_requests_dropped"] = requests[:cap], max(0, len(requests) - cap)
                 evaluations = []
@@ -246,14 +262,14 @@ def script(call: Mapping[str, Any]) -> dict[str, Any]:
                        if name != "candidate" and name not in value]
             if missing:
                 raise DeclaredOpRefused(f"{ref}: the script returned no {', '.join(missing)}, which its "
-                                        "definition declares")
+                                        "definition declares", recoverable=True)
             if "candidate" in definition["outputs"] and not isinstance(value.get("candidate_text"), str):
                 raise DeclaredOpRefused(f"{ref}: the script returned no candidate_text, the replacement "
-                                        f"of {target}")
+                                        f"of {target}", recoverable=True)
             meta["phases"] = session.phase
             meta["lease_id"] = session.lease
     except ScriptLeaseError as error:
-        raise DeclaredOpRefused(f"{ref}: {error}") from None
+        raise DeclaredOpRefused(f"{ref}: {error}", recoverable=True) from None
     out: dict[str, Any] = {name: value[name] for name in definition["outputs"] if name != "candidate"}
     if "candidate" in definition["outputs"]:
         proposed = require_text(value["candidate_text"], f"{ref} candidate_text")
@@ -278,7 +294,7 @@ def prompt(call: Mapping[str, Any]) -> dict[str, Any]:
     try:
         reply = check_output(definition, _json_reply(str(text or "")))
     except OpDefError as error:
-        raise DeclaredOpRefused(f"{ref}: {error}") from None
+        raise DeclaredOpRefused(f"{ref}: {error}", recoverable=True) from None
     out = {name: reply[name] for name in definition["outputs"]}
     out["prompt_meta"] = {"definition": ref, "chars": len(str(text or ""))}
     return out
@@ -292,7 +308,7 @@ def _staged_base(call: Mapping[str, Any], source: Path, target: str) -> tuple[Pa
         workspace = Path(call["workspace"]).resolve()
         staged = (workspace / rel).resolve()
         if staged != workspace and workspace not in staged.parents:
-            raise DeclaredOpRefused("the input candidate names a path outside the workspace")
+            raise DeclaredOpRefused("the input candidate names a path outside the workspace", recoverable=True)
         if staged.exists():
             return staged, "candidate:" + rel
     return source, "part"
@@ -311,7 +327,7 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
         base, origin = _staged_base(call, source, target)
         current = full_target_text(call, base, target)
     except PartEditRefused as error:
-        raise DeclaredOpRefused(str(error)) from None
+        raise DeclaredOpRefused(str(error), recoverable=getattr(error, 'lap_recoverable', False)) from None
     what = "the replacement of " + (target or part.name)
     asked = render(definition, call, file_text=current, file_name=target or part.name)
     proposed, calls = ask_for_text(call["model"], [asked], max_tokens=int(definition["max_tokens"]),

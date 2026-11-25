@@ -27,7 +27,25 @@ TEXT_WINDOW = 12_000
 
 
 class PartEditRefused(RuntimeError):
-    """The part or the target inside it is not something to work on."""
+    """The part or the target inside it is not something to work on.
+
+    ``recoverable`` says this refusal is about what *this operation* was given
+    -- its ``options``, the target they name, the reply a model returned -- so a
+    later lap can ask differently and the run goes on
+    (``multivac_rsi.loop_runner.LAP_RECOVERABLE``). The default is False, for the
+    refusals that say the run cannot edit parts at all: no improvement object
+    declared, no mutable part in it, no bound root. Those end the run, because
+    no lap can answer them.
+
+    acc14o-1124a (2026-11-24 23:52:54Z) ended with three of its thirty
+    submissions on the first kind -- "set options.file to one of design.py,
+    run.sh" -- which is a complete repair instruction for the layer that wrote
+    the operation.
+    """
+
+    def __init__(self, message: str, *, recoverable: bool = False) -> None:
+        super().__init__(message)
+        self.lap_recoverable = bool(recoverable)
 
 
 def digest(text: str) -> str:
@@ -116,7 +134,7 @@ def require_text(answer: str, what: str, *, reply: Mapping[str, Any] | None = No
     from multivac_rsi.driver_reply import empty_reply_cause
     raise PartEditRefused(
         "the model returned no text for " + what + ", so there is nothing to "
-        "stage: " + empty_reply_cause(reply))
+        "stage: " + empty_reply_cause(reply), recoverable=True)
 
 
 #: How many instance rows an operation puts in front of a model. A suite can
@@ -227,7 +245,8 @@ def mutable_part(declaration, *, flashrsi_role_wanted: str | None = None):
     raise PartEditRefused(
         f"no mutable part of {declaration.object_id!r} maps onto FlashRSI's "
         f"{flashrsi_role_wanted!r}; the mutable parts map onto "
-        + ", ".join(sorted({flashrsi_role(part.role) for part in mutable})))
+        + ", ".join(sorted({flashrsi_role(part.role) for part in mutable})),
+        recoverable=True)
 
 
 def part_path(call: Mapping[str, Any], declaration, part) -> Path:
@@ -253,14 +272,15 @@ def target_inside(call: Mapping[str, Any], source: Path) -> str:
             raise PartEditRefused(
                 "this part is a directory, so an operation has to be told which "
                 "file inside it to rewrite; set options.file to one of "
-                + (", ".join(files) if files else "its files"))
+                + (", ".join(files) if files else "its files"), recoverable=True)
         if ".." in Path(named).parts or Path(named).is_absolute():
-            raise PartEditRefused("options.file stays inside the part")
+            raise PartEditRefused("options.file stays inside the part",
+                                  recoverable=True)
         return named
     if named and named != source.name:
         raise PartEditRefused(
             f"this part is the single file {source.name!r}, so options.file "
-            f"{named!r} names something it does not contain")
+            f"{named!r} names something it does not contain", recoverable=True)
     return ""
 
 
@@ -275,7 +295,8 @@ def full_target_text(call: Mapping[str, Any], source: Path, target: str) -> str:
     path = source / target if target else source
     if not path.is_file():
         raise PartEditRefused(
-            f"{path.name!r} is not a file in this part, so there is nothing to read")
+            f"{path.name!r} is not a file in this part, so there is nothing to read",
+            recoverable=True)
     return path.read_text(encoding="utf-8", errors="replace")
 
 
