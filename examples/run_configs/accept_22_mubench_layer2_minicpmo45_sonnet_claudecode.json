@@ -29,7 +29,7 @@
     "transport": "compute_worker",
     "harness": "claude-code",
     "python": "python3",
-    "timeout_s": 982800,
+    "timeout_s": 1598400,
     "session_id": "acc22-mubench-claudecode-agent",
     "evidence": {
       "native_trace": "optional",
@@ -131,16 +131,16 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 950400,
-            "gpu_s": 1008000,
+            "wall_s": 1555200,
+            "gpu_s": 2520000,
             "lease_count": 300,
             "max_concurrent_leases": 6,
             "max_gpu_per_lease": 1,
-            "max_concurrent_gpus": 1,
+            "max_concurrent_gpus": 2,
             "max_cpu_per_lease": 8
           },
           "limits": {
-            "timeout_s": 972000,
+            "timeout_s": 1576800,
             "stop_grace_s": 900
           }
         }
@@ -164,12 +164,12 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 1004400,
-          "gpu_s": 1008000,
+          "wall_s": 1620000,
+          "gpu_s": 2520000,
           "lease_count": 400,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
-          "max_concurrent_gpus": 1,
+          "max_concurrent_gpus": 2,
           "max_cpu_per_lease": 8
         },
         "unselected_fallback": "best_scored",

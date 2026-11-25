@@ -239,7 +239,7 @@
     },
     "model": {
       "path": "{site:mu_model}",
-      "sha256": "{site:mu_model_sha256}"
+      "sha256": "585c1556cdc95e1a6af2d6fb42c74dd70f1ac152d8447056996bf40067a207ba"
     },
     "recipe": {
       "steps": 100,

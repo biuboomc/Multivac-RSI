@@ -442,3 +442,21 @@ def test_an_unknown_override_is_refused(tmp_path):
     with pytest.raises(ValueError, match="'candidate', 'package_default' or unset"):
         staged(tmp_path, override="whatever")
 
+
+
+def test_every_configured_report_target_names_an_override_the_runner_accepts():
+    """Caught here, not at hour twenty of a run that cannot be repeated.
+
+    A report target's overlay is read on the lease, after the final arms have
+    already been measured, so a typo in it would cost the run its third
+    reading and nothing earlier would have said so.
+    """
+    accepted = {None, "candidate", "package_default"}
+    seen = 0
+    for path in sorted((ROOT / "examples/run_configs").glob("*mu_bench*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        final = (config.get("task_setup", {}).get("options", {}) or {}).get("final") or {}
+        for name, overlay in (final.get("report_targets") or {}).items():
+            assert overlay.get("tool_protocol") in accepted, (path.name, name)
+            seen += 1
+    assert seen, "no mu-Bench run configuration declares a report target yet"

@@ -66,7 +66,6 @@
     "pypi_trusted_hosts": "mirror.example.org",
     "mu_source": "/srv/storage/rsi/source/sources/mu-bench",
     "mu_model": "/srv/storage/rsi/source/assets/models/MiniCPM-o-4_5",
-    "mu_model_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "mu_train_image": "registry.example.org/project/minicpmo-train@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "mu_eval_image": "registry.example.org/project/mu-bench-eval@sha256:0000000000000000000000000000000000000000000000000000000000000000",
     "mu_tts_endpoint": "/srv/storage/rsi/services/tts.json",

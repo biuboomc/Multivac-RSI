@@ -123,7 +123,8 @@
           "max_cases_per_subset": {
             "validation": 8,
             "all": 8
-          }
+          },
+          "require_mount_mask": true
         }
       },
       "sources": {
@@ -199,7 +200,12 @@
         },
         "repeats": 1,
         "report": {
-          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight of the whole catalog, so the whole run scores 48 cases: sixteen submission and sixteen for each of the two final arms. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. The gate split and the final target also differ in composition, so even a of this shape could not read one against the other as a paired improvement."
+          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight of the whole catalog, so the whole run scores 80 cases: sixteen for the submission, sixteen for each of the two final arms, and sixteen for each arm again under the default_harness report target, which is how this pilot exercises the tool-protocol override before a formal run does. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. It also measures what the candidate tool protocol costs: whether the side process starts under the evaluation image's kernel at all, whether the mount mask holds there, and what the per-call pipe adds to a case. The gate split and the final target also differ in composition, so even a of this shape could not read one against the other as a paired improvement."
+        },
+        "report_targets": {
+          "default_harness": {
+            "tool_protocol": "package_default"
+          }
         }
       },
       "overrides": {
@@ -228,12 +234,12 @@
           }
         },
         "budget": {
-          "wall_s": 43200,
-          "gpu_s": 43200,
-          "lease_count": 40,
+          "wall_s": 72000,
+          "gpu_s": 72000,
+          "lease_count": 60,
           "max_concurrent_leases": 6,
           "max_gpu_per_lease": 1,
-          "max_concurrent_gpus": 1
+          "max_concurrent_gpus": 2
         },
         "lease_images": {
           "worker": "{site:agent_runner_image}",
@@ -275,7 +281,7 @@
     },
     "model": {
       "path": "{site:mu_model}",
-      "sha256": "{site:mu_model_sha256}"
+      "sha256": "585c1556cdc95e1a6af2d6fb42c74dd70f1ac152d8447056996bf40067a207ba"
     },
     "recipe": {
       "steps": 100,
