@@ -58,6 +58,19 @@ SCORE_STOP_NOTICE = (
     "{{\"prompt\": \"<your next step>\"}} and keep improving the candidate."
 )
 
+# The operator closed this run's research (``run_control.finish``). The Agent is
+# asked for the one thing only it can do -- choose which of its own measured
+# attempts is the result -- and told that submitting is over, so it does not
+# spend its grace discovering that by being refused.
+FINISH_NOTICE = (
+    "[platform notice] The operator has closed this run's research: no further candidate will "
+    "be accepted, and the evaluation already in flight, if any, still counts. Choose the final "
+    "candidate now from your own completed attempts -- read eval.last_result and the attempt "
+    "scores, then call eval.request_final with the attempt_id you choose. If you do not choose, "
+    "the Host hands over the best scored attempt for you, which reports your work without your "
+    "judgement of it."
+)
+
 LAYER_DECISION_NOTICE = (
     "[platform notice] Your activation is still open. End it with "
     "`multivac-rsi layer commit -m \"<what you changed and why>\"` or "
@@ -190,6 +203,12 @@ def run_owned_session(
     stopped by isolated faults that it already recovered from.
     ``score_stop_retries`` (default ``continuation_retries``) bounds the
     consecutive early stops a ``score`` policy answers with ``SCORE_STOP_NOTICE``.
+    It bounds the mirror image of that too: the turns an Agent is asked to
+    choose a final candidate after an operator closed the research
+    (``FINISH_NOTICE``, from ``finish_requested`` in the progress reply).
+    Running out of those, or past the grace in ``finish_deadline_at``, ends the
+    session with ``stop: operator_finish`` -- which selects nothing, so
+    finalization hands over the gate's best scored attempt for it.
 
     ``after_turn`` is called with the turn number once each turn has returned,
     for work that belongs beside the session rather than in it -- today the
@@ -240,9 +259,20 @@ def run_owned_session(
         ((deadline_at,'wall_time'),(budget_deadline_at,'budget_exhausted'),
          (session_deadline_at,'session_time')) if value is not None]
     deadlines.sort(key=lambda item:item[0])
-    def time_stop():
+    def time_stop(finish_at=None):
+        """Which clock, if any, has ended this session.
+
+        ``finish_at`` is the grace an operator's finish request gives the Agent
+        to select (``eval_broker.finish_deadline_at``). It arrives mid-session
+        in the progress reply rather than at the start, so it is passed in
+        rather than sorted into ``deadlines`` -- and it is asked *after* them,
+        so a grace that is still running cannot hide a session wall that has
+        already passed.
+        """
         if deadlines and clock()>=deadlines[0][0]:
             return deadlines[0][1]
+        if finish_at is not None and clock() >= float(finish_at):
+            return 'operator_finish'
         if stop.wall_s is not None and deadline_at is None and time.monotonic()-started>=float(stop.wall_s):
             return 'wall_time'
         return None
@@ -253,8 +283,13 @@ def run_owned_session(
     continuations_retried = 0
     driver_retried = 0
     early_stops = 0
+    finish_notices = 0
+    #: The grace an operator's finish request gives the Agent, once a progress
+    #: read has seen one. Kept across turns so the top of the loop asks the
+    #: same clocks the end of a turn does.
+    finish_at = None
     while True:
-        reason=time_stop()
+        reason=time_stop(finish_at)
         if reason:
             report={'stop':reason,'turns':turn}
             try:report['completed_attempts']=int(progress().get('completed_attempts') or 0)
@@ -297,9 +332,16 @@ def run_owned_session(
             return {"stop": "progress_error", "turns": turn, "error": str(exc)}
         completed = int(state.get("completed_attempts") or 0)
         feedback_read = state.get("feedback_read") is True
+        # An operator's finish request, as the Host reports it. Read on every
+        # turn and never unset: a request does not un-happen, and the grace it
+        # carries is this session's last clock.
+        finish_requested = bool(state.get("finish_requested")) or finish_at is not None
+        if isinstance(state.get("finish_deadline_at"), (int, float)) and not isinstance(
+                state.get("finish_deadline_at"), bool):
+            finish_at = float(state["finish_deadline_at"])
         if getattr(result, "status", None) != "ok":
             # A turn the deadline ended (turn_deadline) is the deadline's stop.
-            reason = time_stop()
+            reason = time_stop(finish_at)
             if reason:
                 return {"stop": reason, "turns": turn, "completed_attempts": completed,
                         "turn_error": getattr(result, "error", None)}
@@ -309,7 +351,7 @@ def run_owned_session(
                 "completed_attempts": completed,
                 "error": getattr(result, "error", None),
             }
-        reason=time_stop()
+        reason=time_stop(finish_at)
         if reason:
             return {'stop':reason,'turns':turn,'completed_attempts':completed}
         # The turn that selects a candidate is allowed to finish, and then
@@ -318,6 +360,30 @@ def run_owned_session(
         # went on taking turns here spent ten hours polling eval.status.
         if state.get("selected_attempt_id"):
             return {"stop": "selected", "turns": turn, "completed_attempts": completed}
+        # Research closed by the operator and nothing selected yet: the Agent is
+        # asked for its own choice, once per turn, instead of being left to
+        # discover that submitting is refused. Asked before the continuation
+        # decision is read, because what that decision says to do next no
+        # longer matters.
+        #
+        # The real bound here is the grace in the request (``finish_at``
+        # above): wall-clock time is what an operator gave the Agent, and
+        # choosing takes a turn or two of reading scores. The count is the
+        # second bound, for a session whose turns are instant, and it is
+        # ``score_stop_retries`` rather than ``continuation_retries`` because it
+        # answers the same question that one does -- how many times in a row the
+        # Agent may be told what to do about ending -- and a score-stop run has
+        # already had to raise it (the shipped fragments set 100). Exhausting it
+        # ends the session, and finalization hands over the gate's best scored
+        # attempt under ``operator_finish``.
+        if finish_requested and not state.get("selected_attempt_id"):
+            if finish_notices < score_stop_retries:
+                finish_notices += 1
+                _record_retry(workdir, "operator_finish_notice", session_id, turn, finish_notices, None)
+                current = FINISH_NOTICE
+                continue
+            return {"stop": "operator_finish", "turns": turn, "completed_attempts": completed,
+                    "finish_notices": finish_notices}
         decision = continuation_from_turn(result, workdir)
         if decision.state in {"missing", "invalid"}:
             if continuations_retried < continuation_retries:

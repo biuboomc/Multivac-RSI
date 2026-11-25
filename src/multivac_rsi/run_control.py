@@ -12,6 +12,16 @@ installs a handler that unwinds through cleanup once and treats a second signal
 as fatal, so a stop that is sent twice is worse than one sent once; nothing here
 escalates to SIGKILL.
 
+A stop is immediate and it costs the run its ending: ``run_config`` skips
+finalization entirely on one, so nothing is selected and the held-out split is
+never measured -- three scored rounds and a best attempt went that way with
+epfl6-layered-20261102b.  :func:`finish` is the other half of that pair, for an
+operator who wants the research to end *and* the result: it leaves a request
+beside the run (and beside every nested child run), sends no signal, and the
+run closes itself -- no new submits, the evaluation in flight still counted, the
+Agent's own selection if it makes one, the gate's best handed over if it does
+not, and the fixed final protocol run either way.
+
 Repeating a run needs to know what produced it, which until now nothing
 recorded: the launch wrote the bound configuration and the controller's pid, and
 the example name and fragments it was given went to stdout and were gone.  A
@@ -276,6 +286,85 @@ def record_stop(site: dict, run_id: str, *, via: str, by: str | None = None,
     except OSError:
         return None
     return path
+
+
+#: How long the Agent has to select once research is closed, before
+#: finalization hands over the gate's best scored attempt for it. An hour: a
+#: turn in flight has to end, the Agent has to read that research is closed and
+#: call ``eval.request_final``, and the shipped solver harnesses take minutes
+#: per turn. It does not include the final protocol itself, which the Host runs
+#: after the session ends (TASR26: eight evaluator leases, about a quarter of an
+#: hour).
+FINISH_GRACE_S = 3600
+
+
+def record_finish(site: dict, run_id: str, *, via: str, by: str | None = None,
+                  grace_s: float = FINISH_GRACE_S) -> list[Path]:
+    """Leave ``control/finish_request.json`` in the run and in every child run.
+
+    Every level gets the same request, because the level that has to act on it
+    is not the one an operator names: the research, the gate and the attempts
+    belong to the base run at the bottom of a stack, and the layers above it
+    select nothing. The file system is the channel ``stop_request.json``
+    already uses, so this reaches a level whose controller is wedged, and needs
+    no RPC down the stack.
+
+    A child run that is started *after* the request does not see it. For a
+    stack every level exists within a minute of the launch and a finish comes
+    hours or days later, so this is a bound rather than a case; the returned
+    list is how an operator sees whether it reached one level or three.
+    """
+    from multivac_rsi.child_runs import child_runs
+    from multivac_rsi.run_facts import FINISH_REQUEST, OPERATOR_FINISH
+    root = site.get("runs_root")
+    if not root or not RUN_ID.fullmatch(run_id):
+        raise ControlError(f"{run_id} is not a run id this site records")
+    run_dir = Path(root) / run_id
+    if not (run_dir / "control").is_dir():
+        raise ControlError(f"{run_id} has no control directory, so it has no research to close")
+    if not isinstance(grace_s, (int, float)) or isinstance(grace_s, bool) or grace_s <= 0:
+        raise ControlError("the grace a finish gives the Agent must be a positive number of seconds")
+    body = {"schema_version": "multivac_rsi.finish_request.v1", "reason": OPERATOR_FINISH,
+            "by": by or operator(), "via": via, "at": time.time(), "grace_s": float(grace_s)}
+    written: list[Path] = []
+    for directory in [run_dir, *child_runs(run_dir)]:
+        path = Path(directory) / FINISH_REQUEST
+        if not path.parent.is_dir():
+            continue
+        try:
+            temporary = path.with_name(path.name + ".tmp")
+            temporary.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            continue
+        written.append(path)
+    if not written:
+        raise ControlError(f"could not leave a finish request for {run_id}")
+    return written
+
+
+def finish(site: dict, run_id: str, *, via: str = "command line", by: str | None = None,
+           grace_s: float = FINISH_GRACE_S) -> dict:
+    """Ask the run to end its research and report: no signal, no lost ending.
+
+    What the run does with the request is the run's
+    (``multivac_rsi.eval_broker``: no new submits, ``request_final`` allowed,
+    the attempt floor stood down) and what finalization does with a session
+    that still selected nothing is the run's ``handover_triggers``. This only
+    leaves the request and says where.
+    """
+    state = controller(site, run_id)
+    if site.get("runs_root") and RUN_ID.fullmatch(run_id):
+        try:
+            legacy_identifiers.refuse_run_from_before_rename(Path(site["runs_root"]) / run_id,
+                                                             "close the research of that run")
+        except legacy_identifiers.RunPredatesRename as error:
+            raise ControlError(str(error)) from None
+    written = record_finish(site, run_id, via=via, by=by, grace_s=grace_s)
+    return {**state, "signalled": False, "finish_requests": [str(path) for path in written],
+            "grace_s": float(grace_s),
+            "note": ("research closes at the next gate call; the Agent selects, or the gate's best "
+                     "scored attempt is handed over after the grace, and the final protocol runs either way")}
 
 
 def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command line",

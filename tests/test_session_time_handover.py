@@ -205,8 +205,13 @@ def test_handover_triggers_is_a_declared_list(tmp_path):
         with pytest.raises(ValueError, match="handover_triggers must be a list"):
             configured._check_finalization({"handover_triggers": bad})
     configured._check_finalization({"handover_triggers": ["infrastructure_failure"]})
-    # Both platform-imposed endings hand over by default (test_infrastructure_ending).
-    assert configured.DEFAULT_HANDOVER_TRIGGERS == ("session_time", "infrastructure_failure")
+    configured._check_finalization({"handover_triggers": ["operator_finish"]})
+    # Every ending that is not the Agent's own choice hands over by default: the
+    # two platform-imposed ones (test_infrastructure_ending) and the operator's
+    # finish request (test_operator_finish), which exists precisely so that an
+    # operator who ends the research still gets the result.
+    assert configured.DEFAULT_HANDOVER_TRIGGERS == ("session_time", "infrastructure_failure",
+                                                    "operator_finish")
 
 
 # ------------------------------------------------------- the run's labels

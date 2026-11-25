@@ -49,7 +49,12 @@ UNDER_WAY = ("pending", "queued", "running", "starting")
 #: How each way a session can end is classed when the session's end is recorded with ``ok: false``.
 #: Every stop a producer writes must be here; tests/test_event_outcome.py enumerates them from the
 #: producers (the runner, the session wrapper, the controller), not from this table.
-STOPS_BY_OPERATOR = ("controller_stop", "operator_stop", "controller_signal")
+#: ``operator_finish`` is the one of these that still reports a result: the
+#: operator closed the research (``run_control.finish``) and the Agent did not
+#: choose in its grace, so finalization hands over the gate's best scored
+#: attempt and the final protocol measures it. It is classed with the stops
+#: because a person ended the session, not a limit and not the Agent.
+STOPS_BY_OPERATOR = ("controller_stop", "operator_stop", "controller_signal", "operator_finish")
 STOPS_AT_LIMIT = ("max_turns", "session_time", "wall_time", "budget_exhausted", "process_timeout")
 #: Endings of the session's own: recorded with ``ok: true``; a ``false`` beside one is unexplained, so failed.
 STOPS_OF_ITS_OWN = ("selected", "agent", "attempts", "score", "loop_finished", "lower_finished")

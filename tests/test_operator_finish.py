@@ -1,0 +1,472 @@
+"""An operator can end a run's research and still get its result.
+
+``run_control.stop`` is immediate and it costs the run its ending: the
+controller skips finalization entirely, so nothing is selected and the held-out
+split is never measured. The base of epfl6-layered-20261102b went that way with
+three scored rounds and a best attempt in hand, and ``run_config`` says so in
+its own words at the place it records them ("A stop skips finalize entirely …
+this selects nothing").
+
+``run_control.finish`` is the other half of that pair. It leaves a request
+beside the run -- and beside every nested child run, because the research
+belongs to the base run at the bottom of a stack and not to the level an
+operator names -- and sends no signal. The run then closes its own research:
+no new submits, the evaluation in flight still counted, the Agent's own
+selection if it makes one in the grace it is given, the gate's best scored
+attempt handed over if it does not, and the fixed final protocol run either
+way.
+
+Nothing here is new machinery. Closing research is what reaching
+``max_attempts`` already does, and handing over an unselected best is
+``_designate_best_scored``, which three clocks already share. This is a fifth
+trigger on the second and an operator's word on the first.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from multivac_rsi.adapters import ArtifactStoreAdapter, EvaluationReceipt
+from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.eval_broker import EvalBroker, EvalBrokerError
+from multivac_rsi.evaluation_backend import EvaluationCapabilities, EvaluationHandle, EvaluationStatus
+from multivac_rsi.iteration_stop import IterationStop
+from multivac_rsi.monitor import TrajectoryJournal
+from multivac_rsi import run_control
+from multivac_rsi.run_facts import FINISH_REQUEST, OPERATOR_FINISH
+from multivac_rsi.task_setups import configured
+from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+
+#: A score stop with no caps: the shape ``solver_l0_layered_score_cpu4.json``
+#: ships and the shape an operator's finish exists for. Research here ends at
+#: the target or it does not end.
+UNCAPPED = {"mode": "score", "threshold": 0.3, "min_attempts": 5}
+
+TARGET = {
+    "adapter": "unit-eval", "candidate_kind": "code", "feedback": "aggregate",
+    "metrics": [{"id": "worst_instance_mlu", "direction": "minimize", "public": True}],
+    "evaluator_runtime": {"fingerprint": "fixed-protocol"},
+}
+
+
+class Backend:
+    """Scores every candidate at ``score``; nothing here reaches 0.3."""
+
+    def __init__(self, score=1.0):
+        self.score = score
+        self.targets: dict[str, dict] = {}
+        self.evaluations = 0
+        self.finish_when_asked = None
+
+    def capabilities(self):
+        return EvaluationCapabilities(
+            name="unit-eval", candidate_kinds=frozenset({"code"}),
+            feedback_modes=frozenset({"aggregate", "none"}), cancel_pending=False)
+
+    def cancel(self, handle):
+        raise NotImplementedError
+
+    def usage(self, handle):
+        return {"wall_s": None}
+
+    def evaluate(self, candidate, target, *, run_dir):
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self.evaluations += 1
+        handle = EvaluationHandle("eval-%d" % self.evaluations, "unit-eval", run_dir)
+        self.targets[handle.id] = target
+        return handle
+
+    def status(self, handle):
+        now = time.time()
+        return EvaluationStatus(handle, "completed", now, started_at=now, ended_at=now)
+
+    def wait(self, handle, **kwargs):
+        return self.status(handle)
+
+    def resume(self, handle):
+        return handle
+
+    def receipt(self, handle):
+        context = self.targets[handle.id]["execution_context"]
+        return EvaluationReceipt("unit-eval", "fixed-protocol", context["candidate_sha256"],
+                                 {"worst_instance_mlu": self.score})
+
+
+def session(tmp_path, stop=None, score=1.0):
+    """A broker whose run directory is ``tmp_path``, as a real one's is."""
+    backend = Backend(score)
+    journal = TrajectoryJournal(tmp_path / "ledger.jsonl", render_md=False)
+    (tmp_path / "control").mkdir(parents=True, exist_ok=True)
+    broker = EvalBroker.open(
+        None, workroot=tmp_path / "work", run_dir=tmp_path / "heval", journal=journal,
+        evaluation_backend=backend, evaluation_target=dict(TARGET),
+        iteration_stop=IterationStop.from_mapping(stop or UNCAPPED),
+        artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path / "store")))
+    (broker.workroot / "candidate.txt").write_text("candidate", encoding="utf-8")
+    return broker, backend
+
+
+def submit(broker) -> dict:
+    ack = broker.submit_attempt({"kind": "code", "path": "candidate.txt", "async": True})
+    return broker.attempt_status({"attempt_id": ack["attempt_id"]})
+
+
+def ask_to_finish(run_dir, *, grace_s=3600.0, at=None):
+    """What ``run_control.finish`` leaves, written straight into one run."""
+    body = {"schema_version": "multivac_rsi.finish_request.v1", "reason": OPERATOR_FINISH,
+            "by": "tester", "via": "test", "at": time.time() if at is None else at,
+            "grace_s": grace_s}
+    path = run_dir / FINISH_REQUEST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+# ------------------------------------------------------- the request itself
+
+
+def test_the_request_reaches_every_level_of_a_stack(tmp_path, monkeypatch):
+    """The research is the base run's, so every nested child gets the request.
+
+    A stack's levels are run directories inside one another
+    (``children/<id>/run``), and the one with the gate, the attempts and the
+    Agent that can select is the innermost. An operator names the outermost.
+    """
+    root = tmp_path / "runs" / "r1"
+    middle = root / "children" / "l001-aaa" / "run"
+    base = middle / "children" / "l002-bbb" / "run"
+    for directory in (root, middle, base):
+        (directory / "control").mkdir(parents=True)
+    monkeypatch.setattr(run_control, "controller", lambda site, run_id: {"recorded": True, "alive": True,
+                                                                         "pid": 1})
+    answer = run_control.finish({"runs_root": str(tmp_path / "runs")}, "r1", via="test", by="tester")
+    assert answer["signalled"] is False, "a finish never signals: that is what a stop is for"
+    assert [str(Path(path).parent.parent) for path in answer["finish_requests"]] == [
+        str(root), str(middle), str(base)], "outermost first, the order child_runs walks"
+    for directory in (root, middle, base):
+        body = json.loads((directory / FINISH_REQUEST).read_text(encoding="utf-8"))
+        assert body["reason"] == OPERATOR_FINISH and body["by"] == "tester"
+        assert body["grace_s"] == run_control.FINISH_GRACE_S
+
+
+def test_a_run_with_no_control_directory_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "runs" / "r1").mkdir(parents=True)
+    monkeypatch.setattr(run_control, "controller", lambda site, run_id: {"recorded": True, "alive": True,
+                                                                         "pid": 1})
+    with pytest.raises(run_control.ControlError, match="no research to close"):
+        run_control.finish({"runs_root": str(tmp_path / "runs")}, "r1")
+    (tmp_path / "runs" / "r1" / "control").mkdir()
+    with pytest.raises(run_control.ControlError, match="positive number of seconds"):
+        run_control.finish({"runs_root": str(tmp_path / "runs")}, "r1", grace_s=0)
+    assert not (tmp_path / "runs" / "r1" / FINISH_REQUEST).exists(), "a refused finish leaves nothing"
+
+
+# ------------------------------------------------------- the broker
+
+
+def test_no_further_candidate_is_accepted_once_research_is_closed(tmp_path):
+    broker, backend = session(tmp_path)
+    assert submit(broker)["status"] == "completed"
+    ask_to_finish(tmp_path)
+    with pytest.raises(EvalBrokerError) as refusal:
+        submit(broker)
+    assert "research closed by the operator" in str(refusal.value)
+    assert refusal.value.code == "budget", "to every caller this is a cap, and caps are budget refusals"
+    assert backend.evaluations == 1, "the refused submit never reached the evaluator"
+
+
+def test_the_evaluation_in_flight_still_counts_and_may_be_chosen(tmp_path):
+    """A request refuses the next submit and nothing else.
+
+    Cancelling what is already running would leave a half-finished operation
+    with nothing to hand over -- the reason the loop deadline is a reserve and
+    not a clock.
+    """
+    broker, _backend = session(tmp_path)
+    ack = broker.submit_attempt({"kind": "code", "path": "candidate.txt", "async": True})
+    ask_to_finish(tmp_path)
+    status = broker.attempt_status({"attempt_id": ack["attempt_id"]})
+    assert status["status"] == "completed", "an evaluation already paid for runs to its end"
+    chosen = broker.request_final({"attempt_id": ack["attempt_id"]})
+    assert chosen == {"attempt_id": ack["attempt_id"], "selected": True}
+
+
+def test_the_agent_may_select_although_the_score_target_was_never_reached(tmp_path):
+    """Both directions pinned: refused while research is open, allowed once closed.
+
+    Without this the one operation an operator needs would be the one a score
+    policy with no caps forbids for as long as the run exists.
+    """
+    broker, _backend = session(tmp_path, stop={"mode": "score", "threshold": 0.3, "min_attempts": 1})
+    status = submit(broker)
+    assert status["status"] == "completed"
+    with pytest.raises(EvalBrokerError, match="keeps research open until"):
+        broker.request_final({"attempt_id": status["attempt_id"]})
+    ask_to_finish(tmp_path)
+    assert broker.request_final({"attempt_id": status["attempt_id"]})["selected"] is True
+
+
+def test_the_attempt_floor_stands_down_for_a_closed_run_but_not_for_an_empty_one(tmp_path):
+    """``min_attempts`` 5, one attempt done, research closed by a person.
+
+    Holding the Agent to a floor it may no longer reach is the trap
+    ``_below_attempt_floor`` says cannot exist. With nothing measured at all
+    there is still nothing to select, and that refusal is every path's.
+    """
+    broker, _backend = session(tmp_path)
+    ask_to_finish(tmp_path)
+    with pytest.raises(EvalBrokerError, match="no attempt to finalize"):
+        broker.request_final({"attempt_id": "att-nothing"})
+    second, _ = session(tmp_path / "second")
+    status = submit(second)
+    ask_to_finish(tmp_path / "second")
+    assert second.request_final({"attempt_id": status["attempt_id"]})["selected"] is True
+
+
+def test_research_closed_answers_the_loop_and_the_status_the_session_reads(tmp_path):
+    broker, _backend = session(tmp_path)
+    submit(broker)
+    assert broker.research_closed() is None, "a score policy with no caps holds research open"
+    status = broker.iteration_status()
+    assert status["finish_requested"] is False and status["finish_deadline_at"] is None
+    ask_to_finish(tmp_path, grace_s=600.0, at=1000.0)
+    assert "research closed by the operator" in (broker.research_closed() or "")
+    status = broker.iteration_status()
+    assert status["finish_requested"] is True
+    assert status["finish_deadline_at"] == 1600.0, "the grace is the request's own, read from it once"
+
+
+def test_a_request_is_read_once_and_journalled_once(tmp_path):
+    broker, _backend = session(tmp_path)
+    ask_to_finish(tmp_path)
+    for _ in range(3):
+        broker.research_closed()
+    rows = [json.loads(line) for line in (tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+            if line]
+    closed = [row for row in rows if row.get("event") == "research_closed"]
+    assert len(closed) == 1 and closed[0]["by"] == "tester" and closed[0]["via"] == "test"
+
+
+def test_a_final_protocol_broker_reads_no_request(tmp_path):
+    """Research is already over there, and the final protocol is the Host's."""
+    broker, _backend = session(tmp_path)
+    ask_to_finish(tmp_path)
+    object.__setattr__(broker, "_finish_requested", None)
+    object.__setattr__(broker, "_state_path", None)
+    assert broker.finish_request() is None and broker.finish_deadline_at() is None
+
+
+# ------------------------------------------------------- the session loop
+
+
+class _Turn:
+    """One harness turn: writes the continuation it was told to and returns ok."""
+
+    def __init__(self, decisions):
+        self.decisions, self.prompts = list(decisions), []
+
+    def run_turn(self, prompt, session_id="agent"):
+        self.prompts.append(prompt)
+        return SimpleNamespace(status="ok", error=None,
+                               messages=[SimpleNamespace(role="assistant", content="",
+                                                         meta=self.decisions.pop(0)
+                                                         if self.decisions else {"prompt": "go on"})])
+
+
+def _own_loop(tmp_path, states, decisions=(), **kwargs):
+    from multivac_rsi.runner.own_loop import run_owned_session
+
+    seen = iter(states)
+    last = {}
+
+    def progress():
+        nonlocal last
+        try:
+            last = dict(next(seen))
+        except StopIteration:
+            pass
+        return last
+
+    harness = _Turn(decisions)
+    report = run_owned_session(harness, prompt="start", workdir=tmp_path,
+                               stop=IterationStop.from_mapping(UNCAPPED),
+                               progress_reader=progress, max_turns=12, **kwargs)
+    return report, harness
+
+
+def test_a_closed_session_is_asked_for_its_own_choice_then_ends(tmp_path):
+    """The notice is the Agent's chance; running out of them is the second bound."""
+    from multivac_rsi.runner.own_loop import FINISH_NOTICE
+
+    closed = {"completed_attempts": 3, "finish_requested": True, "finish_deadline_at": None}
+    report, harness = _own_loop(tmp_path, [closed] * 6, score_stop_retries=2)
+    assert report["stop"] == "operator_finish" and report["completed_attempts"] == 3
+    assert report["finish_notices"] == 2
+    assert harness.prompts[1:] == [FINISH_NOTICE, FINISH_NOTICE]
+
+
+def test_a_closed_session_that_selects_ends_as_a_selection(tmp_path):
+    states = [{"completed_attempts": 3, "finish_requested": True},
+              {"completed_attempts": 3, "finish_requested": True, "selected_attempt_id": "att-9"}]
+    report, _harness = _own_loop(tmp_path, states, score_stop_retries=5)
+    assert report["stop"] == "selected", "the Agent's own choice is the best ending there is"
+
+
+def test_the_grace_ends_the_session_even_if_the_agent_keeps_working(tmp_path):
+    past = {"completed_attempts": 2, "finish_requested": True, "finish_deadline_at": 500.0}
+    report, _harness = _own_loop(tmp_path, [past] * 4, score_stop_retries=50,
+                                 wall_clock=lambda: 900.0)
+    assert report["stop"] == "operator_finish" and report["completed_attempts"] == 2
+    assert "finish_notices" not in report, "the clock ended it, not the count"
+
+
+def test_a_session_wall_that_already_passed_is_not_hidden_by_a_running_grace(tmp_path):
+    state = {"completed_attempts": 2, "finish_requested": True, "finish_deadline_at": 10_000.0}
+    report, _harness = _own_loop(tmp_path, [state] * 3, score_stop_retries=50,
+                                 session_deadline_at=100.0, wall_clock=lambda: 900.0)
+    assert report["stop"] == "session_time"
+
+
+def test_an_open_session_is_still_held_to_the_score_policy(tmp_path):
+    """The mirror of the first case: no request, so an early stop is answered."""
+    from multivac_rsi.runner.own_loop import SCORE_STOP_NOTICE
+
+    open_state = {"completed_attempts": 3, "finish_requested": False}
+    report, harness = _own_loop(tmp_path, [open_state] * 4, decisions=[{"stop": True}] * 4,
+                                score_stop_retries=1)
+    assert report["stop"] == "selection_missing"
+    assert harness.prompts[1].startswith(SCORE_STOP_NOTICE[:40])
+
+
+# ------------------------------------------------------- finalization
+
+
+BEST = {"attempt_id": "att-7f3", "score": 0.41, "scored_attempts": 9, "completed_attempts": 9,
+        "direction": "minimize", "metric": "worst_instance_mlu", "split": "validation",
+        "measured_on": "gate_session"}
+HELD_OUT = 0.58
+
+
+class _Final:
+    def __init__(self):
+        self.seen = []
+
+    def submit_attempt(self, request, designated=None):
+        self.seen.append((designated.label, designated.attempt_id, designated.purpose))
+        return {"metrics": {"worst_instance_mlu": HELD_OUT}}
+
+    def close(self):
+        pass
+
+
+class _Broker:
+    selected_reference_id = None
+    monitor = SimpleNamespace(rules=None)
+
+    def __init__(self, tmp_path):
+        self.tmp_path = tmp_path
+        self.selected_attempt_id = None
+        self.designated = []
+
+    def best_scored_attempt(self):
+        return BEST
+
+    def designate_unselected(self, attempt_id):
+        self.designated.append(attempt_id)
+        self.selected_attempt_id = attempt_id
+        return {"attempt_id": attempt_id, "selected": True, "selected_by": "host_fallback"}
+
+    def selected_payload_path(self):
+        return self.tmp_path
+
+    def selected_identity(self):
+        return {"path": str(self.tmp_path), "attempt_id": self.selected_attempt_id,
+                "kind": "solver", "recorded_sha256": "0" * 64, "provenance": {}}
+
+
+@pytest.fixture
+def final_session(monkeypatch):
+    session_object = _Final()
+    import multivac_rsi.eval_broker as broker_module
+    import multivac_rsi.evaluation_runtime as runtime_module
+    monkeypatch.setattr(broker_module.EvalBroker, "open_final",
+                        classmethod(lambda cls, *a, **k: session_object))
+    monkeypatch.setattr(runtime_module, "evaluation_backend_from_config", lambda target, registry=None: None)
+    return session_object
+
+
+def _setup(tmp_path, overrides=None):
+    noted = []
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.plugin = SimpleNamespace(selection_free=False, final=None, candidate_digest=lambda path: "1" * 64)
+    setup.context = None
+    setup.registry = None
+    setup.final_config = {"candidates": ["selected"]}
+    setup.overrides = dict(overrides or {})
+    setup.broker = _Broker(tmp_path)
+    host = SimpleNamespace(run_dir=tmp_path, resumed=False,
+                           trajectory_journal=lambda: SimpleNamespace(
+                               append=lambda event, **fields: noted.append((event, fields))))
+    package = SimpleNamespace(host=SimpleNamespace(
+        run_intent=SimpleNamespace(evaluation={"split": "validation"})))
+    return setup, host, package, noted
+
+
+REPORT = {"ok": False, "stop": "operator_finish", "turns": 11, "completed_attempts": 9,
+          "finish_notices": 3}
+
+
+def test_a_closed_session_that_chose_nothing_hands_over_and_is_measured(tmp_path, final_session):
+    setup, host, package, noted = _setup(tmp_path)
+    result = setup.finalize(host, package, dict(REPORT))
+    assert setup.broker.designated == [BEST["attempt_id"]], "the gate's best, not a new choice"
+    assert result["selected_by"] == "host_fallback"
+    assert result["fallback"]["trigger"] == "operator_finish"
+    events = [event for event, _ in noted]
+    assert events[0] == "operator_handover_designated", "its own event, so a reader can tell the five apart"
+    assert "task_fixed_final_protocol" in events
+    assert final_session.seen, "the fixed final protocol still measures the designated candidate"
+    designation = dict(noted[0][1])
+    assert designation["trigger"] == "operator_finish" and designation["select"] == "best_scored"
+    assert designation["gate_metric"] == BEST["metric"] and designation["gate_split"] == "validation"
+
+
+def test_the_operator_trigger_wins_over_the_session_clock(tmp_path, final_session):
+    """A grace that ran out and a session clock that also did: the person wins.
+
+    The request is why the session is ending; the clock usually has not come
+    anywhere near, and when it has, naming the clock would hide who ended it.
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    result = setup.finalize(host, package, {**REPORT, "session_stop": "session_time"})
+    assert result["fallback"]["trigger"] == "operator_finish"
+    assert [event for event, _ in noted][0] == "operator_handover_designated"
+    assert "session_handover_designated" not in [event for event, _ in noted]
+
+
+def test_a_run_that_turned_the_trigger_off_designates_nothing(tmp_path, final_session):
+    """``handover_triggers: []`` turns this off like every other trigger.
+
+    The reason it then reports is the generic one, because the branch that
+    words an ending is the same branch that hands over -- which is exactly how
+    ``session_time`` behaves with its trigger off. Pinned here so a later
+    reading of that shape knows it was looked at: an ending nobody hands over
+    is not named after the thing that caused it.
+    """
+    setup, host, package, noted = _setup(tmp_path, overrides={"handover_triggers": []})
+    result = setup.finalize(host, package, dict(REPORT))
+    assert setup.broker.designated == [] and result["ok"] is False
+    assert result["reason"] == "Agent did not finish and select a completed candidate"
+    assert result.get("trigger") is None, "nothing was handed over, so no trigger is claimed"
+    assert [event for event, _ in noted] == [], "and nothing was journalled as designated"
+
+
+def test_the_configuration_accepts_the_new_trigger_by_name(tmp_path):
+    configured._check_finalization({"handover_triggers": ["operator_finish"]})
+    assert "operator_finish" in configured.HANDOVER_TRIGGERS
+    with pytest.raises(ValueError, match="handover_triggers must be a list"):
+        configured._check_finalization({"handover_triggers": ["operator_stop"]})

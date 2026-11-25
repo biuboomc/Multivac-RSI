@@ -44,6 +44,18 @@ ZONE = "UTC"
 STOP_REQUEST = "control/stop_request.json"
 #: The stop reason an operator's stop is recorded under.
 OPERATOR_STOP = "operator_stop"
+#: What ``run_control.finish`` leaves in a run directory -- and in every nested
+#: child run of it -- to close the research without stopping the controller. A
+#: stop skips finalization entirely (``run_config``: "A stop skips finalize
+#: entirely … this selects nothing"), so an operator who wants the best
+#: candidate measured on the held-out split asks for this instead: no new
+#: submits, the evaluation in flight still counts, the Agent may select, and the
+#: fixed final protocol runs. No signal is sent.
+FINISH_REQUEST = "control/finish_request.json"
+#: The ending of a session the operator closed research on and that selected
+#: nothing: finalization hands over the gate's best scored attempt under this
+#: trigger, the same path the session clock and the loop deadline use.
+OPERATOR_FINISH = "operator_finish"
 #: The stop reason of a controller that was signalled with no console recording
 #: who did it (:func:`verdict` names it from the failure record).
 CONTROLLER_SIGNAL = "controller_signal"
@@ -1484,7 +1496,8 @@ def ago(seconds: float) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
-__all__ = ["AttemptSummaries", "OPERATOR_STOP", "STOP_REQUEST", "ZONE", "attempt_summary",
+__all__ = ["AttemptSummaries", "FINISH_REQUEST", "OPERATOR_FINISH", "OPERATOR_STOP",
+           "STOP_REQUEST", "ZONE", "attempt_summary",
            "verdict", "ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
            "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",

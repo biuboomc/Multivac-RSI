@@ -115,14 +115,22 @@ infrastructure after the work was already measured and 3 lost research work.
 
 ``handover_triggers`` lists the platform-imposed session endings on which the
 Host hands over the gate's best scored attempt without being asked by
-``unselected_fallback``. The one trigger it knows is ``session_time``: the
+``unselected_fallback``. ``operator_finish`` is one of them: an operator asked
+the run to end its research (``run_control.finish``), the Agent was asked to
+choose a final candidate and did not within the grace in the request, and the
+gate's best is handed over for it. It is on by default, because a run that was
+asked to finish and then reported nothing is the request not working -- and
+because the alternative an operator has is a *stop*, which skips finalization
+altogether and so loses the selection and the held-out measurement both. The
+other two are clocks and failures rather than people. ``session_time``: the
 Agent session ran into its own wall clock (``agent.timeout_s`` less what the
 run had already used), usually with a turn killed mid-flight, and so never
-reached a selection. It is on by default -- ``["session_time"]`` -- for the
+reached a selection. It is on by default for the
 reason the loop deadline's hand-over is: the platform ended the research, not
 the Agent, and handing over what the gate measured is reporting, not choosing
-for it. ``[]`` turns it off and restores the earlier ``task_finalization_failed``
-ending. ``infrastructure_failure`` is the second trigger, also on by default:
+for it. ``[]`` turns every trigger off and restores the earlier
+``task_finalization_failed``
+ending. ``infrastructure_failure``, also on by default:
 evaluator infrastructure ended the run (an evaluation the Host waited on failed
 on its leases after ``lease_ready_retries`` fresh ones), which is the platform
 ending the research as surely as a clock is. The run still reports ``ok:
@@ -200,13 +208,20 @@ _FALLBACKS = ("none", "best_scored")
 #: ``session_time`` is the Agent session's own wall clock;
 #: ``infrastructure_failure`` is evaluator infrastructure ending the run (an
 #: evaluation the Host waited on failed on its leases after their fresh
-#: replacements). The loop deadline is not listed: declaring ``loop.deadline``
-#: is already its switch.
-HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
-DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure")
+#: replacements). ``operator_finish`` is an operator closing the research
+#: (``run_control.finish``) on a session that then selected nothing anyway --
+#: the clearest case of all, since a person ended it. The loop deadline is not
+#: listed: declaring ``loop.deadline`` is already its switch.
+HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator_finish")
+DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator_finish")
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
+#: The session ending an operator's finish request produces when the Agent did
+#: not choose in the grace it was given (``multivac_rsi.run_facts.OPERATOR_FINISH``,
+#: ``runner.own_loop``). Not an operator *stop*: that one skips finalization
+#: altogether and this one exists so it does not have to.
+OPERATOR_FINISH_STOP = "operator_finish"
 #: ``fallback.trigger`` when ``unselected_fallback: best_scored`` designated the
 #: gate's best for an Agent that stopped without selecting -- the Host chose.
 #: Runs before 2026-11-19 recorded ``agent_stopped_without_selecting``, which
@@ -1763,6 +1778,23 @@ class ConfiguredTaskSetup:
             agent_stop=report.get("agent_stop"),
             extra={"infrastructure_failure": report.get("infrastructure_failure")})
 
+    def _hand_over_on_operator_finish(self, host, report):
+        """Hand over the best measured candidate because an operator closed the research.
+
+        The reasoning of :meth:`_hand_over_on_deadline` in its plainest form: a
+        person ended the research, the Agent was asked to choose and did not in
+        the grace it was given, and handing over what the gate measured is
+        reporting rather than choosing for it. Its own trigger
+        (``operator_finish``, journalled ``operator_handover_*``) so a reader
+        can tell it from the Agent's own choice and from the three clocks --
+        and, more importantly, from an operator *stop*, which reaches no
+        finalization at all.
+        """
+        return self._designate_best_scored(
+            host, events="operator_handover", trigger=OPERATOR_FINISH_STOP,
+            agent_stop=report.get("stop"),
+            extra={"session_stop": report.get("session_stop") or report.get("stop")})
+
     def _hand_over_on_session_time(self, host, report):
         """Hand over the best measured candidate because the session's clock ran out.
 
@@ -1816,22 +1848,33 @@ class ConfiguredTaskSetup:
                               and INFRASTRUCTURE_STOP in self._handover_triggers())
             deadline = None if infrastructure else deadline
             budget_ended = not infrastructure and not deadline and report.get("stop") in BUDGET_STOPS
+            # An operator closed the research and the Agent still chose
+            # nothing. Before the session clock, because the operator's request
+            # is why this session is ending and the clock usually has not come
+            # anywhere near; after the two failures and the budget, because
+            # those name a cause the operator did not choose.
+            operator_finish = (not infrastructure and not deadline and not budget_ended
+                               and report.get("stop") == OPERATOR_FINISH_STOP
+                               and OPERATOR_FINISH_STOP in self._handover_triggers())
             # The session's own clock, when the run lets it hand over. The loop
             # deadline goes first: its session is held to the reserve and ends
             # on session_time too, and that ending belongs to the deadline.
             session_time = (not infrastructure and not deadline and not budget_ended
+                            and not operator_finish
                             and _session_wall_clock(report)
                             and "session_time" in self._handover_triggers())
             fallback = (self._hand_over_on_infrastructure(host, report) if infrastructure
                         else self._hand_over_on_deadline(host, report) if deadline
                         else self._hand_over_on_budget(host, report) if budget_ended
+                        else self._hand_over_on_operator_finish(host, report) if operator_finish
                         else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
             # The Agent ended its own session and nothing was selected: which of
             # the three Agent-stop endings it was, decided here and only here
             # (``multivac_rsi.monitoring.runtime.AGENT_STOP_ENDINGS``). A run another
             # trigger ended is that trigger's, whatever the session wrote.
-            if fallback is None and not (infrastructure or deadline or budget_ended or session_time) \
+            if fallback is None and not (infrastructure or deadline or budget_ended
+                                         or operator_finish or session_time) \
                     and _agent_stopped(report):
                 ending = self._agent_stop_ending(report)
                 if ending is not None:
@@ -1853,11 +1896,14 @@ class ConfiguredTaskSetup:
                                    if deadline else
                                    "a run budget ended the Agent session and no measured "
                                    "candidate could be handed over" if budget_ended else
+                                   "the operator closed this run's research and no measured "
+                                   "candidate could be handed over" if operator_finish else
                                    "the Agent session's wall clock ended it and no "
                                    "measured candidate could be handed over"
                                    if session_time else
                                    "Agent did not finish and select a completed candidate"),
                         **({"trigger": "session_time"} if session_time else
+                           {"trigger": OPERATOR_FINISH_STOP} if operator_finish else
                            {"trigger": INFRASTRUCTURE_STOP} if infrastructure else {}),
                         **self.scored_so_far()}
         # No candidate beat the reference and the Agent kept it: a result, but

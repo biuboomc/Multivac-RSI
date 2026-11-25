@@ -461,6 +461,10 @@ class EvalBroker:
     _scores: dict[str, float] = field(default_factory=dict, repr=False)
     # The first completed candidate that met a ``score`` stop target.
     _target_attempt_id: str | None = field(default=None, repr=False)
+    #: The operator's finish request once this broker has read it
+    #: (:meth:`finish_request`). Not persisted: the file it was read from is the
+    #: record, and a resume reads it again.
+    _finish_requested: dict[str, Any] | None = field(default=None, repr=False)
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
     _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
     _retired_reference_attempts: set[str] = field(default_factory=set, repr=False)
@@ -1540,8 +1544,9 @@ class EvalBroker:
                     return response
             # Reference scoring consumes wall time/compute, but no trained attempt.
             elapsed = max(0.0, time.time() - self._started_at_wall) if self._resume else time.monotonic() - self._started_at
-            reason = self.iteration_stop.reject_submit(completed_attempts=0, elapsed_s=elapsed,
-                                                       target_reached=self._target_attempt_id is not None)
+            reason = self._operator_closed() or self.iteration_stop.reject_submit(
+                completed_attempts=0, elapsed_s=elapsed,
+                target_reached=self._target_attempt_id is not None)
             if reason:
                 raise EvalBrokerError(reason, "budget")
             path, digest = self._reference_candidates[rid]
@@ -1895,7 +1900,7 @@ class EvalBroker:
                        call_budget_refusal(level, self._calls_made(level))):
             if reason:
                 raise EvalBrokerError(reason, "policy")
-        reason = self.iteration_stop.reject_submit(
+        reason = self._operator_closed() or self.iteration_stop.reject_submit(
             # Not an attempt, so the attempts cap does not refuse it. The wall
             # clock still does, because an unbilled call still spends.
             completed_attempts=0, target_reached=False,
@@ -2401,7 +2406,12 @@ class EvalBroker:
         if asynchronous and not self._evaluation_capabilities.asynchronous:
             raise EvalBrokerError("evaluation backend does not support asynchronous submission", "policy")
         reserved = sum(not entry["finalized"] and not entry.get("reference_id") for entry in self._pending_evaluations.values())
-        reason = self.iteration_stop.reject_submit(
+        # The operator's request refuses the *next* submit and nothing else: the
+        # evaluations counted in ``reserved`` above were already paid for, and
+        # they finish, score and may be selected. A request that cancelled them
+        # would leave a half-finished operation with nothing to hand over,
+        # which is the reason the loop deadline is a reserve and not a clock.
+        reason = self._operator_closed() or self.iteration_stop.reject_submit(
             completed_attempts=len(self._history) + reserved,
             target_reached=self._target_attempt_id is not None,
             elapsed_s=max(0.0, time.time() - self._started_at_wall)
@@ -3215,6 +3225,14 @@ class EvalBroker:
                 "selected_attempt_id": self.selected_attempt_id,
                 "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": self._target_attempt_id,
+                # What the session's own loop needs to know about an operator's
+                # finish request: that research is closed, so ending the session
+                # is allowed where a score policy would otherwise forbid it, and
+                # when the grace to select runs out. The request itself is not
+                # copied here: who asked and how is the run's record, not the
+                # Agent's business.
+                "finish_requested": self.finish_request() is not None,
+                "finish_deadline_at": self.finish_deadline_at(),
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
     def submission_counts(self) -> dict[str, int]:
@@ -3367,6 +3385,68 @@ class EvalBroker:
                 f"research is over: {self._selected_attempt_id} is the final candidate, so {operation} "
                 "is no longer available", "policy")
 
+    def finish_request(self) -> dict[str, Any] | None:
+        """The operator's request to close this run's research, if one is there.
+
+        ``run_control.finish`` leaves it at ``control/finish_request.json`` of
+        the run -- and of every nested child run, because the research belongs
+        to the base run at the bottom of a stack and not to the level an
+        operator names. Read from disk rather than received, for the reason
+        ``stop_request.json`` is: a file reaches a controller that no longer
+        answers, and it needs no channel of its own.
+
+        Cached once it has been seen, so the rest of a long session costs one
+        failed ``read_text`` per gate call at most and the request cannot
+        un-happen half way through finalization. A broker with no state file is
+        a final protocol's: research there is already over, so it reads nothing.
+        """
+        if self._finish_requested is not None:
+            return self._finish_requested
+        if self._state_path is None:
+            return None
+        from multivac_rsi.run_facts import FINISH_REQUEST
+        try:
+            raw = json.loads((self._run_root().parent / FINISH_REQUEST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, Mapping):
+            return None
+        self._finish_requested = dict(raw)
+        self.monitor.note_gate("research_closed", ok=True, by=raw.get("by"), via=raw.get("via"),
+                               at=raw.get("at"), grace_s=raw.get("grace_s"),
+                               completed_attempts=len(self._history))
+        return self._finish_requested
+
+    def _operator_closed(self) -> str | None:
+        """The reason no further attempt is accepted, when the operator closed research.
+
+        Worded like a cap and raised with the same ``budget`` code, because to
+        every caller it *is* one: the Agent is told research is over and what to
+        do instead, and nothing distinguishes this from reaching
+        ``max_attempts`` except who decided.
+        """
+        request = self.finish_request()
+        if request is None:
+            return None
+        return ("research closed by the operator (finish requested); select your best completed "
+                "attempt with eval.request_final")
+
+    def finish_deadline_at(self) -> float | None:
+        """When the Agent's grace to select runs out, or None if research is open.
+
+        The grace is the request's own, so an operator who wants longer says so
+        once, in the request, rather than in two places.
+        """
+        request = self.finish_request()
+        if request is None:
+            return None
+        at, grace = request.get("at"), request.get("grace_s")
+        if not isinstance(at, (int, float)) or isinstance(at, bool):
+            return None
+        if not isinstance(grace, (int, float)) or isinstance(grace, bool) or grace <= 0:
+            return None
+        return float(at) + float(grace)
+
     def research_closed(self) -> str | None:
         """Why the stop policy wants no further attempt, or None while it does.
 
@@ -3378,9 +3458,16 @@ class EvalBroker:
         a round loop driven by it alone would not end, which is why
         ``multivac_rsi.loop_host`` refuses that combination before the first lap
         rather than discovering it after the budget is gone.
+
+        An operator's finish request closes research whatever the stop policy
+        says, and it is asked first: a policy with no cap at all would otherwise
+        answer None here and the lap after the request would still run.
         """
         if self._selected_attempt_id:
             return f"{self._selected_attempt_id} is the final candidate"
+        closed = self._operator_closed()
+        if closed:
+            return closed
         self._refresh_evaluations()
         return self.iteration_stop.reject_submit(
             completed_attempts=len(self._history),
@@ -3408,6 +3495,13 @@ class EvalBroker:
         own selection operation; a deadline, a stop file and an operator stop
         end the session by their own paths and never ask this question, and the
         Host's own ``designate_unselected`` deliberately does not consult it.
+        An operator's *finish* request is the one ending that does come through
+        here, because it asks the Agent to select, so the floor stands down for
+        it: the run that would otherwise be refused is one whose research the
+        operator has already closed, and holding it to a floor it may no longer
+        reach is the trap this paragraph says cannot exist. One completed
+        attempt is still required -- with none there is nothing measured to
+        select, and that refusal is the same one every path makes.
         An Agent that cannot improve and still has attempts left is refused
         each time it asks -- which costs it turns, not the run: its session
         ends on its own clock, and ``overrides.unselected_fallback:
@@ -3419,6 +3513,11 @@ class EvalBroker:
         """
         completed, minimum = len(self._history), int(self.iteration_stop.min_attempts or 1)
         if completed >= minimum:
+            return None
+        if completed >= 1 and self.finish_request() is not None:
+            self.monitor.note_gate("request_final", ok=True, selected=False,
+                                   floor_stood_down="operator_finish",
+                                   completed_attempts=completed, min_attempts=minimum, **row)
             return None
         remaining = minimum - completed
         reason = (f"this run's Agent iteration budget requires at least {minimum} of your own "
@@ -3438,8 +3537,16 @@ class EvalBroker:
 
         A ``score`` policy ends research at its target or at a cap it was given.
         Until one of those, the Agent may neither submit nor finalize.
+
+        An operator's finish request is the third way out, and it has to be:
+        the point of ``score`` with no caps is a run that iterates until its
+        target, so without this the one operation an operator needs -- the
+        Agent selecting what it has measured -- would be the one this method
+        forbids for as long as the run exists.
         """
         stop = self.iteration_stop
+        if self.finish_request() is not None:
+            return None
         if stop.mode != "score":
             return None
         completed = len(self._history)
