@@ -934,7 +934,24 @@ class RjobRlaunchBackend:
                 return args
         return [*args, _NEGATIVE_TAGS + "=" + ",".join(tags)]
 
-    def _map_state(self, job_state: str | None, replica_state: str | None) -> BackendState:
+    def _map_state(self, job_state: str | None, replica_state: str | None,
+                   node: str | None = None) -> BackendState:
+        """The backend state one ``rjob get`` means, the replica's node included.
+
+        ``rjob`` reports a replica the scheduler has not placed as STARTING
+        while the job's own phase is Inqueue, and STARTING is documented as
+        image pull and container create -- the phase the gateway bounds with
+        the provisioning timeout. So without the node, a full pool reads as a
+        slow boot: lease-d842065cf8a2 (2026-11-25) waited 59m51s Inqueue, was
+        placed, ran 17 s of STARTING, and was deleted by the 3600 s boot bound,
+        recorded as ``scheduler_queue_s 4.4 / boot_s 3601.3``.
+
+        A replica is only coming up once it has a machine, so the pre-run
+        states are credited to the queue until a node is named. ``node`` is
+        optional because a caller that reads the three-value ``_parse_get``
+        has none, and the generous side -- the queue -- is what the gateway
+        already credits an unrecognised state (``_observe_phase``).
+        """
         rs = (replica_state or job_state or "").upper()
         if rs in ("RUNNING",):
             return BackendState.RUNNING
@@ -943,7 +960,7 @@ class RjobRlaunchBackend:
         if rs in ("PENDING", "QUEUING", "QUEUED", "ACCEPTED", "CREATED"):
             return BackendState.PENDING
         if rs in ("STARTING", "CREATING", "PULLING", "SCHEDULING", "UNKNOWN", "UNKNOWNSTATE"):
-            return BackendState.STARTING
+            return BackendState.STARTING if node else BackendState.PENDING
         if rs in ("STOPPED", "STOPPING", "DELETED"):
             return BackendState.GONE
         if rs == "PREEMPTED":
@@ -962,7 +979,7 @@ class RjobRlaunchBackend:
         out, err = self._run_rjob(["get", job.job_name], timeout_s=60, namespace=job.namespace)
         text = (out or "") + "\n" + (err or "")
         job_state, replica, replica_state, node = self._parse_get_placed(text)
-        st = self._map_state(job_state, replica_state)
+        st = self._map_state(job_state, replica_state, node)
         with job.lock:
             if replica:
                 job.replica = replica
@@ -1668,10 +1685,11 @@ class RjobRlaunchBackend:
         text = (out or "") + "\n" + (err or "")
         m = _JOB_STATE_RE.search(text)
         named = m is not None and m.group("name") == job.job_name
-        job_state, _replica, replica_state = self._parse_get(text) if named else (None, None, None)
+        job_state, _replica, replica_state, node = (
+            self._parse_get_placed(text) if named else (None, None, None, None))
         if not named:
             return False, None, "the scheduler lists no such job"
-        state = self._map_state(job_state, replica_state)
+        state = self._map_state(job_state, replica_state, node)
         held = [s for s in (job_state, replica_state) if s and s not in _RELEASED_STATES]
         if job_state in _RELEASED_STATES and not held:
             return True, state, f"job={job_state} replica={replica_state}"

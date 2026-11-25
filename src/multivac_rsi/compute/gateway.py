@@ -913,11 +913,21 @@ class PolicyGateway:
                       "final_state": final.value, "role": live.rec.spec.role.value})
         return report
 
-    def placement_timeout_s(self, role: Role | str) -> float:
-        """Seconds a lease of ``role`` may wait to be placed (unit > run > site > default)."""
+    def placement_timeout_s(self, role: Role | str, *, gpu: float = 0) -> float:
+        """Seconds a lease of ``role`` may wait to be placed (unit > run > site > default).
+
+        ``gpu`` is the cards the lease asks for. :data:`GPU_ROLES` names four
+        roles, and ``deploy`` -- the served model both layers of a layered run
+        talk to -- is not one of them, so the service that an OSWorld run
+        cannot start without was bounded by the half hour meant for a lease
+        that holds no device. The reason the GPU bound is longer is about the
+        queue a card waits in, not about the role's name, so a lease that holds
+        a card gets it.
+        """
         from multivac_rsi.placement import placement_timeout_for
         role = Role(role).value
-        default = GPU_ROLE_PLACEMENT_TIMEOUT_S if role in GPU_ROLES else DEFAULT_PLACEMENT_TIMEOUT_S
+        wants_card = role in GPU_ROLES or (gpu or 0) > 0
+        default = GPU_ROLE_PLACEMENT_TIMEOUT_S if wants_card else DEFAULT_PLACEMENT_TIMEOUT_S
         return placement_timeout_for(self._placement_levels, role, default)
 
     def _scheduler_reason(self, live: _Live) -> str | None:
@@ -1281,7 +1291,8 @@ class PolicyGateway:
             queue_s = self._phase_spent(live, BackendState.PENDING.value)
             boot_s = self._phase_spent(live, BackendState.STARTING.value)
             for placing, spent, bound, what in (
-                    (True, queue_s, self.placement_timeout_s(rec.spec.role), "waiting for a machine"),
+                    (True, queue_s, self.placement_timeout_s(rec.spec.role, gpu=rec.spec.gpu),
+                     "waiting for a machine"),
                     (False, boot_s, self._provisioning_timeout_s, "coming up")):
                 if bound > 0 and spent > bound:
                     live.phase, live.phase_at = None, None

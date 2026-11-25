@@ -457,7 +457,12 @@ def test_provision_returns_while_starting(identity: Path) -> None:
     t0 = time.monotonic()
     h = b.provision(_req(timeout_s=7200))
     assert time.monotonic() - t0 < 2
-    assert b.status(h) == BackendState.STARTING
+    # The fixture is a replica reported "STARTING," with no node, which is how
+    # the scheduler reports one it has not placed -- this test's own word for
+    # it is Unschedulable. An unplaced replica is the queue, not a boot, so
+    # that it may be waited out against the placement bound rather than killed
+    # by the provisioning one (lease-d842065cf8a2, 2026-11-25).
+    assert b.status(h) == BackendState.PENDING
     assert any(c[1] == "submit" for c in tr.calls)
     assert not any(c[1] in ("stop", "delete") for c in tr.calls)
     b.destroy(h)
