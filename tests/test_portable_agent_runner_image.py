@@ -604,7 +604,7 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: three of this branch's commits replayed as empty onto this trunk. Adding this branch's own
 #: increment to the trunk's total is the mistake the sentence above exists to stop, and it caught
 #: me on 2026-11-25: the arithmetic said 849 and the walk said 845.
-EXAMPLE_FILES_READ = 845
+EXAMPLE_FILES_READ = 851
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded

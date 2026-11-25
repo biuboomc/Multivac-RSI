@@ -58,19 +58,30 @@ CONFIGS = sorted((ROOT / "examples/run_configs").glob("*.json"))
 #: point: a reader that stops matching must fail here rather than pass by
 #: finding nothing. Change it when a layered configuration is added or removed.
 #:
-#: 49 = the trunk's 41 plus this branch's eight: the four WildClawBench
-#: acceptance rows #15-#18 and the four ``smoke_accept_*`` reductions of them.
-#: All eight meet this sweep's own test -- ``evaluation.plugin == "layer"`` with
-#: ``gpu_s`` in both the child and the parent budget -- so dropping the two
-#: smoke commits at merge leaves 45 here, not 49.
-LAYERED_CONFIGURATIONS = 49
+#: 49 = the trunk's 41 plus the WildClawBench branch's eight: acceptance rows
+#: #15-#18 and the four ``smoke_accept_*`` reductions of them. All eight meet
+#: this sweep's own test -- ``evaluation.plugin == "layer"`` with ``gpu_s`` in
+#: both the child and the parent budget -- so dropping the two smoke commits at
+#: merge leaves 45 there, not 49.
+#:
+#: 53 = those 49 plus this branch's four: pKa acceptance rows #7 and #8 and the
+#: smoke reduction of each. All four meet the same test, counted by asking
+#: ``_budgets`` rather than by reading them here.
+LAYERED_CONFIGURATIONS = 53
 
 
 #: Layered configurations whose parent serves its own model, so its own GPU
 #: spend is ``wall_s x max_concurrent_gpus`` by construction. Exact, so that a
 #: new row of this shape joins the completion clause rather than slipping past
 #: it, and so the clause cannot pass by reaching nothing.
-PARENTS_ON_A_CARD = 4
+#:
+#: 8 = the four OSWorld rows (acceptance #5 and #6 with a smoke reduction each)
+#: plus this branch's four pKa rows (#7 and #8 with a smoke reduction each),
+#: whose parents also bring up their own ``managed-vllm`` service. Joining this
+#: count is what put the completion clause on them, and it found the parent's
+#: ``max_concurrent_gpus`` written as the whole stack's card count rather than
+#: the parent's own one card.
+PARENTS_ON_A_CARD = 8
 #: Driver-service plugins that put the parent's own model on a card.
 SERVED_PLUGINS = ("managed-vllm",)
 
