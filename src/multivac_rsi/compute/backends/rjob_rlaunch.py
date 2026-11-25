@@ -205,7 +205,15 @@ _REPLICA_RE = re.compile(
     # ``rjob get`` names the node a placed replica runs on after its state:
     # "replica <name>: STOPPED, gpu-...-1869.host.<domain>". A replica the
     # scheduler has not placed has no node, so the group is optional.
-    r"(?:\s*,\s*(?P<node>[A-Za-z0-9][A-Za-z0-9._-]*))?",
+    #
+    # The separator is spaces and tabs, never a newline: ``\s`` would let the
+    # group reach past the end of the replica's line and read the first token
+    # of the next one as the node. Both callers concatenate stderr after
+    # stdout, and rjob writes to stderr on this host, so a line after the
+    # replica line is ordinary. Since the queue is now told from the boot by
+    # whether a node is named, a node read out of a timestamp would put an
+    # unplaced replica back on the boot bound.
+    r"(?:[ \t]*,[ \t]*(?P<node>[A-Za-z0-9][A-Za-z0-9._-]*))?",
     re.IGNORECASE,
 )
 _JOB_STATE_RE = re.compile(
