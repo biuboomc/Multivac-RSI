@@ -39,7 +39,8 @@ report = _report()
 #: package or break the containment rule, since a `package:` reference cannot
 #: reach outside its own package. Counting files instead gave the wrong answer
 #: twice -- a benchmark names its own evaluation in several of its own files.
-SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "harbor-harness", "harbor-weights",
+SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "checked-plan-weights",
+                      "harbor-harness", "harbor-weights",
                       "layer", "rsibench-gpqa-weights", "solver-checker"}
 
 
@@ -75,7 +76,13 @@ def test_the_shared_evaluations_are_exactly_the_ones_we_say_they_are():
 
     `checked-plan-harness` is shared the way `solver-checker` is: one
     evaluation over four task packages (the AISLE harness configurations), with
-    every task specific in the package and the configuration."""
+    every task specific in the package and the configuration.
+    `checked-plan-weights` joined it for the same reason and by one
+    configuration: `aisle_color_001_self_weights.json` was alone until
+    `aisle_pka_estimation_self_weights.json`, and the two files behind that
+    evaluation (`plan_weights`, `plan_weights_backend`, 812 lines) moved out of
+    "one benchmark's code" and into the shared bucket with it -- which is why
+    the two documents' tables move in the same change as this line."""
     shared, single = set(), set()
     for group, name, packages, configurations, _chose in report.report():
         if group != "multivac_rsi.task_evaluations":

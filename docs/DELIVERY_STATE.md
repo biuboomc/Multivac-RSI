@@ -276,18 +276,21 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以再搬进它的任务包 | 42 | **10847** |
-| 多个评测或 benchmark 共用，留在插件发行包里 | 24 | 8352 |
+| 只属于一个 benchmark，可以再搬进它的任务包 | 40 | **10035** |
+| 多个评测或 benchmark 共用，留在插件发行包里 | 26 | 9164 |
 | 没有评测入口能到，但任务包自带的评测代码 import 它 | 1 | 525 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
 | 合计（不含 1 行的 `__init__.py`） | **70** | **20115** |
 
-"可以再搬"的 42 个文件 10847 行里，13 个是各只被一个评测目标选的框架适配器，留在
-`multivac-rsi-evals-frameworks` 更合适；其余是四个 GPU benchmark 的代码，搬之前都要那个 benchmark
-自己的一次运行来证明。共用的 24 个文件分成几组：`solver_checker*`（两个评测都能到）、
+"可以再搬"的 40 个文件 10035 行里，14 个文件 5684 行（13 个 benchmark 名下）是各只被一个
+评测目标选的框架适配器，留在 `multivac-rsi-evals-frameworks` 更合适；其余 26 个文件 4351 行
+是四个 GPU benchmark 的代码，搬之前都要那个 benchmark 自己的一次运行来证明。
+共用的 26 个文件分成几组：`solver_checker*`（两个评测都能到）、
 `ai4ai*` 七个文件（2 份配置）、`harbor*` 五个（两个评测）、`rsibench_gpqa_*` 与 `gpqa`、
-`plan_harness*`（`checked-plan-harness`，4 份 AISLE 配置）、`dsh_harness_worker` 和
+`plan_harness*`（`checked-plan-harness`，4 份 AISLE 配置）、
+`plan_weights*`（`checked-plan-weights`，color_001 与 pKa 两份自改参数配置）、
+`dsh_harness_worker` 和
 `harness_session_evidence`（`multivac-rsi-evals-harness-support`，`rsibench-gpqa-harness` 和
 `checked-plan-harness` 两个评测都用），以及框架发行包的 `registrations` 和 `lm_eval_harness`、
 `lmms_eval`——它们不是写死的任务配置，而是多个任务按名字选的插件能力。
