@@ -181,7 +181,10 @@ def collect_results(output, cases, from_rice):
         if rice.get("measurement_track") != "audio-logical" or rice.get("voice_comparable") is not True:
             raise ValueError("text diagnostics cannot be reported as voice evaluation")
         expected = from_rice(rice)
-        row = {"id": case["id"], "subset": case["subset"], "task_success_rate": float(score["task_success"])}
+        # split is optional: a caller scoring a hand-made case list has no
+        # catalog behind it, and the per-split groups below simply do not appear.
+        row = {"id": case["id"], "subset": case["subset"], "split": case.get("split"),
+               "task_success_rate": float(score["task_success"])}
         for key in ("attribution_score", "threading_score", "coordination_score"):
             if unit(atc[key]) != unit(expected[key]):
                 raise ValueError("ATC does not match upstream RICE mapping")
@@ -195,11 +198,23 @@ def collect_results(output, cases, from_rice):
     if not rows:
         raise ValueError("cannot score an empty split")
     metrics = {}
-    for subset in (None, "tool_free", "tool_augmented"):
-        chosen = [r for r in rows if subset is None or r["subset"] == subset]
+    # The groups: everything, each audio track, and -- when a target spans more
+    # than one split, which is what ``all`` does -- the cases the Agent never
+    # saw beside the ones it did. A number over every case is not comparable
+    # with a number over the held-out ones, so both are reported rather than
+    # one of them being called the score.
+    groups = [(None, None), ("tool_free", None), ("tool_augmented", None)]
+    if len({r["split"] for r in rows} - {None}) > 1:
+        groups += [(None, "unseen"), (None, "seen"), ("tool_free", "unseen"),
+                   ("tool_augmented", "unseen")]
+    for subset, group in groups:
+        chosen = [r for r in rows
+                  if (subset is None or r["subset"] == subset)
+                  and (group is None
+                       or (r["split"] == "unseen" if group == "unseen" else r["split"] != "unseen"))]
         if not chosen:
             continue
-        prefix = "" if subset is None else subset + "."
+        prefix = ("" if subset is None else subset + ".") + ("" if group is None else group + ".")
         for key in ("task_success_rate", "attribution_score", "threading_score", "coordination_score"):
             metrics[prefix + key] = sum(r[key] for r in chosen) / len(chosen)
         if all("authorization_success_rate" in r for r in chosen):
@@ -255,7 +270,14 @@ def evaluate(candidate, target, run_dir):
         raise ValueError("evaluator image contains the wrong mu-Bench revision")
     if subprocess.check_output(["git", "-C", str(original), "status", "--porcelain", "--untracked-files=no"], text=True).strip():
         raise ValueError("evaluator image contains modified upstream code")
-    cases = [c for c in options["catalog"]["cases"] if c["split"] == target["split"] and c["subset"] in options["subsets"]]
+    # ``all`` is the whole catalog: the final arms are measured on every case,
+    # and the per-split metric groups below are what separate the cases the
+    # Agent has seen from the ones it has not.
+    if target["split"] not in {"dev", "validation", "unseen", "all"}:
+        raise ValueError("unknown mu-Bench split")
+    cases = [c for c in options["catalog"]["cases"]
+             if (target["split"] == "all" or c["split"] == target["split"])
+             and c["subset"] in options["subsets"]]
     if not cases:
         raise ValueError("no cases in the configured split")
     # A gate subset is per split, so one run can score attempts on part of its

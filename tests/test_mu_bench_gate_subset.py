@@ -58,8 +58,10 @@ def test_the_protocol_gains_nothing_when_no_limit_is_declared():
 def test_limits_are_read_per_split_and_sorted():
     evaluation = module("evaluation")
     assert evaluation.case_limits(None) == {}
-    assert evaluation.case_limits({"test": 4, "validation": 40}) == {"test": 4, "validation": 40}
-    for bad in ({"gate": 4}, {"validation": 0}, {"validation": 1.5}, {"validation": True}, [("validation", 4)]):
+    assert evaluation.case_limits({"all": 4, "validation": 40}) == {"all": 4, "validation": 40}
+    # "test" was a split until 2026-11-25; the final target is now "all".
+    for bad in ({"gate": 4}, {"test": 4}, {"validation": 0}, {"validation": 1.5},
+                {"validation": True}, [("validation", 4)]):
         with pytest.raises(ValueError):
             evaluation.case_limits(bad)
 
@@ -87,7 +89,7 @@ def test_a_limit_takes_that_many_from_each_subset_spread_over_domains():
 
 def test_a_limit_larger_than_the_split_takes_everything_there_is():
     runner = module("runner")
-    cases = catalog_cases("test")
+    cases = catalog_cases("unseen")
     chosen = runner.gate_subset(cases, 10_000)
     assert [case["id"] for case in chosen] == [case["id"] for case in cases]
 
@@ -141,3 +143,47 @@ def test_a_phase_that_raises_is_still_recorded(tmp_path):
             raise ValueError("no space left")
     row = json.loads((tmp_path / "phases.jsonl").read_text(encoding="utf-8").strip())
     assert row["phase"] == "hydrate_checkpoint"
+
+
+# ------------------------------------------- the group the user asked to see
+def package_tests():
+    """The package's own test module, for its episode fixture and metric mapping."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    return __import__("test_mu_bench_task_package")
+
+
+def test_the_unseen_group_appears_when_a_target_spans_splits(tmp_path):
+    """The final arms score every case; the unseen cases are reported apart.
+
+    Without this the only number a final arm produces is a mean over 800 cases,
+    288 of which the Agent either saw or was selected on. Both numbers are
+    wanted, so both are emitted, and the group is keyed by the split the
+    catalog assigned rather than by anything the arm can choose.
+    """
+    package = package_tests()
+    runner = module("runner")
+    cases = [{"id": "a", "subset": "tool_free", "split": "dev"},
+             {"id": "b", "subset": "tool_free", "split": "unseen"},
+             {"id": "c", "subset": "tool_augmented", "split": "unseen"}]
+    package.episode(tmp_path, cases[0], True)
+    package.episode(tmp_path, cases[1], False)
+    package.episode(tmp_path, cases[2], True)
+    metrics, _ = runner.collect_results(tmp_path, cases, package.from_rice)
+    assert metrics["case_count"] == 3
+    assert metrics["task_success_rate"] == pytest.approx(2 / 3)
+    assert metrics["unseen.task_success_rate"] == 0.5
+    assert metrics["unseen.case_count"] == 2
+    assert metrics["seen.task_success_rate"] == 1.0
+    assert metrics["tool_free.unseen.task_success_rate"] == 0.0
+
+
+def test_one_split_target_reports_no_group(tmp_path):
+    """A gate pass is one split, so the groups would only repeat the total."""
+    package = package_tests()
+    runner = module("runner")
+    cases = [{"id": "a", "subset": "tool_free", "split": "validation"},
+             {"id": "b", "subset": "tool_augmented", "split": "validation"}]
+    package.episode(tmp_path, cases[0], True)
+    package.episode(tmp_path, cases[1], False)
+    metrics, _ = runner.collect_results(tmp_path, cases, package.from_rice)
+    assert not [key for key in metrics if "unseen" in key or "seen." in key]

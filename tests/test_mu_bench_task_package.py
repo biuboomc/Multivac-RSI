@@ -47,7 +47,9 @@ def test_requested_matrix_and_whole_scenario_splits():
         rows = [c for c in cases if c["scenario"] == scenario]
         assert len(rows) == 8
         assert len({c["split"] for c in rows}) == 1
-    for split, expected in (("dev", 480), ("validation", 160), ("test", 160)):
+    # Revised 2026-11-25 on the user's instruction; the per-track sizes are
+    # multiples of eight because a scenario's eight variants are one track's.
+    for split, expected in (("dev", 96), ("validation", 208), ("unseen", 496)):
         assert sum(c["split"] == split for c in cases) == expected
         assert {c["subset"] for c in cases if c["split"] == split} == {"tool_free", "tool_augmented"}
 
@@ -261,7 +263,7 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
         'driver_transport':{'kind':'budgeted_proxy','bounds_plugin':'declared-api-limits',
                             'options':{'max_output_tokens':100}}},package_root=PACKAGE)
     cases=[]
-    for split in ('dev','validation','test'):
+    for split in ('dev','validation','unseen'):
         path=source/(split+'.json'); path.write_text(json.dumps({'case_id':'case_'+split}))
         cases.append({'id':'case_'+split,'scenario':'scenario_'+split,'split':split,'subset':'tool_free',
                       'path':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
@@ -279,7 +281,7 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     evaluator.freeze(context)
     assert sorted(p.name for p in (private/'development/tool_free').iterdir())==['dev.json']
     held=read(host.run_dir/'control/heldout_fingerprints.json')
-    assert {row['split'] for row in held['instances']}=={'validation','test'}
+    assert {row['split'] for row in held['instances']}=={'validation','unseen'}
     registry=AdapterRegistry()
     evaluator.bind(context,registry,tmp_path/'workspace')
     adapter=registry.create('evaluation','mu_bench_minicpmo45',target=fields,runtime_context=object())

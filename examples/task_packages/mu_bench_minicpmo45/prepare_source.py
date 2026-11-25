@@ -12,6 +12,10 @@ import subprocess
 import tarfile
 
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
+#: Scenarios per audio track in each Agent-facing split. Eight cases apiece.
+DEV_SCENARIOS_PER_SUBSET = 6
+GATE_SCENARIOS_PER_SUBSET = 13
+SPLITS = ("dev", "validation", "unseen")
 
 
 def catalog(source):
@@ -35,18 +39,49 @@ def catalog(source):
     for case in cases:
         case["domain"] = re.split(r"_\d{2}_", case["scenario"], maxsplit=1)[0]
     assignment = {}
-    for domain in sorted({c["domain"] for c in cases}):
-        scenarios = sorted({c["scenario"] for c in cases if c["domain"] == domain},
-                           key=lambda s: hashlib.sha256(("mu-bench:23:" + s).encode()).hexdigest())
-        if len(scenarios) != 5:
-            raise ValueError("the pinned release must contain five scenarios in each domain")
-        assignment.update({s: "dev" if i < 3 else "validation" if i == 3 else "test" for i, s in enumerate(scenarios)})
+    # The splits the user set on 2026-11-25: a small development set the Agent
+    # sees, a larger gate the attempts are scored on, and everything else held
+    # out -- with the final arms measured on the whole catalog.
+    #
+    # Two facts decide the sizes. Every scenario's eight variants belong to one
+    # audio track (49 scenarios are tool-free, 51 tool-augmented, measured on
+    # the pinned release), and a scenario's variants may not be split apart, so
+    # each track's count is a multiple of eight: the asked-for "50 each" is 48
+    # (six scenarios) and "100 each" is 104 (thirteen). Within a track the
+    # scenarios are taken one domain at a time, so the development set spans six
+    # domains and the gate thirteen rather than a handful of neighbours.
+    for subset in sorted({c["subset"] for c in cases}):
+        by_domain = {}
+        for domain in sorted({c["domain"] for c in cases if c["subset"] == subset}):
+            by_domain[domain] = sorted(
+                {c["scenario"] for c in cases if c["subset"] == subset and c["domain"] == domain},
+                key=lambda s: hashlib.sha256(("mu-bench:23:" + s).encode()).hexdigest())
+        ordered, rank = [], 0
+        while len(ordered) < sum(len(v) for v in by_domain.values()):
+            for domain in by_domain:
+                if rank < len(by_domain[domain]):
+                    ordered.append(by_domain[domain][rank])
+            rank += 1
+        for position, scenario in enumerate(ordered):
+            assignment[scenario] = ("dev" if position < DEV_SCENARIOS_PER_SUBSET
+                                    else "validation" if position < DEV_SCENARIOS_PER_SUBSET + GATE_SCENARIOS_PER_SUBSET
+                                    else "unseen")
     for case in cases:
         case["split"] = assignment[case["scenario"]]
     if len(cases) != 800 or len({c["scenario"] for c in cases}) != 100:
         raise ValueError("unexpected upstream case catalog")
+    counts = {split: sum(c["split"] == split for c in cases) for split in SPLITS}
+    if counts != {"dev": 96, "validation": 208, "unseen": 496}:
+        raise ValueError("unexpected split sizes: " + json.dumps(counts, sort_keys=True))
     return {"schema_version": "multivac.mu_bench.catalog.v1", "upstream_commit": REVISION,
-            "split_origin": "platform-authored; per-domain scenario SHA256(seed23), 3/1/1; all eight variants stay together",
+            "split_origin": "platform-authored, revised 2026-11-25 on the user's instruction "
+                            "(development ~50 per track, gate ~100 per track, final on every case): "
+                            "per-track domain rotation, scenarios ordered inside a domain by "
+                            "SHA256(seed23), first 6 scenarios per track to dev and the next 13 to "
+                            "validation, the rest unseen; all eight variants of a scenario stay "
+                            "together, which is why the per-track sizes are 48 and 104 rather than "
+                            "50 and 100; the final arms score split \"all\", the whole catalog, and "
+                            "the unseen group is reported beside the total",
             "cases": sorted(cases, key=lambda c: c["id"])}
 
 
@@ -58,7 +93,9 @@ def main():
     body = catalog(args.source)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({split: sum(c["split"] == split for c in body["cases"]) for split in ("dev", "validation", "test")}))
+    print(json.dumps({split + "." + subset: sum(c["split"] == split and c["subset"] == subset
+                                                for c in body["cases"])
+                      for split in SPLITS for subset in ("tool_free", "tool_augmented")}))
 
 
 if __name__ == "__main__":

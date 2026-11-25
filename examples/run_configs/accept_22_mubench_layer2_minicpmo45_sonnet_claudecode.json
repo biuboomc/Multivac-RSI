@@ -147,7 +147,7 @@
       },
       "agent": {
         "inventory": {
-          "goal": "Improve the harness of the layer directly below you. That layer is one mu-Bench MiniCPM-o 4.5 research run whose subject is weights: its own Agent writes the training data and the training method, the run's training service trains the LLM backbone with LoRA and saves the merged checkpoint, and the evaluation serves that checkpoint as the voice target on a card of its own. Its attempts are scored on the validation split of both audio tracks, while the scenario-disjoint test split is kept for the final arms. You change how that Agent works -- not the data it writes, not the training recipe, and not the weights.",
+          "goal": "Improve the harness of the layer directly below you. That layer is one mu-Bench MiniCPM-o 4.5 research run whose subject is weights: its own Agent writes the training data and the training method, the run's training service trains the LLM backbone with LoRA and saves the merged checkpoint, and the evaluation serves that checkpoint as the voice target on a card of its own. Its attempts are scored on the gate split of both audio tracks -- 208 cases, thirteen domains per track -- while the final arms are measured on every case in the catalog, with the 496 cases no part of the iteration ever touched reported as their own group. You change how that Agent works -- not the data it writes, not the training recipe, and not the weights.",
           "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
         },
         "brief": [

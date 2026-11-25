@@ -37,7 +37,7 @@ def case_limits(declared):
     reading and not by a reader remembering to check.
     """
     limits = thaw_json(declared or {})
-    if not isinstance(limits, dict) or set(limits) - {"dev", "validation", "test"}:
+    if not isinstance(limits, dict) or set(limits) - {"dev", "validation", "unseen", "all"}:
         raise ValueError("max_cases_per_subset maps mu-Bench splits to a per-subset case limit")
     if any(type(value) is not int or value <= 0 for value in limits.values()):
         raise ValueError("each max_cases_per_subset limit must be a positive integer")
@@ -76,7 +76,9 @@ class MuBenchWeightsEvaluation:
         self.image = assert_image_digest_pinned(image)
         if not subsets or len(set(subsets)) != len(subsets) or set(subsets) - {"tool_free", "tool_augmented"}:
             raise ValueError("subsets must select distinct mu-Bench audio tracks")
-        if split not in {"dev", "validation", "test"}:
+        # ``all`` is a final target, never a gate: scoring attempts on every
+        # case would score the Agent on the cases it designed its data from.
+        if split not in {"dev", "validation", "unseen"}:
             raise ValueError("unknown mu-Bench split")
         if not tts_endpoint or not asr_base_url:
             raise ValueError("mu-Bench needs TTS discovery and an ASR endpoint")

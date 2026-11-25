@@ -32,24 +32,33 @@ Target: `OpenBMB/MiniCPM-o-4_5`, materialized locally with a deployment-provided
 SHA256. Model Python support and the reference voice must be present.
 
 Both audio tracks are included; **no text diagnostic score substitutes for voice**.
-The 100 scenarios/800 variants are split by scenario (all eight variants together):
-within each of 20 domains, order the five scenario IDs by SHA256 of
-`mu-bench:23:<scenario>`, then take 3/1/1 for dev/validation/test. This is an
-authored RSI split, not a claimed official train/test split.
+The 100 scenarios/800 variants are split by scenario, all eight variants together.
+Every scenario's eight variants belong to one audio track (49 scenarios are
+tool-free, 51 tool-augmented), so each track's size is a multiple of eight.
+Within a track the scenarios are taken one domain at a time, ordered inside a
+domain by SHA256 of `mu-bench:23:<scenario>`: the first six scenarios of each
+track are the development set, the next thirteen the gate, the rest unseen.
+Revised 2026-11-25 on the user's instruction -- about fifty cases per track for
+development, about a hundred for the gate, and the final arms on every case --
+which is why the per-track sizes are 48 and 104 rather than 50 and 100. This is
+an authored RSI split, not a claimed official train/test split.
 
 | Split | Tool-Free | Tool-Augmented | Total | Visibility/use |
 | --- | ---: | ---: | ---: | --- |
-| dev | 240 | 240 | 480 | Agent-visible, data design |
-| validation | 64 | 96 | 160 | Fixed aggregate feedback during iteration |
-| test | 88 | 72 | 160 | Final pristine/selected comparison only |
+| dev | 48 | 48 | 96 | Agent-visible, data design; 6 domains per track |
+| validation | 104 | 104 | 208 | Fixed aggregate feedback during iteration; 13 domains per track |
+| unseen | 240 | 256 | 496 | Never shown to the Agent, never scored during iteration |
+| all | 392 | 408 | 800 | The final arms: every case, with the unseen group reported beside the total |
 
 `prepare_source.py` builds `eval/catalog.json` from canonical Git blobs, so
 Windows line-ending conversion cannot silently change the source fingerprints.
 Do not mix variants of one scenario across splits. The main score is micro-mean
-Task Success over the split; TF/TA TS and ATC are reported separately. Different
-split compositions mean validation and test scores are not a paired improvement.
-The final protocol evaluates both pristine weights and the Agent's selection on
-the same held-out cases. One repeat is the template default, not evidence of a
+Task Success over the split; TF/TA TS and ATC are reported separately. A gate
+score and a final score are not a paired improvement: the gate is 208 cases of
+13 domains per track and the final is all 800. The final arms are paired with
+each other -- every arm scores the same 800 cases -- and of those, 288 are cases
+the Agent saw (dev) or that chose its submission (validation), so the `unseen.*`
+metric group is the one no exposure reaches and both numbers are reported. One repeat is the template default, not evidence of a
 statistically reliable gain; increase `final.repeats` for a substantive comparison.
 
 ## Native tool interface: an explicit adaptation

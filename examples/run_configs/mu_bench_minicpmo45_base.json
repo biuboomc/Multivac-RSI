@@ -188,7 +188,7 @@
           "selected"
         ],
         "target": {
-          "split": "test"
+          "split": "all"
         },
         "repeats": 1,
         "report": {

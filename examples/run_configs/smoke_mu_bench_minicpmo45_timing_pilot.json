@@ -122,7 +122,7 @@
           },
           "max_cases_per_subset": {
             "validation": 8,
-            "test": 8
+            "all": 8
           }
         }
       },
@@ -195,11 +195,11 @@
           "selected"
         ],
         "target": {
-          "split": "test"
+          "split": "all"
         },
         "repeats": 1,
         "report": {
-          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight on the test split, so the whole run scores 48 cases: sixteen for the submission and sixteen for each of the two final arms. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. The validation and test splits also differ in composition, so even a full run of this shape could not read one against the other as a paired improvement."
+          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight of the whole catalog, so the whole run scores 48 cases: sixteen submission and sixteen for each of the two final arms. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. The gate split and the final target also differ in composition, so even a of this shape could not read one against the other as a paired improvement."
         }
       },
       "overrides": {
