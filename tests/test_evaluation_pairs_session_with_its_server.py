@@ -25,9 +25,12 @@ nothing -- a file-wide scan for these keys reports those two as a disagreement,
 which is how this check was first written and why it is not written that way.
 
 The quantity is written more than one way in this repository, so what is
-reached is pinned below rather than assumed: eight committed configurations
+reached is pinned below rather than assumed: thirteen committed configurations
 bring up a candidate server, one of them states an evaluated session beside it,
-and the other seven are listed with the reason they are not reached. The pin is
+and the other twelve are listed with the reason they are not reached. Five of
+those twelve arrived with the WildClawBench acceptance rows, and four of the
+five leave again when the two ``smoke_accept_*`` commits are dropped at merge
+-- the note under the set says what that leaves behind. The pin is
 a set of pairs rather than a count, because a count stays green when one
 configuration loses a comparison while another gains one; and the enumeration
 is there beside it because a configuration this check cannot reach adds no
@@ -79,6 +82,32 @@ EXPECTED_COMPARISONS = {("aisle_color_001_self_weights.json", CONTEXT),
 #:   ``harbor_harness_backend.py:111-112`` refuses a sampling bound whose
 #:   ``max_tokens`` ceiling reaches ``max_context``, so that a prompt still fits.
 #:
+#: * ``wildclawbench_openclaw_weights_27b.json`` is the same shape as the two
+#:   ``self_osworld_*`` above -- measured, not assumed: the same fourteen
+#:   ``serve`` keys, a ``serve.context`` of 65536 that ``_served_context``
+#:   reads, no ``session`` beside the server, and both ``RSI_*`` at
+#:   ``agent/env``, which is the Agent's own session rather than an evaluated
+#:   one. The evaluated sessions' own bound is stated once, as
+#:   ``options.model_max_tokens``, and not as a session environment, so the
+#:   committed file holds no second statement to reconcile the served window
+#:   against. Correct to find no pair.
+#: * the four ``smoke_accept_1[5-8]_wildclaw_*`` configurations bring up no
+#:   server at all. What this check finds in them is a reduction patch
+#:   fragment -- ``evaluation.options.serve`` carrying ``queue_timeout_s`` and
+#:   nothing else -- merged onto the configuration above at launch;
+#:   ``_served_context`` reads ``None`` from it, so it states no window and
+#:   could not be compared with one. They are listed rather than taught
+#:   because a one-key fragment is not a declaration, and listed rather than
+#:   quietly excluded because ``_server`` accepts any ``serve`` mapping, which
+#:   is what makes this check hard to slip past and is worth keeping.
+#:
+#: Two of those five entries are merge properties, in the same way the layered
+#: sweep's count is: dropping the two ``smoke_accept_*`` commits at merge takes
+#: the four fragment configurations out of ``declaring``, and ``stale`` then
+#: turns this check red until those four names are dropped from the set as
+#: well. That leaves nine declaring, one reached and eight listed. The
+#: ``wildclawbench_openclaw_weights_27b.json`` entry stays either way.
+#:
 #: Whoever writes that extension should know that the relation it looks like it
 #: could use is not an invariant. ``proxy.max_prompt`` against
 #: ``proxy.max_context`` minus ``proxy.fixed.max_tokens`` is exact in
@@ -92,7 +121,12 @@ UNREACHED_SERVERS = {"rsibench_aime26_configured.json",
                      "rsibench_aime26_weights_27b_self.json",
                      "self_osworld_harness_27b.json",
                      "self_osworld_weights_27b.json",
-                     "val_aime26_two_inference_libraries.json"}
+                     "val_aime26_two_inference_libraries.json",
+                     "wildclawbench_openclaw_weights_27b.json",
+                     "smoke_accept_15_wildclaw_layer2_data27b_deepseek_dsh.json",
+                     "smoke_accept_16_wildclaw_layer2_data27b_gemini_opencode.json",
+                     "smoke_accept_17_wildclaw_layer2_data27b_gpt_codex.json",
+                     "smoke_accept_18_wildclaw_layer2_data27b_sonnet_claudecode.json"}
 
 SERVER_KEYS = ("candidate_service", "serve")
 
