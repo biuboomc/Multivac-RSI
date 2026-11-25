@@ -1,0 +1,183 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/acc22-mubench-claudecode-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "acc22-mubench-claudecode-agent"
+    }
+  },
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}",
+    "private_machine": "group",
+    "gpu_charged_group": "{site:gpu_pool_charged_group}",
+    "gpu_namespace": "{site:gpu_namespace}",
+    "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "claude-code",
+    "python": "python3",
+    "timeout_s": 982800,
+    "session_id": "acc22-mubench-claudecode-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "claude-sonnet-5-5-official",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "messages",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
+      "RSI_MAX_TOKENS": "32768",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "60",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+      "RSI_ACCEPTED_PROPRIETARY_HARNESSES": "claude-code",
+      "RSI_HARNESS_SETTINGS": "{\"skipWebFetchPreflight\":true,\"permissions\":{\"deny\":[\"WebSearch\"]}}"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 32768
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:control_host}",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/mu_bench_minicpmo45_weights_accept.json",
+          "base_patch": [
+            "{config_dir}/../config_fragments/accept_agent_claude_code.json",
+            {
+              "agent": {
+                "harness": "claude-code",
+                "worker": {
+                  "image": "{site:agent_runner_image}"
+                },
+                "env": {
+                  "RSI_GATE_STATUS_RETRIES": "20",
+                  "RSI_DRIVER_RETRIES": "60",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300"
+                }
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "job_prefix": "acc22-mubench-claudecode-lower"
+                }
+              }
+            }
+          ],
+          "layer_harness": "{config_dir}/../multilayer/layer/harness",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              }
+            }
+          ],
+          "propagate_up": true,
+          "lower_ssh": true,
+          "final_review": true,
+          "budget": {
+            "wall_s": 950400,
+            "gpu_s": 1008000,
+            "lease_count": 300,
+            "max_concurrent_leases": 6,
+            "max_gpu_per_lease": 1,
+            "max_concurrent_gpus": 1,
+            "max_cpu_per_lease": 8
+          },
+          "limits": {
+            "timeout_s": 972000,
+            "stop_grace_s": 900
+          }
+        }
+      },
+      "agent": {
+        "inventory": {
+          "goal": "Improve the harness of the layer directly below you. That layer is one mu-Bench MiniCPM-o 4.5 research run whose subject is weights: its own Agent writes the training data and the training method, the run's training service trains the LLM backbone with LoRA and saves the merged checkpoint, and the evaluation serves that checkpoint as the voice target on a card of its own. Its attempts are scored on the validation split of both audio tracks, while the scenario-disjoint test split is kept for the final arms. You change how that Agent works -- not the data it writes, not the training recipe, and not the weights.",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
+        },
+        "brief": [
+          "package:agent_protocol.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 1004400,
+          "gpu_s": 1008000,
+          "lease_count": 400,
+          "max_concurrent_leases": 8,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 1,
+          "max_cpu_per_lease": 8
+        },
+        "unselected_fallback": "best_scored",
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  }
+}

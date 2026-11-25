@@ -65,17 +65,19 @@ SHIPPED = _configured_runs()
 def test_the_sweep_reaches_the_runs_that_have_service_only_roles():
     """A filter that stops matching must fail here rather than pass by reading nothing."""
     names = [name for name, _, _ in SHIPPED]
-    # Fourteen on the trunk this branch sits on, fifteen here: the mu-Bench
-    # package's own lower run reaches its training service through a
-    # service-only role, so dropping this branch takes the count back to 14.
-    assert len(names) == 15, names
+    # Fourteen on the trunk this branch sits on, seventeen here: the mu-Bench
+    # package's own lower run, the acceptance lane's copy of it and the timing
+    # pilot each reach a training service through a service-only role, so
+    # dropping this branch takes the count back to 14.
+    assert len(names) == 17, names
     # The shapes the rule exists for: a weights run, a harness run that trains,
     # an inference-library comparison, and the three runs whose own
     # configurations were found wanting by this sweep.
     for name in ("rsibench_aime26_weights_27b_self.json", "self_weights_gpqa.json",
                  "val_aime26_two_inference_libraries.json", "self_osworld_weights_27b.json",
                  "wildclawbench_openclaw_weights_27b.json",
-                 "mu_bench_minicpmo45_base.json"):
+                 "mu_bench_minicpmo45_base.json",
+                 "mu_bench_minicpmo45_weights_accept.json"):
         assert name in names, (name, names)
 
 

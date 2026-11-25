@@ -118,6 +118,15 @@ DECLARATION_DIGESTS = {
     "stack_host_loop_epfl_lut6_synthesis.json": "846b6244",
     "val_ai4ai_double_codex.json": "3f237e4e",
     "val_tasr26_double_dsh.json": "3f237e4e",
+    # Rows 19, 21 and 22 of the acceptance matrix (mu-Bench; row 20 is shelved)
+    # and their smoke variants: the same one-entry schedule again, so the same
+    # declaration as every other free two-layer row.
+    "accept_19_mubench_layer2_minicpmo45_deepseek_dsh.json": "3f237e4e",
+    "accept_21_mubench_layer2_minicpmo45_gpt_codex.json": "3f237e4e",
+    "accept_22_mubench_layer2_minicpmo45_sonnet_claudecode.json": "3f237e4e",
+    "smoke_accept_19_mubench_layer2_minicpmo45_deepseek_dsh.json": "3f237e4e",
+    "smoke_accept_21_mubench_layer2_minicpmo45_gpt_codex.json": "3f237e4e",
+    "smoke_accept_22_mubench_layer2_minicpmo45_sonnet_claudecode.json": "3f237e4e",
     "smoke_accept_15_wildclaw_layer2_data27b_deepseek_dsh.json": "3f237e4e",
     "smoke_accept_16_wildclaw_layer2_data27b_gemini_opencode.json": "3f237e4e",
     "smoke_accept_17_wildclaw_layer2_data27b_gpt_codex.json": "3f237e4e",
