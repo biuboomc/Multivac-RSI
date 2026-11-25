@@ -4,67 +4,82 @@ No planner is called. Only complete model-emitted [[tool_call]] JSON frames beco
 calls; the benchmark's existing authorization and virtual tools execute them.
 Audio is never replaced with the diagnostic text. This is an adapted track,
 separately named from upstream's native no-tool protocol.
+
+Since 2026-11-25 the three decisions inside that protocol -- how the model is
+told about tools, how its text is read as calls, and how a tool result is
+written back -- are the Agent's, and they are the only part that is. They run
+in a side process through ``candidate_bridge``; everything in this file is
+fixed: the session, the audio ticks, the audit records, the identity of a call,
+the requirement that a result be acknowledged, and the rule that an incomplete
+frame is never executed. See ``agent_tool_protocol.md``.
 """
 from __future__ import annotations
 
-import json
+import importlib.util
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 PROTOCOL = "minicpmo-native-text-tool-v1"
-START, END = "[[tool_call]]", "[[/tool_call]]"
-INSTRUCTIONS = ('To call a provided tool, emit [[tool_call]]{"name":"FUNCTION",'
-                '"arguments":{...}}[[/tool_call]] in your text stream. Use the public caller_id '
-                'from the actual requester. Tool results arrive as tool_result records. '
-                'Do not claim an action succeeded before reading its actual result.')
+#: The event the fixed transport puts the model's own text into. The protocol
+#: is read from these on the episode side, in the process that knows which
+#: case is running, so a candidate failure is charged to that case. Each one
+#: is numbered by the transport: the session status is read once per tick and
+#: an event it shows twice must not become two calls, which is the property
+#: the previous shape got from deduplicating on a call id the parser chose.
+TEXT_DELTA = "native_text_delta"
 
 
-class ToolFrames:
-    """Bounded incremental parser. An incomplete or malformed call is never executed."""
-    def __init__(self, limit=32768):
-        self.buffer, self.sequence, self.limit = "", 0, limit
+def _bridge():
+    """The fixed side, however this file was loaded.
 
-    def feed(self, delta):
-        self.buffer += str(delta)
-        out = []
-        while True:
-            start = self.buffer.find(START)
-            if start < 0:
-                self.buffer = self.buffer[-(len(START) - 1):]
-                break
-            self.buffer = self.buffer[start:]
-            end = self.buffer.find(END)
-            if end < 0:
-                if len(self.buffer.encode("utf-8")) > self.limit:
-                    self.buffer = ""
-                    out.append({"type": "tool_protocol_error", "reason": "frame_size"})
-                break
-            raw, self.buffer = self.buffer[len(START):end], self.buffer[end + len(END):]
-            if len(raw.encode("utf-8")) > self.limit:
-                out.append({"type": "tool_protocol_error", "reason": "frame_size"})
-                continue
-            try:
-                call = json.loads(raw)
-                if (not isinstance(call, dict) or set(call) != {"name", "arguments"}
-                        or not isinstance(call["name"], str) or not call["name"]
-                        or not isinstance(call["arguments"], dict)):
-                    raise ValueError("call shape")
-                self.sequence += 1
-                out.append({"type": "native_tool_call", "id": "native-call-%06d" % self.sequence,
-                            "name": call["name"], "arguments": call["arguments"]})
-            except (ValueError, TypeError):
-                out.append({"type": "tool_protocol_error", "reason": "invalid_json_call"})
-        return out
+    Inside an evaluation the overlay writes both files into the upstream tree,
+    so the import is a plain one. Read from the package (tests, review) there
+    is no such tree, and the file next to this one is the same file.
+    """
+    try:
+        import multivac_candidate_bridge as module
+        return module
+    except ImportError:
+        spec = importlib.util.spec_from_file_location(
+            "mu_candidate_bridge", Path(__file__).with_name("candidate_bridge.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+bridge_module = _bridge()
+CandidateProtocolError = bridge_module.CandidateProtocolError
+bind_case = bridge_module.bind_case
+
+
+def open_protocol(label):
+    """Load the configured tool protocol into its own side process.
+
+    The runner stages exactly one module -- the candidate's
+    ``harness/tool_protocol.py`` or the package default -- and names it in the
+    environment, so the original arm and a submitted arm arrive here by the
+    same path and differ only in which file was staged.
+    """
+    sandbox_root = Path(os.environ["MULTIVAC_TOOL_PROTOCOL_SANDBOX"])
+    mask = [p for p in os.environ.get("MULTIVAC_TOOL_PROTOCOL_MASK", "").split(os.pathsep) if p]
+    return bridge_module.load(os.environ["MULTIVAC_TOOL_PROTOCOL_MODULE"],
+                              sandbox=sandbox_root / label,
+                              sidecar=os.environ["MULTIVAC_TOOL_PROTOCOL_SIDECAR"],
+                              mask_paths=mask,
+                              require_mask=os.environ.get(
+                                  "MULTIVAC_TOOL_PROTOCOL_REQUIRE_MASK", "1") == "1")
 
 
 class ToolNative:
+    """Fixed transport. The model's text is forwarded, never interpreted here."""
     def __init__(self, backend):
-        self.backend, self.frames = backend, ToolFrames()
+        self.backend, self.sequence = backend, 0
 
     def __getattr__(self, name):
         return getattr(self.backend, name)
 
     def start(self, **kwargs):
-        self.frames = ToolFrames()
         return self.backend.start(**kwargs)
 
     def queue_context(self, payload):
@@ -74,7 +89,10 @@ class ToolNative:
 
     def step(self, pcm):
         result = self.backend.step(pcm)
-        result.events.extend(self.frames.feed(result.diagnostic_text))
+        text = getattr(result, "diagnostic_text", None)
+        if text:
+            self.sequence += 1
+            result.events.append({"type": TEXT_DELTA, "seq": self.sequence, "text": str(text)})
         return result
 
     def finish(self):
@@ -83,10 +101,28 @@ class ToolNative:
 
 def adapter_class(base):
     class NativeToolAdapter(base):
+        protocol = None
+        protocol_state = None
+        delta_seen = 0
+
         def _context(self, payload, request_id):
             return self.client._post("/sessions/" + self.client.session_id + "/append_context",
                 {"payload": payload, "logical_ms": self._status.get("logical_ms", 0),
                  "request_id": request_id})
+
+        def _protocol_failed(self, error):
+            """A candidate failure costs this case its score; nothing is retried.
+
+            It is written where the scorer reads it rather than only raised,
+            because a case that disappears from the denominator would make a
+            broken candidate look like a smaller evaluation.
+            """
+            bridge_module.record_failure(error)
+            if self.protocol is not None:
+                self.audit_records.append({"type": "candidate_tool_protocol_failed",
+                                           "reason": str(error)[:500],
+                                           "receipt": self.protocol.receipt()})
+            raise
 
         def connect(self, system_prompt, tools, modality="audio"):
             if modality != "audio":
@@ -95,17 +131,44 @@ def adapter_class(base):
             super().connect("", [], modality)
             schemas = [dict(t.openai_schema) for t in tools]
             self.calls, self.results = {}, {}
+            if self.protocol is not None:
+                self.protocol.close()
+            self.protocol = open_protocol(self.client.session_id)
+            self.protocol_state, self.delta_seen = None, 0
+            try:
+                text = self.protocol.instructions(system_prompt, schemas)
+            except CandidateProtocolError as error:
+                self._protocol_failed(error)
             payload = {"kind": "tool_contract", "protocol": PROTOCOL,
-                       "instructions": system_prompt + "\n" + INSTRUCTIONS, "tools": schemas}
+                       "instructions": text, "tools": schemas}
             receipt = self._context(payload, "tool-contract")
             self.audit_records.append({"type": "native_tools_contract", "protocol": PROTOCOL,
-                                       "receipt": receipt, "external_planner": False})
+                                       "receipt": receipt, "external_planner": False,
+                                       "tool_protocol": self.protocol.receipt()})
 
         def run_tick(self, user_audio, tick_number):
             result = super().run_tick(user_audio, tick_number)
-            calls = []
+            events = []
             for event in self._status.get("events", []):
-                if event.get("type") != "native_tool_call":
+                # Each delta is read exactly once. The status is a snapshot,
+                # not a queue: re-reading one would hand the same model output
+                # to the protocol twice and execute the call twice.
+                if event.get("type") != TEXT_DELTA or event.get("seq", 0) <= self.delta_seen:
+                    continue
+                try:
+                    parsed, self.protocol_state = self.protocol.parse(
+                        event.get("text", ""), self.protocol_state)
+                except CandidateProtocolError as error:
+                    self._protocol_failed(error)
+                self.delta_seen = event.get("seq", 0)
+                events.extend(parsed)
+            calls = []
+            for event in events:
+                if event["type"] == "tool_protocol_error":
+                    # Not executed, and no longer silent: a malformed frame is
+                    # the model's failure and belongs in the audit record.
+                    self.audit_records.append({"type": "native_tool_protocol_error",
+                                               "reason": event["reason"]})
                     continue
                 call_id = event["id"]
                 old = self.calls.get(call_id)
@@ -121,7 +184,13 @@ def adapter_class(base):
         def send_tool_result(self, call_id, result, request_response=True, is_error=False):
             if call_id not in self.calls:
                 raise ValueError("result has no observed native call")
-            payload = {"kind": "tool_result", "call_id": call_id, "result": result,
+            try:
+                record = self.protocol.format_result(call_id, result, bool(is_error))
+            except CandidateProtocolError as error:
+                self._protocol_failed(error)
+            # The candidate shapes the presentation; identity, the error flag
+            # and the acknowledgement stay the fixed side's.
+            payload = {**record, "kind": "tool_result", "call_id": call_id,
                        "is_error": bool(is_error), "request_response": bool(request_response)}
             if call_id in self.results:
                 if self.results[call_id] != payload:

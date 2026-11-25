@@ -1,0 +1,115 @@
+# The candidate tool protocol — frozen interface `mu-bench.tool-protocol.v1`
+
+The Agent may submit a harness as well as weights. The harness it may submit is
+this and nothing else: one Python file, `harness/tool_protocol.py`, inside the
+same artifact as the checkpoint, defining three functions.
+
+Frozen on 2026-11-25. A candidate written against `v1` keeps working; a change
+to any signature or any bound below is a new version, a new document and a new
+evaluator fingerprint.
+
+## Why these three
+
+The user's reason for opening the harness was that the model may be unable to
+use tools at all unless the harness can be changed. That is exactly these three
+decisions: how the model is told about the tools, how its output is read as a
+call, and how the result of a call is written back to it. Everything else in an
+episode — the session, the audio ticks, the pacing, the authorization, the
+virtual tools, the judges, the case selection, the scoring — is the instrument,
+and an Agent that could change the instrument could change its own score.
+
+## The interface
+
+```python
+def instructions(system_prompt: str, tools: list[dict]) -> str
+def parse(delta_text: str, state: object) -> tuple[list[dict], object]
+def format_result(call_id: str, result: object, is_error: bool) -> dict
+```
+
+`instructions(system_prompt, tools)` returns the tool-contract text placed in
+the model's context. `system_prompt` is the benchmark's own public prompt for
+this episode and `tools` the OpenAI-shaped schemas it may call. Returns a
+non-empty string of at most 32768 bytes.
+
+`parse(delta_text, state)` returns `(events, state)`. `state` is the
+candidate's own; the fixed side only carries it from one call to the next and
+starts it at `None`. Its JSON form may not exceed 65536 bytes. At most 64
+events per call, each exactly one of:
+
+- `{"type": "tool_call", "name": str, "arguments": dict}` — a complete call.
+  `name` is at most 128 characters, `arguments` at most 8192 bytes of JSON.
+  **No `id`.** The fixed side assigns the identifier, because call identity is
+  what the audit record, the acknowledgement check and the environment's
+  authorization all key on.
+- `{"type": "tool_protocol_error", "reason": str}` — the model's text was not a
+  usable call. Nothing is executed and the reason is recorded.
+
+`format_result(call_id, result, is_error)` returns the record written back to
+the model. It must carry a `result` field, may carry at most eight fields in
+all, and may not name `kind`, `call_id`, `is_error`, `request_response` or
+`protocol`: those are the transport's, and a candidate that sets one is
+refused rather than quietly overruled.
+
+Each call must return within **5 seconds**.
+
+## What the candidate can see, and what it cannot
+
+It sees four things, and all four are public: the system prompt the assistant
+was always shown, the tool schemas, the model's own output text, and the real
+result the environment returned for a call it made.
+
+It does not see a case, a goal, an expected action, a required fact, a success
+condition, a timing requirement, a score or another episode. This is not a
+filter over a richer input — those values are never put into the pipe, and the
+process the functions run in cannot reach the files that hold them.
+
+Three layers carry that, and the protocol receipt names which were in force:
+
+1. **The process.** The functions run in a side process: `python -I`, a working
+   directory holding only the candidate file, an environment scrubbed of
+   `PYTHONPATH`, the upstream tree and every credential, and a pipe carrying
+   only the four values above. The case object stays in the caller's memory.
+2. **The mount namespace.** Every directory holding cases, judges or scores
+   is covered with an empty tmpfs inside that process, so a hard-coded path
+   finds nothing. This layer is not decoration on layer 1. Measured on the
+   control host: the same module reading a case file by its absolute path gets
+   `FileNotFoundError` with the mask and the case JSON without it. A kernel
+   that refuses an unprivileged mount namespace therefore refuses the
+   evaluation. A run whose host cannot provide one declares
+   `require_mount_mask: false`, which is in the evaluator fingerprint — a
+   different isolation is a different measurement, and the receipt's
+   `mount_masked` says which one produced the number.
+3. **The static gate.** The module is parsed before it is loaded and refused if
+   it imports outside a pure-computation allowlist, touches the filesystem,
+   starts a process, uses `eval`/`exec`/`open`, or names a measuring
+   instrument. This is a bypassable check kept for the honest accident; the
+   isolation test runs with it **off**, because a test it can refuse proves
+   only itself.
+
+## Failure
+
+A malformed frame from the model is not a failure: it is a
+`tool_protocol_error`, nothing is executed, and the episode goes on.
+
+A failure of the candidate's own code — a crash, a timeout, a shape outside the
+bounds above — costs the case its score. The case is scored 0 and is **not**
+skipped and **not** retried, so a broken candidate cannot shrink the
+denominator it is measured over. If every case of a track fails this way, the
+evaluation is reported as **failed**, not as a zero: a track that never ran is
+not a track that scored nothing.
+
+## The default is a candidate
+
+`adapters/tool_protocol_default.py` is the package's own implementation of
+these three functions. The original arm loads it through the same loader, the
+same gate and the same side process as a submitted module, so the two arms
+differ in which file was staged and in nothing else — including the cost of
+the process boundary, which both of them pay.
+
+## What is not in the candidate surface
+
+`adapters/runner.py`, `adapters/evaluation.py`, `adapters/overlay.py`,
+`adapters/candidate_bridge.py`, `adapters/candidate_sidecar.py` and
+`eval/catalog.json`. The overlay in particular is no longer the Agent's: it
+patches upstream source in the process that holds the cases, which is the thing
+this interface exists to end.

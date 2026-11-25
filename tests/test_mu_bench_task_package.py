@@ -97,26 +97,38 @@ def test_configs_resolve_through_current_platform(tmp_path, monkeypatch):
         config.check_plugins()
 
 
+# The frame syntax moved behind the candidate interface on 2026-11-25: the
+# package's default implementation of it is what these two tests now read, and
+# they read it as the pure function it became. The properties are the author's
+# and unchanged -- an incomplete frame waits, a malformed one is an error, a
+# bare JSON object is not a call, and nothing oversized is ever executed.
 def test_tool_frames_only_execute_complete_model_output():
-    parser = module("native_tools").ToolFrames()
-    assert parser.feed('spoken text [[tool_') == []
-    assert parser.feed('call]]{"name":"set_timer","arguments":{"caller_id":"U3",') == []
-    rows = parser.feed('"seconds":9}}[[/tool_call]] other speech')
-    assert rows == [{"type":"native_tool_call","id":"native-call-000001","name":"set_timer",
+    parse = module("tool_protocol_default").parse
+    rows, state = parse('spoken text [[tool_', None)
+    assert rows == []
+    rows, state = parse('call]]{"name":"set_timer","arguments":{"caller_id":"U3",', state)
+    assert rows == []
+    rows, state = parse('"seconds":9}}[[/tool_call]] other speech', state)
+    assert rows == [{"type":"tool_call","name":"set_timer",
                      "arguments":{"caller_id":"U3","seconds":9}}]
-    assert parser.feed('[[tool_call]]not json[[/tool_call]]')[0]["type"] == "tool_protocol_error"
-    assert parser.feed('[[tool_call]]{"name":"x","arguments":[]}[[/tool_call]]')[0]["type"] == "tool_protocol_error"
-    assert parser.feed('{"name":"x","arguments":{}}') == []
+    assert parse('[[tool_call]]not json[[/tool_call]]', None)[0][0]["type"] == "tool_protocol_error"
+    assert parse('[[tool_call]]{"name":"x","arguments":[]}[[/tool_call]]', None)[0][0]["type"] == "tool_protocol_error"
+    assert parse('{"name":"x","arguments":{}}', None)[0] == []
 
 
-def test_oversized_tool_frames_are_not_executed():
-    parser = module("native_tools").ToolFrames(limit=20)
-    assert parser.feed('[[tool_call]]' + 'x'*30)[0]["reason"] == "frame_size"
-    assert parser.feed('[[/tool_call]]') == []
-    assert parser.feed('[[tool_call]]{"name":"x","arguments":{"data":"' + 'x'*40 + '"}}[[/tool_call]]')[0]['reason']=='frame_size'
+def test_oversized_tool_frames_are_not_executed(monkeypatch):
+    default = module("tool_protocol_default")
+    monkeypatch.setattr(default, "LIMIT", 20)
+    rows, state = default.parse('[[tool_call]]' + 'x'*30, None)
+    assert rows[0]["reason"] == "frame_size"
+    rows, state = default.parse('[[/tool_call]]', state)
+    assert rows == []
+    rows, _ = default.parse('[[tool_call]]{"name":"x","arguments":{"data":"' + 'x'*40 + '"}}[[/tool_call]]', None)
+    assert rows[0]['reason'] == 'frame_size'
 
 
 def test_native_wrapper_keeps_audio_and_one_session():
+    """The transport carries the model's text now; it no longer reads it."""
     class Native:
         def __init__(self): self.contexts=[]; self.starts=0
         def start(self, **kwargs): self.starts+=1
@@ -130,7 +142,8 @@ def test_native_wrapper_keeps_audio_and_one_session():
     wrapped.queue_context({"kind":"tool_contract","tools":[]})
     output = wrapped.step(b'actual-user-audio')
     assert output.pcm16 == b'actual-audio'
-    assert output.events[0]["name"] == 'read'
+    assert output.events == [{"type": "native_text_delta", "seq": 1,
+                              "text": '[[tool_call]]{"name":"read","arguments":{}}[[/tool_call]]'}]
     wrapped.queue_context({"kind":"tool_result","result":{"ok":True}})
     assert base.starts == 1
     assert len(base.contexts) == 2
@@ -138,7 +151,28 @@ def test_native_wrapper_keeps_audio_and_one_session():
         wrapped.queue_context({"kind":"trusted_routing","hidden_identity":"owner"})
 
 
-def test_tool_result_requires_observed_call_and_acknowledgment():
+def tool_protocol_environment(monkeypatch, tmp_path, module_path=None):
+    """Point the adapter at a staged tool protocol, the way the runner does."""
+    adapters = PACKAGE / "adapters"
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_MODULE",
+                       str(module_path or adapters / "tool_protocol_default.py"))
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_SIDECAR", str(adapters / "candidate_sidecar.py"))
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_SANDBOX", str(tmp_path / "sandbox"))
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_MASK", "")
+    monkeypatch.setenv("MULTIVAC_CANDIDATE_HARNESS_ERRORS", str(tmp_path / "failures.jsonl"))
+
+
+def test_tool_result_requires_observed_call_and_acknowledgment(monkeypatch, tmp_path):
+    """Identity and acknowledgment stayed fixed when the protocol became a candidate.
+
+    The call id is now the fixed side's -- ``native-call-000001``, not one the
+    protocol chose -- and everything the author pinned about it still holds: a
+    result for an unobserved call is refused, a repeat is idempotent, and a
+    result that changes after acknowledgment is refused.
+    """
+    tool_protocol_environment(monkeypatch, tmp_path)
+    frame = '[[tool_call]]{"name":"x","arguments":{"caller_id":"U9"}}[[/tool_call]]'
+
     class Base:
         def connect(self, prompt, tools, modality):
             assert not prompt and not tools
@@ -146,21 +180,53 @@ def test_tool_result_requires_observed_call_and_acknowledgment():
             self.sent=[]
             self.client=SimpleNamespace(session_id='one', _post=lambda path, payload: self.sent.append(payload) or {"queued":True})
         def run_tick(self, audio, number):
-            self._status={"logical_ms":1000,"events":[{"type":"native_tool_call","id":"c1","name":"x","arguments":{"caller_id":"U9"}}]}
+            # The same snapshot on both ticks: one delta, numbered once.
+            self._status={"logical_ms":1000,"events":[{"type":"native_text_delta","seq":1,"text":frame}]}
             return SimpleNamespace(tool_calls=[])
     adapter = module("native_tools").adapter_class(Base)()
     adapter.connect('public contract', [SimpleNamespace(openai_schema={"name":"x"})])
-    assert adapter.sent[0]["payload"]["kind"] == 'tool_contract'
-    with pytest.raises(ValueError, match='observed'):
-        adapter.send_tool_result('unknown', '{}')
-    call=adapter.run_tick(b'audio',0).tool_calls[0]
-    assert call.arguments == {"caller_id":"U9"}
-    adapter.send_tool_result('c1','{"ok":true}')
-    adapter.send_tool_result('c1','{"ok":true}')
-    assert len(adapter.sent) == 2
-    with pytest.raises(ValueError, match='changed'):
-        adapter.send_tool_result('c1','{"ok":false}')
-    assert adapter.run_tick(b'audio',1).tool_calls == []
+    try:
+        contract = adapter.sent[0]["payload"]
+        assert contract["kind"] == 'tool_contract'
+        assert contract["instructions"].startswith('public contract\n')
+        with pytest.raises(ValueError, match='observed'):
+            adapter.send_tool_result('unknown', '{}')
+        call=adapter.run_tick(b'audio',0).tool_calls[0]
+        assert call.id == 'native-call-000001'
+        assert call.arguments == {"caller_id":"U9"}
+        adapter.send_tool_result(call.id,'{"ok":true}')
+        adapter.send_tool_result(call.id,'{"ok":true}')
+        assert len(adapter.sent) == 2
+        assert adapter.sent[1]["payload"]["result"] == '{"ok":true}'
+        with pytest.raises(ValueError, match='changed'):
+            adapter.send_tool_result(call.id,'{"ok":false}')
+        assert adapter.run_tick(b'audio',1).tool_calls == []
+    finally:
+        adapter.protocol.close()
+
+
+def test_a_broken_candidate_protocol_is_written_where_the_scorer_reads(monkeypatch, tmp_path):
+    """A candidate failure must cost its case a score, so it is recorded by case."""
+    source = tmp_path / "raises.py"
+    source.write_text('def instructions(system_prompt, tools):\n    raise ValueError("no")\n'
+                      'def parse(delta_text, state):\n    return [], None\n'
+                      'def format_result(call_id, result, is_error):\n    return {"result": result}\n',
+                      encoding="utf-8")
+    tool_protocol_environment(monkeypatch, tmp_path, source)
+    native = module("native_tools")
+    native.bind_case("airline_01__g-large")
+
+    class Base:
+        def connect(self, prompt, tools, modality):
+            self._status={"logical_ms":0}; self.audit_records=[]; self.sent=[]
+            self.client=SimpleNamespace(session_id='two', _post=lambda path, payload: {"queued":True})
+    adapter = native.adapter_class(Base)()
+    with pytest.raises(native.CandidateProtocolError):
+        adapter.connect('public contract', [])
+    rows = [json.loads(line) for line in
+            (tmp_path / "failures.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["case_id"] for row in rows] == ["airline_01__g-large"]
+    assert "ValueError" in rows[0]["reason"]
 
 
 def checkpoint(root, payload=b'tensor-fixture'):
@@ -277,7 +343,9 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     fields=evaluator.prepare(context)
     assert fields['candidate_kind']=='weights'
     assert fields['evaluator_runtime']['execution']['lease']['gpu']==1
-    assert set(fields['evaluator_runtime']['execution']['assets'])=={'base','runner','overlay','native_tools'}
+    assert set(fields['evaluator_runtime']['execution']['assets'])=={
+        'base','runner','overlay','native_tools',
+        'candidate_bridge','candidate_sidecar','tool_protocol_default'}
     evaluator.freeze(context)
     assert sorted(p.name for p in (private/'development/tool_free').iterdir())==['dev.json']
     held=read(host.run_dir/'control/heldout_fingerprints.json')

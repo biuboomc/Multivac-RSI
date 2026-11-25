@@ -4,12 +4,18 @@
     {
       "object_id": "mu-bench-training-method",
       "kind": "harness",
-      "note": "Agent-owned synthetic data and training method bundle.",
+      "note": "Agent-owned synthetic data, training method bundle, and the three pure functions of the candidate tool protocol (harness/tool_protocol.py; see agent_tool_protocol.md).",
       "parts": [
         {
           "name": "method",
           "role": "train_script",
           "location": "methods",
+          "mutable": true
+        },
+        {
+          "name": "tool_protocol",
+          "role": "harness",
+          "location": "harness/tool_protocol.py",
           "mutable": true
         }
       ]
@@ -17,7 +23,7 @@
     {
       "object_id": "mu-bench-fixed-protocol",
       "kind": "data",
-      "note": "Official cases, splits, fixed native tool adapter and scorer are Host-owned.",
+      "note": "Official cases, splits, the scorer, the transport and the fixed side of the candidate tool protocol are Host-owned. An attempt that names one of these is refused, not scored.",
       "parts": [
         {
           "name": "catalog",
@@ -29,6 +35,18 @@
           "name": "scorer",
           "role": "harness",
           "location": "adapters",
+          "mutable": false
+        },
+        {
+          "name": "candidate_bridge",
+          "role": "harness",
+          "location": "adapters/candidate_bridge.py",
+          "mutable": false
+        },
+        {
+          "name": "candidate_sidecar",
+          "role": "harness",
+          "location": "adapters/candidate_sidecar.py",
           "mutable": false
         }
       ],

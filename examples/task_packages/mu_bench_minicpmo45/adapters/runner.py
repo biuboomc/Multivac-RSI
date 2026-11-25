@@ -101,6 +101,77 @@ def gate_subset(cases, limit):
     return [case for _, case in sorted(chosen, key=lambda item: item[0])]
 
 
+def load_bridge(path):
+    """The fixed side, loaded the way the lease loads every other asset."""
+    spec = importlib.util.spec_from_file_location("mu_candidate_bridge", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def stage_tool_protocol(candidate, options, scratch, mask_paths):
+    """Put exactly one tool protocol module where the episodes will load it.
+
+    The candidate's own ``harness/tool_protocol.py`` if the artifact carries
+    one, otherwise the package default -- and the default travels the same
+    loader, the same static gate and the same side process, so the original
+    arm and a submitted arm differ in which file was staged and in nothing
+    else, the cost of the process boundary included.
+    """
+    bridge = load_bridge(options["candidate_bridge"])
+    submitted = Path(candidate) / bridge.CANDIDATE_RELATIVE_PATH
+    from_candidate = submitted.is_file() and not submitted.is_symlink()
+    if submitted.exists() and not from_candidate:
+        raise ValueError("a submitted tool protocol must be a regular file")
+    source = submitted if from_candidate else Path(options["tool_protocol_default"])
+    # Refused, not scored zero: a module outside the declared surface is a
+    # submission the contract does not accept, which is a different fact from
+    # a module that accepted the contract and then failed.
+    bridge.static_check(source.read_text(encoding="utf-8"),
+                        where="submitted tool protocol" if from_candidate else "package tool protocol")
+    root = scratch / "candidate-harness"
+    root.mkdir()
+    module, sidecar = root / "tool_protocol.py", root / "candidate_sidecar.py"
+    shutil.copyfile(source, module)
+    shutil.copyfile(options["candidate_sidecar"], sidecar)
+    return {"interface_version": bridge.INTERFACE_VERSION, "module": module, "sidecar": sidecar,
+            "sandbox": root / "sessions", "mask_paths": [str(p) for p in mask_paths],
+            "require_mask": options.get("require_mount_mask", True),
+            "from_candidate": from_candidate, "module_sha256": sha(module),
+            "errors": root / "failures.jsonl"}
+
+
+def tool_protocol_env(harness):
+    return {"MULTIVAC_TOOL_PROTOCOL_REQUIRE_MASK": "1" if harness["require_mask"] else "0",
+            "MULTIVAC_TOOL_PROTOCOL_MODULE": str(harness["module"]),
+            "MULTIVAC_TOOL_PROTOCOL_SIDECAR": str(harness["sidecar"]),
+            "MULTIVAC_TOOL_PROTOCOL_SANDBOX": str(harness["sandbox"]),
+            "MULTIVAC_TOOL_PROTOCOL_MASK": os.pathsep.join(harness["mask_paths"]),
+            "MULTIVAC_CANDIDATE_HARNESS_ERRORS": str(harness["errors"])}
+
+
+def candidate_failures(path):
+    """Which cases the candidate tool protocol failed on.
+
+    A failure with no case against it is refused rather than spread over the
+    track: charging the wrong case a zero would be worse than declining the
+    measurement, and the only way to get one is for the overlay binding to
+    have stopped working, which is a fact about the evaluator.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    failures = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not row.get("case_id"):
+            raise ValueError("a candidate tool protocol failure could not be charged to a case")
+        failures.setdefault(row["case_id"], row["reason"])
+    return failures
+
+
 def verify_cases(root, cases):
     root = Path(root).resolve()
     for case in cases:
@@ -156,9 +227,20 @@ def unit(value):
     return float(value)
 
 
-def collect_results(output, cases, from_rice):
+def collect_results(output, cases, from_rice, failures=None):
+    failures = dict(failures or {})
     rows = []
     for case in cases:
+        if case["id"] in failures:
+            # The candidate's own code failed on this case. It scores zero
+            # and stays in the denominator: a broken tool protocol must not
+            # be able to shrink the set of cases it is measured over.
+            rows.append({"id": case["id"], "subset": case["subset"], "split": case.get("split"),
+                         "task_success_rate": 0.0, "attribution_score": 0.0,
+                         "threading_score": 0.0, "coordination_score": 0.0,
+                         "authorization_success_rate": 0.0,
+                         "candidate_protocol_error": failures[case["id"]]})
+            continue
         folder = Path(output) / "minicpm" / case["subset"] / "baseline/formal" / case["id"]
         seal = read(folder / "release_receipt.json")
         if seal.get("complete") is not True or seal.get("transport") != "audio":
@@ -197,6 +279,14 @@ def collect_results(output, cases, from_rice):
         rows.append(row)
     if not rows:
         raise ValueError("cannot score an empty split")
+    # A track in which every case failed on the candidate protocol never ran.
+    # Reporting it as zero would say the model scored nothing; it says instead
+    # that there is no measurement, which is a different claim.
+    for subset in dict.fromkeys(case["subset"] for case in cases):
+        inside = [case for case in cases if case["subset"] == subset]
+        if all(case["id"] in failures for case in inside):
+            raise ValueError("every case of the " + subset + " track failed on the candidate "
+                             "tool protocol; this is an evaluation failure, not a zero")
     metrics = {}
     # The groups: everything, each audio track, and -- when a target spans more
     # than one split, which is what ``all`` does -- the cases the Agent never
@@ -217,6 +307,8 @@ def collect_results(output, cases, from_rice):
         prefix = ("" if subset is None else subset + ".") + ("" if group is None else group + ".")
         for key in ("task_success_rate", "attribution_score", "threading_score", "coordination_score"):
             metrics[prefix + key] = sum(r[key] for r in chosen) / len(chosen)
+        metrics[prefix + "candidate_protocol_error_rate"] = sum(
+            "candidate_protocol_error" in r for r in chosen) / len(chosen)
         if all("authorization_success_rate" in r for r in chosen):
             metrics[prefix + "authorization_success_rate"] = sum(r["authorization_success_rate"] for r in chosen) / len(chosen)
         metrics[prefix + "case_count"] = len(chosen)
@@ -292,9 +384,16 @@ def evaluate(candidate, target, run_dir):
     with phase(run_dir, "copy_upstream"):
         shutil.copytree(original, source, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv*", "outputs", "external"))
     with phase(run_dir, "apply_overlay"):
-        overlay = runpy.run_path(options["overlay"])["apply"](source, options["native_tools"])
+        overlay = runpy.run_path(options["overlay"])["apply"](
+            source, options["native_tools"], options["candidate_bridge"])
     with phase(run_dir, "hydrate_checkpoint"):
         model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
+    # The side process the candidate tool protocol runs in sees neither of
+    # these directories: one holds the cases and the judges, the other the
+    # scored evidence. They exist before it starts so they can be covered.
+    episodes = run_dir / "episodes"
+    episodes.mkdir(parents=True, exist_ok=True)
+    harness = stage_tool_protocol(candidate, options, scratch, (source, episodes))
     private = scratch / "private-services"
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
@@ -328,13 +427,14 @@ def evaluate(candidate, target, run_dir):
                                            "ref_audio": str(model / "assets/HT_ref_audio.wav")},
                           "multivac_native_tools": subset == "tool_augmented"}
                 write(private / "model.json", config)
-                native_env = {**env, "MULTIVAC_NATIVE_TOOLS": "1" if subset == "tool_augmented" else "0"}
+                native_env = {**env, "MULTIVAC_NATIVE_TOOLS": "1" if subset == "tool_augmented" else "0",
+                              **tool_protocol_env(harness)}
                 argv = [options["native_python"], str(source / "services/native/server.py"), "--model", "minicpm",
                         "--config", str(private / "model.json"), "--output-root", str(run_dir / "native" / subset),
                         "--token-file", str(private / "native.key"), "--endpoint-file", str(endpoint), "--port", str(native_port)]
                 with service(argv, env=native_env, cwd=source, log=run_dir / (subset + ".native.log"),
                              health_url="http://127.0.0.1:%d/health" % native_port, token=native_key):
-                    cfg = {"output_root": str(run_dir / "episodes"), "auto_cleanup": True,
+                    cfg = {"output_root": str(episodes), "auto_cleanup": True,
                            "case_timeout_seconds": options["case_timeout_s"],
                            "text": {"base_url": gateway_url + "/v1", "api_key": {"env": "MULTIVAC_GATEWAY_TOKEN"},
                                     "model": os.environ["MULTIVAC_EVAL_TEXT_MODEL"]},
@@ -358,9 +458,16 @@ def evaluate(candidate, target, run_dir):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with phase(run_dir, "collect_results"):
-            metrics, rows = collect_results(run_dir / "episodes", cases, module.from_rice)
+            failures = candidate_failures(harness["errors"])
+            metrics, rows = collect_results(episodes, cases, module.from_rice, failures)
         write(run_dir / "per_case.json", rows)
         write(run_dir / "protocol_receipt.json", {"upstream": REVISION, "overlay": overlay,
+              "tool_protocol": {"interface_version": harness["interface_version"],
+                                "mount_mask_required": harness["require_mask"],
+                                "module_sha256": harness["module_sha256"],
+                                "from_candidate": harness["from_candidate"],
+                                "masked_paths": harness["mask_paths"],
+                                "failed_cases": sorted(failures)},
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
               "candidate_sha256": target["execution_context"]["candidate_sha256"], "split": target["split"],
               "counts": {s: sum(c["subset"] == s for c in cases) for s in options["subsets"]}})

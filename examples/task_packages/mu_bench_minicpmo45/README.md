@@ -64,8 +64,17 @@ statistically reliable gain; increase `final.repeats` for a substantive comparis
 ## Native tool interface: an explicit adaptation
 
 Upstream MiniCPM-o supports native Tool-Free audio. Tool-Augmented explicitly
-refuses its no-tool native interface. This package therefore provides the fixed
-`minicpmo-native-text-tool-v1` interface in `adapters/native_tools.py`:
+refuses its no-tool native interface. This package therefore provides the
+`minicpmo-native-text-tool-v1` interface in `adapters/native_tools.py`. Steps 1,
+2 and 4 below are the Agent's since 2026-11-25 -- the user opened the harness
+because a model that cannot be told about tools in a form it understands cannot
+use them -- and the Agent may change them only by submitting
+`harness/tool_protocol.py` beside its weights, three pure functions of the
+public conversation whose interface, bounds and isolation are frozen in
+[agent_tool_protocol.md](agent_tool_protocol.md). Steps 3 and 5,
+the session, the pacing, the audio and the scoring are fixed. The default
+implementation in `adapters/tool_protocol_default.py` is what the original arm
+runs, through the same loader and the same side process:
 
 1. Deliver only the benchmark's public tool contract and authored initial context.
 2. Parse complete `[[tool_call]]{"name":...,"arguments":...}[[/tool_call]]` frames
@@ -79,6 +88,17 @@ refuses its no-tool native interface. This package therefore provides the fixed
 The delimiters are ordinary text. The upstream duplex decoder uses
 `skip_special_tokens=True`, so a protocol depending on tokenizer-special markers
 could disappear before reaching the tool parser.
+
+The three functions run in a side process that receives the public system
+prompt, the tool schemas, the model's own output text and the environment's real
+tool results, and nothing else: no case, no goal, no expected action, no score.
+Measured, not asserted -- the same module reading a case file by absolute path
+gets `FileNotFoundError` with the case tree masked out of its mount namespace
+and the case JSON without it, so a host that cannot provide that namespace
+refuses the evaluation unless the run declares `require_mount_mask: false`,
+which the evaluator fingerprint carries. A module that fails at run time costs
+its case the score and keeps it in the denominator; a track in which every case
+fails that way is reported as a failed evaluation, not as a zero.
 
 `adapters/overlay.py` applies exact source-checked changes to a per-evaluation copy
 of the pinned upstream transport. It also lets the existing speech router use a

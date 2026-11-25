@@ -1,0 +1,77 @@
+"""The process the candidate tool protocol runs in. Fixed; not a candidate file.
+
+It is started by ``candidate_bridge`` with a scrubbed environment, a working
+directory holding nothing but the candidate module, and -- where the kernel
+allows it -- an empty tmpfs mounted over every directory that holds cases,
+judges or scores. It speaks one JSON object per line on stdin and stdout and
+imports exactly one file: the candidate module named on its command line.
+
+Nothing here reaches back into the evaluation. That is the point: the three
+functions are a pure function of the public conversation, so the process that
+runs them needs nothing else, and what it cannot reach it cannot report.
+"""
+import importlib.util
+import json
+import sys
+import traceback
+
+INTERFACE_VERSION = "mu-bench.tool-protocol.v1"
+FUNCTIONS = ("instructions", "parse", "format_result")
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location("mu_candidate_tool_protocol", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("candidate tool protocol module cannot be loaded")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    missing = [name for name in FUNCTIONS if not callable(getattr(module, name, None))]
+    if missing:
+        raise TypeError("candidate tool protocol is missing: " + ", ".join(missing))
+    return module
+
+
+def answer(stream, body):
+    stream.write(json.dumps(body, allow_nan=False) + "\n")
+    stream.flush()
+
+
+def serve(module, lines, out):
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        request = json.loads(line)
+        call = request.get("call")
+        if call == "shutdown":
+            return
+        try:
+            if call == "instructions":
+                value = module.instructions(request["system_prompt"], request["tools"])
+                answer(out, {"ok": True, "value": value})
+            elif call == "parse":
+                events, state = module.parse(request["delta_text"], request["state"])
+                answer(out, {"ok": True, "events": events, "state": state})
+            elif call == "format_result":
+                value = module.format_result(request["call_id"], request["result"],
+                                             request["is_error"])
+                answer(out, {"ok": True, "value": value})
+            else:
+                raise TypeError("unknown call: " + repr(call))
+        except BaseException:  # the candidate's failure is data, not this process's crash
+            answer(out, {"ok": False, "error": traceback.format_exc(limit=4)[-2000:]})
+
+
+def main(argv):
+    try:
+        module = load(argv[1])
+    except BaseException:
+        answer(sys.stdout, {"ready": False, "error": traceback.format_exc(limit=4)[-2000:]})
+        return 1
+    answer(sys.stdout, {"ready": True, "interface_version": INTERFACE_VERSION})
+    serve(module, sys.stdin, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

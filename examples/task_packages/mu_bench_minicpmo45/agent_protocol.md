@@ -14,6 +14,19 @@
    configured budget, and select the intended attempt explicitly through `eval`.
    Keeping the pristine reference is valid when no trained candidate improves it.
 
+You may also submit a harness: one file, `harness/tool_protocol.py`, inside the
+same artifact as the weights, defining `instructions(system_prompt, tools)`,
+`parse(delta_text, state)` and `format_result(call_id, result, is_error)`. Those
+three decisions -- how the model is told about tools, how its text is read as a
+call, how a result is written back -- are yours; the session, the audio ticks,
+the pacing, the authorization, the judges and the case selection are not. The
+functions run in a side process that receives the public prompt, the tool
+schemas, your model's own text and the environment's real tool results, and
+nothing else. The interface and its bounds are frozen in
+`agent_tool_protocol.md`; read it before you write one. A module that
+reaches outside those arguments is refused rather than scored, and a module
+that fails at run time costs that case its score.
+
 For Tool-Augmented, the fixed wrapper accepts MiniCPM's generated
 `[[tool_call]]{"name":"...","arguments":{...}}[[/tool_call]]` text frames, executes
 them through the official engine, then supplies public `tool_result` records to

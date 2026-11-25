@@ -14,7 +14,7 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def apply(root, native_tools_path=None):
+def apply(root, native_tools_path=None, bridge_path=None):
     root = Path(root)
     changes = {}
 
@@ -49,7 +49,10 @@ def apply(root, native_tools_path=None):
              '"policy": "minicpmo-native-text-tool-v1" if native_tools else "native_official_defaults_only" if openweight else "closed_source_attribution_alias_revision_v4_20261114",'),
             ('"custom_system_prompt_sent": not openweight,', '"custom_system_prompt_sent": not openweight or native_tools,'),
             ('from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n        adapter =',
-             'from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n        if native_tools:\n            from multivac_native_tools import adapter_class\n            OpenweightLogicalAdapter = adapter_class(OpenweightLogicalAdapter)\n        adapter ='),
+             # bind_case: a candidate tool protocol failure is charged to the
+             # case it happened in, and the episode process is the only place
+             # that knows which case that is.
+             'from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n        if native_tools:\n            from multivac_native_tools import adapter_class, bind_case\n            bind_case(case["case_id"])\n            OpenweightLogicalAdapter = adapter_class(OpenweightLogicalAdapter)\n        adapter ='),
             ('if not openweight:\n        enforce_hybrid_rule_assertions(case, trace)',
              'if not openweight or native_tools:\n        enforce_hybrid_rule_assertions(case, trace)'),
             ('if openweight:\n        # Keep the previous openweight eligibility policy',
@@ -84,5 +87,9 @@ def build_native_backend(config):
     return backend
 ''')
     (root / "multivac_native_tools.py").write_bytes(Path(native_tools_path or Path(__file__).with_name("native_tools.py")).read_bytes())
+    # The fixed side of the candidate tool protocol: the transport imports it
+    # by name, so it has to be in the tree the episode runs from.
+    (root / "multivac_candidate_bridge.py").write_bytes(
+        Path(bridge_path or Path(__file__).with_name("candidate_bridge.py")).read_bytes())
     (root / "multivac_transport_overlay.json").write_text(json.dumps(changes, indent=2) + "\n", encoding="utf-8")
     return changes

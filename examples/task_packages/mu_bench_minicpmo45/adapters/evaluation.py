@@ -12,6 +12,12 @@ from multivac_rsi.config_snapshot import thaw_json
 from multivac_rsi.artifacts import path_identity
 
 NAME = "mu_bench_minicpmo45"
+#: Frozen with ``agent_tool_protocol.md``. An attempt may submit this
+#: one file beside its weights; the three functions in it are the whole of the
+#: harness surface, and the interface version is in the protocol so a score
+#: measured against one version is never read as another's.
+TOOL_PROTOCOL_INTERFACE = "mu-bench.tool-protocol.v1"
+TOOL_PROTOCOL_PATH = "harness/tool_protocol.py"
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
 PACKAGE = Path(__file__).resolve().parents[1]
 
@@ -68,7 +74,7 @@ class MuBenchWeightsEvaluation:
                  tts_key_env="RSI_MUBENCH_TTS_TOKEN", asr_key_env="RSI_MUBENCH_ASR_TOKEN",
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
                  ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None,
-                 workers=1):
+                 workers=1, require_mount_mask=True):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -107,6 +113,15 @@ class MuBenchWeightsEvaluation:
         if type(workers) is not int or not 1 <= workers <= 16:
             raise ValueError("workers must be an integer from 1 to 16")
         self.workers = workers
+        # The candidate tool protocol's side process gets its own mount
+        # namespace with the case tree masked out. Without one, a hard-coded
+        # absolute path reads a case file -- measured, not assumed -- so the
+        # default is to refuse the evaluation rather than to measure a weaker
+        # isolation by accident. A host that cannot provide one says so here,
+        # and the fingerprint carries it.
+        if require_mount_mask is not True and require_mount_mask is not False:
+            raise ValueError("require_mount_mask is a boolean")
+        self.require_mount_mask = require_mount_mask
         self.base = self.root = self.fingerprint = None
         self.bound_reference = None
 
@@ -138,9 +153,13 @@ class MuBenchWeightsEvaluation:
         from .runner import validate_checkpoint, verify_cases
         validate_checkpoint(self.base)
         verify_cases(self.root, self.catalog["cases"])
+        # ``tool_protocol_default`` is the one asset an attempt may replace;
+        # the rest are the instruments, and they are pinned here so a changed
+        # instrument changes the fingerprint rather than the score.
         assets = {name: {"source": str(PACKAGE / "adapters" / (name + ".py")),
                          "sha256": identity(PACKAGE / "adapters" / (name + ".py"))}
-                  for name in ("runner", "overlay", "native_tools")}
+                  for name in ("runner", "overlay", "native_tools", "candidate_bridge",
+                               "candidate_sidecar", "tool_protocol_default")}
         assets["base"] = {"source": str(self.base), "sha256": identity(self.base)}
         tts = json.loads(Path(self.tts_endpoint).read_text(encoding="utf-8"))
         tts.pop("api_key_file", None)
@@ -155,6 +174,12 @@ class MuBenchWeightsEvaluation:
                     "asr_base_url": self.asr_base_url, "benchmark_root": self.benchmark_root,
                     "lease": self.lease, "timeout_s": self.timeout_s, "driver_transport": self.transport,
                     "tool_transport": "minicpmo-native-text-tool-v1",
+                    "candidate_surface": {"interface_version": TOOL_PROTOCOL_INTERFACE,
+                                          "path": TOOL_PROTOCOL_PATH,
+                                          "functions": ["instructions", "parse", "format_result"],
+                                          "require_mount_mask": self.require_mount_mask,
+                                          "isolation": "side process, scrubbed environment, "
+                                                       "mount-masked case tree"},
                     **protocol_extras(self.case_limits, self.workers)}
         self.fingerprint = NAME + "@sha256:" + hashlib.sha256(
             json.dumps(protocol, sort_keys=True).encode()).hexdigest()
@@ -167,7 +192,11 @@ class MuBenchWeightsEvaluation:
                                 "--target", "{target}", "--receipt", "{receipt}", "--run-dir", "{run_dir}"],
                     "timeout_s": self.timeout_s, "execution": execution,
                     "mu_bench": {**protocol, "base": "{asset:base}", "overlay": "{asset:overlay}",
-                                 "native_tools": "{asset:native_tools}"}}}
+                                 "native_tools": "{asset:native_tools}",
+                                 "candidate_bridge": "{asset:candidate_bridge}",
+                                 "candidate_sidecar": "{asset:candidate_sidecar}",
+                                 "tool_protocol_default": "{asset:tool_protocol_default}",
+                                 "require_mount_mask": self.require_mount_mask}}}
 
     def freeze(self, context):
         from multivac_rsi.heldout_guard import record_fingerprints
@@ -189,7 +218,9 @@ class MuBenchWeightsEvaluation:
         record_fingerprints(context.host.run_dir, held, source="mu-bench")
         return {"candidate_kind": "weights", "target_model": "MiniCPM-o-4.5",
                 "subsets": list(self.subsets), "upstream_commit": REVISION,
-                "tool_augmented_protocol": "minicpmo-native-text-tool-v1"}
+                "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
+                "candidate_harness_path": TOOL_PROTOCOL_PATH,
+                "tool_protocol_interface": TOOL_PROTOCOL_INTERFACE}
 
     def bind(self, context, registry, workspace):
         from multivac_rsi_evals_harness_support.leased_command import register_leased_command
