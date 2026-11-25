@@ -56,7 +56,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 330300,
+    "timeout_s": 287100,
     "session_id": "aisle-pka-self-weights-agent",
     "evidence": {
       "native_trace": "required",

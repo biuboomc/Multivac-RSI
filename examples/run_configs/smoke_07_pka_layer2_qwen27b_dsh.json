@@ -21,7 +21,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 63900,
+    "timeout_s": 108000,
     "session_id": "accept-07-pka-l1-agent",
     "evidence": {
       "native_trace": "required",
@@ -88,7 +88,7 @@
               },
               "driver_service": {
                 "options": {
-                  "ttl_s": 62100
+                  "ttl_s": 105300
                 }
               },
               "self_iteration": {
@@ -103,8 +103,8 @@
                       "max_attempts": 1
                     },
                     "budget": {
-                      "wall_s": 62100,
-                      "gpu_s": 186300,
+                      "wall_s": 105300,
+                      "gpu_s": 315900,
                       "lease_count": 40,
                       "max_concurrent_leases": 6,
                       "max_gpu_per_lease": 1,
@@ -140,12 +140,12 @@
           ],
           "layer_harness": "{config_dir}/../multilayer/layer/harness",
           "limits": {
-            "timeout_s": 63000,
+            "timeout_s": 106200,
             "stop_grace_s": 900
           },
           "budget": {
-            "wall_s": 62100,
-            "gpu_s": 186300,
+            "wall_s": 105300,
+            "gpu_s": 315900,
             "lease_count": 40,
             "max_concurrent_leases": 6,
             "max_gpu_per_lease": 1,
@@ -176,8 +176,8 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 63900,
-          "gpu_s": 255600,
+          "wall_s": 108000,
+          "gpu_s": 423900,
           "lease_count": 60,
           "max_concurrent_leases": 8,
           "max_gpu_per_lease": 1,
@@ -204,7 +204,7 @@
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,
-      "ttl_s": 63900,
+      "ttl_s": 108000,
       "ready_timeout_s": 7200,
       "cpu": 8,
       "mem_gb": 64,

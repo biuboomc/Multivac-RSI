@@ -82,6 +82,31 @@ def _held_out_wave_s(session) -> float:
     return float(max([*per_split.values(), session.get("session_timeout_s", 7200)]))
 
 
+def _finalization_calls(lower_options) -> int:
+    """How many evaluation calls this run's ending makes, from its declaration.
+
+    ``configured.py`` runs one ``submit_attempt`` per candidate per repeat
+    (``:1924``, the ``range(1, repeats + 1)`` over ``candidates``) and then one
+    per candidate per report target (``_report_targets``, ``:2133-2147``), so
+    the ending is ``len(candidates) x (repeats + len(report_targets))`` calls
+    and not the one wave this clause used to allow. For these rows that is
+    2 x (1 + 1) = 4: two candidates, the validation target, and the ``test``
+    report target.
+
+    Each call is counted as one wave. That holds while a held-out split has no
+    more instances than ``session.concurrency``, which is the case here -- the
+    validation split has two and ``test`` has one, measured on a real run,
+    since the instances live in the task image and cannot be counted from this
+    repository. A split that outgrew the concurrency would need its own
+    ``ceil`` here, and this comment is where to add it.
+    """
+    final = (lower_options.get("final") or {})
+    candidates = final.get("candidates") or ["selected"]
+    repeats = int(final.get("repeats", 1))
+    targets = dict(final.get("report_targets") or {})
+    return len(candidates) * (repeats + len(targets))
+
+
 def _rows():
     found = []
     for path in sorted(CONFIGS.glob("*.json")):
@@ -111,6 +136,7 @@ def _rows():
                 ((lower.get("driver_service") or {}).get("options") or {})["ttl_s"]),
             "evaluation_execution_s": float(lower_session["execution_timeout_s"]),
             "held_out_wave_s": _held_out_wave_s(lower_session),
+            "finalization_calls": _finalization_calls(lower_options),
         })
     return found
 
@@ -183,12 +209,19 @@ def test_the_evaluation_execution_window_holds_two_held_out_waves(row):
 
 
 @pytest.mark.parametrize("row", ROWS, ids=IDS)
-def test_the_child_session_ends_a_held_out_wave_before_its_own_wall(row):
-    """The clause pkasmoke08-20261123zb needed: room for the child's own ending."""
+def test_the_child_session_ends_its_whole_ending_before_its_own_wall(row):
+    """The clause pkasmoke08-20261123zb needed, for every call the ending makes.
+
+    The first version of this clause allowed one wave, and the ending declared
+    here is four evaluation calls (``_finalization_calls``): a single held-out
+    session that ran to its 14400 s deadline would have put ``held_out`` back
+    at null, which is the failure this branch exists to fix.
+    """
     margin = row["lower_wall_s"] - row["lower_session_s"]
-    needed = row["held_out_wave_s"] + RESULT_WRITE_S
+    needed = row["finalization_calls"] * row["held_out_wave_s"] + RESULT_WRITE_S
     assert margin >= needed, (
         "%s: the child's session ends %.0f s before its wall, and its ending needs %.0f s "
-        "(one held-out wave of %.0f s plus %.0f s to choose and write), so the final protocol "
-        "is cut off and held_out stays null"
-        % (row["name"], margin, needed, row["held_out_wave_s"], RESULT_WRITE_S))
+        "(%d evaluation calls of one %.0f s held-out wave each, plus %.0f s to choose and "
+        "write), so the final protocol is cut off and held_out stays null"
+        % (row["name"], margin, needed, row["finalization_calls"], row["held_out_wave_s"],
+           RESULT_WRITE_S))
