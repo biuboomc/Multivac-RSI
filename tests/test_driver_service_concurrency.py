@@ -650,3 +650,36 @@ def test_stopping_the_service_wakes_the_request_waiting_for_a_slot(gpu_host, mon
         hold.set()
         first.join(WAIT_S)
     assert not second_errors, second_errors
+
+
+def test_a_request_that_ends_in_an_error_leaves_no_slot_and_no_ref_held(gpu_host, monkeypatch):
+    """What the registry holds after an error, which nothing read until now.
+
+    The registration lives in a ``finally`` after the ``yield``, so the caller's
+    own error, the upstream's error and a stream dropped half-read all retire
+    the request -- by reasoning, and by a reviewer's own instrumented run. No
+    clause read it, and a slot held by a request that is already over is a
+    service that never admits again: at the default limit of 1 the next caller
+    waits for a slot nobody holds, with nothing to show why.
+    """
+    _, lease, spec, guard = service(gpu_host)
+    live = gpu_host.gateway._live[lease]
+    with pytest.raises(RuntimeError):
+        with guard.request():
+            raise RuntimeError('the caller gave up')
+    assert not live.service_inflight, 'the caller raised and the slot is still held'
+
+    driver = metered(gpu_host, spec, guard)
+
+    def fails(path, body=None):
+        raise OSError('the upstream went away')
+
+    monkeypatch.setattr(driver, '_send_request', fails)
+    with pytest.raises(OSError):
+        driver.forward_request(payload(1))
+    assert not live.service_inflight, 'the upstream raised and the slot is still held'
+    assert not gpu_host.budget._driver_refs, 'and the ledger ref gate is clear'
+
+    monkeypatch.setattr(driver, '_send_request', lambda path, body=None: dict(REPLY))
+    driver.forward_request(payload(2))
+    assert not live.service_inflight, 'and the service still admits and retires a request'
