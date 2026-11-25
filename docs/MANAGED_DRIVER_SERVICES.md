@@ -159,7 +159,15 @@ and are not raised by it — the serving library's own (`--max-num-seqs` for
 vLLM, `--max-running-requests` for SGLang: a server started with one running
 sequence stays serial whatever this says), and the token budget's, since
 requests whose bytes are identical are serialized on their shared ledger `ref`
-however high this is set. `python` is the interpreter inside the image the platform uses
+however high this is set. Of the two, only the first is something a shipped
+configuration has to be checked for, and today none of them trips it: of the 17
+examples that carry a `driver_service` block, 16 are `managed-vllm` and pin no
+`--max-num-seqs`, and the one that pins a running-sequence limit is an SGLang
+*configuration fragment*, not a run configuration. So raising this key on them
+takes effect without touching a second file — but the example above does pin
+`--max-num-seqs`, and a configuration copied from it would keep its server
+serial whatever this key says. Read your own `server_args` before you conclude
+that a raised limit did nothing. `python` is the interpreter inside the image the platform uses
 for its *own* probes (the process-identity observer and the bound probe); an
 implementation may or may not also start its server with it.
 
