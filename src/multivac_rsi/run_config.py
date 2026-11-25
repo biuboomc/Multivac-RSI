@@ -2677,9 +2677,42 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                         from multivac_rsi.agent_cpu import mark_failure_stage
                         raise mark_failure_stage(error, "configured_loop")
                 return inherited
+            def _retained_workspace():
+                """This run's workspace, read from the run directory.
+
+                Written when the worker lease was bound
+                (``control/agent_lease_ready.json``), so a replacement does not
+                need the lost worker to say where the run's own files are.
+                """
+                marker = (episode if episode is not None else config.run_dir / 'control') / 'agent_lease_ready.json'
+                recorded = json.loads(marker.read_text(encoding='utf-8')).get('workspace') or {}
+                retained = recorded.get('host_root')
+                if not retained:
+                    raise ValueError('this run recorded no retained workspace to bind a replacement to')
+                return Path(retained)
+
+            def _on_replacing(compute):
+                from multivac_rsi.compute.lease import Role
+                compute.prepare_workspace_restore(_retained_workspace(), Role(config.worker.get('role', 'agent')))
+
+            def _on_reacquired(compute, lease):
+                setup.rebind_worker(host, package, compute, lease)
+                host.trajectory_journal().append(
+                    'agent_worker_replaced', session_id=spec.session_id, lease_id=str(lease),
+                    workspace_retained=True,
+                    reason='the worker was lost before the session was staged')
+
+            # Only where a replacement can be made to mean the same run: the
+            # backend has to bind a fresh lease to the retained workspace, and
+            # the task setup has to say that lease is this run's. Otherwise
+            # agent_cpu refuses the replacement and records why.
+            replacement = ({'on_replacing': _on_replacing, 'on_reacquired': _on_reacquired}
+                           if callable(getattr(setup, 'rebind_worker', None))
+                           and backend.capabilities().retained_workspace_restore else {})
             try:
                 if resume is None:
-                    report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage, on_ready=on_ready)
+                    report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage,
+                                                   on_ready=on_ready, **replacement)
                 else:
                     host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
                     report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,

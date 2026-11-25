@@ -24,14 +24,17 @@ def compute_worker_engine_env(harness, env):
     return {**compute_worker_env(str(harness)), **dict(env)}
 
 
-def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,continuation=None):
+def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,
+                          on_reacquired=None, on_replacing=None, continuation=None):
     from multivac_rsi.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
         return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
+            on_reacquired=on_reacquired,on_replacing=on_replacing,
             continuation=continuation,credential_override=binding.credential)
 
 
-def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,continuation=None,credential_override=None):
+def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,
+                           on_reacquired=None,on_replacing=None,continuation=None,credential_override=None):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -84,6 +87,10 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             lease_role=lease_role, session_grace_s=spec.session_grace_s,
             session_inactivity_timeout_s=spec.session_inactivity_s or 0,
             inactivity_required=spec.inactivity_timeout_s is not None,
+            # A worker lost between the task setup and the session is replaced
+            # once, and only when these two say the run can take a fresh lease
+            # (agent_cpu._ReadyOnce).
+            on_reacquired=on_reacquired, on_replacing=on_replacing,
             **continuation_args,
             **worker["resources"],
         )

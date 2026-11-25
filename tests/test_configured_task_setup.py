@@ -327,6 +327,45 @@ def _bound(tmp_path, options):
     return config, package, setup, backend, stage, mount, compute
 
 
+def test_rebind_takes_only_the_workspace_this_run_already_bound(tmp_path, plugin):
+    """A replacement worker lease is this run's only if it kept this workspace.
+
+    Everything :meth:`bind_worker` did is a property of that one directory, and
+    it is a per-lease child of the run directory, so a replacement that resolved
+    to a different one would be a fresh, empty workspace. Re-seeding it would
+    throw away every candidate the run has produced, so this verifies and
+    refuses rather than binding anything again. acc11o-1124a (2026-11-25) is the
+    run that needs it: thirty completed attempts, then its worker was gone
+    before the session was staged.
+    """
+    config, package, setup, backend, stage, mount, compute = _bound(tmp_path, _options(tmp_path))
+    host = SimpleNamespace(run_dir=config.run_dir)
+    (mount / "solver.txt").write_text("the candidate this run produced")
+
+    assert setup.rebind_worker(host, package, compute, "replacement") == mount
+    # Verified, not re-seeded.
+    assert (mount / "solver.txt").read_text() == "the candidate this run produced"
+
+    elsewhere = config.run_dir / "another-child"
+    elsewhere.mkdir()
+    other = SimpleNamespace(host_mount_path=lambda lease: elsewhere,
+                            agent_mount_path=lambda lease: "/research/work")
+    with pytest.raises(ValueError, match="did not keep"):
+        setup.rebind_worker(host, package, other, "replacement")
+
+    taken = mount / "data/data.txt"
+    body = taken.read_bytes()
+    taken.unlink()
+    with pytest.raises(ValueError, match="is missing"):
+        setup.rebind_worker(host, package, compute, "replacement")
+    taken.write_bytes(body)
+
+    (stage / ".rsi/submission_workspace.json").write_text(
+        '{"workspace":"/different","path_mode":"workspace_relative"}')
+    with pytest.raises(ValueError, match="mapping differs"):
+        setup.rebind_worker(host, package, compute, "replacement")
+
+
 def test_restore_rebinds_retained_workspace_without_restaging(tmp_path, plugin):
     FakeEvaluation.supports_resume = True
     try:

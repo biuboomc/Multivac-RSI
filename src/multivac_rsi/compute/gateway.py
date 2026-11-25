@@ -2025,9 +2025,28 @@ class PolicyGateway:
         if any(resolved==path or path in resolved.parents for path in self._protected_host_paths):
             raise LeaseRejected('retained workspace overlaps protected Host state','authz')
         with self._lock:
-            if any(live.rec.spec.role in {Role.AGENT,Role.WORKER} and live.rec.state is not LeaseState.RELEASED for live in self._live.values()):
+            if any(live.rec.spec.role in {Role.AGENT,Role.WORKER} and not self._runtime_lease_is_over(live)
+                   for live in self._live.values()):
                 raise LeaseRejected('a runtime lease is already owned by this controller','policy')
             method(resolved,role)
+
+    def _runtime_lease_is_over(self, live: _Live) -> bool:
+        """Whether this runtime lease can no longer reach its unit.
+
+        What the restore check is actually about: nothing may still be able to
+        write into the workspace a replacement is about to be bound to.
+        RELEASED is the ordinary way for that to be true. A lease that ended in
+        another terminal state has had its unit destroyed as well -- ``_fail``
+        and ``release`` both destroy it -- but only a release the scheduler
+        confirmed proves the unit is gone, and `release` leaves a lease that
+        failed in FAILED rather than RELEASED, so "not RELEASED" refused exactly
+        the case a replacement is for: the unit went away and the gateway failed
+        the lease (:func:`multivac_rsi.agent_cpu._mark_worker_lost`). An
+        unconfirmed release stays refused: that unit may still be running.
+        """
+        if live.rec.state is LeaseState.RELEASED:
+            return True
+        return bool(live.rec.state.terminal) and str(live.release_state or "") in self.CONFIRMED_RELEASE
 
     def host_mount_path(self, lid: LeaseId, requester: Requester = Requester.HOST) -> Path:
         """Expose an exact lease child mount only to trusted Host adapters."""

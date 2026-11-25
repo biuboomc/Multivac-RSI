@@ -966,11 +966,23 @@ class _ReadyOnce:
     not spend over.
     """
 
-    def __init__(self, on_ready, on_reacquired):
+    def __init__(self, on_ready, on_reacquired, on_replacing=None):
         self._on_ready = on_ready
         self._on_reacquired = on_reacquired
+        self._on_replacing = on_replacing
         self.calls = 0
         self.inherited = None
+
+    def replacing(self, compute: Any) -> None:
+        """Let the caller prepare for a fresh lease, before one is requested.
+
+        ``prepare_workspace_restore`` is the reason this point exists: it binds
+        the *next* runtime lease to a retained workspace, and the gateway
+        refuses it while a runtime lease is still owned, so it belongs between
+        the release of the lost lease and the request for its replacement.
+        """
+        if self._on_replacing is not None:
+            self._on_replacing(compute)
 
     @property
     def hook(self):
@@ -1002,7 +1014,8 @@ class _ReadyOnce:
         return self.inherited
 
 
-def _note_worker_not_replaced(compute: Any, error: BaseException) -> None:
+def _note_worker_not_replaced(compute: Any, error: BaseException, *,
+                              because: BaseException | None = None) -> None:
     """Say why a lost worker was *not* replaced, where the replacements are counted.
 
     A refusal that is not written down is indistinguishable from the defect it
@@ -1014,11 +1027,13 @@ def _note_worker_not_replaced(compute: Any, error: BaseException) -> None:
         return
     from multivac_rsi.budget import LedgerKind
     failed = getattr(error, "rsi_worker_lost_lease", None)
+    why = ("the task setup bound this lease and the caller gave no re-binding"
+           if because is None else "the caller could not prepare a fresh lease for this run")
     ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
-                  note="worker lost before the session was staged and not replaced: "
-                       "the task setup bound this lease and the caller gave no re-binding",
+                  note="worker lost before the session was staged and not replaced: " + why,
                   data={"operation": "lost_worker_not_replaced", "failed_lease": failed,
-                        "stage": worker_lost(error), "error_type": type(error).__name__})
+                        "stage": worker_lost(error), "error_type": type(error).__name__,
+                        "unprepared_type": None if because is None else type(because).__name__})
 
 
 def _note_lost_worker(compute: Any, error: BaseException, *, attempt: int, attempts: int,
@@ -1057,7 +1072,8 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     again.
     """
     stage = _Stage()
-    ready = _ReadyOnce(options.pop("on_ready", None), options.pop("on_reacquired", None))
+    ready = _ReadyOnce(options.pop("on_ready", None), options.pop("on_reacquired", None),
+                       options.pop("on_replacing", None))
     attempts = 1 + LOST_WORKER_RELEASE_RETRIES
     for attempt in range(1, attempts + 1):
         try:
@@ -1076,6 +1092,15 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
             if not ready.replaceable:
                 _note_worker_not_replaced(compute, error)
                 raise
+            try:
+                ready.replacing(compute)
+            except Exception as unprepared:
+                # The caller cannot make a fresh lease usable for this run --
+                # a backend that does not retain workspaces, or a run whose
+                # retained one is not on record. Raising the original failure is
+                # the honest ending; this one says why there was no second try.
+                _note_worker_not_replaced(compute, error, because=unprepared)
+                raise error from unprepared
             _note_lost_worker(compute, error, attempt=attempt, attempts=attempts,
                               role=options.get("lease_role", Role.WORKER))
     # Unreachable while the fence and the clause above agree: the last attempt

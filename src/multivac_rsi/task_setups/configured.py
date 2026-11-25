@@ -1399,6 +1399,35 @@ class ConfiguredTaskSetup:
                 raise ValueError("retained research workspace is missing " + rel)
         self._bind_evaluation(host, package, mount, resume=True)
 
+    def rebind_worker(self, host, package, compute, lease):
+        """Bind this run to a replacement worker lease that kept its workspace.
+
+        Everything :meth:`bind_worker` did is a property of the submission
+        workspace -- the seeds, the writable surfaces, the evaluation's workroot
+        -- and that workspace is a per-lease child of the run directory
+        (``PolicyGateway.host_mount_path``: "an exact lease child mount"). So a
+        replacement is only usable when the backend bound it to the same
+        directory (``prepare_workspace_restore``), and this verifies that rather
+        than doing any of the binding again: re-seeding would throw away every
+        candidate the run has already produced in there.
+
+        Refuses a mount that is not this run's, and a workspace that no longer
+        carries what was seeded into it. Finishing a run against an empty
+        workspace would report a candidate chosen from nothing.
+        """
+        from multivac_rsi.task_setups.submission_workspace import resolve_submission_workspace
+        mount, public = resolve_submission_workspace(host, compute, lease)
+        if self.workspace is None or Path(mount).resolve() != Path(self.workspace).resolve():
+            raise ValueError("replacement worker did not keep this run's submission workspace")
+        mapping = json.loads((host.run_dir / "agent_stage/.rsi/submission_workspace.json")
+                             .read_text(encoding="utf-8"))
+        if mapping.get("workspace") != public or mapping.get("path_mode") != "workspace_relative":
+            raise ValueError("replacement worker's submission workspace mapping differs")
+        for rel in [seed["to"] for seed in self.workspace_config.get("seed", ())] + [rel for rel, _ in self.writable]:
+            if (mount / rel).is_symlink() or not (mount / rel).exists():
+                raise ValueError("this run's submission workspace is missing " + rel)
+        return mount
+
     def bind_worker(self, host, package, compute, lease):
         from multivac_rsi.artifacts import path_identity
         from multivac_rsi.task_setups.submission_workspace import resolve_submission_workspace, publish_submission_workspace
