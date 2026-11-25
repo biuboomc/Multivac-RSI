@@ -267,7 +267,7 @@ class TrainingAction:
                 'data_filter':state.get('data_length_filter'),
                 # Which of this job's outputs the weight budget released, so a
                 # restored run's journal says it and train.status can be asked.
-                'outputs_given_up':tuple(snapshot.get('outputs_given_up') or ()),
+                'outputs_given_up':tuple(snapshot.get('outputs_given_up') or ()),  # the entry's own copy
                 'future':future,'request':payload['request']}
         for entry in restored.values():
             base=entry['request'].get('base_job_id')

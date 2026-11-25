@@ -1153,6 +1153,28 @@ def test_a_retained_output_that_nobody_released_still_refuses_the_restore(method
         resumed.close()
 
 
+def test_a_terminal_snapshot_survives_the_round_trip_it_is_compared_through(method_task):
+    """``repair_terminal_state`` compares the snapshot with a freeze/thaw of itself.
+
+    So every field of it has to be JSON-native. Measured: the released-output
+    field as a tuple came back a list, and nine tests across four files failed
+    with "retained sealed operation changed before repair" -- a sealed repair
+    refusing every interrupted terminal state. Nothing in the snapshot's own
+    tests looked at the round trip, which is why a targeted set missed it.
+    """
+    from multivac_rsi.config_snapshot import freeze_json, thaw_json
+    host, model, _bundle, cfg = method_task
+    action = _action(host, model, cfg)
+    _real_rounds(host, action, 3)
+    snapshots = action.evidence.terminal_snapshots(
+        artifacts=host.artifacts, ledger=host.ledger,
+        given_up=type(action).released_outputs(action.evidence.root))
+    assert len(snapshots) == 3
+    for snapshot in snapshots:
+        assert thaw_json(freeze_json(snapshot)) == snapshot
+    assert any(snapshot["outputs_given_up"] for snapshot in snapshots)
+
+
 def test_a_released_id_does_not_excuse_an_output_whose_bytes_differ(method_task):
     """The ledger excuses "gone", never "different".
 

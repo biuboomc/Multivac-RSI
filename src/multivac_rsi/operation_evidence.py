@@ -196,8 +196,12 @@ class OperationEvidence:
                 raise ValueError('operation lease binding retains unresolved release receipts')
             if any(receipt['lease'] not in leases or leases[receipt['lease']]!=receipt['role'] for receipt in result['resource_receipts']):
                 raise ValueError('terminal receipt differs from operation lease binding')
+        # A list, not a tuple: ``operation_record.repair_terminal_state``
+        # compares this snapshot with a ``freeze_json``/``thaw_json`` round trip
+        # of itself, and a tuple comes back a list -- which made every sealed
+        # repair refuse with "retained sealed operation changed before repair".
         return {'manifest':manifest,'terminal':body,'state':{**result,'terminal_sha256':sha},
-                'retained_state':state,'outputs_given_up':tuple(released)}
+                'retained_state':state,'outputs_given_up':released}
 
     def state_inventory(self):
         """Bounded read-only state enumeration; never interpret a folder as a job."""
