@@ -20,7 +20,7 @@ from multivac_rsi.storage import StorageGuard
 from multivac_rsi.task_actions import TaskActionError
 from multivac_rsi.spec import BudgetSpec
 from multivac_rsi.task_package import _budget_summary
-from test_python_method_training import method_task  # noqa: F401  (a real training round)
+from test_python_method_training import METHOD, method_task  # noqa: F401  (a real training round)
 
 
 def _adapter(directory: Path, *, size: int = 4096) -> Path:
@@ -987,3 +987,374 @@ def test_a_run_may_not_be_configured_to_keep_an_unbounded_number(tmp_path):
     BudgetSpec(wall_s=60, max_concurrent_weight_sets=PLATFORM_MAX_CONCURRENT_WEIGHT_SETS)
     with pytest.raises(ValueError, match="must be at most 16"):
         BudgetSpec(wall_s=60, max_concurrent_weight_sets=1000000)
+
+# ------------------------------- a resume of a run that used the budget
+
+#: ``method_task``'s own entrypoint asserts the base is the fixture's first
+#: model, which a chained round's input is not. This one trains from whatever
+#: model it is given, which is what model evolution does.
+ANY_MODEL = METHOD.replace(
+    "assert (model/'model.safetensors').read_bytes()==b'initial'\n", "")
+
+
+def _action(host, model, cfg, *, evolution=False):
+    from multivac_rsi.training import TrainingRecipePolicy
+    from multivac_rsi.training_action import TrainingAction
+    from multivac_rsi.training_runtime import training_adapter_from_config
+    action = TrainingAction(
+        adapter=training_adapter_from_config(cfg), service=host.agent_context().train,
+        artifacts=host.artifacts, model=model,
+        policy=TrainingRecipePolicy({"steps": 1}, ("/steps",)), workroot=host.workspace,
+        data_roots=("methods",), run_dir=host.run_dir / "control/training",
+        journal=host.trajectory_journal(), startup_authority={"fixture": "method"},
+        allow_model_evolution=evolution)
+    host.bind_training_action(action)
+    return action
+
+
+def _restored(host, model, cfg, **extra):
+    """What a resume builds: the same action over the same run, restoring."""
+    from multivac_rsi.training import TrainingRecipePolicy
+    from multivac_rsi.training_action import TrainingAction
+    from multivac_rsi.training_runtime import training_adapter_from_config
+    action = TrainingAction(
+        adapter=training_adapter_from_config(cfg), service=host.agent_context().train,
+        artifacts=host.artifacts, model=model,
+        policy=TrainingRecipePolicy({"steps": 1}, ("/steps",)), workroot=host.workspace,
+        data_roots=("methods",), run_dir=host.run_dir / "control/training",
+        journal=host.trajectory_journal(), startup_authority={"fixture": "method"},
+        restore_terminal=True, ledger=host.ledger, **extra)
+    host.bind_training_action(action)
+    return action
+
+
+def _real_rounds(host, action, count, *, limit=3, chain=False):
+    """``count`` real training rounds with the real guard at the gate.
+
+    The guard is checked before each submission because that is where the
+    platform checks it (``StorageGuard.check('train.submit')``, bound in
+    run_config), so what the budget releases here is what it releases in a run.
+    """
+    journal = Journal()
+    guard = _guard(host.run_dir, journal, limit=limit)
+    request = host.workspace / "request.json"
+    previous = None
+    for index in range(1, count + 1):
+        guard.check("train.submit")
+        body = {"data_path": "methods/one", "changes": {"/steps": index}}
+        if chain and previous is not None:
+            body["base_job_id"] = previous
+        request.write_text(json.dumps(body), encoding="utf-8")
+        job = "r%d" % index
+        action.submit({"path": "request.json", "request_id": job})
+        assert action.call("wait", {"job_id": job, "timeout_s": 120})["state"] == "completed", job
+        previous = job
+    return journal, guard
+
+
+def test_a_run_that_used_the_weight_budget_can_be_resumed_and_trains_again(method_task):
+    """The end to end of it: five real rounds at the default, then a real resume.
+
+    Measured before this, with the one-word fix to ``candidate_for_job`` in
+    place: the resume did not reach that refusal at all. ``restore_terminal``
+    re-resolves every retained terminal job's declared outputs
+    (``operation_evidence._terminal_snapshot``), so the first candidate the
+    budget had released raised ``KeyError: unknown artifact art-...`` and the
+    run could not rebuild its training action. Any run that used this budget --
+    at the default ceiling a thirty-round run releases twenty-eight
+    candidates -- failed its first resume.
+    """
+    from multivac_rsi.host import Host
+    from multivac_rsi.storage import evicted_artifacts
+    host, model, _bundle, cfg = method_task
+    action = _action(host, model, cfg)
+    journal, _guard_used = _real_rounds(host, action, 5)
+    released = sorted(evicted_artifacts(host.run_dir))
+    assert len(released) == 3, released
+    assert [row["event"] for row in journal.rows] == ["weight_set_evicted"] * 3
+    assert weight_sets.census(host.run_dir).count == 3
+
+    task, backend, run_dir = host.task, host.backend, host.run_dir
+    host.close()
+    resumed = Host.create(task, backend, run_dir, resume=True)
+    try:
+        back = _restored(resumed, model, cfg)
+        resumed.bind_training_action(back)
+        # Every round is back, with the released ones named as released.
+        assert sorted(back._jobs) == ["r1", "r2", "r3", "r4", "r5"]
+        gone = {job: list(entry["outputs_given_up"]) for job, entry in back._jobs.items()}
+        assert sorted(one for ids in gone.values() for one in ids) == released
+        rows = [json.loads(line) for line in (run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+        restored_rows = [row for row in rows if row["event"] == "training_restored"]
+        assert len(restored_rows) == 5
+        # The journal drops an empty field, so the two rounds whose outputs it
+        # still holds say nothing rather than saying "nothing".
+        assert sorted(one for row in restored_rows
+                      for one in row.get("outputs_given_up", ())) == released
+        assert sum("outputs_given_up" in row for row in restored_rows) == 3
+        # The released generations are refused by name; the ones it kept resolve.
+        for job in ("r1", "r2", "r3"):
+            with pytest.raises(TaskActionError, match="weight retention budget"):
+                back.candidate_for_job(job)
+        assert resumed.artifacts.resolve(back.candidate_for_job("r5").artifacts[0]).is_dir()
+        # And the run goes on training, which is the point of resuming it.
+        _real_rounds(resumed, back, 1)
+        assert back.call("status", {"job_id": "r1"})["state"] == "completed"
+    finally:
+        resumed.close()
+
+
+def test_a_chained_submission_naming_a_released_generation_is_refused_by_name(method_task):
+    """``base_job_id`` through the resolver, not around it.
+
+    Measured before this: ``submit`` read ``previous['candidate']`` directly, so
+    the Agent chaining from a generation the budget had released got a bare
+    FileNotFoundError carrying a Host absolute path and no mention of the
+    budget -- the very thing the named refusal replaced one call away. Four of
+    the five weights configurations set ``allow_model_evolution``.
+    """
+    host, model, bundle, cfg = method_task
+    (bundle / "run.py").write_text(ANY_MODEL, encoding="utf-8")
+    action = _action(host, model, cfg, evolution=True)
+    _real_rounds(host, action, 3, chain=True)
+    released = sorted(__import__("multivac_rsi.storage", fromlist=["x"]).evicted_artifacts(host.run_dir))
+    assert released, "the budget released nothing, so this measures nothing"
+    (host.workspace / "request.json").write_text(json.dumps(
+        {"data_path": "methods/one", "changes": {"/steps": 9}, "base_job_id": "r1"}), encoding="utf-8")
+    with pytest.raises(TaskActionError) as refused:
+        action.submit({"path": "request.json", "request_id": "chained"})
+    message = str(refused.value)
+    assert "weight retention budget" in message and "max_concurrent_weight_sets" in message
+    assert str(host.run_dir) not in message and "/tmp" not in message
+
+
+def test_a_retained_output_that_nobody_released_still_refuses_the_restore(method_task):
+    """The budget's ledger is the proof; without it a missing output is damage."""
+    from multivac_rsi.host import Host
+    host, model, _bundle, cfg = method_task
+    action = _action(host, model, cfg)
+    _real_rounds(host, action, 2)
+    kept = action.candidate_for_job("r2").artifacts[0]
+    from multivac_rsi.artifacts import remove_tree
+    remove_tree(host.artifacts.resolve(kept))
+    task, backend, run_dir = host.task, host.backend, host.run_dir
+    host.close()
+    resumed = Host.create(task, backend, run_dir, resume=True)
+    try:
+        with pytest.raises(KeyError, match=kept.id):
+            type(action)(adapter=action.adapter, service=resumed.agent_context().train,
+                         artifacts=resumed.artifacts, model=model, policy=action.policy,
+                         workroot=resumed.workspace, data_roots=("methods",),
+                         run_dir=resumed.run_dir / "control/training",
+                         journal=resumed.trajectory_journal(),
+                         startup_authority={"fixture": "method"}, restore_terminal=True,
+                         ledger=resumed.ledger)
+    finally:
+        resumed.close()
+
+
+def test_a_released_id_does_not_excuse_an_output_whose_bytes_differ(method_task):
+    """The ledger excuses "gone", never "different".
+
+    A run could otherwise license tampering by naming the id in its own record:
+    the digest check is what this snapshot exists for, so only KeyError and
+    FileNotFoundError -- the two ways "not on disk" arrives, from a store that
+    never resolved the id and from one that had -- are answered by the ledger.
+    """
+    from multivac_rsi.host import Host
+    from multivac_rsi.storage import EVICTION_RECORD
+    host, model, _bundle, cfg = method_task
+    action = _action(host, model, cfg)
+    _real_rounds(host, action, 2)
+    kept = action.candidate_for_job("r2").artifacts[0]
+    inside = host.artifacts.resolve(kept)
+    # On disk, named in the ledger, and not what the seal says it is.
+    (inside / "model.safetensors").write_text("tampered", encoding="utf-8")
+    with (host.run_dir / EVICTION_RECORD).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"schema_version": "multivac_rsi.weight_eviction.v1",
+                                 "paths": ["artifacts/%s/output" % kept.id],
+                                 "artifacts": [kept.id], "frees_bytes": 1, "took_s": 0.0}) + "\n")
+    task, backend, run_dir = host.task, host.backend, host.run_dir
+    host.close()
+    resumed = Host.create(task, backend, run_dir, resume=True)
+    try:
+        with pytest.raises(ValueError, match="hash mismatch"):
+            _restored(resumed, model, cfg)
+    finally:
+        resumed.close()
+
+
+def test_the_tracked_restore_reads_the_same_ledger(method_task):
+    """``prepare_running_restore`` is the second door into the same check.
+
+    A tracked resume (``restore_running``) validates its retained terminal jobs
+    through the same ``terminal_snapshots``, so it meets the released candidate
+    on the same line; this calls it directly on a run whose budget released
+    three of five rounds.
+    """
+    from multivac_rsi.host import Host
+    from multivac_rsi.storage import evicted_artifacts
+    from multivac_rsi.training_action import TrainingAction
+    host, model, cfg = method_task[0], method_task[1], method_task[3]
+    action = _action(host, model, cfg)
+    _real_rounds(host, action, 5)
+    assert len(evicted_artifacts(host.run_dir)) == 3
+    task, backend, run_dir = host.task, host.backend, host.run_dir
+    host.close()
+    resumed = Host.create(task, backend, run_dir, resume=True)
+    try:
+        jobs, active = TrainingAction.prepare_running_restore(
+            evidence=action.evidence, adapter=action.adapter, policy=action.policy,
+            model=model, artifacts=resumed.artifacts, fixed_inputs={}, data_roots=action.data_roots,
+            allow_model_evolution=False, ledger=resumed.ledger,
+            retention_journal=resumed.gateway.retention_journal)
+        assert sorted(jobs) == ["r1", "r2", "r3", "r4", "r5"] and active == []
+        assert sorted(one for entry in jobs.values() for one in entry["outputs_given_up"]) == \
+            sorted(evicted_artifacts(run_dir))
+    finally:
+        resumed.close()
+
+
+def test_a_running_jobs_collected_output_is_claimed_by_nothing_and_kept(tmp_path):
+    """Why the collection snapshot cannot meet the same wall.
+
+    ``active_snapshot`` resolves a running job's collected outputs too. The
+    budget cannot have released one: a job that has not reached a terminal
+    state publishes no candidate into ``state.json``, so nothing claims its
+    output and an unclaimed set is never given up -- and once the job is
+    running with a candidate recorded, ``unfinished_training`` holds every
+    artifact it names.
+    """
+    _adapter(tmp_path / "artifacts/art-collected001/output")
+    _training_job(tmp_path, "round-1", state="running", inputs=("art-0000000000ba",), outputs=())
+    one = weight_sets.census(tmp_path).sets[0]
+    assert one.claimed_by == ("none",) and one.protected == ("unclaimed",)
+    assert weight_sets.census(tmp_path).evictable == []
+
+
+# ------------------------------- the reference arm shares the base it came from
+
+
+def test_the_reference_arm_and_the_training_base_are_one_set_through_the_store(tmp_path):
+    """Every weights configuration declares one, and it is the base's own bytes.
+
+    ``references: {"pristine_model": {"from": "source:model"}}`` is frozen into
+    ``heval/frozen_candidates/reference-pristine_model/``, which this census
+    scans. Measured on the real shape: with an ``artifact_object_store`` both
+    snapshots are hard links to one payload -- one inode, one set -- and a run
+    trains thirty rounds of thirty at the default ceiling. Without a store they
+    are two sets and the second submission is refused, which is what every
+    weights run on disk before a read-only tree could be adopted into the store
+    actually held: two 51.77 GiB copies of one 27B base.
+    """
+    from multivac_rsi import artifacts as store_module
+    from multivac_rsi.adapters import ArtifactStoreAdapter
+    from multivac_rsi.artifacts import ArtifactStore, CANDIDATE_SNAPSHOT_EXCLUDES, ObjectStore, link_or_copy_tree
+
+    def arm(label, *, with_store, limit, rounds):
+        run = tmp_path / label / "run"
+        run.mkdir(parents=True)
+        source = tmp_path / label / "asset/models--Fixture--27B"
+        _base(source, size=4096)
+        store = ObjectStore(tmp_path / label / "objects") if with_store else None
+        previous = store_module._OBJECT_STORE
+        store_module._OBJECT_STORE = store
+        try:
+            shop = ArtifactStore(run / "artifacts", object_store=store)
+            # The training side: operation_startup's own call.
+            base = shop.add_path(source)
+            # The reference arm: eval_broker.bind_reference's own call, then the
+            # frozen copy the Broker links beside it.
+            frozen = ArtifactStoreAdapter(shop).freeze(source, metadata={
+                "reference_id": "pristine_model", "source_root": str(source.parent),
+                "snapshot_excludes": CANDIDATE_SNAPSHOT_EXCLUDES})
+            reference = run / "artifacts" / frozen["artifact"]["id"] / frozen["artifact"]["name"]
+            link_or_copy_tree(reference, run / "heval/frozen_candidates/reference-pristine_model"
+                              / frozen["artifact"]["name"])
+            assert base.sha256 == frozen["artifact"]["sha256"]
+        finally:
+            store_module._OBJECT_STORE = previous
+        sets = weight_sets.census(run).count
+        journal = Journal()
+        guard = _guard(run, journal, limit=limit)
+        admitted = 0
+        for index in range(1, rounds + 1):
+            try:
+                guard.check("train.submit")
+            except TaskActionError:
+                break
+            admitted += 1
+            artifact = _round(run, index, score=0.1 * index, created=1000.0 + index,
+                              model=base.id, model_name=source.name)
+            attempt = "eval-%d" % index
+            _link_into(run / ("artifacts/%s/output" % artifact),
+                       run / ("heval/frozen_candidates/%s/output" % attempt))
+            _broker(run, scores={"eval-%d" % k: 0.1 * k for k in range(1, index + 1)})
+        return sets, admitted, weight_sets.census(run).count
+
+    # One set for the two snapshots, and the run trains to the end at three.
+    assert arm("shared", with_store=True, limit=3, rounds=30) == (1, 30, 3)
+    # Without a store they are two, and three is a wall at the second round.
+    two, admitted, _held = arm("private", with_store=False, limit=3, rounds=30)
+    assert (two, admitted) == (2, 1)
+    # Such a run needs four, which is the shape to declare when there is no store.
+    assert arm("private-four", with_store=False, limit=4, rounds=30)[1] == 30
+
+# ------------------------------- the top run's own start gate
+
+
+def test_a_training_configuration_below_the_working_set_is_refused_when_checked(monkeypatch):
+    """A real weights configuration, with only its ceiling tightened.
+
+    Measured before this: ``max_concurrent_weight_sets`` of 1 and of 2 both
+    loaded and checked clean, and the run then refused its *second*
+    ``train.submit`` hours in, with no number in the refusal -- the same wall
+    this budget refuses a child at its start for. ``spec.py`` only bounded the
+    field above (sixteen) and below (positive).
+    """
+    import os
+    from multivac_rsi.child_runs import merge_overlay
+    from multivac_rsi.run_config import RunConfig
+    from site_examples import site_patch
+    source = Path(__file__).resolve().parent.parent / "examples/run_configs/aisle_color_001_self_weights.json"
+    raw = json.loads(source.read_text(encoding="utf-8"))
+    key = (raw["agent"].get("driver") or {}).get("api_key_env")
+    if key:
+        monkeypatch.setenv(key, "driver-key-for-the-check")
+    patch = site_patch(source) or {}
+
+    def checked(sets):
+        extra = {"task_setup": {"options": {"overrides": {"budget": {"max_concurrent_weight_sets": sets}}}}}
+        overlay = merge_overlay(patch, extra) if patch else extra
+        config = RunConfig.load(source, overlay=[overlay])
+        assert config.training, "this example must declare training for the gate to apply"
+        return config.check()
+
+    for sets in (1, 2):
+        with pytest.raises(ValueError, match="no working set") as refused:
+            checked(sets)
+        assert "declares at least %d" % weight_sets.WEIGHT_WORKING_SET in str(refused.value)
+    # The working set itself, and more, are fine.
+    checked(weight_sets.WEIGHT_WORKING_SET)
+    checked(weight_sets.WEIGHT_WORKING_SET + 1)
+
+
+def test_the_refusal_at_the_gate_names_the_number_to_declare(tmp_path):
+    """The run that is already past its configuration gets the number too."""
+    _adapter(tmp_path / "heval/frozen_candidates/eval-1/output")
+    _adapter(tmp_path / "heval/frozen_candidates/eval-2/output")
+    _broker(tmp_path, scores={"eval-1": 0.1, "eval-2": 0.9}, selected_attempt_id="eval-2")
+    journal = Journal()
+    with pytest.raises(TaskActionError) as refused:
+        _guard(tmp_path, journal, limit=1).check("train.submit")
+    message = str(refused.value)
+    assert "max_concurrent_weight_sets %d" % weight_sets.WEIGHT_WORKING_SET in message
+    # At or above the working set there is nothing to advise: the same refusal,
+    # from a run holding three sets every one of which the Broker keeps.
+    _adapter(tmp_path / "heval/frozen_candidates/reference-pristine/output")
+    _broker(tmp_path, scores={"eval-1": 0.1, "eval-2": 0.9}, selected_attempt_id="eval-1",
+            references={"eval-2": {}})
+    assert weight_sets.census(tmp_path).count == 3 and weight_sets.census(tmp_path).evictable == []
+    with pytest.raises(TaskActionError) as high:
+        _guard(tmp_path, journal, limit=3).check("train.submit")
+    assert "declares max_concurrent_weight_sets" not in str(high.value)

@@ -794,9 +794,16 @@ class ChildRunService:
             return budget
         ceiling = int(ceiling)
         mine = Path(child_run_dir).resolve() if child_run_dir is not None else None
+        # Any path inside this child, not all of them: one set is one inode,
+        # and the object store hard-links a payload into whichever run asks for
+        # it, so a single set is routinely reachable from both sides of this
+        # line. Requiring every path to be inside the child charged such a set
+        # to the parent although nothing else holds it -- at the default
+        # ceiling, one shared adapter was enough to refuse the child at its
+        # start while the disk held one set in all.
         held = sum(1 for one in weight_sets.census(self.host.run_dir).sets
                    if mine is None
-                   or not all(path == mine or mine in path.parents for path in one.paths))
+                   or not any(path == mine or mine in path.parents for path in one.paths))
         bound = ceiling - held
         asked = budget.get("max_concurrent_weight_sets")
         own = int(asked) if type(asked) is int else ceiling

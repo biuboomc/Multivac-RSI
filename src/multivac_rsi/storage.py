@@ -270,10 +270,20 @@ class StorageGuard:
         if children:
             extra = ("; %d of them belong to child runs, which give up their own products"
                      % children)
+        from multivac_rsi.weight_sets import WEIGHT_WORKING_SET
+        # The number to declare, in the refusal itself: a run whose ceiling is
+        # below the working set cannot train at all, and the operator reading
+        # this at hour three should not have to derive that.
+        advice = ""
+        if limit < WEIGHT_WORKING_SET:
+            advice = ("; a run that trains needs %d at once -- the base it adopted, the current "
+                      "best candidate and the newest one -- so this configuration declares "
+                      "max_concurrent_weight_sets %d" % (WEIGHT_WORKING_SET, WEIGHT_WORKING_SET))
         raise TaskActionError(
             "weight retention budget reached: this run keeps %d weight sets on disk and its "
-            "budget allows %d at once, and none of the rest may be given up%s%s; research "
-            "submissions are refused" % (census.count, limit, ": " + held if held else "", extra))
+            "budget allows %d at once, and none of the rest may be given up%s%s%s; research "
+            "submissions are refused"
+            % (census.count, limit, ": " + held if held else "", extra, advice))
 
     def _refuse_eviction(self, path) -> str | None:
         """Why this path may not be removed, or ``None`` when it may be.

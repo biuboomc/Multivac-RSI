@@ -99,15 +99,28 @@ so by name, in the process that removed it and after a resume.
 
 The default is also the working set a run that trains holds at a submission:
 the base it adopted, the current best candidate and the newest one
-(`multivac_rsi.weight_sets.WEIGHT_WORKING_SET`). So there is nothing left over
-to divide, and **a run that puts another run below it declares a larger
-ceiling**: a child's bound is its parent's ceiling less what the parent's
-subtree holds outside that child, and a child that trains is refused at its
-start -- naming the number to declare -- rather than handed a bound its first
-`train.submit` would refuse hours later. Measured in the two-layer weights
-shape: at four, with the upper layer holding one set, the lower run is carved
-three and completes thirty rounds of thirty in both score directions, with the
-whole tree never above four.
+(`multivac_rsi.weight_sets.WEIGHT_WORKING_SET`). A configuration that trains
+and declares less is refused when it is checked, naming that number, and so is
+a child that cannot be carved it. The reference arm every weights
+configuration declares is the training base's own bytes, so with an
+`artifact_object_store` the two snapshots are hard links to one payload and
+count as one set; without one they are two, and a run that trains then needs
+four.
+
+So there is nothing left over to divide, and **a run that puts another run
+below it declares a larger ceiling**: a child's bound is its parent's ceiling
+less what the parent's subtree holds outside that child, counting a set shared
+across that line once. Measured in the two-layer weights shape: at four, with
+the upper layer holding one set, the lower run is carved three and completes
+thirty rounds of thirty in both score directions, with the whole tree never
+above four.
+
+A resume does not re-resolve what the budget released: a retained terminal
+operation whose output the run gave up on purpose, and whose own eviction
+ledger says so, is restored with that output recorded as released
+(`outputs_given_up`), and asking for it -- including through `base_job_id` --
+is refused by the budget's name. A missing output nobody recorded, or one whose
+digest differs, still refuses the restore.
 
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.

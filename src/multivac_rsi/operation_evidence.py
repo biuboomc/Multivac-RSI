@@ -110,19 +110,23 @@ class OperationEvidence:
             stream.write(encoded);stream.flush();os.fsync(stream.fileno())
         return sha
 
-    def terminal_snapshots(self,*,artifacts,ledger,identifiers=None):
-        """Verify retained terminal operations before installing restored jobs."""
+    def terminal_snapshots(self,*,artifacts,ledger,identifiers=None,given_up=()):
+        """Verify retained terminal operations before installing restored jobs.
+
+        ``given_up`` names artifact ids the caller can prove the run released on
+        purpose, from a record of its own; see ``_terminal_snapshot``.
+        """
         inventory=self.state_inventory()
         selected=list(inventory) if identifiers is None else identifiers
         return [self._terminal_snapshot(identifier,inventory.get(identifier),artifacts=artifacts,
-            ledger=ledger,allow_running=False) for identifier in selected]
+            ledger=ledger,allow_running=False,given_up=given_up) for identifier in selected]
 
-    def sealed_snapshot(self,identifier,*,artifacts,ledger):
+    def sealed_snapshot(self,identifier,*,artifacts,ledger,given_up=()):
         """Read a valid terminal seal even when state publication was interrupted."""
         return self._terminal_snapshot(identifier,self.state_inventory().get(identifier),
-            artifacts=artifacts,ledger=ledger,allow_running=True)
+            artifacts=artifacts,ledger=ledger,allow_running=True,given_up=given_up)
 
-    def _terminal_snapshot(self,identifier,state,*,artifacts,ledger,allow_running):
+    def _terminal_snapshot(self,identifier,state,*,artifacts,ledger,allow_running,given_up=()):
         running=isinstance(state,dict) and state.get('state')=='running'
         if not isinstance(state,dict) or state.get('state') not in {'completed','failed'} and not (allow_running and running):
             raise ValueError('unfinished operation requires execution reattachment; do not redispatch')
@@ -152,7 +156,35 @@ class OperationEvidence:
             raise ValueError('terminal operation input binding differs')
         if not isinstance(body['outputs'],list) or result['state']=='failed' and body['outputs']:
             raise ValueError('terminal operation output declarations differ')
-        for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
+        # A retained output has three states, not two. It resolves; or it is
+        # gone and nobody meant it to be, which is what this check exists to
+        # catch; or the run released it on purpose and can prove it, which is a
+        # state the snapshot records rather than a seal it refuses.
+        #
+        # The third one is what the weight retention budget produces: it gives
+        # up the generations a run has moved past (multivac_rsi.weight_sets),
+        # and a thirty-round run at the default ceiling has released
+        # twenty-eight of them. Measured before this: any resume of such a run
+        # died here with ``KeyError: unknown artifact art-...``, because
+        # restore_terminal re-resolves every retained job's outputs -- so the
+        # budget's own named refusal was unreachable and the run could not
+        # rebuild its training action at all.
+        #
+        # ``given_up`` is the proof, and the caller owns it: the budget's own
+        # ledger (multivac_rsi.storage.evicted_artifacts). Only "not on disk"
+        # is excused by it -- a KeyError from a store that never resolved the
+        # id, a FileNotFoundError from one that had. A ValueError is never
+        # excused: a digest that differs, a size that differs or a path that
+        # escaped the store is the tampering this check is for, and a run
+        # cannot license it by naming the id in its own ledger.
+        released=[]
+        for output in body['outputs']:
+            ref=ArtifactRef(**output)
+            try:
+                artifacts.resolve(ref)
+            except (KeyError,FileNotFoundError):
+                if ref.id not in given_up:raise
+                released.append(ref.id)
         self._verify_receipts(result,ledger)
         if result.get('resource_receipts') and 'compute_bindings' not in result:
             raise ValueError('resource receipts lack original operation compute bindings')
@@ -164,7 +196,8 @@ class OperationEvidence:
                 raise ValueError('operation lease binding retains unresolved release receipts')
             if any(receipt['lease'] not in leases or leases[receipt['lease']]!=receipt['role'] for receipt in result['resource_receipts']):
                 raise ValueError('terminal receipt differs from operation lease binding')
-        return {'manifest':manifest,'terminal':body,'state':{**result,'terminal_sha256':sha},'retained_state':state}
+        return {'manifest':manifest,'terminal':body,'state':{**result,'terminal_sha256':sha},
+                'retained_state':state,'outputs_given_up':tuple(released)}
 
     def state_inventory(self):
         """Bounded read-only state enumeration; never interpret a folder as a job."""

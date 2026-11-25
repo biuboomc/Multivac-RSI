@@ -144,6 +144,19 @@ class TrainingAction:
         return adapter
 
     @staticmethod
+    def released_outputs(root):
+        """Artifact ids this run's weight budget gave up, from its own ledger.
+
+        The proof a restore hands ``terminal_snapshots``: without it a resume
+        of any run that used the budget dies on the first retained candidate
+        the budget released. ``root`` is the operations directory, so the run
+        directory is two levels up -- the same derivation ``_gone`` reads the
+        ledger by.
+        """
+        from multivac_rsi.storage import evicted_artifacts
+        return frozenset(evicted_artifacts(Path(root).parent.parent))
+
+    @staticmethod
     def prepare_running_restore(*,evidence,adapter,adapters=None,policy,policies=None,model,artifacts,fixed_inputs,data_roots,allow_model_evolution,ledger,retention_journal):
         """Validate retained work without attaching resources or dispatching commands."""
         from multivac_rsi.operation_execution_recovery import OperationExecutionRecovery
@@ -153,7 +166,8 @@ class TrainingAction:
             raise ValueError('training adapter does not implement original collection validation')
         inventory=evidence.state_inventory()
         terminal=[identifier for identifier,state in inventory.items() if state.get('state') in {'completed','failed'}]
-        jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=terminal),
+        jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=terminal,
+            given_up=TrainingAction.released_outputs(evidence.root)),
             adapter=adapter,adapters=adapters,policy=policy,policies=policies,allow_model_evolution=allow_model_evolution)
         active=[]
         for identifier in inventory:
@@ -212,11 +226,13 @@ class TrainingAction:
             entry['future']=self._pool.submit(self._run,entry,(service,capture,lid,request_id))
 
     def _restore_terminal(self,ledger):
-        self._jobs=self.validate_retained_snapshots(self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger),
+        self._jobs=self.validate_retained_snapshots(self.evidence.terminal_snapshots(artifacts=self.artifacts,ledger=ledger,
+            given_up=self.released_outputs(self.evidence.root)),
             adapter=self.adapter,adapters=self.adapters,policy=self.policy,policies=self.policies or None,
             allow_model_evolution=self.allow_model_evolution)
         for entry in self._jobs.values():self.journal.append('training_restored',job_id=entry['id'],
-            state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent')
+            state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent',
+            outputs_given_up=list(entry['outputs_given_up']))
 
     @staticmethod
     def validate_retained_snapshots(snapshots,*,adapter,adapters=None,policy,policies=None,allow_model_evolution):
@@ -249,6 +265,9 @@ class TrainingAction:
                 # still holds it. The same defect as the collected path, one
                 # level up.
                 'data_filter':state.get('data_length_filter'),
+                # Which of this job's outputs the weight budget released, so a
+                # restored run's journal says it and train.status can be asked.
+                'outputs_given_up':tuple(snapshot.get('outputs_given_up') or ()),
                 'future':future,'request':payload['request']}
         for entry in restored.values():
             base=entry['request'].get('base_job_id')
@@ -449,7 +468,13 @@ class TrainingAction:
                 if not self.allow_model_evolution:raise TaskActionError('model evolution is not configured')
                 previous=self._jobs.get(body['base_job_id'])
                 if previous is None or previous['state']!='completed':raise TaskActionError('base job is not a completed authorized training job')
-                parent=previous['candidate'];model=parent.artifacts[0]
+                # Through the resolver, not around it: ``base_job_id`` is a
+                # field describe() offers the Agent, the budget does release
+                # the middle generations of a chain (only the newest and the
+                # ones the Broker holds are kept), and reading the candidate
+                # directly handed the Agent a FileNotFoundError carrying a Host
+                # absolute path and saying nothing about the budget.
+                parent=self.candidate_for_job(body['base_job_id']);model=parent.artifacts[0]
             binding=_digest({'request':body,'model':model.sha256,'data':data.sha256,'policy':policy.sha256,
                              'adapter':adapter.capabilities().name})
             if identifier in self._jobs:

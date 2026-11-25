@@ -849,6 +849,30 @@ def test_a_child_started_again_is_not_charged_for_what_is_already_its_own(parent
     service.close()
 
 
+def test_a_set_the_object_store_links_on_both_sides_is_charged_once(parent, tmp_path):
+    """One inode is one set, whichever run's directory reaches it.
+
+    The object store hard-links a payload into whichever run asks for it, so a
+    parent and its child routinely reach one set. Charging it to the parent
+    unless *every* path lay inside the child refused a training child at its
+    start -- it was handed two of three -- while the disk held one set in all.
+    """
+    import os
+    from multivac_rsi import weight_sets
+    service = _bound_service(parent, tmp_path, 'shared', training=True)
+    child_dir = parent.run_dir / 'children/l001-abcdef/run'
+    _adapter_set(child_dir / 'artifacts/art-00000000000a/output')
+    beside = parent.run_dir / 'heval/candidate_artifacts/art-00000000000a/output'
+    beside.mkdir(parents=True)
+    for item in sorted((child_dir / 'artifacts/art-00000000000a/output').iterdir()):
+        os.link(item, beside / item.name)
+    census = weight_sets.census(parent.run_dir)
+    assert census.count == 1 and len(census.sets[0].paths) == 2
+    # Nothing but the child's own set is on disk, so the child keeps the ceiling.
+    assert service._bounded_weight_sets({}, child_dir) == {}
+    service.close()
+
+
 def test_the_deadline_reserve_is_never_more_than_a_quarter_of_what_is_left(parent, tmp_path, monkeypatch):
     service = _bound_service(parent, tmp_path, 'big')
     monkeypatch.setattr(parent.budget, 'remaining',

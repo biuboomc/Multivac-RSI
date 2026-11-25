@@ -697,6 +697,7 @@ class RunConfig:
             from multivac_rsi.task_setups.configured import _tighten_only_budget, declared_budget_ceilings
             _tighten_only_budget(package.task_spec.budget, dict(asked),
                                  declared_budget_ceilings(package.task_spec))
+        self._check_weight_working_set(package)
         if self.transport == "compute_worker":
             from multivac_rsi.compute.lease import Role
             from multivac_rsi.compute.backend import NetworkMode
@@ -1447,6 +1448,32 @@ class RunConfig:
         except ValueError:
             ceilings = frozenset()
         return budget, ceilings
+
+    def _check_weight_working_set(self, package) -> None:
+        """A run that trains cannot be configured below the working set it holds.
+
+        The symmetric half of ``child_runs._bounded_weight_sets``: a child that
+        cannot be carved a working set is refused at its start, naming the
+        number to declare, while a top run with the same number written by hand
+        was accepted and refused its *second* ``train.submit`` hours later --
+        the same wall this budget's own review found one layer down. Measured
+        before this: ``max_concurrent_weight_sets`` of 1 and of 2 both loaded,
+        and the run then failed at round two with no number in the refusal.
+
+        Only a configuration that trains: a run that serves one model holds the
+        base and nothing else, and one set is all it needs.
+        """
+        from multivac_rsi.weight_sets import WEIGHT_WORKING_SET
+        if not thaw_json(self.training or {}):
+            return
+        budget, _ceilings = self._effective_budget(package)
+        allowed = getattr(budget, "max_concurrent_weight_sets", None)
+        if type(allowed) is int and allowed < WEIGHT_WORKING_SET:
+            raise ValueError(
+                "max_concurrent_weight_sets %d leaves a run that trains no working set: it holds "
+                "the base it adopted, the current best candidate and the newest one at a "
+                "submission, so a training configuration declares at least %d"
+                % (allowed, WEIGHT_WORKING_SET))
 
     def _exempted_budget_refusal(self, package) -> str | None:
         """What the package's budget ceilings would have refused, where this run is exempt.

@@ -99,6 +99,19 @@ UNCLEAR = "unclear"
 #: two it holds are both protected. A ceiling below this is a wall rather than
 #: a bound, so a ceiling cannot be divided below it either
 #: (multivac_rsi.child_runs._bounded_weight_sets).
+#:
+#: The reference arm does not make it four. Every weights configuration
+#: declares ``references: {"pristine_model": {"from": "source:model"}}`` (or
+#: ``workspace:self/base``), which the platform freezes into
+#: ``heval/frozen_candidates/reference-pristine_model/`` -- a product directory
+#: this census scans. Its bytes are the training base's bytes, so with an
+#: object store configured both snapshots are hard links to one payload: one
+#: inode, one set. Measured: with the store, a run holding both counts **one**
+#: set and thirty rounds of thirty are admitted at three; without it, two sets
+#: and the second submission is refused. A base model only ever reached the
+#: store after a read-only tree could be adopted into it (the first commit of
+#: this branch), which is why every weights run on disk before that holds two
+#: copies of its own base.
 WEIGHT_WORKING_SET = 3
 
 #: Protections that forbid eviction. ``base_snapshot`` and ``unclaimed`` are
