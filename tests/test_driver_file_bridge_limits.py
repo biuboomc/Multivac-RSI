@@ -56,7 +56,13 @@ def _request(bridge, request_id=None):
     envelope = {"authorization": "Bearer scoped", "path": "/v1/chat/completions",
                 "body_b64": base64.b64encode(body).decode()}
     request_id = request_id or uuid4().hex
-    (bridge.requests / (request_id + ".json")).write_text(json.dumps(envelope), encoding="utf-8")
+    # Placed, not written in place. `write_text` creates the file and then
+    # writes it, so it is visible at zero bytes in between, and `_safe_file`
+    # rejects an empty file (src/multivac_rsi/driver_file_bridge.py:538) -- a
+    # serve loop that polled in that window answered 400 and the request never
+    # reached the driver. The relay stages and renames for the same reason
+    # (:227-242); so, now, does every request this file hands the bridge.
+    _place(bridge.requests / (request_id + ".json"), json.dumps(envelope).encode("utf-8"))
     return request_id
 
 
