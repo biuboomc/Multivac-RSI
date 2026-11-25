@@ -112,7 +112,7 @@
           "text_driver": {
             "kind": "openai_compatible",
             "base_url": "{site:llm_gateway}",
-            "model": "{site:mu_judge_model}",
+            "model": "deepseek-v4.1-flash-1017",
             "api_key_env": "RSI_DRIVER_KEY",
             "timeout_s": 7200,
             "api_protocol": "chat_completions",
