@@ -95,6 +95,13 @@ def _discard_snapshot(directory):
     def writable_remove(function,path,error):
         target=Path(path).resolve()
         if target!=root and root not in target.parents:raise ValueError('artifact cleanup path escaped its temporary directory')
+        # Removing an entry needs write permission on the directory that holds
+        # it, so widening only the entry itself leaves a read-only parent
+        # refusing the retry -- and a snapshot copied from a read-only asset
+        # arrives with every directory read-only.
+        parent=target.parent
+        if parent==root or root in parent.parents:
+            os.chmod(parent,stat.S_IMODE(parent.stat().st_mode)|stat.S_IRWXU)
         os.chmod(path,stat.S_IRUSR|stat.S_IWUSR|stat.S_IXUSR)
         function(path)
     shutil.rmtree(directory,onerror=writable_remove)
@@ -211,6 +218,31 @@ def _link_tree(source: Path, destination: Path) -> None:
         os.link(source,destination)
 
 
+def _allow_rename(path: Path) -> int | None:
+    """Make a directory renamable; returns the mode it had, or None if untouched.
+
+    ``rename(2)`` updates the moved directory's own ``..`` entry, so it needs
+    write permission on *that directory*, not only on its parents.
+    ``shutil.copytree`` copies the source's modes, so a snapshot of a read-only
+    asset is a read-only directory -- and every base-model tree is read-only.
+    Moving one into the object store therefore failed with ``EACCES``, which
+    ``ObjectStore.adopt`` turns into ``None`` and sharing gives up on without a
+    word: two 51.77 GiB copies of one 27B base sat in accept05-osworld-1125h,
+    103.54 GiB that no reclamation tool could see. The path passed here is
+    always the platform's own detached snapshot, never the asset it came from.
+    """
+    if path.is_symlink() or not path.is_dir():
+        return None
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if mode & stat.S_IWUSR:
+        return None
+    try:
+        os.chmod(path, mode | stat.S_IRWXU)
+    except OSError:
+        return None
+    return mode
+
+
 def link_or_copy_tree(source: str | Path, destination: str | Path) -> Path:
     """Hard-link a sealed tree into a new destination, copying when links are unavailable."""
     source,destination=Path(source),Path(destination)
@@ -269,14 +301,24 @@ class ObjectStore:
             return existing
         staging = self.root / "staging" / uuid.uuid4().hex
         staging.mkdir()
+        restore = _allow_rename(private)
         try:
             os.rename(private, staging / "payload")
         except OSError:
+            if restore is not None:
+                try:
+                    os.chmod(private, restore)
+                except OSError:
+                    pass
             staging.rmdir()
             return None
         payload = staging / "payload"
         for item in chain((payload,), payload.rglob("*")):
             if item.is_file():os.chmod(item, stat.S_IMODE(item.stat().st_mode) & 0o555)
+            # "Directories stay owner-writable so operators can remove unused
+            # payloads" (this class's docstring) -- which a read-only asset's
+            # own modes would otherwise deny, now that such a tree can get here.
+            elif item.is_dir():os.chmod(item, stat.S_IMODE(item.stat().st_mode) | stat.S_IRWXU)
         (staging / "complete").write_text(sha256 + "\n", encoding="utf-8")
         try:
             os.rename(staging, self.root / "objects" / sha256)
@@ -319,6 +361,7 @@ def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> None:
         os.replace(linked, snapshot)
         return
     aside = snapshot.with_name(snapshot.name + ".old-" + uuid.uuid4().hex)
+    _allow_rename(snapshot)
     os.rename(snapshot, aside)
     os.rename(linked, snapshot)
     _discard_snapshot(aside)

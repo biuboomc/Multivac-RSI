@@ -1,14 +1,17 @@
 """Shared content-addressed payloads replace per-run copies of frozen inputs."""
 import errno
+from itertools import chain
 import json
 import os
+import shutil
 from pathlib import Path
 import stat
 
 import pytest
 
 from multivac_rsi.adapters import ArtifactStoreAdapter
-from multivac_rsi.artifacts import ArtifactStore, ObjectStore, object_store_scope, share_private_copy
+from multivac_rsi.artifacts import (ArtifactStore, ObjectStore, _share_snapshot, object_store_scope,
+                                   share_private_copy)
 
 
 def _model(root):
@@ -122,3 +125,122 @@ def test_run_config_binds_a_shared_store_outside_the_run(tmp_path):
     path.write_text(json.dumps(raw))
     with pytest.raises(ValueError, match="outside a single run_dir"):
         RunConfig.load(path)
+
+
+def _read_only(root):
+    """The shape a real base-model asset has on disk: nothing writable.
+
+    Every other fixture here is writable, which is why no test reached the
+    branch below: ``ObjectStore.adopt`` renames the private snapshot into the
+    store, and Linux ``rename(2)`` needs write permission on the directory
+    being renamed, to update its ``..`` entry. ``shutil.copytree`` copies the
+    source's modes, so a snapshot of a read-only model tree is a read-only
+    directory and the rename fails with ``EACCES``. ``adopt`` turns that into
+    ``None`` and sharing gives up silently -- which is how two 51.77 GiB copies
+    of one 27B base ended up in accept05-osworld-1125h, 103.54 GiB that no
+    reclamation tool could see.
+    """
+    for item in sorted(root.rglob("*"), reverse=True):
+        os.chmod(item, 0o444 if item.is_file() else 0o555)
+    os.chmod(root, 0o555)
+    return root
+
+
+def test_a_read_only_source_is_shared_like_any_other(tmp_path):
+    model = _read_only(_model(tmp_path / "model"))
+    source_mode = stat.S_IMODE((model / "weights/model.safetensors").stat().st_mode)
+    try:
+        with object_store_scope(tmp_path / "objects"):
+            first = ArtifactStore(tmp_path / "run-1/artifacts")
+            second = ArtifactStore(tmp_path / "run-2/artifacts")
+            one, two = first.add_path(model), second.add_path(model)
+        assert one.sha256 == two.sha256
+        a = first.resolve(one) / "weights/model.safetensors"
+        b = second.resolve(two) / "weights/model.safetensors"
+        # One payload in the store, both runs linked to it, and the source
+        # itself neither moved nor re-moded.
+        assert len(list((tmp_path / "objects/objects").iterdir())) == 1
+        assert a.stat().st_ino == b.stat().st_ino
+        assert a.stat().st_ino != (model / "weights/model.safetensors").stat().st_ino
+        assert stat.S_IMODE((model / "weights/model.safetensors").stat().st_mode) == source_mode
+        assert stat.S_IMODE(model.stat().st_mode) == 0o555
+    finally:
+        for item in [model, *model.rglob("*")]:
+            os.chmod(item, 0o755)
+
+
+def test_a_read_only_source_is_shared_through_a_scoped_snapshot(tmp_path):
+    """The other production shape: ``source_root`` + ``max_bytes``.
+
+    ``workspace_inputs.snapshot_workspace_input`` (used by the training action
+    for its ``model`` input) passes both, which takes the copying path rather
+    than the identify-in-place one. Sharing must still happen.
+    """
+    workspace = tmp_path / "workspace"
+    model = _read_only(_model(workspace / "self/base"))
+    try:
+        with object_store_scope(tmp_path / "objects"):
+            store = ArtifactStore(tmp_path / "run/artifacts")
+            ref = store.add_path(model, source_root=workspace, max_bytes=1 << 30)
+        payloads = list((tmp_path / "objects/objects").iterdir())
+        assert [p.name for p in payloads] == [ref.sha256]
+        linked = store.resolve(ref) / "weights/model.safetensors"
+        assert linked.stat().st_nlink >= 2
+    finally:
+        for item in [workspace, *workspace.rglob("*")]:
+            os.chmod(item, 0o755)
+
+
+def test_an_adopted_payload_keeps_the_modes_the_store_promises(tmp_path):
+    """A read-only asset's payload obeys the same two rules as any other.
+
+    ``ObjectStore``'s own docstring states both: a payload's files are made
+    read-only, and "Directories stay owner-writable so operators can remove
+    unused payloads" -- which is also what ``storage gc`` needs to move one to
+    ``trash/``. A tree copied from a read-only asset arrives with neither.
+    """
+    model = _read_only(_model(tmp_path / "model"))
+    try:
+        with object_store_scope(tmp_path / "objects"):
+            ArtifactStore(tmp_path / "run/artifacts").add_path(model)
+        payload = next((tmp_path / "objects/objects").iterdir()) / "payload"
+        for item in chain((payload,), payload.rglob("*")):
+            mode = stat.S_IMODE(item.stat().st_mode)
+            if item.is_dir():
+                assert mode & stat.S_IRWXU == stat.S_IRWXU, item
+            else:
+                assert not mode & 0o222, item
+    finally:
+        for item in [model, *model.rglob("*")]:
+            os.chmod(item, 0o755)
+
+
+def test_a_read_only_snapshot_is_relinked_when_another_run_adopted_first(tmp_path):
+    """The race two runs starting at once actually hit.
+
+    Both copy the same base; the first adopts it; the second finds the payload
+    already in the store and has to swap its own copy for links to it. That
+    swap renames the snapshot aside -- needing the same write permission on the
+    snapshot directory that moving one into the store needs, which a copy of a
+    read-only asset does not have. accept05-osworld-1125h and
+    accept06-osworld-1125a were started 1 h 43 m apart and both fetched this
+    same 27B base, so this is the ordinary case, not a corner.
+    """
+    model = _read_only(_model(tmp_path / "model"))
+    try:
+        with object_store_scope(tmp_path / "objects") as store:
+            first = ArtifactStore(tmp_path / "run-1/artifacts")
+            adopted = first.add_path(model)
+            # The second run's snapshot, taken the way add_path's copying path
+            # takes one (modes and all), before it asks the store about it.
+            holder = tmp_path / "run-2/artifacts/art-fixture"
+            holder.mkdir(parents=True)
+            snapshot = holder / model.name
+            shutil.copytree(model, snapshot, symlinks=True)
+            _share_snapshot(store, snapshot, adopted.sha256)
+            assert (snapshot / "weights/model.safetensors").stat().st_ino == (
+                first.resolve(adopted) / "weights/model.safetensors").stat().st_ino
+            assert len(list((tmp_path / "objects/objects").iterdir())) == 1
+    finally:
+        for item in [model, *model.rglob("*")]:
+            os.chmod(item, 0o755)
