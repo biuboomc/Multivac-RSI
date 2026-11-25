@@ -63,6 +63,34 @@ condition, a timing requirement, a score or another episode. This is not a
 filter over a richer input — those values are never put into the pipe, and the
 process the functions run in cannot reach the files that hold them.
 
+### What the system prompt does carry, and the limit of that claim
+
+`system_prompt` is checked rather than assumed. Upstream's
+`build_system_prompt` is three parts: the visible tools' own schemas (the same
+schemas the candidate already receives as `tools`, identical across cases); a
+**constant** string of participant-identifier protocol that reads no field of
+the case at all; and the authored `initial_assistant_context.content`, returned
+only for a known case revision and only behind three assertions —
+`available_at == "before_registration"`,
+`contains_future_event_oracle is False`,
+`contains_internal_participant_mapping is False` — with upstream's own
+docstring forbidding that text from being derived from the environment's
+authoritative facts, the goals, the events, the ACL maps or the case review.
+
+So no checkable form of the goal reaches the prompt: not `goal_criteria`, not
+`final_success_conditions`, not `expected_tool_actions`, not
+`required_answer_facts`, not `state_assertions`.
+
+The limit, stated rather than left implicit: that third part is **authored
+prose**, and the three assertions above assert two specific properties, not the
+absence of every indirect hint. It is by design the document the assistant
+would legitimately have been shown before the conversation. So the honest
+statement is that no checkable goal is in the prompt, and that for indirect
+hints there are assertions rather than a proof. Making it empirical is pending
+work: a journal of what the pipe actually carried, scanned against each case's
+own answer fields, which turns this from a reading of the code into a
+measurement over real cases. Until that runs, this paragraph is the claim.
+
 Three layers carry that, and the protocol receipt names which were in force:
 
 1. **The process.** The functions run in a side process: `python -I`, a working
