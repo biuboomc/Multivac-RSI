@@ -360,9 +360,32 @@ def test_no_colour_safety_session_lease_expires_before_the_loop_can_end_graceful
 #: reference, two final candidates). Four shards, one solver lease and one
 #: checker lease each. A measurement of those runs, not a property of the task:
 #: a different ``shards`` moves it, and then this has to be measured again.
+#: What the worst-instance TASR26 line's stop threshold must stay under. The ask
+#: was "the worst instance's maximum link utilisation below 0.3", and this number
+#: is that 0.3: the bound itself, never a value a configuration may equal.
+WORST_INSTANCE_INTENDED_BELOW = 0.3
 TASR26_EVAL_LEASES_PER_ATTEMPT = 8
 #: The reference evaluation and the two final passes, in leases.
 TASR26_EVAL_LEASES_FIXED = 24
+#: What an attempt leaves on disk, measured on ``tasr26acc01-20261124a``
+#: (two layers, 30 attempts, 1.5 GiB and 13 492 files in its run directory):
+#: 50 MiB and 450 files per attempt, plus about 19 MiB for the third level's own
+#: journals and ledgers, whose per-attempt growth is the 0.49 MiB an attempt adds
+#: to each level's ``compute_device.jsonl``. Measurements of one run of this task
+#: on this platform, not a property of the algorithm: an attempt that writes more
+#: moves them, and then so does everything derived from them below.
+TASR26_MIB_PER_ATTEMPT = 69
+TASR26_FILES_PER_ATTEMPT = 630
+#: What one run of this line may take of the shared volume. Not a quota the
+#: platform enforces -- a declared share, so that raising the attempts a run may
+#: make is also a decision about disk. The volume held 941 GiB free when this was
+#: written, and other lanes run on it.
+TASR26_RUN_DISK_SHARE_GIB = 200
+#: Where a file count stops being a number and becomes an operational fact: a
+#: tree of this many files is slow to walk, slow to copy and slow to delete, and
+#: a tool that reads it has to stream rather than glob. Named here because the
+#: attempts a run may make is what decides it.
+TASR26_FILES_WORTH_SAYING = 1_000_000
 #: Seconds per attempt, measured on ``tasr26acc01-20261124a``: the median gap
 #: between its 30 ``eval_started`` events (its last twenty gaps were 19-23
 #: minutes, of which about 14 are the evaluation itself).
@@ -423,7 +446,32 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
                 path.name + " is a configuration of the worst-instance TASR26 line whose attempt "
                 "count nobody wrote down; work out what it may make and add it to "
                 "TASR26_ATTEMPTS_PAID_FOR rather than letting this guard skip it")
-            continue              # the base run as shipped: driven by a stack, which carries the stop
+            # The base run as shipped: a stack drives it and the stack carries the
+            # stop, so it has no attempt count of its own to pay for. It can still be
+            # launched on its own, and then it is a different run altogether -- its
+            # own package's two-day wall and 200 leases, about 25 attempts -- so that
+            # shape is pinned here rather than left for a reader to infer from the
+            # absence of a row above. An evaluator ceiling raised for the uncapped
+            # line's 2018 attempts belongs only to the stack: this configuration
+            # takes the plugin's own default, which covers what its own lease count
+            # can pay for.
+            own = json.loads((ROOT / "examples/task_packages"
+                              / "roadef2026_segment_routing_worst/task_spec.json")
+                             .read_text(encoding="utf-8"))["budget"]
+            standalone = own["lease_count"] // TASR26_EVAL_LEASES_PER_ATTEMPT
+            assert "max_evaluator_leases" not in evaluation, (
+                path.name + " sets max_evaluator_leases, and a configuration a stack drives has "
+                "no attempt count of its own to derive one from: the plugin default of "
+                + str(solver_checker_default_evaluator_leases()) + " covers the "
+                + str(standalone) + " attempts its own lease count can pay for")
+            assert (standalone * TASR26_EVAL_LEASES_PER_ATTEMPT + TASR26_EVAL_LEASES_FIXED
+                    <= solver_checker_default_evaluator_leases()), (
+                "launched on its own this configuration would run the evaluator scope out of "
+                "leases, so it needs a ceiling of its own after all")
+            assert own["wall_s"] < 2592000, (
+                "this configuration now carries the uncapped line's wall, so it is no longer the "
+                "package's own shape and the sentences above are stale")
+            continue
         ceiling = evaluation.get("max_evaluator_leases", solver_checker_default_evaluator_leases())
         need = attempts * TASR26_EVAL_LEASES_PER_ATTEMPT + TASR26_EVAL_LEASES_FIXED
         seen[path.name] = (attempts, need, ceiling)
@@ -442,4 +490,49 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
             assert attempts == stack["budget"]["wall_s"] // TASR26_SECONDS_PER_ATTEMPT, (
                 "the attempts this run may make is its wall divided by the measured seconds per "
                 "attempt; one of the three moved and the table did not")
+            # The threshold carries an intent the number alone cannot: the ask was
+            # *strictly* below 0.3, and IterationStop.reached is ``score <= threshold``
+            # for a minimised metric, so the configured value has to sit under 0.3 for
+            # a split that scores exactly 0.3 to keep the run going. Reverting it to a
+            # plain 0.3 passed every other clause in this repository when it was tried
+            # on 2026-11-25, which is the reason this assertion exists.
+            assert stop["threshold"] < WORST_INSTANCE_INTENDED_BELOW, (
+                path.name + ": the stop threshold is " + repr(stop["threshold"]) + ", and a "
+                "minimised metric stops at ``score <= threshold``, so this run would also stop at "
+                "exactly " + repr(WORST_INSTANCE_INTENDED_BELOW) + " -- which is the value the ask "
+                "was strictly below")
     assert len(seen) == 2, seen
+
+
+def test_the_worst_instance_tasr26_line_fits_the_disk_its_attempts_would_fill():
+    """The attempts a run may make is a decision about disk, so the sum is written down.
+
+    The evaluator ceiling on that line was raised from the 8000 the plan proposed
+    (about 997 attempts) to 20000 (2018), because an evaluation scope must never
+    be the first bound a run meets. What was not recomputed then is what 2018
+    attempts leave behind, and the measured per-attempt figures above make that
+    about 136 GiB and 1.27 million files in one run directory, with each level's
+    ``compute_device.jsonl`` reaching roughly a gigabyte on its own.
+
+    None of that refuses the run -- the volume had 941 GiB free -- but two of them
+    are worth knowing before the run rather than during it: the share of a shared
+    volume one run takes, and a file count at which walking the tree is itself an
+    operation. So the sum is asserted against a declared share, and the file count
+    is pinned, which makes the next raise of the ceiling a decision about disk too.
+    """
+    attempts = TASR26_ATTEMPTS_PAID_FOR["accept_19_tasr26_layer3_deepseek_dsh.json"]
+    gib = attempts * TASR26_MIB_PER_ATTEMPT / 1024.0
+    files = attempts * TASR26_FILES_PER_ATTEMPT
+    assert gib <= TASR26_RUN_DISK_SHARE_GIB, (
+        "%d attempts would leave about %.0f GiB in one run directory, past the %d GiB this line "
+        "declares for itself: lower max_evaluator_leases, raise the share having looked at the "
+        "volume, or say where the rest comes from" % (attempts, gib, TASR26_RUN_DISK_SHARE_GIB))
+    assert files >= TASR26_FILES_WORTH_SAYING, (
+        "the file count this guard exists to flag has fallen below %d, so either a measurement "
+        "moved or the attempts did: re-read the comment above before relaxing this"
+        % TASR26_FILES_WORTH_SAYING)
+    # The watcher is where this becomes visible while the run is going: it reports
+    # an estimate built from these same two figures, so a tree heading for a
+    # million files is said out loud rather than found by a full volume.
+    assert (TASR26_FILES_PER_ATTEMPT, TASR26_MIB_PER_ATTEMPT) == (630, 69), (
+        "watch_l3.py carries these same two figures in its status line; move both together")

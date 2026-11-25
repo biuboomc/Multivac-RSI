@@ -51,6 +51,12 @@ OPERATOR_STOP = "operator_stop"
 #: candidate measured on the held-out split asks for this instead: no new
 #: submits, the evaluation in flight still counts, the Agent may select, and the
 #: fixed final protocol runs. No signal is sent.
+#:
+#: One-way, and that is a property of the file rather than of the code that
+#: writes it: a broker reads the request again on a resume, so resuming a run
+#: that was finished finds its research closed and accepts no submission. The
+#: only way back is to delete these files -- one per level of a stack, which is
+#: why ``run_control.finish`` returns every path it wrote.
 FINISH_REQUEST = "control/finish_request.json"
 #: The ending of a session the operator closed research on and that selected
 #: nothing: finalization hands over the gate's best scored attempt under this

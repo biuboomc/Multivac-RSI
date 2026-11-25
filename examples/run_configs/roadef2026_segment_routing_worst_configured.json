@@ -146,8 +146,7 @@
               "score": "objective",
               "aggregate": "mean"
             }
-          ],
-          "max_evaluator_leases": 20000
+          ]
         }
       },
       "sources": {

@@ -966,11 +966,15 @@ def _handler(service: Service):
                 self._json(200, compare([facts.path for facts in chosen],
                                         {facts.name: facts for facts in chosen}))
                 return
-            if route in ("/api/launch", "/api/stop", "/api/clone") and not service.allow_launch:
+            # /api/finish ends a run's research and is gated with the stop it is
+            # the alternative to: both end the work an operator started, and a
+            # console without launch rights may not do either.
+            if (route in ("/api/launch", "/api/stop", "/api/finish", "/api/clone")
+                    and not service.allow_launch):
                 self._json(403, {"error": "this console was opened without launch rights;"
                                           " start it with --web-allow-launch to run them from here"})
                 return
-            if route in ("/api/launch", "/api/stop", "/api/clone"):
+            if route in ("/api/launch", "/api/stop", "/api/finish", "/api/clone"):
                 self._lifecycle(route, payload)
                 return
             if route == "/api/desk" and not service.allow_desk:
@@ -1028,13 +1032,18 @@ def _handler(service: Service):
             self._json(404, {"error": "not found"})
 
         def _lifecycle(self, route: str, payload: dict) -> None:
-            """Start, stop or repeat a run, through multivac_rsi.run_control.
+            """Start, stop, finish or repeat a run, through multivac_rsi.run_control.
 
             Every one of these is two requests: the page asks what would happen
             and only then asks for it. A launch checks its plugins without
-            starting a controller; a stop wants the run's own name typed back.
+            starting a controller; a stop and a finish want the run's own name
+            typed back, because both of them end what an operator started.
+
+            A finish is the one that keeps the result: it closes the research and
+            lets finalization select and measure the held-out split, where a stop
+            signals the controller and skips finalization entirely.
             """
-            from multivac_rsi.run_control import ControlError, clone, launch, stop
+            from multivac_rsi.run_control import ControlError, clone, finish, launch, stop
             try:
                 site_path, site = self.catalog.site()
             except Exception as error:  # noqa: BLE001 - the reason is what helps here
@@ -1062,7 +1071,10 @@ def _handler(service: Service):
                     if str(payload.get("confirm") or "") != name:
                         self._json(400, {"error": "type the run's name to confirm"})
                         return
-                    result = stop(site, name, via="web console")
+                    if route == "/api/finish":
+                        result = finish(site, name, via="web console")
+                    else:
+                        result = stop(site, name, via="web console")
             except ControlError as error:
                 self._json(409, {"error": str(error)})
                 return

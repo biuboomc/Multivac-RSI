@@ -313,6 +313,11 @@ def record_finish(site: dict, run_id: str, *, via: str, by: str | None = None,
     stack every level exists within a minute of the launch and a finish comes
     hours or days later, so this is a bound rather than a case; the returned
     list is how an operator sees whether it reached one level or three.
+
+    Only one of the copies is read today: a layer run has no gate and no
+    attempts, so the base run's broker is the one consumer. Writing one per
+    level is not a claim that three will act on it -- it is so that the request
+    does not depend on which level is still answering.
     """
     from multivac_rsi.child_runs import child_runs
     from multivac_rsi.run_facts import FINISH_REQUEST, OPERATOR_FINISH
@@ -364,7 +369,50 @@ def finish(site: dict, run_id: str, *, via: str = "command line", by: str | None
     return {**state, "signalled": False, "finish_requests": [str(path) for path in written],
             "grace_s": float(grace_s),
             "note": ("research closes at the next gate call; the Agent selects, or the gate's best "
-                     "scored attempt is handed over after the grace, and the final protocol runs either way")}
+                     "scored attempt is handed over after the grace, and the final protocol runs either way. "
+                     "Do not follow this with a stop: a stop skips finalization, which throws away the "
+                     "selection and the held-out measurement this request exists to get. To undo it, delete "
+                     "the files listed in finish_requests -- a resume reads the request again.")}
+
+
+def abandoned_finish(site: dict, run_id: str) -> list[str]:
+    """The finish requests a stop of this run would throw away, if there are any.
+
+    A stop and a finish are the two ways to end a run from outside and they do
+    not know about each other: a stop signals the controller, which skips
+    finalization, and a finish asks the research to close so that the selection
+    and the held-out measurement still happen. An operator who sends a finish,
+    sees nothing move for ten minutes and then sends a stop is back at the gap
+    the finish exists to close -- so the stop says what it is giving up, at the
+    moment it gives it up. Read-only, and it never raises: a stop must not fail
+    because a warning could not be assembled.
+    """
+    from multivac_rsi.run_facts import FINISH_REQUEST
+    root = site.get("runs_root")
+    if not root or not RUN_ID.fullmatch(run_id):
+        return []
+    run_dir = Path(root) / run_id
+    try:
+        from multivac_rsi.child_runs import child_runs
+        levels = [run_dir, *child_runs(run_dir)]
+    except Exception:  # noqa: BLE001 - a warning, never the reason a stop fails
+        levels = [run_dir]
+    found = []
+    for directory in levels:
+        try:
+            if (Path(directory) / FINISH_REQUEST).is_file():
+                found.append(str(Path(directory) / FINISH_REQUEST))
+        except OSError:
+            continue
+    return found
+
+
+#: What a stop adds to its note when it is about to discard a finish.
+FINISH_ABANDONED_NOTE = (
+    "this run was asked to finish and that request is still open: a stop skips finalization, so "
+    "the selected attempt and the held-out measurement the finish was waiting for will not be "
+    "produced. Wait for the grace to pass instead, if the result is what you want."
+)
 
 
 def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command line",
@@ -372,12 +420,22 @@ def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command li
     """Ask the controller to stop: one SIGTERM, never a second and never a kill.
 
     ``via`` and ``by`` are recorded with the request (see :func:`record_stop`).
+
+    If a finish request is open, the return value names it and says what this
+    stop discards (:func:`abandoned_finish`). It is a warning and not a refusal:
+    a wedged run has to be stoppable, and only the operator knows which of the
+    two they meant.
     """
     state = controller(site, run_id)
     if not state["recorded"]:
         raise ControlError(f"no controller was recorded for {run_id}")
+    abandoned = abandoned_finish(site, run_id)
+    warning = {"abandoned_finish_requests": abandoned} if abandoned else {}
     if not state["alive"]:
-        return {**state, "signalled": False, "note": "the controller is already gone"}
+        note = "the controller is already gone"
+        if abandoned:
+            note += "; " + FINISH_ABANDONED_NOTE
+        return {**state, **warning, "signalled": False, "note": note}
     # A controller started before the rename does not read the request this would
     # leave for it, so the stop would go unrecorded. Refuse, and say what does work.
     if site.get("runs_root") and RUN_ID.fullmatch(run_id):
@@ -395,9 +453,11 @@ def stop(site: dict, run_id: str, *, wait_s: float = 0.0, via: str = "command li
         if not controller(site, run_id)["alive"]:
             break
         time.sleep(0.5)
-    return {**controller(site, run_id), "signalled": True,
-            "stop_request": str(recorded) if recorded else None,
-            "note": "the controller unwinds through cleanup; a second signal would be fatal"}
+    note = "the controller unwinds through cleanup; a second signal would be fatal"
+    if abandoned:
+        note += "; " + FINISH_ABANDONED_NOTE
+    return {**controller(site, run_id), **warning, "signalled": True,
+            "stop_request": str(recorded) if recorded else None, "note": note}
 
 
 def _run_directory(site: dict, run_id: str) -> Path:
@@ -471,6 +531,7 @@ def clone(site_path: Path, site: dict, run_id: str, new_run_id: str, *,
                   check_only=check_only, repo=repo)
 
 
-__all__ = ["ControlError", "clone", "controller", "disown", "examples", "fragments", "launch",
-           "launch_inputs", "operator", "ownership", "plan_launch", "record_stop",
-           "site_profile", "stop"]
+__all__ = ["ControlError", "FINISH_ABANDONED_NOTE", "FINISH_GRACE_S", "abandoned_finish",
+           "clone", "controller", "disown", "examples", "finish", "fragments", "launch",
+           "launch_inputs", "operator", "ownership", "plan_launch", "record_finish",
+           "record_stop", "site_profile", "stop"]

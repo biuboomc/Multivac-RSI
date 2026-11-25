@@ -1077,6 +1077,41 @@ class Console:
                         + ("" if result["alive"] else " — already exited"))
         self.reload()
 
+    def finish_run(self, window, facts: RunFacts) -> None:
+        """Close a run's research and let it report, which a stop does not do.
+
+        Beside :meth:`stop_run` because it answers the same wish -- end this run
+        -- and gives a different thing: a stop signals the controller, which
+        skips finalization and selects nothing, while a finish leaves a request
+        the gate reads, so the Agent selects (or the best scored attempt is
+        handed over after the grace) and the held-out split is measured. An
+        operator with no way to ask for this from a console has to reach for the
+        stop, and loses the result of however long the run has been going.
+
+        No live controller is required: the request is a file, so a run whose
+        controller is wedged can still be asked, and the gate reads it on resume.
+        """
+        from multivac_rsi.run_control import ControlError, finish
+        found = self.site()
+        if found is None:
+            self.refuse("no site profile, so no run directory is recorded")
+            return
+        _path, site = found
+        if self.ask(window, f"finish the research of {facts.name} — type the run name:") != facts.name:
+            self.message = "cancelled"
+            return
+        try:
+            result = finish(site, facts.name, via="terminal console")
+        except ControlError as error:
+            self.message = f"refused: {error}"
+            return
+        self.message = ("research closing for %s at the next gate call (%d level%s asked, %.0f min grace); "
+                        "the final protocol runs either way"
+                        % (facts.name, len(result["finish_requests"]),
+                           "" if len(result["finish_requests"]) == 1 else "s",
+                           float(result["grace_s"]) / 60.0))
+        self.reload()
+
     def clone_run(self, window, facts: RunFacts) -> None:
         from multivac_rsi.run_control import ControlError, clone, launch_inputs
         found = self.site()
@@ -1789,7 +1824,7 @@ class Console:
         # Falling order of usefulness: what a narrow terminal loses is the
         # tail, not whichever hint the cut happened to land in.
         footer = self.message or fit_hints([
-            "enter watch", "d release", "o desk", "n new", "x stop",
+            "enter watch", "d release", "o desk", "n new", "x stop", "X finish",
             "/ filter", "s sort:" + self.order, "t by:" + self.group,
             "z sizes:" + ("on" if self.show_sizes else "off"),
             f"c/C compare:{len(self.picked)}" if self.picked else "c pick",
@@ -2600,6 +2635,8 @@ class Console:
                     self.pin_node(window, watching)
                 elif key == ord("x"):
                     self.stop_run(window, watching)
+                elif key == ord("X"):
+                    self.finish_run(window, watching)
                 elif key == ord("y"):
                     self.clone_run(window, watching)
                 elif key == ord("c"):
@@ -2654,6 +2691,8 @@ class Console:
                 self.start_run(window)
             elif key == ord("x") and self.selected_run:
                 self.stop_run(window, self.selected_run)
+            elif key == ord("X") and self.selected_run:
+                self.finish_run(window, self.selected_run)
             elif key == ord("y") and self.selected_run:
                 self.clone_run(window, self.selected_run)
             elif key == ord("t"):

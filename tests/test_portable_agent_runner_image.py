@@ -410,8 +410,13 @@ SOLVER_REPLACEMENTS = {
               "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b", 3),
     "rte20": ("b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
               "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9", 3),
+    # 25, not 20, since 2026-11-25: the worst-instance line reuses this same solver
+    # image rather than building one of its own, and names it three times in
+    # roadef2026_segment_routing_worst_configured.json and once each in
+    # accept_19_tasr26_layer3_deepseek_dsh.json and its smoke. Measured with
+    # ``git grep -o <digest> -- examples | wc -l``, which is what this number means.
     "tasr26": ("a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
-               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 20),
+               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 25),
 }
 #: Every solver digest that has ever been superseded, including the ones replaced twice. The
 #: table above holds one predecessor per task, which is what the counts are measured against;
@@ -604,7 +609,14 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: three of this branch's commits replayed as empty onto this trunk. Adding this branch's own
 #: increment to the trunk's total is the mistake the sentence above exists to stop, and it caught
 #: me on 2026-11-25: the arithmetic said 849 and the walk said 845.
-EXAMPLE_FILES_READ = 851
+#:
+#: 867, measured with ``git ls-files examples | wc -l`` in the merged tree and not
+#: derived from either side's figure: the worst-instance TASR26 line adds a task
+#: package and three run configurations on top of the pKa line's six files.
+#: Re-measure the same way after any rebase -- this counts what the tree holds, so
+#: it is a property of the merged tree and of no single branch, which is the
+#: mistake the sentence above exists to stop.
+EXAMPLE_FILES_READ = 867
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
@@ -725,6 +737,11 @@ REFERENCES_THAT_RESOLVE_NOWHERE = {
         "examples/task_packages/miplib2017_primal/task_spec.json": 2,
         "examples/task_packages/roadef2020_rte_maintenance/task_spec.json": 2,
         "examples/task_packages/roadef2026_segment_routing/task_spec.json": 2,
+        # The worst-instance variant of the same benchmark, 2026-11-25: it writes the
+        # repository name in front of the same digest in the same two places as the
+        # package it was built from, so it inherits this pair rather than adding a
+        # new kind of mistake. Registered, not excused by a rule.
+        "examples/task_packages/roadef2026_segment_routing_worst/task_spec.json": 2,
         "examples/task_packages/rsi_layer/task_spec.json": 2,
         "examples/task_packages/rsibench_aime26_harbor/task_spec.json": 2,
         "examples/task_packages/rsibench_aime_self27b/task_spec.json": 2,

@@ -51,6 +51,12 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     # What a synchronous evaluator's own failure left behind, beside the
     # receipt it could not produce (eval_broker._retain_evaluator_error), 2026-11-22.
     "multivac_rsi.evaluation_runtime_error.v1",
+    # An operator's request that a run be finished and still given its result
+    # (run_control.record_finish -> control/finish_request.json), 2026-11-25.
+    # It belongs here and not in SCHEMA_IDS: there is no pre-rename spelling of
+    # it to record, and an entry in that table would assert a provenance that
+    # never existed.
+    "multivac_rsi.finish_request.v1",
 })
 
 

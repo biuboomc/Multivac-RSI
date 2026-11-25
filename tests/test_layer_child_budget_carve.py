@@ -64,10 +64,19 @@ CONFIGS = sorted((ROOT / "examples/run_configs").glob("*.json"))
 #: both the child and the parent budget -- so dropping the two smoke commits at
 #: merge leaves 45 there, not 49.
 #:
-#: 53 = those 49 plus this branch's four: pKa acceptance rows #7 and #8 and the
+#: 53 = those 49 plus the pKa branch's four: acceptance rows #7 and #8 and the
 #: smoke reduction of each. All four meet the same test, counted by asking
 #: ``_budgets`` rather than by reading them here.
-LAYERED_CONFIGURATIONS = 53
+#:
+#: 55 = those 53 plus the worst-instance TASR26 line's two,
+#: ``accept_19_tasr26_layer3_deepseek_dsh`` and its smoke, which meet the same
+#: test. Measured as ``len(CASES)`` in the merged tree, not added up: the sweep's
+#: own enumeration is the only thing that settles it, and the arithmetic has been
+#: wrong here before -- see ``EXAMPLE_FILES_READ`` in
+#: tests/test_portable_agent_runner_image.py, where the sum said 849 and the walk
+#: said 845. Re-measure the same way after any rebase; a count of what the tree
+#: holds is a property of the merged tree and of no single branch.
+LAYERED_CONFIGURATIONS = 55
 
 
 #: Layered configurations whose parent serves its own model, so its own GPU

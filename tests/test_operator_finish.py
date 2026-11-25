@@ -470,3 +470,118 @@ def test_the_configuration_accepts_the_new_trigger_by_name(tmp_path):
     assert "operator_finish" in configured.HANDOVER_TRIGGERS
     with pytest.raises(ValueError, match="handover_triggers must be a list"):
         configured._check_finalization({"handover_triggers": ["operator_stop"]})
+
+
+# ------------------------------------------------- a stop that discards a finish
+
+#: The repository, for the two clauses that read a console's source as text.
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_a_stop_names_the_finish_it_discards(tmp_path, monkeypatch):
+    """The two outside endings do not know about each other, so the stop says so.
+
+    A finish is the one that keeps the result; a stop signals the controller and
+    ``run_config`` skips finalization entirely. An operator who sends a finish,
+    waits, sees nothing move and then sends a stop is back at the gap the finish
+    exists to close -- and nothing in the platform told them. A warning, not a
+    refusal: a wedged run has to stay stoppable, and only the operator knows
+    which of the two they meant.
+    """
+    root = tmp_path / "runs" / "r1"
+    base = root / "children" / "l001-aaa" / "run"
+    for directory in (root, base):
+        (directory / "control").mkdir(parents=True)
+    site = {"runs_root": str(tmp_path / "runs")}
+    monkeypatch.setattr(run_control, "controller",
+                        lambda site, run_id: {"recorded": True, "alive": True, "pid": 1})
+    monkeypatch.setattr(run_control.os, "kill", lambda pid, signal_number: None)
+    monkeypatch.setattr(run_control, "record_stop",
+                        lambda *args, **kwargs: tmp_path / "stop_request.json")
+
+    # Before any finish: the note is the one a stop has always carried.
+    plain = run_control.stop(site, "r1", via="test")
+    assert "abandoned_finish_requests" not in plain, (
+        "a stop with no finish pending must say exactly what it said before")
+    assert run_control.FINISH_ABANDONED_NOTE not in plain["note"]
+
+    run_control.finish(site, "r1", via="test", by="tester")
+    warned = run_control.stop(site, "r1", via="test")
+    assert warned["signalled"] is True, "the stop still happens: this is a warning"
+    assert [Path(path).parent.parent.name for path in warned["abandoned_finish_requests"]] == [
+        "r1", "run"], "every level that holds a request is named, not just the one asked"
+    assert run_control.FINISH_ABANDONED_NOTE in warned["note"]
+    assert "held-out" in warned["note"], "the note says what is lost, not that something is"
+
+
+def test_a_stop_warns_even_when_the_controller_is_already_gone(tmp_path, monkeypatch):
+    """The early return is the case this is most likely to matter in.
+
+    A finish needs no controller -- the gate reads the file on resume -- so a
+    run whose controller has exited can still have an open request, and a stop
+    sent at that moment is the one that throws the ending away for good.
+    """
+    root = tmp_path / "runs" / "r1"
+    (root / "control").mkdir(parents=True)
+    site = {"runs_root": str(tmp_path / "runs")}
+    monkeypatch.setattr(run_control, "controller",
+                        lambda site, run_id: {"recorded": True, "alive": True, "pid": 1})
+    run_control.finish(site, "r1", via="test")
+    monkeypatch.setattr(run_control, "controller",
+                        lambda site, run_id: {"recorded": True, "alive": False, "pid": 1})
+    answer = run_control.stop(site, "r1", via="test")
+    assert answer["signalled"] is False and "already gone" in answer["note"]
+    assert run_control.FINISH_ABANDONED_NOTE in answer["note"]
+    assert len(answer["abandoned_finish_requests"]) == 1
+
+
+def test_assembling_the_warning_can_never_be_why_a_stop_fails(tmp_path, monkeypatch):
+    """A stop is the emergency path: no read it makes may raise."""
+    root = tmp_path / "runs" / "r1"
+    (root / "control").mkdir(parents=True)
+    site = {"runs_root": str(tmp_path / "runs")}
+
+    def explode(run_dir):
+        raise RuntimeError("the child walk hit a vanishing directory")
+
+    monkeypatch.setattr("multivac_rsi.child_runs.child_runs", explode)
+    assert run_control.abandoned_finish(site, "r1") == [], (
+        "with the child walk broken the warning is empty, and the stop goes on")
+    # Written straight in, because a finish of its own would need the walk this
+    # test has broken: what is under test is the read, not the write.
+    ask_to_finish(root)
+    assert run_control.abandoned_finish(site, "r1") == [
+        str(root / FINISH_REQUEST)], "the named run is still read without the walk"
+    assert run_control.abandoned_finish({}, "r1") == [], "no site, no warning, no exception"
+    assert run_control.abandoned_finish(site, "not a run id") == []
+
+
+# ------------------------------------------------- an operator can ask for it
+
+
+def test_both_consoles_offer_the_finish_beside_the_stop():
+    """A platform action no console exposes is not an operator action.
+
+    The gap this checks for is the one the feature shipped with: ``finish`` and
+    ``record_finish`` existed, were tested, and could be reached only from a
+    Python prompt, while every operator path -- the terminal console's key and
+    the web console's route -- offered the stop that throws the result away.
+    Both sides are read as text here because what is being pinned is the
+    *surface*: that an operator is offered the choice at all.
+    """
+    runs = (ROOT / "src/multivac_rsi/runs.py").read_text(encoding="utf-8")
+    assert "def finish_run(" in runs, "the terminal console has no finish action"
+    assert 'elif key == ord("X")' in runs and "self.finish_run(" in runs, (
+        "the finish action is not bound to a key, so nothing reaches it")
+    assert '"X finish"' in runs, "the footer does not offer it, so nobody knows it is there"
+
+    web = (ROOT / "src/multivac_rsi/runs_web.py").read_text(encoding="utf-8")
+    assert '"/api/finish"' in web, "the web console has no finish route"
+    assert web.count('"/api/finish"') >= 2, (
+        "the route must appear in the rights gate as well as the dispatch: a finish ends the "
+        "work a launch started, so a console without launch rights may not do it")
+    assert 'route == "/api/finish"' in web and "finish(site, name" in web
+
+    exported = run_control.__all__
+    for name in ("finish", "record_finish", "abandoned_finish", "FINISH_GRACE_S"):
+        assert name in exported, "%s is public and not exported" % name

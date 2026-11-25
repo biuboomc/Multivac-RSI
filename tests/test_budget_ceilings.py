@@ -69,7 +69,25 @@ def _overrides(value, path=""):
 
 @pytest.mark.parametrize("path", sorted((ROOT / "examples/run_configs").glob("*.json")), ids=lambda p: p.stem)
 def test_every_shipped_run_configs_budget_fits_its_package(path):
-    """Tight by default must not refuse a configuration the repository ships."""
+    """Tight by default must not refuse a configuration the repository ships.
+
+    What this does *not* cover, named because the sweep reads like it does: every
+    ``overrides.budget`` in a file is judged against the package that file names
+    at the top, so in a layered configuration the lower run's override is judged
+    against the *layer* package rather than against the task package the lower run
+    will actually load. For ``accept_19_tasr26_layer3_deepseek_dsh`` the top
+    package is ``rsi_layer``, whose ``budget_ceilings`` is ``[]`` -- a pure
+    template, nothing declared -- so the lower override passes here without being
+    judged at all, and its real package (``roadef2026_segment_routing_worst``,
+    whose ceilings are absent and therefore every field) is never consulted.
+
+    That is not a hole in the platform: a layered child run is exempt from this
+    check by design (``configured.py``: ``if not budget_carved_by_parent``, which
+    ``run_config`` sets whenever ``child_control`` is present), and the exemption
+    has a reason recorded where it was added. It is a hole in what this sweep
+    appears to reach: an assembled lower run has to be checked by assembling it,
+    not by reading the file it came from.
+    """
     config = json.loads(path.read_text(encoding="utf-8"))
     package = config.get("package") if isinstance(config, dict) else None
     if not package:
