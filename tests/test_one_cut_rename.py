@@ -191,7 +191,13 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
     # EXISTING_IMAGE overlap on one reference (a placeholder in front of a bare name matches both),
     # so a match is classified once by what it begins with rather than counted by each alternative.
     # Every bare one is byte-identical with the trunk: renaming a reference does not rename an image.
-    assert (images, with_registry, bare) == (101, 28, 73), (
+    # 103/28/75 since 2026-11-25: the worst-instance task package writes the old
+    # name in front of the solver image twice, the same two places the package it
+    # was built from writes it, so the total and the bare count each rose by two
+    # and the placeholder count did not move. Measured by this clause, not added
+    # up -- the comment above records what happened the last time a split here was
+    # described rather than asserted.
+    assert (images, with_registry, bare) == (103, 28, 75), (
         "old-name image references kept: %d, of which %d are written with a site placeholder in "
         "front and %d bare. These go down as the images are rebuilt under the new name; move all "
         "three on purpose." % (images, with_registry, bare))
