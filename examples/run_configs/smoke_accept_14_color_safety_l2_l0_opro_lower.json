@@ -208,8 +208,8 @@
         },
         "iteration_stop": {
           "mode": "attempts",
-          "min_attempts": 2,
-          "max_attempts": 2
+          "min_attempts": 6,
+          "max_attempts": 6
         },
         "final_reserve_s": 3600,
         "unselected_fallback": "best_scored"

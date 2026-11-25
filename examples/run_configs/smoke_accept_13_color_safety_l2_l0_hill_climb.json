@@ -242,7 +242,116 @@
                 }
               ]
             }
-          }
+          },
+          "rehearsal_loop": {
+            "schema_version": "multivac_rsi.loop_structure.v1",
+            "note": "Deliberately wrong, and in one option only: file names something this part does not contain (it holds design.py and run.sh). The platform refuses this patch as it arrives, because the boundary asks the same validator the lap would, so the structure never changes and the run goes on. The rest is replacement_loop unchanged.",
+            "positions": {
+              "observe": [
+                {
+                  "name": "pareto_select",
+                  "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select",
+                  "outputs": [
+                    "parent",
+                    "frontier"
+                  ],
+                  "options": {
+                    "file": "solver.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                },
+                {
+                  "name": "rollout",
+                  "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout",
+                  "inputs": [
+                    "parent"
+                  ],
+                  "outputs": [
+                    "evidence"
+                  ],
+                  "options": {
+                    "file": "solver.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                }
+              ],
+              "observe->change": {
+                "nobody": "GEPA puts minibatch sampling between selection and mutation, and this platform's evaluate measures a declared split whole -- there is no instance subset to ask for, so the step GEPA would place here has no counterpart. rollout therefore measures the whole dev split (4 target colours), which makes GEPA's 'minibatch then full set' one set measured twice at two prices."
+              },
+              "change": [
+                {
+                  "name": "reflect_mutate",
+                  "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate",
+                  "inputs": [
+                    "parent",
+                    "evidence"
+                  ],
+                  "outputs": [
+                    "candidate",
+                    "mutation"
+                  ],
+                  "options": {
+                    "file": "solver.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                }
+              ],
+              "change->experiment": [
+                {
+                  "name": "accept_child",
+                  "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child",
+                  "inputs": [
+                    "candidate",
+                    "evidence"
+                  ],
+                  "outputs": [
+                    "validation"
+                  ],
+                  "options": {
+                    "file": "solver.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize",
+                    "probe_child": true,
+                    "refuse_dominated": false
+                  }
+                }
+              ],
+              "experiment": {
+                "framework": "GEPA's 'evaluate on the full validation set' is the one evaluation that decides, and on this platform that is the framework's billed gate. It is a step name in GEPA and an operation in neither framework."
+              },
+              "experiment->observe": [
+                {
+                  "name": "pool_update",
+                  "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update",
+                  "inputs": [
+                    "gate",
+                    "candidate",
+                    "mutation",
+                    "validation"
+                  ],
+                  "outputs": [
+                    "pool",
+                    "verdict"
+                  ],
+                  "options": {
+                    "file": "solver.py",
+                    "metric": "mean_best_safe_delta_e_2000",
+                    "objective": "minimize",
+                    "instance_objective": "minimize"
+                  }
+                }
+              ]
+            }
+          },
+          "smoke_rehearsal": "This run is a rehearsal of the platform's refusal path, not a search. At your FIRST activation, hand down rehearsal_loop: multivac-rsi layer commit-loop -m \"rehearsal step 1: a file this part does not contain\" --loop-from-inventory rehearsal_loop. It is deliberately wrong in one option, and what it rehearses is that being wrong costs the patch and not the run: the platform refuses it as it arrives, the lower run keeps the structure it was walking, and the reason reaches you here at the next boundary. If instead the lower run ends, that is the failure this rehearsal exists to catch -- say so in your next message. Then, if this inventory also holds rehearsal_loop_lap, hand that down next (same command, --loop-from-inventory rehearsal_loop_lap): it is wrong in a way the platform cannot see until the operation runs, so it is committed and refused mid-lap, and what must happen is that the lap stops, the structure goes back to the one that last completed a lap, and the reason again reaches you. Then commit replacement_loop as it stands (--loop-from-inventory replacement_loop); it is correct. Then pass the next two boundaries without changing anything (multivac-rsi layer pass), so the lower run walks at least two laps on the structure you handed it. Name the step in every commit message.",
+          "smoke_rehearsal_note": "Smoke only. These rehearsal keys drive the refusal path on purpose, because the 11-23 smokes left it unexecuted: each of them replaced the structure at round 2 and then ran no lap at all on it, so three green smokes said nothing about the lap that ended every two-layer formal run of 11-24. A formal configuration must carry none of them, and tests/test_accept_color_safety_configs.py refuses one that does."
         }
       },
       "workspace": {

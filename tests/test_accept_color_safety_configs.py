@@ -153,3 +153,113 @@ def test_the_single_layer_arms_keep_the_budget_their_records_were_measured_under
     """
     config = load(name)
     assert (cap(config), int(leases(config))) == SINGLE_LAYER[name]
+
+
+# --------------------------------- what a smoke has to be able to reach
+#: The smoke pairs, and the lowers that stop the run.
+SMOKES = [pair for pair in TWO_LAYER if pair[0].startswith("smoke_")]
+
+#: The first boundary is held after round 1, so the earliest a handed-down
+#: structure runs is round 2 and two completed laps on it are rounds 3 and 4.
+#: Four would be the bare minimum if every lap submitted; a refused patch and a
+#: refused lap cost no attempt, and the rehearsal spends two refusals, so six.
+LAPS_AFTER_A_CHANGE = 6
+
+
+def iteration_stop(config):
+    return (((config.get("task_setup") or {}).get("options") or {})
+            .get("overrides") or {}).get("iteration_stop") or {}
+
+
+def inventory(config):
+    return (((config.get("task_setup") or {}).get("options") or {}).get("agent")
+            or {}).get("inventory") or {}
+
+
+def options_of(loop):
+    """Every operation's options in a handed-down structure, by position and plugin."""
+    out = {}
+    for position, operations in (loop.get("positions") or {}).items():
+        if not isinstance(operations, list):
+            continue
+        for operation in operations:
+            out[(position, operation.get("plugin"))] = dict(operation.get("options") or {})
+    return out
+
+
+@pytest.mark.parametrize("upper,lower", SMOKES, ids=[pair[1] for pair in SMOKES])
+def test_a_smoke_can_reach_the_second_lap_after_a_structure_change(upper, lower):
+    """The 11-23 smokes could not, and that is why they were green.
+
+    Measured afterwards, run by run: smk12g-1123b, smk13h-1123a and
+    smk14o-1123a each DID replace the structure -- at round 2, all three -- and
+    then ran zero laps on it, because the lower stopped at two gate attempts and
+    round 2 was its last. Three green smokes said nothing at all about the lap
+    that ended every two-layer formal run the next day. A smoke that stops
+    before the lap it is meant to exercise is not a smoke for it.
+    """
+    stop = iteration_stop(load(lower))
+    assert int(stop["max_attempts"]) >= LAPS_AFTER_A_CHANGE
+    assert int(stop["min_attempts"]) >= LAPS_AFTER_A_CHANGE
+
+
+@pytest.mark.parametrize("upper,lower", SMOKES, ids=[pair[0] for pair in SMOKES])
+def test_a_smoke_upper_is_given_a_patch_that_will_be_refused(upper, lower):
+    """A refusal that happens by luck is not a rehearsal of the refusal path.
+
+    ``rehearsal_loop`` is ``replacement_loop`` with its ``file`` option naming
+    something the part does not contain, and nothing else touched. The boundary
+    refuses it as it arrives -- part_file_refusal asks read_target, the same
+    validator the lap would -- so the structure never changes and the run goes
+    on, which is the half of the fix a smoke can drive deterministically.
+    """
+    inv = inventory(load(upper))
+    assert "smoke_rehearsal" in inv and "rehearsal_loop" in inv
+    bent, good = options_of(inv["rehearsal_loop"]), options_of(inv["replacement_loop"])
+    assert sorted(bent) == sorted(good) and bent != good
+    files = {options.get("file") for options in bent.values() if "file" in options}
+    assert files and files != {options.get("file") for options in good.values()}
+    for key, options in good.items():
+        assert {name: value for name, value in bent[key].items() if name != "file"} == \
+               {name: value for name, value in options.items() if name != "file"}
+
+
+@pytest.mark.parametrize("upper,lower", SMOKES, ids=[pair[0] for pair in SMOKES])
+def test_the_arm_that_can_rehearse_a_mid_lap_refusal_does(upper, lower):
+    """Only ``flashrsi.evolve`` reads ``part_role``.
+
+    gepa's and rsihub's ``_part`` call ``mutable_part(declaration)`` without a
+    wanted role, so a wrong ``part_role`` changes nothing for those arms. The
+    arm whose replacement structure does name one carries a second rehearsal:
+    wrong in a way the boundary cannot foresee, refused when the operation runs.
+    That is acc14o-1124a's death, and the rehearsal is that the run survives it.
+    """
+    inv = inventory(load(upper))
+    good = options_of(inv["replacement_loop"])
+    names_a_role = any("part_role" in options for options in good.values())
+    if not names_a_role:
+        assert "rehearsal_loop_lap" not in inv
+        pytest.skip("%s hands down operations that do not read part_role" % upper)
+    bent = options_of(inv["rehearsal_loop_lap"])
+    assert sorted(bent) == sorted(good)
+    roles = {options.get("part_role") for options in bent.values() if "part_role" in options}
+    assert roles and roles != {options.get("part_role") for options in good.values()}
+    for key, options in good.items():
+        assert {name: value for name, value in bent[key].items() if name != "part_role"} == \
+               {name: value for name, value in options.items() if name != "part_role"}
+
+
+@pytest.mark.parametrize("name", [pair[0] for pair in TWO_LAYER
+                                  if not pair[0].startswith("smoke_")]
+                                 + [pair[1] for pair in TWO_LAYER
+                                    if not pair[1].startswith("smoke_")]
+                                 + sorted(SINGLE_LAYER))
+def test_a_formal_configuration_carries_no_rehearsal(name):
+    """The rehearsal drives the subject, so it must never run a formal arm.
+
+    It tells the layer above what to hand down and in which order. That is the
+    right thing for a platform smoke and the wrong thing for a measurement of
+    what a layer decides on its own.
+    """
+    inv = inventory(load(name))
+    assert not [key for key in inv if key.startswith("rehearsal") or key.startswith("smoke_")]
