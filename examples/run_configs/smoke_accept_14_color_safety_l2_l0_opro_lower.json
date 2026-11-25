@@ -229,7 +229,7 @@
           },
           "access": {
             "billed": false,
-            "max_candidates": 7,
+            "max_candidates": 9,
             "max_calls": 120
           },
           "evaluates": "dev"

@@ -139,7 +139,7 @@
             "infeasible_score": 120.0
           },
           "reference_id": "baseline-solver",
-          "max_evaluator_leases": 600,
+          "max_evaluator_leases": 900,
           "max_candidate_mb": 64,
           "max_output_mb": 4
         }
@@ -230,7 +230,7 @@
           },
           "access": {
             "billed": false,
-            "max_candidates": 4,
+            "max_candidates": 9,
             "max_calls": 200
           },
           "evaluates": "dev"
