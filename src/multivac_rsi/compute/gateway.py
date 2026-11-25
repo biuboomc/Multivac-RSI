@@ -1325,6 +1325,7 @@ class PolicyGateway:
                 # not take the lock while a request held it. The overrun is
                 # bounded by the requests already admitted, as it was then.
                 live.service_draining = True
+                live.service_slots.notify_all()
                 return
             self._close_interactive(live)
             usage = None
@@ -2313,6 +2314,7 @@ class PolicyGateway:
         """
         with live.lock:
             live.service_draining = True
+            live.service_slots.notify_all()
             while live.service_inflight:
                 live.service_slots.wait()
 
@@ -2322,9 +2324,15 @@ class PolicyGateway:
         A safety kill does not wait -- that is what makes it a kill -- so the
         count is recorded instead, and a reader can tell a clean stop from one
         that took requests with it.
+
+        The waiters are told, which is the whole point of stopping: without the
+        notify a queued request learns the service is gone only when some
+        in-flight request retires, and after a kill the one in flight may be an
+        hours-long stream whose socket has yet to notice.
         """
         with live.lock:
             live.service_draining = True
+            live.service_slots.notify_all()
             return len(live.service_inflight)
 
     # ---------------------------------------------------------------- release

@@ -572,3 +572,81 @@ def test_a_woken_waiter_that_misses_the_slot_does_not_observe_the_deployment(gpu
         del threads
     assert len(arrived) == 4, 'all four requests reached the upstream'
 
+
+
+def kill_the_service(gpu_host, lease, live):
+    gpu_host.gateway.kill(lease, 'safety')
+
+
+def run_the_wall_out(gpu_host, lease, live):
+    live.ready_deadline = time.monotonic() - 1.0
+    gpu_host.gateway.sweep(timeouts_only=True)
+
+
+@pytest.mark.parametrize('stop', [kill_the_service, run_the_wall_out],
+                         ids=['a safety kill', 'a wall that runs out'])
+def test_stopping_the_service_wakes_the_request_waiting_for_a_slot(gpu_host, monkeypatch, stop):
+    """Stopping tells the queue, rather than leaving it on the request in flight.
+
+    Three paths stop a bound service from admitting -- a release drains it, a
+    safety kill interrupts it, a wall that runs out defers it -- and all three
+    set the draining flag. Two of them are here; the release path is covered by
+    ``..._refused_when_the_service_stops``, whose own retirement notifies, so
+    that clause pins that a woken waiter re-reads the deployment rather than
+    that stopping wakes anyone.
+
+    Measured on this branch before the fix, with one request in flight and one
+    queued: the kill landed, and the queued request took its refusal 0.085 s
+    after the in-flight request was released -- 1.586 s after the kill, which
+    is how long the probe held that request. Nothing was lost and nothing
+    deadlocked; the queued caller simply waited out the lifetime of a request
+    to a service that was already gone, and in production that request is an
+    hours-long stream whose socket has yet to notice, while the caller's own
+    session deadline runs.
+    """
+    _, lease, spec, guard = service(gpu_host)
+    driver = metered(gpu_host, spec, guard)
+    live = gpu_host.gateway._live[lease]
+    slots = CountedSlots(live.service_slots)
+    live.service_slots = slots
+    entered, hold, left = threading.Event(), threading.Event(), []
+
+    def send(path, body=None):
+        entered.set()
+        # Long enough that this request outliving the clause is what a reader
+        # sees, rather than this wait timing out and retiring the request --
+        # which is how the queued one was woken before the fix, and would make
+        # the clause pass for the wrong reason.
+        hold.wait(WAIT_S * 2)
+        left.append(time.monotonic())
+        return dict(REPLY)
+
+    monkeypatch.setattr(driver, '_send_request', send)
+    first, first_errors = start(lambda: driver.forward_request(payload(1)), 'in-flight')
+    refused = []
+
+    def queued():
+        try:
+            driver.forward_request(payload(2))
+        except DriverServiceUnavailable as error:
+            refused.append(str(error))
+
+    second, second_errors = start(queued, 'queued')
+    try:
+        assert entered.wait(WAIT_S), 'the first request reached the upstream'
+        until(lambda: slots.waiting == 1, 'the second request is waiting for the slot')
+        stop(gpu_host, lease, live)
+        second.join(WAIT_S / 3)
+        assert not second.is_alive(), (
+            'the queued request is still waiting although the service has stopped: nothing '
+            'told the queue, so its refusal waits for the request in flight -- whose '
+            'remaining lifetime it does not bound')
+        # The order is read from recorded state, not from a span: the request
+        # in flight has not left the upstream, so its retirement cannot be what
+        # woke the queued one.
+        assert not left, 'and the request in flight was still in the upstream when it was refused'
+        assert refused, second_errors or 'the queued request was not refused at all'
+    finally:
+        hold.set()
+        first.join(WAIT_S)
+    assert not second_errors, second_errors
