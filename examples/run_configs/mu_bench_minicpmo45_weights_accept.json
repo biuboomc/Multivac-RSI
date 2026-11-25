@@ -87,9 +87,8 @@
         "plugin": "mu-bench-weights = package:adapters:MuBenchWeightsEvaluation",
         "options": {
           "image": "{site:mu_eval_image}",
-          "python": "{site:mu_eval_python}",
-          "native_python": "{site:mu_native_python}",
-          "benchmark_root": "{site:mu_image_source}",
+          "python": "/opt/mu-eval/bin/python",
+          "native_python": "/opt/train/bin/python",
           "source": "upstream",
           "model": "model",
           "split": "validation",
@@ -196,7 +195,7 @@
         },
         "repeats": 1,
         "report": {
-          "scope": "mu-Bench task success on MiniCPM-o 4.5, scored by the package's own evaluation, where the thing measured is a set of weights: the Agent writes training data and an editable training method, the run's training service trains the LLM backbone with LoRA and saves the merged full checkpoint, and this evaluation hydrates that checkpoint over the pinned base and serves it natively on one card. The tool-augmented track runs the package's own minicpmo-native-text-tool-v1 text-frame protocol; the tool-free track runs upstream native. Deviations, recorded so no number from this run is read as an official mu-Bench score. First, the simulator and the judge are one metered text model named in this configuration, deepseek-v4.1-flash-1017, so every score carries that model's own behaviour inside it; in row 19 it is also the model driving both Agents, which is a shared dependency and not a leak, because the judge sees episodes and never the held-out answers. Second, the evaluation is serial: the package's runner passes --workers 1, so an attempt is one case after another on one card and the wall clock is set by the per-case time. Third, as of 2026-11-25 nobody has measured one case of this benchmark end to end; every clock and budget here is a ceiling derived from a one-to-three-minute per-case assumption, not from a measurement, and the timing pilot (smoke_mu_bench_minicpmo45_timing_pilot) exists to replace them. Fourth, repeats is 1: each final arm is a single pass, so the difference between them carries the sampling noise of one pass. Fifth, every submission saves a full checkpoint of about 18.7 GiB and nothing in the platform deletes one yet, so thirty submissions is thirty checkpoints on the shared volume, against an on-disk weight-set budget of three; this run cannot honour that budget until the platform's retention budget is in place, which is why its formal launch waits for it. Sixth, max_concurrent_gpus is 1 because the package declares it a ceiling and a run may only tighten one: training and evaluation never hold a card at the same time, and an asynchronously scored attempt waits for the slot instead."
+          "scope": "mu-Bench task success on MiniCPM-o 4.5, scored by the package's own evaluation, where the thing measured is a set of weights: the Agent writes training data and an editable training method, the run's training service trains the LLM backbone with LoRA and saves the merged full checkpoint, and this evaluation hydrates that checkpoint over the pinned base and serves it natively on one card. The tool-augmented track runs the package's own minicpmo-native-text-tool-v1 text-frame protocol; the tool-free track runs upstream native. Deviations, recorded so no number from this run is read as an official mu-Bench score. First, the simulator and the judge are one metered text model named in this configuration, deepseek-v4.1-flash-1017, so every score carries that model's own behaviour inside it; in row 19 it is also the model driving both Agents, which is a shared dependency and not a leak, because the judge sees episodes and never the held-out answers. Second, the evaluation is serial: the package's runner passes --workers 1, so an attempt is one case after another on one card and the wall clock is set by the per-case time. Third, as of 2026-11-25 nobody has measured one case of this benchmark end to end; every clock and budget here is a ceiling derived from a one-to-three-minute per-case assumption, not from a measurement, and the timing pilot (smoke_mu_bench_minicpmo45_timing_pilot) exists to replace them. Fourth, repeats is 1: each final arm is a single pass, so the difference between them carries the sampling noise of one pass. Fifth, every submission saves a full checkpoint of about 18.7 GiB and nothing in the platform deletes one yet, so thirty submissions is thirty checkpoints on the shared volume, against an on-disk weight-set budget of three; this run cannot honour that budget until the platform's retention budget is in place, which is why its formal launch waits for it. Sixth, max_concurrent_gpus is 1 because the package declares it a ceiling and a run may only tighten one: training and evaluation never hold a card at the same time, and an asynchronously scored attempt is refused the slot rather than queued behind it. Seventh, the two splits are not the same composition -- the package's own README says so -- so a validation score and a test score are not a paired measurement of one thing and may not be read as one improvement: the only paired reading this run offers is its two final arms, the pristine checkpoint and the selected one, on the same test split in the same configuration."
         }
       },
       "overrides": {
@@ -247,7 +246,7 @@
       "algorithm": "sft",
       "entrypoint": "run.py",
       "output_subdir": "final_model",
-      "python": "{site:mu_train_python}",
+      "python": "/opt/train/bin/python",
       "lease": {
         "image": "{site:mu_train_image}",
         "timeout_s": 7200,
@@ -257,9 +256,9 @@
         "disk_gb": 160
       },
       "dependencies": {
-        "torch": "{site:mu_torch_version}",
-        "transformers": "{site:mu_transformers_version}",
-        "peft": "{site:mu_peft_version}"
+        "torch": "2.8.0",
+        "transformers": "4.51.0",
+        "peft": "0.15.2"
       },
       "required_output_files": [
         "config.json",

@@ -84,9 +84,8 @@
         "plugin": "mu-bench-weights = package:adapters:MuBenchWeightsEvaluation",
         "options": {
           "image": "{site:mu_eval_image}",
-          "python": "{site:mu_eval_python}",
-          "native_python": "{site:mu_native_python}",
-          "benchmark_root": "{site:mu_image_source}",
+          "python": "/opt/mu-eval/bin/python",
+          "native_python": "/opt/train/bin/python",
           "source": "upstream",
           "model": "model",
           "split": "validation",
@@ -215,7 +214,7 @@
       "algorithm": "sft",
       "entrypoint": "run.py",
       "output_subdir": "final_model",
-      "python": "{site:mu_train_python}",
+      "python": "/opt/train/bin/python",
       "lease": {
         "image": "{site:mu_train_image}",
         "timeout_s": 7200,
@@ -225,9 +224,9 @@
         "disk_gb": 160
       },
       "dependencies": {
-        "torch": "{site:mu_torch_version}",
-        "transformers": "{site:mu_transformers_version}",
-        "peft": "{site:mu_peft_version}"
+        "torch": "2.8.0",
+        "transformers": "4.51.0",
+        "peft": "0.15.2"
       },
       "required_output_files": [
         "config.json",

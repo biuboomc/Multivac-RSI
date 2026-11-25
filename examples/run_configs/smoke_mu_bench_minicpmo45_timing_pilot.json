@@ -87,9 +87,8 @@
         "plugin": "mu-bench-weights = package:adapters:MuBenchWeightsEvaluation",
         "options": {
           "image": "{site:mu_eval_image}",
-          "python": "{site:mu_eval_python}",
-          "native_python": "{site:mu_native_python}",
-          "benchmark_root": "{site:mu_image_source}",
+          "python": "/opt/mu-eval/bin/python",
+          "native_python": "/opt/train/bin/python",
           "source": "upstream",
           "model": "model",
           "split": "validation",
@@ -122,8 +121,8 @@
             "output_limit_parameter": "max_tokens"
           },
           "max_cases_per_subset": {
-            "validation": 4,
-            "test": 4
+            "validation": 8,
+            "test": 8
           }
         }
       },
@@ -200,7 +199,7 @@
         },
         "repeats": 1,
         "report": {
-          "scope": "A timing measurement, not a result. One submission, four cases of each audio track on the gate split and four on the test split, so the whole run scores 24 cases. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement."
+          "scope": "A timing measurement, not a result. One submission, eight cases of each audio track on the gate split and eight on the test split, so the whole run scores 48 cases: sixteen for the submission and sixteen for each of the two final arms. It exists to measure what nobody has measured: how long one mu-Bench voice case takes end to end, what one training job costs in card time, how large the saved checkpoint really is, and whether the lower Agent on a network-policy-enforced worker can reach its metered proxy at all. No score from it means anything: the splits are a stratified subset, hashed into the evaluator fingerprint so they cannot be confused with a split score, and one submission cannot show improvement. The validation and test splits also differ in composition, so even a full run of this shape could not read one against the other as a paired improvement."
         }
       },
       "overrides": {
@@ -251,7 +250,7 @@
       "algorithm": "sft",
       "entrypoint": "run.py",
       "output_subdir": "final_model",
-      "python": "{site:mu_train_python}",
+      "python": "/opt/train/bin/python",
       "lease": {
         "image": "{site:mu_train_image}",
         "timeout_s": 7200,
@@ -261,9 +260,9 @@
         "disk_gb": 160
       },
       "dependencies": {
-        "torch": "{site:mu_torch_version}",
-        "transformers": "{site:mu_transformers_version}",
-        "peft": "{site:mu_peft_version}"
+        "torch": "2.8.0",
+        "transformers": "4.51.0",
+        "peft": "0.15.2"
       },
       "required_output_files": [
         "config.json",
