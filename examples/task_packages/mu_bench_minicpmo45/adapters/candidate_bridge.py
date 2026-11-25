@@ -17,15 +17,20 @@ never has to assume which of them was actually in force:
    tool results. The case object lives in the caller's memory and is never
    serialized into that pipe, so the answers are not withheld from the
    candidate -- they never arrive.
-2. **The mount namespace.** Every directory that holds cases, judges or
-   scores is covered with an empty tmpfs inside the side process, so a
-   hard-coded absolute path finds an empty directory. This layer is not a
-   refinement of layer 1: measured on this host, a side process whose mounts
-   are its own sees ``FileNotFoundError`` and one without them reads the case
-   file through its absolute path. So a kernel that refuses an unprivileged
-   mount namespace refuses the evaluation, unless the run explicitly declares
-   ``require_mount_mask: false`` -- which is in the evaluator fingerprint,
-   because it is a different isolation and therefore a different measurement.
+2. **Four namespaces.** Mount, so every directory holding cases, judges or
+   scores is covered with an empty tmpfs and a hard-coded absolute path finds
+   nothing. PID with a fresh ``/proc``, because without it layer 1 is not
+   true: ``/proc/<ppid>/environ`` hands over the parent's environment --
+   credentials included -- and ``/proc/<ppid>/root`` walks the parent's mounts
+   straight past the mask. Network, because a pure function of its arguments
+   has nothing to reach, and the alternative is a process that can post what
+   it finds. Measured on the control host: mount alone leaves 194 processes
+   readable in ``/proc``; all four leave three and a loopback that is down.
+   Also measured: the same module reading a case file by absolute path gets
+   ``FileNotFoundError`` with the mask and the case JSON without it. So a
+   kernel that refuses these namespaces refuses the evaluation, unless the run
+   declares ``require_mount_mask: false`` -- which is in the evaluator
+   fingerprint, and which gives up all four layers at once, not just the mask.
 3. **The static gate.** Before loading, the module is parsed and refused if it
    imports anything outside a small pure-computation allowlist, touches the
    filesystem, starts a process, or names the measuring instruments. This is a
@@ -43,8 +48,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import resource
 import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -58,6 +65,18 @@ CANDIDATE_RELATIVE_PATH = "harness/tool_protocol.py"
 
 #: Seconds one candidate call may take before it is a failure.
 CALL_TIMEOUT_S = 5.0
+#: The namespaces the side process gets. ``pid`` with a fresh ``/proc`` is not
+#: optional: without it the parent's environment and mount view are readable
+#: through ``/proc``, and the scrubbing and the mask are both undone.
+NAMESPACES = ("mount", "pid", "net")
+#: Limits on the side process itself, so an accident costs a case rather than
+#: the lease. The lease's own container is the outer bound and the one that
+#: stops an aggregate (a fork bomb); these stop the ordinary single-process
+#: mistakes -- a runaway allocation, an infinite loop, a file that fills a disk.
+ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
+CPU_SECONDS = 1800
+FILE_SIZE_BYTES = 64 * 1024 * 1024
+OPEN_FILES = 64
 #: Bounds on what one call may hand back. A candidate cannot make the fixed
 #: side hold an unbounded amount of its output.
 MAX_INSTRUCTIONS_BYTES = 32768
@@ -197,22 +216,42 @@ shift
 exec "$@"
 """
 
+#: ``--fork`` so the sidecar is the new PID namespace's first process and
+#: ``--mount-proc`` so its ``/proc`` describes that namespace and not the host.
+UNSHARE = ["unshare", "--map-root-user", "--mount", "--pid", "--fork", "--mount-proc", "--net"]
+
 
 def masking_available():
-    """Can this kernel give an unprivileged process its own mount namespace?"""
+    """Can this kernel give an unprivileged process all four namespaces?
+
+    One probe for all of them rather than one each: the side process is
+    launched once, so a kernel that grants three of the four is a kernel this
+    evaluation cannot run on, and knowing which three would change nothing.
+    """
     if not shutil.which("unshare") or not shutil.which("mount"):
         return False
     probe = tempfile.mkdtemp(prefix="mu-mask-probe-")
     try:
         done = subprocess.run(
-            ["unshare", "--map-root-user", "--mount", "--",
-             "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
+            UNSHARE + ["--", "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         return done.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
     finally:
         shutil.rmtree(probe, ignore_errors=True)
+
+
+def _limits():
+    """Applied in the child between fork and exec, so ``unshare`` inherits them."""
+    for which, value in ((resource.RLIMIT_AS, ADDRESS_SPACE_BYTES),
+                         (resource.RLIMIT_CPU, CPU_SECONDS),
+                         (resource.RLIMIT_FSIZE, FILE_SIZE_BYTES),
+                         (resource.RLIMIT_NOFILE, OPEN_FILES),
+                         (resource.RLIMIT_CORE, 0)):
+        soft, hard = resource.getrlimit(which)
+        ceiling = value if hard in (resource.RLIM_INFINITY,) else min(value, hard)
+        resource.setrlimit(which, (ceiling, ceiling))
 
 
 # ------------------------------------------------------------------- the bridge
@@ -225,6 +264,15 @@ class Bridge:
         self.sandbox = Path(sandbox).resolve()
         self.sidecar = Path(sidecar).resolve()
         self.mask_paths = [str(Path(p).resolve()) for p in mask_paths]
+        # A mask over an ancestor of the sandbox would hide the candidate file
+        # and the sidecar from the process that has to load them, and the
+        # failure reads as "the protocol would not start" rather than as the
+        # configuration mistake it is.
+        for masked in self.mask_paths:
+            if self.sandbox == Path(masked) or Path(masked) in self.sandbox.parents:
+                raise CandidateProtocolError(
+                    "a masked directory (%s) holds the sandbox the candidate is loaded from"
+                    % masked)
         self.call_timeout_s = float(call_timeout_s)
         self.module_sha256 = digest(self.module_path)
         self.mask = masking_available() if mask is None else bool(mask)
@@ -246,7 +294,7 @@ class Bridge:
         if masked:
             script = self.sandbox / "mask.sh"
             script.write_text(MASK_SCRIPT, encoding="utf-8")
-            return (["unshare", "--map-root-user", "--mount", "--", "/bin/sh", str(script)]
+            return (UNSHARE + ["--", "/bin/sh", str(script)]
                     + self.mask_paths + ["--"] + inner)
         return inner
 
@@ -264,11 +312,20 @@ class Bridge:
         shutil.copyfile(self.sidecar, self.sandbox / self.sidecar.name)
         shutil.copyfile(self.module_path, self.sandbox / self.module_path.name)
         want_mask = bool(self.mask and self.mask_paths)
+        # Nothing to mask is not a weaker isolation, it is none: the
+        # namespaces are only entered on the masked path, so a plumbing
+        # mistake that left the mask list empty would run the candidate in the
+        # evaluation's own namespaces while the receipt still said sidecar.
+        if self.require_mask and not self.mask_paths:
+            raise CandidateProtocolError(
+                "no directory to mask: the runner names the case tree and the scored "
+                "evidence, and without them the side process shares the evaluation's "
+                "namespaces; declare require_mount_mask false to measure anyway")
         if self.require_mask and self.mask_paths and not self.mask:
             raise CandidateProtocolError(
                 "this kernel refuses an unprivileged mount namespace, so a candidate tool "
-                "protocol could read a case through a hard-coded path; declare "
-                "require_mount_mask false to measure anyway")
+                "protocol could read a case through a hard-coded path and the parent's "
+                "environment through /proc; declare require_mount_mask false to measure anyway")
         try:
             self._launch(want_mask)
         except CandidateProtocolError:
@@ -288,7 +345,10 @@ class Bridge:
         self._stderr = (self.sandbox / "sidecar.err").open("ab")
         self._process = subprocess.Popen(
             self._argv(masked), cwd=str(self.sandbox), env=environment,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
+            # Its own process group: ``unshare --fork`` means there is a child
+            # behind the process we hold, and a timeout has to end both.
+            start_new_session=True, preexec_fn=_limits)
         self.starts += 1
         self._pending = b""
         self._selector = selectors.DefaultSelector()
@@ -314,7 +374,10 @@ class Bridge:
 
     def _kill(self):
         if self._process is not None and self._process.poll() is None:
-            self._process.kill()
+            try:
+                os.killpg(os.getpgid(self._process.pid), signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                self._process.kill()
             self._process.wait()
         if self._selector is not None:
             self._selector.close()
@@ -468,6 +531,7 @@ class Bridge:
                 "module_name": self.module_path.name,
                 "mode": "sidecar",
                 "mount_masked": self.mount_masked,
+                "namespaces": list(NAMESPACES) if self.mount_masked else [],
                 "mount_mask_required": self.require_mask,
                 "masked_paths": len(self.mask_paths) if self.mount_masked else 0,
                 "call_timeout_s": self.call_timeout_s,

@@ -69,16 +69,30 @@ Three layers carry that, and the protocol receipt names which were in force:
    directory holding only the candidate file, an environment scrubbed of
    `PYTHONPATH`, the upstream tree and every credential, and a pipe carrying
    only the four values above. The case object stays in the caller's memory.
-2. **The mount namespace.** Every directory holding cases, judges or scores
-   is covered with an empty tmpfs inside that process, so a hard-coded path
-   finds nothing. This layer is not decoration on layer 1. Measured on the
-   control host: the same module reading a case file by its absolute path gets
+2. **Four namespaces: mount, PID with a fresh `/proc`, and network.** Every
+   directory holding cases, judges or scores is covered with an empty tmpfs,
+   so a hard-coded path finds nothing. The PID namespace is not an extra:
+   without it `/proc/<ppid>/environ` hands over the parent's environment,
+   credentials included, and `/proc/<ppid>/root` walks the parent's mounts
+   straight past the mask — layer 1's scrubbed environment would be a
+   formality. The network namespace is empty because a pure function of its
+   arguments has nothing to reach, and a process that can reach something can
+   post what it found. None of this is decoration on layer 1, and it is
+   measured rather than argued: mount alone leaves 194 processes readable in
+   `/proc` on the control host and all four leave three with loopback down;
+   the same module reading a case file by absolute path gets
    `FileNotFoundError` with the mask and the case JSON without it. A kernel
-   that refuses an unprivileged mount namespace therefore refuses the
-   evaluation. A run whose host cannot provide one declares
-   `require_mount_mask: false`, which is in the evaluator fingerprint — a
+   that refuses these namespaces therefore refuses the evaluation. A run whose
+   host cannot provide them declares `require_mount_mask: false`, which is in
+   the evaluator fingerprint and which gives up all four layers at once — a
    different isolation is a different measurement, and the receipt's
-   `mount_masked` says which one produced the number.
+   `mount_masked` and `namespaces` say which one produced the number.
+
+   Inside that process the sidecar also holds ordinary limits: 2 GiB of
+   address space, 1800 CPU seconds, 64 MiB of file writes, 64 open files, no
+   core dump. They stop the single-process accidents. The lease's own
+   container is the outer bound and the one that stops an aggregate, so a
+   candidate that wastes the lease costs itself its cases and nothing else.
 3. **The static gate.** The module is parsed before it is loaded and refused if
    it imports outside a pure-computation allowlist, touches the filesystem,
    starts a process, uses `eval`/`exec`/`open`, or names a measuring
