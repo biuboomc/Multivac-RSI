@@ -896,22 +896,192 @@ def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workd
     return record
 
 
+#: Fresh leases for a worker lost between the task setup and the session.
+#: One. Whatever ``on_ready`` did has already been paid for -- for a configured
+#: loop it is every attempt of the run (:mod:`multivac_rsi.run_config`: "the
+#: declared laps run now, before the Agent session starts") -- and the only work
+#: left is the one session, so a second unit lost minutes later is a systematic
+#: failure rather than a unit that happened to go.
+#:
+#: A lease whose unit is gone is an infrastructure failure, which is the state
+#: :meth:`multivac_rsi.compute.gateway.PolicyGateway.request_ready` already
+#: replaces -- but only before READY. This covers the one window it does not:
+#: READY, then nothing sent to the unit until the session is staged.
+#: acc11o-1124a (2026-11-25) is the measured case: sixteen device records, and
+#: nothing at all between ``state=running`` and the first staging copy 22.5 h
+#: later, by which time the job had been stopped or deleted. Its thirty attempts
+#: were complete and were recorded ``ok=False`` / ``candidate=null``.
+LOST_WORKER_RELEASE_RETRIES = 1
+
+#: The stage a lost worker was found in, set on the exception (see
+#: :func:`_mark_worker_lost`). Only ``"staging"`` is retried.
+WORKER_LOST_ATTR = "rsi_worker_lost_in"
+
+
+def worker_lost(error: BaseException) -> str | None:
+    """The stage in which this error was found to have lost its worker, if any."""
+    stage = getattr(error, WORKER_LOST_ATTR, None)
+    return str(stage) if stage else None
+
+
+def _mark_worker_lost(error: BaseException, compute: Any, lease: Any, stage: str) -> None:
+    """Mark ``error`` when the lease's own unit is gone, naming the stage.
+
+    Read here, while the lease is still held: the context manager releases it on
+    the way out, and a released lease no longer says why it ended. The deciding
+    is the gateway's and has already happened -- a unit seen GONE or PREEMPTED
+    fails its lease (``_advance_from_backend``, ``_outlive_backend_error``) --
+    and FAILED is the one state ``request_ready`` replaces: KILLED, TIMEOUT and
+    REJECTED mean somebody ended it on purpose, and replacing one of those would
+    undo that rather than recover. An observation that cannot be made is not a
+    lost worker.
+    """
+    from multivac_rsi.compute.lease import LeaseState
+    try:
+        observed = compute.state(lease)
+    except Exception:
+        return
+    if observed is LeaseState.FAILED:
+        try:
+            setattr(error, WORKER_LOST_ATTR, stage)
+            setattr(error, "rsi_worker_lost_lease", str(lease))
+        except (AttributeError, TypeError):
+            pass
+
+
+class _ReadyOnce:
+    """``on_ready`` on the first lease; ``on_reacquired`` on a replacement.
+
+    The task setup runs once per run, on one lease: for a configured loop it is
+    the loop itself, and running it again would re-do every attempt the run has
+    already paid for. What that setup bound to the lease has to be bound again
+    on a replacement -- the submission workspace is a per-lease child of the run
+    directory (``PolicyGateway.host_mount_path``: "an exact lease child mount")
+    -- and only the caller knows how, so the caller supplies that separately.
+    A caller that gives no ``on_reacquired`` gets a replacement lease with
+    nothing re-bound, which is correct for a session that bound nothing.
+
+    The startup seconds ``on_ready`` returned are kept and returned again: they
+    are what a run node already spent for this run, which a second lease does
+    not spend over.
+    """
+
+    def __init__(self, on_ready, on_reacquired):
+        self._on_ready = on_ready
+        self._on_reacquired = on_reacquired
+        self.calls = 0
+        self.inherited = None
+
+    @property
+    def hook(self):
+        """``None`` when there is nothing to call, so the session is unchanged."""
+        return self if (self._on_ready is not None or self._on_reacquired is not None) else None
+
+    @property
+    def replaceable(self) -> bool:
+        """Whether a fresh lease can be given this session at all.
+
+        Only when nothing the task setup bound to the lost lease is left
+        dangling: either the caller says how to bind it again, or there was no
+        setup to bind anything. A configured loop binds its submission
+        workspace to the lease it ran on, and that workspace is a per-lease
+        child of the run directory, so a replacement without a re-binding would
+        start the session on an empty directory and leave every candidate the
+        loop produced in the old one. Losing the run is better than finishing
+        it against the wrong workspace.
+        """
+        return self._on_reacquired is not None or self._on_ready is None
+
+    def __call__(self, compute: Any, lease: Any):
+        self.calls += 1
+        if self.calls == 1:
+            if self._on_ready is not None:
+                self.inherited = self._on_ready(compute, lease)
+        elif self._on_reacquired is not None:
+            self._on_reacquired(compute, lease)
+        return self.inherited
+
+
+def _note_worker_not_replaced(compute: Any, error: BaseException) -> None:
+    """Say why a lost worker was *not* replaced, where the replacements are counted.
+
+    A refusal that is not written down is indistinguishable from the defect it
+    refuses to paper over.
+    """
+    gateway = getattr(compute, "_gw", None)
+    ledger = getattr(getattr(gateway, "budget", None), "ledger", None)
+    if ledger is None:
+        return
+    from multivac_rsi.budget import LedgerKind
+    failed = getattr(error, "rsi_worker_lost_lease", None)
+    ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
+                  note="worker lost before the session was staged and not replaced: "
+                       "the task setup bound this lease and the caller gave no re-binding",
+                  data={"operation": "lost_worker_not_replaced", "failed_lease": failed,
+                        "stage": worker_lost(error), "error_type": type(error).__name__})
+
+
+def _note_lost_worker(compute: Any, error: BaseException, *, attempt: int, attempts: int,
+                      role: Any) -> None:
+    """Say in the ledger that this run quietly used more than one worker.
+
+    Where leases are counted, in the shape ``request_ready`` uses for the
+    replacement it does before READY (``lease_ready_retry``).
+    """
+    gateway = getattr(compute, "_gw", None)
+    ledger = getattr(getattr(gateway, "budget", None), "ledger", None)
+    if ledger is None:
+        return
+    from multivac_rsi.budget import LedgerKind
+    failed = getattr(error, "rsi_worker_lost_lease", None)
+    ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
+                  note="worker lost before the session was staged; requesting a fresh lease",
+                  data={"operation": "lost_worker_release_retry", "failed_lease": failed,
+                        "attempt": attempt, "attempts": attempts,
+                        "stage": worker_lost(error),
+                        "role": getattr(Role(role), "value", str(role)),
+                        "error_type": type(error).__name__})
+
+
 def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     """Run one worker session; an exception leaving it names its stage.
 
     See :func:`_run_agent_cpu_worker` for the session itself. The stage is set
     on the exception as ``rsi_failure_stage`` (one of
     :data:`SESSION_FAILURE_STOPS`) and the exception is re-raised unchanged.
+
+    A worker lost between the task setup and the session is the one failure that
+    is not raised at once: the session is tried again on a fresh lease, at most
+    :data:`LOST_WORKER_RELEASE_RETRIES` times. :func:`_mark_worker_lost` says
+    what counts as lost and :class:`_ReadyOnce` why the task setup is not run
+    again.
     """
     stage = _Stage()
-    try:
-        return _run_agent_cpu_worker(compute, stage=stage, **options)
-    except Exception as error:
-        if failure_stage(error) is None:
-            # A stage the code it escaped from already named (``mark_failure_stage``,
-            # e.g. the configured loop inside task setup) is the more exact one.
-            mark_failure_stage(error, stage.name)
-        raise
+    ready = _ReadyOnce(options.pop("on_ready", None), options.pop("on_reacquired", None))
+    attempts = 1 + LOST_WORKER_RELEASE_RETRIES
+    for attempt in range(1, attempts + 1):
+        try:
+            return _run_agent_cpu_worker(compute, stage=stage, on_ready=ready.hook, **options)
+        except Exception as error:
+            if failure_stage(error) is None:
+                # A stage the code it escaped from already named (``mark_failure_stage``,
+                # e.g. the configured loop inside task setup) is the more exact one.
+                mark_failure_stage(error, stage.name)
+            # Both evidences, or this is the caller's failure to see: the unit of
+            # this lease is gone (``_mark_worker_lost``) **and** it was found in
+            # staging, before the session ran. A session that has already started
+            # has nothing to gain from a fresh worker.
+            if worker_lost(error) != "staging" or attempt >= attempts:
+                raise
+            if not ready.replaceable:
+                _note_worker_not_replaced(compute, error)
+                raise
+            _note_lost_worker(compute, error, attempt=attempt, attempts=attempts,
+                              role=options.get("lease_role", Role.WORKER))
+    # Unreachable while the fence and the clause above agree: the last attempt
+    # re-raises. It is here so a widened fence cannot turn this into a function
+    # that returns None.
+    raise AssertionError("the bounded re-lease returns a session or raises")
 
 
 def mark_failure_stage(error: BaseException, stage: str) -> BaseException:
@@ -1049,26 +1219,36 @@ def _run_agent_cpu_worker(
                 # It may return startup seconds a run node already spent.
                 inherited = on_ready(compute, lid)
             stage.name = "staging"
-            if stage_dir is not None:
-                stage_agent_files(
-                    compute, lid, stage_dir/'.rsi' if stage_metadata_only else stage_dir,
-                    work+'/.rsi' if stage_metadata_only else work, host_home=home
+            try:
+                if stage_dir is not None:
+                    stage_agent_files(
+                        compute, lid, stage_dir/'.rsi' if stage_metadata_only else stage_dir,
+                        work+'/.rsi' if stage_metadata_only else work, host_home=home
+                    )
+                if runtime_source_root is not None:
+                    runtime_env = stage_platform_runtime(compute, lid, runtime_source_root)
+                    if merged.get("PYTHONPATH"):
+                        runtime_env["PYTHONPATH"] += ":" + merged["PYTHONPATH"]
+                    merged.update(runtime_env)
+                # Always seed .git before harness: stage skips host .git; Codex
+                # bwrap still needs the path for workspace-write read-mount.
+                ensure_workspace_git_for_codex_sandbox(
+                    compute, lid, work, host_home=home
                 )
-            if runtime_source_root is not None:
-                runtime_env = stage_platform_runtime(compute, lid, runtime_source_root)
-                if merged.get("PYTHONPATH"):
-                    runtime_env["PYTHONPATH"] += ":" + merged["PYTHONPATH"]
-                merged.update(runtime_env)
-            # Always seed .git before harness: stage skips host .git; Codex
-            # bwrap still needs the path for workspace-write read-mount.
-            ensure_workspace_git_for_codex_sandbox(
-                compute, lid, work, host_home=home
-            )
-            # stage_agent_files skips host dot-directories; Codex bwrap still
-            # needs .agents to exist as a read-mount point.
-            ensure_workspace_agents_for_codex_sandbox(
-                compute, lid, work, host_home=home
-            )
+                # stage_agent_files skips host dot-directories; Codex bwrap still
+                # needs .agents to exist as a read-mount point.
+                ensure_workspace_agents_for_codex_sandbox(
+                    compute, lid, work, host_home=home
+                )
+            except Exception as error:
+                # The first thing this session sends to its unit. Until now the
+                # lease has been held without being used -- through the whole
+                # configured loop, where there is one -- so this is where a unit
+                # that went away in the meantime is found. Read it while the
+                # lease is still held: ``run_agent_cpu_worker`` decides from the
+                # mark whether a fresh lease is worth asking for.
+                _mark_worker_lost(error, compute, lid, stage.name)
+                raise
             # The runner stops between turns at the session's limit; its command
             # may run the grace past it, so its report, trace and checkpoint are
             # still written, and the lease (limit + grace) outlives both.

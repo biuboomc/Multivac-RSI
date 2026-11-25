@@ -1,0 +1,299 @@
+"""A worker lost between the task setup and the session is replaced, once.
+
+acc11o-1124a (2026-11-25) completed all thirty of its attempts and was then
+recorded ``ok=False`` / ``candidate=null``. Its configured loop runs inside
+``on_ready`` -- "the lease is held: the declared laps run now, before the Agent
+session starts" (multivac_rsi.run_config) -- so the agent lease was acquired and
+then left untouched for the whole loop: sixteen device records, and *nothing*
+between ``state=running`` and the first staging copy 22.5 h later. By then the
+unit had been STOPPED or DELETED (``BackendState.GONE``), the gateway failed the
+lease, and the staging copy raised. The two sibling runs that reached staging
+after 6.2 h and 7.2 h staged fine, so the exposure is the length of the loop.
+
+A lease whose unit is gone is an infrastructure failure, which is the state
+``PolicyGateway.request_ready`` already replaces -- but only before READY. These
+pin the one window it does not cover: READY, then nothing sent to the unit until
+the session is staged.
+"""
+from pathlib import Path
+
+import pytest
+
+from conftest import make_task
+from fakes import FakeGpuBackend, TEST_RUNNER_IMAGE
+from multivac_rsi import agent_cpu
+from multivac_rsi.agent_cpu import run_agent_cpu_worker
+from multivac_rsi.budget import LedgerKind
+from multivac_rsi.compute.backend import BackendError, BackendState
+from multivac_rsi.compute.lease import LeaseState
+from multivac_rsi.host import Host
+
+GONE = "rjob %s left queue into gone before READY"
+
+
+class LosingBackend(FakeGpuBackend):
+    """Loses the unit of the first ``losses`` leases at its first ``copy_in``.
+
+    The way the unit was lost in that run: the job is STOPPED or DELETED, which
+    ``rjob_rlaunch._map_state`` maps to ``GONE``, and the Host finds out only
+    because the copy it sends next is refused.
+    """
+
+    def __init__(self, losses: int = 1, **kwargs):
+        super().__init__(**kwargs)
+        self.losses = losses
+        self.lost: list[str] = []
+        self.refused = 0
+        self.staged: list[str] = []
+
+    def copy_in(self, h, src: str, dst: str) -> None:
+        if str(h) not in self.lost and len(self.lost) < self.losses:
+            self.lost.append(str(h))
+            self.units[h].state = BackendState.GONE
+        if str(h) in self.lost:
+            self.refused += 1
+            raise BackendError(GONE % h)
+        self.staged.append(dst)
+        return super().copy_in(h, src, dst)
+
+
+def open_host(tmp_path, backend):
+    host = Host.create(make_task(strict=False), backend, tmp_path / "run")
+    host.gateway.lease_retry_backoff_s = 0
+    return host
+
+
+def staged(tmp_path):
+    stage = tmp_path / "stage"
+    (stage / ".rsi").mkdir(parents=True)
+    (stage / ".rsi" / "inventory.json").write_text("{}\n", encoding="utf-8")
+    (stage / "brief.md").write_text("task\n", encoding="utf-8")
+    return stage
+
+
+def notes(host, operation):
+    return [entry for entry in host.ledger.of_kind(LedgerKind.NOTE)
+            if isinstance(entry.data, dict) and entry.data.get("operation") == operation]
+
+
+def session(host, tmp_path, **kwargs):
+    return run_agent_cpu_worker(
+        host.host_compute(), harness="dsh", prompt="task", timeout_s=60,
+        image=TEST_RUNNER_IMAGE, stage_dir=staged(tmp_path),
+        evidence_dir=tmp_path / "evidence", **kwargs)
+
+
+def test_a_worker_lost_before_the_session_is_staged_is_replaced(tmp_path):
+    """The session runs on a fresh lease, and the task setup is not run again.
+
+    ``on_ready`` is where the configured loop lives. Running it twice would
+    re-run every attempt the run has already paid for, so the count is the
+    load-bearing assertion here, not the lease count.
+    """
+    backend = LosingBackend(losses=1)
+    host = open_host(tmp_path, backend)
+    try:
+        ready = []
+        result = session(host, tmp_path,
+                         on_ready=lambda compute, lease: ready.append(str(lease)),
+                         on_reacquired=lambda compute, lease: None)
+        assert result.exit_code == 0
+        assert len(backend.provisioned) == 2
+        assert backend.refused == 1
+        assert len(ready) == 1
+        # The session was staged on the replacement, not on the lost unit.
+        assert any(dst.endswith("/.rsi/inventory.json") for dst in backend.staged)
+    finally:
+        host.close()
+
+
+def test_a_setup_that_cannot_be_rebound_is_not_given_a_replacement(tmp_path):
+    """The refusal that keeps this fix from being worse than the defect.
+
+    ``on_ready`` bound something to the lease that went -- for a configured loop
+    the submission workspace holding every candidate it produced -- and the
+    caller gave no way to bind it again. A fresh lease has a different per-lease
+    mount, so the session would run against an empty workspace and report a
+    candidate chosen from nothing.
+    """
+    backend = LosingBackend(losses=1)
+    host = open_host(tmp_path, backend)
+    try:
+        with pytest.raises(BackendError):
+            session(host, tmp_path, on_ready=lambda compute, lease: None)
+        assert len(backend.provisioned) == 1
+        [refused] = notes(host, "lost_worker_not_replaced")
+        assert refused.charged is False and refused.data["stage"] == "staging"
+        assert notes(host, "lost_worker_release_retry") == []
+    finally:
+        host.close()
+
+
+def test_a_session_that_bound_nothing_is_replaced_without_a_rebinding(tmp_path):
+    """No task setup, nothing bound: the fresh lease needs no re-binding."""
+    backend = LosingBackend(losses=1)
+    host = open_host(tmp_path, backend)
+    try:
+        result = session(host, tmp_path)
+        assert result.exit_code == 0
+        assert len(backend.provisioned) == 2
+        assert len(notes(host, "lost_worker_release_retry")) == 1
+    finally:
+        host.close()
+
+
+def test_the_replacement_is_bounded(tmp_path):
+    """Every unit lost: a bounded number of leases, then the original error."""
+    backend = LosingBackend(losses=99)
+    host = open_host(tmp_path, backend)
+    try:
+        with pytest.raises(BackendError) as raised:
+            session(host, tmp_path, on_ready=lambda compute, lease: None,
+                    on_reacquired=lambda compute, lease: None)
+        assert "left queue into gone" in str(raised.value)
+        # By the count, not by the constant the code reads: two workers for one
+        # session, and no third.
+        assert len(backend.provisioned) == 2
+        assert agent_cpu.LOST_WORKER_RELEASE_RETRIES == 1
+        assert getattr(raised.value, "rsi_failure_stage", None) == "staging"
+    finally:
+        host.close()
+
+
+def test_the_replacement_is_recorded_in_the_ledger(tmp_path):
+    """A run that quietly used two workers must say so where leases are counted."""
+    backend = LosingBackend(losses=1)
+    host = open_host(tmp_path, backend)
+    try:
+        session(host, tmp_path, on_ready=lambda compute, lease: None,
+                on_reacquired=lambda compute, lease: None)
+        [note] = notes(host, "lost_worker_release_retry")
+        assert note.charged is False
+        assert note.data["attempt"] == 1
+        assert note.data["attempts"] == 1 + agent_cpu.LOST_WORKER_RELEASE_RETRIES
+        assert note.data["stage"] == "staging"
+        assert note.data["failed_lease"] and note.data["role"] == "worker"
+    finally:
+        host.close()
+
+
+def test_a_staging_failure_with_the_worker_still_there_is_not_replaced(tmp_path, monkeypatch):
+    """Only a lost unit is replaced. A copy that fails on its own is the run's."""
+    backend = FakeGpuBackend()
+    host = open_host(tmp_path, backend)
+    try:
+        def broken(*args, **kwargs):
+            raise OSError("copy failed")
+        monkeypatch.setattr("multivac_rsi.agent_cpu.stage_agent_files", broken)
+        # Re-binding offered, so what decides here is the predicate alone: this
+        # worker is still there, and only a lost one is replaced.
+        with pytest.raises(OSError):
+            session(host, tmp_path, on_ready=lambda compute, lease: None,
+                    on_reacquired=lambda compute, lease: None)
+        assert len(backend.provisioned) == 1
+        assert notes(host, "lost_worker_release_retry") == []
+        assert notes(host, "lost_worker_not_replaced") == []
+    finally:
+        host.close()
+
+
+def test_the_replacement_is_rebound_before_it_is_staged(tmp_path, monkeypatch):
+    """The second lease is bound by the caller before anything is copied onto it.
+
+    The submission workspace is a per-lease child of the run directory
+    (``PolicyGateway.host_mount_path``: "an exact lease child mount"), so a
+    replacement lease has a different mount and whatever ``on_ready`` bound to
+    the first one has to be bound again. Only the caller knows how; this pins
+    that it is asked, with the new lease, before the staging copies.
+    """
+    backend = LosingBackend(losses=1)
+    host = open_host(tmp_path, backend)
+    try:
+        order = []
+        original = agent_cpu.stage_agent_files
+
+        def watched(compute, lease, src_dir, dest_root, **kwargs):
+            order.append(("stage", str(lease)))
+            return original(compute, lease, src_dir, dest_root, **kwargs)
+
+        monkeypatch.setattr("multivac_rsi.agent_cpu.stage_agent_files", watched)
+        result = session(
+            host, tmp_path,
+            on_ready=lambda compute, lease: order.append(("ready", str(lease))),
+            on_reacquired=lambda compute, lease: order.append(("rebind", str(lease))))
+        assert result.exit_code == 0
+        kinds = [kind for kind, _ in order]
+        assert kinds == ["ready", "stage", "rebind", "stage"]
+        first, second = order[0][1], order[2][1]
+        assert first != second
+        assert order[1][1] == first and order[3][1] == second
+    finally:
+        host.close()
+
+
+def test_a_session_whose_transport_drops_is_not_replaced(tmp_path, monkeypatch):
+    """The session already ran: a fresh worker has nothing to do with it."""
+    backend = FakeGpuBackend()
+    host = open_host(tmp_path, backend)
+    try:
+        compute = host.host_compute()
+        def dropped(*args, **kwargs):
+            raise ConnectionError("remote closed")
+        monkeypatch.setattr(type(compute), "exec", dropped)
+        with pytest.raises(ConnectionError):
+            session(host, tmp_path, on_ready=lambda c, lease: None)
+        assert len(backend.provisioned) == 1
+    finally:
+        host.close()
+
+
+def test_a_worker_lost_after_the_session_started_is_not_replaced(tmp_path, monkeypatch):
+    """Both evidences, not one: gone, **and** found before the session ran.
+
+    Nothing marks a lost worker outside staging today, so this marks one itself.
+    Without the stage half of the condition a session that had already started
+    would be run a second time on a fresh worker -- the one thing a replacement
+    must never do, because the first run's effects are already out there.
+    """
+    backend = FakeGpuBackend()
+    host = open_host(tmp_path, backend)
+    try:
+        compute = host.host_compute()
+
+        def dropped(*args, **kwargs):
+            error = ConnectionError("remote closed")
+            setattr(error, agent_cpu.WORKER_LOST_ATTR, "session")
+            raise error
+
+        monkeypatch.setattr(type(compute), "exec", dropped)
+        with pytest.raises(ConnectionError) as raised:
+            session(host, tmp_path, on_ready=lambda c, lease: None)
+        assert agent_cpu.worker_lost(raised.value) == "session"
+        assert len(backend.provisioned) == 1
+        assert notes(host, "lost_worker_release_retry") == []
+    finally:
+        host.close()
+
+
+def test_the_gateway_fails_the_lease_of_a_unit_that_went_gone(tmp_path):
+    """The datum the replacement reads: the lease is FAILED, not RELEASED.
+
+    ``_outlive_backend_error`` sees ``GONE`` and calls ``_fail`` before it
+    re-raises, and ``request_ready`` already treats FAILED as the one state
+    worth a fresh lease ("somebody ended it on purpose" is KILLED / TIMEOUT /
+    REJECTED, and those are not replaced).
+    """
+    backend = LosingBackend(losses=99)
+    host = open_host(tmp_path, backend)
+    try:
+        compute = host.host_compute()
+        lease = compute.request_ready(
+            agent_cpu.agent_cpu_lease_spec(timeout_s=60, image=TEST_RUNNER_IMAGE,
+                                          cpu=1, mem_gb=2, disk_gb=4), timeout_s=2)
+        probe = tmp_path / "probe.json"
+        probe.write_text("{}\n", encoding="utf-8")
+        with pytest.raises(BackendError):
+            compute.put(lease, probe, "/workspace/.rsi/probe.json")
+        assert compute.state(lease) is LeaseState.FAILED
+    finally:
+        host.close()
