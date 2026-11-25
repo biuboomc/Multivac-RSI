@@ -451,3 +451,124 @@ def test_identical_concurrent_requests_do_not_refuse_each_other(gpu_host, monkey
     assert len(states) == 2, states
     for request_id, seen in states.items():
         assert seen[0] == 'reserved' and seen[-1] == 'settled', (request_id, seen)
+
+
+#: A fixed, well-formed process identity: the observer has to return a sha-256
+#: hex digest (``_observe_identity``), and these clauses count its calls rather
+#: than vary its answer.
+IDENTITY = 'a' * 64
+
+
+class CountedSlots:
+    """A lease's slot condition that says how many threads are inside ``wait``.
+
+    ``waiting`` turns "both of them are queued" into a state a clause can wait
+    for, and ``wakes`` counts the returns from ``wait``. Both are mutated while
+    the caller holds the lease's lifecycle lock, which is the condition's own
+    lock, so the counts cannot interleave with each other.
+    """
+
+    def __init__(self, inner):
+        self._inner, self.waiting, self.wakes = inner, 0, 0
+
+    def wait(self, timeout=None):
+        self.waiting += 1
+        try:
+            return self._inner.wait(timeout)
+        finally:
+            self.waiting -= 1
+            self.wakes += 1
+
+    def notify_all(self):
+        self._inner.notify_all()
+
+    def notify(self, n=1):
+        self._inner.notify(n)
+
+    def __enter__(self):
+        return self._inner.__enter__()
+
+    def __exit__(self, *exception):
+        return self._inner.__exit__(*exception)
+
+
+def until(condition, what, timeout_s=WAIT_S):
+    """Wait for a state, not for a span of wall clock.
+
+    The clauses below need a precondition established -- both callers queued,
+    the handover done -- before they measure anything, and a fixed sleep for
+    that is what decided an earlier clause here on a loaded machine.
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.005)
+    raise AssertionError(what)
+
+
+def test_a_woken_waiter_that_misses_the_slot_does_not_observe_the_deployment(gpu_host, monkeypatch):
+    """Waking is cheap: only the waiter that takes a slot pays for the observations.
+
+    Admission leaves the Host twice -- a cluster ``status`` call and, with the
+    contract's ``require_process_identity``, a command inside the container,
+    bounded at 30 s -- and it does so holding the lease's lifecycle lock. Every
+    retirement wakes every waiter, so observing once per wake-up puts a piece
+    of the contention this change removes back, in proportion to the queue: K
+    waiters cost K-1 container commands per retirement, serialized under that
+    lock. What a wake-up must still re-read is the Host's own view of the
+    deployment, which costs nothing and is pinned by the clause below.
+
+    Four requests, a limit of 2 and one handover: six observations, one per
+    request and one per slot actually taken after a wait. Seven means the
+    waiter that lost the race paid for a cluster call and a container command
+    to be told the slot was gone.
+    """
+    observed = []
+    _, lease, spec, guard = service(gpu_host, max_concurrent_requests=2,
+                                    identity_observer=lambda: observed.append(1) or IDENTITY)
+    base = len(observed)
+    assert base == 1, 'the binding observes the process once, when it is bound'
+    live = gpu_host.gateway._live[lease]
+    slots = CountedSlots(live.service_slots)
+    live.service_slots = slots
+    driver = metered(gpu_host, spec, guard)
+    # The first three requests are held in the upstream so that the counts are
+    # read from a state that stands still: two holding the slots, then the one
+    # that wins the handover holding the slot it took.
+    holds = [threading.Event(), threading.Event(), threading.Event()]
+    arrived, counting = [], threading.Lock()
+
+    def send(path, body=None):
+        with counting:
+            arrived.append(1)
+            nth = len(arrived)
+        if nth <= len(holds):
+            assert holds[nth - 1].wait(WAIT_S), 'the test never let request %d finish' % nth
+        return dict(REPLY)
+
+    monkeypatch.setattr(driver, '_send_request', send)
+    with Threads(*[lambda n=n: driver.forward_request(payload(n)) for n in range(1, 5)]) as threads:
+        try:
+            until(lambda: len(arrived) == 2, 'two requests hold the two slots')
+            until(lambda: slots.waiting == 2, 'the other two are queued for a slot')
+            assert len(observed) == base + 4, (
+                'each request observes the deployment once on arrival: %d' % len(observed))
+            holds[0].set()
+            until(lambda: len(arrived) == 3 and slots.waiting == 1,
+                  'one waiter took the freed slot and the other went back to waiting')
+            assert len(observed) == base + 5, (
+                'the retirement woke both waiters and only one of them took the slot, so only '
+                'one of them should have observed the deployment again -- %d observations, '
+                'not %d' % (len(observed), base + 5))
+            holds[1].set()
+            until(lambda: len(arrived) == 4, 'the second waiter took the second freed slot')
+            assert len(observed) == base + 6, (
+                'one observation per request and one per slot taken after a wait: %d'
+                % len(observed))
+        finally:
+            for hold in holds:
+                hold.set()
+        del threads
+    assert len(arrived) == 4, 'all four requests reached the upstream'
+

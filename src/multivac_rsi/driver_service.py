@@ -93,7 +93,19 @@ class DriverServiceGuard:
         about the remote process *during* a request: a container that restarts
         mid-call is what the identity check catches on the next one, which is
         how it worked when this lock was held across the whole call too.
+
+        In two halves, because they cost different things: ``_admit_here``
+        reads state the Host already holds, while ``_admit_remotely`` leaves
+        the Host -- a cluster status call, and in production a command inside
+        the container (bounded at 30 s) -- with the lifecycle lock still in
+        hand. Nothing admits on the first half alone; the split exists so that
+        a waiter woken without a free slot pays only for it.
         """
+        self._admit_here(live)
+        self._admit_remotely(live)
+
+    def _admit_here(self,live):
+        """The half that reads only what the Host knows: no call leaves it."""
         if (getattr(self.host,'_driver_service_bindings',{}).get(self.name)!=self.binding
                 or live.handle!=self.binding.handle or live.rec.requester is not Requester.HOST
                 or live.rec.spec.role is not Role.DEPLOY
@@ -101,6 +113,13 @@ class DriverServiceGuard:
             raise DriverServiceUnavailable('bound driver deployment changed or stopped')
         if live.service_draining:
             raise DriverServiceUnavailable('bound driver deployment is stopping')
+
+    def _admit_remotely(self,live):
+        """The half that leaves the Host: the backend's view, then the process.
+
+        Both run with the lease's lifecycle lock held, which is why the waiting
+        loop below asks for them once per slot taken and not once per wake-up.
+        """
         try:state=self.host.backend.status(self.binding.handle)
         except Exception as error:
             raise DriverServiceUnavailable('driver deployment observation unavailable') from error
@@ -118,8 +137,15 @@ class DriverServiceGuard:
         and again to retire it; the upstream call itself runs outside it. A
         caller that arrives at the limit waits for a slot rather than being
         refused -- at the default limit of 1 that is the queue the lock itself
-        was, and the deployment is re-checked after every wait, because a slot
-        can free at the moment the service stops.
+        was.
+
+        A wake-up re-checks the deployment, because a slot can free at the
+        moment the service stops: the Host's own view every time, so a service
+        that has stopped refuses the waiter there and then instead of leaving
+        it until some in-flight request happens to retire, and the remote
+        observations only once a slot has really freed -- every woken waiter
+        would otherwise pay for a cluster call and a container command, under
+        this lock, to find the slot already taken.
         """
         live=self.host.gateway._live.get(self.binding.lease_id)
         if live is None:raise DriverServiceUnavailable('bound driver deployment is missing')
@@ -128,7 +154,10 @@ class DriverServiceGuard:
             self._admit(live)
             while len(live.service_inflight)>=self.binding.max_concurrent_requests:
                 live.service_slots.wait()
-                self._admit(live)
+                self._admit_here(live)
+                if len(live.service_inflight)>=self.binding.max_concurrent_requests:
+                    continue
+                self._admit_remotely(live)
             live.service_inflight[token]=time.monotonic()
         try:
             yield
