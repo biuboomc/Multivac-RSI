@@ -61,8 +61,17 @@ def _request(bridge, request_id=None):
 
 
 def _place(path, data):
-    """Write elsewhere, then rename in: a reader never sees half of it (as the relay writes)."""
-    temporary = path.parent.parent / ("." + path.name)
+    """Write elsewhere, then rename in: a reader never sees half of it (as the relay writes).
+
+    Beside the target, the way the relay stages its own request file
+    (src/multivac_rsi/driver_file_bridge.py:227), and with that name's shape, so
+    the claim loop skips it on its suffix. Until 2026-11-25 this staged one
+    directory up, which for a request means the bridge root: bytes the census
+    counts against ``max_bytes`` with no per-request envelope check to reach
+    first, so the oversized-request case below was answered ``byte_limit``
+    instead of ``request_file_limit`` whenever the census landed in that window.
+    """
+    temporary = path.parent / ("." + path.stem + "." + uuid4().hex + ".tmp")
     temporary.write_bytes(data)
     temporary.replace(path)
 
