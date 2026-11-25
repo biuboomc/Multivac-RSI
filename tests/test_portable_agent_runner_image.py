@@ -593,12 +593,18 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: Then 829 to 833 for the four OSWorld acceptance configurations -- accept_05, accept_06 and the smoke variant of each.
 #: Then 833 to 834 for the six-task held-out profile this branch adds beside them.
 #: Then 834 to 835 for the zero-card positive-control configuration on the practice split.
-#: Then 835 to 849 for the WildClaw acceptance matrix on this branch, listed because the
-#: number alone says nothing about what appeared: four Agent fragments, the shared lower
-#: weights run, the L0 harness profile it reads and the four #15-#18 entries -- ten -- plus
-#: the four ``smoke_accept_*`` reductions of those entries, which live on the configuration
-#: branch only. So dropping the two smoke commits at merge means 845 here, not 849.
-EXAMPLE_FILES_READ = 849
+#: Then 835 to 845 for the WildClaw acceptance matrix on this branch, listed because the
+#: number alone says nothing about what appeared: the shared lower weights run, the L0 harness
+#: profile it reads, the four #15-#18 entries -- six -- and the four ``smoke_accept_*``
+#: reductions of those entries, which live on the configuration branch only. So dropping the
+#: two smoke commits at merge means 841 here, not 845.
+#:
+#: Ten, not the fourteen this branch wrote: the four acceptance Agent fragments are already in
+#: the 835 above, because the TASR26 acceptance line added the same four files byte for byte and
+#: three of this branch's commits replayed as empty onto this trunk. Adding this branch's own
+#: increment to the trunk's total is the mistake the sentence above exists to stop, and it caught
+#: me on 2026-11-25: the arithmetic said 849 and the walk said 845.
+EXAMPLE_FILES_READ = 845
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
