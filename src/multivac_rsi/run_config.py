@@ -2590,9 +2590,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     mixed["loop"].session.session_ended()
         else:
             from multivac_rsi.agent_worker import run_configured_worker
+            #: The startup seconds the first lease inherited, before any wall
+            #: bound was folded into them. A replacement recomputes the bound
+            #: against the wall as it is then, from this same base.
+            startup: dict = {'inherited': None}
             def on_ready(compute, lease):
                 entered = time.monotonic()
                 inherited = _on_ready(compute, lease)
+                startup['inherited'] = inherited
                 reserve = config.loop_deadline_reserve_s()
                 if reserve is None or getattr(host, "budget", None) is None:
                     return inherited
@@ -2691,16 +2696,58 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                     raise ValueError('this run recorded no retained workspace to bind a replacement to')
                 return Path(retained)
 
+            def _replacement_wall():
+                """What the wall still allows a replacement session, and its parts.
+
+                One computation for both the refusal and the bound, so the lease
+                this run takes and the session it then allows cannot disagree.
+                The reserve is the armed loop deadline's where there is one, and
+                otherwise what any run keeps back for its own finalization.
+                """
+                from multivac_rsi.agent_cpu import (default_session_grace_s,
+                                                    replacement_session_allowance_s)
+                budget = getattr(host, 'budget', None)
+                left = None if budget is None else budget.remaining().wall_s
+                reserve = config.loop_deadline_reserve_s()
+                if reserve is None and left is not None:
+                    from multivac_rsi.spec import finalization_reserve_s
+                    reserve = finalization_reserve_s(left)
+                grace = (spec.session_grace_s if spec.session_grace_s is not None
+                         else default_session_grace_s(spec.timeout_s))
+                return left, reserve, grace, replacement_session_allowance_s(
+                    remaining_wall_s=left, reserve_s=reserve, grace_s=grace)
+
             def _on_replacing(compute):
+                """Prepare a fresh lease for this run, or refuse and say why.
+
+                The wall is asked first: a replacement that cannot finish is
+                worse than the honest ending, because it spends the reserve this
+                run's own finalization needs and reports no more than the
+                refusal would have.
+                """
                 from multivac_rsi.compute.lease import Role
+                left, reserve, grace, allowed = _replacement_wall()
+                if allowed is not None and allowed <= 0:
+                    raise ValueError(
+                        'the run wall leaves no time for a replacement worker before its own '
+                        'finalization: %.0f s left, %.0f s reserved, %.0f s of session grace'
+                        % (float(left), float(reserve or 0.0), float(grace)))
                 compute.prepare_workspace_restore(_retained_workspace(), Role(config.worker.get('role', 'agent')))
 
             def _on_reacquired(compute, lease):
+                """Adopt the replacement, and bound its session by the wall now left."""
                 setup.rebind_worker(host, package, compute, lease)
+                left, reserve, grace, _allowed = _replacement_wall()
+                spent = _session_spent_with_reserve(
+                    timeout_s=spec.timeout_s, grace_s=0, elapsed_s=0.0,
+                    remaining_wall_s=None if left is None else float(left) - float(grace),
+                    reserve_s=reserve, inherited=startup['inherited'])
                 host.trajectory_journal().append(
                     'agent_worker_replaced', session_id=spec.session_id, lease_id=str(lease),
-                    workspace_retained=True,
+                    workspace_retained=True, session_spent_s=spent,
+                    wall_left_s=None if left is None else round(float(left), 3),
                     reason='the worker was lost before the session was staged')
+                return spent
 
             # Only where a replacement can be made to mean the same run: the
             # backend has to bind a fresh lease to the retained workspace, and

@@ -231,6 +231,43 @@ def test_the_replacement_is_rebound_before_it_is_staged(tmp_path, monkeypatch):
         host.close()
 
 
+def test_the_wall_a_replacement_session_is_allowed_counts_the_reserve_and_the_grace():
+    """The arithmetic the retry consulted nowhere before (review of c3dd32e7).
+
+    All three parts, each subtracted once: the wall left, the reserve this run
+    keeps back for its own finalization, and the grace the lease lives past the
+    session's limit (added to the limit, so it is wall the session costs).
+    """
+    allowance = agent_cpu.replacement_session_allowance_s
+    # acc11o-1124a's own shape: 22.5 h of a 150 h wall spent, 30 min reserved.
+    assert allowance(remaining_wall_s=459_000, reserve_s=1800, grace_s=3600) == 453_600
+    # The arm the review measured: 10 s of wall left, a session that asks 60 s.
+    # The old code took a fresh lease here and ended 1.69 s past the wall.
+    assert allowance(remaining_wall_s=10, reserve_s=2.5, grace_s=900) < 0
+    assert allowance(remaining_wall_s=1000, reserve_s=100, grace_s=200) == 700
+    # A caller with no budget to read is not refused on a wall it cannot see.
+    assert allowance(remaining_wall_s=None, reserve_s=1800, grace_s=900) is None
+    assert allowance(remaining_wall_s=1000, reserve_s=None, grace_s=None) == 1000
+
+
+def test_a_replacements_recomputed_startup_bound_replaces_the_first_leases():
+    """The first lease's bound was computed against a wall that has since shrunk.
+
+    ``on_ready`` folds the wall bound into the startup seconds it returns, and
+    those are subtracted from the session's limit. A replacement must be bounded
+    by the wall as it is *then*, so a caller that recomputes it says so by
+    returning the new value; one that returns nothing keeps the first.
+    """
+    recomputed = agent_cpu._ReadyOnce(lambda compute, lease: 120.0,
+                                      lambda compute, lease: 910.0)
+    assert recomputed(None, "first") == 120.0
+    assert recomputed(None, "replacement") == 910.0
+
+    kept = agent_cpu._ReadyOnce(lambda compute, lease: 120.0, lambda compute, lease: None)
+    assert kept(None, "first") == 120.0
+    assert kept(None, "replacement") == 120.0
+
+
 def test_a_session_whose_transport_drops_is_not_replaced(tmp_path, monkeypatch):
     """The session already ran: a fresh worker has nothing to do with it."""
     backend = FakeGpuBackend()

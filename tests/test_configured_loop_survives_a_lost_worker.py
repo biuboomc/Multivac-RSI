@@ -52,6 +52,9 @@ class OneLostWorker(FakeGpuBackend):
         self.prepared: list[str] = []
         self.lost: list[str] = []
         self.runtime_leases = 0
+        #: Every exec the Host ran on a runtime lease, by its timeout: the
+        #: session's own is the longest of them.
+        self.runtime_exec_timeouts: list[int] = []
 
     def capabilities(self):
         return replace(super().capabilities(), retained_workspace_restore=True)
@@ -89,6 +92,7 @@ class OneLostWorker(FakeGpuBackend):
                               inactivity_timeout_s=inactivity_timeout_s)
         if not self._runtime(handle):
             return result
+        self.runtime_exec_timeouts.append(int(timeout_s))
         # A session that ends by itself. The runner's own report, which
         # `agent_process.session_report` reads out of stdout.
         report = json.dumps({"ok": True, "stop": "agent", "completed_attempts": 0})
@@ -129,8 +133,17 @@ class LoopSetup(DefaultTaskSetup):
         return {"ok": True, "score": 0.75}
 
 
-def loop_run(tmp_path, monkeypatch, *, rebindable=True):
+def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000):
     path, raw = setup_config(tmp_path)
+    # The shared fixture's wall is 600 s against a 7200 s session -- a shape no
+    # run has, because the session's grace alone (900 s) is longer than the
+    # whole wall, so every replacement would be refused for want of wall. Each
+    # arm states the wall it is about
+    # (multivac_rsi.agent_cpu.replacement_session_allowance_s).
+    task = tmp_path / "package" / "task.json"
+    spec = json.loads(task.read_text(encoding="utf-8"))
+    spec["budget"]["wall_s"] = wall_s
+    task.write_text(json.dumps(spec), encoding="utf-8")
     (tmp_path / "package" / "ops.py").write_text(OPS, encoding="utf-8")
     raw["agent"].update(transport="compute_worker", worker=worker_settings(),
                         # The fake unit exports no engine trace; this test is
@@ -223,6 +236,53 @@ def test_the_replacement_is_bound_to_the_workspace_the_loop_ran_in(tmp_path, mon
     assert LoopSetup.rebound == [replaced["lease_id"]]
     # The task setup was asked about the replacement, and said it was this run's.
     assert (backend.workspace / "cand.txt").read_text(encoding="utf-8") == "improved"
+
+
+def test_the_replacement_session_is_bounded_by_the_wall_that_is_left(tmp_path, monkeypatch):
+    """A fresh lease does not get a fresh full-length session.
+
+    acc11o-1124a asked for 543,600 s of session on a 540,000 s wall of which
+    22.5 h was already spent; nothing bounded that, and a replacement inherited
+    the bound computed before the loss. Here the wall (9000 s) is tighter than
+    the session's limit (7200 s), so the replacement's session plus its grace
+    must fit in the wall above the reserve -- never the whole limit again.
+    """
+    config, made = loop_run(tmp_path, monkeypatch, wall_s=9000)
+    run_from_config(config)
+    [backend] = made
+    [replaced] = [row for row in events(config) if row["event"] == "agent_worker_replaced"]
+    # The bound is recorded where the replacement is, in the run's own journal.
+    assert replaced["session_spent_s"] > 0
+    assert replaced["wall_left_s"] <= 9000
+    # 9000 s of wall, 900 s of grace (a 7200 s limit), 1800 s reserved for
+    # finalization: the session may have what is left and no more.
+    assert max(backend.runtime_exec_timeouts) <= 9000 - 1800
+    # ... and strictly less than an unbounded session would have been given.
+    assert max(backend.runtime_exec_timeouts) < 7200 + 900
+
+
+def test_a_wall_that_cannot_pay_for_a_replacement_refuses_it_and_says_so(tmp_path, monkeypatch):
+    """Design 2-4, which c3dd32e7 did not implement: refuse, do not re-lease.
+
+    With 1000 s of wall, a 900 s grace and 250 s kept back for finalization
+    there is nothing left to run a session in. The old code took the lease
+    anyway. The refusal is explicit and written where the replacements are
+    counted -- a gate that is only printed is not applied.
+    """
+    config, made = loop_run(tmp_path, monkeypatch, wall_s=1000)
+    with pytest.raises(Exception):
+        run_from_config(config)
+    [backend] = made
+    assert backend.runtime_leases == 1, "no second lease may be taken on a spent wall"
+    assert backend.prepared == []
+    notes = [json.loads(line) for line
+             in (config.run_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    refused = [row for row in notes
+               if (row.get("data") or {}).get("operation") == "lost_worker_not_replaced"]
+    assert len(refused) == 1, notes
+    assert refused[0]["data"]["unprepared_type"] == "ValueError"
+    assert "leaves no time for a replacement worker" in refused[0]["data"]["unprepared_reason"]
+    assert refused[0]["charged"] is False
 
 
 def test_a_task_with_no_rebinding_loses_the_run_rather_than_finishing_it_elsewhere(

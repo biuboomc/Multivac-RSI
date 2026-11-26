@@ -924,6 +924,30 @@ def worker_lost(error: BaseException) -> str | None:
     return str(stage) if stage else None
 
 
+def replacement_session_allowance_s(*, remaining_wall_s, reserve_s, grace_s) -> float | None:
+    """What the run's wall still allows a replacement session, or None if unknown.
+
+    Three parts, and the middle one is the easy one to forget: the wall left,
+    less what the run keeps back for its own finalization (an armed loop
+    deadline's reserve, otherwise
+    :func:`multivac_rsi.spec.finalization_reserve_s`), less the grace the lease
+    lives *past* the session's limit (:func:`default_session_grace_s` is added
+    to the limit and never taken from it). At or below zero a fresh lease
+    cannot be made to finish: it has to be provisioned first -- a measured p50
+    of 41 s on the runs this exists for -- and then run a session whose grace
+    alone is longer than the wall it has left.
+
+    Before this the retry consulted the wall nowhere: a run with 10 s left took
+    a fresh lease for a session that asked 60 s and ended 1.69 s past its own
+    wall (the review of c3dd32e7, 2026-11-26). A caller with no budget to read
+    gets ``None`` -- this says only what it can see, and a caller that cannot
+    see a wall never had a bound to begin with.
+    """
+    if remaining_wall_s is None:
+        return None
+    return float(remaining_wall_s) - float(grace_s or 0.0) - float(reserve_s or 0.0)
+
+
 def _mark_worker_lost(error: BaseException, compute: Any, lease: Any, stage: str) -> None:
     """Mark ``error`` when the lease's own unit is gone, naming the stage.
 
@@ -1010,7 +1034,13 @@ class _ReadyOnce:
             if self._on_ready is not None:
                 self.inherited = self._on_ready(compute, lease)
         elif self._on_reacquired is not None:
-            self._on_reacquired(compute, lease)
+            fresh = self._on_reacquired(compute, lease)
+            if fresh is not None:
+                # The first lease's startup bound was computed against the wall
+                # as it was then. A replacement is handed the wall as it is now,
+                # smaller by what the loss and the fresh lease cost, so a caller
+                # that recomputes the bound says so by returning the new one.
+                self.inherited = fresh
         return self.inherited
 
 
@@ -1028,12 +1058,14 @@ def _note_worker_not_replaced(compute: Any, error: BaseException, *,
     from multivac_rsi.budget import LedgerKind
     failed = getattr(error, "rsi_worker_lost_lease", None)
     why = ("the task setup bound this lease and the caller gave no re-binding"
-           if because is None else "the caller could not prepare a fresh lease for this run")
+           if because is None else "the caller refused or could not prepare a fresh lease: "
+           + (str(because)[:300] or type(because).__name__))
     ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
                   note="worker lost before the session was staged and not replaced: " + why,
                   data={"operation": "lost_worker_not_replaced", "failed_lease": failed,
                         "stage": worker_lost(error), "error_type": type(error).__name__,
-                        "unprepared_type": None if because is None else type(because).__name__})
+                        "unprepared_type": None if because is None else type(because).__name__,
+                        "unprepared_reason": None if because is None else str(because)[:300]})
 
 
 def _note_lost_worker(compute: Any, error: BaseException, *, attempt: int, attempts: int,
