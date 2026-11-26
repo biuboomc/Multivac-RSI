@@ -8,6 +8,14 @@ import shutil
 
 from multivac_rsi.evaluation_backend import EvaluationCapabilities
 from multivac_rsi.evaluation_execution import execution_config, runtime_source_identity
+#: The digest the platform re-reads a fixed asset with, imported rather than
+#: reimplemented: ``EvaluationExecution.score`` recomputes every asset with this
+#: exact function and refuses the evaluation when a pin differs, so a second
+#: implementation here could only drift away from it. It is not the same tree
+#: digest as ``identity`` below -- they agree on a file and disagree on a
+#: directory, which is how the model directory came to be pinned one way and
+#: read another.
+from multivac_rsi.evaluation_execution import _identity as asset_identity
 from multivac_rsi.config_snapshot import thaw_json
 from multivac_rsi.artifacts import path_identity
 
@@ -23,6 +31,11 @@ PACKAGE = Path(__file__).resolve().parents[1]
 
 
 def identity(path):
+    """This package's own source identity, for everything that is not an asset.
+
+    A fixed execution asset is pinned with :func:`asset_identity` instead,
+    because the platform re-reads those with its own digest.
+    """
     return path_identity(Path(path))["sha256"]
 
 
@@ -157,10 +170,10 @@ class MuBenchWeightsEvaluation:
         # the rest are the instruments, and they are pinned here so a changed
         # instrument changes the fingerprint rather than the score.
         assets = {name: {"source": str(PACKAGE / "adapters" / (name + ".py")),
-                         "sha256": identity(PACKAGE / "adapters" / (name + ".py"))}
+                         "sha256": asset_identity(PACKAGE / "adapters" / (name + ".py"))}
                   for name in ("runner", "overlay", "native_tools", "candidate_bridge",
                                "candidate_sidecar", "tool_protocol_default")}
-        assets["base"] = {"source": str(self.base), "sha256": identity(self.base)}
+        assets["base"] = {"source": str(self.base), "sha256": asset_identity(self.base)}
         tts = json.loads(Path(self.tts_endpoint).read_text(encoding="utf-8"))
         tts.pop("api_key_file", None)
         if not tts.get("ready") or not tts.get("base_url"):

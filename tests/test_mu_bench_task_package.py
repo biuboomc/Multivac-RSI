@@ -368,9 +368,13 @@ def test_sealed_infrastructure_failure_is_not_a_model_score(tmp_path):
         runner.collect_results(tmp_path,cases,from_rice)
 
 
-def test_prepare_freeze_and_training_provenance(tmp_path):
+def _prepared(tmp_path):
+    """The package's own ``prepare()``, with the directory base it really has.
+
+    Shared so that a test about the asset pins runs the same call the run
+    makes, rather than a miniature of it.
+    """
     from multivac_rsi.task_evaluation import load_task_evaluation, TaskContext
-    from multivac_rsi.adapters import AdapterRegistry
     source=tmp_path/'source'; source.mkdir()
     base=checkpoint(tmp_path/'base')
     tts=tmp_path/'tts.json'; tts.write_text('{"ready":true,"base_url":"http://tts.example"}')
@@ -393,6 +397,15 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     context=TaskContext(package=None,sources={'upstream':source,'model':base},
         source_pins={'upstream':{'git_commit':module('runner').REVISION}},host=host,private_dir=private)
     fields=evaluator.prepare(context)
+    return SimpleNamespace(evaluator=evaluator,context=context,fields=fields,base=base,
+                           private=private,host=host,authorized=authorized)
+
+
+def test_prepare_freeze_and_training_provenance(tmp_path):
+    from multivac_rsi.adapters import AdapterRegistry
+    p=_prepared(tmp_path)
+    evaluator,context,fields,base,private,host,authorized=(
+        p.evaluator,p.context,p.fields,p.base,p.private,p.host,p.authorized)
     assert fields['candidate_kind']=='weights'
     assert fields['evaluator_runtime']['execution']['lease']['gpu']==1
     assert set(fields['evaluator_runtime']['execution']['assets'])=={
@@ -413,6 +426,44 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     adapter.authorize(base,{'execution_context':{'purpose':'reference'}})
     with pytest.raises(ValueError,match='outside command'):
         evaluator.validate_backend(SimpleNamespace(capabilities=lambda:SimpleNamespace(env_out_of_band=False)))
+
+
+
+def test_every_fixed_asset_pin_is_the_digest_the_platform_reverifies(tmp_path):
+    """The pin and the check have to be one digest. They were two.
+
+    ``EvaluationExecution.score`` recomputes every fixed asset with its own
+    ``_identity`` and refuses the evaluation, non-retryably, when a pin
+    differs. That digest is not ``artifacts.path_identity``: the two agree on
+    a single file and disagree on a directory, so ``base`` -- a model
+    directory -- was pinned with one and read with the other. All three
+    reference evaluations of the timing pilot mupilot-20261126b failed with
+    "fixed execution asset identity differs", and nothing in this package
+    could see it, because the package pinned and compared with the same
+    function. This test compares against the verifier instead.
+    """
+    from multivac_rsi.evaluation_execution import _identity
+    assets=_prepared(tmp_path).fields['evaluator_runtime']['execution']['assets']
+    assert {name for name,asset in assets.items() if Path(asset['source']).is_dir()}=={'base'}
+    differs={name:asset['source'] for name,asset in assets.items()
+             if _identity(asset['source'])!=asset['sha256']}
+    assert differs=={}, differs
+
+
+def test_the_two_tree_digests_agree_on_a_file_and_differ_on_a_directory(tmp_path):
+    """Why the pin above has to come from the verifier, recorded as a fact.
+
+    If this ever goes red because the platform unified the two digests, the
+    indirection this package keeps for asset pins is no longer needed and
+    should go with it.
+    """
+    from multivac_rsi.artifacts import path_identity
+    from multivac_rsi.evaluation_execution import _identity
+    tree=tmp_path/'tree'; (tree/'sub').mkdir(parents=True)
+    (tree/'a.txt').write_text('alpha',encoding='utf-8')
+    (tree/'sub'/'b.bin').write_bytes(b'\x00beta')
+    assert path_identity(tree/'a.txt')['sha256']==_identity(tree/'a.txt')
+    assert path_identity(tree)['sha256']!=_identity(tree)
 
 
 def test_overlay_on_actual_pinned_release(tmp_path):
