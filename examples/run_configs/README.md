@@ -305,9 +305,28 @@ harness 客户端在 300 s 静默后放弃它;之后它才拿到槽,把首块写
 **不需要动第二个文件**:这几行都没有钉 `--max-num-seqs`,而不带它启动的 vLLM 不是串行的。
 抬高它也不破坏预算预留——`driver_ref_gate` 正是为并发 > 1 才加的,它挡住同字节的重复计费。
 
-**截止时间上不冲突**:这几行的被评测会话用的是
+**截止时间上不冲突** —— 但「两个服务」这个理由只对权重臂成立。
+
+权重臂(accept_07 / smoke_07)的被评测会话走
 `task_setup.options.evaluation.options.candidate_service`,与 Agent 侧的 `driver_service`
-是两个不同的服务,所以这里抬高不影响 `session_timeout_s` / `split_session_timeout_s`。
+确实是两个服务。**harness 臂(accept_08 / smoke_08)不是**:checked-plan-harness
+根本没有 `candidate_service` 这个参数,`plan_harness.py` 的 `__init__` 里
+`service="configured-driver"` 是缺省值,所以它的受评会话走的正是这里抬并发的这个服务。
+
+对 harness 臂,不冲突的理由换成同时在飞的数:`session.concurrency` = 2
+(`aisle_pka_estimation_self_harness.json`),`max_parallel_evaluations` 缺省 1
+(`plan_harness.py` 的 `__init__` 缺省值,`launch_readiness.py` 在缺省时读成 1)
+⇒ 同时最多 2 个会话 + 1 个 Agent = 3,远小于 8。而且在 1 的时候这 3 个是串成一列的,
+所以这一笔对 harness 臂是**好事**,不是风险。
+
+**上面那些数落在哪个服务**:全部在**下层**运行自己的服务上,不是上层那一份。
+两份服务都注册成 `configured-driver`,但它们是两个部署、两个租约 —— 这正是容易把
+它们读成一个服务的原因。`pkasmoke07-20261126zb` 的 20 个(16 `BrokenPipeError`
++ 4 `TimeoutError`,`purpose` 全是 `agent`)在下层那份上,「连续排空最深 5 个」
+也在这同一批里;每一笔都按自己的上界结算,合 3,276,800 tokens,占那个子运行
+5,533,308 charged tokens 的 59%。harness 臂的对照同样量过:
+`pkasmoke08-20261123zb` 的下层服务上 22 个,其中 15 个 `purpose: harness_evaluation`
+—— 这是「harness 臂的受评会话走同一个服务」的实测证据,不只是读源码读出来的。
 
 守卫在 `tests/test_pka_layer2_clocks.py`(`SERVICE_CONCURRENCY`),连同一条反向控制:
 平台默认仍是 1,所以这个值是一个**departure**而不是对默认值的复述。
