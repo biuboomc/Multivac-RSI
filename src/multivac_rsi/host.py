@@ -77,6 +77,187 @@ def evaluation_drain_timeout_s(task: TaskSpec) -> float:
     return float(raw)
 
 
+#: The predicate every reader of a serve PID file needs, and the one reader
+#: that cannot do without it. ``serve.serve_pid_path`` is a fixed path in
+#: storage the deployment shares (``/tmp/vllm-serve-<port>.pid``), so a
+#: crashed server, a recycled PID, or a second deployment on the same port can
+#: each leave it naming a process that is not the server.
+#: ``driver_services.process_identity.PROBE_SOURCE`` validates this same file
+#: -- no symlink, at most 32 bytes, digits only, PID >= 1, alive and not a
+#: corpse -- because reading the wrong PID returns a wrong answer.
+#: ``Host.stop_model_service`` *signals* it, which ends an unrelated process
+#: instead, so it gets that predicate and two more that only a signaller
+#: needs: ``kill(0, ...)`` reaches every process in the sender's own group and
+#: PID 1 is init, and the sender and its parent are never the server it
+#: launched. The guard resolves and refuses; it never signals, which is what
+#: lets a test hand it a live PID.
+SERVE_PID_GUARD = """
+def live_start_ticks(pid):
+    import pathlib
+    stat = pathlib.Path('/proc') / str(pid) / 'stat'
+    # Gone, reaped, or not ours to read. ``child_runs._alive`` catches the
+    # same three, and the third is the one this guard is most likely to meet:
+    # "this process is not ours" is its whole threat model, and a PID that
+    # belongs to another user under hidepid raises PermissionError here.
+    try:
+        fields = stat.read_text().rsplit(')', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        return None
+    if fields[0] in {'Z', 'X', 'x'}:
+        return None
+    return fields[19]
+
+
+# Whether SIGKILL may still go to this PID. It goes to the process that was
+# signalled, not to whoever holds the PID by then: a PID recycled inside the
+# grace window is alive again and is someone else, so escalating on mere
+# existence would kill a stranger. Comments, not a docstring: this source is
+# itself a triple-quoted string, and a docstring inside it would end it.
+def should_escalate(pid, ticks):
+    return live_start_ticks(pid) == ticks
+
+
+
+def resolve_serve_pid(path):
+    import os, pathlib
+    pid_file = pathlib.Path(path)
+    if pid_file.is_symlink():
+        raise ValueError('serve PID file must not be a symlink')
+    raw = pid_file.read_bytes()
+    if len(raw) > 32 or not raw.strip().isdigit():
+        raise ValueError('serve PID file does not hold a PID')
+    pid = int(raw.strip())
+    if pid < 2:
+        raise ValueError('refusing to signal PID %d: 0 is the sender process group, 1 is init'
+                         % pid)
+    if pid in (os.getpid(), os.getppid()):
+        raise ValueError('refusing to signal PID %d: it is the signalling process or its parent'
+                         % pid)
+    return pid, live_start_ticks(pid)
+"""
+
+
+def _serve_answer(result, needs, what: str) -> dict:
+    """The last line of stdout, as JSON, with the keys this caller reads.
+
+    ``LinuxProcessIdentityObserver.__call__`` checks the shape of its own
+    answer for the same reason: one banner line on the channel, or a program
+    that answered something else entirely, should be a refusal that says so
+    rather than a ``JSONDecodeError`` or a ``KeyError`` three lines later.
+    Taking the last line is what makes a banner harmless.
+    """
+    lines = (result.stdout or "").strip().splitlines()
+    try:
+        value = json.loads(lines[-1])
+    except (ValueError, IndexError) as broken:
+        raise RuntimeError("%s did not answer with JSON: %r"
+                           % (what, (result.stdout or "")[-200:])) from broken
+    if not isinstance(value, dict) or not set(needs) <= set(value):
+        raise RuntimeError("%s answered with %r" % (
+            what, sorted(value) if isinstance(value, dict) else type(value).__name__))
+    return value
+
+
+def _serve_resolve_source() -> str:
+    """The program that names the target without touching it.
+
+    Signalling is a second round trip, so the run can record what it is about
+    to signal *before* it is signalled. A journal line written afterwards
+    cannot say what was intended, only what happened -- and the one failure
+    worth recording here is the one where those differ.
+
+    It also answers *whose* process this is. Agreeing with itself across two
+    round trips only shows the PID did not change in between; a stale PID file
+    that already points at a recycled, unrelated process satisfies that and
+    gets signalled. So this runs
+    ``driver_services.process_identity.PROBE_SOURCE`` -- the observer the
+    service contract already has on this same PID file, whose identity covers
+    the command line, the resolved executable and the boot id -- and embeds it
+    verbatim rather than restating what an identity is. The reader of this
+    file knew more than its signaller did; now they use the same definition.
+    """
+    from multivac_rsi.driver_services.process_identity import PROBE_SOURCE
+    return SERVE_PID_GUARD + """
+import contextlib, io, json, pathlib, sys
+PROBE = """ + repr(PROBE_SOURCE) + """
+pid_file = pathlib.Path(sys.argv[1])
+if not pid_file.exists():
+    print(json.dumps({'present': False}))
+    raise SystemExit(0)
+pid, ticks = resolve_serve_pid(sys.argv[1])
+if ticks is None:
+    print(json.dumps({'present': True, 'pid': pid, 'start_ticks': None,
+                      'identity_sha256': None}))
+    raise SystemExit(0)
+held = io.StringIO()
+given = sys.argv
+sys.argv = [given[0], given[1], given[2] if len(given) > 2 else 'executable']
+try:
+    with contextlib.redirect_stdout(held):
+        exec(PROBE, {'__name__': '__serve_pid_probe__'})
+finally:
+    sys.argv = given
+print(json.dumps({'present': True, 'pid': pid, 'start_ticks': ticks,
+                  'identity_sha256': json.loads(held.getvalue().strip().splitlines()[-1]
+                                                )['identity_sha256']}))
+"""
+
+
+def _serve_stop_source() -> str:
+    """The program ``Host.stop_model_service`` runs on the deployment.
+
+    Separated from the method so the guard's position can be asserted: a
+    check computed after the signal guards nothing, and the escalation to
+    SIGKILL compares ``start_ticks`` rather than mere existence, because a PID
+    recycled inside the grace window exists again and is someone else.
+    """
+    return SERVE_PID_GUARD + """
+import json, os, pathlib, signal, sys, time
+
+
+# Only the program that signals carries this. A process that ended between
+# the comparison and the signal is not an error -- the method's contract says
+# a reload after the server has already exited is the same request as one
+# before it -- and without it that race raises "stopping failed".
+def signal_unless_gone(pid, number):
+    try:
+        os.kill(pid, number)
+    except ProcessLookupError:
+        return False
+    return True
+pid_file = pathlib.Path(sys.argv[1])
+grace = float(sys.argv[2])
+if not pid_file.exists():
+    print(json.dumps({'stopped': False, 'alive_after': False}))
+    raise SystemExit(0)
+pid, ticks = resolve_serve_pid(sys.argv[1])
+expect_pid = int(sys.argv[3])
+expect_ticks = sys.argv[4]
+if pid != expect_pid:
+    raise SystemExit('the serve PID file no longer names the process this stop observed')
+if ticks is None:
+    pid_file.unlink()
+    print(json.dumps({'stopped': False, 'alive_after': False, 'pid': pid}))
+    raise SystemExit(0)
+if ticks != expect_ticks:
+    raise SystemExit('the serve PID was recycled between the observation and the stop')
+if not signal_unless_gone(pid, signal.SIGTERM):
+    pid_file.unlink()
+    print(json.dumps({'stopped': True, 'pid': pid, 'killed': False, 'alive_after': False}))
+    raise SystemExit(0)
+deadline = time.monotonic() + grace
+while should_escalate(pid, ticks) and time.monotonic() < deadline:
+    time.sleep(0.5)
+killed = False
+if should_escalate(pid, ticks):
+    killed = signal_unless_gone(pid, signal.SIGKILL)
+    time.sleep(0.5)
+pid_file.unlink()
+print(json.dumps({'stopped': True, 'pid': pid, 'killed': killed,
+                  'alive_after': should_escalate(pid, ticks)}))
+"""
+
+
 @dataclass
 class Host:
     task: TaskSpec
@@ -819,6 +1000,69 @@ class Host:
         if not isinstance(value.get("alive"), bool):
             raise RuntimeError("invalid model service process state")
         return value["alive"]
+
+    def stop_model_service(self, lease_id: LeaseId | str, *, expect_identity: str,
+                           port: int = DEFAULT_VLLM_PORT, grace_s: int = 60,
+                           identity_profile: str = "executable") -> bool:
+        """End the model server on this deployment without ending the lease.
+
+        A reload replaces what a service serves and keeps the card it is
+        serving it on, so the process has to be able to end on its own. The
+        caller lands with the per-layer reload change and does not exist in
+        this tree yet, which is why nothing here calls it. SIGTERM,
+        then SIGKILL once the grace has passed, and then the PID file goes:
+        a stale PID file would let the next readiness wait and the next
+        identity observation read a process that is not the server that was
+        just started, which is the one failure here that would not announce
+        itself.
+
+        Returns whether a server was there to stop. A deployment with no PID
+        file is not an error: a reload after a server has already exited is
+        the same request as a reload after one has not.
+        """
+        if not expect_identity or not isinstance(expect_identity, str):
+            raise ValueError("stopping a model service needs the identity the service was "
+                             "observed to have; signalling a PID read out of shared storage "
+                             "without it is how an unrelated process gets ended")
+        from multivac_rsi.serve import serve_pid_path
+        lease = LeaseId(str(lease_id))
+        compute = self.host_compute()
+        pid_file = serve_pid_path(port)
+        seen = compute.connect_exec(lease, ["python3", "-c", _serve_resolve_source(),
+                                            pid_file, identity_profile], timeout_s=120)
+        if seen.exit_code != 0:
+            why = (getattr(seen, "stderr", "") or seen.stdout or "").strip().splitlines()
+            raise RuntimeError("the serve PID file could not be resolved: "
+                               + (why[-1] if why else "no reason given"))
+        target = _serve_answer(seen, ("present",), "resolving the serve PID")
+        if not target.get("present"):
+            return False
+        target = _serve_answer(seen, ("present", "pid", "start_ticks", "identity_sha256"),
+                               "resolving the serve PID")
+        self.trajectory_journal().append("driver_service_stop_target", port=int(port),
+                                         lease_id=str(lease), pid=target["pid"],
+                                         start_ticks=target["start_ticks"],
+                                         identity_sha256=target["identity_sha256"],
+                                         expected_identity_sha256=expect_identity,
+                                         pid_file=pid_file)
+        if target["start_ticks"] is None:
+            # Gone. The file is left alone: with no live process there is
+            # nothing to identify, so removing it would be acting on an
+            # unverified guess, and the next launch overwrites it anyway.
+            return False
+        if target["identity_sha256"] != expect_identity:
+            raise ValueError("the process named by the serve PID file is not the service this "
+                             "run started: refusing to signal it")
+        result = compute.connect_exec(lease,
+            ["python3", "-c", _serve_stop_source(), pid_file, str(int(grace_s)),
+             str(target["pid"]), str(target["start_ticks"])],
+            timeout_s=max(120, int(grace_s) + 60))
+        if result.exit_code != 0:
+            raise RuntimeError("stopping the model service failed")
+        value = _serve_answer(result, ("stopped",), "stopping the model service")
+        if value.get("alive_after"):
+            raise RuntimeError("the model service process outlived SIGKILL")
+        return bool(value.get("stopped"))
 
     def mark_generation_served(
         self,
