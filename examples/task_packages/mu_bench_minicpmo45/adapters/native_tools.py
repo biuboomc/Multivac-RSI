@@ -62,7 +62,7 @@ def open_protocol(label):
     same path and differ only in which file was staged.
     """
     sandbox_root = Path(os.environ["MULTIVAC_TOOL_PROTOCOL_SANDBOX"])
-    mask = [p for p in os.environ.get("MULTIVAC_TOOL_PROTOCOL_MASK", "").split(os.pathsep) if p]
+    mask = bridge_module.mask_from_env(os.environ)
     return bridge_module.load(os.environ["MULTIVAC_TOOL_PROTOCOL_MODULE"],
                               sandbox=sandbox_root / label,
                               sidecar=os.environ["MULTIVAC_TOOL_PROTOCOL_SIDECAR"],

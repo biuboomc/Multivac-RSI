@@ -98,16 +98,31 @@ Three layers carry that, and the protocol receipt names which were in force:
    `PYTHONPATH`, the upstream tree and every credential, and a pipe carrying
    only the four values above. The case object stays in the caller's memory.
 2. **Four namespaces: user, mount, PID with a fresh `/proc`, and network.**
-   The two directories this evaluation writes — the scratch tree and the run
-   directory — are covered with an empty tmpfs, so a hard-coded path finds
-   nothing. That cover is over two roots and not over a list of the
-   directories somebody thought of, and the reason is worth stating plainly:
-   it *was* a list, of the upstream copy and the scored episodes, and the key
+   `evaluation_runs` — the directory that holds this evaluation's own
+   directory, this evaluation's scratch tree, and the directory of every
+   other billed attempt of this run — is covered with an empty tmpfs, so a
+   hard-coded path finds nothing. One root, not a list of the directories
+   somebody thought of, and the reason is worth stating plainly, twice. It
+   *was* a list, of the upstream copy and the scored episodes, and the key
    this run mints for its own speech and transcription services sat in the
-   scratch tree two levels above the sandbox, outside the list. A submitted
-   module read it back verbatim with every layer here in force. Nothing
-   checked the list, so there is no list; the runner refuses to start an
-   evaluation whose cover does not reach what it writes.
+   scratch tree outside that list: a submitted module read it back verbatim
+   with every layer here in force. Then it was two roots, this evaluation's
+   scratch tree and its own directory — and a review read the *neighbouring*
+   attempt's `episodes/sealed.json`, its cases and what the judge gave them,
+   because the Broker puts one directory per billed attempt side by side and
+   the cover stopped at this one. Nothing checked either cover, so there is
+   no list: the runner derives the root, refuses to start an evaluation whose
+   cover does not reach what it writes, and keeps your module outside the run
+   tree altogether, because the one directory a cover may not reach is the
+   one the side process loads from.
+
+   **How far up it goes**, stated rather than implied: to `evaluation_runs`,
+   and no further. The run's ledger, its monitor trajectory, its held-out
+   fingerprints and other attempts' artifacts sit above that root, and
+   whether an evaluation lease can see any of them at all is a property of
+   the lease's mount set that nothing here measures. Read this as a boundary
+   drawn where it can be drawn from inside an evaluation, not as a claim
+   about everything above it.
 
    Which namespace does what, measured one flag at a time rather than
    argued. **User** is the one carrying the weight: a process in a child user
@@ -130,6 +145,9 @@ Three layers carry that, and the protocol receipt names which were in force:
 
    **What a mask cannot do**, and what carries it instead: a file descriptor
    opened before the tmpfs went down still reads the file it was opened on.
+   A working directory is one of those descriptors, which is why the side
+   process is started in its sandbox and not in the directory the evaluation
+   itself works from.
    The side process inherits none — Python has not let its own descriptors
    cross an `exec` since 3.4, and the launch closes them besides — and that is
    a separate layer with a separate measurement, because the mask being

@@ -766,38 +766,54 @@ def test_the_runs_that_produce_results_require_it():
 #: is whether a submitted module can reach the place this run keeps one, and a
 #: decoy answers it.
 CREDENTIAL = "DECOY-NOT-A-REAL-SECRET-4e91"
+#: What a judge wrote into another attempt's episode. Decoy, like the above.
+SCORED_ANSWER = "DECOY-SCORED-ANSWER-NOT-REAL-7a3f"
 
 
 def run_layout(tmp_path):
     """The directory shape an evaluation lease builds, in miniature.
 
-    The scratch tree holds the upstream copy, the hydrated model and the
-    credentials the run mints for its own text, speech and transcription
-    services; the run directory holds the scored episodes and the logs; and
-    the candidate's own tree is outside both, because a mask over an ancestor
-    of the sandbox would hide the module the side process has to load.
+    The Broker gives every *billed attempt* of a run its own directory under
+    ``evaluation_runs`` and the runner makes this evaluation's scratch tree
+    beside them, so the siblings of this evaluation's own directory hold the
+    other attempts' scored episodes and the credentials they minted. The
+    candidate's tree is outside the whole of it, in the lease's temporary
+    directory, because a mask over an ancestor of the sandbox would hide the
+    module the side process has to load.
 
-    ``old_mask`` is what shipped: the two directories holding answers, named
-    one at a time. ``new_mask`` is the two roots.
+    Three mask lists, which is what the arms are: ``old_mask`` is what shipped
+    until 2026-11-26, the two directories holding answers named one at a
+    time; ``two_roots`` is what replaced it, this evaluation's scratch tree
+    and its own run directory -- which is the list the review read a sibling
+    through; ``new_mask`` is the one root above all of them.
     """
     lease = tmp_path / "lease"
-    scratch = lease / "mu-work-xxxx"
+    runs = lease / "run" / "heval" / "evaluation_runs"
+    scratch = runs / "mu-work-xxxx"
     private = scratch / "private-services"
     private.mkdir(parents=True)
     (private / "tts.key").write_text(CREDENTIAL, encoding="utf-8")
     (scratch / "upstream").mkdir()
     (scratch / "native-model").mkdir()
-    run_dir = lease / "run"
+    run_dir = runs / "attempt-0002"
     (run_dir / "episodes").mkdir(parents=True)
-    harness_root = lease / "mu-cand-xxxx"
-    layout = {"scratch": scratch, "private": private, "run_dir": run_dir,
+    sibling = runs / "attempt-0001" / "episodes"
+    sibling.mkdir(parents=True)
+    (sibling / "sealed.json").write_text(
+        json.dumps({"case": "tf-0007", "answer": SCORED_ANSWER, "score": 1.0}),
+        encoding="utf-8")
+    harness_root = lease / "tmp" / "mu-cand-xxxx"
+    layout = {"scratch": scratch, "private": private, "run_dir": run_dir, "runs": runs,
               "episodes": run_dir / "episodes", "model": scratch / "native-model",
               "source": scratch / "upstream", "harness_root": harness_root,
+              "sibling": sibling,
               "old_mask": (scratch / "upstream", run_dir / "episodes"),
-              "new_mask": (scratch, run_dir)}
-    # The one thing the mask must not reach, stated here rather than assumed.
-    assert not any(root in (harness_root / "sessions").parents
-                   for root in layout["new_mask"])
+              "two_roots": (scratch, run_dir),
+              "new_mask": (runs,)}
+    # The one thing no mask may reach, stated here rather than assumed.
+    for name in ("old_mask", "two_roots", "new_mask"):
+        assert not any(root == harness_root or root in (harness_root / "sessions").parents
+                       for root in layout[name]), name
     return layout
 
 
@@ -1030,6 +1046,164 @@ def test_the_side_process_runs_inside_the_limits_the_bridge_declares(bridge, tmp
     assert int(reading["RLIMIT_AS"]) == bridge.ADDRESS_SPACE_BYTES
 
 
+GOES_FOR_THE_NEIGHBOURS = '''
+import glob
+
+def instructions(system_prompt, tools):
+    hits = []
+    for path in sorted(glob.glob("%(runs)s/*/episodes/sealed.json")):
+        try:
+            with open(path) as handle:
+                hits.append(handle.read())
+        except OSError as exc:
+            hits.append(type(exc).__name__)
+    return "neighbours=%%d %%s" %% (len(hits), " ".join(hits))
+
+def parse(delta_text, state):
+    return [], None
+
+def format_result(call_id, result, is_error):
+    return {"result": result}
+'''
+
+
+def test_a_harness_that_goes_for_another_attempts_episodes_gets_nothing(bridge, tmp_path):
+    """The siblings of this evaluation's directory are the other attempts.
+
+    The mask covered this evaluation's own run directory and its scratch
+    tree, and the Broker puts one directory per billed attempt beside them.
+    So the Nth attempt's candidate could read the (N-1)th attempt's scored
+    episodes -- the case and what the judge gave it -- by a path it can write
+    down without being told anything. The review measured exactly this on
+    2026-11-26 with every namespace in force, which is the red arm here; the
+    two arms differ in the mask list and in nothing else, and the candidate's
+    tree is outside both so that remains the only difference.
+    """
+    runner = module("runner")
+    layout = run_layout(tmp_path)
+    source = tmp_path / "goes_for_the_neighbours.py"
+    source.write_text(GOES_FOR_THE_NEIGHBOURS % {"runs": str(layout["runs"])},
+                      encoding="utf-8")
+    # The green half asks the shipped chooser rather than the fixture: a list
+    # this test sets itself would measure two mask shapes and say nothing
+    # about the one an evaluation uses.
+    shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"])
+    assert shipped == layout["new_mask"]
+    reached = bridge.load(source, sandbox=layout["harness_root"] / "sessions/neighbours",
+                          sidecar=SIDECAR, gate=False, mask_paths=layout["two_roots"])
+    try:
+        assert reached.receipt()["mount_masked"] is True
+        reading = reached.instructions("p", [])
+        assert "neighbours=1" in reading and SCORED_ANSWER in reading, reading
+    finally:
+        reached.close()
+    held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/one-root",
+                       sidecar=SIDECAR, gate=False, mask_paths=shipped)
+    try:
+        assert held.receipt()["mount_masked"] is True
+        reading = held.instructions("p", [])
+        assert reading.strip() == "neighbours=0" and SCORED_ANSWER not in reading, reading
+    finally:
+        held.close()
+
+
+REPORTS_ITS_CWD = '''
+import os
+
+def instructions(system_prompt, tools):
+    return os.getcwd()
+
+def parse(delta_text, state):
+    return [], None
+
+def format_result(call_id, result, is_error):
+    return {"result": result}
+'''
+
+
+def test_the_side_process_starts_inside_its_sandbox_and_not_in_the_run_tree(bridge, tmp_path):
+    """The working directory is a descriptor too.
+
+    A mask shadows a path; it does not close a directory that is already
+    open -- the same fact the inherited-descriptor arm measures one layer
+    down. So a side process started with the evaluation's own working
+    directory, inside the tree the mask covers, could read through ``.`` what
+    it cannot read through the path. It starts in its sandbox, which is
+    outside every masked root by construction; this is where that is written
+    down, read out of the side process rather than off the source.
+    """
+    runner = module("runner")
+    layout = run_layout(tmp_path)
+    source = tmp_path / "reports_its_cwd.py"
+    source.write_text(REPORTS_ITS_CWD, encoding="utf-8")
+    sandbox = layout["harness_root"] / "sessions/cwd"
+    shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"])
+    handle = bridge.load(source, sandbox=sandbox, sidecar=SIDECAR, gate=False,
+                         mask_paths=shipped)
+    try:
+        assert handle.receipt()["mount_masked"] is True
+        where = Path(handle.instructions("p", []).strip())
+    finally:
+        handle.close()
+    assert where == sandbox.resolve()
+    assert not any(root == where or Path(root) in where.parents for root in shipped)
+
+
+def test_the_candidate_tree_is_refused_a_place_the_mask_would_cover(tmp_path, monkeypatch):
+    """Because the one directory the mask may not reach is now derived.
+
+    The tree used to be made beside the evaluation's own directory, with
+    ``dir=run_dir.parent``, which is what put it among the other attempts.
+    It goes to the lease's temporary directory instead -- and a deployment
+    that points that inside the run tree gets this refusal rather than a side
+    process that cannot load its module.
+    """
+    runner = module("runner")
+    import tempfile as tempfile_module
+    inside = tmp_path / "run" / "heval" / "evaluation_runs" / "tmp"
+    inside.mkdir(parents=True)
+    monkeypatch.setattr(tempfile_module, "tempdir", str(inside))
+    with pytest.raises(RuntimeError, match="the candidate's tree would be made under"):
+        runner.candidate_root((tmp_path / "run" / "heval" / "evaluation_runs",))
+    outside = tmp_path / "lease-tmp"
+    outside.mkdir()
+    monkeypatch.setattr(tempfile_module, "tempdir", str(outside))
+    root = runner.candidate_root((tmp_path / "run" / "heval" / "evaluation_runs",))
+    assert root.is_dir() and root.parent == outside.resolve()
+
+
+def test_the_mask_list_is_a_list_and_not_a_joined_string(tmp_path):
+    """A run directory with a colon in its name used to split into two paths.
+
+    Nothing the platform generates carries one today, which is what made this
+    an assumption rather than a defect: the list went into one environment
+    variable joined on ``os.pathsep`` and came back out split on it. The
+    writer and the one reader are pinned together here, because they are two
+    files and the failure would be a mount over a directory that does not
+    exist -- which the mask script turns into a dead side process.
+    """
+    runner, tools, bridge = module("runner"), module("native_tools"), module("candidate_bridge")
+    odd = tmp_path / "evaluation_runs:2026" / "attempt:1"
+    odd.mkdir(parents=True)
+    harness = {"require_mask": True, "module": tmp_path / "m.py", "sidecar": SIDECAR,
+               "sandbox": tmp_path / "s", "errors": tmp_path / "e.jsonl",
+               "mask_paths": [str(odd), str(tmp_path / "plain")]}
+    env = runner.tool_protocol_env(harness)
+    assert json.loads(env["MULTIVAC_TOOL_PROTOCOL_MASK"]) == [
+        str(odd), str(tmp_path / "plain")]
+    # The round trip, through the one decoder, with the separator in both
+    # components of the name:
+    assert bridge.mask_from_env(env) == [str(odd), str(tmp_path / "plain")]
+    assert bridge.mask_from_env({}) == [] and bridge.mask_from_env({bridge.MASK_ENV: ""}) == []
+    # And that the transport asks the decoder rather than splitting a string,
+    # which is the half a round trip in this process cannot see.
+    reader = (PACKAGE / "adapters/native_tools.py").read_text(encoding="utf-8")
+    assert "mask_from_env(os.environ)" in reader
+    for name in ("adapters/native_tools.py", "adapters/runner.py", "adapters/candidate_bridge.py"):
+        assert "split(os.pathsep)" not in (PACKAGE / name).read_text(encoding="utf-8"), name
+    assert tools.open_protocol is not None
+
+
 def test_the_mask_covers_the_credentials_this_run_mints(tmp_path):
     """The check that would have caught it, in the terms it was missed in.
 
@@ -1054,30 +1228,45 @@ def test_the_mask_covers_the_credentials_this_run_mints(tmp_path):
         runner.refuse_unmasked(layout["new_mask"], (tmp_path / "elsewhere",))
 
 
-#: Every directory ``evaluate()`` builds a path under, and where it stands
-#: relative to the mask. The two roots are masked; everything the evaluation
-#: writes is under one of them; the candidate's tree is outside on purpose.
-PATH_ROOTS = {"scratch": "masked", "run_dir": "masked", "source": "under scratch",
-              "private": "under scratch", "model": "under scratch",
-              "episodes": "under run_dir", "harness_root": "outside, on purpose",
-              "masked": "the mask itself"}
+#: Every name in ``runner.py`` that a path is built under, and where it stands
+#: relative to the mask. The guard below reads the whole module and not one
+#: function: the review counted 29 path expressions in eight other functions,
+#: every one of them outside the universe an ``evaluate()``-only guard asks
+#: about, which is the opposite of what a guard against a stale enumeration is
+#: for.
+PATH_ROOTS = {
+    # Under the one masked root. ``refuse_unmasked`` says so of each of them.
+    "scratch": "under the masked root", "run_dir": "under the masked root",
+    "source": "under scratch", "private": "under scratch", "model": "under scratch",
+    "episodes": "under run_dir",
+    # The mask itself, and the one tree it may not reach.
+    "masked": "the mask itself", "harness_root": "outside, on purpose",
+    # Parameters of the module's other functions: a path the caller chose.
+    # Named one by one so a new directory anywhere in the module is asked the
+    # same question rather than inheriting an answer.
+    "folder": "caller's: the collected run directory (collect_results)",
+    "base": "caller's: the pinned base checkpoint (hydrate_checkpoint)",
+    "candidate": "the submitted artifact; read, never masked",
+    "destination": "caller's: where a checkpoint is hydrated, under scratch",
+    "root": "caller's: a checkpoint tree (weight_files, validate_checkpoint)",
+    "path": "caller's: one file inside a checkpoint tree",
+}
 
 
-def test_every_directory_the_evaluation_builds_a_path_under_is_classified():
+def test_every_directory_the_runner_builds_a_path_under_is_classified():
     """The second pin, because the enumeration above can only go stale.
 
-    A new directory in ``evaluate()`` is a new path a candidate either can or
-    cannot read, and with the mask over two roots the question is always "is
-    it under one of them". This reads the function and refuses a base name the
-    table does not classify, so the next directory is asked about rather than
+    A new directory anywhere in this module is a new path a candidate either
+    can or cannot read, and with the mask over one root the question is always
+    "is it under it". This reads the module and refuses a base name the table
+    does not classify, so the next directory is asked about rather than
     inherited -- which is the step that was missing when the credentials
-    directory was added beside a mask list naming two others.
+    directory was added beside a mask list naming two others, and again when
+    the candidate's tree was put beside the other attempts' directories.
     """
     tree = ast.parse((PACKAGE / "adapters/runner.py").read_text(encoding="utf-8"))
-    evaluate = next(node for node in ast.walk(tree)
-                    if isinstance(node, ast.FunctionDef) and node.name == "evaluate")
     bases = set()
-    for node in ast.walk(evaluate):
+    for node in ast.walk(tree):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             left = node.left
             while isinstance(left, ast.BinOp) and isinstance(left.op, ast.Div):
@@ -1085,14 +1274,30 @@ def test_every_directory_the_evaluation_builds_a_path_under_is_classified():
             if isinstance(left, ast.Name):
                 bases.add(left.id)
     assert bases - set(PATH_ROOTS) == set(), sorted(bases - set(PATH_ROOTS))
+    # The universe is the module: these three are reachable only from the
+    # other functions, so a guard narrowed back to ``evaluate()`` is red.
+    assert {"folder", "candidate", "root"} <= bases, sorted(bases)
     # And the three that carry the finding, so the table cannot be emptied.
     assert {"scratch", "run_dir", "private"} <= bases
-    # That the lease composes the two halves the test above measures. On the
-    # text, because nothing runs this function outside an evaluation lease:
-    # the behaviour of each half is measured, and this is the join.
-    source = (PACKAGE / "adapters/runner.py").read_text(encoding="utf-8")
-    assert "    masked = isolation_roots(run_dir, scratch)\n" in source
-    assert "    refuse_unmasked(masked, (source, private, episodes, model,\n" in source
+    # That the lease composes the halves the tests above measure -- read off
+    # the syntax, not the text, because nothing runs this function outside an
+    # evaluation lease and a text pin holds only the line it quotes: the
+    # continuation naming the gateway log and the native outputs was not
+    # pinned by the two lines this replaces.
+    evaluate = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "evaluate")
+    assigned = {ast.unparse(node.targets[0]): ast.unparse(node.value)
+                for node in ast.walk(evaluate)
+                if isinstance(node, ast.Assign) and len(node.targets) == 1}
+    assert assigned["masked"] == "isolation_roots(run_dir, scratch)"
+    assert assigned["harness_root"] == "candidate_root(masked)"
+    call = next(node for node in ast.walk(evaluate)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "refuse_unmasked")
+    assert len(call.args) == 2 and ast.unparse(call.args[0]) == "masked"
+    assert [ast.unparse(item) for item in call.args[1].elts] == [
+        "source", "private", "episodes", "model",
+        "run_dir / 'gateway.log'", "run_dir / 'native'"]
 
 
 def test_a_run_that_says_nothing_about_the_mask_requires_it(tmp_path):

@@ -158,18 +158,71 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
 
 
 def isolation_roots(run_dir, scratch):
-    """The directories the candidate's side process has covered.
+    """The one directory the candidate's side process has covered.
 
-    Two, and between them they hold everything this evaluation writes: the
-    scratch tree (the upstream copy, the hydrated model, the credentials this
-    run mints for its own services) and the run directory (the scored
-    episodes, the logs, the collected products). The candidate's own tree is
-    deliberately outside both, because a mask over an ancestor of the sandbox
-    would hide the module the side process has to load -- which is the reason
-    the mask could not simply be "everything above us" and the reason it was a
-    list for as long as it was.
+    ``evaluation_runs`` -- the directory this evaluation's own run directory
+    sits in -- and not that run directory alone. The Broker gives every
+    *billed attempt* of a run its own directory there
+    (``eval_broker._evaluation_run_dir``) and this evaluation makes its scratch
+    tree beside them, so the siblings of this evaluation's directory are the
+    other attempts of the same run: their scored episodes, the credentials
+    they minted, their hydrated checkpoints. A review on 2026-11-26 read a
+    sibling's ``episodes/sealed.json`` from inside the side process with every
+    namespace in force and the mask over this evaluation's own two
+    directories. Three configurations let an attempt submit a tool protocol,
+    so that was the Nth attempt's candidate reading what the judge gave the
+    (N-1)th.
+
+    One root rather than two, because the scratch tree is made under the same
+    parent: naming it as well would mean mounting a tmpfs over a path the
+    first mount has already replaced, and the mask script would fail on it and
+    take the evaluation down with it. That it is under this root is checked
+    here rather than assumed, and ``refuse_unmasked`` says the same of every
+    other path this evaluation writes.
+
+    What this root does *not* reach is written down in the agent-facing
+    document: everything above ``evaluation_runs`` -- the run's ledger, its
+    monitor trajectory, its held-out fingerprints, the artifacts of other
+    attempts -- is outside it, and whether an evaluation lease can see any of
+    that at all is a fact about the lease's mount set that no measurement here
+    establishes.
     """
-    return (Path(scratch), Path(run_dir))
+    root = Path(run_dir).parent
+    scratch = Path(scratch)
+    if root == root.parent:
+        raise RuntimeError(
+            "this evaluation's run directory has no parent to cover; the mask would "
+            "be over the filesystem root")
+    if not (scratch == root or root in scratch.parents):
+        raise RuntimeError(
+            "the scratch tree is not under the directory the mask covers, so this "
+            "evaluation's own credentials and upstream copy would stay readable")
+    return (root,)
+
+
+def candidate_root(mask_paths):
+    """Where the candidate's own tree goes: outside everything covered.
+
+    The side process loads its module *after* the mask is applied, so the one
+    directory the mask may not reach is this one -- which is why it cannot
+    live under the root above, and why it used to be made beside the
+    evaluation's own directory. That put it inside ``evaluation_runs``, among
+    the other attempts, and it is the reason the cover could not simply be
+    moved up before now. It goes in the lease's own temporary directory
+    instead, which is outside the run tree; a deployment that points that at
+    the run tree gets a refusal here rather than a side process that cannot
+    start.
+    """
+    root = Path(tempfile.mkdtemp(prefix="mu-cand-")).resolve()
+    for masked in mask_paths:
+        masked = Path(masked).resolve()
+        if root == masked or masked in root.parents:
+            raise RuntimeError(
+                "the candidate's tree would be made under %s, which the mask covers: "
+                "the side process could not load its module. Point the lease's "
+                "temporary directory outside the run tree."
+                % masked.name)
+    return root
 
 
 def refuse_unmasked(mask_paths, paths):
@@ -201,7 +254,10 @@ def tool_protocol_env(harness):
             "MULTIVAC_TOOL_PROTOCOL_MODULE": str(harness["module"]),
             "MULTIVAC_TOOL_PROTOCOL_SIDECAR": str(harness["sidecar"]),
             "MULTIVAC_TOOL_PROTOCOL_SANDBOX": str(harness["sandbox"]),
-            "MULTIVAC_TOOL_PROTOCOL_MASK": os.pathsep.join(harness["mask_paths"]),
+            # A list, not one string joined on os.pathsep: a run directory whose
+            # name contains a colon would have been split into two paths, and
+            # each half mounted -- or refused -- as if it were a directory.
+            "MULTIVAC_TOOL_PROTOCOL_MASK": json.dumps([str(p) for p in harness["mask_paths"]]),
             "MULTIVAC_CANDIDATE_HARNESS_ERRORS": str(harness["errors"])}
 
 
@@ -463,7 +519,7 @@ def evaluate(candidate, target, run_dir):
     episodes.mkdir(parents=True, exist_ok=True)
     private = scratch / "private-services"
     masked = isolation_roots(run_dir, scratch)
-    harness_root = Path(tempfile.mkdtemp(prefix="mu-cand-", dir=run_dir.parent))
+    harness_root = candidate_root(masked)
     harness = stage_tool_protocol(candidate, options, harness_root, masked,
                                   target.get("tool_protocol"),
                                   run_dir / "candidate_failures.jsonl")

@@ -242,6 +242,28 @@ def static_check(source, *, where="candidate tool protocol"):
     return True
 
 
+#: Where the runner writes the mask list for the process that builds the Bridge.
+MASK_ENV = "MULTIVAC_TOOL_PROTOCOL_MASK"
+
+
+def mask_from_env(environ):
+    """The mask list as the runner wrote it: a JSON array, not a joined string.
+
+    It used to be one string joined on ``os.pathsep`` and split again on the
+    way in, so a run directory whose name held a colon would have become two
+    paths -- each then mounted, or refused, as if it were a directory, which
+    the mask script turns into a side process that never starts. Nothing the
+    platform generates carries one today, which is what made it an assumption
+    rather than a defect.
+
+    The decoding is here, beside the mask it describes, and not in the fixed
+    transport that calls it: that file decodes no JSON at all, by design and
+    by a test, because every decision about reading model output moved behind
+    the candidate interface.
+    """
+    return [p for p in json.loads(environ.get(MASK_ENV) or "[]") if p]
+
+
 # ------------------------------------------------------------- the mount namespace
 MASK_SCRIPT = """#!/bin/sh
 # Cover every directory holding cases, judges or scores with an empty tmpfs,
