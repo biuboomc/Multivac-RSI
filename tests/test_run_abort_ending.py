@@ -179,7 +179,7 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
     config = RunConfig.load(path)
     started = []
 
-    def launch(host, spec, worker, *, stage_dir, on_ready):
+    def launch(host, spec, worker, *, stage_dir, on_ready, finalize_context=None):
         on_ready(host.host_compute(), "lease-loop")
         started.append(True)  # the Agent session would start here
         return {"ok": True, "stop": "agent"}

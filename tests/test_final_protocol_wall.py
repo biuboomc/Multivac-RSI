@@ -92,7 +92,7 @@ def test_the_controller_runs_finalization_inside_the_final_protocol(tmp_path, mo
     monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',
                         lambda: {'multivac_rsi.task_setups': [Entry()]})
 
-    def launch(host, spec, worker, *, stage_dir, on_ready):
+    def launch(host, spec, worker, *, stage_dir, on_ready, finalize_context=None):
         on_ready(host.host_compute(), 'lease-test')
         return {'ok': True, 'stop': 'agent'}
     monkeypatch.setattr('multivac_rsi.agent_worker.run_configured_worker', launch)

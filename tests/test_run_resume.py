@@ -120,7 +120,7 @@ def test_configured_continuation_restores_budget_feedback_and_selects_without_re
         def load(self):return Setup
     monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[Entry()]})
     config=replace(config,task_setup='restorable')
-    def launch(host,spec,worker,*,stage_dir,on_ready,continuation=None):
+    def launch(host,spec,worker,*,stage_dir,on_ready,continuation=None,finalize_context=None):
         state['launches']+=1
         compute=host.host_compute();lease=compute.request(LeaseSpec(Role.AGENT,worker['image'],60,gpu=0,cpu=1,mem_gb=1))
         compute.wait(lease,'READY',timeout_s=1)

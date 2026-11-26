@@ -247,7 +247,7 @@ def whole_runs(tmp_path, monkeypatch, adopting):
     monkeypatch.setattr("multivac_rsi.compute.resolver.ComputeBackendResolver.create",
                         lambda _, raw: Backend(raw["options"]["root"]))
     seen = []
-    def launch(host, spec, worker, *, stage_dir, on_ready, continuation=None):
+    def launch(host, spec, worker, *, stage_dir, on_ready, continuation=None, finalize_context=None):
         compute = host.host_compute()
         lease = compute.request(LeaseSpec(Role.AGENT, worker["image"], 60, gpu=0, cpu=1, mem_gb=1))
         compute.wait(lease, "READY", 1)

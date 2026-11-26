@@ -123,7 +123,7 @@ class LLM:
             env=env,capture_output=True,text=True,encoding='utf-8',timeout=40)
         assert (result.returncode==0)==ok,result.stderr
         return json.loads(result.stdout)['result'] if ok else json.loads(result.stdout)['error']
-    def launch(host,spec,worker,*,stage_dir,on_ready,continuation=None):
+    def launch(host,spec,worker,*,stage_dir,on_ready,continuation=None,finalize_context=None):
         state['launches']+=1;compute=host.host_compute()
         lease=compute.request(LeaseSpec(Role.AGENT,worker['image'],60,gpu=0,cpu=1,mem_gb=1));compute.wait(lease,'READY',1)
         try:

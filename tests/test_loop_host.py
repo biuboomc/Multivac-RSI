@@ -841,7 +841,7 @@ def test_the_worker_transport_runs_the_laps_once_the_lease_is_ready(tmp_path, mo
     config = RunConfig.load(path)
     seen = {}
 
-    def launch(host, spec, worker, *, stage_dir, on_ready):
+    def launch(host, spec, worker, *, stage_dir, on_ready, finalize_context=None):
         # Nothing has been scheduled before the lease is ready, and everything
         # has been by the time the worker is handed over.
         assert not (config.run_dir / 'loop').exists()

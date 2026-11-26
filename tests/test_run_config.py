@@ -451,7 +451,7 @@ def test_selected_task_setup_transforms_before_freeze_and_binds_before_launch(tm
     config=RunConfig.load(path)
     config.check()
     assert events == []
-    def launch(host,spec,worker,*,stage_dir,on_ready):
+    def launch(host,spec,worker,*,stage_dir,on_ready,finalize_context=None):
         events.append('allocate')
         on_ready(host.host_compute(),'lease-test')
         events.append('agent')
@@ -470,7 +470,7 @@ def test_default_compute_worker_records_lease_readiness_without_task_mount(tmp_p
     path, raw = setup_config(tmp_path)
     raw['agent'].update(transport='compute_worker',worker=worker_settings())
     path.write_text(json.dumps(raw))
-    def launch(host,spec,worker,*,stage_dir,on_ready):
+    def launch(host,spec,worker,*,stage_dir,on_ready,finalize_context=None):
         assert not (host.run_dir/'control/agent_lease_ready.json').exists()
         on_ready(host.host_compute(),'lease-default')
         marker=json.loads((host.run_dir/'control/agent_lease_ready.json').read_text())

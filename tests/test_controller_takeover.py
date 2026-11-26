@@ -566,7 +566,7 @@ def test_the_controller_claims_the_run_directory_before_any_lease(tmp_path, monk
     monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
     config = RunConfig.load(path)
     monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker",
-                        lambda host, spec, worker, *, stage_dir, on_ready: (
+                        lambda host, spec, worker, *, stage_dir, on_ready, finalize_context=None: (
                             on_ready(host.host_compute(), "lease-loop"), {"ok": True, "stop": "agent"})[1])
     # Releasing before the monitor closed left a window in which a successor
     # could start and have its own result overwritten by this one's.

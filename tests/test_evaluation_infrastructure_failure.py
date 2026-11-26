@@ -333,7 +333,7 @@ def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_pa
     monkeypatch.setattr(EvalBroker, "_probe_score_here", probe)
     started = []
 
-    def launch(host, spec, worker, *, stage_dir, on_ready):
+    def launch(host, spec, worker, *, stage_dir, on_ready, finalize_context=None):
         on_ready(host.host_compute(), "lease-loop")
         started.append(True)  # the Agent session would start here
         return {"ok": True, "stop": "agent"}

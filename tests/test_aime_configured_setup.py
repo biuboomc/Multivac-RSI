@@ -220,7 +220,7 @@ def test_configured_aime_method_code_feedback_and_selected_final_protocol(tmp_pa
         'model':{'path':str(model),'sha256':path_identity(model)['sha256']},
         'recipe':{'steps':1},'mutable_fields':['/steps'],'data_roots':['methods'],'allow_model_evolution':False}
     path.write_text(json.dumps(raw))
-    def launch(host,spec,worker,*,stage_dir,on_ready):
+    def launch(host,spec,worker,*,stage_dir,on_ready,finalize_context=None):
         mount=host.run_dir/'agent-workspace';mount.mkdir()
         on_ready(SimpleNamespace(host_mount_path=lambda lease:mount,agent_mount_path=lambda lease:'/workspace/mount_space'),'cpu-fixture-agent')
         gate=AgentGateHandler(host.agent_context().compute,gateway=host.gateway,
