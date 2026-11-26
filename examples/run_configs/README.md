@@ -222,3 +222,32 @@ Agent 有网，可自己查这道题现在的公开纪录（solver 仍离线）�
 自己的（6 min / 4 max）、分片恒为 1、预算按题给（900–1800 s，2–4 核）。十个任务共用一个镜像
 `docker/cpu_tasks/fsrec.Dockerfile`。三个划分装的是同一道题（id 只差 `-f`/`-t`），所以 final
 分数就是那份证书自己的数，不是泛化结论。接入预检见 `docs/CPU_SOLVER_TASKS.md`。
+
+`accept_05` / `accept_06`（OSWorld 两层栈，weights 与 harness 两个 subject）的
+`driver_service` 声明 `shared_with_lower_layers: true`：上层持一个 managed Driver 服务，
+下层运行**被服务**而不自己起一个，整棵栈少一张卡。这是**可配置选项**，默认 false，
+只有这四份配置声明它。
+
+同一行的正式配置与冒烟配置在**层预算 `max_concurrent_gpus`** 上故意不同。这个字段是层交给
+**下层**的天花板（`task_evaluations.layer` 把它传给 `ChildRunService`），由网关在申请租约时执行
+（超限是**拒绝**，不是排队），所以它只约束、不省卡。四个数来自**一条规则**：
+
+> **冒烟 = 下层的实测峰值；正式 = 该峰值 + 1 张余量。**
+
+冒烟是故意被卡住的：它被放行的额度是整栈 2 张，而整栈天花板 = 上层自己的 1 + 这个 carve，
+所以这个 carve **就是**那个约束，给余量等于放一张没人批准的卡进来；冒烟中途被拒代价小、
+且有信息量。正式反过来：天花板只拒不省卡，一张余量不花钱，却能避免长跑在第 n 个租约上死掉。
+
+实测峰值（`e6346596`，把 evaluation 插件真建起来量的，被上层服务时）：
+`self_osworld_harness_27b` 是 **1**（每轮一个目标服务），`self_osworld_weights_27b` 是 **2**
+（一条训练租约 + 一轮候选权重服务）。于是：
+`smoke_accept_06` = **1**、`accept_06` = **2**、`smoke_accept_05` = **2**、`accept_05` = **3**。
+四份运行**自己**的 `overrides.budget.max_concurrent_gpus` 都是 1，不动：那是它持有的那一张服务卡。
+
+两条限定值得记住。其一，weights 那个 2 是**求和上界**：候选的 provenance 必须对上一条
+**已释放**（`final_state == 'RELEASED'`）的 GPU 训练收据才会为它租卡，所以训练租约和候选服务
+不可能同时 open，那个下层的**运行**峰值是 1；carve 取的是**可认证的声明值**，因为天花板低于
+声明和会在发射前就被拒。其二，这些数依赖 `parallel == 1`：网关那两条让量
+（deploy 交给 deploy 可同时持两张、一张 1-GPU 评分租约可超一张）都只对单条租约开放，
+`parallel > 1` 时**两条同时消失**。四份配置和它们的下层都没有 `max_parallel_evaluations`，
+`tests/test_accept_05_06_shared_service.py` 钉住了这一点：要抬它，先重算 carve。

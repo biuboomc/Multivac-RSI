@@ -785,6 +785,20 @@ def _reload_sites(root):
       the note that its caller "lands with the per-layer reload change", so the
       most likely shape is orchestration that stops the server and prepares one
       again -- named anything, sitting anywhere.
+
+    Not a proof of absence. Every way in reads text, so a reload bound through
+    a variable (``reload = _do_reload``) has no ``FunctionDef`` to find, a call
+    written ``host.stop_model_service (lease)`` does not match the third, and
+    ``getattr(host, "stop_model_service")(...)`` matches nothing at all. This
+    makes the shapes that have actually been written red; it does not make
+    every possible one red.
+
+    One false positive, in the safe direction: ``get_source_segment`` includes
+    the ``def`` line, so any function whose *name* ends in
+    ``stop_model_service`` -- a private wrapper, say -- matches the third way
+    in. That is why ``host.py``'s own definition is excluded by name, and the
+    rest is left as it is on purpose: a wrapper around that call should ask the
+    same question the caller would. It is not a bug to be fixed away.
     """
     for path, text, tree in _candidate_modules(root):
         for node in ast.walk(tree):

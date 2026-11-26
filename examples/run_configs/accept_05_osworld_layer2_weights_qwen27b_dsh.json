@@ -202,7 +202,7 @@
             "lease_count": 450,
             "max_concurrent_leases": 8,
             "max_gpu_per_lease": 1,
-            "max_concurrent_gpus": 2,
+            "max_concurrent_gpus": 3,
             "max_cpu_per_lease": 8
           },
           "limits": {
