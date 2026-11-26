@@ -79,8 +79,23 @@ class InheritedService:
                                          lease_id=str(self._served.get("lease_id")))
 
 
-def reach_endpoint(driver, timeout_s: float = 30.0) -> None:
-    """Dial a served endpoint once, so a dead one stops a launch.
+def listed_models(body: bytes) -> list:
+    """The model ids an OpenAI-compatible listing reports, or none it can read.
+
+    Tolerant on purpose: a body this cannot parse is not evidence of anything,
+    and the question it serves ("is the offered model still the one being
+    served") is only answerable when the ids are actually there.
+    """
+    try:
+        listing = json.loads(body)
+        rows = listing.get("data") if isinstance(listing, Mapping) else None
+        return [str(row["id"]) for row in (rows or []) if isinstance(row, Mapping) and row.get("id")]
+    except (ValueError, TypeError, AttributeError):
+        return []
+
+
+def reach_endpoint(driver, timeout_s: float = 30.0, *, expect_model: str | None = None) -> None:
+    """Dial a served endpoint once, so a dead or changed one stops a launch.
 
     The holder proves its own service with one request before the Agent starts
     (``prepare_managed_driver`` through the service guard). A served run has no
@@ -90,6 +105,17 @@ def reach_endpoint(driver, timeout_s: float = 30.0) -> None:
     path, no proxy (an endpoint inside the cluster is never reached through the
     control shell's download proxy), and no retry, because the holder has
     already waited out readiness.
+
+    The same listing answers the one question a served run *can* ask about what
+    is there. What proves the service serves this run's weights is the holder's
+    reading, relayed in the offer, and a served run cannot re-measure it: no
+    lease, so no binding, no service guard and no identity observer. It can
+    still ask the endpoint what it says it serves. Refused only on a positive
+    mismatch -- the ids are there and the offered one is not -- because a
+    listing that cannot be read is not a disagreement, and this must not become
+    a dependency on a listing shape no engine promised. It proves nothing about
+    weight directories; it catches the endpoint having been pointed at
+    something else since the offer was made.
     """
     import urllib.error
     import urllib.request
@@ -99,6 +125,7 @@ def reach_endpoint(driver, timeout_s: float = 30.0) -> None:
         with opener.open(url, timeout=timeout_s) as answer:
             if answer.status >= 400:
                 raise ValueError("status %d" % answer.status)
+            body = answer.read(1 << 16)
     except Exception as error:
         # Named, and without the address: a refusal reaches a launch summary
         # and retained evidence, and the address is a site fact.
@@ -106,6 +133,11 @@ def reach_endpoint(driver, timeout_s: float = 30.0) -> None:
                          " its health path (%s: %s); the deployment it was offered is gone, so this"
                          " run would be charged for a session with no model"
                          % (type(error).__name__, driver.health_path)) from None
+    listed = listed_models(body) if expect_model else []
+    if listed and expect_model not in listed:
+        raise ValueError("the model service held for this run by a layer above it answers, but no longer"
+                         " lists the model it was offered as (%s): the reading relayed with the offer is"
+                         " stale, and nothing below the holder can re-measure it" % expect_model)
 
 
 def attach_served_driver(host, served: Mapping, spec, *, reach=reach_endpoint):
@@ -129,7 +161,10 @@ def attach_served_driver(host, served: Mapping, spec, *, reach=reach_endpoint):
     transport = {**dict(spec.driver_transport),
                  "options": dict(endpoint.get("bounds_options") or {})}
     bound_spec = replace(spec, driver=driver, driver_transport=transport)
-    reach(driver)
+    # The name the holder's service registered, which is the Driver's own model
+    # name (the contract sets ``served_name`` from it), so a mismatch here is
+    # the endpoint having moved and not the two naming one model differently.
+    reach(driver, expect_model=evidence.get("served_model_name") or driver.model)
     host._managed_driver_spec = bound_spec
     path = host.run_dir / SERVED_RECORD
     with path.open("x", encoding="utf-8") as output:
@@ -189,6 +224,41 @@ def release_shared_service(host, service) -> None:
             except Exception:
                 pass
     service.close(host)
+
+
+def refuse_reload_while_serving(host) -> None:
+    """Refuse to reload a service while runs below this one are served by it.
+
+    The twin of :func:`release_shared_service`, and the half that *can* refuse.
+    A reload happens in the holder's own process, with the list of runs it
+    serves in its hand, and not inside a ``finally`` -- so unlike the release
+    it is both observable and refusable.
+
+    Why it has to exist: what proves the service serves a served run's own
+    generation weights is the holder's reading, relayed in the offer
+    (:func:`shared_driver_offer`), and a reload moves what is served and leaves
+    that reading stale. A served run cannot notice -- it holds no lease, so it
+    has no binding, no service guard and no identity observer
+    (:class:`InheritedService`). The stale-offer check in
+    ``ChildRunService.start`` catches a reload for the *next* run started; this
+    catches it for the runs already running, which is the case that cannot be
+    caught anywhere else.
+
+    Nothing calls it today, because no ``ManagedModelService`` has a reload --
+    and that is the point. This is the dependency fix-r2 has on that capability,
+    written where it will be needed rather than remembered later, and
+    ``tests/test_served_driver_lifecycle.py`` fails if a reload lands in
+    ``multivac_rsi.driver_services`` or here without calling it.
+    """
+    children: list = []
+    for consumer in tuple(getattr(host, "shared_driver_consumers", ())):
+        children.extend(consumer.running_served_children())
+    if children:
+        raise ValueError("this model service is held for %d run(s) below this one (%s) and cannot be"
+                         " reloaded while they are using it: what proves it serves their own weights is"
+                         " the reading relayed when it was handed to them, and a reload would leave that"
+                         " reading stale with nothing below able to notice"
+                         % (len(children), ", ".join(sorted(children))))
 
 
 def prepare_managed_driver(host, service, spec):

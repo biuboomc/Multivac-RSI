@@ -29,10 +29,16 @@ from multivac_rsi.agent_driver import AgentDriverSpec
 from multivac_rsi.agent_process import AgentProcessSpec
 import threading
 
+import pathlib
+import re
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 from multivac_rsi import child_runs
-from multivac_rsi.child_runs import ChildControlServer, ChildRunError, ChildRunService
+from multivac_rsi.child_runs import (ChildControlServer, ChildRunError, ChildRunService,
+                                     apply_overlays)
 from multivac_rsi.managed_driver import (SERVED_RECORD, InheritedService, attach_served_driver,
-                                         reach_endpoint, release_shared_service, shared_driver_offer)
+                                         listed_models, reach_endpoint, refuse_reload_while_serving,
+                                         release_shared_service, shared_driver_offer)
 
 from multivac_rsi.run_config import (SERVED_DRIVER_SCHEMA, RunConfig, served_driver_block,
                                      served_driver_overlay, served_from_descriptor)
@@ -290,8 +296,12 @@ def test_a_served_run_keeps_its_own_meter_and_gains_no_binding(tmp_path):
         {"model_source": "/models/base-27b"},
         endpoint={"base_url": "http://10.0.0.7:8000/v1", "bounds_options": {"receipt": "theirs"}},
         served=_Service().served_model(), holder={"run_dir": "/runs/top"})
-    bound, service = attach_served_driver(host, block, _spec(), reach=_reached.append)
-    assert _reached and _reached[-1].normalized_base_url == "http://10.0.0.7:8000/v1"
+    bound, service = attach_served_driver(host, block, _spec(), reach=_reach)
+    assert _reached and _reached[-1][0].normalized_base_url == "http://10.0.0.7:8000/v1"
+    # The name the holder's service registered, so a mismatch at the endpoint is
+    # the endpoint having moved and not two configurations naming one model
+    # differently.
+    assert _reached[-1][1] == "qwen3-8-27b-driver"
     assert bound.driver.base_url == "http://10.0.0.7:8000/v1"
     assert bound.driver.model == "qwen3-8-27b-driver" and bound.driver.timeout_s == 7200
     assert "service_binding" not in bound.driver_transport
@@ -317,8 +327,7 @@ def test_a_block_with_no_running_service_behind_it_is_refused(tmp_path):
     """A configuration that was checked and never launched carries no endpoint."""
     host, _journal = _host(tmp_path)
     with pytest.raises(ValueError, match="names no running service"):
-        attach_served_driver(host, served_driver_block({"model_source": "/m"}), _spec(),
-                             reach=_reached.append)
+        attach_served_driver(host, served_driver_block({"model_source": "/m"}), _spec(), reach=_reach)
 
 
 # ------------------------------------- the comparison that must survive sharing
@@ -410,8 +419,13 @@ def test_a_child_of_a_run_that_shares_nothing_is_started_exactly_as_before(tmp_p
 
 # -------------------------------------------- the service's lifetime, not its shape
 
-#: Drivers the liveness dial was asked about, where a test is not about it.
+#: ``(driver, expect_model)`` the liveness dial was asked about, where a test
+#: is not about the dial itself.
 _reached = []
+
+
+def _reach(driver, *, expect_model=None):
+    _reached.append((driver, expect_model))
 
 
 def _block(**over):
@@ -427,7 +441,7 @@ def test_a_served_run_refuses_to_start_on_an_endpoint_that_is_gone(tmp_path):
     """The deployment was swept, and this run would be charged for a session with no model."""
     host, _journal = _host(tmp_path)
 
-    def gone(driver):
+    def gone(driver, *, expect_model=None):
         raise ValueError("the model service held for this run by a layer above it does not answer on"
                          " its health path (URLError: /models)")
 
@@ -631,3 +645,143 @@ def test_a_served_run_ends_when_the_run_holding_its_service_is_gone(tmp_path, mo
     server._watch_parent()
     assert [event for event, _ in journal.events] == ["child_parent_lost"]
     assert killed and killed[0][0] == child_runs.os.getpid()
+
+
+# ------------------------------- the one thing a served run can check for itself
+
+class _Listing(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's own spelling
+        body = self.server.body
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _endpoint(body: bytes):
+    """A local endpoint that answers the Driver's health path with ``body``."""
+    server = HTTPServer(("127.0.0.1", 0), _Listing)
+    server.body = body
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    driver = AgentDriverSpec(kind="local_serve", model="qwen3-8-27b-driver", timeout_s=5,
+                             base_url="http://127.0.0.1:%d/v1" % server.server_address[1])
+    return server, driver
+
+
+def test_an_endpoint_that_no_longer_lists_the_offered_model_stops_the_launch(tmp_path):
+    """The staleness a served run has no other way to see.
+
+    It holds no lease, so it has no binding, no service guard and no identity
+    observer: the proof that these are its generation's weights is the holder's
+    reading, relayed. This does not re-measure that -- it asks the endpoint what
+    it says it serves, which is enough to catch the endpoint having been pointed
+    somewhere else since the offer was made.
+    """
+    server, driver = _endpoint(json.dumps({"data": [{"id": "some-other-model"}]}).encode())
+    try:
+        with pytest.raises(ValueError, match="no longer lists the model it was offered as"):
+            reach_endpoint(driver, timeout_s=5.0, expect_model="qwen3-8-27b-driver")
+        # And the offered model being there is not a refusal.
+        server.body = json.dumps({"data": [{"id": "qwen3-8-27b-driver"}]}).encode()
+        reach_endpoint(driver, timeout_s=5.0, expect_model="qwen3-8-27b-driver")
+    finally:
+        server.shutdown()
+
+
+def test_a_listing_it_cannot_read_is_not_a_disagreement(tmp_path):
+    """The endpoint answered; a body we cannot parse is not evidence of anything.
+
+    Refusing on it would make this a dependency on a listing shape no engine
+    promised.
+    """
+    server, driver = _endpoint(b"not json at all")
+    try:
+        reach_endpoint(driver, timeout_s=5.0, expect_model="qwen3-8-27b-driver")
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("body, ids", [
+    (b'{"data": [{"id": "a"}, {"id": "b"}]}', ["a", "b"]),
+    (b'{"data": []}', []),
+    (b'{"object": "list"}', []),
+    (b'[]', []),
+    (b'', []),
+    (b'{"data": [{"name": "a"}]}', []),
+])
+def test_listed_models_reads_ids_and_nothing_else(body, ids):
+    assert listed_models(body) == ids
+
+
+# ----------------------------------- the reload this whole arrangement depends on
+
+def test_a_holder_refuses_to_reload_while_a_run_below_is_using_the_service(tmp_path):
+    """The half that can refuse: in the holder's process, children in hand.
+
+    Unlike the release, this is not inside a ``finally`` and there is something
+    to refuse -- the service is still needed by a run that cannot notice it
+    changing underneath.
+    """
+    host, _journal = _host(tmp_path)
+    host.shared_driver_consumers = [_Consumer(["l002-abc"])]
+    with pytest.raises(ValueError, match="cannot be reloaded while they are using it") as refused:
+        refuse_reload_while_serving(host)
+    # Which runs, by id, so an operator reading the refusal knows what is waiting.
+    assert "l002-abc" in str(refused.value)
+    # Nothing being served, nothing to refuse.
+    host.shared_driver_consumers = [_Consumer([])]
+    refuse_reload_while_serving(host)
+    del host.shared_driver_consumers
+    refuse_reload_while_serving(host)
+
+
+def test_a_reload_cannot_land_without_asking_whether_the_service_is_shared():
+    """The dependency, enforced at merge time rather than remembered.
+
+    No ``ManagedModelService`` has a reload today -- measured, and pinned here,
+    because the whole relay rests on it: the offer carries one reading of what
+    the service serves, and a reload moves that without anything below being
+    able to see it. The day a reload lands in one of these files, this says what
+    it has to call.
+    """
+    import multivac_rsi
+    root = pathlib.Path(multivac_rsi.__file__).parent
+    sources = {path: path.read_text(encoding="utf-8")
+               for path in [*(root / "driver_services").rglob("*.py"), root / "managed_driver.py"]}
+    reloads = {path.name: body for path, body in sources.items() if re.search(r"^\s*def reload", body, re.M)}
+    for name, body in reloads.items():
+        assert "refuse_reload_while_serving" in body, (
+            "%s has a reload and does not ask whether the service is held for runs below it; a reload"
+            " leaves the reading relayed to them stale and they cannot see it" % name)
+    if not reloads:
+        # The premise, so it cannot change in silence either.
+        assert all("def reload" not in body for body in sources.values())
+
+
+# ------------------------------- the document the child's controller will parse
+
+def test_the_child_parses_a_configuration_with_no_service_of_its_own(tmp_path, parent):
+    """Pinned on the result, not on the shape of the overlay list.
+
+    The trap this closes is silent: ``merge_overlay`` is RFC 7396, so a null in
+    a patch removes a key from the *configuration* it is applied to -- merged
+    into another patch it deletes a key that patch does not have, and the run
+    below would start its own service, take a second card, and nothing would
+    say why. So this applies the overlays the start actually wrote, in order, to
+    the source document, and reads the result.
+    """
+    offer = shared_driver_offer({"model_source": "/models/base-27b"}, _spec(), _Service(),
+                                holder_run_dir=parent.run_dir)
+    parent.shared_driver = offer
+    service = _bound_service(parent, tmp_path, "parsed")
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "h5", "score=0.3"))
+    service.wait(child, 30)
+    overlays = json.loads((parent.run_dir / "children" / child / "overlay.json").read_text())
+    source = json.loads(pathlib.Path(service.source_path).read_text(encoding="utf-8"))
+    document = apply_overlays(source, overlays)
+    assert "driver_service" not in document
+    assert document["served_driver"]["served"]["lease_id"] == "lease-1"
+    service.close()
