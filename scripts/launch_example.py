@@ -63,6 +63,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
@@ -927,6 +928,32 @@ def _service_identity(spec) -> tuple:
 LOWER_RUN_TRAIL = "task_setup.options.evaluation.options<lower run>.agent.driver"
 
 
+def _served_placeholder(declared: dict) -> bool:
+    """Whether a ``driver`` beside a ``serve`` names an endpoint that cannot exist yet.
+
+    The convention, and the only form the tree uses: a host under the reserved
+    ``.invalid`` top-level domain, which by RFC 2606 resolves nowhere --
+    ``osworld-target.invalid``, ``wildclaw-target.invalid``, and the
+    ``managed-driver.invalid`` a managed Driver's own placeholder uses.
+
+    This exists so the skip tests the property it argues from. A ``serve``
+    beside a ``driver`` is evidence the evaluation binds that endpoint itself,
+    but it is evidence maintained by the task packages that consume
+    ``target_serving.served_target`` -- three adapters today -- and not by the
+    platform, whereas a ``driver_service`` makes the platform rebind
+    ``agent.driver`` unconditionally. A configuration that serves a target per
+    round and *also* names an endpoint that resolves is therefore possible, and
+    without this it would be skipped with a confident reason nobody would
+    question. With it, such a site is probed like any other: if the endpoint is
+    real the pre-flight does its job, and if it is unreachable the launch is
+    refused on a 502 -- loud, and the symptom this skip was written for.
+    """
+    url = declared.get("base_url")
+    if not isinstance(url, str):
+        return False
+    return (urlsplit(url).hostname or "").endswith(".invalid")
+
+
 def served_per_round_sites(value, trail: str = "") -> list[str]:
     """Trails of ``driver`` sections whose endpoint exists only while a round runs.
 
@@ -941,6 +968,13 @@ def served_per_round_sites(value, trail: str = "") -> list[str]:
     ``probe_driver`` already declines to dial a run's own ``driver_service`` for
     exactly this reason. This is that reasoning carried to the other place a
     model service is started by the platform rather than named by the operator.
+
+    A site qualifies on both halves of that sentence: a non-empty ``serve``
+    beside it, *and* a placeholder host (:func:`_served_placeholder`). The
+    ``serve`` alone would skip a configuration that serves its own target and
+    names an endpoint that resolves, and skipping is the silent direction --
+    the pre-flight does not run and the reading explains why in a way that
+    reads as considered.
     Measured on ``smoke_accept_06_osworld_layer2_harness_qwen27b_dsh`` as bound
     for launch: it has three driver sites, this returns the one of them that is
     served per round, and that one is precisely the site whose 502 refused the
@@ -952,7 +986,8 @@ def served_per_round_sites(value, trail: str = "") -> list[str]:
     """
     found: list[str] = []
     if isinstance(value, dict):
-        if value.get("serve") and isinstance(value.get("driver"), dict) and value["driver"]:
+        if (value.get("serve") and isinstance(value.get("driver"), dict)
+                and _served_placeholder(value["driver"])):
             found.append(f"{trail}.driver" if trail else "driver")
         for key, item in value.items():
             here = f"{trail}.{key}" if trail else str(key)

@@ -307,15 +307,57 @@ def test_an_evaluation_that_serves_its_own_target_is_not_probed():
                                  "base_url": "http://osworld-target.invalid/v1",
                                  "model": "osworld-target", "api_protocol": "chat_completions"}}}}}}
         readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
-        dialled = " ".join(str(body) for body in gateway.sent)
+        asked = [body.get("model") for body in gateway.asked]
     by_place = {reading["at"]: reading for reading in readings}
     served = by_place["task_setup.options.evaluation.options.driver"]
     assert served["outcome"] == "not_probed" and served["billed"] is False
     assert "serves its own target" in served["reason"]
-    # The point of the test, not a detail of it: nothing was sent there.
-    assert "osworld-target" not in dialled, dialled
+    # The point of the test, not a detail of it: one dial happened and it was
+    # the Agent's. Reading gateway.sent here proved nothing -- it holds request
+    # paths, not bodies, and a .invalid host cannot reach this gateway in any
+    # case, so "the served model is not among them" held whether or not the
+    # site was skipped.
+    assert asked == ["m"], asked
     # And the run's own driver is still probed, so this skips one site and not the pass.
     assert by_place["agent.driver"]["outcome"] != "not_probed"
+
+
+def test_an_evaluation_whose_target_is_a_real_endpoint_is_probed():
+    """``serve`` beside a driver is not on its own a reason to skip the dial.
+
+    The skip exists because the ``driver`` beside a ``serve`` names a
+    placeholder the evaluation binds when it leases a card -- ``*.invalid``,
+    the convention a managed Driver's endpoint uses. A configuration that
+    serves its own target per round *and* points that driver at an endpoint
+    that resolves is a different thing: the pre-flight can tell whether the key
+    bills there, and skipping it reports a confident NOT_PROBED for a model
+    nobody tried.
+
+    Measured 2026-11-26 over 526 example, package, plugin and test JSON files:
+    three sites put a non-empty ``driver`` beside a ``serve``, and all three
+    name ``*.invalid`` (``osworld-target`` twice, ``wildclaw-target`` once), so
+    this shape is not in the tree today. It is held here because the property
+    the skip argues from is maintained by three task-package adapters rather
+    than by the platform, and because the failure mode is silent: the
+    pre-flight does not run and the reading gives a plausible reason for it.
+    """
+    module = launcher()
+    with _Gateway(BILLS) as gateway:
+        config = {"agent": {"driver": {"kind": "openai_compatible", "base_url": gateway.base_url,
+                                       "model": "m", "api_protocol": "chat_completions",
+                                       "api_key_env": KEY_ENV}},
+                  "task_setup": {"options": {"evaluation": {"plugin": "osworld_harness", "options": {
+                      "serve": {"image": "an-image", "gpu": 1},
+                      "driver": {"kind": "openai_compatible", "base_url": gateway.base_url,
+                                 "model": "a-real-target", "api_protocol": "chat_completions",
+                                 "api_key_env": KEY_ENV}}}}}}
+        readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
+        asked = [body.get("model") for body in gateway.asked]
+    by_place = {reading["at"]: reading for reading in readings}
+    served = by_place["task_setup.options.evaluation.options.driver"]
+    assert served["outcome"] != "not_probed", served
+    # Behaviour, not only the reading: the endpoint that resolves was dialled.
+    assert "a-real-target" in asked, asked
 
 
 def test_the_trails_it_skips_are_spelled_the_way_driver_sites_spells_them():
