@@ -145,6 +145,49 @@ Contract options: `image`, `model_source`, `runtime_source_root`, `context`,
 the only resource that may be 0 — a serving library that runs on CPU asks for
 no accelerator.
 
+### One service for a layered stack
+
+`shared_with_lower_layers` sits beside `plugin` and `options` rather than
+inside them: it says what the runs *below* this one do about a service, which
+is a property of this service and not an option any serving library reads.
+Default false is what every configuration did before the key existed, and a
+block that does not share does not carry the key at all — so `to_dict()`, which
+is what a run writes into `control/run_config.json` and what resume compares a
+retained run against, is unchanged for them.
+
+With it on, the platform takes the `driver_service` block out of each run below
+as it starts it — one hop at a time, so the run in the middle of a three-layer
+stack passes on what it was handed rather than repeating a declaration it never
+authored — and all of them are served by the one service this run holds.
+
+Which stacks may do that is decided by `RunConfig.served_models`, one function
+over a run's own configuration at any depth: the union of that set over the
+holder and every run below it has to be a single element. An element is the
+four options that decide *what* is served (`SERVED_MODEL_OPTIONS`:
+`model_source`, `adapter_source`, `adapter_serving`, `base_revision`), read as
+this contract itself reads them — an empty adapter is no adapter,
+`adapter_serving` defaults to `native`, and a weights directory is a path, so a
+trailing slash is the same weights. Both sides are read through one loader, so
+`{self_base}` and `{self_adapter}` are already bound to the generation each run
+will serve; nothing compares an expanded configuration against a raw one. The
+serving library in a lower run's own block is deliberately *not* compared: that
+service is never started, and what reaches its Agent is the holder's endpoint
+over `agent.driver.api_protocol`, which is.
+
+A run that promotes its own model into what it serves — `self_iteration` over
+more than one generation whose subject is the driver weights — carries an
+element no other configuration can equal, so it is neither served by another
+run's service nor able to serve one: from its second generation it serves what
+it has just trained. A chain that promotes its *harness* instead leaves the
+served model alone and shares like any other run.
+
+A refusal names the options that differ and never their values: that message
+reaches the launch summary and retained evidence, and the values are absolute
+weight paths and revisions. The launch receipt says, per run, whether it holds
+a service of its own, whether one is held for it from above, and what the run
+below it does; the layer number is where the receipt sits, not something it
+repeats.
+
 `max_concurrent_requests` is how many requests this service answers at once,
 and it defaults to 1. **It is one number shared by everything the run points at
 this service**: the Agent, the Agent of a layer below that shares the service

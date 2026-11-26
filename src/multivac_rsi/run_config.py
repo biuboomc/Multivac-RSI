@@ -357,11 +357,25 @@ class RunConfig:
         if setup and (not isinstance(setup_name, str) or not setup_name.strip()):
             raise ValueError("task_setup.plugin is required")
         service = _object(raw.get("driver_service", {}), "driver_service")
-        _fields(service, ("plugin", "options"), "driver_service")
+        _fields(service, ("plugin", "options", "shared_with_lower_layers"), "driver_service")
         if service:
             if not isinstance(service.get("plugin"), str) or not service["plugin"].strip():
                 raise ValueError("driver_service.plugin is required")
-            service = {"plugin": service["plugin"], "options": expand(_object(service.get("options", {}), "driver_service.options"))}
+            shared = service.get("shared_with_lower_layers", False)
+            if type(shared) is not bool:
+                raise ValueError("driver_service.shared_with_lower_layers must be a boolean")
+            # Not an option: it is a property of *this service* -- whether the
+            # layers below may use it -- so no driver-service plugin has to
+            # know the key. Default false is today's behaviour to the byte,
+            # and the normalized block then does not carry the key at all:
+            # ``to_dict`` is what a run writes into control/run_config.json and
+            # what resume compares a retained run against, so a configuration
+            # that does not share must serialize exactly as it did before this
+            # field existed.
+            service = {"plugin": service["plugin"],
+                       "options": expand(_object(service.get("options", {}), "driver_service.options"))}
+            if shared:
+                service["shared_with_lower_layers"] = True
         training={}
         if 'training' in raw:
             from multivac_rsi.training_launch import parse_training_launch
@@ -1022,7 +1036,8 @@ class RunConfig:
                 factories[label] = _load_configured_factory(entry, options, label)
         return factories
 
-    def check_plugins(self, findings: dict | None = None, *, lower_depth: int = 0):
+    def check_plugins(self, findings: dict | None = None, *, lower_depth: int = 0,
+                      served_from_above=None):
         """Opt-in imports validate task/service arguments; no services, hooks or leases.
 
         Also runs :meth:`evaluation_capability_preflight`; what it checked is put
@@ -1032,6 +1047,14 @@ class RunConfig:
         (:meth:`_check_lower_run`), and ``findings["layers"]`` says what each
         layer is. ``lower_depth`` is how many layers above this configuration
         the caller started at; it is not for callers to set.
+
+        ``served_from_above`` is what a layer above has undertaken to serve for
+        this run (:meth:`served_models`), or None when this run serves itself.
+        It is a property of *this* run -- being handed a service is the same
+        fact at every depth -- and it is passed one hop at a time rather than
+        walked from the top, so the layer in the middle of a three-layer stack
+        reaches the same judgement about the run below it that the top reached
+        about it. It is not for callers to set either.
         """
         package = self.check(as_lower_run=lower_depth > 0)
         factories = self._launch_factories()
@@ -1042,10 +1065,141 @@ class RunConfig:
         readiness = self.launch_readiness(package, factories, setup=setup)
         if findings is not None:
             findings["launch_readiness"] = readiness
-        self._check_lower_run(findings, lower_depth=lower_depth)
+        self._check_lower_run(findings, lower_depth=lower_depth, served_from_above=served_from_above)
         return package
 
-    def _check_lower_run(self, findings: dict | None = None, *, lower_depth: int = 0) -> None:
+    @property
+    def shares_driver_service(self) -> bool:
+        """Whether the runs below this one may use the service this run holds.
+
+        A declaration any run may make, at any depth: it is made on the
+        configuration that holds the service, because the key lives inside its
+        own ``driver_service`` block, and a run that holds no service has no
+        block to put it in. Whether a run *is* holding one is a fact about the
+        run, not about its depth (:meth:`served_models`), so nothing here asks
+        which layer this is.
+        """
+        return bool(self.driver_service.get("shared_with_lower_layers"))
+
+    def served_models(self) -> frozenset:
+        """What this run will serve, over every generation it runs.
+
+        One function, at any depth, over a run's own configuration: a layer is
+        the same loop with another loop above one of its nodes, so "what will
+        this layer serve" cannot be a rule about parents and children without
+        making the abstraction depend on where a run happens to sit. A stack
+        may share one service exactly when the union of this set over the
+        holder and every run below it is a single element that is not
+        :data:`SERVES_OWN_PRODUCT`.
+
+        An element is a :func:`~multivac_rsi.driver_services.contract.served_model_descriptor`
+        of the options this run's service is declared with -- already expanded
+        by the loader, which is the point: ``{self_base}`` and ``{self_adapter}``
+        are bound to the resolved generation in :meth:`load` (``expand`` folds
+        in ``self_iteration.placeholders``), so both sides of a comparison are
+        read through the same loader and the same expansion rather than one
+        expanded and one raw. A run with no service of its own declares nothing
+        about what is served and the set is empty.
+
+        :data:`SERVES_OWN_PRODUCT` is added when this run promotes its own
+        model into what it serves -- ``self_iteration`` with more than one
+        generation whose subject is the driver weights. From its second
+        generation such a run serves what it trained, which no other run's
+        configuration can name; a chain that promotes its *harness* instead
+        leaves the served model alone (``self_iteration.SUBJECTS`` says which
+        part promotion replaces) and shares like any other run.
+        """
+        if not self.driver_service:
+            return frozenset()
+        from multivac_rsi.driver_services.contract import served_model_descriptor
+        served = {served_model_descriptor(thaw_json(self.driver_service).get("options") or {})}
+        section = self.self_iteration.get("section") if self.self_iteration else None
+        if section is not None and section.get("generations", 1) > 1:
+            from multivac_rsi.self_iteration import SUBJECTS
+            if SUBJECTS.get(section.get("subject")) == "model":
+                served.add(SERVES_OWN_PRODUCT)
+        return frozenset(served)
+
+    def _service_for_lower_runs(self, served_from_above):
+        """What the run below this one will be served, or None if it serves itself.
+
+        Two ways a run has a service to pass down, and the same answer for
+        both: it holds one and says the runs below may use it, or one is being
+        held for it, in which case the holder's declaration covers this run's
+        own subtree -- the platform takes the block out of each run's overlay
+        as it starts it, one hop at a time, so the layer in the middle passes
+        on what it was handed. Nothing here is a special case for the top.
+        """
+        if self.shares_driver_service and self.driver_service:
+            return self.served_models()
+        return served_from_above
+
+    @staticmethod
+    def _check_shared_service(offers: frozenset, lower, *, name: str) -> None:
+        """Refuse a run below a shared service that is not served what it asks for.
+
+        One hop, and both sides through the same loader. The measured shape is
+        why this exists at all: accept05's two layers both declare ``model:
+        qwen3-8-27b-driver`` over ``chat_completions``, so comparing the driver
+        alone accepts them -- while the upper service serves the plain base and
+        the lower the self-iteration candidate it is there to train. Sharing
+        would quietly take the trained adapter away from the run whose whole
+        purpose is to produce it.
+
+        A refusal names the options that differ and never their values: they
+        are absolute weight paths on the holder's side, and this message
+        reaches a launch summary and retained evidence. An operator reading
+        "base_revision" against two configurations they already have loses
+        nothing; a reader of the evidence gains nothing from the path.
+        """
+        from multivac_rsi.driver_services.contract import descriptor_difference
+        theirs = lower.served_models()
+        if SERVES_OWN_PRODUCT in theirs:
+            section = lower.self_iteration["section"]
+            raise ValueError(
+                "%s cannot be served by the service held for it: it promotes its own %s over %d"
+                " generations, so from its second generation it serves what it just trained -- which"
+                " the service held for it cannot be serving. Give it its own driver_service, or leave"
+                " driver_service.shared_with_lower_layers off above it"
+                % (name, section.get("subject"), section.get("generations")))
+        if SERVES_OWN_PRODUCT in offers:
+            raise ValueError(
+                "the run that holds the model service promotes its own model over its generations, so"
+                " what it serves changes under %s: it cannot serve another run. Leave"
+                " driver_service.shared_with_lower_layers off, or share from a run that serves one model"
+                % name)
+        if not offers or not theirs:
+            # A run that declares no service of its own declares nothing about
+            # what is served to it; there is nothing to compare, and the agent
+            # driver comparison below is what still has to hold.
+            return
+        differs = descriptor_difference(sorted(offers)[0], sorted(theirs)[0])
+        if differs:
+            raise ValueError(
+                "%s cannot be served by the service held for it: the two are declared to serve"
+                " different models, in %s. Declare the same model in both, or leave"
+                " driver_service.shared_with_lower_layers off above it so each run holds its own"
+                " service. The values are weight paths and revisions and are deliberately not"
+                " repeated here" % (name, ", ".join(differs)))
+
+    @staticmethod
+    def _check_shared_service_driver(own: Mapping, below: Mapping, *, name: str) -> None:
+        """Refuse a run that asks its Driver for something the shared endpoint is not.
+
+        The endpoint answers for one model name over one protocol, so these two
+        have to agree for the same reason the weights do. Key names only, as
+        above.
+        """
+        differs = [key for key in ("model", "api_protocol") if (below or {}).get(key) != (own or {}).get(key)]
+        if differs:
+            raise ValueError(
+                "%s cannot be served by the service held for it: its agent.driver asks for a different"
+                " %s than the run holding the service declares. Declare the same values in both, or"
+                " leave driver_service.shared_with_lower_layers off above it"
+                % (name, ", ".join(differs)))
+
+    def _check_lower_run(self, findings: dict | None = None, *, lower_depth: int = 0,
+                         served_from_above=None) -> None:
         """Check the run below a layer the way this run has just been checked.
 
         ``check()`` resolves the lower run already, but only to refuse two
@@ -1087,12 +1241,26 @@ class RunConfig:
         from multivac_rsi.task_evaluations.layer import (lower_agent_harness, lower_run_overlay,
                                                         lower_run_preview)
         lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
-        receipt = _layer_receipt(self, settings, lower)
+        # What this run will serve for the one below it, whether it holds the
+        # service itself or was handed one: the same question at every depth.
+        serves = self._service_for_lower_runs(served_from_above)
+        name = "the run below this layer (L%d)" % (lower_depth + 2)
+        receipt = _layer_receipt(self, settings, lower, served_from_above=served_from_above,
+                                 serves_lower=serves is not None)
         if findings is not None:
             findings["layers"] = receipt
         base = settings.get("base_config")
+        # Two loads of the same document through the same loader, never two
+        # loaders: one is the configuration as its author wrote it, which is
+        # what "what does it ask to be served" is a question about, and one is
+        # the configuration as this layer will start it, with the service block
+        # taken out, which is what the rest of the check must see so that it
+        # does not count a deployment lease the run never takes.
         if isinstance(base, str):
-            config = RunConfig.load(base, overlay=lower_run_overlay(settings.get("base_patch")))
+            overlay = lower_run_overlay(settings.get("base_patch"))
+            declared = RunConfig.load(base, overlay=overlay)
+            config = (RunConfig.load(base, overlay=[*overlay, {"driver_service": None}])
+                      if serves is not None else declared)
         else:
             # The shape a controller is actually given. Every layered
             # configuration in this repository names its lower run by path, and
@@ -1109,10 +1277,17 @@ class RunConfig:
             # rather than loaded against a directory that is not its own, since
             # a path resolved against the wrong directory refuses for a reason
             # that is not there.
-            config, unresolved = load_resolved_lower(lower)
-            if config is None:
+            declared, unresolved = load_resolved_lower(lower)
+            if declared is None:
                 receipt["lower"]["checked"] = "resolved only: " + ", ".join(unresolved) + " is relative"
                 return
+            config = (load_resolved_lower({key: value for key, value in lower.items()
+                                           if key != "driver_service"})[0]
+                      if serves is not None else declared)
+        if serves is not None:
+            self._check_shared_service(serves, declared, name=name)
+            self._check_shared_service_driver(dict(thaw_json(self.agent)).get("driver") or {},
+                                              dict(declared.agent or {}).get("driver") or {}, name=name)
         try:
             # Whether the layer can find the harness it edits was asked only
             # when the layer bound its lower run, ten minutes into a launch. A
@@ -1127,7 +1302,7 @@ class RunConfig:
             if (len(settings.get("layers") or []) == 1 and not _is_layered(lower)
                     and config.self_iteration):
                 lower_agent_harness(config)
-            config.check_plugins(lower_depth=lower_depth + 1)
+            config.check_plugins(lower_depth=lower_depth + 1, served_from_above=serves)
         except Exception as error:
             # One prefix for every refusal, the wording ``_check_layer_lower_runs``
             # already uses, so a reader never has to work out which layer a
@@ -1961,6 +2136,13 @@ def pty_device_refusal(harness, backend, options) -> str | None:
 #: How many configurations deep a layer stack may be followed while checking
 #: it. Every layered configuration here is one deep; the cap is what stops a
 #: ``base_config`` that leads back to itself.
+#: A run serves a model it has not got yet: the one it will promote into its
+#: own service from its second generation on. It stands in a
+#: :meth:`RunConfig.served_models` set as an element no other run's descriptor
+#: can equal, which is the whole of what a reader needs to know about it --
+#: hence opaque rather than a descriptor with a placeholder in it.
+SERVES_OWN_PRODUCT = "the run's own promoted model"
+
 LOWER_RUN_DEPTH = 4
 
 
@@ -2028,7 +2210,8 @@ def _paths_needing_a_directory(raw: Mapping) -> list[str]:
     return found
 
 
-def _layer_receipt(config, settings: Mapping, lower: Mapping) -> dict:
+def _layer_receipt(config, settings: Mapping, lower: Mapping, *, served_from_above=None,
+                   serves_lower: bool = False) -> dict:
     """What each layer of this run is, for the launch summary to print.
 
     The launch summary said which harness the *top* layer selected and nothing
@@ -2057,8 +2240,19 @@ def _layer_receipt(config, settings: Mapping, lower: Mapping) -> dict:
     # says. Both images are in the receipt either way, so a reader who wants
     # that comparison can make it.
     same = ("harness", "model", "api_protocol")
+    # What this run does about a model service, said about this run alone: a
+    # receipt sits at a layer, so the layer number is where it is and not what
+    # it says, and reading it needs no walk of the chain below. The endpoint is
+    # deliberately absent: a loopback address on an ephemeral port that only
+    # the platform knows at launch, and this receipt is retained evidence.
+    service = {"own_service_plugin": config.driver_service.get("plugin") if config.driver_service else None,
+               "served_from_above": served_from_above is not None,
+               "shared_with_lower_layers": config.shares_driver_service,
+               "lower_run": ("served by the service held for this layer" if serves_lower
+                             else "its own service, as its own configuration declares it")}
     return {"above_base": len(settings.get("layers") or []), "agent": own,
             "lower": {**below, "checked": "resolved only"},
+            "driver_service": service,
             "lower_is_same_agent": all(own[key] == below[key] for key in same)}
 
 

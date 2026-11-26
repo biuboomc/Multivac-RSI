@@ -28,6 +28,7 @@
     "options": {
       "image": "{site:gpu_vllm_qwen3_5_lora}",
       "model_source": "{site:base_model_qwen3_8_27b}",
+      "base_revision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
       "runtime_source_root": "{config_dir}/../..",
       "context": 131072,
       "output_allowance": 32768,

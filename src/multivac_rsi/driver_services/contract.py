@@ -36,6 +36,63 @@ import urllib.request
 from multivac_rsi.driver_services.process_identity import LinuxProcessIdentityObserver
 from multivac_rsi.serve import serve_pid_path
 
+#: The options that decide **what a service serves**, as opposed to how it
+#: serves it. Two layers of a stack may share one service only when these
+#: agree, so the comparison lives beside the contract that names them: a new
+#: one is added here and the sharing check reads it, rather than being found
+#: missing by a run that served the wrong weights. What reads it is one
+#: function at any depth (``RunConfig.served_models``) and the one-hop
+#: judgement beside it (``RunConfig._check_shared_service``).
+SERVED_MODEL_OPTIONS = ('model_source', 'adapter_source', 'adapter_serving', 'base_revision')
+
+
+def normalized_served_options(options) -> dict:
+    """The served-model options as :class:`ManagedModelService` itself reads them.
+
+    Comparing two configurations by their raw text answers a question nobody
+    asked. ``adapter_source: ''`` is not an adapter: the constructor below
+    reads it as ``None`` ("An empty adapter means the bare base: that is what
+    generation 0 of an adapter chain serves"), ``adapter_serving`` defaults to
+    ``native`` whether or not a configuration says so, and a weights directory
+    is a path, so ``/w`` and ``/w/`` are the same weights. One normalization
+    beside the names, used by every reader, rather than each caller inventing
+    its own and two of them disagreeing.
+    """
+    options = dict(options or {})
+    source = options.get('model_source')
+    adapter = options.get('adapter_source')
+    return {'model_source': str(Path(source)) if source else None,
+            'adapter_source': str(Path(adapter)) if adapter else None,
+            'adapter_serving': options.get('adapter_serving') or 'native',
+            'base_revision': options.get('base_revision') or None}
+
+
+def served_model_descriptor(options) -> tuple:
+    """What a service is declared to serve, as one comparable value.
+
+    The tuple is positional in :data:`SERVED_MODEL_OPTIONS`, so
+    :func:`descriptor_difference` can name the keys two descriptors differ in
+    without holding the mappings they came from.
+    """
+    normalized = normalized_served_options(options)
+    return tuple(normalized[key] for key in SERVED_MODEL_OPTIONS)
+
+
+def descriptor_difference(one: tuple, other: tuple) -> list[str]:
+    """The names of the served-model options two descriptors differ in."""
+    return [key for key, mine, theirs in zip(SERVED_MODEL_OPTIONS, one, other) if mine != theirs]
+
+
+def compare_served_model(mine, theirs) -> list[str]:
+    """The names of the served-model options two option mappings differ in.
+
+    Free of any run: the comparison is between two declarations, and the two
+    callers that make it -- the layered check that decides whether one service
+    can serve a stack, and the service lifecycle that decides whether a
+    running one can be handed on -- must not be able to drift apart.
+    """
+    return descriptor_difference(served_model_descriptor(mine), served_model_descriptor(theirs))
+
 #: Where the contract puts the weights inside the deployment. The weights
 #: location a configuration gives is the Host's; this is the deployment's, and
 #: it is the platform's choice rather than any library's, so every

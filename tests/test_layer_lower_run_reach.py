@@ -141,8 +141,13 @@ def test_two_images_and_one_agent_is_one_agent():
     from multivac_rsi.run_config import _layer_receipt
 
     agent = {"harness": "dsh", "driver": {"model": "one-model", "api_protocol": "chat_completions"}}
+    # The receipt also names which layer holds the model service, so the
+    # namespace carries the three fields that answer it: this configuration
+    # holds no service and shares nothing.
     config = SimpleNamespace(agent=dict(agent),
-                             worker={"image": "registry.invalid/runner@sha256:" + "a" * 64})
+                             worker={"image": "registry.invalid/runner@sha256:" + "a" * 64},
+                             driver_service={}, task_setup_options={},
+                             shares_driver_service=False)
     lower = {"agent": {**agent, "worker": {"image": "registry.invalid/task@sha256:" + "b" * 64}}}
 
     layers = _layer_receipt(config, {"layers": [{}]}, lower)
