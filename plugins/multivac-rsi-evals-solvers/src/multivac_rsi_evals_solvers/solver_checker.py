@@ -491,6 +491,23 @@ class SolverCheckerEvaluation:
         from multivac_rsi_evals_solvers.solver_checker_backend import solver_checker_capabilities
         return solver_checker_capabilities(self.candidate_kind)
 
+    def designate_final_attempt(self, pool):
+        """The attempt the Host designates, recomputed over the final pool.
+
+        Read by ``ConfiguredTaskSetup._final_candidate``. Declared only for a
+        pool score: every other mode's number is a property of the attempt
+        alone, so the best recorded one is already the right answer and
+        returning None leaves the platform's own behaviour in place.
+
+        This is the Host's designation. The Agent's own selection goes through
+        the broker and is not consulted here.
+        """
+        from multivac_rsi_evals_solvers.solver_checker_backend import (LEXICOGRAPHIC_POOL,
+                                                                      designate_by_pool_rank)
+        if self.metric["score"] != LEXICOGRAPHIC_POOL:
+            return None
+        return designate_by_pool_rank(pool, self.metric)
+
     def evaluation_fields(self):
         """The capability fields :meth:`prepare` sets on the target."""
         from multivac_rsi_evals_solvers.solver_checker_backend import NAME

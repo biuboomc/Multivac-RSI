@@ -417,6 +417,168 @@ def _vector_at(result, metric) -> tuple[float, ...]:
     return expand_rle(result["saturations_rle"])
 
 
+def _points_cap(metric) -> int:
+    """``R``: the most points one instance can earn, declared and fixed for the run.
+
+    The rules set it "at the start of each phase, according to the number of
+    participants", and their example has 7 teams with R = 5 -- so R is not the
+    participant count and ``max(0, R - nb)`` does bind. Deriving it from the
+    pool would move the scale every time an attempt completes, which is what
+    fixing R avoids. No default: a value chosen here would set the scale of
+    every score the run reports.
+    """
+    cap = metric.get("points_cap")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        raise SolverCheckerError(
+            "a " + LEXICOGRAPHIC_POOL + " metric must declare points_cap (R in the rules): the most"
+            " points one instance can earn, fixed for the run so the scale does not move as the"
+            " pool grows. There is no default, because a value chosen here would set the scale of"
+            " every score the run reports")
+    return cap
+
+
+#: The order the designation breaks a tie in, and whose rule each level is.
+#: Only the first is the rules'; a receipt that did not separate them would let
+#: a reader cite ours as official.
+TIE_BREAK_ORDER = ("best_known_instances (rules 2.5.1)", "worst_instance_mlu (ours)",
+                   "earlier attempt (ours)")
+
+
+def _attempt_details(pool) -> dict:
+    """Every pool attempt's Host-private per-instance detail, by attempt id.
+
+    Refused, never skipped, when one cannot be read. A skip would rank the
+    remaining attempts against a smaller pool and designate one of them as
+    though nothing were missing -- and this runs once, at the end of a run,
+    where there is no later measurement to contradict it.
+    """
+    out = {}
+    for item in pool:
+        attempt_id = str((item or {}).get("attempt_id") or "")
+        where = (item or {}).get("evaluation_run_dir")
+        if not attempt_id or not where:
+            raise SolverCheckerError(
+                "a pool entry has no attempt id or no evaluation directory, so the final pool"
+                " cannot be recomputed: " + repr(item))
+        path = Path(where) / "private_instance_results.json"
+        try:
+            detail = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise SolverCheckerError(
+                "cannot read attempt %s's per-instance detail at %s, so the final pool is"
+                " incomplete and every recomputed score would be measured against the wrong pool:"
+                " %s" % (attempt_id, path, error)) from error
+        if not isinstance(detail, dict) or not detail:
+            raise SolverCheckerError(
+                "attempt %s's per-instance detail is not a mapping of instances" % attempt_id)
+        out[attempt_id] = detail
+    return out
+
+
+def designate_by_pool_rank(pool, metric):
+    """The attempt to designate, by recomputing ``max(0, R - nb)`` over the final pool.
+
+    ``nb`` is recounted here against *every* completed attempt, so all of them
+    are ranked on the same basis. An attempt is not its own opponent; the
+    baseline is one, and it needs no separate source because each attempt's
+    detail file records the reference it was scored against.
+
+    An instance an attempt has no measurable solution for scores 0 for that
+    attempt (the rules: 0 if the solution is infeasible or missing), and such a
+    solution is never strictly better than anyone's, so it raises nobody's
+    ``nb``.
+
+    Ties are broken by :data:`TIE_BREAK_ORDER`: the rules' own key first -- the
+    number of instances where nobody did strictly better -- then two of ours.
+    The last of ours is the earlier attempt, so the same pool designates the
+    same attempt twice.
+
+    Returns None for an empty pool, which lets the platform fall back and
+    record that it did, rather than inventing a candidate out of no attempts.
+    """
+    entries = [item for item in pool if item]
+    if not entries:
+        return None
+    cap = _points_cap(metric)
+    details = _attempt_details(entries)
+    order = {str(item["attempt_id"]): index for index, item in enumerate(entries)}
+
+    instances = sorted({name for detail in details.values() for name in detail})
+    vectors: dict = {name: {} for name in instances}
+    baseline: dict = {}
+    objectives: dict = {aid: [] for aid in details}
+    for aid, detail in details.items():
+        for name in instances:
+            entry = detail.get(name)
+            if not isinstance(entry, dict):
+                vectors[name][aid] = None
+                continue
+            if name not in baseline:
+                reference = _reference_vector(entry.get("reference"), metric)
+                if reference is not None:
+                    baseline[name] = reference
+            measured = _is_measured(entry, _POOL_MODE)
+            vectors[name][aid] = _vector_at(entry, metric) if measured else None
+            if measured:
+                objectives[aid].append(float(entry["objective"]))
+
+    points, nb_of, beats_of, best_known = {}, {}, {}, {}
+    for aid in details:
+        nb_by, beats_by, total, unbeaten = {}, {}, 0.0, 0
+        for name in instances:
+            mine = vectors[name][aid]
+            others = [other for other_id, other in vectors[name].items() if other_id != aid]
+            if name in baseline:
+                others.append(baseline[name])
+            if mine is None:
+                # No measurable solution: no points, and nothing to compare.
+                nb_by[name] = None
+                beats_by[name] = 0
+                continue
+            nb_by[name] = sum(1 for other in others if other is not None and other < mine)
+            beats_by[name] = sum(1 for other in others if other is None or other > mine)
+            total += max(0, cap - nb_by[name])
+            unbeaten += nb_by[name] == 0
+        points[aid], nb_of[aid], beats_of[aid], best_known[aid] = total, nb_by, beats_by, unbeaten
+
+    def key(aid):
+        worst = max(objectives[aid]) if objectives[aid] else float("inf")
+        return (-points[aid], -best_known[aid], worst, order[aid])
+
+    ranked = sorted(details, key=key)
+    winner = ranked[0]
+    used = "none"
+    if len(ranked) > 1:
+        first, second = key(winner), key(ranked[1])
+        for index, label in enumerate(("points", "best_known_instances", "worst_instance_mlu",
+                                       "earlier_attempt")):
+            if first[index] != second[index]:
+                used = "none" if label == "points" else label
+                break
+    return {
+        "attempt_id": winner,
+        "points_cap": cap,
+        "pool_at_final": len(details) + (1 if baseline else 0),
+        "official_points_final": points[winner],
+        "best_known_final": best_known[winner],
+        "nb_final_by_instance": {name: value for name, value in nb_of[winner].items()
+                                 if value is not None},
+        "beats_final_by_instance": dict(beats_of[winner]),
+        "points_final_by_attempt": dict(points),
+        "best_known_by_attempt": dict(best_known),
+        "score_at_submit_by_attempt": {str(item["attempt_id"]): item.get("score")
+                                       for item in entries},
+        "tie_break_order": list(TIE_BREAK_ORDER),
+        "tie_break_used": used,
+        "why_different": (
+            "the score recorded when an attempt was submitted was measured against the pool as it"
+            " was then; this one is measured against all %d participants. R is fixed, so the two"
+            " are on the same scale, but they are not the same measurement and neither bounds the"
+            " other: a member that is better lowers a score and one that is worse does not raise"
+            " it under this form" % (len(details) + (1 if baseline else 0))),
+    }
+
+
 def _pool_points(result, pool, metric) -> float:
     """This instance's points: ``max(0, R - nb)``, the rules' own definition.
 
@@ -450,13 +612,7 @@ def _pool_points(result, pool, metric) -> float:
     team. That mapping is what makes the pool grow at all -- in the rules the
     number of teams is fixed.
     """
-    cap = metric.get("points_cap")
-    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
-        raise SolverCheckerError(
-            "a " + LEXICOGRAPHIC_POOL + " metric must declare points_cap (R in the rules): the most"
-            " points one instance can earn, fixed for the run so the scale does not move as the"
-            " pool grows. There is no default, because a value chosen here would set the scale of"
-            " every score the run reports")
+    cap = _points_cap(metric)
     members = tuple(pool)
     if not members:
         raise SolverCheckerError(
