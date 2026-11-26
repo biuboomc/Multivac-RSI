@@ -269,7 +269,9 @@ def test_an_unbound_site_value_is_left_to_the_profile(tmp_path):
     """
     # The rule is asked first, because it is the rule that could refuse it;
     # that the value also survives a load is the second half.
-    assert _refusal({'model_source': '{site:base_model_qwen3_8_27b}'}) is None
+    left = _refusal({'model_source': '{site:base_model_qwen3_8_27b}'})
+    assert left['site_values_left_to_the_profile'] == [
+        'model_source={site:base_model_qwen3_8_27b}'], left
     config = _loaded_with_service(
         tmp_path, {'model_source': '{site:base_model_qwen3_8_27b}'})
     assert config.driver_service['options']['model_source'] == '{site:base_model_qwen3_8_27b}'
@@ -300,8 +302,39 @@ def test_an_option_that_is_not_a_path_is_not_refused_for_a_name(tmp_path):
     block = {'model_source': '/somewhere/real',
              'base_revision': '{self_base_revision}',
              'server_args': ['--default-chat-template-kwargs', '{"enable_thinking": true}']}
-    assert _refusal(block) is None
+    found = _refusal(block)
+    assert found['path_options_read'] == ['model_source'], found
+    assert found['site_values_left_to_the_profile'] == [], found
     config = _loaded_with_service(tmp_path, dict(block))
     options = config.driver_service['options']
     assert options['base_revision'] == '{self_base_revision}'
     assert options['server_args'][1] == '{"enable_thinking": true}'
+
+
+def test_a_pass_leaves_a_finding_the_report_can_tell_from_silence():
+    """What the first real launch of this item got wrong.
+
+    ``item_status`` reads a ``None`` finding as **absent** -- "a key that is
+    not in the report at all" -- and the rule returned nothing on success, so
+    ``pkasmoke07-20261126zb`` checked green and its launch summary said
+    ``driver_service_paths: absent``. A check that passes and records nothing
+    reads exactly like one that never ran, which is the confusion
+    ``item_statuses`` exists to end.
+    """
+    from multivac_rsi.launch_readiness import item_status
+    found = _refusal({'model_source': '/somewhere/real', 'adapter_source': '/also/real'})
+    assert item_status(found) == 'checked', found
+    assert found['path_options_read'] == ['model_source', 'adapter_source']
+    # And a service with no string path option says so rather than claiming a
+    # pass over an empty set -- `not-checked`, with its reason.
+    none_read = _refusal({'server_args': ['--whatever']})
+    assert item_status(none_read) == 'not-checked', none_read
+    assert 'no path option' in none_read['reason']
+
+
+def test_the_item_is_one_the_report_expects():
+    """Not an extra key: an item nobody lists is one nobody notices is missing."""
+    from multivac_rsi.launch_readiness import ITEMS, item_statuses
+    assert 'driver_service_paths' in ITEMS
+    # With the key absent from a report, the status says so by name.
+    assert item_statuses({}).get('driver_service_paths') == 'absent'

@@ -77,12 +77,15 @@ def _check_service_paths_resolved(options):
     """
     from multivac_rsi.driver_services.contract import SERVICE_PATH_OPTIONS
     from multivac_rsi.launch_readiness import LaunchRefusal
+    read, left_to_the_profile = [], []
     for option in SERVICE_PATH_OPTIONS:
         value = options.get(option)
         if not isinstance(value, str):
             continue
+        read.append(option)
         for name in _PLACEHOLDER.findall(value):
             if _SITE_VALUE.fullmatch(name):
+                left_to_the_profile.append(option + "=" + name)
                 continue
             raise LaunchRefusal(
                 "driver_service.options." + option + " is " + repr(value) + " and nothing"
@@ -91,6 +94,16 @@ def _check_service_paths_resolved(options):
                 " by the site profile, and {self_...} only by a generation chain that has"
                 " it -- an adapter-form chain offers {self_base} and {self_adapter}, and"
                 " {self_model} only where the generation carries a model")
+    # A finding with content, because a check that passes and records nothing
+    # reads in the report exactly like one that never ran: ``item_status``
+    # calls a ``None`` finding *absent*, and that is what this item reported
+    # on its first real launch. Where there is no string path option to read,
+    # it says so instead of claiming a pass over an empty set.
+    if not read:
+        return {"checked": False,
+                "reason": "this service names no path option as a string"}
+    return {"path_options_read": read,
+            "site_values_left_to_the_profile": left_to_the_profile}
 
 
 def _names(value, label):
