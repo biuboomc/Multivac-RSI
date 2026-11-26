@@ -815,6 +815,11 @@ def run_layout(tmp_path):
     # mupilot-20261126c, not counted in levels. ``run_dir.parent.parent`` is
     # ``<run>/heval``, which still leaves the fingerprints outside.
     (run_root / "control").mkdir(parents=True)
+    # What the controller writes for the run it owns, and what ``run_root_of``
+    # recognizes the root by. Without it in the fixture the runner would refuse,
+    # which is the behaviour a lease gets when the record is not there.
+    (run_root / "control" / "owner.json").write_text(
+        json.dumps({"run_id": "mupilot-test"}), encoding="utf-8")
     fingerprints = run_root / "control" / "heldout_fingerprints.json"
     fingerprints.write_text(json.dumps({"instances": [
         {"split": "validation", "id": "tf-0007", "reference": HELD_OUT}]}),
@@ -1316,7 +1321,7 @@ def test_every_directory_the_runner_builds_a_path_under_is_classified():
     assigned = {ast.unparse(node.targets[0]): ast.unparse(node.value)
                 for node in ast.walk(evaluate)
                 if isinstance(node, ast.Assign) and len(node.targets) == 1}
-    assert assigned["masked"] == "isolation_roots(run_dir, scratch, options.get('host_run_root'))"
+    assert assigned["masked"] == "isolation_roots(run_dir, scratch, run_root_of(run_dir))"
     assert assigned["harness_root"] == "candidate_root(masked)"
     call = next(node for node in ast.walk(evaluate)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -1428,22 +1433,25 @@ def test_a_harness_that_goes_for_the_held_out_fingerprints_gets_nothing(bridge, 
         held.close()
 
 
-def test_the_root_is_the_one_the_plugin_passes_and_not_a_count_of_parents(tmp_path):
+def test_the_root_is_recognized_and_not_a_count_of_parents(tmp_path):
     """Two levels up is the wrong answer on the tree this really runs on.
 
     ``<run>/heval/evaluation_runs/<attempt>`` two levels up is ``<run>/heval``,
-    and the fingerprints are at ``<run>/control``. So the root cannot be
-    derived here at all: the evaluation plugin passes it in from
-    ``context.host.run_dir``, and what this function does is refuse every way
-    of being handed the wrong one.
+    and the fingerprints are at ``<run>/control``. The depth is the Broker's
+    layout, so the runner recognizes the root by the record the controller
+    writes in it instead of counting, and refuses when no ancestor has one --
+    and ``isolation_roots`` still refuses every way of being handed a wrong one.
     """
     runner = module("runner")
     layout = run_layout(tmp_path)
     run_dir, scratch, root = layout["run_dir"], layout["scratch"], layout["run_root"]
-    assert runner.isolation_roots(run_dir, scratch, root) == (root,)
+    assert runner.run_root_of(run_dir) == root.resolve()
     assert run_dir.parent.parent != root and root in layout["fingerprints"].parents
-    for bad, why in ((None, "no root"), ("", "empty"), (run_dir / "absent", "not a directory"),
-                     (layout["harness_root"], "does not hold this evaluation")):
+    assert runner.isolation_roots(run_dir, scratch, runner.run_root_of(run_dir)) == (root,)
+    (root / runner.RUN_ROOT_MARKER).unlink()
+    with pytest.raises(RuntimeError, match="owner.json"):
+        runner.run_root_of(run_dir)
+    for bad in (None, "", run_dir / "absent", layout["harness_root"]):
         with pytest.raises((RuntimeError, ValueError)):
             runner.isolation_roots(run_dir, scratch, bad)
 

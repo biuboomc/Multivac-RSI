@@ -176,6 +176,41 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
             "errors": Path(errors)}
 
 
+#: What the controller writes for the run it owns, in the run's own directory.
+#: The run root is recognized by it rather than counted to, because counting has
+#: been wrong twice: ``run_dir.parent`` stops at ``evaluation_runs`` and
+#: ``run_dir.parent.parent`` stops at ``heval``, which still leaves
+#: ``control/heldout_fingerprints.json`` outside the cover.
+RUN_ROOT_MARKER = Path("control") / "owner.json"
+
+
+def run_root_of(run_dir, limit=6):
+    """The run's own directory: the nearest ancestor that owns this run.
+
+    Recognized, not derived. The depth from this evaluation's directory is a
+    property of the Broker's layout, and the evaluation plugin cannot tell the
+    worker either -- the context it prepares the target in carries no host yet
+    (``task_setups/configured.py`` assigns ``context.host`` after
+    ``prepare_package`` has run, and the package's attempt to read it there
+    ended mupilot-20261126e in its first seconds). So the worker asks the
+    filesystem the question it can answer: which ancestor holds the record the
+    controller writes for the run it owns.
+
+    A wrong answer is not possible quietly: there is either an ancestor with
+    that record or there is not, and the second case is a refusal before the
+    first episode rather than a cover that misses the run.
+    """
+    run_dir = Path(run_dir).resolve()
+    for candidate in [run_dir, *run_dir.parents][:limit + 1]:
+        if (candidate / RUN_ROOT_MARKER).is_file():
+            return candidate
+    raise RuntimeError(
+        "no ancestor of this evaluation's directory holds %s, so the run's own "
+        "directory cannot be recognized and the mount mask has nothing to cover; "
+        "the evaluation is refused rather than run with the run tree readable"
+        % RUN_ROOT_MARKER.as_posix())
+
+
 def isolation_roots(run_dir, scratch, run_root):
     """The one directory the candidate's side process has covered: the run's own.
 
@@ -198,19 +233,20 @@ def isolation_roots(run_dir, scratch, run_root):
     and refuses if the cover reaches any of it, so the cover can be the whole
     run and the forward list is what keeps it honest.
 
-    ``run_root`` is passed in, from the evaluation plugin's
-    ``context.host.run_dir``: this process cannot derive it, because the depth
-    from ``run_dir`` is a fact about the Broker's layout, and guessing that
-    depth is exactly what left the fingerprints outside. Every way of being
-    handed the wrong root is refused here rather than measured afterwards --
-    including a root that does not exist in this lease, which would otherwise
-    take the evaluation down inside ``MASK_SCRIPT``, which is ``set -e``.
+    ``run_root`` comes from :func:`run_root_of`, which recognizes the run's own
+    directory by the record the controller writes in it. It is not derived from
+    ``run_dir`` by counting, and it is not passed in from the plugin either:
+    the context the plugin prepares the target in carries no host yet. Every
+    way of being handed a wrong root is still refused here rather than measured
+    afterwards -- including a root that does not exist in this lease, which
+    would otherwise take the evaluation down inside ``MASK_SCRIPT``, which is
+    ``set -e``.
     """
     if run_root is None or not str(run_root).strip():
         raise RuntimeError(
-            "this evaluation was not told where its run's own directory is, so the "
-            "mount mask has nothing to cover; the evaluation plugin passes it as "
-            "host_run_root and the cover is not optional")
+            "this evaluation has no run directory to cover, so the mount mask has "
+            "nothing to cover; ``run_root_of`` recognizes it and the cover is not "
+            "optional")
     root = Path(run_root).resolve()
     run_dir, scratch = Path(run_dir).resolve(), Path(scratch).resolve()
     if root == root.parent:
@@ -571,7 +607,7 @@ def evaluate(candidate, target, run_dir):
     episodes = run_dir / "episodes"
     episodes.mkdir(parents=True, exist_ok=True)
     private = scratch / "private-services"
-    masked = isolation_roots(run_dir, scratch, options.get("host_run_root"))
+    masked = isolation_roots(run_dir, scratch, run_root_of(run_dir))
     # The root after its checks, not the raw option: the named items in
     # ``refuse_unmasked`` below are a guard against a later narrowing of this
     # root, which is why they are written out rather than derived from it.

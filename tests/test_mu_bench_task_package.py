@@ -394,9 +394,16 @@ def _prepared(tmp_path):
     host=SimpleNamespace(run_dir=tmp_path/'run',training_action=lambda:SimpleNamespace(
         authorize_artifact=lambda provenance,path,**kw: authorized.append((provenance,path,kw))))
     private=tmp_path/'private';private.mkdir()
-    context=TaskContext(package=None,sources={'upstream':source,'model':base},
-        source_pins={'upstream':{'git_commit':module('runner').REVISION}},host=host,private_dir=private)
+    # Built the way ``prepare_package`` builds it: the host is on the package
+    # and not yet on the context, because the controller assigns
+    # ``self.context.host`` only after this call. The test used to pass the host
+    # on the context and the package as None, which is a shape no run has, and
+    # that is how a crash in ``prepare`` reached a real launch.
+    context=TaskContext(package=SimpleNamespace(host=host),sources={'upstream':source,'model':base},
+        source_pins={'upstream':{'git_commit':module('runner').REVISION}},private_dir=private)
     fields=evaluator.prepare(context)
+    # And now the host, as the controller sets it before everything that follows.
+    context.host=host
     return SimpleNamespace(evaluator=evaluator,context=context,fields=fields,base=base,
                            private=private,host=host,authorized=authorized)
 
@@ -426,6 +433,7 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     adapter.authorize(base,{'execution_context':{'purpose':'reference'}})
     with pytest.raises(ValueError,match='outside command'):
         evaluator.validate_backend(SimpleNamespace(capabilities=lambda:SimpleNamespace(env_out_of_band=False)))
+
 
 
 
