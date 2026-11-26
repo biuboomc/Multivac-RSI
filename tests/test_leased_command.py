@@ -26,9 +26,10 @@ def test_scope_cleanup_and_private_environment(monkeypatch, tmp_path, fails):
     monkeypatch.setenv('SPEECH_FIXTURE','fixture-speech-token')
 
     class Compute:
-        # What a real backend declares, and the condition for being handed a
-        # credential at all: see the refusal below.
-        env_out_of_band = True
+        # The shape the real client has it in -- a method, not a field -- and
+        # the condition for being handed a credential at all: see below.
+        def env_out_of_band(self):
+            return True
 
         def exec(self, handle, argv, *, env, timeout_s):
             calls.append((argv, env))
@@ -80,7 +81,8 @@ def test_a_backend_without_a_private_environment_is_refused_a_credential(tmp_pat
     calls = []
 
     class Compute:
-        env_out_of_band = False
+        def env_out_of_band(self):
+            return False
 
         def exec(self, handle, argv, *, env, timeout_s):
             calls.append(argv)
@@ -100,3 +102,51 @@ def test_a_backend_without_a_private_environment_is_refused_a_credential(tmp_pat
     plain = leased_command.LeasedCommand(
         target, Context(Compute()), host=object(), name='fixture', providers={}, transport={})
     assert plain.credential_env == {}
+
+    # A backend that does not mention the capability at all: fail closed.
+    class Silent:
+        def exec(self, handle, argv, *, env, timeout_s):
+            calls.append(argv)
+
+    quiet = leased_command.LeasedCommand(
+        target, Context(Silent()), host=object(), name='fixture', providers={}, transport={},
+        credential_env={'PRIVATE_SPEECH': 'SPEECH_FIXTURE'})
+    with pytest.raises(ValueError, match='env_out_of_band'):
+        quiet.score('candidate', target, run_dir=tmp_path)
+
+    # And the field shape, which is what the backend capabilities carry.
+    class Field:
+        env_out_of_band = False
+
+        def exec(self, handle, argv, *, env, timeout_s):
+            calls.append(argv)
+
+    field = leased_command.LeasedCommand(
+        target, Context(Field()), host=object(), name='fixture', providers={}, transport={},
+        credential_env={'PRIVATE_SPEECH': 'SPEECH_FIXTURE'})
+    with pytest.raises(ValueError, match='env_out_of_band'):
+        field.score('candidate', target, run_dir=tmp_path)
+    assert calls == []
+
+
+def test_the_capability_is_read_in_the_shape_the_real_client_has_it():
+    """The guard above was written against a fixture, and fixtures are not it.
+
+    On ``ComputeClient`` the capability is a method; on the backend's
+    ``Capabilities`` it is a boolean field. A check that compares the
+    attribute with ``True`` passes the fixture and refuses the client, which
+    is what happened: two evaluations of a timing pilot were refused on a
+    backend that declares the capability. So the shapes are read off the real
+    classes here, and a change to either of them lands on this line rather
+    than in a run.
+    """
+    import inspect
+
+    from multivac_rsi.compute.backend import Capabilities
+    from multivac_rsi.compute.client import ComputeClient
+
+    attribute = inspect.getattr_static(ComputeClient, "env_out_of_band")
+    assert inspect.isfunction(attribute), type(attribute).__name__
+    assert not isinstance(attribute, property)
+    assert "env_out_of_band" in Capabilities.__dataclass_fields__
+    assert Capabilities.__dataclass_fields__["env_out_of_band"].default is False

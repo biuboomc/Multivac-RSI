@@ -63,7 +63,16 @@ class LeasedCommand:
         # which will not think to write it: the hole the review found was that
         # forgetting it here turned no test red.
         if self.credential_env or self.providers:
+            # Both shapes, because the capability has two: a method on the
+            # compute client, which is what a plugin is handed, and a field on
+            # the backend capabilities the client reports from. The first
+            # version of this compared the bound method with ``True`` -- which
+            # no method is -- and so refused every backend, the declaring one
+            # included. Nothing here was red because the fixture carried the
+            # field; the timing pilot of 2026-11-26 is what measured it.
             out_of_band = getattr(self.context.compute, "env_out_of_band", None)
+            if callable(out_of_band):
+                out_of_band = out_of_band()
             if out_of_band is not True:
                 raise ValueError(
                     "this evaluation delivers credentials to the lease and this compute "
