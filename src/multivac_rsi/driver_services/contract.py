@@ -149,6 +149,25 @@ PROBE_OUTPUT = '/job/service_bounds'
 SERVICE_BINDING = 'configured-driver'
 
 
+def _bypass_entries(saved, address):
+    """The hosts to reach directly: what was already bypassed, plus this one.
+
+    ``saved`` is the ``{NO_PROXY, no_proxy}`` pair as it stood before the
+    service touched it, where ``None`` means the key was not set. Order is
+    kept and the first occurrence of each entry wins, so the value is stable
+    across servings rather than growing with them -- the two spellings
+    normally hold the same list, and the address is already in it on every
+    serving after the first.
+    """
+    entries = []
+    for value in (*(saved.get(key) or '' for key in ('NO_PROXY', 'no_proxy')), address):
+        for entry in value.split(','):
+            entry = entry.strip()
+            if entry and entry not in entries:
+                entries.append(entry)
+    return entries
+
+
 def environment_argv(environment):
     """``env K=V ...`` -- how the contract hands a deployment its environment.
 
@@ -309,6 +328,8 @@ class ManagedModelService:
         self.context=context; self.output=output_allowance; self.ttl=ttl_s
         self.ready_timeout=ready_timeout_s; self.gpu=gpu; self.cpu=cpu; self.mem=mem_gb
         self.python=python; self.port=port; self.identity_profile=identity_profile
+        #: Set only by a serving, as a pair; a reload refuses without it.
+        self._bound_identity=None
         self.environment=dict(environment or {})
         if any(not isinstance(k,str) or not isinstance(v,str) for k,v in self.environment.items()):
             raise ValueError('service environment must be strings')
@@ -316,6 +337,15 @@ class ManagedModelService:
             raise TypeError('a managed model service must declare its receipt schema and evidence kind')
         self.lease=None
         self.proxy_environment=None
+        #: How many times this service has served weights. The first serving
+        #: keeps the receipt and artifact names a reader already knows; a
+        #: reload numbers its own (``serve``).
+        self.servings=0
+        #: What ``acquire`` staged in the deployment, which ``serve`` needs
+        #: every time and must not stage again.
+        self.runtime_environment=None
+        #: The receipt of the serving that is current.
+        self.receipt=None
 
     def base_architectures(self):
         """What the base checkpoint says it is, for a declaration to match.
@@ -414,11 +444,27 @@ class ManagedModelService:
     # -- the contract -----------------------------------------------------
 
     def prepare(self, host, driver):
+        """Take a deployment and serve the weights on it, once.
+
+        Two halves, because they cost different things and only one of them can
+        happen again. :meth:`acquire` takes the lease, waits for it and puts the
+        base weights there -- tens of GiB for a 27B base, and a placement wait
+        that is this service's whole reason for holding a card. :meth:`serve`
+        puts the adapter, starts the server, proves its bounds and writes the
+        receipt. A service that is told to serve a different adapter later runs
+        the second half again on the lease it already has (:meth:`reload`): the
+        card never leaves, and the base is already in ``/job/model``.
+
+        ``prepare`` is exactly the two in order, so a caller that serves once
+        is unaffected by the split.
+        """
+        self.acquire(host, driver)
+        return self.serve(host, driver)
+
+    def acquire(self, host, driver):
+        """The half that happens once: the lease, and the base weights on it."""
         from multivac_rsi.agent_cpu import stage_platform_runtime
         from multivac_rsi.compute.lease import LeaseSpec,Role
-        from multivac_rsi.driver_service import register_driver_service,DriverServiceGuard
-        from multivac_rsi.agent_driver import OpenAICompatibleDriver
-        from dataclasses import replace
         if driver.kind!='local_serve' or driver.api_protocol!='chat_completions' or driver.output_limit_parameter!='max_tokens' or driver.api_key_env:
             raise ValueError('this service supports a credential-free local chat Driver')
         self.compute=host.host_compute()
@@ -426,11 +472,101 @@ class ManagedModelService:
         from multivac_rsi.compute.readiness import wait_compute_ready
         wait_compute_ready(self.compute,self.lease,self.ready_timeout)
         self.compute.put(self.lease,self.model_source,WEIGHTS_TARGET)
+        self.runtime_environment=stage_platform_runtime(self.compute,self.lease,self.runtime)
+        return self.lease
+
+    #: How long a stopped server may take to hand the card's memory back.
+    #: A class attribute rather than a constructor parameter: it is a property
+    #: of reloading, and the contract's parameter set is pinned by equality, so
+    #: anything put there every serving library would have to carry.
+    device_release_timeout = 300
+
+    def await_device_release(self,host):
+        """Wait for the stopped server to give the card's memory back.
+
+        The process being gone is not the memory being free, and the next
+        serving puts a set of weights on this same card: a reload that launches
+        while the old allocation is still held fails as an out-of-memory start,
+        which then reads as "the reload failed" rather than as "nobody waited".
+        A deployment lease runs one compute process, so "no compute apps on the
+        card" is the condition; a service holding no card has nothing to wait
+        for and says so by returning.
+        """
+        if not self.gpu:return
+        deadline=time.monotonic()+self.device_release_timeout
+        while True:
+            seen=self.compute.connect_exec(self.lease,['nvidia-smi','--query-compute-apps=pid',
+                '--format=csv,noheader'],timeout_s=120)
+            if seen.exit_code==0 and not seen.stdout.strip():return
+            if time.monotonic()>=deadline:
+                raise RuntimeError('the deployment did not release its device memory')
+            time.sleep(5)
+
+    def reload(self, host, driver, *, adapter_source=None):
+        """Serve a different adapter on the deployment this service already holds.
+
+        The lease, the card and its time to live are kept: a new lease would
+        re-transfer the base (a 27B base measured at 51.77 GiB), re-enter
+        placement, and hold either two cards or none while it did. So the
+        serving process is stopped and started again on the same deployment,
+        and everything that identifies the running server changes with it --
+        which is why the request guard re-observes the process after a reload
+        rather than trusting the identity it bound before.
+
+        The caller decides *when* this may happen; nothing here consults a
+        round boundary. ``adapter_source`` of ``None`` goes back to the bare
+        base, and the adapter already in the deployment is removed rather than
+        left for the next server to find.
+        """
+        if self.lease is None or getattr(self,'endpoint',None) is None:
+            raise ValueError('a managed Driver is reloaded after it has served, not before')
+        previous=None if self.adapter_source is None else str(self.adapter_source)
+        bound=getattr(self,'_bound_identity',None)
+        if bound is None:
+            raise ValueError('a managed Driver is reloaded after it has served, not before')
+        identity,profile=bound
+        host.stop_model_service(self.lease,port=self.port,
+            expect_identity=identity,identity_profile=profile)
+        self.await_device_release(host)
+        if self.merged is not None:
+            # The merged tree belongs to the weights that are going away.
+            self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+            self.merged=None
+        self.adapter_source=Path(adapter_source) if adapter_source else None
+        self.adapter=None
+        if self.adapter_source is not None:
+            from multivac_rsi.self_iteration import validate_adapter
+            self.adapter=validate_adapter(self.adapter_source)
+        else:
+            self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
+        # Back to what __init__ left them: resolve_adapter_serving decides again
+        # for the adapter that is about to be served, or for the bare base.
+        self.adapter_serving,self.adapter_serving_reason=None,None
+        host.trajectory_journal().append('driver_service_reload_started',lease_id=str(self.lease),
+            model=driver.model,previous_adapter_dir=previous,
+            adapter_dir=None if self.adapter_source is None else str(self.adapter_source))
+        return self.serve(host, driver)
+
+    def serve(self, host, driver):
+        """The half that can happen again: this adapter, a server, a receipt.
+
+        Repeatable, so nothing here may assume it is the first: the evidence
+        directory already exists, the proxy environment was already captured
+        (capturing it twice would save the value this service itself set), and
+        the receipt and the probe artifacts are numbered from the second
+        serving on so that the first one's evidence is still readable.
+        """
+        from multivac_rsi.driver_service import bind_driver_service,DriverServiceGuard
+        from multivac_rsi.agent_driver import OpenAICompatibleDriver
+        from dataclasses import replace
+        self.servings+=1
+        env=self.runtime_environment
+        if env is None:
+            raise ValueError('a managed Driver serves on a deployment it has acquired')
         adapter=None
         if self.adapter_source is not None:
             self.compute.put(self.lease,self.adapter_source,ADAPTER_TARGET)
             adapter=ADAPTER_TARGET
-        env=stage_platform_runtime(self.compute,self.lease,self.runtime)
         served_weights=WEIGHTS_TARGET
         resolved=self.resolve_adapter_serving()
         if resolved is not None:
@@ -457,8 +593,16 @@ class ManagedModelService:
         endpoint=host.launch_model_service(self.lease,weight_dir=served_weights,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
         # Host transport must reach the internal service directly even when
         # its control shell inherits a download proxy. Preserve both dialects.
-        self.proxy_environment={key:os.environ.get(key) for key in ('NO_PROXY','no_proxy')}
-        bypass=','.join(filter(None,[os.environ.get('NO_PROXY',''),os.environ.get('no_proxy',''),address.stdout.strip()]))
+        if self.proxy_environment is None:
+            self.proxy_environment={key:os.environ.get(key) for key in ('NO_PROXY','no_proxy')}
+        # From what was there before this service touched it, not from what is
+        # there now. Both keys below are set to the same value, so reading
+        # them back makes every serving ``old + old + address``: the length
+        # doubles per serving. One serving per service hid that; a reload
+        # serves again, and five reloads measured [24, 58, 126, 262, 534,
+        # 1078] characters before this changed. Deduped and in order, so the
+        # result is the same whichever serving produced it.
+        bypass=','.join(_bypass_entries(self.proxy_environment,address.stdout.strip()))
         os.environ['NO_PROXY']=bypass
         os.environ['no_proxy']=bypass
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -486,10 +630,17 @@ class ManagedModelService:
         probe=json.loads(proof.stdout.strip().splitlines()[-1])
         if probe.get('ok') is not True:
             raise RuntimeError('Driver proof is not successful')
-        binding=register_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer,
+        # A name is bound once, and what a reload replaces is the process behind
+        # it, so this binds or re-arms by what the registry already holds rather
+        # than by which serving this is.
+        binding=bind_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer,
             max_concurrent_requests=self.max_concurrent_requests)
         if binding.process_identity!=identity_before:
             raise RuntimeError('Driver identity changed before binding')
+        # One assignment, because the digest is computed over the profile: an
+        # identity and the profile it was observed under are one fact, and a
+        # stop that resolves under a different profile refuses every time.
+        self._bound_identity=(binding.process_identity,self.identity_profile)
         # Fixed infrastructure inference follows the same reservation/settlement
         # and process guard as research calls. The negative test has no generation.
         live_driver=replace(driver,base_url=endpoint)
@@ -535,11 +686,17 @@ class ManagedModelService:
             replay_usage['image_input']={**delta,'total_tokens':sum(delta.values())}
             modalities.append('image')
         evidence=host.run_dir/'control/driver_service'
-        evidence.mkdir()
+        evidence.mkdir(exist_ok=True)
+        # The first serving keeps the names a reader and a receipt consumer
+        # already know; a reload numbers its own, so the evidence of what this
+        # service served before it is still there to read.
+        suffix='' if self.servings==1 else '-%d'%self.servings
         manifest={'schema_version':self.receipt_schema_version,'base_url':endpoint,'model':driver.model,
             'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
             'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True,
             'input_modalities':modalities,**({'tool_call_round_trip_verified':True} if tool_round_trip else {})}
+        if self.servings>1:
+            manifest['serving']=self.servings
         if self.adapter_source is not None:
             from multivac_rsi.artifacts import path_identity
             # What was really served, for a reader of the generation's lineage:
@@ -555,7 +712,7 @@ class ManagedModelService:
                 'merged_tree_persisted':False}
         for name in ('implementation','negative_test'):
             artifact=self.compute.get(self.lease,PROBE_OUTPUT+'/'+name+'.json')
-            path=evidence/(name+'.json')
+            path=evidence/(name+suffix+'.json')
             path.write_bytes(host.artifacts.resolve(artifact).read_bytes())
             if name=='negative_test':
                 negative=json.loads(path.read_text())
@@ -564,7 +721,7 @@ class ManagedModelService:
                 if tool_round_trip:negative['tool_call_round_trip']=tool_round_trip
                 path.write_text(json.dumps(negative,indent=2)+'\n')
             manifest[name]={'path':str(path),'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
-        receipt=evidence/'reviewed_receipt.json'
+        receipt=evidence/('reviewed_receipt'+suffix+'.json')
         receipt.write_text(json.dumps(manifest,indent=2)+'\n')
         if self.adapter_source is not None:
             host.trajectory_journal().append('driver_service_adapter_served',lease_id=str(self.lease),
@@ -575,6 +732,7 @@ class ManagedModelService:
                 +(tool_round_trip or {}).get('total_tokens',0),
             gpu=self.gpu,cpu=self.cpu,mem_gb=self.mem,identity_profile=self.identity_profile)
         self.endpoint=endpoint
+        self.receipt=receipt
         return {'base_url':endpoint,'service_binding':SERVICE_BINDING,'bounds_options':
             {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
 

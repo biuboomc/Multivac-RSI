@@ -1002,8 +1002,8 @@ class Host:
         return value["alive"]
 
     def stop_model_service(self, lease_id: LeaseId | str, *, expect_identity: str,
-                           port: int = DEFAULT_VLLM_PORT, grace_s: int = 60,
-                           identity_profile: str = "executable") -> bool:
+                           identity_profile: str,
+                           port: int = DEFAULT_VLLM_PORT, grace_s: int = 60) -> bool:
         """End the model server on this deployment without ending the lease.
 
         A reload replaces what a service serves and keeps the card it is
@@ -1024,6 +1024,15 @@ class Host:
             raise ValueError("stopping a model service needs the identity the service was "
                              "observed to have; signalling a PID read out of shared storage "
                              "without it is how an unrelated process gets ended")
+        # The digest is computed OVER the profile (``process_identity``'s probe
+        # puts it in the dict it hashes), so an identity observed under one
+        # profile never matches a stop that resolves under another: it would
+        # refuse every time, naming an unrelated process. There is no default
+        # worth having for "which profile was this observed under".
+        if identity_profile not in ("executable", "lifecycle"):
+            raise ValueError("stopping a model service needs the identity profile the "
+                             "expected identity was observed under, and it must be one "
+                             "the observer knows")
         from multivac_rsi.serve import serve_pid_path
         lease = LeaseId(str(lease_id))
         compute = self.host_compute()

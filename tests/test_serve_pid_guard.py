@@ -347,7 +347,7 @@ def test_the_target_is_journalled_before_the_signal_is_sent():
 
     compute.connect_exec = watched
     assert Host.stop_model_service(host, 'lease-1', port=8111,
-                                   expect_identity=IDENTITY) is True
+                                   identity_profile='executable', expect_identity=IDENTITY) is True
     assert order == ['resolve', 'journal', 'stop'], order
     event, fields = written[0]
     assert event == 'driver_service_stop_target'
@@ -362,7 +362,7 @@ def test_the_stop_is_told_which_pid_and_identity_the_resolve_saw():
                             'identity_sha256': IDENTITY})),
         _reply(_json.dumps({'stopped': True, 'pid': 4242, 'killed': False,
                             'alive_after': False})))
-    Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=IDENTITY)
+    Host.stop_model_service(host, 'lease-1', port=8111, identity_profile='executable', expect_identity=IDENTITY)
     stop_argv = compute.calls[1]
     assert stop_argv[-2:] == ['4242', '9911'], stop_argv
     # And that the second round trip carries the program that signals. Nothing
@@ -376,7 +376,7 @@ def test_the_stop_is_told_which_pid_and_identity_the_resolve_saw():
 def test_a_deployment_with_no_pid_file_is_not_stopped_and_not_signalled():
     host, compute, written = _host(_reply(_json.dumps({'present': False})))
     assert Host.stop_model_service(host, 'lease-1', port=8111,
-                                   expect_identity=IDENTITY) is False
+                                   identity_profile='executable', expect_identity=IDENTITY) is False
     assert len(compute.calls) == 1, 'nothing may be signalled'
     assert written == [], 'there is no target to record'
 
@@ -393,7 +393,7 @@ def test_a_pid_whose_process_is_gone_is_left_alone_entirely():
         _reply(_json.dumps({'present': True, 'pid': 4242, 'start_ticks': None,
                             'identity_sha256': None})))
     assert Host.stop_model_service(host, 'lease-1', port=8111,
-                                   expect_identity=IDENTITY) is False
+                                   identity_profile='executable', expect_identity=IDENTITY) is False
     assert len(compute.calls) == 1, 'nothing further may be done: %r' % compute.calls
     assert written[0][1]['start_ticks'] is None
 
@@ -404,7 +404,7 @@ def test_a_refused_resolve_stops_the_whole_thing_and_says_why():
                         stderr="ValueError: refusing to signal PID 0: 0 is the sender process "
                                "group, 1 is init", timed_out=False))
     with pytest.raises(RuntimeError, match='could not be resolved'):
-        Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=IDENTITY)
+        Host.stop_model_service(host, 'lease-1', port=8111, identity_profile='executable', expect_identity=IDENTITY)
     assert len(compute.calls) == 1
     assert written == []
 
@@ -485,10 +485,16 @@ def test_a_live_pid_that_is_not_the_one_observed_is_refused_and_left_alone(tmp_p
         child.wait()
 
 def test_signalling_without_naming_whose_process_it_is_cannot_be_asked_for():
-    """The parameter has no default, so the question cannot go unanswered."""
+    """The parameter has no default, so the question cannot go unanswered.
+
+    The profile IS given here, so the TypeError can only be about the
+    identity. Omitting both raises the same exception for either reason, and
+    the clause could then not say which parameter it is about.
+    """
     host, compute, _written = _host(_reply(_json.dumps({'present': False})))
     with pytest.raises(TypeError):
-        Host.stop_model_service(host, 'lease-1', port=8111)
+        Host.stop_model_service(host, 'lease-1', port=8111,
+                                identity_profile='executable')
     assert compute.calls == [], 'nothing may be reached before the identity is given'
 
 
@@ -496,7 +502,7 @@ def test_signalling_without_naming_whose_process_it_is_cannot_be_asked_for():
 def test_an_identity_that_is_not_one_is_refused_before_anything_is_reached(given):
     host, compute, _written = _host(_reply(_json.dumps({'present': False})))
     with pytest.raises(ValueError, match='needs the identity'):
-        Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=given)
+        Host.stop_model_service(host, 'lease-1', port=8111, identity_profile='executable', expect_identity=given)
     assert compute.calls == []
 
 
@@ -515,7 +521,7 @@ def test_a_process_that_is_not_the_one_this_run_observed_is_refused():
         _reply(_json.dumps({'present': True, 'pid': 4242, 'start_ticks': '9911',
                             'identity_sha256': OTHER_IDENTITY})))
     with pytest.raises(ValueError, match='not the service this run started'):
-        Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=IDENTITY)
+        Host.stop_model_service(host, 'lease-1', port=8111, identity_profile='executable', expect_identity=IDENTITY)
     assert len(compute.calls) == 1, 'the signalling trip must not happen: %r' % compute.calls
     event, fields = written[0]
     assert event == 'driver_service_stop_target'
@@ -538,7 +544,7 @@ def test_a_banner_on_the_channel_does_not_break_the_answer():
                + _json.dumps({'present': True, 'pid': 4242, 'start_ticks': None,
                               'identity_sha256': None})))
     assert Host.stop_model_service(host, 'lease-1', port=8111,
-                                   expect_identity=IDENTITY) is False
+                                   identity_profile='executable', expect_identity=IDENTITY) is False
 
 
 @pytest.mark.parametrize('answer,why', [
@@ -554,7 +560,7 @@ def test_an_answer_that_is_not_shaped_like_one_says_so(answer, why):
     """
     host, _compute, _written = _host(_reply(answer))
     with pytest.raises(RuntimeError, match=why):
-        Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=IDENTITY)
+        Host.stop_model_service(host, 'lease-1', port=8111, identity_profile='executable', expect_identity=IDENTITY)
 
 
 def test_a_process_that_cannot_be_read_counts_as_gone(guard, monkeypatch, tmp_path):
@@ -573,3 +579,25 @@ def test_a_process_that_cannot_be_read_counts_as_gone(guard, monkeypatch, tmp_pa
 
     monkeypatch.setattr(pathlib.Path, 'read_text', refused)
     assert guard['live_start_ticks'](os.getpid()) is None
+
+def test_stopping_without_naming_the_profile_cannot_be_asked_for():
+    """The digest is computed over the profile, so omission is not an option.
+
+    A service observed under ``lifecycle`` whose stop resolves under the
+    default ``executable`` would be refused on every reload, with a message
+    about an unrelated process. The parameter therefore has no default, the
+    same reason ``expect_identity`` has none.
+    """
+    host, compute, _written = _host(_reply(_json.dumps({'present': False})))
+    with pytest.raises(TypeError):
+        Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=IDENTITY)
+    assert compute.calls == [], 'nothing may be reached before the profile is given'
+
+
+@pytest.mark.parametrize('profile', ['', None, 'EXECUTABLE', 'whatever'])
+def test_a_profile_the_observer_does_not_know_is_refused_before_anything_is_reached(profile):
+    host, compute, _written = _host(_reply(_json.dumps({'present': False})))
+    with pytest.raises(ValueError, match='identity profile'):
+        Host.stop_model_service(host, 'lease-1', port=8111, expect_identity=IDENTITY,
+                                identity_profile=profile)
+    assert compute.calls == []

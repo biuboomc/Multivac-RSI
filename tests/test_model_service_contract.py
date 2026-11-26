@@ -144,8 +144,12 @@ def test_the_group_registers_more_than_one_serving_library():
 @pytest.mark.parametrize('name,cls', registered(), ids=lambda value: getattr(value, '__name__', value))
 def test_every_registered_service_implements_the_contract(name, cls):
     assert issubclass(cls, ManagedModelService), name
-    for method in ('prepare', 'close', 'served_model', 'server_argv', 'endpoint_serves',
-                   'bound_probe_source'):
+    # 'acquire' and 'serve' are the two halves of 'prepare', and 'reload' is
+    # the second serving: a library that implements the contract implements all
+    # three, so a split that leaves one of them behind on a library is red here
+    # rather than at the round boundary that first needs it.
+    for method in ('prepare', 'acquire', 'serve', 'reload', 'close', 'served_model',
+                   'server_argv', 'endpoint_serves', 'bound_probe_source'):
         assert callable(getattr(cls, method, None)), name + ' has no ' + method
     assert cls.receipt_schema_version and cls.evidence_kind, name
     # Its probe is a file that really exists, and is its own rather than shared:

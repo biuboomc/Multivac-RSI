@@ -75,6 +75,82 @@ def register_driver_service(host,*,name,lease_id,base_url,model,identity_observe
         return binding
 
 
+def rearm_driver_service(host,*,name,lease_id,base_url,model,identity_observer):
+    """Re-observe the process a bound service's deployment now runs.
+
+    A reload stops the server process on a deployment and starts another one
+    there, so the identity the binding was armed with belongs to a process that
+    is gone: ``_admit_remotely`` reads the live one, finds it different and
+    refuses every later request with ``bound driver process was replaced`` --
+    permanently, because ``process_identity`` is frozen at registration and
+    ``register_driver_service`` refuses a name that is already bound. Neither
+    half of that is a transient failure a caller retries past.
+
+    So a reload re-arms the binding rather than making a second one. What it may
+    change is which process the platform started. The deployment the run is
+    pointed at it may not, and a call naming another lease, endpoint or served
+    model is refused instead of quietly repointing every guard already built on
+    this name. Which weights that process serves is not in the binding at all:
+    one endpoint and one served name is what anything upstream holds, and what
+    stands behind them is the receipt's business.
+
+    The two observed fields are set in place, on the object the guards hold.
+    They hold it directly (``DriverServiceGuard.__init__``) and ``_admit_here``
+    passes only while the registry still maps this name to that same object, so
+    handing out a replacement would refuse them all just as surely as a stale
+    identity would. The record stays frozen against assignment: this function,
+    under the lease's lifecycle lock, is the one way those two fields move, and
+    the journal says each time that they did.
+    """
+    binding=(getattr(host,'_driver_service_bindings',None) or {}).get(name)
+    if binding is None:raise ValueError('driver service is not bound; register it before re-arming')
+    # A service bound without one has no observed process to re-arm, so a
+    # reload of it is refused here rather than serving an unwatched process.
+    if not callable(identity_observer):
+        raise ValueError('re-arming a driver service needs a callable identity observer')
+    if binding.lease_id!=lease_id or binding.base_url!=base_url.rstrip('/') or binding.model!=model:
+        raise ValueError('re-arming must not move the service to another deployment, endpoint or model')
+    live=host.gateway._live.get(lease_id)
+    if live is None:raise DriverServiceUnavailable('bound driver deployment is missing')
+    with live.lock:
+        if live.rec.state not in {LeaseState.READY,LeaseState.RUNNING} or live.handle is None:
+            raise DriverServiceUnavailable('driver deployment is not ready')
+        if live.handle!=binding.handle:
+            raise DriverServiceUnavailable('bound driver deployment changed or stopped')
+        previous=binding.process_identity
+        identity=_observe_identity(identity_observer)
+        object.__setattr__(binding,'identity_observer',identity_observer)
+        object.__setattr__(binding,'process_identity',identity)
+        host.trajectory_journal().append('driver_service_rearmed',service=name,lease_id=str(lease_id),
+            driver_model=model,process_identity=identity,previous_process_identity=previous,
+            initiator='configured_transport')
+        return binding
+
+
+def bind_driver_service(host,*,name,lease_id,base_url,model,identity_observer=None,
+                        max_concurrent_requests=1):
+    """Point a name at the process the platform has just started on a deployment.
+
+    One call site, whichever serving it is. A first serving finds nothing bound
+    under the name and registers it. A later one -- a reload, which stopped the
+    server process and started another on the deployment it already holds --
+    re-arms what is there, because a name is bound once and the binding guards
+    hold is the object they hold. Nothing here decides which case it is: the
+    registry does, so a service that acquires a deployment again after ``close``
+    gave the name up registers again, with no case of its own for that either.
+
+    Moving a bound name to another deployment, endpoint or served model is
+    refused on both paths -- registration refuses the name, re-arming refuses
+    the move. What a reload may change is which process answers, and which
+    weights that process serves; the second is not in the binding at all.
+    """
+    if ((getattr(host,'_driver_service_bindings',None) or {}).get(name)) is None:
+        return register_driver_service(host,name=name,lease_id=lease_id,base_url=base_url,model=model,
+            identity_observer=identity_observer,max_concurrent_requests=max_concurrent_requests)
+    return rearm_driver_service(host,name=name,lease_id=lease_id,base_url=base_url,model=model,
+        identity_observer=identity_observer)
+
+
 class DriverServiceGuard:
     def __init__(self,host,name,driver,*,require_process_identity=False):
         binding=getattr(host,'_driver_service_bindings',{}).get(name)
