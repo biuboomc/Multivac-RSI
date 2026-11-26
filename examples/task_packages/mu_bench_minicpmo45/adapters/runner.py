@@ -24,6 +24,7 @@ import urllib.request
 from urllib.parse import urlsplit
 import wave
 
+from multivac_rsi import outcome_classes
 from multivac_rsi.run_takeover import OWNER_FILE
 
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
@@ -687,6 +688,57 @@ def collect_results(output, cases, from_rice, failures=None):
     return metrics, rows
 
 
+def case_outcome(row):
+    """One case's outcome class (``multivac_rsi.outcome_classes``), by what ended it.
+
+    Two of the five classes can come out of this package, and the other three
+    cannot, because what this reads is a row that already got through
+    ``collect_results``:
+
+    * ``error`` -- the candidate's own tool protocol raised on this case
+      (``candidate_protocol_error``). Nothing about the model was measured.
+      The case still stays in the denominator as a 0.0, which is this
+      package's deliberate choice (a broken protocol must not be able to
+      shrink the set it is measured over); the record is what says that 0.0
+      was not a measurement.
+    * ``scored`` -- a sealed audio episode whose ``task_success`` is a
+      boolean, checked against the seal.
+
+    ``timeout``, ``rejected`` and ``no_submission`` never appear here, and
+    that is a property of this package rather than of the vocabulary: a case
+    whose episode is missing, incomplete, unsealed, altered or invalid never
+    becomes a row at all (``collect_results`` raises), an upstream subset that
+    times out or exits nonzero raises before that, and a track in which every
+    case failed on the candidate protocol raises too. So a mu-Bench round that
+    measured nothing fails instead of reporting penalty values, and a record
+    in which no case is ``scored`` is unreachable today. The record is still
+    what a reader needs: a round where 7 of 8 cases were never measured
+    completes, and until now the 0.125 it reports came with no denominator.
+    """
+    return outcome_classes.ERROR if "candidate_protocol_error" in row else outcome_classes.SCORED
+
+
+def case_outcomes(rows):
+    """The receipt's outcome record: a class per case, and the mean over the measured ones.
+
+    A case is keyed by its position in the round (``case-001`` is the first
+    case ``collect_results`` read), the way the other packages in this tree
+    key theirs: the ids are beside the receipt in ``per_case.json``, and a
+    record that travels with the metrics is not where a held-out case's id
+    belongs.
+
+    ``scored_mean`` is the mean over the cases that were measured, which is
+    not ``metrics["task_success_rate"]``: that one averages an unmeasured case
+    in as its 0.0, over every case, exactly as before. Neither number is
+    changed by this record; it says what they were computed over.
+    """
+    keys = ["case-%03d" % index for index in range(1, len(rows) + 1)]
+    return outcome_classes.summarize(
+        {key: case_outcome(row) for key, row in zip(keys, rows)},
+        {key: row["task_success_rate"] for key, row in zip(keys, rows)},
+        metric="task_success_rate")
+
+
 def port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -913,7 +965,7 @@ def evaluate(candidate, target, run_dir):
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
               "candidate_sha256": target["execution_context"]["candidate_sha256"], "split": target["split"],
               "counts": {s: sum(c["subset"] == s for c in cases) for s in options["subsets"]}})
-        return metrics
+        return metrics, case_outcomes(rows)
     finally:
         shutil.rmtree(private)
 
@@ -924,13 +976,19 @@ def main(argv=None):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args(argv)
     target = read(args.target)
-    metrics = evaluate(args.candidate, target, args.run_dir)
+    metrics, outcomes = evaluate(args.candidate, target, args.run_dir)
     # Which harness produced this number. The evaluator fingerprint cannot say
     # it (one prepared protocol serves every arm) and the candidate digest
     # cannot either (an arm may measure a submitted checkpoint with the
     # package's own protocol), so the receipt says it in its own field.
     protocol = read(args.run_dir / "protocol_receipt.json")["tool_protocol"]
-    write(args.receipt, {"metrics": metrics, "evaluator_fingerprint": target["evaluator_runtime"]["fingerprint"],
+    # What this evaluation measured, beside what it scored. The key and the
+    # record's shape are the platform's own (``multivac_rsi.outcome_classes``);
+    # the receipt's ``metadata`` is where a reader looks for it, and the
+    # evaluator's metrics are not touched by it.
+    write(args.receipt, {"metrics": metrics,
+                         "metadata": {outcome_classes.METADATA_KEY: outcomes},
+                         "evaluator_fingerprint": target["evaluator_runtime"]["fingerprint"],
                          "model_fingerprint": target["execution_context"]["candidate_sha256"],
                          "tool_protocol_sha256": protocol["module_sha256"],
                          "tool_protocol_source": protocol["source"]})
