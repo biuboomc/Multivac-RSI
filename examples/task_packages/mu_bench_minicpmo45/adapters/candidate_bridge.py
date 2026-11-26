@@ -17,20 +17,31 @@ never has to assume which of them was actually in force:
    tool results. The case object lives in the caller's memory and is never
    serialized into that pipe, so the answers are not withheld from the
    candidate -- they never arrive.
-2. **Four namespaces.** Mount, so every directory holding cases, judges or
-   scores is covered with an empty tmpfs and a hard-coded absolute path finds
-   nothing. PID with a fresh ``/proc``, because without it layer 1 is not
-   true: ``/proc/<ppid>/environ`` hands over the parent's environment --
-   credentials included -- and ``/proc/<ppid>/root`` walks the parent's mounts
-   straight past the mask. Network, because a pure function of its arguments
-   has nothing to reach, and the alternative is a process that can post what
-   it finds. Measured on the control host: mount alone leaves 194 processes
-   readable in ``/proc``; all four leave three and a loopback that is down.
-   Also measured: the same module reading a case file by absolute path gets
-   ``FileNotFoundError`` with the mask and the case JSON without it. So a
-   kernel that refuses these namespaces refuses the evaluation, unless the run
-   declares ``require_mount_mask: false`` -- which is in the evaluator
-   fingerprint, and which gives up all four layers at once, not just the mask.
+2. **Four namespaces**, and all four are named in ``NAMESPACE_FLAGS``.
+   **User**, which is the one carrying the weight: a process in a child user
+   namespace cannot read ``/proc/<pid>/environ`` of a process outside it even
+   when both run as the same user, and the processes around this one are the
+   evaluation and its services, holding the text, ASR and TTS credentials.
+   **Mount**, so the two directories this evaluation writes are covered with
+   an empty tmpfs and a hard-coded absolute path finds nothing. **PID** with a
+   fresh ``/proc``, which hides those processes rather than protecting them --
+   without it the host is enumerable, with user and without PID 199 of 202
+   entries are unreadable, and with neither 152 are readable and the
+   credential variables arrive by name. **Network**, because a pure function
+   of its arguments has nothing to reach, and the alternative is a process
+   that can post what it finds. An unprivileged process cannot have mount
+   without user at all, so a kernel that refuses them refuses the evaluation,
+   unless the run declares ``require_mount_mask: false`` -- which is in the
+   evaluator fingerprint, and which gives up all four at once, not just the
+   mask.
+
+   What the mask covers is the scratch tree and the run directory, which is
+   everything the evaluation writes. It used to cover the upstream copy and
+   the episodes, named one by one, and a list named one by one is one nobody
+   checks: the credentials this run mints for its own services sat in the
+   scratch tree two levels above the sandbox, and a submitted module read
+   them back verbatim with every layer here in force. The runner refuses a
+   launch whose mask does not reach them.
 3. **The static gate.** Before loading, the module is parsed and refused if it
    imports anything outside a small pure-computation allowlist, touches the
    filesystem, starts a process, or names the measuring instruments. This is a
@@ -48,13 +59,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import resource
 import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 #: Frozen with the interface. A candidate written against v1 keeps working.
@@ -65,10 +76,20 @@ CANDIDATE_RELATIVE_PATH = "harness/tool_protocol.py"
 
 #: Seconds one candidate call may take before it is a failure.
 CALL_TIMEOUT_S = 5.0
-#: The namespaces the side process gets. ``pid`` with a fresh ``/proc`` is not
-#: optional: without it the parent's environment and mount view are readable
-#: through ``/proc``, and the scrubbing and the mask are both undone.
-NAMESPACES = ("mount", "pid", "net")
+#: Which flag asks for which namespace. The receipt reports the names this
+#: table derives from the flags actually passed, so a flag removed from
+#: ``UNSHARE`` changes what a reader is told rather than leaving the receipt
+#: asserting a namespace that is not there.
+NAMESPACE_FLAGS = (("--map-root-user", "user"), ("--mount", "mount"),
+                   ("--pid", "pid"), ("--net", "net"))
+#: Whether the side process inherits the file descriptors the evaluation
+#: holds open. It must not: a descriptor opened before the mask was applied
+#: still reads the file it was opened on, mask or no mask, so an inherited
+#: handle on a credentials file walks straight past layer 2. Python has made
+#: its own descriptors non-inheritable since 3.4, which is the first layer;
+#: this is the second, and it is the one that holds for a descriptor some
+#: library deliberately marked inheritable.
+CLOSE_INHERITED_FDS = True
 #: Limits on the side process itself, so an accident costs a case rather than
 #: the lease. The lease's own container is the outer bound and the one that
 #: stops an aggregate (a fork bomb); these stop the ordinary single-process
@@ -77,6 +98,13 @@ ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
 CPU_SECONDS = 1800
 FILE_SIZE_BYTES = 64 * 1024 * 1024
 OPEN_FILES = 64
+#: Handed to the side process, which applies them to itself before it imports
+#: the candidate. Lowering a limit is permanent for a process, so a candidate
+#: cannot raise them back, and nothing in the parent has to run between fork
+#: and exec to put them in force.
+LIMITS = {"RLIMIT_AS": ADDRESS_SPACE_BYTES, "RLIMIT_CPU": CPU_SECONDS,
+          "RLIMIT_FSIZE": FILE_SIZE_BYTES, "RLIMIT_NOFILE": OPEN_FILES,
+          "RLIMIT_CORE": 0}
 #: Bounds on what one call may hand back. A candidate cannot make the fixed
 #: side hold an unbounded amount of its output.
 MAX_INSTRUCTIONS_BYTES = 32768
@@ -114,6 +142,7 @@ FORBIDDEN_ATTRIBUTES = frozenset({
 #: refusal is about the surface, not about what the code would have done.
 INSTRUMENT_WORDS = (
     "runner.py", "evaluation.py", "catalog.json", "overlay.py", "native_tools",
+    "candidate_bridge", "candidate_sidecar",
     "release_receipt", "rice_score", "atc_score", "score.json", "per_case",
     "expected_tool_actions", "required_answer_facts", "state_assertions",
     "final_success_conditions", "goal_criteria", "capability_assertions",
@@ -121,8 +150,12 @@ INSTRUMENT_WORDS = (
 )
 
 #: Set by the overlay before the adapter is built, so a failure can be charged
-#: to the case it happened in rather than to the whole track.
-_CASE_ID = None
+#: to the case it happened in rather than to the whole track. Per thread,
+#: because the episode runner takes a ``workers`` option: a module global here
+#: would charge one episode's candidate failure to another episode's case the
+#: first time two of them were in flight, and charging the wrong case a zero
+#: is the one outcome ``candidate_failures`` refuses outright.
+_CASE = threading.local()
 
 
 class CandidateProtocolError(RuntimeError):
@@ -136,9 +169,8 @@ class CandidateProtocolError(RuntimeError):
 
 
 def bind_case(case_id):
-    """Name the case the next episode is about to run."""
-    global _CASE_ID
-    _CASE_ID = str(case_id)
+    """Name the case this thread's next episode is about to run."""
+    _CASE.id = str(case_id)
 
 
 def record_failure(reason):
@@ -151,7 +183,14 @@ def record_failure(reason):
     path = os.environ.get("MULTIVAC_CANDIDATE_HARNESS_ERRORS")
     if not path:
         return
-    line = json.dumps({"case_id": _CASE_ID, "reason": str(reason)[:500],
+    # The reason is the candidate's own exception text, and this file is read
+    # into per_case.json, which the compute transport collects in full. It
+    # cannot reach the Agent today -- this package's feedback is aggregate --
+    # but it is 500 characters the submission chooses, so it arrives as one
+    # line of printable text and not as whatever it wanted to write.
+    reason = " ".join(str(reason).split())
+    reason = "".join(ch for ch in reason if " " <= ch <= "~")[:500]
+    line = json.dumps({"case_id": getattr(_CASE, "id", None), "reason": reason,
                        "time": time.time()}, allow_nan=False)
     with open(path, "a", encoding="utf-8") as stream:
         stream.write(line + "\n")
@@ -221,7 +260,29 @@ exec "$@"
 UNSHARE = ["unshare", "--map-root-user", "--mount", "--pid", "--fork", "--mount-proc", "--net"]
 
 
-def masking_available():
+def namespaces(unshare=None):
+    """The namespaces a flag list asks for, in the order of the table.
+
+    ``--map-root-user`` is the one the review found carrying the weight. A
+    process in a child user namespace cannot read ``/proc/<pid>/environ`` of a
+    process outside it even when both run as the same user, which is what
+    stops a candidate enumerating the credentials of the services around it;
+    measured with the other three in force and this one absent, 152 of 202
+    entries were readable. The PID namespace's own contribution is that those
+    202 entries are 3: it hides the processes rather than protecting them.
+    Neither is redundant -- PID without user leaves whatever is inside the
+    namespace readable, user without PID leaves the whole host enumerable --
+    and an unprivileged process cannot have mount without user at all.
+    """
+    flags = list(UNSHARE if unshare is None else unshare)
+    return [name for flag, name in NAMESPACE_FLAGS if flag in flags]
+
+
+#: Four, and each one named. The prose used to say four and the constant three.
+NAMESPACES = tuple(namespaces())
+
+
+def masking_available(unshare=None):
     """Can this kernel give an unprivileged process all four namespaces?
 
     One probe for all of them rather than one each: the side process is
@@ -233,7 +294,8 @@ def masking_available():
     probe = tempfile.mkdtemp(prefix="mu-mask-probe-")
     try:
         done = subprocess.run(
-            UNSHARE + ["--", "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
+            list(UNSHARE if unshare is None else unshare)
+            + ["--", "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         return done.returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -242,24 +304,13 @@ def masking_available():
         shutil.rmtree(probe, ignore_errors=True)
 
 
-def _limits():
-    """Applied in the child between fork and exec, so ``unshare`` inherits them."""
-    for which, value in ((resource.RLIMIT_AS, ADDRESS_SPACE_BYTES),
-                         (resource.RLIMIT_CPU, CPU_SECONDS),
-                         (resource.RLIMIT_FSIZE, FILE_SIZE_BYTES),
-                         (resource.RLIMIT_NOFILE, OPEN_FILES),
-                         (resource.RLIMIT_CORE, 0)):
-        soft, hard = resource.getrlimit(which)
-        ceiling = value if hard in (resource.RLIM_INFINITY,) else min(value, hard)
-        resource.setrlimit(which, (ceiling, ceiling))
-
-
 # ------------------------------------------------------------------- the bridge
 class Bridge:
     """The only way to reach a tool protocol, the package's default included."""
 
     def __init__(self, module_path, *, sandbox, sidecar, mask_paths=(),
-                 call_timeout_s=CALL_TIMEOUT_S, mask=None, require_mask=True):
+                 call_timeout_s=CALL_TIMEOUT_S, mask=None, require_mask=True,
+                 unshare=None):
         self.module_path = Path(module_path).resolve()
         self.sandbox = Path(sandbox).resolve()
         self.sidecar = Path(sidecar).resolve()
@@ -275,7 +326,12 @@ class Bridge:
                     % masked)
         self.call_timeout_s = float(call_timeout_s)
         self.module_sha256 = digest(self.module_path)
-        self.mask = masking_available() if mask is None else bool(mask)
+        # Only a test passes this, and only to measure one namespace at a time
+        # by dropping one flag: a witness arm run with every namespace off
+        # witnesses the absence of all of them and attributes it to whichever
+        # one the test is named after.
+        self.unshare = list(UNSHARE if unshare is None else unshare)
+        self.mask = masking_available(self.unshare) if mask is None else bool(mask)
         self.require_mask = bool(require_mask)
         self.mount_masked = False
         self.calls = {name: 0 for name in FUNCTIONS}
@@ -290,11 +346,11 @@ class Bridge:
     # ---- lifecycle
     def _argv(self, masked):
         inner = [sys.executable, "-I", str(self.sandbox / self.sidecar.name),
-                 str(self.sandbox / self.module_path.name)]
+                 str(self.sandbox / self.module_path.name), json.dumps(LIMITS)]
         if masked:
             script = self.sandbox / "mask.sh"
             script.write_text(MASK_SCRIPT, encoding="utf-8")
-            return (UNSHARE + ["--", "/bin/sh", str(script)]
+            return (self.unshare + ["--", "/bin/sh", str(script)]
                     + self.mask_paths + ["--"] + inner)
         return inner
 
@@ -346,9 +402,14 @@ class Bridge:
         self._process = subprocess.Popen(
             self._argv(masked), cwd=str(self.sandbox), env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
+            close_fds=CLOSE_INHERITED_FDS,
             # Its own process group: ``unshare --fork`` means there is a child
-            # behind the process we hold, and a timeout has to end both.
-            start_new_session=True, preexec_fn=_limits)
+            # behind the process we hold, and a timeout has to end both. No
+            # ``preexec_fn``: it is documented as unsafe in a process that has
+            # threads, one of these is started per episode, and the episode
+            # runner takes a ``workers`` option. The side process applies the
+            # limits to itself instead, before it imports the candidate.
+            start_new_session=True)
         self.starts += 1
         self._pending = b""
         self._selector = selectors.DefaultSelector()
@@ -531,7 +592,7 @@ class Bridge:
                 "module_name": self.module_path.name,
                 "mode": "sidecar",
                 "mount_masked": self.mount_masked,
-                "namespaces": list(NAMESPACES) if self.mount_masked else [],
+                "namespaces": namespaces(self.unshare) if self.mount_masked else [],
                 "mount_mask_required": self.require_mask,
                 "masked_paths": len(self.mask_paths) if self.mount_masked else 0,
                 "call_timeout_s": self.call_timeout_s,
@@ -540,7 +601,7 @@ class Bridge:
 
 
 def load(module_path, *, sandbox, sidecar, mask_paths=(), call_timeout_s=CALL_TIMEOUT_S,
-         gate=True, mask=None, require_mask=True):
+         gate=True, mask=None, require_mask=True, unshare=None):
     """Load a tool protocol -- the package default or a candidate -- and run it.
 
     ``gate`` turns the static check off. Only the isolation test passes false:
@@ -552,4 +613,5 @@ def load(module_path, *, sandbox, sidecar, mask_paths=(), call_timeout_s=CALL_TI
         static_check(module_path.read_text(encoding="utf-8"),
                      where="candidate tool protocol " + module_path.name)
     return Bridge(module_path, sandbox=sandbox, sidecar=sidecar, mask_paths=mask_paths,
-                  call_timeout_s=call_timeout_s, mask=mask, require_mask=require_mask).start()
+                  call_timeout_s=call_timeout_s, mask=mask, require_mask=require_mask,
+                  unshare=unshare).start()

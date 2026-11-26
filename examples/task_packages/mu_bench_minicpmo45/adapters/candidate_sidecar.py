@@ -12,11 +12,32 @@ runs them needs nothing else, and what it cannot reach it cannot report.
 """
 import importlib.util
 import json
+import resource
 import sys
 import traceback
 
 INTERFACE_VERSION = "mu-bench.tool-protocol.v1"
 FUNCTIONS = ("instructions", "parse", "format_result")
+
+
+def bound(limits):
+    """Lower this process's own limits before the candidate module is imported.
+
+    The parent used to do this between fork and exec, which CPython documents
+    as unsafe in a process that has threads -- and the episode runner takes a
+    ``workers`` option. Here there is no such question: this process is this
+    process, the limits are in force before the candidate is imported, and a
+    limit once lowered cannot be raised again, so the candidate cannot undo
+    them. A name this build of Python does not have is skipped rather than
+    refused: the lease's own container is the outer bound either way.
+    """
+    for name, value in sorted(limits.items()):
+        which = getattr(resource, name, None)
+        if which is None:
+            continue
+        soft, hard = resource.getrlimit(which)
+        ceiling = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        resource.setrlimit(which, (ceiling, ceiling))
 
 
 def load(path):
@@ -64,6 +85,7 @@ def serve(module, lines, out):
 
 def main(argv):
     try:
+        bound(json.loads(argv[2]))
         module = load(argv[1])
     except BaseException:
         answer(sys.stdout, {"ready": False, "error": traceback.format_exc(limit=4)[-2000:]})

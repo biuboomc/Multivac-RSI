@@ -109,7 +109,7 @@ def load_bridge(path):
     return module
 
 
-def stage_tool_protocol(candidate, options, scratch, mask_paths, override=None):
+def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
     """Put exactly one tool protocol module where the episodes will load it.
 
     The candidate's own ``harness/tool_protocol.py`` if the artifact carries
@@ -143,8 +143,8 @@ def stage_tool_protocol(candidate, options, scratch, mask_paths, override=None):
     # a module that accepted the contract and then failed.
     bridge.static_check(source.read_text(encoding="utf-8"),
                         where="submitted tool protocol" if from_candidate else "package tool protocol")
-    root = scratch / "candidate-harness"
-    root.mkdir()
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
     module, sidecar = root / "tool_protocol.py", root / "candidate_sidecar.py"
     shutil.copyfile(source, module)
     shutil.copyfile(options["candidate_sidecar"], sidecar)
@@ -154,7 +154,46 @@ def stage_tool_protocol(candidate, options, scratch, mask_paths, override=None):
             "from_candidate": from_candidate, "module_sha256": sha(module),
             "source": "candidate" if from_candidate else "package_default",
             "override": override,
-            "errors": root / "failures.jsonl"}
+            "errors": Path(errors)}
+
+
+def isolation_roots(run_dir, scratch):
+    """The directories the candidate's side process has covered.
+
+    Two, and between them they hold everything this evaluation writes: the
+    scratch tree (the upstream copy, the hydrated model, the credentials this
+    run mints for its own services) and the run directory (the scored
+    episodes, the logs, the collected products). The candidate's own tree is
+    deliberately outside both, because a mask over an ancestor of the sandbox
+    would hide the module the side process has to load -- which is the reason
+    the mask could not simply be "everything above us" and the reason it was a
+    list for as long as it was.
+    """
+    return (Path(scratch), Path(run_dir))
+
+
+def refuse_unmasked(mask_paths, paths):
+    """Refuse rather than measure when a path this run writes is not covered.
+
+    A mask that does not reach a directory is indistinguishable, from inside
+    the side process, from a mask that does: the candidate simply reads the
+    file. So the completeness of the cover is checked here, against the paths
+    the evaluation constructs for its own secrets, cases and scores, and a
+    gap is a refusal before the first episode rather than a fact somebody
+    measures afterwards.
+
+    The paths need not exist yet. The cover is over the roots, so a file
+    created after the side process started is behind the same tmpfs.
+    """
+    roots = [Path(p).resolve() for p in mask_paths]
+    for path in paths:
+        target = Path(path).resolve()
+        if not any(target == root or root in target.parents for root in roots):
+            # The basename only. This message reaches a log.
+            raise RuntimeError(
+                "the mount mask does not cover %s, which this evaluation writes; a "
+                "candidate tool protocol could read it through a hard-coded path"
+                % Path(path).name)
 
 
 def tool_protocol_env(harness):
@@ -404,14 +443,35 @@ def evaluate(candidate, target, run_dir):
             source, options["native_tools"], options["candidate_bridge"])
     with phase(run_dir, "hydrate_checkpoint"):
         model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
-    # The side process the candidate tool protocol runs in sees neither of
-    # these directories: one holds the cases and the judges, the other the
-    # scored evidence. They exist before it starts so they can be covered.
+    # Two roots rather than a list of the directories someone thought of.
+    # Everything this evaluation writes is under the scratch tree or under the
+    # run directory, so those two are what the side process has covered, and
+    # the candidate's own tree is staged outside both -- a mask over an
+    # ancestor of the sandbox would hide the module it has to load, which is
+    # why the list could never have contained the scratch tree itself.
+    #
+    # It was a list of two: the upstream copy and the scored episodes. The
+    # list was incomplete, and the way it was incomplete is the reason there
+    # is no list any more: the credentials this run mints for its own services
+    # live in `private-services` in the scratch tree, two levels above the
+    # directory the candidate is loaded from, so a submitted module read them
+    # back verbatim through a hard-coded path with the mask on and all four
+    # namespaces in force. Nothing checked that the list was complete, and a
+    # list nobody checks is one that drifts behind the next directory someone
+    # adds. What is left is two roots and the check below.
     episodes = run_dir / "episodes"
     episodes.mkdir(parents=True, exist_ok=True)
-    harness = stage_tool_protocol(candidate, options, scratch, (source, episodes),
-                                  target.get("tool_protocol"))
     private = scratch / "private-services"
+    masked = isolation_roots(run_dir, scratch)
+    harness_root = Path(tempfile.mkdtemp(prefix="mu-cand-", dir=run_dir.parent))
+    harness = stage_tool_protocol(candidate, options, harness_root, masked,
+                                  target.get("tool_protocol"),
+                                  run_dir / "candidate_failures.jsonl")
+    # Named here, beside where they are constructed, rather than in the mask
+    # list: this is the enumeration that has to be complete, and it is twenty
+    # lines from the statements that create each of them.
+    refuse_unmasked(masked, (source, private, episodes, model,
+                             run_dir / "gateway.log", run_dir / "native"))
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     try:

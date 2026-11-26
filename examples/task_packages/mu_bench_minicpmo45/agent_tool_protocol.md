@@ -97,30 +97,53 @@ Three layers carry that, and the protocol receipt names which were in force:
    directory holding only the candidate file, an environment scrubbed of
    `PYTHONPATH`, the upstream tree and every credential, and a pipe carrying
    only the four values above. The case object stays in the caller's memory.
-2. **Four namespaces: mount, PID with a fresh `/proc`, and network.** Every
-   directory holding cases, judges or scores is covered with an empty tmpfs,
-   so a hard-coded path finds nothing. The PID namespace is not an extra:
-   without it `/proc/<ppid>/environ` hands over the parent's environment,
-   credentials included, and `/proc/<ppid>/root` walks the parent's mounts
-   straight past the mask — layer 1's scrubbed environment would be a
-   formality. The network namespace is empty because a pure function of its
-   arguments has nothing to reach, and a process that can reach something can
-   post what it found. None of this is decoration on layer 1, and it is
-   measured rather than argued: mount alone leaves 194 processes readable in
-   `/proc` on the control host and all four leave three with loopback down;
-   the same module reading a case file by absolute path gets
-   `FileNotFoundError` with the mask and the case JSON without it. A kernel
-   that refuses these namespaces therefore refuses the evaluation. A run whose
-   host cannot provide them declares `require_mount_mask: false`, which is in
-   the evaluator fingerprint and which gives up all four layers at once — a
-   different isolation is a different measurement, and the receipt's
-   `mount_masked` and `namespaces` say which one produced the number.
+2. **Four namespaces: user, mount, PID with a fresh `/proc`, and network.**
+   The two directories this evaluation writes — the scratch tree and the run
+   directory — are covered with an empty tmpfs, so a hard-coded path finds
+   nothing. That cover is over two roots and not over a list of the
+   directories somebody thought of, and the reason is worth stating plainly:
+   it *was* a list, of the upstream copy and the scored episodes, and the key
+   this run mints for its own speech and transcription services sat in the
+   scratch tree two levels above the sandbox, outside the list. A submitted
+   module read it back verbatim with every layer here in force. Nothing
+   checked the list, so there is no list; the runner refuses to start an
+   evaluation whose cover does not reach what it writes.
+
+   Which namespace does what, measured one flag at a time rather than
+   argued. **User** is the one carrying the weight: a process in a child user
+   namespace cannot read `/proc/<pid>/environ` of a process outside it even
+   when both run as the same user, and the processes around this one are the
+   evaluation and its services, holding the text, ASR and TTS credentials and
+   the deployment's proxy configuration. **PID** with a fresh `/proc` hides
+   those processes rather than protecting them: with the user namespace and
+   without PID, 202 entries are visible and 199 of them unreadable; with
+   neither, 152 are readable and the credential variables arrive by name.
+   **Network** is empty because a pure function of its arguments has nothing
+   to reach, and a process that can reach something can post what it found.
+   An unprivileged process cannot have a mount namespace without a user
+   namespace at all, so these four arrive together: a kernel that refuses them
+   refuses the evaluation. A run whose host cannot provide them declares
+   `require_mount_mask: false`, which is in the evaluator fingerprint and
+   which gives up all four at once — a different isolation is a different
+   measurement, and the receipt's `mount_masked` and `namespaces` say which
+   one produced the number.
+
+   **What a mask cannot do**, and what carries it instead: a file descriptor
+   opened before the tmpfs went down still reads the file it was opened on.
+   The side process inherits none — Python has not let its own descriptors
+   cross an `exec` since 3.4, and the launch closes them besides — and that is
+   a separate layer with a separate measurement, because the mask being
+   perfect would not have closed it.
 
    Inside that process the sidecar also holds ordinary limits: 2 GiB of
    address space, 1800 CPU seconds, 64 MiB of file writes, 64 open files, no
-   core dump. They stop the single-process accidents. The lease's own
-   container is the outer bound and the one that stops an aggregate, so a
-   candidate that wastes the lease costs itself its cases and nothing else.
+   core dump. It applies them to itself, before your module is imported and
+   with no way back up, because the alternative was the parent doing it
+   between fork and exec — which CPython documents as unsafe once there are
+   threads, and the episode runner can be asked for several episodes at once.
+   They stop the single-process accidents. The lease's own container is the
+   outer bound and the one that stops an aggregate, so a candidate that wastes
+   the lease costs itself its cases and nothing else.
 3. **The static gate.** The module is parsed before it is loaded and refused if
    it imports outside a pure-computation allowlist, touches the filesystem,
    starts a process, uses `eval`/`exec`/`open`, or names a measuring
