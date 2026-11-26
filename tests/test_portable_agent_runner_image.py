@@ -620,10 +620,13 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: Re-measure the same way after any rebase -- this counts what the tree holds, so
 #: it is a property of the merged tree and of no single branch, which is the
 #: mistake the sentence above exists to stop.
-#: 883 since 2026-11-26: the official-scoring roadef2026 package (13 files) and
-#: its two run configs. Before that, 868 since the WildClawBench package gained one development
-#: record (01_OFFLINE_GRADING.md). No configuration and no digest moved with it.
-EXAMPLE_FILES_READ = 883
+#: 922 since this branch was rebased onto the official-scoring trunk on
+#: 2026-11-26: 883 there plus this branch's 39 mu-Bench files, measured with
+#: ``git ls-files examples`` on the merged tree and not by adding the two
+#: sides' figures. Before that, 883 on that trunk alone (the official-scoring
+#: roadef2026 package, 13 files, and its two run configs), and 868 since the
+#: WildClawBench package gained one development record (01_OFFLINE_GRADING.md).
+EXAMPLE_FILES_READ = 922
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
