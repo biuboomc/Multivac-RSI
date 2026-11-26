@@ -53,6 +53,28 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "examples/run_configs"
 #: accept_07, accept_08 and the smoke variant of each.
 PKA_LAYERED_ROWS = 4
+#: How many requests each of these rows' model services answers at once.
+#:
+#: The platform default is 1 (``driver_service.max_concurrent_requests``), and
+#: at 1 a request that arrives while another is being answered waits with no
+#: byte going out, which the harness client ends after 300 s of silence. The
+#: request is then dispatched to a socket nobody reads and charged the whole
+#: token bound. Measured on ``pkasmoke07-20261126zb`` / ``za``: 76 and 89
+#: requests, **zero overlapping pairs**; 20 of zb's ended that way; the deepest
+#: run of abandoned requests draining back to back was **5**; the longest a
+#: single request held the one slot was **936 s**; and the Agent itself is
+#: sequential (never two steps open at once), so it has one live request at a
+#: time. 8 covers that measured worst case with margin.
+#:
+#: It is headroom, not a bound: nothing purges a request whose client has gone,
+#: so a long enough run exhausts any value here. The bound is fix-u's u5. And
+#: it fixes only one half -- a live request queued behind a slow or abandoned
+#: one. A *retry* resends identical bytes and still serializes on the shared
+#: ledger ``ref`` however high this is set.
+#:
+#: It takes effect without a second file: these rows pin no ``--max-num-seqs``,
+#: and a vLLM server started without one is not serial.
+SERVICE_CONCURRENCY = 8
 PACKAGE = "aisle_pka_estimation_static"
 #: What a child still has to do once its final protocol has returned: choose
 #: the submission and write the results. Measured at 41 s on
@@ -137,6 +159,12 @@ def _rows():
             "evaluation_execution_s": float(lower_session["execution_timeout_s"]),
             "held_out_wave_s": _held_out_wave_s(lower_session),
             "finalization_calls": _finalization_calls(lower_options),
+            "upper_service_concurrency": (
+                ((raw.get("driver_service") or {}).get("options") or {})
+                .get("max_concurrent_requests")),
+            "lower_service_concurrency": (
+                ((lower.get("driver_service") or {}).get("options") or {})
+                .get("max_concurrent_requests")),
         })
     return found
 
@@ -147,6 +175,38 @@ IDS = [row["name"] for row in ROWS]
 
 def test_the_sweep_reaches_the_pka_layered_rows():
     assert len(ROWS) == PKA_LAYERED_ROWS, IDS
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_both_of_a_rows_services_answer_more_than_one_request_at_a_time(row):
+    """Both Agents, because each row has two services and the default is 1.
+
+    The upper service is the row's own ``driver_service``; the lower Agent's
+    comes from the shared ``aisle_pka_*`` base config, so this row says it in
+    its own ``base_patch`` rather than in that shared file -- the standalone
+    aisle rows are not part of this decision and keep the default.
+
+    The number and what it does and does not fix are on
+    :data:`SERVICE_CONCURRENCY`.
+    """
+    assert row["upper_service_concurrency"] == SERVICE_CONCURRENCY, (
+        "the upper Agent's service still answers %r request(s) at a time: %s"
+        % (row["upper_service_concurrency"], row["name"]))
+    assert row["lower_service_concurrency"] == SERVICE_CONCURRENCY, (
+        "the lower Agent's service still answers %r request(s) at a time: %s"
+        % (row["lower_service_concurrency"], row["name"]))
+
+
+def test_the_default_this_row_departs_from_is_still_one():
+    """A negative control: the value above is a departure, not a restatement.
+
+    If the platform default ever became 8 as well, the clause above would pass
+    without the configurations saying anything, and the next person to read it
+    would conclude these rows had decided something they had not.
+    """
+    from multivac_rsi.driver_service import DriverServiceBinding
+    assert DriverServiceBinding.max_concurrent_requests == 1
+    assert SERVICE_CONCURRENCY > DriverServiceBinding.max_concurrent_requests
 
 
 def test_the_default_child_wall_limit_is_read_from_the_dataclass_not_copied():

@@ -88,7 +88,8 @@
               },
               "driver_service": {
                 "options": {
-                  "ttl_s": 105300
+                  "ttl_s": 105300,
+                  "max_concurrent_requests": 8
                 }
               },
               "self_iteration": {
@@ -211,6 +212,7 @@
       "python": "/usr/bin/python3.12",
       "identity_profile": "lifecycle",
       "tool_parser": "qwen3_coder",
+      "max_concurrent_requests": 8,
       "server_args": [
         "--reasoning-parser",
         "qwen3",

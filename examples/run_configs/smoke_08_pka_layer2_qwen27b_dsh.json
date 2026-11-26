@@ -112,7 +112,8 @@
               },
               "driver_service": {
                 "options": {
-                  "ttl_s": 94500
+                  "ttl_s": 94500,
+                  "max_concurrent_requests": 8
                 }
               }
             }
@@ -201,6 +202,7 @@
       "python": "/usr/bin/python3.12",
       "identity_profile": "lifecycle",
       "tool_parser": "qwen3_coder",
+      "max_concurrent_requests": 8,
       "server_args": [
         "--reasoning-parser",
         "qwen3",
