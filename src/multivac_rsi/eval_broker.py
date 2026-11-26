@@ -3208,6 +3208,24 @@ class EvalBroker:
         """Billed attempts this session completed (its history), for a run's ending."""
         return len(self._history)
 
+    def scored_attempts(self) -> tuple[dict[str, Any], ...]:
+        """Every completed attempt that carries a primary score, in completion order.
+
+        :meth:`best_scored_attempt` reduces this to one by the configured
+        direction, and for a score that is a property of the attempt alone
+        that reduction is the whole rule: the number recorded when the attempt
+        was submitted is still true at the end.
+
+        A score that ranks a candidate against the other attempts is a
+        property of the *pool*, so a recorded number goes stale as soon as
+        another attempt completes, and a rule like that cannot be applied to
+        one record at a time. It needs the pool, and this is it. Like
+        :meth:`best_scored_attempt` it reads what has been measured and
+        selects nothing.
+        """
+        return tuple({"attempt_id": record.attempt_id, "score": self._scores[record.attempt_id]}
+                     for record in self._history if record.attempt_id in self._scores)
+
     def best_scored_attempt(self) -> dict[str, Any] | None:
         """The completed attempt with the best primary score, by the configured direction.
 
@@ -3218,8 +3236,7 @@ class EvalBroker:
         was mid-evaluation -- otherwise reports nothing at all, and three
         scored rounds plus a selectable best attempt went with it.
         """
-        scored = [(record.attempt_id, self._scores[record.attempt_id]) for record in self._history
-                  if record.attempt_id in self._scores]
+        scored = [(item["attempt_id"], item["score"]) for item in self.scored_attempts()]
         if not scored:
             return None
         goals = self._public_goals()

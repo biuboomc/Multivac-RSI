@@ -654,6 +654,14 @@ def _metric_spread(rounds) -> dict:
     return out
 
 
+#: The gate's own fields in :meth:`EvalBroker.best_scored_attempt`'s record,
+#: which the designation note already reports under its own names. A declared
+#: rule's record may carry more, and those are the ones that travel onto the
+#: receipt as the rule named them.
+_GATE_RECORD_FIELDS = ("attempt_id", "score", "scored_attempts", "completed_attempts",
+                       "direction", "metric", "split", "measured_on")
+
+
 class ConfiguredTaskSetup:
     evaluation_binding = "worker_ready"
     finalization_phases = ("final",)
@@ -1685,8 +1693,73 @@ class ConfiguredTaskSetup:
         """
         if self.broker is None:
             return {}
-        best = getattr(self.broker, "best_scored_attempt", None)
-        return {"best_scored_attempt": best() if callable(best) else None}
+        if not callable(getattr(self.broker, "best_scored_attempt", None)):
+            return {"best_scored_attempt": None}
+        candidate, rule, unused = self._final_candidate()
+        # Named even when it is the default one: a report that names its rule
+        # only when the rule is unusual leaves the reader to infer the usual
+        # one, and this number is read beside finished runs chosen by it.
+        return {"best_scored_attempt": candidate, "select_rule": rule,
+                **({"select_rule_unused": unused} if unused else {})}
+
+    def _final_candidate(self):
+        """The attempt a finished run designates, and the rule that chose it.
+
+        By default the best **recorded** primary score
+        (:meth:`EvalBroker.best_scored_attempt`), which is what every
+        configured task uses and keeps using: for a score that is a property
+        of one attempt, the number written down at submit time is still true
+        at the end.
+
+        An evaluation whose rule is not like that may declare
+        ``designate_final_attempt(pool)`` and choose over the final pool. An
+        official score that ranks a candidate against every other submitted
+        solution is the case this exists for: the attempt's score is a
+        property of the pool, so each recorded number is stale the moment
+        another attempt completes, and reducing the history to one recorded
+        maximum applies a rule the evaluation does not have.
+
+        Read in one place, so the declaration reaches every ending that
+        designates -- and every depth, since a run at any layer finalizes
+        through this same path. A plugin that declares nothing takes the
+        branch it takes today.
+
+        This is the **platform's** designation only. The Agent's own selection
+        goes through :meth:`EvalBroker.request_final` and is neither consulted
+        here nor taken over by this.
+
+        Returns the candidate, the rule's name, and -- when a declared rule did
+        not produce one -- why it was not used. A rule that fails, declines, or
+        names an attempt this run never scored falls back to the recorded best,
+        and the caller records that it happened: designating the recorded
+        maximum in silence would let a run whose selection rule never ran look
+        normally finished.
+        """
+        best = self.broker.best_scored_attempt()
+        comparator = getattr(getattr(self, "_plugin", None), "designate_final_attempt", None)
+        if best is None or not callable(comparator):
+            return best, "best_scored", None
+        reader = getattr(self.broker, "scored_attempts", None)
+        if not callable(reader):
+            return best, "best_scored", {"rule_unusable": "this run's broker reports no pool of scored attempts"}
+        try:
+            pool = tuple(reader())
+            chosen = comparator(pool)
+        except Exception as error:  # noqa: BLE001 -- a rule, never a reason to lose the ending
+            return best, "best_scored", {"rule_failed": type(error).__name__, "rule_error": str(error)}
+        if chosen is None:
+            return best, "best_scored", {"rule_declined": "the declared rule chose no candidate"}
+        fields = dict(chosen) if isinstance(chosen, Mapping) else {"attempt_id": chosen}
+        attempt_id = str(fields.get("attempt_id") or "")
+        records = {str(item.get("attempt_id")): item for item in pool}
+        if attempt_id not in records:
+            return best, "best_scored", {
+                "rule_refused": ("the declared rule chose %r, which is not a scored attempt of this run"
+                                 % attempt_id)}
+        # The chosen attempt's own recorded primary travels with it. Carrying
+        # the best attempt's number onto the chosen attempt would report one
+        # attempt's measurement under another's id.
+        return {**best, **records[attempt_id], **fields, "attempt_id": attempt_id}, "plugin_comparator", None
 
     def _designate_best_scored(self, host, *, events, trigger, agent_stop, extra=None):
         """Designate the best measured attempt. One path, two triggers.
@@ -1710,7 +1783,9 @@ class ConfiguredTaskSetup:
         if self.final_config is None:
             journal.append(events + "_skipped", reason="task declares no final protocol")
             return None
-        best = self.broker.best_scored_attempt()
+        best, rule, unused = self._final_candidate()
+        if unused:
+            journal.append(events + "_rule_unused", **unused)
         if best is None:
             journal.append(events + "_skipped", reason="no scored attempt")
             return None
@@ -1721,11 +1796,19 @@ class ConfiguredTaskSetup:
             journal.append(events + "_refused", attempt_id=attempt_id,
                            error_type=type(error).__name__, reason=str(error))
             return None
-        note = {"select": "best_scored", "trigger": trigger, "agent_stop": agent_stop,
+        note = {"select": rule, "trigger": trigger, "agent_stop": agent_stop,
                 "gate_score": best.get("score"), "gate_metric": best.get("metric"),
                 "gate_split": best.get("split"),
                 "scored_attempts": best.get("scored_attempts"),
-                "completed_attempts": best.get("completed_attempts"), **(extra or {})}
+                "completed_attempts": best.get("completed_attempts"),
+                # Whatever a declared rule reported beyond the gate's own
+                # fields -- its recomputed score, the pool it used, why that
+                # differs from the score recorded at submit time -- travels
+                # onto the receipt under its own name. A receipt carrying one
+                # of two scores for the same attempt leaves the run's own
+                # selection unreproducible by a reader.
+                **{key: value for key, value in best.items() if key not in _GATE_RECORD_FIELDS},
+                **(extra or {})}
         journal.append(events + "_designated",
                        attempt_id=designated["attempt_id"], **note)
         return {**note, "attempt_id": designated["attempt_id"]}

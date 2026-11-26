@@ -1157,7 +1157,7 @@ def test_finalize_without_a_selection_still_reports_the_best_scored_attempt():
     # Nothing was selected on the Agent*s behalf.
     assert "selected_attempt_id" not in report
     # And it is the same summary a controller stop records.
-    assert setup.scored_so_far() == {"best_scored_attempt": best}
+    assert setup.scored_so_far() == {"best_scored_attempt": best, "select_rule": "best_scored"}
 
 
 def test_a_failed_final_label_keeps_the_labels_already_measured(tmp_path, monkeypatch):

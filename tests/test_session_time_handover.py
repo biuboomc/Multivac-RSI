@@ -142,7 +142,7 @@ def test_handover_triggers_empty_restores_the_earlier_ending(tmp_path, final_ses
     setup, host, package, noted = _setup(tmp_path, {"handover_triggers": []})
     result = setup.finalize(host, package, TIMED_OUT)
     assert result == {"ok": False, "reason": "Agent did not finish and select a completed candidate",
-                      "best_scored_attempt": BEST}
+                      "best_scored_attempt": BEST, "select_rule": "best_scored"}
     assert setup.broker.designated == [] and noted == []
 
 
