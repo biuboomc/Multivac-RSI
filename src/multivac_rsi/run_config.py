@@ -3110,8 +3110,14 @@ _SESSION_STARTED_STAGES = frozenset({"session", "evidence", "release"})
 
 
 #: Worker-session stages at which the Agent session had not started yet.
+#: ``finalize_staging`` is one of them: it is the staging copy that would have
+#: started the session, run after a configured loop closed, so the laps ran but
+#: the session itself never did. Leaving it out of both sets sent the ending to
+#: the branch for "no stage was named", which reported ``session_started: null``
+#: -- less than this stage knows, and less than the ``staging_error`` it
+#: replaced used to say (the review of 7ff28126, 2026-11-26).
 _SESSION_NOT_STARTED_STAGES = frozenset({"configuration", "provisioning", "task_setup",
-                                         "configured_loop", "staging"})
+                                         "configured_loop", "staging", "finalize_staging"})
 
 #: The run stop of an abort no stage was named for: the session had already
 #: returned its report, and what failed is the controller's own work after it

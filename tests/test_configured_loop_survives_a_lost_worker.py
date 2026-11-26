@@ -326,6 +326,14 @@ def test_a_task_with_no_rebinding_loses_the_run_rather_than_finishing_it_elsewhe
     # reading like a run that never got going.
     assert result["verdict"]["failure_stage"] == "finalize_staging"
     assert result["verdict"]["stop"] == "finalize_staging_error"
+    # And it still rules out the one thing the old ending did rule out: the
+    # staging copy is what starts the session, so no session ran part way.
+    # Without this the stage fell into neither of _abort_ending's two sets and
+    # the ending said "unknown", which is less than the stage knows.
+    assert result["verdict"]["agent_stop"] == "not_started"
+    monitor = json.loads((config.run_dir / "control/monitor_result.json").read_text(encoding="utf-8"))
+    assert monitor["abort"]["session_started"] is False
+    assert monitor["agent_session"]["session_stop"] == "not_started"
     [ended] = [row for row in events(config) if row["event"] == "agent_session_end"]
     assert ended["loop_closed"] is True
     assert ended["rounds_run"] == 1 and ended["laps_measured"] == 1
