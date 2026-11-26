@@ -79,6 +79,19 @@ the identical ranking and the identical number of distinct totals. And `R = 30` 
 nothing on that data even though it touches 11 pairs, because all 11 have `nb = 30` and nothing else
 maps to 0 points. `R` below 20 collapses the field.
 
+With `R = 200` the clip cannot fire until the pool holds 200 solutions, because `nb` counts pool
+members and so can never exceed the pool's size. Until then every total is exactly `12 × 200 − Σ nb`:
+a constant we chose, minus the number of (solution, instance) dominations. The constant is the same
+for every attempt in the run, so **`R` has no bearing on which attempt is chosen** — it sets the
+units of the reported number and nothing else.
+
+That is also why these totals are **not on the challenge's scale and must not be compared with its
+published results**. Those were scored at that phase's own `R`, over one solution per team, against
+the other teams; a number here is scored at our `R`, over attempts of a single run treated as teams,
+against that run's own earlier attempts. Same formula, different constant and a different field. A
+total of, say, 2100 out of 2400 says how this run's attempts rank against each other and says
+nothing about how they would place.
+
 The smoke config uses a small `R` on purpose — see the note beside it for why the two differ.
 
 ## What is reported beside the score
