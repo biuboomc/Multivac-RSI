@@ -19,6 +19,45 @@ def _encoded(value):
 def _digest(value):return hashlib.sha256(_encoded(value)).hexdigest()
 
 
+def _resolve_retained(artifacts,ref,given_up):
+    """The retained reference's path, or ``None`` when the run released it.
+
+    A retained reference has three states, not two. It resolves; or it is gone
+    and nobody meant it to be, which is what this verification exists to catch;
+    or the run gave it up on purpose and can prove it, which is a state to
+    record rather than a seal to refuse.
+
+    The third one is what the weight retention budget produces: it gives up the
+    generations a run has moved past (:mod:`multivac_rsi.weight_sets`), and a
+    thirty-round run at the default ceiling has released twenty-eight of them.
+    Measured before this existed: any resume of such a run died on the first
+    one, with ``KeyError: unknown artifact art-...`` and nothing naming the
+    budget -- so the budget's own named refusal was unreachable and the run
+    could not be rebuilt at all.
+
+    ``given_up`` is the proof and the caller owns it, read from the run's own
+    eviction ledger (:func:`multivac_rsi.storage.evicted_artifacts`, through
+    ``training_action.TrainingAction.released_outputs``). Only "not on disk" is
+    excused by it: a ``KeyError`` from a store that never resolved the id --
+    which is every restored run, whose index starts empty -- and a
+    ``FileNotFoundError`` from one that had. A ``ValueError`` is never excused;
+    a digest that differs, a size that differs or a path that escaped the store
+    is the tampering this check is for, and a run cannot license it by writing
+    the id into its own ledger.
+
+    A caller that passes no proof gets the old two states, which is right
+    wherever the reference cannot have been released: the budget never gives up
+    an unclaimed collection output or the newest unfinished job's inputs
+    (:data:`multivac_rsi.weight_sets.PROTECTIONS`), so the restore of an
+    interrupted job resolves them as before.
+    """
+    try:
+        return artifacts.resolve(ref)
+    except (KeyError,FileNotFoundError):
+        if ref.id not in given_up:raise
+        return None
+
+
 class OperationEvidence:
     def __init__(self,*,kind,root,authority,max_bytes=4194304,max_terminal_bytes=8388608,reserved_files=()):
         if not isinstance(kind,str) or not kind:raise ValueError('operation kind is required')
@@ -86,12 +125,21 @@ class OperationEvidence:
                 raise ValueError('retained input reference differs')
         return thaw_json(freeze_json(body))
 
-    def load(self,identifier,*,expected_sha256,artifacts):
+    def load(self,identifier,*,expected_sha256,artifacts,given_up=()):
+        """The retained manifest, with its inputs verified against the store.
+
+        ``given_up`` names artifact ids the caller can prove the run released
+        on purpose (:func:`_resolve_retained`). A retained *input* reaches that
+        state as readily as an output does: the parent generation a chained
+        training job named, and the candidate a settled evaluation handoff
+        carried, are both inputs that the weight retention budget gives up once
+        the run has moved past them.
+        """
         body=self.validate_binding(identifier,expected_sha256=expected_sha256)
         for raw_ref in body['inputs'].values():
             ref=ArtifactRef(**raw_ref)
-            path=artifacts.resolve(ref)
-            if path.is_dir()!=ref.is_dir:raise ValueError('retained input type differs')
+            path=_resolve_retained(artifacts,ref,given_up)
+            if path is not None and path.is_dir()!=ref.is_dir:raise ValueError('retained input type differs')
         return body
 
     def seal_terminal(self,identifier,manifest_sha256,result,outputs):
@@ -149,7 +197,7 @@ class OperationEvidence:
             or not running and (state.get('terminal_sha256')!=sha or result!={key:value for key,value in state.items() if key!='terminal_sha256'})
             or running and 'terminal_sha256' in state):
             raise ValueError('terminal operation identity or state differs')
-        manifest=self.load(identifier,expected_sha256=body['manifest_sha256'],artifacts=artifacts)
+        manifest=self.load(identifier,expected_sha256=body['manifest_sha256'],artifacts=artifacts,given_up=given_up)
         if state.get('manifest_sha256')!=body['manifest_sha256'] or state.get('job_id')!=identifier:
             raise ValueError('terminal operation manifest binding differs')
         if state.get('binding_sha256')!=manifest['binding_sha256'] or result.get('binding_sha256')!=manifest['binding_sha256']:
@@ -177,14 +225,8 @@ class OperationEvidence:
         # excused: a digest that differs, a size that differs or a path that
         # escaped the store is the tampering this check is for, and a run
         # cannot license it by naming the id in its own ledger.
-        released=[]
-        for output in body['outputs']:
-            ref=ArtifactRef(**output)
-            try:
-                artifacts.resolve(ref)
-            except (KeyError,FileNotFoundError):
-                if ref.id not in given_up:raise
-                released.append(ref.id)
+        released=[ref.id for ref in (ArtifactRef(**output) for output in body['outputs'])
+                  if _resolve_retained(artifacts,ref,given_up) is None]
         self._verify_receipts(result,ledger)
         if result.get('resource_receipts') and 'compute_bindings' not in result:
             raise ValueError('resource receipts lack original operation compute bindings')
@@ -255,6 +297,14 @@ class OperationEvidence:
             and row['request_id']==body['request_id']]
         if len(leases)!=1 or body['request_id'] is not None and len(commands)!=1:
             raise ValueError('collection lacks its original resource or command binding')
+        # No ``given_up`` proof here, deliberately: a collection belongs to a
+        # job that is still running, which has not recorded a candidate, so
+        # nothing claims its output and the weight retention budget never gives
+        # up an unclaimed set (``weight_sets.PROTECTIONS``: ``unclaimed``); once
+        # the job has recorded one, ``unfinished_training`` protects every
+        # artifact it names. Both halves are pinned by
+        # ``test_a_running_jobs_collected_output_is_claimed_by_nothing_and_kept``.
+        # If either protection is ever relaxed, this line is what turns red.
         for output in body['outputs']:artifacts.resolve(ArtifactRef(**output))
         return {'manifest':active['manifest'],'state':active['state'],'collection':body,
             'collection_sha256':envelope['collection_sha256'],'compute_records':records}

@@ -115,12 +115,21 @@ the upper layer holding one set, the lower run is carved three and completes
 thirty rounds of thirty in both score directions, with the whole tree never
 above four.
 
-A resume does not re-resolve what the budget released: a retained terminal
-operation whose output the run gave up on purpose, and whose own eviction
-ledger says so, is restored with that output recorded as released
+A resume does not re-resolve what the budget released. Every verification a
+restart runs over retained weight bytes reads the run's own eviction ledger
+first, and treats an artifact that ledger names, and that is not on disk, as
+released rather than as missing: the research preflight's retained terminal
+operations and their manifest inputs, the evaluation handoff registry it
+rebuilds from them, and the Broker's own retained checkpoint. A retained
+terminal operation is restored with that output recorded as released
 (`outputs_given_up`), and asking for it -- including through `base_job_id` --
 is refused by the budget's name. A missing output nobody recorded, or one whose
-digest differs, still refuses the restore.
+digest, size or path differs from the seal, still refuses the restart; the
+ledger excuses "gone", never "different". Measured end to end: a run that
+reached its ceiling over three generations resumes through
+`run_from_config(resume=...)` in the default `terminal` mode and trains a
+fourth, where before it stopped in the preflight with a bare missing-file
+error naming neither the budget nor the row that recorded it.
 
 Reject code: `resource_limit`. Role `max_gpu` and backend caps still apply;
 the effective ask must satisfy **all** layers.

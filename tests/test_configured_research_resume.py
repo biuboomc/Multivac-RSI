@@ -18,7 +18,7 @@ from multivac_rsi.eval_broker import EvalBroker
 from test_run_resume import frozen
 
 
-@pytest.mark.parametrize('case',['ok','inference','lost_ack','running','handoff_conflict','input_tamper','broker_input_tamper','unsupported_tracked','tracked_training','tracked_inference'])
+@pytest.mark.parametrize('case',['ok','inference','lost_ack','running','handoff_conflict','input_tamper','broker_input_tamper','unsupported_tracked','tracked_training','tracked_inference','released'])
 def test_native_research_resume_preserves_original_execution_and_rejects_conflicts(tmp_path,monkeypatch,case,request):
     config,resume=frozen(tmp_path,monkeypatch)
     assert config.run_dir.resolve()==tmp_path.resolve()/'run'
@@ -26,12 +26,18 @@ def test_native_research_resume_preserves_original_execution_and_rejects_conflic
     model=tmp_path/'initial';model.mkdir();(model/'config.json').write_text('{}');(model/'model.safetensors').write_bytes(b'base')
     fixture=tmp_path/'training-fixture';(fixture/'llamafactory').mkdir(parents=True)
     (fixture/'llamafactory/__init__.py').write_text('')
-    (fixture/'llamafactory/cli.py').write_text('''import sys,json,pathlib
+    (fixture/'llamafactory/cli.py').write_text('''import sys,json,hashlib,pathlib
 assert sys.argv[1]=='train'
 recipe=json.loads(pathlib.Path(sys.argv[2]).read_text())
 assert (pathlib.Path(recipe['model_name_or_path'])/'model.safetensors').read_bytes()==b'base'
+blob=b''.join(sorted(path.read_bytes() for path in pathlib.Path(recipe['dataset_dir']).rglob('*.json')))
 output=pathlib.Path(recipe['output_dir']);output.mkdir()
-(output/'config.json').write_text('{}');(output/'model.safetensors').write_bytes(b'trained')
+(output/'config.json').write_text('{}')
+# Weights that differ when the submitted data differs, so a second round is a
+# second candidate and not the same payload again: the Monitor's anti-cheat
+# refuses an identical evaluation payload, and the weight retention budget
+# needs three generations before one of them is a middle one.
+(output/'model.safetensors').write_bytes(b'trained '+hashlib.sha256(blob).hexdigest().encode())
 ''')
     (fixture/'llamafactory-1.0.dist-info').mkdir()
     (fixture/'llamafactory-1.0.dist-info/METADATA').write_text('Metadata-Version: 2.1\nName: llamafactory\nVersion: 1.0\n')
@@ -50,8 +56,14 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     # three paths sharing one inode, hence one set (accept05-osworld-1125h:
     # nlink 4 on the adapter). Declare a ceiling that fits, so this test
     # exercises resume rather than the weight retention budget.
+    # The ``released`` case wants the opposite: a ceiling this fixture's
+    # three-copies-a-round really reaches, so that a terminal training job's
+    # output is gone by the time the run is resumed. Five admits two rounds
+    # (three sets, then six against a room of four) and gives up the middle
+    # generation at the third, which is neither the current best nor the
+    # newest -- the shape a thirty-round weights run is in at every resume.
     budget_path=config.package/raw['task_spec'];budget_body=json.loads(budget_path.read_text())
-    budget_body['budget']={**budget_body['budget'],'max_concurrent_weight_sets':8}
+    budget_body['budget']={**budget_body['budget'],'max_concurrent_weight_sets':5 if case=='released' else 8}
     budget_path.write_text(json.dumps(budget_body))
     state={'launches':0,'trained':None,'deadline':None}
     class Backend(LocalProcessBackend):
@@ -117,6 +129,20 @@ class LLM:
         try:
             on_ready(compute,lease);work=host.evaluation_session().workroot
             if continuation is None:
+                if case=='released':
+                    for index,name in enumerate(('one','two','three'),start=1):
+                        data=work/('data/round%d'%index);data.mkdir(parents=True)
+                        (data/'dataset_info.json').write_text('{"train":{"file_name":"train.json"}}')
+                        (data/'train.json').write_text(json.dumps([{'instruction':'x%d'%index,'output':'y'}]))
+                        (work/('request%d.json'%index)).write_text(json.dumps({'data_path':'data/round%d'%index,'changes':{}}))
+                        cli(host,'train','submit','--path','request%d.json'%index,'--request-id',name)
+                        state['trained']=cli(host,'train','wait',name)
+                        cli(host,'train','evaluate',name,'--attempt-id','eval-'+name,
+                            '--rationale','Agent selects this model','--changed-surface','training_data')
+                        cli(host,'eval','wait','eval-'+name,'--timeout','10')
+                    state['deadline']=host.budget.deadline_at_wall
+                    report={'ok':False,'stop':'turn_error'};folder=host.run_dir/'agent_process';folder.mkdir()
+                    (folder/'report.json').write_text(json.dumps(report));return report
                 if case=='tracked_training':
                     from concurrent.futures import Future
                     monkeypatch.setattr(host.training_action()._pool,'submit',lambda *args,**kwargs:Future())
@@ -195,6 +221,18 @@ class LLM:
                 report={'ok':False,'stop':'turn_error'};folder=host.run_dir/'agent_process';folder.mkdir()
                 (folder/'report.json').write_text(json.dumps(report));return report
             assert continuation['prompt']=='Agent exact prior continuation'
+            if case=='released':
+                # The run came back and keeps training: a fourth generation on
+                # a run whose second one the budget gave up before the restart.
+                data=work/'data/round4';data.mkdir(parents=True)
+                (data/'dataset_info.json').write_text('{"train":{"file_name":"train.json"}}')
+                (data/'train.json').write_text(json.dumps([{'instruction':'x4','output':'y'}]))
+                (work/'request4.json').write_text(json.dumps({'data_path':'data/round4','changes':{}}))
+                cli(host,'train','submit','--path','request4.json','--request-id','four')
+                assert cli(host,'train','wait','four')['state']=='completed'
+                assert cli(host,'train','status','three')==state['trained']
+                assert host.budget.deadline_at_wall==state['deadline']
+                return {'ok':True,'stop':'agent'}
             if case=='tracked_training':
                 assert cli(host,'train','describe')['resume_running'] is True
                 state['trained']=cli(host,'train','wait','one')
@@ -248,7 +286,24 @@ class LLM:
         with pytest.raises(ValueError,match='tracked research recovery requires'):run_from_config(config,resume=resume)
         assert state['launches']==1
         return
-    if case in {'ok','inference','lost_ack','tracked_training','tracked_inference'}:
+    if case=='released':
+        # The run-level recovery, not ``Host.create``: this preflight runs on
+        # every resume before any backend exists, and ``terminal`` is the only
+        # mode a formal run may select (docs/CONTROLLER_TAKEOVER.md:352).
+        from multivac_rsi.research_recovery import preflight_research
+        from multivac_rsi.evaluation_runtime import default_evaluation_registry
+        from multivac_rsi.storage import evicted_artifacts
+        given_up=evicted_artifacts(config.run_dir)
+        assert given_up, 'the fixture did not reach its ceiling'
+        before={path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}
+        ledger_before=(config.run_dir/'ledger.jsonl').read_bytes()
+        preflight_research(config,default_evaluation_registry())
+        assert state['launches']==1
+        assert (config.run_dir/'ledger.jsonl').read_bytes()==ledger_before
+        assert {path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}==before
+        assert run_from_config(config,resume=resume)['ok'] is True
+        assert state['launches']==2
+    elif case in {'ok','inference','lost_ack','tracked_training','tracked_inference'}:
         from multivac_rsi.research_recovery import preflight_research
         from multivac_rsi.evaluation_runtime import default_evaluation_registry
         before={path.relative_to(config.run_dir):path.read_bytes() for path in (config.run_dir/'control').rglob('*') if path.is_file()}

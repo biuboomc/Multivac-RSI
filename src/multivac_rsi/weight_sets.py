@@ -100,9 +100,9 @@ UNCLEAR = "unclear"
 #: a bound, so a ceiling cannot be divided below it either
 #: (multivac_rsi.child_runs._bounded_weight_sets).
 #:
-#: The reference arm does not make it four. Every weights configuration
-#: declares ``references: {"pristine_model": {"from": "source:model"}}`` (or
-#: ``workspace:self/base``), which the platform freezes into
+#: The reference arm does not make it four. Fifteen of the nineteen example
+#: configurations that train declare a reference, and the platform freezes it
+#: into
 #: ``heval/frozen_candidates/reference-pristine_model/`` -- a product directory
 #: this census scans. Its bytes are the training base's bytes, so with an
 #: object store configured both snapshots are hard links to one payload: one
@@ -112,10 +112,37 @@ UNCLEAR = "unclear"
 #: store after a read-only tree could be adopted into it (the first commit of
 #: this branch), which is why every weights run on disk before that holds two
 #: copies of its own base.
+#:
+#: Counted rather than assumed: of those fifteen, ten take the reference
+#: ``from: workspace:self/base``, four from ``source:model`` and one from
+#: ``workspace:self/base`` with an ``as:`` name. The object store is addressed
+#: by content, so the path a reference is read from does not change the sha and
+#: all three forms share the training base's payload. What *would* change it is
+#: pruning: the reference side snapshots with ``CANDIDATE_SNAPSHOT_EXCLUDES``
+#: (``__pycache__``, ``*.pyc``, ``*.pyo``) and the training side with nothing,
+#: and ``artifacts.add_path`` prunes before it hashes. The two digests are
+#: therefore equal only while the base tree carries none of those, which today
+#: holds because a configured base tree is read-only -- measured on the real
+#: 27B tree: ``entries=32 mode=0o555 pruned=0``. Nothing requires or checks
+#: that; a writable base tree that has had ``trust_remote_code`` import from it
+#: once is two payloads, two inodes and two sets, and the refusal would say the
+#: budget is full rather than that these two are the same model. An ``as:``
+#: reference is copied to ``control/references/<id>/<as>`` as well, which is
+#: not a product directory -- shared with the frozen copy it is the same inode
+#: and already counted, and unshared it is a weight set this census cannot
+#: see.
 WEIGHT_WORKING_SET = 3
 
 #: Protections that forbid eviction. ``base_snapshot`` and ``unclaimed`` are
 #: structural; the rest are read from the run's own records.
+#:
+#: Two restore paths rest on this list rather than on proof of their own, and
+#: relaxing a protection here is what would break them:
+#: ``operation_evidence.collection_snapshot`` resolves a running job's
+#: collected output with no ``given_up`` proof, which is sound while
+#: ``unclaimed`` and ``unfinished_training`` hold; and
+#: ``eval_broker._load`` verifies every retained ``candidate_evaluations``
+#: digest, which is sound while ``unsettled_evaluation`` holds.
 PROTECTIONS = ("selected", "best", "reference", "unsettled_evaluation",
                "loaded_by_lease", "training_candidate", "unfinished_training",
                "training_input", "unclaimed", "base_snapshot")

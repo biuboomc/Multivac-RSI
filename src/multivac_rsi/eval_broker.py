@@ -1337,6 +1337,17 @@ class EvalBroker:
                     raise ValueError("saved candidate is outside frozen run storage")
                 if record.payload_path is not None and path is None:
                     raise ValueError("saved candidate lacks frozen path")
+                # No ``released`` excuse here, unlike the checkpoint reader
+                # above: this loop reads ``candidate_evaluations``, and the
+                # weight retention budget cannot have given one of those up.
+                # An entry leaves this dict when its result settles (measured:
+                # empty after three settled rounds of the native resume
+                # fixture), and an entry still in it is not in ``scores``,
+                # which is exactly what makes its candidate
+                # ``unsettled_evaluation`` and unevictable
+                # (:data:`multivac_rsi.weight_sets.PROTECTIONS`). If settled
+                # entries are ever kept, the red appears here and this is the
+                # reading to revisit -- not a digest to stop checking.
                 if payload_digest(kind=record.kind, answers=record.answers, path=path) != record.payload_sha256:
                     raise ValueError("saved candidate digest differs")
                 descriptor = saved["handle"]
@@ -2887,6 +2898,28 @@ class EvalBroker:
                 'target_sha256':_digest(self.evaluation_target)}
 
     @staticmethod
+    def _released_candidates(state_path):
+        """Frozen candidate paths this run gave up, from its own eviction record.
+
+        The weight retention budget removes the generations a run has moved
+        past, and one of the three paths of such a generation is the Broker's
+        frozen copy. Verifying a retained candidate's bytes is right for every
+        other reason they could be missing; for this one the bytes are gone by
+        design, and the run's own ledger
+        (:func:`multivac_rsi.storage.released_weight_paths`) is what says so.
+        Measured before this: a run that reached its ceiling could not be
+        resumed at all -- ``saved candidate digest differs`` on the first
+        released generation, naming neither the budget nor the row that
+        recorded it. The budget never gives up the selected candidate, the
+        current best or an unsettled evaluation
+        (:data:`multivac_rsi.weight_sets.PROTECTIONS`), so a record this
+        excuses is one nothing scores again.
+        """
+        from multivac_rsi.storage import released_weight_paths
+        run_dir=Path(state_path).parent.parent
+        return {(run_dir/relative).resolve() for relative in released_weight_paths(run_dir)}
+
+    @staticmethod
     def checkpoint_submission_identities(binding):
         """Read original submission identities without starting an evaluator."""
         if not isinstance(binding,dict) or set(binding)!={'schema_version','state_path','target_sha256'} or legacy_identifiers.current(binding['schema_version'])!='multivac_rsi.eval_broker_binding.v1':
@@ -2895,14 +2928,15 @@ class EvalBroker:
         if path.is_symlink() or not path.is_file():raise ValueError('Broker checkpoint missing or linked')
         raw=json.loads(path.read_text(encoding='utf-8'))
         if legacy_identifiers.current(raw.get('schema'))!='multivac_rsi.eval_broker_state.v2':raise ValueError('Broker checkpoint schema differs')
-        identities={}
+        identities={};released=EvalBroker._released_candidates(path)
         for record in [*raw['history'],*(item['record'] for item in raw['candidate_evaluations'].values())]:
             ref=record.get('candidate_ref') or {}
             frozen=ref.get('frozen_path');candidate=Path(frozen) if isinstance(frozen,str) else None
             if candidate is not None and not candidate.resolve().is_relative_to((path.parent/'frozen_candidates').resolve()):
                 raise ValueError('Broker checkpoint candidate is outside retained storage')
-            if payload_digest(kind=record['kind'],answers=record['answers'],path=candidate)!=record['payload_sha256']:
-                raise ValueError('Broker checkpoint candidate integrity differs')
+            if not (candidate is not None and not candidate.exists() and candidate.resolve() in released):
+                if payload_digest(kind=record['kind'],answers=record['answers'],path=candidate)!=record['payload_sha256']:
+                    raise ValueError('Broker checkpoint candidate integrity differs')
             identity={'attempt_id':record['attempt_id'],'kind':record['kind'],'rationale':record['rationale'],
                 'changed_surface':record['changed_surface'],'artifact_sha256':ref.get('artifact',{}).get('sha256'),
                 'provenance':ref.get('metadata',{}).get('provenance',{})}

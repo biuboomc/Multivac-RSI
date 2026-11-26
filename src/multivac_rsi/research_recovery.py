@@ -71,14 +71,26 @@ def preflight_research(config,registry,*,recover_running=False):
                 data_roots=tuple(workspace_relative(value) for value in cfg['data_roots']),allow_model_evolution=cfg['allow_model_evolution'],
                 ledger=ledger,retention_journal=retention)
         else:
-            jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger),
+            # The proof that this run gave some of these outputs up on purpose.
+            # This preflight runs on every resume, before any backend is built,
+            # and ``terminal`` is the only recovery mode a formal run may
+            # select, so a resume that cannot say so dies right here: measured
+            # FileNotFoundError on the first retained candidate the weight
+            # retention budget released, naming neither the budget nor the row
+            # that recorded it. The ledger is the run's own
+            # (``training_action.released_outputs``), and only an output that is
+            # not on disk is excused -- a digest or size that differs still
+            # refuses (``operation_evidence._terminal_snapshot``).
+            jobs=TrainingAction.validate_retained_snapshots(evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,
+                given_up=TrainingAction.released_outputs(evidence.root)),
                 adapter=adapter,adapters=adapters,policy=policy,policies=policies,allow_model_evolution=cfg['allow_model_evolution'])
         for entry in jobs.values():
             if entry['request'].get('base_job_id') is None and entry['plan'].metadata['requested_model_sha256']!=refs['model'].sha256:
                 raise ValueError('retained training initial model differs')
         handoffs=EvaluationHandoffs(root=root/'control/training_handoffs',
             authority={'operation_authority_sha256':evidence.authority_sha256},artifacts=artifacts,journal=None,
-            restore=True,ledger=ledger,max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'])
+            restore=True,ledger=ledger,max_bytes=cfg['max_manifest_bytes'],max_terminal_bytes=cfg['max_terminal_bytes'],
+            given_up=TrainingAction.released_outputs(evidence.root))
         handoffs.validate_retained_sources(lambda payload:TrainingAction.validate_handoff_source(payload,jobs))
     if config.inference:
         cfg=thaw_json(config.inference);bound={'configuration':cfg,'run_authority_sha256':authority.fingerprint};models={}
@@ -102,5 +114,10 @@ def preflight_research(config,registry,*,recover_running=False):
             InferenceAction.prepare_running_restore(evidence=evidence,adapter=adapter,adapters=infer_adapters,catalog=catalog,artifacts=artifacts,
                 input_roots=tuple(workspace_relative(value) for value in cfg['input_roots']),ledger=ledger,retention_journal=retention)
         else:
-            for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger):
+            # Same ledger, same reason as the training side above. An inference
+            # product is not a weight set today (the budget counts
+            # ``weight_sets.PRODUCT_DIRS`` only), so this is the gap closed
+            # before it opens rather than a measured failure.
+            for snapshot in evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,
+                    given_up=TrainingAction.released_outputs(evidence.root)):
                 InferenceAction.validate_retained_snapshot(snapshot,catalog=catalog,adapter=adapter,adapters=infer_adapters,artifacts=artifacts)

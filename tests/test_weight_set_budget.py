@@ -1175,6 +1175,32 @@ def test_a_terminal_snapshot_survives_the_round_trip_it_is_compared_through(meth
     assert any(snapshot["outputs_given_up"] for snapshot in snapshots)
 
 
+def test_a_tampered_candidate_named_in_the_ledger_is_not_reported_as_given_up(method_task):
+    """The refusal the Agent reads takes the same reading of ValueError.
+
+    ``candidate_for_job`` catches OSError, ValueError and KeyError and asks the
+    eviction ledger what happened. Only "not on disk" is the budget's doing: a
+    candidate whose bytes no longer match the seal is a mismatch even when its
+    id is in the ledger, or an operator reads a tampering as a recovery.
+    """
+    from multivac_rsi.storage import EVICTION_RECORD
+    from multivac_rsi.task_actions import TaskActionError
+    host, model, _bundle, cfg = method_task
+    action = _action(host, model, cfg)
+    _real_rounds(host, action, 1)
+    kept = action.candidate_for_job("r1").artifacts[0]
+    (host.artifacts.resolve(kept) / "model.safetensors").write_text("tampered", encoding="utf-8")
+    with (host.run_dir / EVICTION_RECORD).open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"schema_version": "multivac_rsi.weight_eviction.v1",
+                                 "paths": ["artifacts/%s/output" % kept.id],
+                                 "artifacts": [kept.id], "frees_bytes": 1, "took_s": 0.0}) + "\n")
+    with pytest.raises(TaskActionError) as refusal:
+        action.candidate_for_job("r1")
+    message = str(refusal.value)
+    assert "does not match what was sealed" in message and kept.id in message
+    assert "budget" not in message and "no longer on disk" not in message
+
+
 def test_a_released_id_does_not_excuse_an_output_whose_bytes_differ(method_task):
     """The ledger excuses "gone", never "different".
 

@@ -106,7 +106,8 @@ class TrainingAction:
         self._running_restore_selected=restore_running
         self.handoffs=EvaluationHandoffs(root=self.root.with_name(self.root.name+'_handoffs'),
             authority={'operation_authority_sha256':self.evidence.authority_sha256},artifacts=artifacts,journal=journal,
-            restore=restore_terminal or restore_running,ledger=ledger,max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes)
+            restore=restore_terminal or restore_running,ledger=ledger,max_bytes=max_manifest_bytes,max_terminal_bytes=max_terminal_bytes,
+            given_up=TrainingAction.released_outputs(self.root) if self._restoring else ())
         self._pool=ThreadPoolExecutor(max_workers=max_parallel,thread_name_prefix='agent-training')
         if restore_running:
             self._restore_running(recovery_host,ledger)
@@ -621,9 +622,21 @@ class TrainingAction:
             return candidate
 
     def _gone(self,ref,error):
-        """The refusal for a candidate artifact that is no longer on disk."""
+        """The refusal for a candidate artifact the store will not hand back.
+
+        A ValueError is not "gone": ``resolve`` raises it when the digest or
+        the size differs, or when the path escaped the store, which is what
+        that check exists for. The eviction ledger does not excuse it -- the
+        same reading ``operation_evidence._resolve_retained`` takes when a
+        restore offers proof -- so a tampered candidate that happens to be
+        named in the ledger is reported as a mismatch and not as a generation
+        the budget recovered.
+        """
         from multivac_rsi.storage import evicted_artifacts
         identifier=getattr(ref,'id',None) or (ref.get('id') if isinstance(ref,dict) else str(ref))
+        if isinstance(error,ValueError):
+            return TaskActionError('this training candidate does not match what was sealed for it: %s (%s)'
+                                   %(identifier,type(error).__name__))
         row=evicted_artifacts(self.root.parent.parent).get(identifier) if self.root else {}
         if row:
             return TaskActionError(

@@ -154,6 +154,33 @@ def evicted_artifacts(run_dir) -> dict:
     return found
 
 
+def released_weight_paths(run_dir) -> frozenset:
+    """Run-relative paths the weight retention budget removed, from its record.
+
+    The companion of :func:`evicted_artifacts` for a consumer that knows a path
+    rather than an artifact id. The Broker's retained candidates are frozen
+    directories under ``heval/frozen_candidates``, and a weight set made only of
+    those carries no artifact id at all, so an id index cannot answer for them.
+    """
+    found: set = set()
+    path = Path(run_dir) / EVICTION_RECORD
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return frozenset()
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        for one in row.get("paths") or ():
+            if isinstance(one, str):
+                found.add(one)
+    return frozenset(found)
+
+
 class StorageGuard:
     """Refuses research submissions while a run's storage limits are reached."""
 

@@ -10,7 +10,7 @@ from multivac_rsi.compute.lease import Requester
 
 
 class EvaluationHandoffs:
-    def __init__(self,*,root,authority,artifacts,journal,restore=False,ledger=None,max_bytes=4194304,max_terminal_bytes=8388608):
+    def __init__(self,*,root,authority,artifacts,journal,restore=False,ledger=None,given_up=(),max_bytes=4194304,max_terminal_bytes=8388608):
         self.root=Path(root);self.artifacts,self.journal=artifacts,journal
         if restore:
             if not self.root.is_dir() or self.root.is_symlink():raise ValueError('retained handoff registry missing or linked')
@@ -24,13 +24,21 @@ class EvaluationHandoffs:
             for folder in sorted(self.root.iterdir()):
                 if folder.name=='broker_binding.json':continue
                 state=self._read(folder/'state.json')
-                manifest=self.evidence.load(folder.name,expected_sha256=state['manifest_sha256'],artifacts=artifacts)
+                # The candidate this handoff carried is one of its inputs, and
+                # the budget gives that generation up once the run has moved
+                # past it: measured, a run-level resume of a run that reached
+                # its ceiling died here, after the training preflight already
+                # had its proof.
+                manifest=self.evidence.load(folder.name,expected_sha256=state['manifest_sha256'],artifacts=artifacts,given_up=given_up)
                 if state['job_id']!=folder.name or state['binding_sha256']!=manifest['binding_sha256']:
                     raise ValueError('retained handoff identity differs')
                 entry={'id':folder.name,'binding':manifest['binding_sha256'],'manifest_sha256':state['manifest_sha256'],
                     'payload':manifest['payload'],'ack':None,'unresolved':True}
                 if state['state']=='completed':
-                    snapshot=self.evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=[folder.name])[0]
+                    # A handoff seals with no outputs (``seal_terminal(...,())``
+                    # below), so the proof is for the manifest inputs this
+                    # reads through -- the same candidate again.
+                    snapshot=self.evidence.terminal_snapshots(artifacts=artifacts,ledger=ledger,identifiers=[folder.name],given_up=given_up)[0]
                     entry['ack']=snapshot['state']['ack'];entry['unresolved']=False
                 elif state['state']!='queued':raise ValueError('retained handoff state differs')
                 self._entries[folder.name]=entry
