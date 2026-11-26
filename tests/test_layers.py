@@ -1961,6 +1961,123 @@ def test_a_layer_over_a_layer_cannot_commit_a_loop(tmp_path):
         coordinator.commit_loop("x", _loop_declaration())
 
 
+def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="configured_loop"):
+    """A real stack of ``depth`` layers over the base, returning base and layers.
+
+    Real, as against :func:`_loop_committer`, means every layer below the top is
+    itself a ``LayerCoordinator`` whose host carries its own ``LayerLink``, and
+    the top is told its depth only by its declaration -- nothing here sets
+    ``lower_is_layer``, ``level`` or any other predicate by hand. The base, and
+    only the base, gets the ``index=0`` link, which is what L0 is. So a one-high
+    stack built here is the same shape ``_loop_committer`` builds, and that is
+    the control arm of the tests below: the refusals have to come from the
+    height and from nothing else.
+
+    Activations are placed the way ``_activate`` leaves one, as there; the stack
+    tests near the top of this file are the ones that drive rounds end to end.
+    """
+    settings = {"activation": {"plugin": "schedule", "options": {"every": 1}},
+                "max_turns_per_activation": 3, "activation_timeout_s": 30}
+    base = _Host(tmp_path / "L0")
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    _harness(tmp_path / "lh", "# layer v0")
+
+    lower, lower_link, layers = base, base.layer_link, []
+    for index in range(1, depth + 1):
+        host = _Host(tmp_path / f"L{index}")
+        if index < depth:
+            # A layer something stands above carries its own link, which is what
+            # makes it editable from there. The top of the stack has nothing above.
+            host.layer_link = LayerLink(host, AgentProfile(host, "dsh", tmp_path / "lh"))
+        coordinator = LayerCoordinator(
+            host, structure=_declare(index, dict(settings)), index=index,
+            service=_Service(lower, lambda: False),
+            lower_harness=tmp_path / ("bh" if index == 1 else "lh"),
+            workspace=host.workspace, profile=AgentProfile(host, "dsh", None),
+            link=host.layer_link, poll_s=0.02, final_review=False, lower_object=lower_object)
+        coordinator.lower_id = coordinator.service.child.id
+        if cycle is not None:
+            lower_link.declare_cycle(cycle)
+            coordinator._observe(lower_link.status())
+        coordinator.current = {"id": "a001", "round": 1, "kind": "round", "state": "open",
+                               "opened_at": 0.0, "turns": 1, "answered_turns": 1,
+                               "decision": None, "lower_version": "v000",
+                               "workdir": "layer/a001"}
+        lower_link.open_boundary(1)
+        layers.append(coordinator)
+        lower, lower_link = host, host.layer_link
+    return base, layers
+
+
+def test_a_real_stack_is_three_layers_over_a_base_and_nothing_is_set_by_hand(tmp_path):
+    """The fixture itself, pinned: without this the tests below could pass on a
+    single coordinator holding an ``index=0`` link, which is depth 1 wearing a
+    label. What makes a layer a layer here is a link of its own."""
+    base, layers = _stack_committer(tmp_path, 3)
+
+    assert [c.index for c in layers] == [1, 2, 3]
+    assert base.layer_link.index == 0
+    # L1 and L2 are stood over, so they are editable from above; L3 is the top.
+    assert [c.link is not None for c in layers] == [True, True, False]
+    assert [c.service.child.id for c in layers] == [c.lower_id for c in layers]
+
+
+def test_the_declaration_alone_tells_a_layer_whether_another_layer_is_below(tmp_path):
+    """Measured at depth 1, 2 and 3 on the fixture above. Depth 1 is the control
+    arm: same construction, one row shorter, and the predicates come out the
+    other way -- so what the depths 2 and 3 rows show is the height and not the
+    construction. ``level`` is the layer's number under a zero origin, and the
+    refusal names it, which is why an off-by-one here would be visible."""
+    measured = {}
+    for depth in (1, 2, 3):
+        _base, layers = _stack_committer(tmp_path / f"d{depth}", depth)
+        top = layers[-1]
+        measured[depth] = (top.index, top.level, top.lower_is_layer, top.lower_is_loop)
+
+    # The control arm: the base below is agent-driven, so a loop can be committed.
+    assert measured[1] == (1, 1, False, True)
+    assert measured[2] == (2, 2, True, False)
+    assert measured[3] == (3, 3, True, False)
+
+
+def test_a_loop_commits_at_depth_one_and_is_refused_by_name_above_it(tmp_path):
+    """The same call on the same fixture at three heights. The refusal is not a
+    constant string: it names the level it refused at, so a stack that
+    renumbered itself wrongly would say so here rather than in a run."""
+    _base, layers = _stack_committer(tmp_path / "one", 1)
+    # Control arm. The staged version is asserted non-empty here so that the
+    # empty lists below say something: an empty list for a name the code never
+    # writes would pass whatever happened.
+    answer = layers[-1].commit_loop("one operation at change", _loop_declaration())
+    assert answer["depth"] == 1 and answer["object"] == "L1-lower-loop"
+    assert layers[-1].ledger.versions("L1-lower-loop") != []
+
+    for depth in (2, 3):
+        _base, layers = _stack_committer(tmp_path / f"refuse{depth}", depth)
+        with pytest.raises(LayerError, match=f"below L{depth} is another layer"):
+            layers[-1].commit_loop("x", _loop_declaration())
+        # Refused before anything was staged below, at every height. The name is
+        # the one that height produces, as the control arm above shows for L1.
+        assert layers[-1].ledger.versions(f"L{depth}-lower-loop") == []
+
+
+def test_a_declared_layer_below_outranks_the_cycle_that_run_reports(tmp_path):
+    """An adversarial arm, not a state a stack is expected to reach: the run
+    below reports ``configured_loop`` while the declaration says a layer stands
+    there. The declaration wins -- ``lower_is_loop`` is false and the commit is
+    refused -- and that asymmetry is the thing to keep. A unification of the two
+    ``lower_is_layer`` algorithms that let the observed cycle decide instead
+    would commit a loop into a layer, where it is carried down and never
+    applied, which is the failure the refusal exists to prevent."""
+    _base, layers = _stack_committer(tmp_path, 2, cycle="configured_loop")
+    top = layers[-1]
+
+    assert top.lower_cycle == "configured_loop"
+    assert top.lower_is_layer is True and top.lower_is_loop is False
+    with pytest.raises(LayerError, match="below L2 is another layer"):
+        top.commit_loop("x", _loop_declaration())
+
+
 def _with_layer_operation(nested):
     declaration = _loop_declaration()
     stack = {"name": "stack", "plugin": "layer", "outputs": ["candidate"]}
