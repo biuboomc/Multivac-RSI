@@ -293,25 +293,29 @@ def declared_objects(config: Path) -> list[tuple[dict, tuple[str, ...]]]:
     return out
 
 
-def part_locations() -> dict[str, list[tuple[str, str]]]:
-    """``object_id -> [(part name, location)]`` across every package.
+def part_locations(package: Path) -> dict[str, list[tuple[str, str]]]:
+    """``object_id -> [(part name, location)]`` for one package.
 
-    One map rather than one per package, which the uniqueness assertion below
-    is what makes sound.
+    One package at a time, because an object id is unique inside a package and
+    not across them: ``roadef2026_segment_routing`` and its worst-instance
+    variant declare the same two ids, so a single map keyed by id would read
+    one package's locations against another package's configuration. The
+    first version of this guard did exactly that and asserted the opposite.
     """
-    found: dict[str, list[tuple[str, str]]] = {}
-    for package in packages():
-        path = package / "improvement_objects.json"
-        if not path.exists():
-            continue
-        for obj in json.loads(path.read_text(encoding="utf-8"))["objects"]:
-            object_id = str(obj["object_id"])
-            assert object_id not in found, (
-                f"two packages declare improvement object {object_id!r}; part "
-                "locations are read by object id")
-            found[object_id] = [(str(p["name"]), str(p["location"]))
-                                for p in obj.get("parts", ())]
-    return found
+    path = package / "improvement_objects.json"
+    if not path.exists():
+        return {}
+    return {str(obj["object_id"]): [(str(p["name"]), str(p["location"]))
+                                    for p in obj.get("parts", ())]
+            for obj in json.loads(path.read_text(encoding="utf-8"))["objects"]}
+
+
+def named_package(config: Path) -> Path | None:
+    """The one task package a run configuration selects, as a path."""
+    named = json.loads(config.read_text(encoding="utf-8")).get("package")
+    if not isinstance(named, str):
+        return None
+    return (config.parent / named).resolve()
 
 
 def test_every_configuration_that_declares_an_object_is_one_the_walk_reaches():
@@ -343,11 +347,14 @@ def test_a_part_declared_under_the_workspace_is_there_before_the_first_round():
     A seed deeper than the location covers it (``methods/starter`` covers a
     part at ``methods``), and a seed above it does too.
     """
-    locations = part_locations()
-    uncovered = set()
+    uncovered, unresolved = set(), set()
     for config in sorted(CONFIGS.glob("*.json")):
+        package = named_package(config)
+        locations = part_locations(package) if package is not None else {}
         for objects, seeds in declared_objects(config):
             for object_id, root in objects.items():
+                if object_id not in locations:
+                    unresolved.add((config.name, object_id))
                 if not isinstance(root, str) or not root.startswith("workspace"):
                     continue
                 prefix = root.partition(":")[2].strip("/")
@@ -360,3 +367,7 @@ def test_a_part_declared_under_the_workspace_is_there_before_the_first_round():
                                for seed in seeds):
                         uncovered.add((config.name, object_id, name))
     assert uncovered == KNOWN_UNSEEDED, sorted(uncovered ^ KNOWN_UNSEEDED)
+    # And every bound object is declared by the package that configuration
+    # selects -- 62 pairs on this tree, none of them resolved by accident
+    # through another package's identically named declaration.
+    assert unresolved == set(), sorted(unresolved)

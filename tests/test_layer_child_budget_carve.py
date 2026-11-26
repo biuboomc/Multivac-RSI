@@ -76,7 +76,12 @@ CONFIGS = sorted((ROOT / "examples/run_configs").glob("*.json"))
 #: tests/test_portable_agent_runner_image.py, where the sum said 849 and the walk
 #: said 845. Re-measure the same way after any rebase; a count of what the tree
 #: holds is a property of the merged tree and of no single branch.
-LAYERED_CONFIGURATIONS = 55
+#:
+#: 65 = those 55 plus the mu-Bench line's ten: the package author's four
+#: two-layer configurations, one per Agent, and acceptance rows #19, #21 and
+#: #22 with a smoke reduction each. All ten meet the same test. Measured as
+#: ``len(CASES)`` on the rebased tree, not added up.
+LAYERED_CONFIGURATIONS = 65
 
 
 #: Layered configurations whose parent serves its own model, so its own GPU
