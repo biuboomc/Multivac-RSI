@@ -27,8 +27,12 @@ import pytest
 
 from multivac_rsi.agent_driver import AgentDriverSpec
 from multivac_rsi.agent_process import AgentProcessSpec
+import threading
+
+from multivac_rsi import child_runs
+from multivac_rsi.child_runs import ChildControlServer, ChildRunError, ChildRunService
 from multivac_rsi.managed_driver import (SERVED_RECORD, InheritedService, attach_served_driver,
-                                         shared_driver_offer)
+                                         reach_endpoint, release_shared_service, shared_driver_offer)
 
 from multivac_rsi.run_config import (SERVED_DRIVER_SCHEMA, RunConfig, served_driver_block,
                                      served_driver_overlay, served_from_descriptor)
@@ -286,7 +290,8 @@ def test_a_served_run_keeps_its_own_meter_and_gains_no_binding(tmp_path):
         {"model_source": "/models/base-27b"},
         endpoint={"base_url": "http://10.0.0.7:8000/v1", "bounds_options": {"receipt": "theirs"}},
         served=_Service().served_model(), holder={"run_dir": "/runs/top"})
-    bound, service = attach_served_driver(host, block, _spec())
+    bound, service = attach_served_driver(host, block, _spec(), reach=_reached.append)
+    assert _reached and _reached[-1].normalized_base_url == "http://10.0.0.7:8000/v1"
     assert bound.driver.base_url == "http://10.0.0.7:8000/v1"
     assert bound.driver.model == "qwen3-8-27b-driver" and bound.driver.timeout_s == 7200
     assert "service_binding" not in bound.driver_transport
@@ -312,7 +317,8 @@ def test_a_block_with_no_running_service_behind_it_is_refused(tmp_path):
     """A configuration that was checked and never launched carries no endpoint."""
     host, _journal = _host(tmp_path)
     with pytest.raises(ValueError, match="names no running service"):
-        attach_served_driver(host, served_driver_block({"model_source": "/m"}), _spec())
+        attach_served_driver(host, served_driver_block({"model_source": "/m"}), _spec(),
+                             reach=_reached.append)
 
 
 # ------------------------------------- the comparison that must survive sharing
@@ -400,3 +406,228 @@ def test_a_child_of_a_run_that_shares_nothing_is_started_exactly_as_before(tmp_p
               if event["event"] == "child_run_started"]
     assert events and not any("served_driver_lease" in event for event in events)
     service.close()
+
+
+# -------------------------------------------- the service's lifetime, not its shape
+
+#: Drivers the liveness dial was asked about, where a test is not about it.
+_reached = []
+
+
+def _block(**over):
+    block = served_driver_block(
+        {"model_source": "/models/base-27b"},
+        endpoint={"base_url": "http://10.0.0.7:8000/v1", "bounds_options": {}},
+        served=_Service().served_model(), holder={"run_dir": "/runs/top"})
+    block.update(over)
+    return block
+
+
+def test_a_served_run_refuses_to_start_on_an_endpoint_that_is_gone(tmp_path):
+    """The deployment was swept, and this run would be charged for a session with no model."""
+    host, _journal = _host(tmp_path)
+
+    def gone(driver):
+        raise ValueError("the model service held for this run by a layer above it does not answer on"
+                         " its health path (URLError: /models)")
+
+    with pytest.raises(ValueError, match="does not answer on its health path"):
+        attach_served_driver(host, _block(), _spec(), reach=gone)
+    # Nothing was recorded as served, because nothing is.
+    assert not (tmp_path / SERVED_RECORD).exists()
+    assert not hasattr(host, "_managed_driver_spec")
+
+
+def test_the_liveness_refusal_names_the_path_and_not_the_address():
+    """A refusal reaches a launch summary and retained evidence; an address is a site fact."""
+    driver = AgentDriverSpec(kind="local_serve", base_url="http://127.0.0.1:9/v1", model="m",
+                             timeout_s=5, health_path="/models")
+    with pytest.raises(ValueError) as refused:
+        reach_endpoint(driver, timeout_s=2.0)
+    message = str(refused.value)
+    assert "health path (" in message and "/models" in message
+    assert "127.0.0.1" not in message
+
+
+# ------------------------------------------------------- releasing what others use
+
+class _Consumer:
+    def __init__(self, children):
+        self.children, self.closed = list(children), False
+
+    def running_served_children(self):
+        return list(self.children)
+
+    def close(self):
+        self.closed = True
+        self.children = []
+
+
+class _Held:
+    def __init__(self, order):
+        self.order = order
+
+    def close(self, host):
+        self.order.append("service")
+
+
+def test_a_holder_stops_the_runs_it_serves_before_it_releases_the_service(tmp_path):
+    """E-5: the release leaves a witness of the order it found.
+
+    Both endings reach the one teardown that releases the service -- an
+    operator's finish and an operator's stop -- and in a healthy teardown the
+    children are already stopped and waited for by then, so the row reads
+    empty. A row that does not is the ordering having broken.
+    """
+    host, journal = _host(tmp_path)
+    order = []
+    consumer = _Consumer(["l002-abc"])
+    host.shared_driver_consumers = [consumer]
+    release_shared_service(host, _Held(order))
+    assert consumer.closed and order == ["service"]
+    assert journal.events[0][0] == "shared_service_released"
+    assert journal.events[0][1]["still_running"] == ["l002-abc"]
+
+
+def test_the_healthy_teardown_leaves_the_witness_empty(tmp_path):
+    host, journal = _host(tmp_path)
+    order = []
+    host.shared_driver_consumers = [_Consumer([])]
+    release_shared_service(host, _Held(order))
+    assert order == ["service"]
+    assert journal.events == [("shared_service_released", {"still_running": []})]
+
+
+def test_a_run_that_never_shared_releases_exactly_as_before(tmp_path):
+    """Not even a row: a run that shares nothing keeps the evidence it had."""
+    host, journal = _host(tmp_path)
+    order = []
+    release_shared_service(host, _Held(order))
+    assert order == ["service"] and journal.events == []
+
+
+def test_the_witness_can_never_mask_the_failure_the_teardown_is_carrying(tmp_path):
+    """It runs in the outermost finally, which has no except above it.
+
+    Measured on this tree: ``run_config`` releases the service inside nested
+    ``finally`` blocks with no ``except`` among them, so anything raised here
+    would replace the exception already propagating -- an assertion added to
+    protect a shared service would eat another fault's diagnosis. So the
+    witness swallows its own failure, names it, and the card is still freed.
+    """
+    host, journal = _host(tmp_path)
+    order = []
+
+    class _Broken:
+        def running_served_children(self):
+            raise RuntimeError("the child record is unreadable")
+
+    host.shared_driver_consumers = [_Broken()]
+    release_shared_service(host, _Held(order))
+    assert order == ["service"], "the service is released even so"
+    assert journal.events == [("shared_service_release_witness_failed", {"error": "RuntimeError"})]
+
+
+# ------------------------------------------- an offer that no longer serves that model
+
+def test_an_offer_that_went_stale_is_not_handed_to_a_new_run(tmp_path, parent):
+    """Sharing and reloading one service are exclusive in this batch, by refusal.
+
+    An in-run reload (the pKa lane's #7b) moves what a service serves. A run
+    started on the offer made before it would be told one model and given
+    another, so the first start after a reload is refused by name until the
+    offer is re-made and re-compared.
+    """
+    parent.shared_driver = shared_driver_offer({"model_source": "/models/base-27b"}, _spec(), _Service(),
+                                               holder_run_dir=parent.run_dir)
+    parent.shared_driver_service = _Service(adapter_dir="/runs/top/adapter-003")
+    service = _bound_service(parent, tmp_path, "stale")
+    with pytest.raises(ChildRunError, match="no longer serves what it was offered as"):
+        service.start(purpose="layer", harness=_harness(tmp_path / "h3", "score=0.3"))
+    service.close()
+
+
+def test_a_served_child_is_recorded_where_the_release_will_look_for_it(tmp_path, parent):
+    """What the start is responsible for: the record, and the consumer.
+
+    Not the liveness at this point -- the fake child in these fixtures exits as
+    soon as it starts, so the reaper may already have ended it and reading
+    ``running_served_children`` here would test the scheduler. The reader has a
+    test of its own below.
+    """
+    offer = shared_driver_offer({"model_source": "/models/base-27b"}, _spec(), _Service(),
+                                holder_run_dir=parent.run_dir)
+    parent.shared_driver = offer
+    parent.shared_driver_service = _Service()
+    service = _bound_service(parent, tmp_path, "recorded")
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "h4", "score=0.3"))
+    assert child in service._served
+    assert parent.shared_driver_consumers == [service]
+    service.wait(child, 30)
+    # Ended, so the release has nothing to stop.
+    assert service.running_served_children() == []
+    service.close()
+
+
+def test_the_release_only_looks_at_served_children_that_are_still_running():
+    """The reader, with the two states fixed instead of raced.
+
+    A child this service started without a shared service is not its business
+    here, and one that has ended cannot lose a model it is no longer asking.
+    Read off a stand-in rather than a live service: a real one would need a
+    reaper thread and processes to poll, which is the race this avoids.
+    """
+    reader = SimpleNamespace(
+        _lock=threading.RLock(), _served={"l001-served", "l002-ended"},
+        _children={"l001-served": SimpleNamespace(id="l001-served", state="running"),
+                   "l002-ended": SimpleNamespace(id="l002-ended", state="ended"),
+                   "l003-plain": SimpleNamespace(id="l003-plain", state="running")})
+    assert ChildRunService.running_served_children(reader) == ["l001-served"]
+
+
+# ------------------------------------- one formula, and both places it reads from
+
+def test_what_the_run_below_is_served_reads_the_same_from_either_source(tmp_path):
+    """E-1, the stronger half: a check has a parameter, a running run has a document.
+
+    ``_service_for_lower_runs`` is one formula at any depth, but it is fed from
+    two places -- the recursion argument a check threads down, and the
+    ``served_driver`` block a started run carries. Two input sources for one
+    formula is where "the same path at any depth" breaks first, so the two
+    answers are compared here rather than assumed equal.
+    """
+    config, lower = _served_stack(tmp_path)
+    offer = config._service_for_lower_runs(None)
+    block = served_driver_block(served_from_descriptor(sorted(offer)[0]))
+    served = RunConfig.load(lower, overlay=served_driver_overlay(block))
+    # The document, with no argument at all: what this run passes on to the run
+    # below it once it is the one running.
+    from_document = served._service_for_lower_runs(None)
+    # The recursion, as the check threads it down one hop.
+    from_recursion = served._service_for_lower_runs(offer)
+    assert from_document == from_recursion == offer
+
+
+# --------------------------------------------------- the holder's process going away
+
+def test_a_served_run_ends_when_the_run_holding_its_service_is_gone(tmp_path, monkeypatch):
+    """E-6: load-bearing in a way it was not before this fix.
+
+    A run that holds its own service loses only its parent's observation when
+    that parent dies; a run served from above loses the model it is using. The
+    watch that ends it already existed -- this pins it, because sharing is what
+    makes it the difference between a stopped run and a run asking a dead
+    endpoint questions.
+    """
+    killed = []
+    journal = _Journal()
+    monkeypatch.setattr(child_runs.os, "getppid", lambda: 999_999)
+    monkeypatch.setattr(child_runs.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    host = SimpleNamespace(run_dir=tmp_path, trajectory_journal=lambda: journal,
+                           gateway=SimpleNamespace(parent_ssh=False))
+    server = ChildControlServer(host, {"child_id": "l002-abc", "purpose": "layer",
+                                       "socket": str(tmp_path / "control.sock"), "parent_pid": 4242,
+                                       "ssh": False}, workdir="/workspace", poll_s=0.01)
+    server._watch_parent()
+    assert [event for event, _ in journal.events] == ["child_parent_lost"]
+    assert killed and killed[0][0] == child_runs.os.getpid()

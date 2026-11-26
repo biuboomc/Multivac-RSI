@@ -672,6 +672,10 @@ class ChildRunService:
             raise ValueError("a child patch cannot set run_dir or child_control")
         self._RunConfig = RunConfig
         self._children: dict[str, _Child] = {}
+        #: Children started while a service was held for this run by a layer
+        #: above it (or by this run itself): the runs whose model would go with
+        #: that service (:func:`multivac_rsi.managed_driver.release_shared_service`).
+        self._served: set[str] = set()
         self._lock = threading.RLock()
         self._closed = False
         self._poll_s = poll_s
@@ -890,8 +894,28 @@ class ChildRunService:
             offer = getattr(self.host, "shared_driver", None)
             served = []
             if offer:
+                live = getattr(self.host, "shared_driver_service", None)
+                from multivac_rsi.managed_driver import served_reading
+                if live is not None and served_reading(live) != dict(offer.get("served") or {}):
+                    # A service that has been reloaded since the offer was made
+                    # serves something else now, and a run started on the old
+                    # offer would be told one model and given another. Sharing
+                    # and reloading one service are therefore exclusive in this
+                    # batch, and this is where that is enforced rather than
+                    # declared: an in-run reload (the pKa lane's #7b) has to
+                    # re-make the offer and re-compare, and until it does, the
+                    # first start after a reload is refused by name.
+                    raise ChildRunError("the service held for the runs below this one no longer serves"
+                                        " what it was offered as; it cannot be handed on", "policy")
                 from multivac_rsi.run_config import served_driver_overlay
                 served = served_driver_overlay(offer)
+                self._served.add(child_id)
+                consumers = getattr(self.host, "shared_driver_consumers", None)
+                if consumers is None:
+                    consumers = []
+                    self.host.shared_driver_consumers = consumers
+                if self not in consumers:
+                    consumers.append(self)
             # The config author's patches, then this platform binding.
             author = [*self.patches, *overlay_list(extra_patch or [], "extra patch")]
             source = self.source_path
@@ -1000,6 +1024,12 @@ class ChildRunService:
             child.done.set()
 
     # ---- drivers
+    def running_served_children(self) -> list[str]:
+        """Children still running that a service held above them is serving."""
+        with self._lock:
+            return [child.id for child in self._children.values()
+                    if child.id in self._served and child.state in {"starting", "running"}]
+
     def child_ref(self, child_id: str) -> dict:
         """What another service needs to adopt this child: never its token."""
         child = self.get(child_id)

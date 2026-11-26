@@ -1166,15 +1166,27 @@ class RunConfig:
     def _service_for_lower_runs(self, served_from_above):
         """What the run below this one will be served, or None if it serves itself.
 
-        Two ways a run has a service to pass down, and the same answer for
-        both: it holds one and says the runs below may use it, or one is being
-        held for it, in which case the holder's declaration covers this run's
-        own subtree -- the platform takes the block out of each run's overlay
-        as it starts it, one hop at a time, so the layer in the middle passes
-        on what it was handed. Nothing here is a special case for the top.
+        Three ways a run has a service to pass down and one answer for all of
+        them: it holds one and says the runs below may use it; its own
+        configuration says one is held for it (``served_driver``), which is
+        what a run that is *running* reads, because by then the block is in its
+        document; or it was handed one as this argument, which is what a
+        *check* has, where nothing has started and no document says so yet.
+
+        The last two are one fact read from the two places it can be read, and
+        they have to agree. A formula with two input sources is where "the same
+        path at any depth" breaks first, so the agreement is pinned rather than
+        assumed: ``tests/test_served_driver_lifecycle.py`` asserts that what a
+        check computes for the run two layers down equals what that layer
+        computes from its own document. Nothing here is a special case for the
+        top.
         """
         if self.shares_driver_service and self.driver_service:
             return self.served_models()
+        if self.served_driver:
+            from multivac_rsi.driver_services.contract import served_model_descriptor
+            return frozenset({served_model_descriptor(dict(thaw_json(self.served_driver).get("declared")
+                                                           or {}))})
         return served_from_above
 
     @staticmethod
@@ -2864,6 +2876,9 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 # any depth (``multivac_rsi.child_runs``).
                 host.shared_driver = shared_driver_offer(options, spec, service,
                                                          holder_run_dir=config.run_dir)
+                # The service itself, so a start can ask it what it serves
+                # *now* and refuse to hand on an offer that has gone stale.
+                host.shared_driver_service = service
             if config.self_iteration:
                 from multivac_rsi import self_iteration
                 self_iteration.attach_driver(host, service, thaw_json(config.self_iteration["state"]))
@@ -3299,7 +3314,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             try:
                 try:
                     if service is not None:
-                        service.close(host)
+                        from multivac_rsi.managed_driver import release_shared_service
+                        release_shared_service(host, service)
                 finally:
                     try:
                         setup.close(host)

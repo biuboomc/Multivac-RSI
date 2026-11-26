@@ -13,6 +13,19 @@ SERVED_RECORD = "control/served_driver.json"
 SERVED_RECORD_SCHEMA = "multivac_rsi.served_driver_record.v1"
 
 
+def served_reading(service) -> dict:
+    """What a running service serves, in the form an offer records it.
+
+    One function at both ends -- the offer is built from it, and the staleness
+    check in ``ChildRunService.start`` compares the live service against it --
+    because built separately they drifted the first time they met: an offer is
+    written without nulls (an overlay is a merge patch, where a null deletes
+    the key it lands on) while ``served_model()`` carries them, so a hand-down
+    with no reload anywhere read as a service that had changed.
+    """
+    return {key: value for key, value in dict(service.served_model()).items() if value is not None}
+
+
 def shared_driver_offer(declared: Mapping, spec, service, *, holder_run_dir) -> dict:
     """What a run holding a shared service hands to each run it starts.
 
@@ -33,7 +46,7 @@ def shared_driver_offer(declared: Mapping, spec, service, *, holder_run_dir) -> 
     return served_driver_block(
         normalized_served_options(declared),
         endpoint={"base_url": spec.driver.base_url, "bounds_options": dict(transport.get("options") or {})},
-        served=dict(service.served_model()),
+        served=served_reading(service),
         holder={"run_dir": str(holder_run_dir)})
 
 
@@ -66,14 +79,44 @@ class InheritedService:
                                          lease_id=str(self._served.get("lease_id")))
 
 
-def attach_served_driver(host, served: Mapping, spec):
+def reach_endpoint(driver, timeout_s: float = 30.0) -> None:
+    """Dial a served endpoint once, so a dead one stops a launch.
+
+    The holder proves its own service with one request before the Agent starts
+    (``prepare_managed_driver`` through the service guard). A served run has no
+    guard to do that -- the lease is not its own -- and would otherwise learn
+    that the deployment is gone on its first turn, inside a session it has
+    already been charged for. This is that one request: the Driver's own health
+    path, no proxy (an endpoint inside the cluster is never reached through the
+    control shell's download proxy), and no retry, because the holder has
+    already waited out readiness.
+    """
+    import urllib.error
+    import urllib.request
+    url = driver.normalized_base_url + driver.health_path
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout_s) as answer:
+            if answer.status >= 400:
+                raise ValueError("status %d" % answer.status)
+    except Exception as error:
+        # Named, and without the address: a refusal reaches a launch summary
+        # and retained evidence, and the address is a site fact.
+        raise ValueError("the model service held for this run by a layer above it does not answer on"
+                         " its health path (%s: %s); the deployment it was offered is gone, so this"
+                         " run would be charged for a session with no model"
+                         % (type(error).__name__, driver.health_path)) from None
+
+
+def attach_served_driver(host, served: Mapping, spec, *, reach=reach_endpoint):
     """Point this run's Agent Driver at the service a layer above it holds.
 
     The Driver keeps its own budgeted transport -- this run meters its own
     requests against its own budget, as it did when it held the service -- and
     takes the holder's endpoint and bounds. It gains no ``service_binding``,
     because binding one would mean holding the lease
-    (:class:`InheritedService` says why).
+    (:class:`InheritedService` says why), so ``reach`` stands in for the
+    liveness a service guard would have checked.
     """
     endpoint = dict(served.get("endpoint") or {})
     evidence = dict(served.get("served") or {})
@@ -86,6 +129,7 @@ def attach_served_driver(host, served: Mapping, spec):
     transport = {**dict(spec.driver_transport),
                  "options": dict(endpoint.get("bounds_options") or {})}
     bound_spec = replace(spec, driver=driver, driver_transport=transport)
+    reach(driver)
     host._managed_driver_spec = bound_spec
     path = host.run_dir / SERVED_RECORD
     with path.open("x", encoding="utf-8") as output:
@@ -94,6 +138,57 @@ def attach_served_driver(host, served: Mapping, spec):
                    "holder": dict(served.get("holder") or {})}, output, indent=2)
         output.write("\n")
     return bound_spec, InheritedService(evidence)
+
+
+def release_shared_service(host, service) -> None:
+    """Release a service this run held for the runs below it, served runs first.
+
+    Nothing it served should still be running by here, and that is an
+    *ordering* rather than an invariant: a run's teardown closes the evaluation
+    that owns its child-run service first, and ``ChildRunService.close`` stops
+    the children and waits out a child already in its own finalization, before
+    the service is released. A later change to that teardown would break the
+    ordering without a word, and a run below would lose its model in the middle
+    of a question -- so the release leaves a witness of the order it found: one
+    row naming the served children still running, which in a healthy teardown
+    is empty. A consumer that does still hold children is closed through that
+    same call, because stopping a run is better than pulling the endpoint out
+    from under it.
+
+    **Nothing here may raise.** This runs inside the outermost ``finally`` of
+    the controller (``run_config`` releases the service there, and those layers
+    have only ``finally`` and no ``except``), so an exception would replace the
+    failure the teardown is already carrying: an assertion added to protect a
+    shared service would eat another fault's diagnosis. The witness is a
+    record, therefore, and not a refusal -- by here there is nothing left to
+    refuse, the run is ending either way. The refusal that does exist is at the
+    other end, where a service is handed to a new run
+    (``ChildRunService.start``).
+
+    Both endings reach here: an operator's finish and an operator's stop leave
+    the controller through the one teardown that releases the service. The card
+    is freed either way -- a deployment held for nobody is the cost this whole
+    fix exists to remove.
+    """
+    consumers = tuple(getattr(host, "shared_driver_consumers", ()))
+    if consumers:
+        try:
+            still_running = []
+            for consumer in consumers:
+                children = consumer.running_served_children()
+                if children:
+                    still_running.extend(children)
+                    consumer.close()
+            host.trajectory_journal().append("shared_service_released",
+                                             still_running=sorted(still_running))
+        except Exception as error:
+            # Named, and swallowed: see the paragraph above.
+            try:
+                host.trajectory_journal().append("shared_service_release_witness_failed",
+                                                 error=type(error).__name__)
+            except Exception:
+                pass
+    service.close(host)
 
 
 def prepare_managed_driver(host, service, spec):
