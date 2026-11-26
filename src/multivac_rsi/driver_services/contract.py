@@ -63,6 +63,22 @@ MERGED_TARGET = '/job/merged_model'
 #: this architecture.
 ADAPTER_SERVING_MODES = ('native', 'merge_on_serve')
 
+#: The options that name a **filesystem path** the service has to read, as
+#: opposed to the ones that say how it serves. A configuration reaches the
+#: service through placeholder substitution, and that substitution is a plain
+#: replace that leaves a name it cannot fill exactly as written -- so a name
+#: left in one of these would be handed over as a path, and the only thing
+#: that noticed was ``__init__``'s own ``is_dir()``, at run time, on a card
+#: somebody was already holding. ``RunConfig`` refuses it at load instead, and
+#: reads this tuple rather than keeping its own list.
+#:
+#: It is these three and not every option because literal braces are ordinary
+#: elsewhere in the block: 24 values under ``examples/`` carry one, all of them
+#: in ``server_args`` (``{"enable_thinking": true}`` and
+#: ``{"repetition_penalty": 1.05}``), which is JSON a serving library parses
+#: itself. A new path option is added here.
+SERVICE_PATH_OPTIONS = ('model_source', 'adapter_source', 'runtime_source_root')
+
 #: The merge itself, in the staged platform runtime.
 MERGE_SCRIPT = 'multivac_rsi/runtime_adapters/merge_lora_adapter.py'
 

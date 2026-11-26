@@ -36,15 +36,18 @@ from pathlib import Path
 import pytest
 
 from multivac_rsi import self_iteration
+from multivac_rsi.driver_services.contract import SERVICE_PATH_OPTIONS
+from multivac_rsi.run_config import RunConfig
+
+from test_run_config import setup_config
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIGS = ROOT / 'examples' / 'run_configs'
 
-#: The options the contract turns into filesystem paths
-#: (``ManagedModelService.__init__``). They are the ones a left-over
-#: placeholder makes unreadable; ``server_args`` deliberately carries literal
-#: braces (``{"enable_thinking": true}``), so it is not one of them.
-PATH_OPTIONS = ('model_source', 'adapter_source', 'runtime_source_root')
+#: The contract's own list of the options that are filesystem paths, so this
+#: file and the refusal in ``RunConfig`` cannot drift apart and a fourth path
+#: option is covered by both the moment it is added there.
+PATH_OPTIONS = SERVICE_PATH_OPTIONS
 
 #: Names filled in by something other than the generation chain:
 #: ``{config_dir}`` and ``{run_dir}`` by ``RunConfig.load``, ``{site:NAME}`` by
@@ -146,8 +149,8 @@ def test_a_chain_that_trains_an_adapter_declares_a_service_that_serves_it(name):
     configuration can pass the clause above and still never put the adapter it
     trains in front of the model. The three names are what the other adapter-form
     configurations declare, and ``base_revision`` is one of them because it is
-    what the receipt records and what the shared-service comparison reads
-    (``driver_services.contract.SERVED_MODEL_OPTIONS``).
+    what the receipt records, and what the shared-service comparison the OSWorld
+    lane is building will read (``SERVED_MODEL_OPTIONS``, not on this branch).
     """
     document = json.loads((CONFIGS / name).read_text(encoding='utf-8'))
     options = document['driver_service'].get('options') or {}
@@ -160,3 +163,95 @@ def test_a_chain_that_trains_an_adapter_declares_a_service_that_serves_it(name):
     assert options.get('base_revision') == '{self_base_revision}', (
         '%s does not record which base revision it serves; the receipt and the shared-service '
         'comparison both read it' % name)
+
+
+def _loaded_with_service(tmp_path, options):
+    """The minimal configuration of ``test_run_config``, plus a managed service.
+
+    It declares no generation chain, which is the point: the names a chain would
+    supply are exactly the ones nothing fills in here.
+    """
+    import json
+    path, raw = setup_config(tmp_path)
+    raw['driver_service'] = {'plugin': 'managed-vllm', 'options': options}
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    return RunConfig.load(path)
+
+
+def test_a_service_path_naming_something_nobody_fills_in_is_refused_at_load(tmp_path):
+    """Red on 186f2eda: the load succeeded and the run died hours later.
+
+    The message has to name the option and the name, because the refusal that
+    used to catch this was ``invalid managed service assets or port`` from
+    ``ManagedModelService.__init__`` -- one sentence for three different causes,
+    raised at run time inside a lease.
+    """
+    with pytest.raises(ValueError) as refused:
+        _loaded_with_service(tmp_path, {'model_source': '{self_model}'})
+    said = str(refused.value)
+    assert 'driver_service.options.model_source' in said, said
+    assert '{self_model}' in said, said
+    assert '{self_base}' in said and '{self_adapter}' in said, (
+        'the refusal should say what an adapter-form chain does offer: ' + said)
+
+
+def test_the_refusal_reads_every_path_option_the_contract_names(tmp_path):
+    """Not just ``model_source``: the adapter and the staged runtime too.
+
+    An adapter named but not filled in would be transferred to
+    ``/job/adapter`` as a directory called ``{self_adapter}``, and a run that
+    serves no adapter compares the reference against the reference.
+    """
+    for option in PATH_OPTIONS:
+        # its own directory: setup_config builds a package tree and refuses to
+        # build it twice in one place
+        each = tmp_path / option
+        each.mkdir()
+        with pytest.raises(ValueError) as refused:
+            _loaded_with_service(each, {option: '{nobody_fills_this_in}'})
+        assert 'driver_service.options.' + option in str(refused.value)
+
+
+def test_an_unbound_site_value_is_left_to_the_profile(tmp_path):
+    """Not a red-first clause: a guard on the refusal's own blast radius.
+
+    ``{site:NAME}`` is bound in the configuration's text before it is parsed, so
+    a run loaded without a profile -- which is how the layer configurations are
+    read in tests -- still carries it here. Refusing it would refuse the eight
+    values under ``examples/`` that name the base model this way, and it has a
+    refusal of its own further on.
+    """
+    config = _loaded_with_service(
+        tmp_path, {'model_source': '{site:base_model_qwen3_8_27b}'})
+    assert config.driver_service['options']['model_source'] == '{site:base_model_qwen3_8_27b}'
+
+
+def test_an_option_that_is_not_a_path_is_not_refused_for_a_name(tmp_path):
+    """Why the refusal reads three options and not the whole block.
+
+    A path has to be readable, and a name left in one is a directory that does
+    not exist. The rest of the block is not like that:
+
+    * ``base_revision`` is a label. A wrong one is wrong in the receipt and in
+      the shared-service comparison, which is a different failure with a
+      different owner, and refusing it here would refuse a configuration that
+      is merely loaded without the chain that fills it in.
+    * ``server_args`` carries literal braces on purpose: 24 values under
+      ``examples/`` do, all of them JSON the serving library parses itself
+      (``{"enable_thinking": true}``, ``{"repetition_penalty": 1.05}``).
+
+    What pins the scope is the ``base_revision`` assertion: widening the refusal
+    from ``SERVICE_PATH_OPTIONS`` to every option turns it red (measured). The
+    ``server_args`` assertion pins nothing by itself -- the refusal reads string
+    values and ``server_args`` is a list, so reaching it would take widening the
+    option set *and* the value handling, and a mutation that did only the second
+    left this file green. It is here as the measured example of why literal
+    braces in this block are ordinary.
+    """
+    config = _loaded_with_service(tmp_path, {
+        'model_source': '/somewhere/real',
+        'base_revision': '{self_base_revision}',
+        'server_args': ['--default-chat-template-kwargs', '{"enable_thinking": true}']})
+    options = config.driver_service['options']
+    assert options['base_revision'] == '{self_base_revision}'
+    assert options['server_args'][1] == '{"enable_thinking": true}'

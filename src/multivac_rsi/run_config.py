@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import inspect
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -41,6 +42,48 @@ def _fields(value, allowed, label):
     unknown = set(value) - set(allowed)
     if unknown:
         raise ValueError(label + " has unknown fields: " + ", ".join(sorted(unknown)))
+
+
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+#: Bound in the configuration's *text*, before it is parsed at all, so one still
+#: here means no profile was given rather than a name nobody supplies -- and it
+#: has a refusal of its own further on (``agent_cpu.assert_image_digest_pinned``).
+_SITE_VALUE = re.compile(r"\{site:[a-z][a-z0-9_]*\}")
+
+
+def _check_service_paths_resolved(options):
+    """Refuse a managed service whose path still names something nobody filled in.
+
+    Substitution here is ``str.replace`` over the names this load knows:
+    ``{run_dir}``, ``{config_dir}`` and, where the run has a generation chain,
+    that chain's own. A name outside the map is not substituted and is not
+    reported either, so the service is handed the name itself as a path.
+    ``aisle_pka_estimation_self_weights.json`` asked an adapter-form chain for
+    ``{self_model}``, which only exists where the generation carries a model;
+    all four ``--check-only`` of the layer configurations above it were green,
+    because no check path reads ``model_source`` and the launch pre-flight
+    probes ``agent.driver`` endpoints rather than the weights a service reads.
+
+    Refused at load, where the configuration that is wrong is still in hand,
+    rather than at ``ManagedModelService.__init__``, whose
+    ``invalid managed service assets or port`` cannot say which of three
+    things it means.
+    """
+    from multivac_rsi.driver_services.contract import SERVICE_PATH_OPTIONS
+    for option in SERVICE_PATH_OPTIONS:
+        value = options.get(option)
+        if not isinstance(value, str):
+            continue
+        for name in _PLACEHOLDER.findall(value):
+            if _SITE_VALUE.fullmatch(name):
+                continue
+            raise ValueError(
+                "driver_service.options." + option + " is " + repr(value) + " and nothing"
+                " here fills in " + name + ", so the service would be given that name as a"
+                " path. {run_dir} and {config_dir} are filled in by this load, {site:NAME}"
+                " by the site profile, and {self_...} only by a generation chain that has"
+                " it -- an adapter-form chain offers {self_base} and {self_adapter}, and"
+                " {self_model} only where the generation carries a model")
 
 
 def _names(value, label):
@@ -312,6 +355,7 @@ class RunConfig:
             if not isinstance(service.get("plugin"), str) or not service["plugin"].strip():
                 raise ValueError("driver_service.plugin is required")
             service = {"plugin": service["plugin"], "options": expand(_object(service.get("options", {}), "driver_service.options"))}
+            _check_service_paths_resolved(service["options"])
         training={}
         if 'training' in raw:
             from multivac_rsi.training_launch import parse_training_launch
