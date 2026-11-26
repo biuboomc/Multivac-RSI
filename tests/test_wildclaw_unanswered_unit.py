@@ -235,7 +235,10 @@ def test_the_broker_refuses_the_1123h_round_instead_of_completing_it(tmp_path):
         assert broker.iteration_status()["completed_attempts"] == 0
         assert submitted(journal) == []
         written = json.loads(next((tmp_path / "eval").glob("**/finalization_error.json")).read_text(encoding="utf-8"))
-        assert "all 6 of its units" in written["error"] and written["retryable"] is True
+        # The rule's words, not the old all-error ones: the condition it tests
+        # is "no unit was scored", and this round is one instance of it.
+        assert "none of its 6 units was scored" in written["error"]
+        assert "error 6" in written["error"] and written["retryable"] is True
     finally:
         broker.close()
 
