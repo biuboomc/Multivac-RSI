@@ -1,0 +1,232 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/roadef2026_segment_routing_official",
+  "run_dir": "{site:rsi_root}/runs/tasr26off-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "enforce_network_policy": true,
+      "job_prefix": "tasr26off-agent"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 648000,
+    "session_id": "tasr26off-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "DSH_PERMISSION_MODE": "danger-full-access",
+      "RSI_DSH_FILE_TOOLS": "shell",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "10",
+      "RSI_DSH_ESCALATION_FIELDS": "disabled",
+      "RSI_DSH_CONTEXT_WINDOW": "262144"
+    },
+    "worker": {
+      "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68",
+      "resources": {
+        "cpu": 4,
+        "mem_gb": 32,
+        "disk_gb": 60
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "solver-checker",
+        "options": {
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}",
+              "transfer_temp_root": "{run_dir}/transfer_temp",
+              "ready_timeout_s": 7200,
+              "enforce_network_policy": true,
+              "job_prefix": "tasr26off-eval"
+            }
+          },
+          "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68",
+          "source": "data",
+          "suite": "ROADEF/EURO 2026 Orange T-Adaptive Segment Routing",
+          "splits": "splits.json",
+          "checksums": "SHA256SUMS",
+          "shards": 4,
+          "solver": {
+            "argv": [
+              "sh",
+              "{solver}/run.sh",
+              "{instance}/net.json",
+              "{instance}/tm.json",
+              "{instance}/scenario.json",
+              "{output}"
+            ],
+            "time_limit_s": 300,
+            "grace_s": 60,
+            "output": "srpaths.json",
+            "cpu": 4,
+            "mem_gb": 16,
+            "disk_gb": 20,
+            "threads": 4
+          },
+          "checker": {
+            "argv": [
+              "python3",
+              "{checker}/score.py",
+              "{instance}",
+              "{output}"
+            ],
+            "timeout_s": 600,
+            "cpu": 2,
+            "mem_gb": 16
+          },
+          "metric": {
+            "id": "official_points",
+            "objective": "maximize",
+            "score": "lexicographic_pool",
+            "infeasible_score": 0.0,
+            "aggregate": "sum",
+            "decimal_places": 6,
+            "points_cap": 200
+          },
+          "reference_id": "baseline-solver",
+          "max_candidate_mb": 64,
+          "max_output_mb": 512,
+          "also": [
+            {
+              "id": "worst_instance_mlu",
+              "score": "objective",
+              "objective": "minimize",
+              "infeasible_score": 1000.0,
+              "aggregate": "max"
+            },
+            {
+              "id": "mean_instance_mlu",
+              "score": "objective",
+              "objective": "minimize",
+              "infeasible_score": 1000.0,
+              "aggregate": "mean"
+            }
+          ]
+        }
+      },
+      "sources": {
+        "data": {
+          "path": "{site:rsi_root}/source/sources/roadef2026_segment_routing_official",
+          "files": {
+            "SHA256SUMS": "32ea186b7ab328f631f7eaf6443074a90791993c1007e5011f1d7082a9ddd679"
+          }
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "candidate_kind": "solver_program",
+          "source": "/workspace/mount_space/solver",
+          "scratch": "/workspace/mount_space/scratch",
+          "submission": "multivac-rsi eval submit-attempt --kind solver_program --path solver --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline",
+            "to": "solver",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          "scratch"
+        ]
+      },
+      "references": {
+        "baseline-solver": {
+          "from": "package:baseline",
+          "as": "solver"
+        }
+      },
+      "improvement_objects": {
+        "tasr26-solver-harness": "workspace:",
+        "tasr26-benchmark-data": "source:data"
+      },
+      "final": {
+        "candidates": [
+          "baseline-solver",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report": {
+          "scope": "solver-program improvement on held-out instances; checker and data fixed"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "worker": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
+        },
+        "budget": {
+          "max_cpu_per_lease": 4
+        },
+        "handover_triggers": [
+          "session_time",
+          "infrastructure_failure",
+          "operator_finish"
+        ],
+        "unselected_fallback": "best_scored"
+      }
+    }
+  }
+}

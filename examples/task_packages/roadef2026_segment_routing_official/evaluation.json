@@ -1,0 +1,56 @@
+{
+  "schema_version": "multivac_rsi.evaluation_config.v1",
+  "config_id": "roadef2026-segment-routing-official",
+  "benchmark": "ROADEF/EURO 2026 Orange T-Adaptive Segment Routing",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "comparison": "matched_reference_solver",
+    "metric": "official_points",
+    "reference_id": "baseline-solver"
+  },
+  "targets": [
+    {
+      "id": "tasr26-official",
+      "modality": "program",
+      "adapter": "solver_checker",
+      "suite": "ROADEF/EURO 2026 Orange T-Adaptive Segment Routing",
+      "split": "validation",
+      "candidate_kind": "solver_program",
+      "feedback": "per_task",
+      "metrics": [
+        {
+          "id": "official_points",
+          "direction": "maximize",
+          "minimum_delta": 0.0
+        },
+        {
+          "id": "worst_instance_mlu",
+          "direction": "minimize"
+        },
+        {
+          "id": "mean_instance_mlu",
+          "direction": "minimize"
+        },
+        {
+          "id": "feasible_rate",
+          "direction": "maximize",
+          "public": true
+        }
+      ],
+      "stop": {
+        "mode": "agent_decides",
+        "min_attempts": 1
+      },
+      "resources": {
+        "gpu": 0,
+        "max_concurrent_gpus": 0
+      },
+      "backend_api_version": "multivac_rsi.evaluation_backend.v1",
+      "execution_mode": "async",
+      "required_capabilities": [
+        "asynchronous"
+      ]
+    }
+  ]
+}

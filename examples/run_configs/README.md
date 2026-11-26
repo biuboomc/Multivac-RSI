@@ -213,6 +213,27 @@ Agent 的自由度（角色权限、只走服务的角色、镜像、推理服�
 和 source 的 `SHA256SUMS` 摘要。准备步骤见 `docs/CPU_SOLVER_TASKS.md` 与各任务包 README。
 `layered_<任务>.json` 是对应的三层栈：L0 为该任务配置，L1 每轮、L2 每 2 轮被激活，三层 Agent 都由 `deepseek-v4.1-flash` 驱动，不申请 GPU。
 这些配置用 `budget.max_cpu_per_lease: 4` 把每个租约（含 Agent worker）限制在 4 核以内，超出的申请被拒绝。
+
+`roadef2026_segment_routing_official_configured` 与 `smoke_tasr26_official` 按**官方口径**给分：
+一道题的分是 `max(0, R − nb)`，`nb` 是池里严格更优的解数，比较的是整条排序负载向量（6 位精度），
+而不是它的第一项。它们指向另一份冻结源 `…/sources/roadef2026_segment_routing_official`
+（instances 与旧源逐字节相同，参考值按 6 位重算并带向量），所以旧的
+`roadef2026_segment_routing_configured` 的评测指纹不动。
+
+**两份的 `points_cap`（R）不同，是故意的：正式 200、冒烟 5。**
+R 是声明的常数，不是池的大小。只要 `R ≥ max(nb)`，`max(0, ·)` 不咬，一次尝试的总分就是
+`12R − Σnb` —— 所有不咬的 R 只差一个加性常数，名次与取值数完全一致（实测见
+`measured-R-resolution-20261126.md`：R=30 与 R=50 都是 193 个取值，R=20 掉到 116，R=10 只剩 58）。
+正式配置**不设尝试上限**，池会一直长，所以 R 取得宽（200），让 clip 不在有意义的名次上发生；
+它真要发生时方向也是安全的 —— **一份解只在「至少有 R 份解严格更优」时得 0 分（并列不计入 `nb`）**，
+所以被压平的只会是已经差过 R 份的解，碰不到决定晋级的顶部。
+冒烟配置只有 2 次尝试、池最多 3 份解，R=5 够用且让分数小到一眼能核。
+
+正式配置声明 `overrides.handover_triggers` 三项与 `unselected_fallback: best_scored`
+（都与默认值相同，写出来是因为这个运行靠人结束：无论会话怎么结束，闸口当时最好的尝试都要被交出，
+再按最终池重算名次，免得「跑到叫停」最后什么也没选出来）。包里的 `iteration_stop` 是
+`agent_decides`（没有任何上限，Agent 自己结束或操作者叫停）；冒烟配置用
+`overrides.iteration_stop` 收紧成 `{attempts, 2, 2}` —— 只许收紧，不许放宽。
 三层都换成 Claude Code + `claude-opus-5-5`：`layered_<任务> --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_<任务>_opus55`。L0 worker 用该任务镜像加 Claude Code 2.1.306 的镜像（`docker/agent-runner/Dockerfile.claude-code`，BASE 为任务镜像），评测仍用原任务镜像。
 
 `fewshots_p001_kissing_number_11d_configured` … `fewshots_p010_mona_lisa_tsp_configured` 是
