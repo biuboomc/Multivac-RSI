@@ -157,46 +157,57 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
             "errors": Path(errors)}
 
 
-def isolation_roots(run_dir, scratch):
-    """The one directory the candidate's side process has covered.
+def isolation_roots(run_dir, scratch, run_root):
+    """The one directory the candidate's side process has covered: the run's own.
 
-    ``evaluation_runs`` -- the directory this evaluation's own run directory
-    sits in -- and not that run directory alone. The Broker gives every
-    *billed attempt* of a run its own directory there
-    (``eval_broker._evaluation_run_dir``) and this evaluation makes its scratch
-    tree beside them, so the siblings of this evaluation's directory are the
-    other attempts of the same run: their scored episodes, the credentials
-    they minted, their hydrated checkpoints. A review on 2026-11-26 read a
-    sibling's ``episodes/sealed.json`` from inside the side process with every
-    namespace in force and the mask over this evaluation's own two
-    directories. Three configurations let an attempt submit a tool protocol,
-    so that was the Nth attempt's candidate reading what the judge gave the
-    (N-1)th.
+    Not this evaluation's directory, not ``evaluation_runs``, and not a count
+    of ``.parent``s from either. On the tree a real run builds -- read off
+    ``mupilot-20261126c`` rather than assumed -- this evaluation's directory is
+    ``<run>/heval/evaluation_runs/<attempt>``, so two levels up is
+    ``<run>/heval``, and that still leaves ``<run>/control/heldout_fingerprints.json``
+    outside the cover. A candidate that reads that file has the held-out
+    instances' own reference values, and then no number this run produces
+    means anything.
 
-    One root rather than two, because the scratch tree is made under the same
-    parent: naming it as well would mean mounting a tmpfs over a path the
-    first mount has already replaced, and the mask script would fail on it and
-    take the evaluation down with it. That it is under this root is checked
-    here rather than assumed, and ``refuse_unmasked`` says the same of every
-    other path this evaluation writes.
+    Two earlier covers were chosen by naming the directories to hide, and both
+    lists were short by one: first the credentials in the scratch tree, then
+    the sibling attempts' scored episodes. So this one is chosen by the other
+    question -- what does the side process have to be able to read? Its own
+    tree: the module, the sidecar, its sandbox and its failure journal, all
+    four in the lease's temporary directory. The interpreter and the system
+    libraries. Not one path inside the run. ``refuse_masked`` holds that list
+    and refuses if the cover reaches any of it, so the cover can be the whole
+    run and the forward list is what keeps it honest.
 
-    What this root does *not* reach is written down in the agent-facing
-    document: everything above ``evaluation_runs`` -- the run's ledger, its
-    monitor trajectory, its held-out fingerprints, the artifacts of other
-    attempts -- is outside it, and whether an evaluation lease can see any of
-    that at all is a fact about the lease's mount set that no measurement here
-    establishes.
+    ``run_root`` is passed in, from the evaluation plugin's
+    ``context.host.run_dir``: this process cannot derive it, because the depth
+    from ``run_dir`` is a fact about the Broker's layout, and guessing that
+    depth is exactly what left the fingerprints outside. Every way of being
+    handed the wrong root is refused here rather than measured afterwards --
+    including a root that does not exist in this lease, which would otherwise
+    take the evaluation down inside ``MASK_SCRIPT``, which is ``set -e``.
     """
-    root = Path(run_dir).parent
-    scratch = Path(scratch)
+    if run_root is None or not str(run_root).strip():
+        raise RuntimeError(
+            "this evaluation was not told where its run's own directory is, so the "
+            "mount mask has nothing to cover; the evaluation plugin passes it as "
+            "host_run_root and the cover is not optional")
+    root = Path(run_root).resolve()
+    run_dir, scratch = Path(run_dir).resolve(), Path(scratch).resolve()
     if root == root.parent:
         raise RuntimeError(
-            "this evaluation's run directory has no parent to cover; the mask would "
-            "be over the filesystem root")
-    if not (scratch == root or root in scratch.parents):
+            "the run root given to this evaluation is the filesystem root; a mask "
+            "over it would cover the interpreter the side process runs")
+    if not root.is_dir():
         raise RuntimeError(
-            "the scratch tree is not under the directory the mask covers, so this "
-            "evaluation's own credentials and upstream copy would stay readable")
+            "the run root this evaluation was given is not a directory in this "
+            "lease, so the mask script would fail on it half-applied: " + root.name)
+    for path, what in ((run_dir, "own run directory"), (scratch, "scratch tree")):
+        if not (path == root or root in path.parents):
+            raise RuntimeError(
+                "this evaluation's %s is not under the run root it was given, so "
+                "that root is the wrong one and the cover would miss this "
+                "evaluation entirely" % what)
     return (root,)
 
 
@@ -247,6 +258,32 @@ def refuse_unmasked(mask_paths, paths):
                 "the mount mask does not cover %s, which this evaluation writes; a "
                 "candidate tool protocol could read it through a hard-coded path"
                 % Path(path).name)
+
+
+def refuse_masked(mask_paths, paths):
+    """Refuse when the cover reaches something the side process has to read.
+
+    The forward half of the cover, and the half that is checkable: a list of
+    what to hide is complete only in somebody's judgement, while the list of
+    what the side process is handed is four paths long and sits in the code
+    that hands them over.
+
+    The fourth is the one a list of secrets would never have produced. The
+    failure journal is written by the side process and read back by the runner
+    (``candidate_failures``), so a cover over it would leave an empty journal
+    behind a tmpfs -- and a whole run of candidate failures would read as no
+    failures at all, which is a score rather than a refusal.
+    """
+    roots = [Path(p).resolve() for p in mask_paths]
+    for path in paths:
+        target = Path(path).resolve()
+        for root in roots:
+            if target == root or root in target.parents:
+                # Basenames only. This message reaches a log.
+                raise RuntimeError(
+                    "the mount mask covers %s, which the side process has to read, "
+                    "because it is under %s; the candidate's tree belongs outside "
+                    "everything the mask covers" % (target.name, root.name))
 
 
 def tool_protocol_env(harness):
@@ -499,35 +536,42 @@ def evaluate(candidate, target, run_dir):
             source, options["native_tools"], options["candidate_bridge"])
     with phase(run_dir, "hydrate_checkpoint"):
         model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
-    # Two roots rather than a list of the directories someone thought of.
-    # Everything this evaluation writes is under the scratch tree or under the
-    # run directory, so those two are what the side process has covered, and
-    # the candidate's own tree is staged outside both -- a mask over an
-    # ancestor of the sandbox would hide the module it has to load, which is
-    # why the list could never have contained the scratch tree itself.
+    # One root -- the run's own directory -- rather than a list of the places
+    # someone thought of. Three times a list was written here and three times
+    # it was short by one: the upstream copy and the scored episodes (so the
+    # credentials in the scratch tree were readable), then this evaluation's
+    # own two directories (so the sibling attempts' scored episodes were), then
+    # the whole of `evaluation_runs` (so the run's held-out fingerprints were).
+    # Nothing checked any of those lists for completeness, and a list nobody
+    # checks drifts behind the next directory somebody adds.
     #
-    # It was a list of two: the upstream copy and the scored episodes. The
-    # list was incomplete, and the way it was incomplete is the reason there
-    # is no list any more: the credentials this run mints for its own services
-    # live in `private-services` in the scratch tree, two levels above the
-    # directory the candidate is loaded from, so a submitted module read them
-    # back verbatim through a hard-coded path with the mask on and all four
-    # namespaces in force. Nothing checked that the list was complete, and a
-    # list nobody checks is one that drifts behind the next directory someone
-    # adds. What is left is two roots and the check below.
+    # So the question is now the other way round, and the answer is short
+    # enough to check: the side process has to be able to read four paths, all
+    # four in the candidate's own tree outside the run, and `refuse_masked`
+    # says so. The cover is everything else in the run.
     episodes = run_dir / "episodes"
     episodes.mkdir(parents=True, exist_ok=True)
     private = scratch / "private-services"
-    masked = isolation_roots(run_dir, scratch)
+    masked = isolation_roots(run_dir, scratch, options.get("host_run_root"))
+    # The root after its checks, not the raw option: the named items in
+    # ``refuse_unmasked`` below are a guard against a later narrowing of this
+    # root, which is why they are written out rather than derived from it.
+    run_root = masked[0]
     harness_root = candidate_root(masked)
+    # In the candidate's own tree, not the run's: the side process writes it and
+    # the runner reads it back, so a cover over the run would silently empty it.
     harness = stage_tool_protocol(candidate, options, harness_root, masked,
                                   target.get("tool_protocol"),
-                                  run_dir / "candidate_failures.jsonl")
+                                  harness_root / "candidate_failures.jsonl")
     # Named here, beside where they are constructed, rather than in the mask
     # list: this is the enumeration that has to be complete, and it is twenty
     # lines from the statements that create each of them.
     refuse_unmasked(masked, (source, private, episodes, model,
-                             run_dir / "gateway.log", run_dir / "native"))
+                             run_dir / "gateway.log", run_dir / "native",
+                             run_root / "control" / "heldout_fingerprints.json",
+                             run_root / "ledger.jsonl", run_root / "monitor_trajectory.md"))
+    refuse_masked(masked, (harness["module"], harness["sidecar"], harness["sandbox"],
+                           harness["errors"]))
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     try:

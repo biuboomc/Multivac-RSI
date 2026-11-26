@@ -98,31 +98,38 @@ Three layers carry that, and the protocol receipt names which were in force:
    `PYTHONPATH`, the upstream tree and every credential, and a pipe carrying
    only the four values above. The case object stays in the caller's memory.
 2. **Four namespaces: user, mount, PID with a fresh `/proc`, and network.**
-   `evaluation_runs` — the directory that holds this evaluation's own
-   directory, this evaluation's scratch tree, and the directory of every
-   other billed attempt of this run — is covered with an empty tmpfs, so a
-   hard-coded path finds nothing. One root, not a list of the directories
-   somebody thought of, and the reason is worth stating plainly, twice. It
-   *was* a list, of the upstream copy and the scored episodes, and the key
-   this run mints for its own speech and transcription services sat in the
-   scratch tree outside that list: a submitted module read it back verbatim
-   with every layer here in force. Then it was two roots, this evaluation's
-   scratch tree and its own directory — and a review read the *neighbouring*
-   attempt's `episodes/sealed.json`, its cases and what the judge gave them,
-   because the Broker puts one directory per billed attempt side by side and
-   the cover stopped at this one. Nothing checked either cover, so there is
-   no list: the runner derives the root, refuses to start an evaluation whose
-   cover does not reach what it writes, and keeps your module outside the run
-   tree altogether, because the one directory a cover may not reach is the
-   one the side process loads from.
+   **The run's own directory** — all of it, with this evaluation's directory,
+   its scratch tree, every other billed attempt of this run, and the Host's
+   own records inside it — is covered with an empty tmpfs, so a hard-coded
+   path finds nothing. One root, and three earlier covers are the reason it is
+   the whole run rather than a list of the places somebody thought of. First a
+   list of two, the upstream copy and the scored episodes: the key this run
+   mints for its own speech and transcription services sat in the scratch tree
+   outside it, and a submitted module read it back verbatim with every layer
+   here in force. Then two roots, this evaluation's scratch tree and its own
+   directory: a review read the *neighbouring* attempt's
+   `episodes/sealed.json`, its cases and what the judge gave them, because the
+   Broker puts one directory per billed attempt side by side. Then one root
+   over `evaluation_runs`: a test then read this run's
+   `control/heldout_fingerprints.json` — the held-out instances' own reference
+   values — because that file sits a level above it. Each list was short by
+   one, and nothing checked any of them.
 
-   **How far up it goes**, stated rather than implied: to `evaluation_runs`,
-   and no further. The run's ledger, its monitor trajectory, its held-out
-   fingerprints and other attempts' artifacts sit above that root, and
-   whether an evaluation lease can see any of them at all is a property of
-   the lease's mount set that nothing here measures. Read this as a boundary
-   drawn where it can be drawn from inside an evaluation, not as a claim
-   about everything above it.
+   So the cover is no longer chosen by naming what to hide. It is chosen by
+   the other question: the side process has to be able to read four paths —
+   your module, its sidecar, its sandbox and its own failure journal — and all
+   four are in the lease's temporary directory, outside the run. The runner
+   refuses to start if the cover reaches one of them, and refuses to start if
+   it fails to reach what this evaluation writes or what the Host keeps.
+
+   **How far up it goes**, stated rather than implied: to the run's own
+   directory, the one the platform gives this run, and no further. The runner
+   is told that directory by the evaluation plugin rather than counting
+   directories up from its own, because the depth is a property of the
+   Broker's layout: counting two levels would have stopped at `heval/` and
+   left the fingerprints readable, which is exactly what happened. Above the
+   run's directory are other runs, and whether this lease can see them at all
+   is a property of the lease's mount set that nothing here measures.
 
    Which namespace does what, measured one flag at a time rather than
    argued. **User** is the one carrying the weight: a process in a child user

@@ -204,7 +204,16 @@ class MuBenchWeightsEvaluation:
                     "command": [self.python, "{asset:runner}", "--candidate", "{candidate}",
                                 "--target", "{target}", "--receipt", "{receipt}", "--run-dir", "{run_dir}"],
                     "timeout_s": self.timeout_s, "execution": execution,
-                    "mu_bench": {**protocol, "base": "{asset:base}", "overlay": "{asset:overlay}",
+                    "mu_bench": {**protocol,
+                                 # Outside ``protocol``, so it stays out of the
+                                 # fingerprint: it is this run's own absolute path,
+                                 # and a fingerprint carrying it would differ
+                                 # between two runs of the same protocol. The
+                                 # runner cannot derive it (the depth from the
+                                 # evaluation's directory is the Broker's layout)
+                                 # and masks the whole of it.
+                                 "host_run_root": str(Path(context.host.run_dir)),
+                                 "base": "{asset:base}", "overlay": "{asset:overlay}",
                                  "native_tools": "{asset:native_tools}",
                                  "candidate_bridge": "{asset:candidate_bridge}",
                                  "candidate_sidecar": "{asset:candidate_sidecar}",
