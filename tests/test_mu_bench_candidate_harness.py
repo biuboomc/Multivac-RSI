@@ -1666,18 +1666,29 @@ def test_a_failed_evaluation_carries_its_logs_out_of_the_lease(tmp_path):
         '{"phase": "episodes:tool_free", "seconds": 1180.4}\n', encoding="utf-8")
     (run_dir / "episodes" / "family_coordination_04").mkdir(parents=True)
     (run_dir / "episodes" / "meeting_03_quote_not_vote").mkdir(parents=True)
-    work = runner.lease_work_so_far(run_dir)
+    work = runner.lease_work_so_far(run_dir, secrets)
     assert "episodes:tool_free" in work and "1180.4" in work
     assert "episodes finished: 2" in work and "meeting_03_quote_not_vote" in work
-    assert "no spans and no episodes" in runner.lease_work_so_far(empty)
+    assert "no spans and no episodes" in runner.lease_work_so_far(empty, secrets)
 
     # And the one fact about an evaluation that its own failure used to take
-    # with it: whether the mount mask was there at all.
+    # with it: whether the mount mask was there at all. Scrubbed like the
+    # logs, because ``mask_refusal`` is unshare's own stderr -- text from
+    # outside this module, which is what arrived with the third item.
     (run_dir / "isolation.json").write_text(
-        '{"cover": "evaluation_dir", "require_mask": false, "mask_available": false}',
+        '{"cover": "evaluation_dir", "require_mask": false, "mask_available": false,'
+        ' "mask_refusal": "unshare: mount /proc failed, token %s"}' % secret,
         encoding="utf-8")
-    carried = runner.lease_work_so_far(run_dir)
+    carried = runner.lease_work_so_far(run_dir, secrets)
     assert "isolation.json" in carried and '"mask_available": false' in carried
+    assert "mount /proc failed" in carried
+    assert secret not in carried and "<redacted:TEXT_API_KEY>" in carried
+
+    # Short enough to survive: evaluation_runtime.score keeps the last 1000
+    # characters of the evaluator's output and drops the rest (measured on
+    # mupilot-20261126h, where the kept text starts mid-word). This record is
+    # what ends the failure message, so it has to fit inside that tail.
+    assert len(carried) <= 1000, len(carried)
 
 
 def test_the_values_to_scrub_come_from_the_environment_and_not_a_list(tmp_path):
@@ -1845,3 +1856,50 @@ def test_the_refusal_text_comes_from_the_call_that_decides(tmp_path):
     full = bridge.masking_probe()
     assert full["argv"] == list(bridge.UNSHARE)
     assert (full["refusal"] == "") is full["ok"], full
+
+
+def test_the_run_root_marker_is_the_platforms_own_name():
+    """Not a second spelling of it.
+
+    The cover shrinks silently if these two drift: the runner would stop
+    recognizing the run's own directory, ``run_root_of`` would answer None in
+    a shape that has a run tree, the cover would fall back to this
+    evaluation's directory and the scratch beside it, and the held-out
+    fingerprints would sit outside it -- with every test here green, because
+    the tests read the runner's name too. So the runner imports the name from
+    the module that writes the file, and this pins that it did not copy it.
+    """
+    from multivac_rsi import run_takeover
+
+    runner = module("runner")
+    assert "OWNER_FILE" in run_takeover.__all__
+    assert runner.RUN_ROOT_MARKER == Path(run_takeover.OWNER_FILE)
+    assert runner.RUN_ROOT_MARKER.name == "owner.json"
+
+    # And no copy of the name anywhere in the module: an import plus a literal
+    # elsewhere is the same drift with an extra step.
+    source = (PACKAGE / "adapters/runner.py").read_text(encoding="utf-8")
+    assert "owner.json" not in source.replace("``run_takeover.OWNER_FILE``", "")
+    assert "from multivac_rsi.run_takeover import OWNER_FILE" in source
+
+
+def test_the_failure_ends_with_the_record_the_platform_keeps():
+    """Order, because only the last 1000 characters of this survive.
+
+    ``evaluation_runtime.score`` raises with ``(proc.stderr or proc.stdout or
+    "")[-1000:]``. Measured on mupilot-20261126h: 1001 characters were kept
+    and the text begins mid-word at ``rr=subprocess.STDOUT,``. So the logs go
+    in front, where being cut costs the least, and the structured record goes
+    last.
+    """
+    tree = ast.parse((PACKAGE / "adapters/runner.py").read_text(encoding="utf-8"))
+    evaluate = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "evaluate")
+    guarded = [node for node in ast.walk(evaluate) if isinstance(node, ast.Try)
+               and any("lease_log_tails" in ast.unparse(handler) for handler in node.handlers)]
+    assert len(guarded) == 1
+    raised = next(node for node in ast.walk(guarded[0]) if isinstance(node, ast.Raise))
+    text = ast.unparse(raised)
+    assert text.index("lease_log_tails") < text.index("lease_work_so_far"), text
+    # Both halves of the one message get the same scrub list.
+    assert text.count("scrub") == 2, text

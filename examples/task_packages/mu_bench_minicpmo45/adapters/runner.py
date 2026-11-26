@@ -24,6 +24,8 @@ import urllib.request
 from urllib.parse import urlsplit
 import wave
 
+from multivac_rsi.run_takeover import OWNER_FILE
+
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
 
 
@@ -86,7 +88,7 @@ def secret_values(env, **minted):
     return out
 
 
-def lease_work_so_far(run_dir, limit=4000):
+def lease_work_so_far(run_dir, secrets, limit=300):
     """The spans and the episodes this evaluation finished before it failed.
 
     The same loss as the logs, and the measurement this configuration exists
@@ -96,9 +98,19 @@ def lease_work_so_far(run_dir, limit=4000):
     with the lease when there is no receipt. A failed round still answers
     "how long does a case take" if the failure carries them.
 
-    No scrubbing here, unlike the log tails: these two are written by this
-    module -- a phase name and a case id -- and neither has ever held a value
-    from the environment.
+    Scrubbed like the log tails, and for a reason that arrived with the third
+    item: ``isolation.json`` carries ``mask_refusal``, which is ``unshare``'s
+    own stderr -- text from outside this module. Two of the three are this
+    module's own words (a phase name, a case id); one is not, and a record
+    that is scrubbed only where somebody remembered to is the shape this
+    package has already been wrong about twice.
+
+    Short on purpose. ``evaluation_runtime.score`` keeps **the last 1000
+    characters** of the evaluator's output and nothing else -- measured on
+    mupilot-20261126h, where the kept text begins mid-word at
+    ``rr=subprocess.STDOUT,`` -- so this record goes last in the failure and
+    has to fit inside that tail. The logs go in front of it, where being cut
+    costs the least.
     """
     parts = []
     isolation = Path(run_dir) / "isolation.json"
@@ -113,8 +125,11 @@ def lease_work_so_far(run_dir, limit=4000):
     if episodes.is_dir():
         finished = sorted(entry.name for entry in episodes.iterdir())
         parts.append("--- episodes finished: %d ---\n%s"
-                     % (len(finished), "\n".join(finished[:40])))
-    return "\n".join(parts) or "(no spans and no episodes were written)"
+                     % (len(finished), "\n".join(finished[:4])))
+    report = "\n".join(parts) or "(no spans and no episodes were written)"
+    for name, value in secrets.items():
+        report = report.replace(value, "<redacted:%s>" % name)
+    return report
 
 
 def lease_log_tails(run_dir, secrets, limit=6000):
@@ -279,7 +294,18 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
 #: been wrong twice: ``run_dir.parent`` stops at ``evaluation_runs`` and
 #: ``run_dir.parent.parent`` stops at ``heval``, which still leaves
 #: ``control/heldout_fingerprints.json`` outside the cover.
-RUN_ROOT_MARKER = Path("control") / "owner.json"
+#: The record the controller writes for the run it owns, taken from the module
+#: that writes it (``run_takeover.OWNER_FILE``, in its ``__all__``) rather than
+#: spelled again here. A copy would have gone stale silently in the one
+#: direction that matters: a rename there and this file would stop recognizing
+#: the run's own directory, ``run_root_of`` would answer None in a shape that
+#: has a run tree, the cover would shrink to this evaluation's directory and
+#: the scratch beside it, and the held-out fingerprints would be outside it --
+#: with every test here still green, because the tests read this name too.
+#: The worker can import it: the runtime is staged beside the assets and
+#: ``run_worker_evaluation`` puts it on PYTHONPATH, which the evaluator
+#: subprocess inherits (``evaluation_runtime.score`` copies os.environ).
+RUN_ROOT_MARKER = Path(OWNER_FILE)
 
 
 def run_root_of(run_dir):
@@ -299,8 +325,11 @@ def run_root_of(run_dir):
     the worker is given ``root / 'output'`` inside the job it was staged into
     (``evaluation_execution.run_worker_evaluation``), and the only host
     directory the lease mounts is ``rsi_host_root / <platform name>`` at
-    ``/workspace/mount_space`` (the rjob backend's ``RSI_MOUNT_DST``, with
-    ``rsi_host_root`` set to ``{run_dir}`` by every configuration here). So in
+    ``/workspace/mount_space`` (the rjob backend's ``RSI_MOUNT_DST``, whose
+    source is ``rsi_host_root``, which no configuration here points above the
+    run's own directory -- eleven of them point it at a child, such as
+    ``{run_dir}/container_device``). Nothing enforces that today, which is in
+    the debt note rather than in this branch. So in
     a lease there is no run tree above this evaluation's directory at all --
     the fingerprints, the ledger and the trajectory are not in that
     filesystem -- and an unconditional refusal here refused every leased
@@ -846,15 +875,19 @@ def evaluate(candidate, target, run_dir):
                                            check=True, timeout=target["evaluator_runtime"]["timeout_s"])
                         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as failure:
                             log.flush()
+                            scrub = secret_values(native_env, native_key=native_key,
+                                                  gateway_key=gateway_key)
+                            # The records go last, not first: the platform keeps
+                            # the last 1000 characters of this and drops the
+                            # rest, so what must survive is what ends the
+                            # message.
                             raise RuntimeError(
                                 "upstream mu-Bench %s failed on subset %s, and nothing this "
-                                "evaluation wrote leaves the lease once it fails, so its spans "
-                                "and its logs follow:\n%s\n%s"
+                                "evaluation wrote leaves the lease once it fails, so its logs "
+                                "and then its records follow:\n%s\n%s"
                                 % (type(failure).__name__, subset,
-                                   lease_work_so_far(run_dir),
-                                   lease_log_tails(run_dir, secret_values(native_env,
-                                                                          native_key=native_key,
-                                                                          gateway_key=gateway_key)))
+                                   lease_log_tails(run_dir, scrub),
+                                   lease_work_so_far(run_dir, scrub))
                             ) from failure
         spec = importlib.util.spec_from_file_location("mu_metrics", source / "mubench/metrics.py")
         module = importlib.util.module_from_spec(spec)
