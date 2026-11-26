@@ -29,6 +29,21 @@ class DriverRequestAlreadySent(RuntimeError):
     """A persisted request identity must not dispatch another upstream call."""
 
 
+def _require_a_client(client_live):
+    """Refuse to start a request whose client is already gone.
+
+    Called once the service slot is held and before anything is reserved, which
+    is the only place it can do any good: a request that waited for a slot sent
+    no byte, so its client may well have run out its own idle bound while it
+    queued. Dispatching then produces a full generation written into a closed
+    socket and billed to a run that will never see it -- 20 such requests in
+    one measured child run, each charged the whole token bound.
+    """
+    if client_live is None or client_live():
+        return
+    raise DriverClientDisconnected('the client of this request left before it was dispatched')
+
+
 class DriverClientDisconnected(ConnectionError):
     """The client of a proxied stream went away before the stream ended.
 
@@ -107,7 +122,8 @@ class BudgetedDriverRequests:
                 send: Callable[[], Mapping], usage: Callable[[Mapping], int],
                 request_id: str | None = None,
                 reply: Callable[[Mapping], Mapping] | None = None,
-                client: str | None = None) -> Mapping:
+                client: str | None = None,
+                client_live: Callable[[], bool] | None = None) -> Mapping:
         """Admit, send once, settle on measured usage.
 
         ``reply`` reads the response's counts and stop reason
@@ -122,10 +138,11 @@ class BudgetedDriverRequests:
         with self.budget.driver_ref_gate('driver-request:'+binding):
             return self._execute_once(operation=operation, payload=payload, token_bound=token_bound,
                 send=send, usage=usage, identity=identity, binding=binding, reply=reply,
-                client=client)
+                client=client, client_live=client_live)
 
     def _execute_once(self, *, operation, payload, token_bound, send, usage, identity, binding, reply,
-                      client=None):
+                      client=None, client_live=None):
+        _require_a_client(client_live)
         self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding,
                                    purpose=self.purpose, client=client)
         if not self.budget.dispatch_token_request(identity):
@@ -154,7 +171,8 @@ class BudgetedDriverRequests:
     def execute_stream(self, *, operation: str, payload: bytes, token_bound: int,
                        send, protocol: str, request_id: str | None = None,
                        max_event_bytes: int = 67108864, max_chunk_bytes: int = 4194304,
-                       reject_unresolved: bool = False, client: str | None = None):
+                       reject_unresolved: bool = False, client: str | None = None,
+                       client_live: Callable[[], bool] | None = None):
         """Yield exact bytes; retain known terminal usage even on downstream close.
 
         Admission is lazy at first iteration. The HTTP owner must iterate once
@@ -171,11 +189,13 @@ class BudgetedDriverRequests:
             yield from self._execute_stream_once(operation=operation,payload=payload,
                 token_bound=token_bound,send=send,protocol=protocol,request_id=request_id,
                 max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes,
-                reject_unresolved=reject_unresolved,binding=binding,client=client)
+                reject_unresolved=reject_unresolved,binding=binding,client=client,client_live=client_live)
 
     def _execute_stream_once(self,*,operation,payload,token_bound,send,protocol,request_id,
-                             max_event_bytes,max_chunk_bytes,reject_unresolved,binding,client=None):
+                             max_event_bytes,max_chunk_bytes,reject_unresolved,binding,client=None,
+                             client_live=None):
         from multivac_rsi.driver_streams import OpenAIStreamUsage
+        _require_a_client(client_live)
         parser=OpenAIStreamUsage(protocol,max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes)
         identity=request_id if request_id is not None else 'driver-'+uuid4().hex
         self.budget.reserve_tokens(identity,token_bound,ref='driver-request:'+binding,

@@ -21,9 +21,10 @@ import pytest
 from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
 from multivac_rsi.budget import TokenBudgetRejected
 from multivac_rsi.compute.lease import LeaseSpec, Role
-from multivac_rsi.driver_requests import BudgetedDriverRequests
+from multivac_rsi.driver_requests import BudgetedDriverRequests, DriverClientDisconnected
 from multivac_rsi.driver_service import (register_driver_service, DriverServiceGuard,
-                                         DriverServiceUnavailable)
+                                         DriverServiceUnavailable, DriverServiceBusy,
+                                         CLIENT_IDLE_BOUND_S, DEFAULT_QUEUE_WAIT_S)
 
 #: Long enough that a thread that is waiting for something that will never
 #: come is reported as that, rather than as a flake on a loaded machine.
@@ -379,6 +380,137 @@ def test_the_declared_limit_reaches_the_binding_and_is_bounded(gpu_host):
                                     base_url=driver.base_url, model=driver.model,
                                     max_concurrent_requests=bad)
     assert not [name for name in bindings if name.startswith('bad-v')], sorted(bindings)
+
+
+def test_a_queued_request_is_refused_once_the_wait_bound_passes(gpu_host, monkeypatch):
+    """A queue in front of the first byte is a wait the client always ends.
+
+    Measured 2026-11-26 on a run of this platform: a request waiting for a slot
+    sends no byte, and the client abandons a stream after 300 s without one. So
+    an unbounded wait here is a wait the client wins: it gives up, and the
+    request it gave up on is dispatched afterwards to a socket nobody reads and
+    charged in full -- 20 such requests in one child run. A bound below the
+    client's own turns that into an answer the client can still act on.
+    """
+    compute, lease, spec, guard = service(gpu_host, request_queue_wait_s=0.2)
+    driver = metered(gpu_host, spec, guard)
+    live = gpu_host.gateway._live[lease]
+    entered, proceed = threading.Event(), threading.Event()
+
+    def send(path, body=None):
+        entered.set()
+        assert proceed.wait(WAIT_S), 'the test never let the holder finish'
+        return dict(REPLY)
+
+    monkeypatch.setattr(driver, '_send_request', send)
+    holder, holder_errors = start(lambda: driver.forward_request(payload(1)), 'holder')
+    assert entered.wait(WAIT_S), 'the holder reached the upstream'
+    until(lambda: len(live.service_inflight) == 1, 'the holder took the slot')
+    with pytest.raises(DriverServiceBusy) as refused:
+        with guard.request():
+            pass
+    assert refused.value.retry_after_s > 0, refused.value.retry_after_s
+    # The point of refusing is that the slot is still the holder's: a waiter
+    # that was let through would be the oversubscription the limit forbids.
+    assert len(live.service_inflight) == 1, live.service_inflight
+    proceed.set()
+    holder.join(WAIT_S)
+    assert not holder_errors, holder_errors
+
+
+def test_the_wait_bound_is_declared_and_defaults_above_the_client_bound(gpu_host):
+    """The bound is declared, positive, and larger than the client's own.
+
+    Larger on purpose. The slot's docstring called this "worth a bound the
+    caller's own request timeout could give -- it is not reachable from here";
+    this is that bound, made reachable, but measurement killed the idea that
+    it should undercut the client so the client gets a refusal in time: a
+    ``Retry-After`` above the in-tree client's ``retry_max_delay_s`` ends its
+    retries on the first 429, one below it buys four attempts inside 90 s, and
+    a holder has been measured occupying a slot for 936 s. So the default is
+    for the pathological case only, the ordering is recorded rather than
+    enforced, and a value *under* the client's bound stays legal because an
+    operator may want exactly that.
+    """
+    _, lease, driver, _ = service(gpu_host, name='declared-wait-v1', request_queue_wait_s=45)
+    bindings = gpu_host._driver_service_bindings
+    assert bindings['declared-wait-v1'].request_queue_wait_s == 45
+    register_driver_service(gpu_host, name='default-wait-v1', lease_id=lease,
+                            base_url=driver.base_url, model=driver.model)
+    assert bindings['default-wait-v1'].request_queue_wait_s == DEFAULT_QUEUE_WAIT_S
+    assert DEFAULT_QUEUE_WAIT_S > CLIENT_IDLE_BOUND_S, (
+        'the default is for a holder that never settles, not for a client that is waiting')
+    # The shape is checked; the relation is not. A number is a number.
+    for index, bad in enumerate((0, -1, 'soon', None, True, float('inf'), float('nan'))):
+        with pytest.raises(ValueError, match='request_queue_wait_s'):
+            register_driver_service(gpu_host, name='bad-wait-v%d' % index, lease_id=lease,
+                                    base_url=driver.base_url, model=driver.model,
+                                    request_queue_wait_s=bad)
+    assert not [name for name in bindings if name.startswith('bad-wait-v')], sorted(bindings)
+
+
+def test_a_client_gone_before_dispatch_is_neither_sent_nor_billed(gpu_host):
+    """The slot came free after its client had already given up.
+
+    This is the shape measured on ``pkasmoke07-20261126zb``: a request waits
+    for the slot, sends no byte while it waits, its client runs out its own
+    idle bound, and the request is then dispatched anyway -- a full generation
+    written into a closed socket and charged the whole token bound. 20 of them
+    in one child run. So the question is asked once the slot is held and
+    before anything is reserved, and the answer "gone" ends the request there.
+    """
+    requests = BudgetedDriverRequests(gpu_host.budget, purpose='agent')
+    reached = []
+
+    def send():
+        reached.append(True)
+        yield b'data: [DONE]\n\n'
+
+    stream = requests.execute_stream(operation='/v1/chat/completions', payload=payload(7),
+                                     token_bound=64, send=send, protocol='chat_completions',
+                                     client_live=lambda: False)
+    with pytest.raises(DriverClientDisconnected):
+        next(stream)
+    assert reached == [], 'the upstream must not be asked for a reply nobody will read'
+    rows = [entry.data for entry in gpu_host.budget.ledger
+            if isinstance(entry.data, dict) and entry.data.get('request_budget') == 'v1']
+    assert rows == [], 'nothing may be reserved or billed for a client that is gone: %r' % (rows,)
+
+
+def test_a_client_gone_before_a_non_streaming_request_is_also_not_billed(gpu_host):
+    """The same for the non-streaming path, which judges and evaluators use."""
+    requests = BudgetedDriverRequests(gpu_host.budget, purpose='agent')
+    reached = []
+
+    def send():
+        reached.append(True)
+        return dict(REPLY)
+
+    with pytest.raises(DriverClientDisconnected):
+        requests.execute(operation='/v1/chat/completions', payload=payload(8), token_bound=64,
+                         send=send, usage=lambda response: 2, client_live=lambda: False)
+    assert reached == []
+    rows = [entry.data for entry in gpu_host.budget.ledger
+            if isinstance(entry.data, dict) and entry.data.get('request_budget') == 'v1']
+    assert rows == [], rows
+
+
+def test_a_live_client_changes_nothing(gpu_host):
+    """The inverse, so the check cannot be satisfied by refusing everything."""
+    requests = BudgetedDriverRequests(gpu_host.budget, purpose='agent')
+    event = {'id': 'response', 'choices': [], 'usage': dict(REPLY['usage'])}
+
+    def send():
+        yield ('data: ' + json.dumps(event) + '\n\n').encode()
+        yield b'data: [DONE]\n\n'
+
+    chunks = list(requests.execute_stream(operation='/v1/chat/completions', payload=payload(9),
+                                          token_bound=64, send=send, protocol='chat_completions',
+                                          client_live=lambda: True))
+    assert chunks, 'a live client gets its stream'
+    states = [entry.data['state'] for entry in gpu_host.budget.ledger
+              if isinstance(entry.data, dict) and entry.data.get('request_budget') == 'v1']
+    assert states[0] == 'reserved' and states[-1] == 'settled', states
 
 
 def test_concurrent_reservations_do_not_oversubscribe(gpu_host):
@@ -752,3 +884,56 @@ def test_the_wall_deferral_does_not_need_its_caller_to_hold_the_lease_lock(gpu_h
         second.join(WAIT_S)
     assert not errors, errors
     assert not second_errors, second_errors
+def test_a_request_waiting_for_a_slot_holds_no_tokens(gpu_host, monkeypatch):
+    """Measured: the queue in front of a service costs latency, not budget.
+
+    ``DriverServiceBinding.request`` is entered from
+    ``OpenAICompatibleDriver._request_context``, which all three metered call
+    sites wrap *around* ``BudgetedDriverRequests.execute`` -- and ``execute``
+    itself takes the same-payload gate (``driver_requests.py``) before
+    ``_execute_once`` reserves. So both of the platform's own waits sit in
+    front of ``reserve_tokens``: a queued request has reserved nothing, and a
+    refusal issued from either of them cannot leave a bound held. The full
+    bound an abandoned request is charged comes from ``send()`` raising, which
+    is the upstream's failure and settles ``uncertain``.
+
+    This clause is the measurement rather than the reading, because the
+    opposite reading -- that a queued request is charged while it waits -- is
+    what a 0-token settlement for self-refusal would have been built to fix.
+    """
+    _, _, spec, guard = service(gpu_host, max_concurrent_requests=1)
+    driver = metered(gpu_host, spec, guard)
+    bound = 64  # ``metered``'s request_token_bound, named here as the unit.
+    inside, release, entered = threading.Event(), threading.Event(), []
+
+    def send(path, body=None):
+        entered.append(body)
+        inside.set()
+        assert release.wait(WAIT_S), 'the holding request was never released'
+        return dict(REPLY)
+
+    monkeypatch.setattr(driver, '_send_request', send)
+    holder, holder_errors = start(lambda: driver.forward_request(payload(1)), 'holder')
+    assert inside.wait(WAIT_S), 'the first request never reached the upstream'
+    queued, queued_errors = start(lambda: driver.forward_request(payload(2)), 'queued')
+    try:
+        # The only wait between ``forward_request`` and ``send`` is the
+        # binding's, so a second request that has not entered ``send`` is at
+        # the slot. Read the budget repeatedly while it is there.
+        held = []
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            assert len(entered) == 1, 'the second request was admitted while the slot was taken'
+            held.append(gpu_host.budget._held_tokens())
+            time.sleep(0.05)
+        assert queued.is_alive(), 'the queued request neither ran nor waited'
+        assert set(held) == {bound}, (
+            'a queued request holds tokens of its own: one bound is %d and the budget held %r'
+            % (bound, sorted(set(held))))
+    finally:
+        release.set()
+        holder.join(WAIT_S)
+        queued.join(WAIT_S)
+    assert not holder_errors and not queued_errors, (holder_errors, queued_errors)
+    assert len(entered) == 2, entered
+    assert gpu_host.budget._held_tokens() == 0, 'both requests settled, so nothing stays held'

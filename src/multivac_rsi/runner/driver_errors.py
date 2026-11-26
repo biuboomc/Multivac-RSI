@@ -5,7 +5,7 @@ from collections.abc import Mapping
 
 _KINDS={'budget_exhausted':'budget_exhausted','usage_unresolved':'driver_usage_unresolved',
     'driver_service_unavailable':'driver_service_unavailable','request_already_sent':'driver_request_already_sent',
-    'driver_upstream_failed':'driver_upstream_failed'}
+    'driver_upstream_failed':'driver_upstream_failed','driver_service_busy':'driver_service_busy'}
 
 
 # SDK error codes that may wrap a proxy response: pi-ai maps HTTP 400 to
@@ -44,12 +44,12 @@ def proxy_error_kind(failure, scope_id, codes=PI_AI_CODES):
         error=value if value.get('type')=='platform_driver_error' else value.get('error')
         if not isinstance(error,dict) or error.get('type')!='platform_driver_error' or error.get('scope_id')!=scope_id:continue
         code=error.get('code')
-        if code in {'budget_exhausted','usage_unresolved','driver_service_unavailable','request_already_sent',
-                    'driver_upstream_failed'}:found.append(code)
+        # One table, read twice. It used to be written out three times -- here,
+        # below, and in ``_KINDS`` -- so a new code could be added to one and
+        # silently classified as nothing by the others.
+        if code in _KINDS:found.append(code)
     if len(found)!=1:return None
-    return {'budget_exhausted':'budget_exhausted','usage_unresolved':'driver_usage_unresolved',
-        'driver_service_unavailable':'driver_service_unavailable','request_already_sent':'driver_request_already_sent',
-        'driver_upstream_failed':'driver_upstream_failed'}[found[0]]
+    return _KINDS[found[0]]
 
 
 def proxy_error_kind_from_text(text, scope_id):

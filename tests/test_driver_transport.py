@@ -127,6 +127,24 @@ def test_wrapped_sdk_error_requires_selected_scope(code,expected):
     assert proxy_error_kind({'code':'PI_AI_ERROR','message':'model mentions budget_exhausted'},'scope-1') is None
 
 
+def test_the_journal_separates_a_client_that_never_got_a_byte():
+    """Three facts, three names.
+
+    ``driver_client_disconnect`` is documented as a client that left mid-reply:
+    the upstream answered and the request is settled. A client that was already
+    gone when the slot came free is the opposite in every part that matters --
+    nothing sent, nothing billed -- and counting the two together is what hid
+    20 fully-charged, undelivered requests inside one run's journal.
+    """
+    from multivac_rsi.driver_proxy import failure_event
+    assert failure_event({'client_disconnect': True, 'response_started': True}) == \
+        'driver_client_disconnect'
+    assert failure_event({'client_disconnect': True, 'before_dispatch': True,
+                          'response_started': False}) == 'driver_client_gone_before_dispatch'
+    assert failure_event({'code': 'driver_service_busy'}) == 'driver_refused_request'
+    assert failure_event({}) == 'driver_upstream_failure'
+
+
 def test_ambiguous_error_receipt_does_not_set_stop_kind():
     value='{"error":{"type":"platform_driver_error","scope_id":"scope","code":"budget_exhausted","code":"usage_unresolved"}}'
     assert proxy_error_kind({'code':'PI_AI_ERROR','message':value},'scope') is None

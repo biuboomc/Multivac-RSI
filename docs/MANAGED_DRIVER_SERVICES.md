@@ -287,7 +287,33 @@ examples that carry a `driver_service` block, 16 are `managed-vllm` and pin no
 takes effect without touching a second file — but the example above does pin
 `--max-num-seqs`, and a configuration copied from it would keep its server
 serial whatever this key says. Read your own `server_args` before you conclude
-that a raised limit did nothing. `python` is the interpreter inside the image the platform uses
+that a raised limit did nothing.
+
+`request_queue_wait_s` is how long a request may wait for one of those slots
+before it is refused, and it defaults to 600 s. A request that is waiting has
+sent nothing and reserved nothing: the wait is in front of both the token
+reservation and the upstream call, so a queued request costs time and no
+tokens. When the bound passes, the service answers `429
+driver_service_busy` with a `Retry-After` — deliberately not `409`, because the
+service is working and the same request a little later is likely to be
+answered.
+
+**A 429 at the bound is not a promise that the request will be retried.**
+Whether it comes back at all is the client's own policy, and the clients differ:
+the in-tree driver retries four times with a capped delay and gives up when a
+`Retry-After` exceeds that cap, while a harness client has its own list of
+retryable statuses and its own attempt count. On the shared-file bridge there is
+no `Retry-After` at all — that envelope carries a status and a code and has no
+headers — so there the wait between attempts is entirely the consumer's.
+Treat the refusal as a request that was *not served*, and size
+`max_concurrent_requests` so that reaching the bound is rare, rather than
+relying on a retry to repair it.
+
+The four numbers a serving actually ran under — `max_concurrent_requests`,
+`request_queue_wait_s`, and the client's `retry_attempts` and
+`retry_max_delay_s` — are written into the service receipt as `service_limits`,
+so what a finished run was configured with does not have to be re-derived from
+"the default, and nothing overrode it". `python` is the interpreter inside the image the platform uses
 for its *own* probes (the process-identity observer and the bound probe); an
 implementation may or may not also start its server with it.
 

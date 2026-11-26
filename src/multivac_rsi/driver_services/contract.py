@@ -269,7 +269,7 @@ class ManagedModelService:
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
                  environment=None, adapter_source=None, adapter_serving='native',
                  native_adapter_unsupported_architectures=(), base_revision=None,
-                 max_concurrent_requests=1):
+                 max_concurrent_requests=1, request_queue_wait_s=None):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         self.image = assert_image_digest_pinned(image)
         self.model_source = Path(model_source)
@@ -321,6 +321,11 @@ class ManagedModelService:
         if type(max_concurrent_requests) is not int or not 1<=max_concurrent_requests<=64:
             raise ValueError('max_concurrent_requests must be an integer from 1 to 64')
         self.max_concurrent_requests = max_concurrent_requests
+        # ``None`` means "whatever the registry's default is", so a
+        # configuration that says nothing keeps one default and not two.
+        from multivac_rsi.driver_service import DEFAULT_QUEUE_WAIT_S, _validated_queue_wait
+        self.request_queue_wait_s = _validated_queue_wait(
+            DEFAULT_QUEUE_WAIT_S if request_queue_wait_s is None else request_queue_wait_s)
         # A serving library that runs on CPU asks for no accelerator, so this is
         # a count and not a flag; it is the only resource that may be zero.
         if type(gpu) is not int or gpu < 0:
@@ -668,7 +673,8 @@ class ManagedModelService:
         # it, so this binds or re-arms by what the registry already holds rather
         # than by which serving this is.
         binding=bind_driver_service(host,name=SERVICE_BINDING,lease_id=self.lease,base_url=endpoint,model=driver.model,identity_observer=observer,
-            max_concurrent_requests=self.max_concurrent_requests)
+            max_concurrent_requests=self.max_concurrent_requests,
+            request_queue_wait_s=self.request_queue_wait_s)
         if binding.process_identity!=identity_before:
             raise RuntimeError('Driver identity changed before binding')
         # One assignment, because the digest is computed over the profile: an
@@ -729,6 +735,19 @@ class ManagedModelService:
             'max_model_len':self.context,'single_sequence_prompt_limit_verified':True,'completion_limit_verified':True,
             'reasoning_text_replay_verified':True,'reasoning_alias_text_replay_verified':True,
             'input_modalities':modalities,**({'tool_call_round_trip_verified':True} if tool_round_trip else {})}
+        # The limits this serving really ran under. Afterwards they could only
+        # be inferred from "the source default, and no override in the
+        # configuration", which is what reading one smoke's concurrency came
+        # down to -- the effective value appeared in no receipt at all. The
+        # client's two numbers are here as well, because what a queue refusal
+        # can buy is ``retry_attempts * min(retry_max_delay_s, Retry-After)``:
+        # the server's own bound says nothing on its own about whether a
+        # refusal reaches anybody, and the relation between the four is the
+        # fact a reader needs.
+        manifest['service_limits']={'max_concurrent_requests':self.max_concurrent_requests,
+            'request_queue_wait_s':self.request_queue_wait_s,
+            'client_retry_attempts':driver.retry_attempts,
+            'client_retry_max_delay_s':driver.retry_max_delay_s}
         if self.servings>1:
             manifest['serving']=self.servings
         if self.adapter_source is not None:

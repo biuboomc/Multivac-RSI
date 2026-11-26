@@ -693,7 +693,7 @@ class OpenAICompatibleDriver:
         return headers
 
     def forward_request(self, payload: bytes, *, request_id: str | None = None,
-                        client: str | None = None) -> Mapping[str, object]:
+                        client: str | None = None, client_live=None) -> Mapping[str, object]:
         """Host transport for an already serialized non-streaming request."""
         if self._request_budget is None:
             raise ValueError('forwarded driver requests require request-budget admission')
@@ -716,7 +716,7 @@ class OpenAICompatibleDriver:
             return self._request_budget.execute(operation=path, payload=payload,
                 token_bound=self._request_token_bound(path, payload), send=lambda: self._send_request(path, payload),
                 usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol),
-                reply=self._reply_facts, request_id=request_id, client=client)
+                reply=self._reply_facts, request_id=request_id, client=client, client_live=client_live)
 
     def _prepared(self, payload: bytes) -> bytes:
         """The request as the bound transport sends it; it may add the declared output allowance."""
@@ -754,7 +754,7 @@ class OpenAICompatibleDriver:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=constant)
 
     def stream_request(self, payload: bytes, *, reject_unresolved: bool = False,
-                       request_id: str | None = None, client: str | None = None):
+                       request_id: str | None = None, client: str | None = None, client_live=None):
         """Host transport for already serialized SSE requests.
 
         Requires the metered transport configuration. Streaming usage lives in
@@ -784,7 +784,7 @@ class OpenAICompatibleDriver:
                 yield from self._request_budget.execute_stream(operation=path,payload=payload,
                     token_bound=self._request_token_bound(path,payload),protocol=self.spec.api_protocol,
                     send=lambda:self._send_stream_request(path,payload),reject_unresolved=reject_unresolved,
-                    request_id=request_id,client=client)
+                    request_id=request_id,client=client,client_live=client_live)
         return guarded_stream()
 
     def _send_stream_request(self, path: str, payload: bytes):

@@ -36,8 +36,8 @@ from typing import Callable
 from uuid import uuid4
 
 from multivac_rsi.budget import TokenBudgetRejected, TokenUsageUnresolved
-from multivac_rsi.driver_requests import DriverRequestAlreadySent, DriverUsageUnavailable
-from multivac_rsi.driver_service import DriverServiceUnavailable
+from multivac_rsi.driver_requests import DriverUsageUnavailable
+from multivac_rsi.driver_service import DriverServiceBusy, DriverServiceUnavailable
 
 
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}\Z")
@@ -576,6 +576,14 @@ class SharedFileDriverBridge:
         shape = None
         try:
             envelope = _json_object(self._safe_file(claimed, limit=_MAX_ENVELOPE_BYTES))
+            # This key set is closed, and no key in it is a request identity.
+            # So every call below reaches ``BudgetedDriverRequests`` without
+            # one and is given a fresh one, and the duplicate-dispatch refusal
+            # has no cause on this path -- which is why there is no
+            # ``DriverRequestAlreadySent`` branch further down. The TCP proxy
+            # is the path that does have a cause for it: it derives a logical
+            # identity from a configured header
+            # (``driver_proxy.py``, ``tests/test_driver_logical_identity.py``).
             if set(envelope) != {"authorization", "path", "body_b64"}:
                 raise ValueError("unsupported bridge envelope")
             authorization, path, encoded = envelope["authorization"], envelope["path"], envelope["body_b64"]
@@ -632,10 +640,22 @@ class SharedFileDriverBridge:
             result = self._error(402, "budget_exhausted")
         except TokenUsageUnresolved:
             result = self._error(400, "usage_unresolved")
+        except DriverServiceBusy:
+            # The refusal the TCP proxy answers 429 to. It comes from the same
+            # guard as ``DriverServiceUnavailable`` just below, which this
+            # bridge has always answered -- so the guard is in play here, and
+            # until this branch existed the Host's own "every slot is taken"
+            # left as 502 ``driver_upstream_failed``: the provider's fault by
+            # the look of it, with the one condition that says to raise
+            # ``max_concurrent_requests`` hidden inside it.
+            #
+            # There is no ``Retry-After`` here. The envelope carries a status
+            # and a code and has no headers of its own, so when to come back is
+            # the consumer's own policy; the proxy, which has headers, sends
+            # the hint.
+            result = self._error(429, "driver_service_busy")
         except DriverServiceUnavailable:
             result = self._error(409, "driver_service_unavailable")
-        except DriverRequestAlreadySent:
-            result = self._error(409, "request_already_sent")
         except (ValueError, DriverUsageUnavailable) as failure:
             if self.on_rejection is not None:
                 with suppress(Exception):

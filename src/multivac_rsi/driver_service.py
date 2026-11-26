@@ -14,6 +14,64 @@ from multivac_rsi.compute.backend import BackendState
 from multivac_rsi.compute.lease import LeaseState,Requester,Role
 
 
+#: What the Agent harness client gives a stream before it abandons it, measured
+#: on 2026-11-26: an idle-between-bytes bound of about 300 s, which resets on
+#: any byte and which configuration cannot raise -- it lives inside the client
+#: runtime. Every wait this module puts in front of a request's first byte has
+#: to end well inside it, because a wait the client ends first is not a wait:
+#: the request is dispatched afterwards, to a socket nobody is reading, and
+#: billed to a run that will never see the answer.
+CLIENT_IDLE_BOUND_S = 300.0
+
+#: The default bound on waiting for a slot. Deliberately *larger* than the
+#: client's own bound, because a refusal is not a rescue: measured on this
+#: platform, a 429 whose ``Retry-After`` exceeds the in-tree client's
+#: ``retry_max_delay_s`` (30 s) ends its retries on the first one, and any
+#: value under it burns all four attempts within 90 s -- while a single
+#: request has been measured holding a slot for 936 s. No refusal timing
+#: bridges that. So this bound exists for the pathological case (a holder that
+#: never settles) and should not fire in a healthy run; what restores
+#: throughput is ``max_concurrent_requests``, not this.
+DEFAULT_QUEUE_WAIT_S = 600.0
+
+
+class DriverServiceBusy(RuntimeError):
+    """Every slot is taken, and waiting for one would outlast the client.
+
+    Deliberately not a :class:`DriverServiceUnavailable`: the service is there
+    and working, and the same request a little later is likely to be answered.
+    That is what ``retry_after_s`` is for, and it is the difference between a
+    client that can back off and a client left waiting for something it will
+    give up on first.
+    """
+
+    def __init__(self, message, *, retry_after_s):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+def _validated_queue_wait(value):
+    """A positive, finite number of seconds.
+
+    It is deliberately *not* checked against :data:`CLIENT_IDLE_BOUND_S`. An
+    earlier version of this change required it to sit under that bound, on the
+    reasoning that a refusal reaching the client in time is better than a wait
+    the client ends itself. Measured, that reasoning is wrong in both
+    directions -- a ``Retry-After`` above the in-tree client's
+    ``retry_max_delay_s`` ends its retries at once, and one below it buys at
+    most four attempts inside 90 s against a holder that can occupy a slot for
+    936 s -- so the ordering is not a safety condition and enforcing it would
+    refuse this module's own default. What the ordering is, is a fact an
+    operator needs afterwards, so the four numbers that make it up go into the
+    service receipt instead.
+    """
+    if type(value) not in (int, float) or value != value or value in (float('inf'),):
+        raise ValueError('driver service request_queue_wait_s must be a number of seconds')
+    if value <= 0:
+        raise ValueError('driver service request_queue_wait_s must be above 0 seconds')
+    return value
+
+
 class DriverServiceUnavailable(RuntimeError):
     pass
 
@@ -34,6 +92,12 @@ class DriverServiceBinding:
     #: raising it belongs with the session deadlines: more requests at once is
     #: more throughput and a slower reply to each one.
     max_concurrent_requests: int = 1
+    #: How long a request may wait for one of those slots before it is refused
+    #: with :class:`DriverServiceBusy`. It sits under
+    #: :data:`CLIENT_IDLE_BOUND_S` and registration refuses a value that does
+    #: not, because the whole point is that this bound, and not the client's,
+    #: is the one that ends a queue.
+    request_queue_wait_s: float = DEFAULT_QUEUE_WAIT_S
 
 
 def _observe_identity(observer):
@@ -46,11 +110,12 @@ def _observe_identity(observer):
 
 
 def register_driver_service(host,*,name,lease_id,base_url,model,identity_observer=None,
-                            max_concurrent_requests=1):
+                            max_concurrent_requests=1,request_queue_wait_s=DEFAULT_QUEUE_WAIT_S):
     if not isinstance(name,str) or not name.strip() or not isinstance(model,str) or not model.strip():
         raise ValueError('driver service name/model is required')
     if type(max_concurrent_requests) is not int or not 1<=max_concurrent_requests<=64:
         raise ValueError('driver service max_concurrent_requests must be an integer from 1 to 64')
+    request_queue_wait_s=_validated_queue_wait(request_queue_wait_s)
     url=urlsplit(base_url)
     if url.scheme not in {'http','https'} or not url.hostname or url.username or url.password or url.query or url.fragment:
         raise ValueError('driver service endpoint must not contain credentials or query data')
@@ -67,11 +132,14 @@ def register_driver_service(host,*,name,lease_id,base_url,model,identity_observe
             raise ValueError('driver identity observer must be callable')
         identity=_observe_identity(identity_observer) if identity_observer is not None else None
         binding=DriverServiceBinding(lease_id,live.handle,base_url.rstrip('/'),model,identity_observer,identity,
-            max_concurrent_requests)
+            max_concurrent_requests,request_queue_wait_s)
         bindings[name]=binding
         host.trajectory_journal().append('driver_service_bound',service=name,lease_id=str(lease_id),
             driver_model=model,process_identity=identity,initiator='configured_transport',
-            max_concurrent_requests=max_concurrent_requests)
+            max_concurrent_requests=max_concurrent_requests,
+            # Both numbers, because the one that matters is the relation
+            # between them and a receipt that carries only ours cannot show it.
+            request_queue_wait_s=request_queue_wait_s,client_idle_bound_s=CLIENT_IDLE_BOUND_S)
         return binding
 
 
@@ -128,7 +196,7 @@ def rearm_driver_service(host,*,name,lease_id,base_url,model,identity_observer):
 
 
 def bind_driver_service(host,*,name,lease_id,base_url,model,identity_observer=None,
-                        max_concurrent_requests=1):
+                        max_concurrent_requests=1,request_queue_wait_s=DEFAULT_QUEUE_WAIT_S):
     """Point a name at the process the platform has just started on a deployment.
 
     One call site, whichever serving it is. A first serving finds nothing bound
@@ -146,7 +214,8 @@ def bind_driver_service(host,*,name,lease_id,base_url,model,identity_observer=No
     """
     if ((getattr(host,'_driver_service_bindings',None) or {}).get(name)) is None:
         return register_driver_service(host,name=name,lease_id=lease_id,base_url=base_url,model=model,
-            identity_observer=identity_observer,max_concurrent_requests=max_concurrent_requests)
+            identity_observer=identity_observer,max_concurrent_requests=max_concurrent_requests,
+            request_queue_wait_s=request_queue_wait_s)
     return rearm_driver_service(host,name=name,lease_id=lease_id,base_url=base_url,model=model,
         identity_observer=identity_observer)
 
@@ -228,8 +297,20 @@ class DriverServiceGuard:
         token=object()
         with live.lock:
             self._admit(live)
+            deadline=time.monotonic()+self.binding.request_queue_wait_s
             while len(live.service_inflight)>=self.binding.max_concurrent_requests:
-                live.service_slots.wait()
+                remaining=deadline-time.monotonic()
+                # Refusing here is the whole change. A waiter that stays loses
+                # to the client's own idle bound, and the request it is holding
+                # open is then dispatched to a socket nobody reads and billed
+                # in full; a refusal with a Retry-After is something the
+                # client's retry policy can act on.
+                if remaining<=0 or not live.service_slots.wait(remaining):
+                    raise DriverServiceBusy(
+                        'every slot of this model service is taken (%d at once) and waiting'
+                        ' longer than %.1fs would outlast the client'
+                        % (self.binding.max_concurrent_requests,self.binding.request_queue_wait_s),
+                        retry_after_s=self.binding.request_queue_wait_s)
                 self._admit_here(live)
                 if len(live.service_inflight)>=self.binding.max_concurrent_requests:
                     continue

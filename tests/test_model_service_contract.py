@@ -81,7 +81,17 @@ def test_the_contract_surface_names_no_serving_library():
                           'adapter_serving', 'native_adapter_unsupported_architectures',
                           # Recorded, never computed here: a base model is
                           # named by its publisher's revision.
-                          'base_revision'}
+                          'base_revision',
+                          # How long a caller may wait for one of those slots.
+                          # It belongs beside the limit for the same reason the
+                          # limit does: a queue is a property of the endpoint
+                          # this contract fixes, not of any library's
+                          # scheduler, and no serving library has a flag for
+                          # "refuse the caller instead of making it wait".
+                          # What decides the value is on the other side
+                          # entirely -- the client's own idle bound -- which is
+                          # why it is declared here and not inferred.
+                          'request_queue_wait_s'}
 
 
 def test_the_contract_is_abstract_about_the_parts_that_are_the_library_s():
@@ -595,6 +605,39 @@ def test_the_contract_trains_nothing_evaluates_nothing_and_selects_no_candidate(
     # (``self_iteration.attach_driver``) is what compares that against the
     # generation the run already declared.
     assert service.served_model()['weight_dir'] == str(weights)
+
+
+def test_the_receipt_records_the_limits_the_serving_ran_under(tmp_path, monkeypatch):
+    """What the run could not answer afterwards: how many slots did it have?
+
+    The effective ``max_concurrent_requests`` appeared in no receipt --
+    ``control/managed_driver.json``, ``run_config.json``,
+    ``served_driver.json`` and ``control/driver_service/*`` all lacked it --
+    so reading one smoke's concurrency came down to "the source default is 1
+    and the configuration overrode nothing". That is an inference about code,
+    offered in place of a measurement of a run.
+
+    The client's two retry numbers are here too, because a queue refusal is
+    only worth what the client will do with it: the longest wait one can buy
+    is ``retry_attempts * min(retry_max_delay_s, Retry-After)``, so the
+    server's bound alone cannot say whether a refusal reaches anyone. The four
+    together can, and no single owner holds them.
+    """
+    weights = tmp_path/'weights'; weights.mkdir()
+    service = Example(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
+                      context=4096, output_allowance=256, ttl_s=900, gpu=0, cpu=2, mem_gb=8,
+                      ready_timeout_s=30, port=8111, environment={},
+                      max_concurrent_requests=4, request_queue_wait_s=90)
+    driver = AgentDriverSpec(kind='local_serve', base_url='http://pending/v1', model='served',
+                             retry_attempts=3, retry_max_delay_s=25.0)
+    host, _calls = _doubles(monkeypatch, tmp_path, service, driver)
+    (tmp_path/'control').mkdir()
+    result = service.prepare(host, driver)
+    receipt = json.loads(Path(result['bounds_options']['receipt']).read_text())
+    assert receipt['service_limits'] == {'max_concurrent_requests': 4,
+                                         'request_queue_wait_s': 90,
+                                         'client_retry_attempts': 3,
+                                         'client_retry_max_delay_s': 25.0}
 
 
 def test_a_vision_driver_is_proved_on_the_running_server_before_the_receipt_admits_images(tmp_path, monkeypatch):

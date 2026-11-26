@@ -9,6 +9,8 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+import select
+import socket
 import hashlib
 import re
 from urllib.parse import urlsplit
@@ -19,7 +21,7 @@ from threading import Thread
 
 from multivac_rsi.budget import TokenBudgetRejected,TokenUsageUnresolved
 from multivac_rsi.driver_requests import DriverClientDisconnected,DriverRequestAlreadySent,DriverUsageUnavailable
-from multivac_rsi.driver_service import DriverServiceUnavailable
+from multivac_rsi.driver_service import DriverServiceBusy, DriverServiceUnavailable
 
 
 def failure_event(fields):
@@ -33,8 +35,22 @@ def failure_event(fields):
     failure with ``response_started`` true, indistinguishable from the provider
     dropping the stream.
     """
-    if fields.get('client_disconnect'):return 'driver_client_disconnect'
+    if fields.get('client_disconnect'):
+        # Two different facts used to share one word. A client that left
+        # mid-reply is the case above: the upstream answered and the request is
+        # settled. A client that was already gone when the service slot came
+        # free is not that at all -- nothing was reserved, nothing was sent and
+        # nothing is billed -- and it is the one a reader checking card-hours
+        # or token spend needs to be able to count on its own.
+        return ('driver_client_gone_before_dispatch' if fields.get('before_dispatch')
+                else 'driver_client_disconnect')
     return 'driver_refused_request' if fields.get('code') else 'driver_upstream_failure'
+
+
+#: How long one write to this proxy's own client may take before the client is
+#: treated as gone. A client that is reading takes milliseconds; this is slack
+#: for a loaded host, not for a client that has stopped reading.
+CLIENT_WRITE_BOUND_S = 60.0
 
 
 class _ClientGone(Exception):
@@ -204,11 +220,28 @@ class DriverStreamProxy:
             def authorized(self):
                 supplied=self.headers.get('Authorization','')
                 return hmac.compare_digest(supplied.encode(),('Bearer '+owner.api_key).encode())
-            def reply(self,status,value):
+            def reply(self,status,value,extra_headers=()):
                 raw=json.dumps(value).encode()
                 self.send_response(status);self.send_header('Content-Type','application/json')
                 self.send_header('Content-Length',str(len(raw)));self.send_header('Connection','close')
+                for header,header_value in extra_headers:self.send_header(header,header_value)
                 self.end_headers();self.wfile.write(raw);self.close_connection=True
+            def client_live(self):
+                """Is the client that asked for this request still there?
+
+                Asked once the service slot is held and before anything is
+                reserved or sent upstream. ``select`` and a peek, never
+                ``send(b'')``: a zero-length send does not raise on a closed
+                peer, so a check written that way cannot detect anything. A
+                socket with nothing to read is a live client waiting for its
+                answer; a readable socket that yields no byte is a closed one.
+                """
+                try:
+                    ready,_,_=select.select([self.connection],[],[],0)
+                    if not ready:return True
+                    return bool(self.connection.recv(1,socket.MSG_PEEK))
+                except (OSError,ValueError):
+                    return False
             def stream_chunk(self,value):
                 """Write one HTTP/1.1 chunk without buffering an SSE response."""
                 self.wfile.write(format(len(value),'X').encode('ascii')+b'\r\n')
@@ -218,11 +251,11 @@ class DriverStreamProxy:
             def end_stream(self):
                 self.wfile.write(b'0\r\n\r\n')
                 self.wfile.flush()
-            def error(self,status,code):
+            def error(self,status,code,extra_headers=()):
                 # Some clients surface only the message text; it carries the
                 # scope so their harness can still classify the failure.
                 self.reply(status,{'error':{'type':'platform_driver_error','code':code,
-                    'message':f'{code} scope={owner.scope_id}','scope_id':owner.scope_id}})
+                    'message':f'{code} scope={owner.scope_id}','scope_id':owner.scope_id}},extra_headers)
             def refused(self,failure,code,started):
                 """Record a refusal this proxy decided, where an operator can read it.
 
@@ -288,6 +321,13 @@ class DriverStreamProxy:
                         # frame before closing, so unread body bytes cannot
                         # reset the connection and hide the rejection response.
                         self.error(400,'invalid_request_identity');return
+                    # From here on this socket is only written to. The timeout
+                    # set in setup() is the upstream request timeout (7200 s in
+                    # the shipped configuration), which as a bound on *writing*
+                    # means a client that stopped reading can hold this
+                    # request -- and with it the service's slot -- for hours. A
+                    # live client reads a chunk in milliseconds.
+                    self.connection.settimeout(CLIENT_WRITE_BOUND_S)
                     payload,edits=_unsigned_thinking_edit(owner.driver,payload)
                     for record in edits:self.edited(record)
                     kwargs={'reject_unresolved':True}
@@ -301,12 +341,12 @@ class DriverStreamProxy:
                         # only the response framing differs.
                         kwargs.pop('reject_unresolved')
                         payload=_normalize_nonstream_output_limit(owner.driver,payload)
-                        result=owner.driver.forward_request(payload,client=self.client_tag,**kwargs)
+                        result=owner.driver.forward_request(payload,client=self.client_tag,client_live=self.client_live,**kwargs)
                         started=True
                         try:self.reply(200,dict(result))
                         except OSError as gone:raise _ClientGone(gone) from gone
                         return
-                    stream=owner.driver.stream_request(payload,client=self.client_tag,**kwargs)
+                    stream=owner.driver.stream_request(payload,client=self.client_tag,client_live=self.client_live,**kwargs)
                     first=next(stream)  # Admission/dispatch precede successful headers.
                     try:
                         self.send_response(200);self.send_header('Content-Type','text/event-stream')
@@ -336,11 +376,28 @@ class DriverStreamProxy:
                         try:owner.on_failure(error_type=type(gone.error).__name__,client_disconnect=True,
                                              response_started=started)
                         except Exception:pass
+                except DriverClientDisconnected as gone:
+                    # Nothing was reserved, nothing was sent and nothing is
+                    # billed; there is also nobody left to answer, so no reply
+                    # is attempted. The journal is the only record this leaves,
+                    # which is why it gets a name of its own.
+                    if owner.on_failure is not None:
+                        try:owner.on_failure(error_type=type(gone).__name__,client_disconnect=True,
+                                             before_dispatch=True,response_started=started)
+                        except Exception:pass
                 except TokenBudgetRejected:
                     if not started:self.error(402,'budget_exhausted')
                 except TokenUsageUnresolved as failure:
                     self.refused(failure,'usage_unresolved',started)
                     if not started:self.error(400,'usage_unresolved')
+                except DriverServiceBusy as failure:
+                    # 429, not 409: the service is working and the same request
+                    # a little later is likely to be answered. RATE_LIMIT is in
+                    # the client's own retry list, and Retry-After keeps the
+                    # retry from arriving straight back into a full queue.
+                    self.refused(failure,'driver_service_busy',started)
+                    if not started:self.error(429,'driver_service_busy',
+                        (('Retry-After',str(max(1,int(failure.retry_after_s)))),))
                 except DriverServiceUnavailable as failure:
                     self.refused(failure,'driver_service_unavailable',started)
                     if not started:self.error(409,'driver_service_unavailable')

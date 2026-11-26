@@ -20,6 +20,7 @@ from uuid import uuid4
 import pytest
 
 from multivac_rsi import driver_file_bridge as bridge_module
+from multivac_rsi.driver_service import DriverServiceBusy
 
 #: Every limit on, as a task that wants them gets them.
 ALL = dict(bridge_module.BRIDGE_LIMIT_DEFAULTS)
@@ -633,3 +634,65 @@ def test_an_endpoint_asks_for_no_limits_by_default(tmp_path, monkeypatch):
         assert stat.S_IMODE(root.stat().st_mode) == 0o777
     assert [key for key in made[0] if key.startswith("max_") or key == "response_ttl_s"] == []
     assert events == []
+def test_a_full_service_is_a_refusal_with_its_own_name_not_an_upstream_failure(tmp_path):
+    """A capacity refusal reaches this path too, and used to leave as 502.
+
+    ``DriverServiceBusy`` is raised by the same guard as
+    ``DriverServiceUnavailable``, which this bridge has always answered 409 --
+    so the guard is in play on the shared-file path, and with no branch of its
+    own the Host's own "every slot is taken" was reported as 502
+    ``driver_upstream_failed``. That reads as the provider failing, and it
+    hides the one condition that says to raise ``max_concurrent_requests``.
+
+    No ``Retry-After`` travels here: the envelope is a status and a code with
+    no headers, so when to come back is the consumer's own policy.
+    """
+    class _Busy(_Driver):
+        def forward_request(self, payload):
+            self.received.append(payload)
+            raise DriverServiceBusy('driver service is at its request limit', retry_after_s=30.0)
+
+    driver = _Busy()
+    bridge, breaches = _bridge(tmp_path, driver=driver, **ALL)
+    with bridge:
+        request_id = _request(bridge)
+        assert _wait(lambda: (bridge.responses / (request_id + ".json")).exists())
+        # Read it here: closing the bridge removes the directory it lives in.
+        assert _reply(bridge, request_id) == {"status": 429, "code": "driver_service_busy",
+                                              "body_b64": ""}
+    # The refusal is the Host's own, not a breach of the consumer's limits.
+    assert breaches == [] and bridge.limit_breach is None and len(driver.received) == 1
+
+
+def test_the_bridge_envelope_carries_no_request_identity(tmp_path):
+    """The merge-time guard for a refusal this path deliberately does not have.
+
+    ``BudgetedDriverRequests.execute`` mints a fresh identity whenever the
+    caller passes none, and this bridge passes none, so
+    ``DriverRequestAlreadySent`` cannot arise here however the consumer
+    behaves: its branch was unreachable and is gone. The proxy keeps its own,
+    where a configured header does give a resend a cause
+    (``tests/test_driver_logical_identity.py``).
+
+    If an identity ever does travel in this envelope, the refusal becomes
+    reachable and the branch has to come back -- so this clause fails then and
+    says so, rather than leaving a duplicate dispatch to be answered 502.
+    """
+    source = Path(bridge_module.__file__).read_text(encoding="utf-8")
+    # The handler, not the word: the comment above the envelope check names this
+    # refusal deliberately, to say why there is no branch for it, and a search
+    # for the bare name found that explanation and called it the branch.
+    assert "except DriverRequestAlreadySent" not in source, (
+        "the bridge handles the duplicate-dispatch refusal again: if this envelope now "
+        "carries a request identity, that branch is right and this clause should pin "
+        "the new key set instead")
+    import base64
+    bridge, _ = _bridge(tmp_path, **ALL)
+    with bridge:
+        name = uuid4().hex
+        body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
+        _place(bridge.requests / (name + ".json"), json.dumps(
+            {"authorization": "Bearer scoped", "path": "/v1/chat/completions",
+             "body_b64": base64.b64encode(body).decode(), "request_id": name}).encode("utf-8"))
+        assert _wait(lambda: (bridge.responses / (name + ".json")).exists())
+        assert _reply(bridge, name)["status"] == 400, "a fourth envelope key was accepted"
