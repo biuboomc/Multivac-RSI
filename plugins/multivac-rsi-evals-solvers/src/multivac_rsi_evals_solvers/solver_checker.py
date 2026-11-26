@@ -37,7 +37,12 @@ import shutil
 _SOLVER_FIELDS = {"argv", "time_limit_s", "grace_s", "overrun_s", "setup_s", "output", "cpu", "mem_gb", "disk_gb",
                   "threads"}
 _CHECKER_FIELDS = {"argv", "timeout_s", "setup_s", "cpu", "mem_gb", "disk_gb", "threads"}
-_METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor", "aggregate"}
+_METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor", "aggregate",
+                  # A pool score is read at a stated precision and breaks its ties by a
+                  # stated rule. Both are part of what the evaluation measures, so both
+                  # belong in the frozen protocol. ``_require`` refuses any key not named
+                  # here, so a configuration carrying them does not load until they are.
+                  "decimal_places", "tie_break"}
 #: The ``task_spec.json`` ``extra`` key under which a task package declares what
 #: identifies one of its instances (:func:`fingerprint_declaration`).
 FINGERPRINT_DECLARATION = "instance_fingerprints"

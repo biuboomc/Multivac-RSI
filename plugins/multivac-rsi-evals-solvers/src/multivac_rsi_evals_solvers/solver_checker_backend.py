@@ -48,7 +48,11 @@ from multivac_rsi.monitor import payload_digest
 from multivac_rsi import outcome_classes
 
 NAME = "solver_checker"
-SCORES = ("relative_gap", "primal_gap", "ratio", "objective")
+SCORES = ("relative_gap", "primal_gap", "ratio", "objective", "lexicographic_pool")
+#: The score whose value is a property of the pool rather than of the
+#: candidate: the share of the other solutions this one is strictly better
+#: than, by the official lexicographic order over the whole load vector.
+LEXICOGRAPHIC_POOL = "lexicographic_pool"
 FEASIBLE_RATE = "feasible_rate"
 #: How a split's instance scores become the one number a target reports.
 #:
@@ -60,10 +64,20 @@ FEASIBLE_RATE = "feasible_rate"
 #: T-ASR objective read as a worst case ("the worst link's utilisation"),
 #: which is why it exists.
 #:
-#: Both are oriented the same way as the score they aggregate -- every score
-#: mode here is already "lower is better" -- so ``max`` is the worst instance
-#: under either ``metric.objective``.
-AGGREGATES = ("mean", "max")
+#: ``sum`` adds them, which is what a score already expressed as points per
+#: instance needs: ``lexicographic_pool`` gives one instance at most one point,
+#: so a twelve-instance split sums into [0, 12] -- the range the official
+#: cross-team score has.
+#:
+#: ``mean`` and ``max`` were written when every score mode here was "lower is
+#: better", and ``max`` was documented as the worst instance on that basis.
+#: That no longer holds for every mode: ``lexicographic_pool`` is
+#: higher-is-better, and none of these aggregates reads ``metric.objective``.
+#: So under a maximised score ``max`` is the *best* instance while still
+#: reading as the worst one. Nothing configured combines them and this does not
+#: refuse it; a reader choosing an aggregate has to check which way its score
+#: points.
+AGGREGATES = ("mean", "max", "sum")
 # A split of one instance also reports what was measured and what it is
 # measured against, in the problem's own unit. A gap alone reads as a ceiling
 # once it reaches zero, which is where several open-problem runs stopped.
@@ -278,7 +292,12 @@ def aggregate_scores(scores, metric) -> float:
     values = list(scores)
     if not values:
         raise SolverCheckerError("a split with no instances has no score")
-    return max(values) if aggregate_of(metric) == "max" else sum(values) / len(values)
+    how = aggregate_of(metric)
+    if how == "max":
+        return max(values)
+    if how == "sum":
+        return float(sum(values))
+    return sum(values) / len(values)
 
 
 def reported_metrics(protocol) -> tuple[dict, ...]:
@@ -303,15 +322,148 @@ def reported_metrics(protocol) -> tuple[dict, ...]:
     return (primary, *({**primary, "aggregate": "mean", **dict(item)} for item in extra))
 
 
-def instance_score(result, reference, metric):
-    """One instance's score; infeasible, missing or timed-out results get the configured penalty."""
-    penalty = float(metric["infeasible_score"])
+def expand_rle(pairs) -> tuple[float, ...]:
+    """The vector a run-length encoded one stands for.
+
+    Refused rather than shortened when it cannot be read. Lexicographic order
+    stops at the first difference, so a vector silently read short compares as
+    better than it is, and the comparison would favour exactly the solutions
+    whose encoding was damaged.
+    """
+    if isinstance(pairs, (str, bytes)) or not isinstance(pairs, (list, tuple)):
+        raise SolverCheckerError("a run-length vector is a list of [value, count] pairs")
+    out: list[float] = []
+    for item in pairs:
+        if isinstance(item, (str, bytes)) or not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise SolverCheckerError("a run-length vector is a list of [value, count] pairs")
+        value, count = item
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise SolverCheckerError("a run-length vector's values are finite numbers")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise SolverCheckerError("a run-length vector's counts are positive integers")
+        out.extend([float(value)] * count)
+    if not out:
+        raise SolverCheckerError("a run-length vector encodes at least one value")
+    return tuple(out)
+
+
+#: Enough of a metric for :func:`_is_measured` to apply the pool mode's rule,
+#: for reading pool members whose own metric is not at hand.
+_POOL_MODE = {"score": LEXICOGRAPHIC_POOL}
+
+
+def _is_measured(result, metric=None) -> bool:
+    """Whether this instance carries a measurement rather than earning the penalty.
+
+    :func:`instance_score` and :func:`instance_outcome` have to agree about
+    which instances are scored -- the constraint :func:`instance_outcome`
+    states in its own docstring -- so both read this and neither repeats it.
+
+    Under ``lexicographic_pool`` the measurement is the vector and not the
+    objective: a result carrying a finite objective but no vector has nothing
+    to rank against the pool. ``metric`` is optional because
+    ``plan_harness_backend`` asks for an outcome with the result alone, and
+    without it this is the predicate every other mode has always used.
+    """
     objective = result.get("objective")
     if (result.get("feasible") is not True or isinstance(objective, bool)
             or not isinstance(objective, (int, float)) or not math.isfinite(objective)):
+        return False
+    if metric is not None and metric.get("score") == LEXICOGRAPHIC_POOL:
+        rle = result.get("saturations_rle")
+        return isinstance(rle, (list, tuple)) and not isinstance(rle, (str, bytes)) and bool(rle)
+    return True
+
+
+def _pool_points(result, pool) -> float:
+    """The share of the pool this solution is strictly better than.
+
+    Official: a point for each member beaten, nothing for a tie, over the
+    pool's size -- so one instance contributes at most 1 and a twelve-instance
+    split sums into [0, 12]. Lower load is better, so a member this solution
+    beats is one whose vector is lexicographically greater.
+    """
+    members = tuple(pool)
+    if not members:
+        raise SolverCheckerError(
+            "a lexicographic_pool score has no pool to rank against; scoring it zero would be "
+            "indistinguishable from a solution that lost every comparison, and the baseline is "
+            "always a member")
+    mine = expand_rle(result["saturations_rle"])
+    return sum(1 for other in members if tuple(other) > mine) / len(members)
+
+
+def _reference_vector(reference):
+    """The baseline's own vector for one instance, when the references carry one.
+
+    References were plain numbers before this score existed and still may be,
+    and a number carries no vector -- so there the baseline is simply not a
+    pool member, rather than a member with an unreadable solution.
+    """
+    if isinstance(reference, dict) and reference.get("saturations_rle") is not None:
+        return expand_rle(reference["saturations_rle"])
+    return None
+
+
+def pool_vectors(run_dir, ids, baseline=None) -> dict:
+    """Each instance's pool: the baseline, then every attempt scored beside this one.
+
+    The pool is not new state to keep. Every completed evaluation already wrote
+    its own per-instance detail, Host-private, in its own directory beside this
+    one under ``evaluation_runs/<attempt_id>/`` -- so the attempts *are* the
+    pool, and a second place to keep it would be a second truth to hold
+    consistent with this one. There is also nowhere there to put one:
+    ``EvalBroker._restore_state`` requires every directory under
+    ``evaluation_runs/`` to carry a saved attempt identity.
+
+    A detail file that cannot be read belongs to an evaluation that has not
+    finished writing it, which is an attempt that has not completed -- not a
+    member of the pool under the official rule. So skipping it *is* the rule
+    rather than a tolerated loss, and the member count travels onto the
+    receipt, which makes the skip visible instead of silent.
+
+    One level of sibling directories, never a walk of the run tree: that tree
+    is live while this reads it.
+    """
+    found: dict = {name: [] for name in ids}
+    for name in ids:
+        vector = _reference_vector((baseline or {}).get(name))
+        if vector is not None:
+            found[name].append(vector)
+    root, mine = Path(run_dir).parent, Path(run_dir).name
+    try:
+        siblings = sorted(p for p in root.iterdir() if p.is_dir() and p.name != mine)
+    except OSError:
+        return {name: tuple(values) for name, values in found.items()}
+    for directory in siblings:
+        try:
+            detail = json.loads((directory / "private_instance_results.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(detail, dict):
+            continue
+        for name in ids:
+            entry = detail.get(name)
+            if isinstance(entry, dict) and _is_measured(entry, _POOL_MODE):
+                found[name].append(expand_rle(entry["saturations_rle"]))
+    return {name: tuple(values) for name, values in found.items()}
+
+
+def instance_score(result, reference, metric, pool=()):
+    """One instance's score; infeasible, missing or timed-out results get the configured penalty.
+
+    ``pool`` is the other solutions this instance is ranked against, and
+    only ``lexicographic_pool`` reads it. Every other mode scores a
+    candidate against ``reference`` alone, so for those the default empty
+    pool is the whole story and every existing caller stays correct.
+    """
+    penalty = float(metric["infeasible_score"])
+    if not _is_measured(result, metric):
         return penalty
-    objective, reference = float(objective), float(reference)
     mode = metric["score"]
+    if mode == LEXICOGRAPHIC_POOL:
+        return _pool_points(result, pool)
+    objective, reference = float(result["objective"]), float(reference)
     if mode == "primal_gap":
         if objective == reference:
             return 0.0
@@ -338,17 +490,20 @@ _UNCHECKED_OUTCOME = {"timeout": outcome_classes.TIMEOUT, "no_output": outcome_c
                       "exit_code": outcome_classes.ERROR, "checker_failed": outcome_classes.ERROR}
 
 
-def instance_outcome(result):
+def instance_outcome(result, metric=None):
     """One instance's outcome class, from the same result :func:`instance_score` reads.
 
     ``scored`` exactly where :func:`instance_score` measures rather than
-    penalises. Otherwise the reason says which: the solver ran out of time,
-    wrote nothing, exited nonzero, or crashed or stalled the checker; any other
-    reason is the checker's own word for an answer it rejected.
+    penalises, which is why both read :func:`_is_measured` and neither states
+    the condition itself. Otherwise the reason says which: the solver ran out
+    of time, wrote nothing, exited nonzero, or crashed or stalled the checker;
+    any other reason is the checker's own word for an answer it rejected.
+
+    ``metric`` decides what counts as measured, and is optional because
+    ``plan_harness_backend`` asks with the result alone -- without it this
+    reports exactly what it always did.
     """
-    objective = result.get("objective")
-    if (result.get("feasible") is True and not isinstance(objective, bool)
-            and isinstance(objective, (int, float)) and math.isfinite(objective)):
+    if _is_measured(result, metric):
         return outcome_classes.SCORED
     return _UNCHECKED_OUTCOME.get(result.get("reason"), outcome_classes.REJECTED)
 
@@ -571,8 +726,14 @@ class SolverCheckerRunner:
             name + " " + artifacts[name].sha256 for name in sorted(artifacts)).encode()).hexdigest()
         self._verify_split(split)
         metric, references = self.protocol["metric"], self.protocol["references"]
-        scores = {name: instance_score(results[name], references[name], metric) for name in ids}
-        outcomes = {name: instance_outcome(results[name]) for name in ids}
+        # Only a pool score needs the other attempts, and reading them is a
+        # directory listing plus a read per attempt, so it happens only where
+        # the score asks for it.
+        pool = (pool_vectors(run_dir, ids, baseline=references)
+                if metric["score"] == LEXICOGRAPHIC_POOL else {})
+        scores = {name: instance_score(results[name], references[name], metric, pool=pool.get(name, ()))
+                  for name in ids}
+        outcomes = {name: instance_outcome(results[name], metric) for name in ids}
         detail = {name: {**runs[name], **results[name], "reference": references[name], "score": scores[name],
                          "outcome": outcomes[name]}
                   for name in ids}
