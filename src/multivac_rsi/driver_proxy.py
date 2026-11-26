@@ -195,6 +195,11 @@ class DriverStreamProxy:
             def setup(self):
                 super().setup()
                 self.connection.settimeout(owner.driver.spec.timeout_s)
+                # One tag per connection, for the reservation row to carry. The
+                # proxy sends ``Connection: close``, so a tag names one
+                # request's sender; what it answers afterwards is which
+                # requests belonged to the same caller, which no record said.
+                self.client_tag = uuid4().hex[:12]
             def log_message(self,*args):pass
             def authorized(self):
                 supplied=self.headers.get('Authorization','')
@@ -296,12 +301,12 @@ class DriverStreamProxy:
                         # only the response framing differs.
                         kwargs.pop('reject_unresolved')
                         payload=_normalize_nonstream_output_limit(owner.driver,payload)
-                        result=owner.driver.forward_request(payload,**kwargs)
+                        result=owner.driver.forward_request(payload,client=self.client_tag,**kwargs)
                         started=True
                         try:self.reply(200,dict(result))
                         except OSError as gone:raise _ClientGone(gone) from gone
                         return
-                    stream=owner.driver.stream_request(payload,**kwargs)
+                    stream=owner.driver.stream_request(payload,client=self.client_tag,**kwargs)
                     first=next(stream)  # Admission/dispatch precede successful headers.
                     try:
                         self.send_response(200);self.send_header('Content-Type','text/event-stream')

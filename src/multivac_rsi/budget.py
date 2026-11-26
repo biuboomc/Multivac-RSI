@@ -64,6 +64,11 @@ class TokenRequest:
     actual_tokens: int | None = None
     purpose: str | None = None
     settlement: str | None = None
+    #: The caller's own connection, on the admitting row only (see
+    #: :meth:`Budget.reserve_tokens`). Provenance, never identity: a resend of
+    #: the same logical request arrives on another connection and is still the
+    #: same request.
+    client: str | None = None
 
 
 #: How a request the client left mid-stream is settled when the provider's
@@ -74,6 +79,10 @@ class TokenRequest:
 TOKEN_SETTLEMENTS = ('partial_stream', 'bound')
 #: A request purpose: a short lower-case name.
 _PURPOSE = re.compile(r'[a-z][a-z0-9_]{0,63}')
+#: A client connection tag: short, opaque and from the proxy, never a name a
+#: request body could choose. It is written to a durable ledger, so the shape
+#: is checked here rather than trusted.
+_CLIENT = re.compile(r'[a-z0-9]{4,32}')
 
 
 def check_purpose(purpose):
@@ -536,6 +545,12 @@ class Budget:
             if purpose is None:
                 raise LedgerIntegrityError('invalid token-request purpose')
             keys = keys | {'purpose'}
+        if 'client' in data:
+            # Only the admitting row carries it, and only in the checked shape.
+            if state != 'reserved' or not isinstance(data['client'], str) \
+                    or not _CLIENT.fullmatch(data['client']):
+                raise LedgerIntegrityError('invalid token-request client tag')
+            keys = keys | {'client'}
         if settled and 'settlement' in data:
             if data['settlement'] not in TOKEN_SETTLEMENTS:
                 raise LedgerIntegrityError('invalid token-request settlement')
@@ -560,6 +575,15 @@ class Budget:
                 or (settled and data.get('charge_id') != identity)):
             raise LedgerIntegrityError('invalid token-request ledger event')
         signature = asdict(entry); signature.pop('ts')
+        # The tag names the connection this request was admitted from, not the
+        # request. A logical request resent over a *different* connection is
+        # the same request -- that is what the identity header exists for -- so
+        # the tag cannot take part in deciding whether this event has been seen
+        # before. While it did, the duplicate-dispatch refusal
+        # (409 ``request_already_sent``) came back as an integrity failure,
+        # which the proxy can only report as 502.
+        if 'client' in signature['data']:
+            signature['data'] = {k: v for k, v in signature['data'].items() if k != 'client'}
         old_event = self._token_request_events.get((identity, state))
         if old_event is not None:
             if old_event != signature:
@@ -569,7 +593,7 @@ class Budget:
         if state == 'reserved':
             if old is not None or ('llm', identity) in self._charges:
                 raise LedgerIntegrityError('token-request identity was already used')
-            new = TokenRequest(identity, bound, entry.ref, purpose=purpose)
+            new = TokenRequest(identity, bound, entry.ref, purpose=purpose, client=data.get('client'))
         else:
             if old is None or (old.max_tokens, old.ref, old.purpose) != (bound, entry.ref, purpose):
                 raise LedgerIntegrityError('token-request binding is missing or changed')
@@ -602,6 +626,11 @@ class Budget:
         data = {'request_budget': 'v1', 'request_id': request.request_id, 'max_tokens': request.max_tokens, 'state': state}
         if request.purpose is not None:
             data['purpose'] = request.purpose
+        if state == 'reserved' and request.client is not None:
+            # Only here: the later state changes are about the same request, so
+            # repeating it would be three more copies of one fact, and
+            # ``_check_token_request_event`` refuses it on any other row.
+            data['client'] = request.client
         if settled:
             data['charge_id'] = request.request_id
             if settlement is not None:
@@ -673,18 +702,30 @@ class Budget:
                     self._driver_ref_slots.notify_all()
 
     def reserve_tokens(self, request_id: str, max_tokens: int, *, ref: str = 'driver',
-                       reject_unresolved: bool = False, purpose: str | None = None) -> TokenRequest:
+                       reject_unresolved: bool = False, purpose: str | None = None,
+                       client: str | None = None) -> TokenRequest:
         """Admit a transport-enforced total-request bound without sending.
 
         ``purpose`` names the consumer (``agent``, ``harness_evaluation``...);
         every row of the request carries it and :meth:`token_accounting` sums
         settled tokens by it.
+
+        ``client`` names the caller's own connection, on this row only. It is
+        what makes "which requests were in flight for the same sender" and
+        "how many senders were there" answerable afterwards: a run whose
+        requests never overlap cannot otherwise be told from one sender queued
+        behind itself. The row that says where a request came from is the one
+        that admits it; the later state changes are about the same request.
         """
         check_purpose(purpose)
-        request = TokenRequest(request_id, max_tokens, ref, purpose=purpose)
+        if client is not None and (not isinstance(client, str) or not _CLIENT.fullmatch(client)):
+            raise ValueError('a driver request client tag is a short token or absent')
+        request = TokenRequest(request_id, max_tokens, ref, purpose=purpose, client=client)
         data = {'request_budget': 'v1', 'request_id': request_id, 'max_tokens': max_tokens, 'state': 'reserved'}
         if purpose is not None:
             data['purpose'] = purpose
+        if client is not None:
+            data['client'] = client
         entry = LedgerEntry(ts=time.time(), kind=LedgerKind.LLM_REQUEST, ref=ref, charged=False, data=data)
         with self._lock:
             self._validate_token_admission_spec()

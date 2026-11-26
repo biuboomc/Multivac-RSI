@@ -157,6 +157,120 @@ def test_the_request_gateway_stamps_its_purpose_on_streams_and_plain_requests(tm
         BudgetedDriverRequests(budget, purpose='')
 
 
+def test_a_request_row_names_the_client_connection_it_came_from(tmp_path):
+    """Which sender a request belonged to, which no record used to say.
+
+    Measured on ``pkasmoke07-20261126zb``: the records could say that 76
+    requests never overlapped and that 20 of them ended with their client
+    already gone, but not which connection any ``request_id`` came from. So
+    "how many senders were concurrent" had no answer on disk -- only two
+    readings that both fit, and no way to choose. One field on the admitting
+    row settles it.
+    """
+    budget, path = budget_at(tmp_path)
+    budget.reserve_tokens('a1', 100, purpose='agent', client='c0ffee01')
+    budget.dispatch_token_request('a1')
+    budget.settle_token_request('a1', 10)
+    budget.reserve_tokens('a2', 100, purpose='agent', client='decafbad')
+    rows = [row for row in budget.ledger if row.data.get('request_id') in {'a1', 'a2'}]
+    admitting = [row for row in rows if row.data.get('state') == 'reserved']
+    assert [row.data['client'] for row in admitting] == ['c0ffee01', 'decafbad']
+    # Only the admitting row carries it: the later rows are state changes of a
+    # request whose sender is already named.
+    assert all('client' not in row.data for row in rows if row.data['state'] != 'reserved')
+    # A request admitted without one stays legal: not every caller has a
+    # connection to name.
+    budget.reserve_tokens('a3', 100, purpose='agent')
+    assert all('client' not in row.data for row in budget.ledger
+               if row.data.get('request_id') == 'a3')
+    restored = Budget.resume(budget.spec, Ledger(path, load_existing=True))
+    assert restored.token_accounting() == budget.token_accounting()
+
+
+def test_a_client_tag_is_a_short_token_and_only_on_the_admitting_row(tmp_path):
+    """The shape is checked here because the value reaches a durable ledger.
+
+    And the row it may appear on is checked too: a tag on a later row would be
+    a second claim about the same request's sender, which nothing writes and
+    which a reader would have to reconcile.
+    """
+    budget, path = budget_at(tmp_path)
+    for bad in ('', 'ab', 'Has Capitals', 'has space', 'x' * 33, 7, True, b'bytes'):
+        with pytest.raises(ValueError):
+            budget.reserve_tokens('bad', 10, purpose='agent', client=bad)
+    budget.reserve_tokens('a1', 100, purpose='agent', client='c0ffee01')
+    budget.dispatch_token_request('a1')
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert rows[-1]['data']['state'] == 'dispatched'
+    rows[-1]['data']['client'] = 'c0ffee01'
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    with pytest.raises(LedgerIntegrityError):
+        Budget.resume(budget.spec, Ledger(path, load_existing=True))
+
+
+def test_two_client_connections_leave_two_different_tags(tmp_path):
+    """The proxy's half: a tag per connection, not per driver or per run.
+
+    Two requests over two connections, both answered. Without this the field
+    could be a constant and every clause above would still pass.
+    """
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+    from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            # The driver reads 8 KiB at a time; the padding fills the first
+            # read so the proxy can commit its own headers.
+            self.wfile.write(MESSAGES_START + b': ' + b'p' * 8192 + b'\n\n')
+            self.wfile.write(MESSAGES_DELTA)
+            self.wfile.write(frame({'type': 'message_stop'}))
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    budget, _ = budget_at(tmp_path)
+    spec = AgentDriverSpec(kind='local_serve', model='scripted',
+                           base_url='http://127.0.0.1:%d/v1' % server.server_port,
+                           api_protocol='messages', output_limit_parameter='max_tokens')
+    driver = OpenAICompatibleDriver(spec, api_key='upstream-test-key', budget=budget,
+                                    request_token_bound=lambda path, raw: 500)
+    payload = json.dumps({'model': 'scripted', 'stream': True, 'messages': []}).encode()
+    try:
+        with DriverStreamProxy(driver) as proxy:
+            address = urlsplit(proxy.base_url)
+            for _ in range(2):
+                client = socket.create_connection((address.hostname, address.port), timeout=10)
+                client.sendall(b'POST /v1/messages HTTP/1.1\r\nHost: proxy\r\nAuthorization: Bearer '
+                               + proxy.api_key.encode()
+                               + b'\r\nContent-Type: application/json\r\nContent-Length: '
+                               + str(len(payload)).encode() + b'\r\n\r\n' + payload)
+                seen = b''
+                while True:
+                    chunk = client.recv(65536)
+                    if not chunk:
+                        break
+                    seen += chunk
+                assert b'200' in seen, seen[:200]
+                client.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    tags = [row.data['client'] for row in budget.ledger if row.data.get('state') == 'reserved']
+    assert len(tags) == 2, tags
+    assert len(set(tags)) == 2, 'the tag names the connection, not the proxy: %r' % (tags,)
+
+
 def test_the_ledger_projection_reports_tokens_by_purpose_and_partial_settlements(tmp_path):
     from multivac_rsi.monitoring.usage import project_ledger, unknown_usage
     budget, path = budget_at(tmp_path)
@@ -283,3 +397,27 @@ def test_the_proxy_names_a_mid_stream_client_disconnect_and_settles_it(tmp_path)
     assert fields['error_type'] in {'BrokenPipeError', 'ConnectionResetError', 'ConnectionAbortedError'}
     request = next(iter(budget._token_requests.values()))
     assert (request.state, request.actual_tokens, request.settlement) == ('settled', 25, 'partial_stream')
+def test_a_resend_from_another_connection_is_still_the_same_request(tmp_path):
+    """The tag is provenance, not identity -- and that distinction is load-bearing.
+
+    A logical request identity exists so a client can resend the same request
+    after its own timeout and be *refused* rather than billed twice. That
+    resend arrives on a new connection, so it carries a new tag. While the tag
+    took part in deciding whether an event had been seen before, the two
+    signatures disagreed, the replay was read as ledger corruption, and the
+    proxy could only report the duplicate as 502 instead of
+    409 ``request_already_sent`` -- measured on
+    ``test_proxy_retry_and_restart_never_redispatch_same_identity``.
+
+    So the resend is the same request, it writes no second admitting row, and
+    the tag that stays is the connection the request was admitted from.
+    """
+    budget, _ = budget_at(tmp_path)
+    budget.reserve_tokens('shared', 100, purpose='agent', client='c0ffee01')
+    assert budget.dispatch_token_request('shared') is True
+    budget.reserve_tokens('shared', 100, purpose='agent', client='decafbad')
+    assert budget.dispatch_token_request('shared') is False, (
+        'the resend must be refused as a duplicate, not raise')
+    reserved = [row for row in budget.ledger if row.data.get('state') == 'reserved']
+    assert [row.data['client'] for row in reserved] == ['c0ffee01'], (
+        'one admitting row, carrying the connection that admitted it')

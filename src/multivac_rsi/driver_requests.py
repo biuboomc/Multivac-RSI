@@ -106,7 +106,8 @@ class BudgetedDriverRequests:
     def execute(self, *, operation: str, payload: bytes, token_bound: int,
                 send: Callable[[], Mapping], usage: Callable[[Mapping], int],
                 request_id: str | None = None,
-                reply: Callable[[Mapping], Mapping] | None = None) -> Mapping:
+                reply: Callable[[Mapping], Mapping] | None = None,
+                client: str | None = None) -> Mapping:
         """Admit, send once, settle on measured usage.
 
         ``reply`` reads the response's counts and stop reason
@@ -120,10 +121,13 @@ class BudgetedDriverRequests:
         binding = hashlib.sha256(operation.encode()+bytes([0])+payload).hexdigest()
         with self.budget.driver_ref_gate('driver-request:'+binding):
             return self._execute_once(operation=operation, payload=payload, token_bound=token_bound,
-                send=send, usage=usage, identity=identity, binding=binding, reply=reply)
+                send=send, usage=usage, identity=identity, binding=binding, reply=reply,
+                client=client)
 
-    def _execute_once(self, *, operation, payload, token_bound, send, usage, identity, binding, reply):
-        self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding, purpose=self.purpose)
+    def _execute_once(self, *, operation, payload, token_bound, send, usage, identity, binding, reply,
+                      client=None):
+        self.budget.reserve_tokens(identity, token_bound, ref='driver-request:'+binding,
+                                   purpose=self.purpose, client=client)
         if not self.budget.dispatch_token_request(identity):
             raise DriverRequestAlreadySent('driver request identity already dispatched or terminated')
         try:
@@ -150,7 +154,7 @@ class BudgetedDriverRequests:
     def execute_stream(self, *, operation: str, payload: bytes, token_bound: int,
                        send, protocol: str, request_id: str | None = None,
                        max_event_bytes: int = 67108864, max_chunk_bytes: int = 4194304,
-                       reject_unresolved: bool = False):
+                       reject_unresolved: bool = False, client: str | None = None):
         """Yield exact bytes; retain known terminal usage even on downstream close.
 
         Admission is lazy at first iteration. The HTTP owner must iterate once
@@ -167,15 +171,15 @@ class BudgetedDriverRequests:
             yield from self._execute_stream_once(operation=operation,payload=payload,
                 token_bound=token_bound,send=send,protocol=protocol,request_id=request_id,
                 max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes,
-                reject_unresolved=reject_unresolved,binding=binding)
+                reject_unresolved=reject_unresolved,binding=binding,client=client)
 
     def _execute_stream_once(self,*,operation,payload,token_bound,send,protocol,request_id,
-                             max_event_bytes,max_chunk_bytes,reject_unresolved,binding):
+                             max_event_bytes,max_chunk_bytes,reject_unresolved,binding,client=None):
         from multivac_rsi.driver_streams import OpenAIStreamUsage
         parser=OpenAIStreamUsage(protocol,max_event_bytes=max_event_bytes,max_chunk_bytes=max_chunk_bytes)
         identity=request_id if request_id is not None else 'driver-'+uuid4().hex
         self.budget.reserve_tokens(identity,token_bound,ref='driver-request:'+binding,
-            reject_unresolved=reject_unresolved,purpose=self.purpose)
+            reject_unresolved=reject_unresolved,purpose=self.purpose,client=client)
         if not self.budget.dispatch_token_request(identity):
             raise DriverRequestAlreadySent('driver stream identity already dispatched or terminated')
         source=None
