@@ -613,6 +613,86 @@ def test_closing_the_parent_waits_for_a_child_past_its_agent_session(parent, tmp
     assert [row["child_id"] for row in awaited] == [child] and awaited[0]["grace_s"] == 3
 
 
+def test_a_child_with_nothing_to_finalize_is_not_waited_for(parent, tmp_path):
+    """Past its Agent session, but its report says it produced nothing.
+
+    ``report.json`` is written when the session fails too, so presence alone
+    bought the whole grace for a child that had no candidate to evaluate.
+    Measured on ``pkasmoke07-20261126zb``: ``completed_attempts: 0`` held one
+    accelerator for the full 1800 s while the service generated another 940 s
+    for a session that had ended half an hour earlier.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    service = _service(parent, tmp_path, limits=limits)
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "nothing", "SLEEP"))
+    _running(service, child)
+    report = service.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"ok": False, "stop": "turn_error", "turns": 1,
+                                  "completed_attempts": 0}), encoding="utf-8")
+    started = time.time()
+    service.close()
+    elapsed = time.time() - started
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    awaited = [row for row in journal if row["event"] == "child_run_finalization_awaited"]
+    assert awaited == [], "a child with nothing to score must not buy the grace: %r" % (awaited,)
+    # The decision is recorded, because "it was not waited for" is the fact a
+    # reader needs when the number they are checking is a card-hour.
+    skipped = [row for row in journal if row["event"] == "child_run_finalization_not_awaited"]
+    assert [row["child_id"] for row in skipped] == [child]
+    assert skipped[0]["completed_attempts"] == 0 and skipped[0]["stop"] == "turn_error"
+    assert skipped[0]["ok"] is False and skipped[0]["grace_s"] == 3
+    # The journal says what was decided; this says the grace was really not
+    # spent. Both, because an implementation could skip the line and still wait.
+    assert elapsed < 3, "the grace was consumed anyway: %.2f s" % elapsed
+
+
+def test_a_child_that_completed_an_attempt_still_gets_the_whole_grace(parent, tmp_path):
+    """The inverse, so the fix cannot be satisfied by never waiting.
+
+    One completed attempt means there is a candidate that can be under
+    held-out evaluation right now -- which is the work the grace exists to
+    protect -- and ``ok`` being false does not take that away.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    service = _service(parent, tmp_path, limits=limits)
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "scoring", "SLEEP"))
+    _running(service, child)
+    report = service.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"ok": False, "stop": "turn_error", "turns": 7,
+                                  "completed_attempts": 1}), encoding="utf-8")
+    started = time.time()
+    service.close()
+    assert time.time() - started >= 3, "a child that may be scoring was signalled anyway"
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    assert [row["child_id"] for row in journal
+            if row["event"] == "child_run_finalization_awaited"] == [child]
+    assert [row for row in journal
+            if row["event"] == "child_run_finalization_not_awaited"] == []
+
+
+def test_a_report_that_cannot_be_read_is_waited_for(parent, tmp_path):
+    """Unreadable is not the same as empty.
+
+    A truncated or half-written report is not evidence that nothing is being
+    finalized, and the cost of guessing wrong in that direction is discarded
+    work that was already paid for.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    service = _service(parent, tmp_path, limits=limits)
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "halfwritten", "SLEEP"))
+    _running(service, child)
+    report = service.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text('{"ok": false, "completed_attempts": 0', encoding="utf-8")
+    started = time.time()
+    service.close()
+    assert time.time() - started >= 3, "an unreadable report must not shorten the grace"
+
+
 def test_an_unknown_child_limit_is_still_refused_with_the_new_one():
     with pytest.raises(ValueError, match="must be positive"):
         ChildLimits.from_mapping({"finalize_grace_s": 0})

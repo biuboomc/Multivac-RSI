@@ -1177,6 +1177,21 @@ class ChildRunService:
         """
         return (child.run_dir / "agent_process" / "report.json").is_file()
 
+    def _finalization_evidence(self, child: _Child) -> dict | None:
+        """What the child's own report says about having anything to score.
+
+        ``None`` when the report cannot be read as an object. The grace exists
+        for the case where something *is* being finalized, and a report we
+        cannot read -- missing, truncated, half-written -- is not evidence that
+        nothing is, so a caller that gets ``None`` waits.
+        """
+        try:
+            report = json.loads((child.run_dir / "agent_process" / "report.json")
+                                .read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return report if isinstance(report, dict) else None
+
     def close(self) -> None:
         """Stop every running child and wait for them to release their units.
 
@@ -1184,12 +1199,39 @@ class ChildRunService:
         run, the held-out evaluation of the candidate it selected. Signalling it
         there discards work already charged for, so such a child is waited for
         first and only what is still working is stopped.
+
+        Past its session is not the same question as having anything to score.
+        ``report.json`` is written when the session fails too, so the file's
+        presence alone would buy the whole grace for a child that produced
+        nothing -- and the grace is paid in held accelerators. Both questions
+        are asked here, and the second is answered from the same file.
         """
         with self._lock:
             self._closed = True
             # An adopter leaves the children it adopted to their owner.
             running = [c for c in self._children.values() if c.state == "running" and not c.adopted]
-        finalizing = [c for c in running if self._past_its_agent_session(c)]
+        finalizing = []
+        for child in running:
+            if not self._past_its_agent_session(child):
+                continue
+            report = self._finalization_evidence(child)
+            attempts = None if report is None else report.get("completed_attempts")
+            if isinstance(attempts, int) and attempts <= 0:
+                # Past its session with nothing it could be scoring. Waiting
+                # here would hold its accelerator for the whole grace and
+                # produce nothing: measured on ``pkasmoke07-20261126zb``,
+                # where such a child held one card for the full 1800 s while
+                # the service generated another 940 s for a session that had
+                # ended half an hour earlier. Recorded rather than silent,
+                # because "it was not waited for" is the fact a reader needs
+                # when the number they are checking is a card-hour.
+                self.host.trajectory_journal().append("child_run_finalization_not_awaited",
+                    child_id=child.id, purpose=child.purpose,
+                    grace_s=self.limits.finalize_grace_s,
+                    completed_attempts=attempts,
+                    ok=report.get("ok"), stop=report.get("stop"))
+                continue
+            finalizing.append(child)
         if finalizing:
             deadline = time.time() + self.limits.finalize_grace_s
             for child in finalizing:
