@@ -133,7 +133,8 @@ class LoopSetup(DefaultTaskSetup):
         return {"ok": True, "score": 0.75}
 
 
-def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000, with_loop=True):
+def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000, with_loop=True,
+             placement_timeout_s=None):
     path, raw = setup_config(tmp_path)
     # The shared fixture's wall is 600 s against a 7200 s session -- a shape no
     # run has, because the session's grace alone (900 s) is longer than the
@@ -143,6 +144,10 @@ def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000, with_loop=T
     task = tmp_path / "package" / "task.json"
     spec = json.loads(task.read_text(encoding="utf-8"))
     spec["budget"]["wall_s"] = wall_s
+    if placement_timeout_s is not None:
+        # The run level of the placement bound (gateway: unit > run > site >
+        # default), which is one half of what one replacement attempt costs.
+        spec.setdefault("extra", {})["placement_timeout_s"] = placement_timeout_s
     task.write_text(json.dumps(spec), encoding="utf-8")
     (tmp_path / "package" / "ops.py").write_text(OPS, encoding="utf-8")
     raw["agent"].update(transport="compute_worker", worker=worker_settings(),
@@ -289,6 +294,58 @@ def test_a_wall_that_cannot_pay_for_a_replacement_refuses_it_and_says_so(tmp_pat
     result = json.loads((config.run_dir / "control/result.json").read_text(encoding="utf-8"))
     assert result["verdict"]["stop"] == "finalize_staging_error"
     assert result["verdict"]["ok"] is False
+
+
+def test_a_wall_that_cannot_pay_for_the_attempt_itself_refuses_it_too(tmp_path, monkeypatch):
+    """The window the review measured: wall left, but not enough to be worth it.
+
+    3000 s of wall leaves about 1345 s above the reserve and the grace -- more
+    than nothing, so the old gate took the lease, and less than the 1980 s one
+    attempt costs (1800 s placement timeout + 180 s for the copy back), so the
+    session it bought would have had no exec time at all. The refusal names the
+    cost, because the number decides what a reader would change.
+    """
+    config, made = loop_run(tmp_path, monkeypatch, wall_s=3000)
+    with pytest.raises(Exception):
+        run_from_config(config)
+    [backend] = made
+    assert backend.runtime_leases == 1, "a wall that cannot pay for the attempt takes no lease"
+    assert backend.prepared == []
+    notes = [json.loads(line) for line
+             in (config.run_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    refused = [row for row in notes
+               if (row.get("data") or {}).get("operation") == "lost_worker_not_replaced"]
+    assert len(refused) == 1, notes
+    reason = refused[0]["data"]["unprepared_reason"]
+    assert "leaves no time for a replacement worker" in reason
+    assert "1980 s" in reason and "placement" in reason, reason
+    result = json.loads((config.run_dir / "control/result.json").read_text(encoding="utf-8"))
+    assert result["verdict"]["stop"] == "finalize_staging_error"
+
+
+def test_the_floor_follows_the_bound_this_run_set_for_its_own_placement(tmp_path, monkeypatch):
+    """The cost is asked of this run, not assumed from the role.
+
+    The 9000 s arm above is affordable at the default half hour: about 6294 s
+    above the reserve and the grace against a 1980 s cost, and it takes the
+    lease. This run says a lease of its own may queue for 7000 s, so one
+    attempt costs 7180 s and the same wall cannot pay for it. Nothing else
+    about the run differs, so a floor that read the role's default instead of
+    this run's bound would still admit it and this arm would stay green.
+    """
+    config, made = loop_run(tmp_path, monkeypatch, wall_s=9000,
+                            placement_timeout_s={"agent": 7000})
+    with pytest.raises(Exception):
+        run_from_config(config)
+    [backend] = made
+    assert backend.runtime_leases == 1 and backend.prepared == []
+    notes = [json.loads(line) for line
+             in (config.run_dir / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    refused = [row for row in notes
+               if (row.get("data") or {}).get("operation") == "lost_worker_not_replaced"]
+    assert len(refused) == 1, notes
+    reason = refused[0]["data"]["unprepared_reason"]
+    assert "7180 s" in reason and "7000 s placement timeout" in reason, reason
 
 
 def test_a_run_with_no_loop_keeps_the_ordinary_staging_ending(tmp_path, monkeypatch):

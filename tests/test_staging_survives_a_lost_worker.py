@@ -250,6 +250,56 @@ def test_the_wall_a_replacement_session_is_allowed_counts_the_reserve_and_the_gr
     assert allowance(remaining_wall_s=1000, reserve_s=None, grace_s=None) == 1000
 
 
+def test_what_one_replacement_attempt_costs_the_wall_before_its_session_runs():
+    """The floor the gate compares against, and where each part comes from.
+
+    * placement: the run's own ``placement_timeout_s`` for the worker's role --
+      the wall a lease request may spend before the gateway gives up on it and
+      the run ends ``placement_timeout``. A bound the platform enforces, not a
+      median: the ledger's measured ``provisioning_s`` on acc12g-1125a and
+      acc14o-1125a is p50 43 s but max 488 s, and gateway's own note records
+      healthy placement at 52 to 1309 s.
+    * the copy back: ``stage_agent_files`` is one ``put`` per file of the
+      retained workspace. Nothing in the platform bounds or records it -- no
+      timeout on ``put``, no span in any ledger (checked 2026-11-26) -- so this
+      part is a declared allowance and says so: the mirror bound the platform
+      already sets for the other in-lease transfer of a session's files,
+      ``STOP_EXPORT_TIMEOUT_S``.
+    """
+    cost = agent_cpu.replacement_attempt_cost_s
+    # The shape every one of these runs has: the agent role at gpu 0.
+    assert cost(placement_timeout_s=1800) == 1800 + agent_cpu.STOP_EXPORT_TIMEOUT_S == 1980
+    # A role that holds a card waits longer to be placed, so it costs more.
+    assert cost(placement_timeout_s=7200) == 7380
+    assert cost(placement_timeout_s=1800, stage_allowance_s=0) == 1800
+    # ``0`` disables the placement timeout, which leaves the attempt unbounded;
+    # a gate still has to compare against something, so the platform default
+    # stands in for it rather than the floor collapsing to the copy back.
+    from multivac_rsi.compute.gateway import DEFAULT_PLACEMENT_TIMEOUT_S
+    assert cost(placement_timeout_s=0) == DEFAULT_PLACEMENT_TIMEOUT_S + 180
+    assert cost(placement_timeout_s=None) == DEFAULT_PLACEMENT_TIMEOUT_S + 180
+
+
+def test_a_wall_exactly_as_wide_as_the_attempt_is_not_wide_enough():
+    """The boundary itself, which the old gate put at zero.
+
+    At or below the cost the session gets nothing: the wall pays for the
+    placement and the copy back and there is no exec left. The review of
+    7ff28126 measured that window -- 1200 to 1241 s of remaining wall admitted
+    a replacement whose session then got 1 s plus its grace, born with an
+    expired deadline -- and its own mutation of ``<=`` to ``<`` survived,
+    because no arm sat on the boundary. This one does.
+    """
+    affordable = agent_cpu.replacement_is_affordable
+    assert affordable(allowance_s=1981, attempt_cost_s=1980) is True
+    assert affordable(allowance_s=1980, attempt_cost_s=1980) is False
+    assert affordable(allowance_s=1979.999, attempt_cost_s=1980) is False
+    assert affordable(allowance_s=0, attempt_cost_s=1980) is False
+    assert affordable(allowance_s=-5, attempt_cost_s=1980) is False
+    # A caller that cannot see a wall is not refused on one.
+    assert affordable(allowance_s=None, attempt_cost_s=1980) is True
+
+
 def test_a_replacements_recomputed_startup_bound_replaces_the_first_leases():
     """The first lease's bound was computed against a wall that has since shrunk.
 

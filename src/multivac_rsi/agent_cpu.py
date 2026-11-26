@@ -996,6 +996,60 @@ def replacement_session_allowance_s(*, remaining_wall_s, reserve_s, grace_s) -> 
     return float(remaining_wall_s) - float(grace_s or 0.0) - float(reserve_s or 0.0)
 
 
+def replacement_attempt_cost_s(*, placement_timeout_s, stage_allowance_s=STOP_EXPORT_TIMEOUT_S) -> float:
+    """The wall one replacement attempt spends before its session can run.
+
+    Two parts, and where each comes from matters more than its value.
+
+    ``placement_timeout_s`` is the run's own bound on how long a lease request
+    may wait for the scheduler before the gateway gives up on it and the run
+    ends ``placement_timeout`` (:meth:`PolicyGateway.placement_timeout_s` for
+    the worker's role: half an hour at gpu 0, two hours for a role that holds a
+    card, with per-unit, per-run and per-site levels over it).
+    Deliberately not the measured
+    median: the ledger's ``provisioning_s`` is p50 43 s on acc12g-1125a and
+    acc14o-1125a but max 488 s, and the gateway's own note records healthy
+    placement at 52 to 1309 s -- a request that sits out the bound spends the
+    whole bound and then fails. ``0`` disables the bound, which leaves the
+    attempt unbounded; a gate still has to compare against something, so the
+    platform's default stands in rather than the floor collapsing to the copy
+    back alone.
+
+    ``stage_allowance_s`` is the copy back: :func:`stage_agent_files` puts
+    every file of the retained workspace into the fresh unit, one ``put`` each.
+    Nothing in the platform bounds or records it -- ``put`` takes no timeout
+    and no ledger carries a staging span (checked 2026-11-26) -- so this part
+    is a declared allowance and not a measurement, taken from the bound the
+    platform already sets on the other in-lease transfer of a session's files,
+    :data:`STOP_EXPORT_TIMEOUT_S`. Recording the staging span is what would
+    replace it with something measured.
+    """
+    from multivac_rsi.compute.gateway import DEFAULT_PLACEMENT_TIMEOUT_S
+    placement = float(placement_timeout_s or 0.0)
+    if placement <= 0:
+        placement = float(DEFAULT_PLACEMENT_TIMEOUT_S)
+    return placement + float(stage_allowance_s or 0.0)
+
+
+def replacement_is_affordable(*, allowance_s, attempt_cost_s) -> bool:
+    """Whether the wall left can pay for a replacement attempt and a session.
+
+    The comparison was against zero, which asks "is any wall left" rather than
+    "is enough left for this to be worth a lease". Between the gate's reading
+    and the session's lies the attempt itself, so a run with a little more than
+    nothing bought a placement and a copy back and then handed its session a
+    deadline that had already passed: the review of 7ff28126 measured a 41 s
+    wide window -- the cost of one placement -- in which the session got 1 s of
+    its limit plus its grace, and runs with 1200 to 1400 s of wall left whose
+    session got 6 to 13 s. At or below the cost there is nothing for the
+    session to run in, and the honest ending beats a lease that cannot finish.
+
+    ``None`` is a caller with no wall to read, which never had a bound
+    (:func:`replacement_session_allowance_s`), so it is not refused on one.
+    """
+    return allowance_s is None or float(allowance_s) > float(attempt_cost_s)
+
+
 def _mark_worker_lost(error: BaseException, compute: Any, lease: Any, stage: str) -> None:
     """Mark ``error`` when the lease's own unit is gone, naming the stage.
 

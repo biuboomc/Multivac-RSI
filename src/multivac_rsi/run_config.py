@@ -2725,14 +2725,28 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 run's own finalization needs and reports no more than the
                 refusal would have.
                 """
+                from multivac_rsi.agent_cpu import (replacement_attempt_cost_s,
+                                                     replacement_is_affordable)
                 from multivac_rsi.compute.lease import Role
+                role = Role(config.worker.get('role', 'agent'))
                 left, reserve, grace, allowed = _replacement_wall()
-                if allowed is not None and allowed <= 0:
+                # This run's own resolved bound, asked of the gateway rather
+                # than of the ``compute`` client this hook is handed: that
+                # client is the one interface the Agent sees and deliberately
+                # carries nothing about queues, while ``host.gateway`` resolves
+                # the per-unit, per-run and per-site levels over the role's
+                # default (``run_config`` already reads it for active leases).
+                placement = host.gateway.placement_timeout_s(role)
+                cost = replacement_attempt_cost_s(placement_timeout_s=placement)
+                if not replacement_is_affordable(allowance_s=allowed, attempt_cost_s=cost):
                     raise ValueError(
-                        'the run wall leaves no time for a replacement worker before its own '
-                        'finalization: %.0f s left, %.0f s reserved, %.0f s of session grace'
-                        % (float(left), float(reserve or 0.0), float(grace)))
-                compute.prepare_workspace_restore(_retained_workspace(), Role(config.worker.get('role', 'agent')))
+                        'the run wall leaves no time for a replacement worker that could run '
+                        'before this run finalizes: %.0f s left, %.0f s reserved, %.0f s of '
+                        'session grace, and one attempt costs %.0f s before its session starts '
+                        '(%.0f s placement timeout for role %s, %.0f s for the copy back)'
+                        % (float(left), float(reserve or 0.0), float(grace), cost,
+                           float(placement), role.value, cost - float(placement)))
+                compute.prepare_workspace_restore(_retained_workspace(), role)
 
             def _on_reacquired(compute, lease):
                 """Adopt the replacement, and bound its session by the wall now left."""
