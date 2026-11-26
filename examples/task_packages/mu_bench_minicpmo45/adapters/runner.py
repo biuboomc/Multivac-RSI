@@ -246,6 +246,10 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
                         where="submitted tool protocol" if from_candidate else "package tool protocol")
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
+    # Asked once, here, and carried: the side process decides on the same
+    # predicate moments later, and ``masking_probe`` is what its own
+    # ``masking_available`` returns.
+    mask_probe = bridge.masking_probe()
     module, sidecar = root / "tool_protocol.py", root / "candidate_sidecar.py"
     shutil.copyfile(source, module)
     shutil.copyfile(options["candidate_sidecar"], sidecar)
@@ -257,8 +261,12 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
             # the Bridge is constructed inside the upstream run, out of this
             # process's reach -- so this is the runner asking the same question
             # of the same kernel moments earlier, and the record says so.
-            "mask_available": bool(bridge.masking_available()),
-            "unshare": list(bridge.UNSHARE),
+            "mask_available": bool(mask_probe["ok"]),
+            # Empty when the mask is there. When it is not, this is the line
+            # that names what the deployment would have to grant, and the only
+            # trace an uncovered evaluation leaves of why it was uncovered.
+            "mask_refusal": str(mask_probe["refusal"]),
+            "unshare": list(mask_probe["argv"]),
             "namespaces": [name for _, name in bridge.NAMESPACE_FLAGS],
             "from_candidate": from_candidate, "module_sha256": sha(module),
             "source": "candidate" if from_candidate else "package_default",
@@ -773,6 +781,7 @@ def evaluate(candidate, target, run_dir):
            "masked_paths": harness["mask_paths"],
            "require_mask": harness["require_mask"],
            "mask_available": harness["mask_available"],
+           "mask_refusal": harness["mask_refusal"],
            "namespaces": harness["namespaces"],
            "unshare": harness["unshare"]})
     private.mkdir(mode=0o700)

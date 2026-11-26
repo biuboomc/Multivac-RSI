@@ -311,17 +311,41 @@ def masking_available(unshare=None):
     launched once, so a kernel that grants three of the four is a kernel this
     evaluation cannot run on, and knowing which three would change nothing.
     """
+    return masking_probe(unshare)["ok"]
+
+
+def masking_probe(unshare=None):
+    """The same attempt, plus what the kernel said when it refused.
+
+    ``masking_available`` answers the question the side process is launched
+    on; this one answers the question a person reads afterwards, and the
+    deciding call above is this function's ``ok``. One implementation on
+    purpose: two would drift, and the one that drifted would be the one in the
+    record.
+
+    Why the text and not the bool: measured in this deployment's CPU pool, in
+    the evaluation image, the refusal is ``unshare: mount /proc failed:
+    Operation not permitted`` -- which names the part that is missing and
+    therefore what a deployment would have to grant. ``False`` names nothing,
+    and an evaluation that ran uncovered leaves no other trace of why.
+    """
+    argv = list(UNSHARE if unshare is None else unshare)
     if not shutil.which("unshare") or not shutil.which("mount"):
-        return False
+        return {"ok": False, "returncode": None, "argv": argv,
+                "refusal": "unshare or mount is not in this image"}
     probe = tempfile.mkdtemp(prefix="mu-mask-probe-")
     try:
         done = subprocess.run(
-            list(UNSHARE if unshare is None else unshare)
-            + ["--", "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-        return done.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+            argv + ["--", "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+        text = (done.stderr or b"").decode("utf-8", "replace").strip()
+        return {"ok": done.returncode == 0, "returncode": done.returncode,
+                "argv": argv, "refusal": text[-400:]}
+    except (OSError, subprocess.SubprocessError) as refused:
+        # Including the timeout: a probe that hangs is not an available mask,
+        # and the exception type is the only thing said about it.
+        return {"ok": False, "returncode": None, "argv": argv,
+                "refusal": type(refused).__name__ + ": " + str(refused)[:200]}
     finally:
         shutil.rmtree(probe, ignore_errors=True)
 

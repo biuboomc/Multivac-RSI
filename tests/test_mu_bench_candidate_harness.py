@@ -1759,7 +1759,12 @@ def test_the_harness_records_the_mask_answer_this_lease_gave(tmp_path):
     runner, bridge_module = module("runner"), module("candidate_bridge")
     harness = staged(tmp_path)
 
-    assert harness["mask_available"] is bridge_module.masking_available()
+    assert harness["mask_available"] is bridge_module.masking_probe()["ok"]
+    assert isinstance(harness["mask_refusal"], str)
+    # Empty exactly when it worked: a refusal text beside an available mask
+    # would be a line somebody reads as a problem, and silence beside an
+    # unavailable one is the bool again.
+    assert (harness["mask_refusal"] == "") is harness["mask_available"]
     assert harness["unshare"] == list(bridge_module.UNSHARE)
     assert harness["namespaces"] == [name for _, name in bridge_module.NAMESPACE_FLAGS]
     # The four the sidecar is launched with, named here so dropping one from
@@ -1789,7 +1794,7 @@ def test_the_lease_writes_down_which_isolation_it_had():
                                and node.func.id == "write"]
     keys = {ast.unparse(key).strip("'") for key in written[0].args[1].keys}
     assert keys == {"cover", "masked_paths", "require_mask", "mask_available",
-                    "namespaces", "unshare"}, sorted(keys)
+                    "mask_refusal", "namespaces", "unshare"}, sorted(keys)
     # Before the cases, not after: a round that dies in the first one still
     # says what isolation it had.
     body = [ast.unparse(node) for node in evaluate.body]
@@ -1801,5 +1806,42 @@ def test_the_lease_writes_down_which_isolation_it_had():
     staged_fn = next(node for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef) and node.name == "stage_tool_protocol")
     source = ast.unparse(staged_fn)
-    assert "bridge.masking_available()" in source
-    assert "'mask_available': bool(bridge.masking_available())" in source.replace('"', "'")
+    assert "bridge.masking_probe()" in source
+    assert "'mask_available': bool(mask_probe['ok'])" in source.replace('"', "'")
+    assert "'mask_refusal': str(mask_probe['refusal'])" in source.replace('"', "'")
+
+
+def test_the_refusal_text_comes_from_the_call_that_decides(tmp_path):
+    """The bool and the text are one call, so the record cannot drift from it.
+
+    A second implementation of this probe would drift, and the one that
+    drifted would be the one in the record. So ``masking_available`` returns
+    ``masking_probe()["ok"]`` and the runner records that same dict.
+
+    The refusal matters because it names the missing piece. In this
+    deployment's CPU pool the text is ``unshare: mount /proc failed: Operation
+    not permitted``; ``False`` would have said only that something was wrong.
+    """
+    bridge = module("candidate_bridge")
+
+    # An argv that cannot work, so the arm is the same on any kernel: unshare
+    # rejects the flag and says so on stderr.
+    bogus = ["unshare", "--map-root-user", "--definitely-not-a-flag"]
+    probe = bridge.masking_probe(bogus)
+    assert probe["ok"] is False
+    assert probe["argv"] == bogus
+    assert probe["refusal"], probe
+    assert probe["returncode"] not in (0, None), probe
+    assert bridge.masking_available(bogus) is False
+
+    # A program that is not there at all: an exception, not a crash, and the
+    # type is what is said about it.
+    missing = bridge.masking_probe(["/nonexistent/unshare"])
+    assert missing["ok"] is False and missing["refusal"]
+    assert missing["returncode"] is None
+
+    # And the deciding call is this one, on the real argv.
+    assert bridge.masking_available() is bridge.masking_probe()["ok"]
+    full = bridge.masking_probe()
+    assert full["argv"] == list(bridge.UNSHARE)
+    assert (full["refusal"] == "") is full["ok"], full
