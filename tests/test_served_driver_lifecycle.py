@@ -21,8 +21,14 @@ applies the same fragment to the same document. Checking a run "as the layer
 will start it" is then one object, not two code paths agreeing by inspection.
 """
 import json
+from types import SimpleNamespace
 
 import pytest
+
+from multivac_rsi.agent_driver import AgentDriverSpec
+from multivac_rsi.agent_process import AgentProcessSpec
+from multivac_rsi.managed_driver import (SERVED_RECORD, InheritedService, attach_served_driver,
+                                         shared_driver_offer)
 
 from multivac_rsi.run_config import (SERVED_DRIVER_SCHEMA, RunConfig, served_driver_block,
                                      served_driver_overlay, served_from_descriptor)
@@ -32,6 +38,7 @@ from multivac_rsi.driver_services.contract import (SERVED_MODEL_OPTIONS, normali
 from test_run_config import setup_config, worker_settings
 from test_shared_driver_service import SERVICE, _config, _self_iterating_service, _stack
 from test_layer_over_self_iteration import _seed
+from test_child_runs import _bound_service, _harness, parent  # noqa: F401 (a pytest fixture)
 
 
 def _harness_chain(room, seed):
@@ -207,3 +214,189 @@ def test_a_run_that_is_not_served_serializes_exactly_as_before(tmp_path):
     assert "served_driver" not in config.to_dict()
     held = _stack(tmp_path / "shared", shared=True, lower_service=SERVICE)
     assert "served_driver" not in held.to_dict()
+
+
+# ------------------------------------------------ what a holder hands down
+
+def _spec():
+    """An Agent spec with its own budgeted transport, as a configured run has."""
+    return AgentProcessSpec("dsh", AgentDriverSpec(kind="local_serve", base_url="http://managed-driver.invalid/v1",
+                                                  model="qwen3-8-27b-driver", timeout_s=7200),
+                            env={"RSI_MAX_TOKENS": "128000"},
+                            driver_transport={"kind": "budgeted_proxy", "bounds_plugin": "proof",
+                                              "options": {"receipt": "mine"}})
+
+
+class _Service:
+    """A prepared managed service, reduced to the reading that is relayed."""
+
+    def __init__(self, weight_dir="/models/base-27b", adapter_dir=None):
+        self.reading = {"lease_id": "lease-1", "weight_dir": weight_dir, "adapter_dir": adapter_dir,
+                        "serve_url": "http://10.0.0.7:8000/v1", "served_model_name": "qwen3-8-27b-driver",
+                        "adapter_rank": None, "adapter_serving": "native", "merged_tree_sha256": None}
+
+    def served_model(self):
+        return dict(self.reading)
+
+
+class _Journal:
+    def __init__(self):
+        self.events = []
+
+    def append(self, event, **fields):
+        self.events.append((event, fields))
+
+
+def _host(tmp_path):
+    (tmp_path / "control").mkdir(exist_ok=True)
+    journal = _Journal()
+    return SimpleNamespace(run_dir=tmp_path, trajectory_journal=lambda: journal), journal
+
+
+def test_a_holder_hands_down_what_it_prepared_and_what_is_served(tmp_path):
+    """The declaration it was compared on, and the evidence only a launch has."""
+    bound = _spec()
+    offer = shared_driver_offer({"model_source": "/models/base-27b", "gpu": 1}, bound, _Service(),
+                                holder_run_dir=tmp_path)
+    # Exactly the vocabulary the two configurations were compared in, and
+    # nothing written as null, because an overlay is a merge patch: the
+    # service's other options say how it is deployed, not what it serves.
+    assert offer["declared"] == {"model_source": "/models/base-27b", "adapter_serving": "native"}
+    assert normalized_served_options(offer["declared"]) == {
+        "model_source": "/models/base-27b", "adapter_source": None,
+        "adapter_serving": "native", "base_revision": None}
+    assert offer["endpoint"]["base_url"] == bound.driver.base_url
+    # The bounds of the model being served: the same model, so the same token
+    # costs, and the run below meters its own requests with them.
+    assert offer["endpoint"]["bounds_options"] == {"receipt": "mine"}
+    assert offer["served"]["weight_dir"] == "/models/base-27b"
+    assert offer["holder"]["run_dir"] == str(tmp_path)
+
+
+def test_a_served_run_keeps_its_own_meter_and_gains_no_binding(tmp_path):
+    """It is served an endpoint, not a lease: no binding, no guard, own budget.
+
+    ``register_driver_service`` requires a Host-owned deployment lease in this
+    run's own gateway, and the lease is in the holder's -- so a second binding
+    for one lease is not something a run below can make, and this is what it
+    does instead.
+    """
+    host, _journal = _host(tmp_path)
+    block = served_driver_block(
+        {"model_source": "/models/base-27b"},
+        endpoint={"base_url": "http://10.0.0.7:8000/v1", "bounds_options": {"receipt": "theirs"}},
+        served=_Service().served_model(), holder={"run_dir": "/runs/top"})
+    bound, service = attach_served_driver(host, block, _spec())
+    assert bound.driver.base_url == "http://10.0.0.7:8000/v1"
+    assert bound.driver.model == "qwen3-8-27b-driver" and bound.driver.timeout_s == 7200
+    assert "service_binding" not in bound.driver_transport
+    assert "service_identity" not in bound.driver_transport
+    # Its own transport, its own meter -- only the endpoint and the bounds of
+    # the served model come from above.
+    assert bound.driver_transport["kind"] == "budgeted_proxy"
+    assert bound.driver_transport["options"] == {"receipt": "theirs"}
+    record = json.loads((tmp_path / SERVED_RECORD).read_text(encoding="utf-8"))
+    assert record["served"]["lease_id"] == "lease-1"
+    assert record["holder"]["run_dir"] == "/runs/top"
+    assert service.served_model()["weight_dir"] == "/models/base-27b"
+
+
+def test_a_served_run_never_releases_the_holders_lease(tmp_path):
+    host, journal = _host(tmp_path)
+    InheritedService(_Service().served_model()).close(host)
+    assert [event for event, _ in journal.events] == ["served_driver_release_declined"]
+    assert journal.events[0][1]["lease_id"] == "lease-1"
+
+
+def test_a_block_with_no_running_service_behind_it_is_refused(tmp_path):
+    """A configuration that was checked and never launched carries no endpoint."""
+    host, _journal = _host(tmp_path)
+    with pytest.raises(ValueError, match="names no running service"):
+        attach_served_driver(host, served_driver_block({"model_source": "/m"}), _spec())
+
+
+# ------------------------------------- the comparison that must survive sharing
+
+def _adapter_state(base="/models/base-27b", adapter="/runs/lower/adapter-002"):
+    """A generation that is base plus the adapter the run is training."""
+    return {"generation": {"index": 1, "id": "gen1",
+                           "weights": {"form": "adapter", "base": {"path": base, "revision": "r1"},
+                                       "adapter": {"path": adapter, "sha256": "a" * 64}}}}
+
+
+def test_a_shared_base_service_cannot_stand_in_for_trained_weights(tmp_path, monkeypatch):
+    """E-3: the refusal the rewritten invariant moves, rather than removes.
+
+    ``check_driver`` no longer asks that a self-iterating run hold the service
+    itself -- but what is served still has to be this generation's weights, and
+    that is asked of the running service. A base-only service handed down from
+    above is exactly the stand-in this refuses.
+    """
+    from multivac_rsi import self_iteration
+    host, _journal = _host(tmp_path)
+    with pytest.raises(ValueError, match="must serve the generation adapter"):
+        self_iteration.attach_driver(host, InheritedService(_Service().served_model()), _adapter_state())
+
+
+def test_a_service_from_above_that_serves_this_generation_is_recorded_as_its_own(tmp_path):
+    """And when it does serve these weights, the generation records it.
+
+    The deploy lease recorded is the holder's, which is true: that lease is
+    what served this generation.
+    """
+    from multivac_rsi import self_iteration
+    host, journal = _host(tmp_path)
+    calls = []
+    host.generations = SimpleNamespace(
+        bind_deploy_lease=lambda gid, lease: calls.append(("lease", gid, lease)),
+        set_serve_url=lambda gid, url: calls.append(("url", gid, url)),
+        mark_served=lambda gid: calls.append(("served", gid)),
+        attach_harness=lambda gid: calls.append(("harness", gid)))
+    served = _Service(adapter_dir="/runs/lower/adapter-002").served_model()
+    self_iteration.attach_driver(host, InheritedService(served), _adapter_state())
+    assert ("lease", "gen1", "lease-1") in calls and ("served", "gen1") in calls
+    assert [event for event, _ in journal.events] == ["self_iteration_driver_attached"]
+
+
+# ----------------------------------------------------- the one hop that hands it
+
+def test_a_child_of_a_holder_starts_with_the_service_block_taken_out(tmp_path, parent):
+    """The hand-down is in the overlay that already carves the child's budget."""
+    offer = shared_driver_offer({"model_source": "/models/base-27b"}, _spec(), _Service(),
+                                holder_run_dir=parent.run_dir)
+    parent.shared_driver = offer
+    service = _bound_service(parent, tmp_path, "served")
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "h", "score=0.3"))
+    service.wait(child, 30)
+    overlays = json.loads((parent.run_dir / "children" / child / "overlay.json").read_text())
+    # Its own patch, last: patches do not compose, so a null merged into the
+    # platform patch would have removed nothing and left the run below holding
+    # its own service.
+    assert overlays[-1]["driver_service"] is None
+    assert overlays[-1]["served_driver"]["served"]["lease_id"] == "lease-1"
+    assert overlays[-1]["served_driver"]["declared"]["model_source"] == "/models/base-27b"
+    # Beside the carve of its budget, in the one list a start applies, so a
+    # start cannot apply one without the other.
+    assert overlays[-2]["task_setup"]["options"]["overrides"]["budget"]
+    events = [event for event in (json.loads(line) for line
+                                  in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines())
+              if event["event"] == "child_run_started"]
+    assert [event["served_driver_lease"] for event in events] == ["lease-1"]
+    # Which deployment, never where it is.
+    assert not any("10.0.0.7" in json.dumps(event) for event in events)
+    service.close()
+
+
+def test_a_child_of_a_run_that_shares_nothing_is_started_exactly_as_before(tmp_path, parent):
+    service = _bound_service(parent, tmp_path, "plain")
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "h2", "score=0.3"))
+    service.wait(child, 30)
+    overlays = json.loads((parent.run_dir / "children" / child / "overlay.json").read_text())
+    assert not any("driver_service" in item or "served_driver" in item for item in overlays)
+    # Not even a null in the receipt: every row of a run that shares nothing
+    # stays the row it was.
+    events = [event for event in (json.loads(line) for line
+                                  in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines())
+              if event["event"] == "child_run_started"]
+    assert events and not any("served_driver_lease" in event for event in events)
+    service.close()

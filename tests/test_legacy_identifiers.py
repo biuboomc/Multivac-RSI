@@ -66,6 +66,9 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     # What a layer above holds for the run below it, in that run's own
     # configuration (run_config.SERVED_DRIVER_SCHEMA), 2026-11-26.
     "multivac_rsi.served_driver.v1",
+    # What a run that was served one wrote down about it, beside the holder's own
+    # record (managed_driver.SERVED_RECORD_SCHEMA), 2026-11-26.
+    "multivac_rsi.served_driver_record.v1",
 })
 
 

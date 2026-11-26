@@ -2854,11 +2854,31 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             host.trajectory_journal().append("stack_host_started", session="none")
             report = setup.run_agentless(host, package)
         elif config.driver_service:
-            from multivac_rsi.managed_driver import prepare_managed_driver
-            service = launch_factories["driver_service"](**thaw_json(config.driver_service.get('options', {})))
+            from multivac_rsi.managed_driver import prepare_managed_driver, shared_driver_offer
+            options = thaw_json(config.driver_service.get('options', {}))
+            service = launch_factories["driver_service"](**options)
             spec = prepare_managed_driver(host, service, spec)
+            if config.shares_driver_service:
+                # What every run this one starts is served. Whoever starts a
+                # run hands it on, one hop at a time, so the same code serves
+                # any depth (``multivac_rsi.child_runs``).
+                host.shared_driver = shared_driver_offer(options, spec, service,
+                                                         holder_run_dir=config.run_dir)
             if config.self_iteration:
                 from multivac_rsi import self_iteration
+                self_iteration.attach_driver(host, service, thaw_json(config.self_iteration["state"]))
+        elif config.served_driver:
+            from multivac_rsi.managed_driver import attach_served_driver
+            served = thaw_json(config.served_driver)
+            spec, service = attach_served_driver(host, served, spec)
+            # Passed on unchanged: the holder is the run that holds it, however
+            # many hops down this one sits.
+            host.shared_driver = served
+            if config.self_iteration:
+                from multivac_rsi import self_iteration
+                # The same comparison a run makes of its own service: the
+                # weights served must be this generation's, or the generation
+                # is not the thing being measured.
                 self_iteration.attach_driver(host, service, thaw_json(config.self_iteration["state"]))
         elif config.self_iteration:
             from multivac_rsi import self_iteration

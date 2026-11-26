@@ -877,6 +877,21 @@ class ChildRunService:
             budget = self._bounded_budget(root / "run")
             if budget:
                 platform["task_setup"] = {"options": {"overrides": {"budget": budget}}}
+            # A service held for this run covers the runs it starts: the block
+            # comes out of their configuration and the holder's endpoint goes
+            # in, beside the carve of their budget, so the configuration this
+            # start checks is the configuration it starts.
+            #
+            # Its own patch in the list rather than merged into the platform
+            # one: patches do not compose, and a null in a patch removes a key
+            # from the *configuration* it is applied to -- merged into another
+            # patch it would only delete a key that patch does not have, and
+            # the run below would keep its own service with nothing saying so.
+            offer = getattr(self.host, "shared_driver", None)
+            served = []
+            if offer:
+                from multivac_rsi.run_config import served_driver_overlay
+                served = served_driver_overlay(offer)
             # The config author's patches, then this platform binding.
             author = [*self.patches, *overlay_list(extra_patch or [], "extra patch")]
             source = self.source_path
@@ -887,8 +902,9 @@ class ChildRunService:
             # binding included but for the harness itself: the platform layer
             # supplies the child's run_dir and control, and a decision taken
             # without them would fall back for a configuration that is fine.
-            platform = merge_overlay(platform, self._harness_binding(source, [*author, platform], frozen))
-            overlay = [*author, platform]
+            platform = merge_overlay(platform, self._harness_binding(source, [*author, platform, *served],
+                                                                       frozen))
+            overlay = [*author, platform, *served]
             (root / "overlay.json").write_text(json.dumps(overlay, indent=2) + "\n", encoding="utf-8")
             try:
                 self._RunConfig.load(source, overlay=overlay).check()
@@ -906,9 +922,15 @@ class ChildRunService:
             child.state = "running"
             self._children[child_id] = child
             self._write(child)
+        # Which deployment serves it, never where: an address is a site fact and
+        # this record is retained evidence. Absent, not null, on a run that was
+        # served nothing -- every row of every run that shares nothing has to
+        # stay what it was.
+        lease = ((offer or {}).get("served") or {}).get("lease_id")
         self.host.trajectory_journal().append("child_run_started", child_id=child_id, purpose=purpose,
                                               harness_sha256=child.harness_sha256, pid=child.process.pid,
-                                              wall_s=budget.get("wall_s"))
+                                              wall_s=budget.get("wall_s"),
+                                              **({"served_driver_lease": lease} if lease else {}))
         self.host.ledger.record(_note_kind(), ref="child:" + child_id, charged=False, note="child_run_started",
                                 data={"purpose": purpose, "harness_sha256": child.harness_sha256})
         return child_id
