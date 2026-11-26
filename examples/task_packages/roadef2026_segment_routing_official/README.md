@@ -93,6 +93,13 @@ The final designation does not use the scores the Agent was shown: every retaine
 re-ranked against the final pool at once, so the comparison that picks the run's answer is made on
 one consistent field.
 
+So two different numbers are both correct and they are not the same number. The `official_points`
+figure in the run's stop report is the **maximum recorded across attempts** -- each attempt's score
+as the pool stood when that attempt was scored. The designation's number is a recompute against the
+final pool. Read the stop report's figure as the best any attempt scored at the time, and the
+designation as which attempt the run is answering with; where they disagree, neither is wrong and
+the designation is the one that chose.
+
 ## Prepare the source (once, outside any run)
 
 Official files: [Orange-OpenSource/.../challenge-roadef-2026](https://gitlab.com/Orange-OpenSource/network-optimization-tools/challenge-roadef-2026) (MIT, head `533033d6`): repository with `instances/setA` (20), `setB` (12), `setX` (12); checker release `checker-v1.2.4-x86-64_linux` (2,599,952 B, statically linked). Download them only after review; nothing in this package downloads.

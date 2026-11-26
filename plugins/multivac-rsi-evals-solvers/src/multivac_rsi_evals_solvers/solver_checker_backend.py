@@ -546,6 +546,9 @@ def designate_by_pool_rank(pool, metric):
     instances = sorted({name for detail in details.values() for name in detail})
     vectors: dict = {name: {} for name in instances}
     baseline: dict = {}
+    #: Which attempt each instance's baseline vector was read from, so that a
+    #: disagreement can name both sides rather than just report one.
+    reference_from: dict = {}
     objectives: dict = {aid: [] for aid in details}
     for aid, detail in details.items():
         for name in instances:
@@ -553,10 +556,26 @@ def designate_by_pool_rank(pool, metric):
             if not isinstance(entry, dict):
                 vectors[name][aid] = None
                 continue
-            if name not in baseline:
-                reference = _reference_vector(entry.get("reference"), metric)
-                if reference is not None:
-                    baseline[name] = reference
+            # Read on every attempt, not only until one is found: the point of
+            # reading the later ones is to find out whether they agree.
+            reference = _reference_vector(entry.get("reference"), metric)
+            if reference is not None:
+                known = baseline.get(name)
+                if known is None:
+                    baseline[name], reference_from[name] = reference, aid
+                elif reference != known:
+                    # The same choice this module makes for a precision
+                    # mismatch, and for the same reason: the disagreement means
+                    # these attempts did not run under one protocol, so ranking
+                    # them together would score them on a basis neither used.
+                    # Keeping the first-read reference would decide that
+                    # silently, at the one point in the run that picks an answer.
+                    raise SolverCheckerError(
+                        "two attempts were scored against different references for " + name
+                        + " (" + str(reference_from[name]) + " and " + str(aid) + "), so their"
+                        " points are not comparable and this pool cannot designate. The"
+                        " references are pinned by the source manifest, so this means the pool"
+                        " spans two sources rather than that one attempt is wrong")
             measured = _is_measured(entry, _POOL_MODE)
             vectors[name][aid] = _vector_at(entry, metric) if measured else None
             if measured:

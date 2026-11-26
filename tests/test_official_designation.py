@@ -46,13 +46,20 @@ WAY_OVER_BASE = [[1.10, 2]]
 
 
 def _attempt(root, attempt_id, per_instance, reference=BASE):
-    """One attempt's Host-private detail file, as the backend writes it."""
+    """One attempt's Host-private detail file, as the backend writes it.
+
+    ``reference`` is the reference *this attempt was scored against*. The
+    default is the vector form ``references --detail`` pins. ``None`` gives the
+    bare-number form carried before this score existed, which records the same
+    reference without its vector -- less detail, not a different opponent.
+    """
     directory = root / "evaluation_runs" / attempt_id
     directory.mkdir(parents=True)
     detail = {}
     for name, rle in per_instance.items():
-        entry = {"reference": {"objective": reference[0][0], "saturations_rle": reference,
-                               "saturations_decimal_places": 6}}
+        entry = ({"reference": BASE[0][0]} if reference is None else
+                 {"reference": {"objective": reference[0][0], "saturations_rle": reference,
+                                "saturations_decimal_places": 6}})
         if rle is None:
             entry.update({"feasible": False, "reason": "infeasible"})
         else:
@@ -61,6 +68,37 @@ def _attempt(root, attempt_id, per_instance, reference=BASE):
         detail[name] = entry
     (directory / "private_instance_results.json").write_text(json.dumps(detail), encoding="utf-8")
     return {"attempt_id": attempt_id, "score": 0.0, "evaluation_run_dir": str(directory)}
+
+
+def test_two_attempts_scored_against_different_references_cannot_be_designated(tmp_path):
+    """Until now this was decided by read order: the first reference won and the
+    rest were dropped without a word, at the one point in the run that picks the
+    answer. The helper has always had a ``reference=`` parameter; nothing passed
+    it, which is why the disagreement had no test."""
+    pool = [_attempt(tmp_path / "split", "att-base", {"inst-01": BEST}),
+            _attempt(tmp_path / "split", "att-other", {"inst-01": MID}, reference=OVER_BASE)]
+
+    with pytest.raises(SolverCheckerError, match="different references for inst-01"):
+        designate_by_pool_rank(pool, POOL_METRIC)
+
+    # The control arm: the same two attempts, the same two solutions, one
+    # reference. So the refusal above is the reference and not the pair.
+    agreed = [_attempt(tmp_path / "agreed", "att-base", {"inst-01": BEST}),
+              _attempt(tmp_path / "agreed", "att-other", {"inst-01": MID})]
+    assert designate_by_pool_rank(agreed, POOL_METRIC)["attempt_id"] == "att-base"
+
+
+def test_a_reference_recorded_without_its_vector_is_not_a_disagreement(tmp_path):
+    """A deliberately narrow refusal, pinned so the narrowness is a decision and
+    not an oversight. A bare-number reference is the same reference with its
+    vector not recorded -- what the references command writes without
+    ``--detail``. It leaves the baseline no vector to be a pool member with, and
+    that is all it does; it does not make the attempt incomparable."""
+    pool = [_attempt(tmp_path / "mixed", "att-base", {"inst-01": BEST}),
+            _attempt(tmp_path / "mixed", "att-other", {"inst-01": MID}, reference=None)]
+
+    chosen = designate_by_pool_rank(pool, POOL_METRIC)
+    assert chosen["attempt_id"] == "att-base"
 
 
 def test_the_recompute_ranks_every_attempt_against_the_same_final_pool(tmp_path):

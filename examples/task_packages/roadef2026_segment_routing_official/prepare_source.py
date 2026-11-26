@@ -6,7 +6,7 @@ at a fixed commit and obtain the checker binary (the statically linked
 ``checker-v<version>-x86-64_linux`` release asset, or a build of ``checker/src``
 against networktools), then run, for example:
 
-    python3 prepare_source.py --official challenge-roadef-2026/ --checker-binary checker-v1.0-x86-64_linux \
+    python3 prepare_source.py --official challenge-roadef-2026/ --checker-binary checker-v1.2.4-x86-64_linux \
         --out $RSI_ROOT/source/sources/roadef2026_segment_routing_official
 
 Each ``instances/<set>/<id>-{net,tm,scenario}.json`` triple becomes
