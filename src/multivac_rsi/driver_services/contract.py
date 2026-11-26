@@ -518,6 +518,15 @@ class ManagedModelService:
         base, and the adapter already in the deployment is removed rather than
         left for the next server to find.
         """
+        # First, and before anything is torn down. What proves this service
+        # serves a served run's own weights is the reading relayed when it was
+        # handed to them; a reload leaves that reading stale and nothing below
+        # can notice, because a served run holds no lease and so has no
+        # binding, no service guard and no identity observer. A refusal after
+        # the stop would arrive once the service they are using is already
+        # gone, which is not a refusal.
+        from multivac_rsi.managed_driver import refuse_reload_while_serving
+        refuse_reload_while_serving(host)
         if self.lease is None or getattr(self,'endpoint',None) is None:
             raise ValueError('a managed Driver is reloaded after it has served, not before')
         previous=None if self.adapter_source is None else str(self.adapter_source)

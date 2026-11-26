@@ -918,3 +918,48 @@ def test_the_removal_of_the_adapter_is_its_own_stage(tmp_path, monkeypatch):
     _started, finished = _reload_pair(calls)
     assert finished['ok'] is False
     assert finished['stage'] == 'removing_adapter', finished
+
+def test_a_reload_is_refused_while_runs_below_are_served_by_it(tmp_path, monkeypatch):
+    """And the service they are using is still serving afterwards.
+
+    The merge-time guard in fix-r2 checks that the call exists. It cannot
+    check that the refusal comes before the teardown -- which is the only
+    property a served run cares about, since it holds no lease and therefore
+    has no binding, no service guard and no identity observer with which to
+    notice that what it is served has changed.
+    """
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+    launched_before = len(calls['launch'])
+
+    host.shared_driver_consumers = (
+        SimpleNamespace(running_served_children=lambda: ['child-l002-aaaa']),)
+
+    with pytest.raises(ValueError, match='cannot be reloaded while they are using it'):
+        service.reload(host, driver, adapter_source=adapter_dir(tmp_path / 'a2', weights=b'x'))
+
+    assert calls['stop'] == [], (
+        'the refusal must arrive before the teardown: %r' % (calls['stop'],))
+    assert len(calls['launch']) == launched_before, 'no second server may start'
+    assert [event for event, _f in calls['journal']
+            if event.startswith('driver_service_reload')] == [], (
+        'a reload that was refused outright was not attempted, so it leaves no '
+        'reload lines')
+
+
+def test_a_reload_is_allowed_when_nothing_below_is_served_by_it(tmp_path, monkeypatch):
+    """The inverse, so the refusal cannot be satisfied by refusing always."""
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+    host.shared_driver_consumers = (
+        SimpleNamespace(running_served_children=lambda: []),)
+    service.reload(host, driver, adapter_source=adapter_dir(tmp_path / 'a2', weights=b'x'))
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is True
+    assert len(calls['stop']) == 1
