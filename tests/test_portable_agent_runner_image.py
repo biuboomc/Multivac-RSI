@@ -410,13 +410,17 @@ SOLVER_REPLACEMENTS = {
               "f11dfdca504c9b753a10c22f7ceffab1e4ffec2175a3b25cfc93d5b9f356cb6b", 3),
     "rte20": ("b245b6953478428bd503a29185f9c2b11859ea640705a85f634079b4d7ca8b7a",
               "25e800abdfbf5ca0d902a97f8019804461a615c45aba5c2dd008778604300dd9", 3),
-    # 25, not 20, since 2026-11-25: the worst-instance line reuses this same solver
-    # image rather than building one of its own, and names it three times in
+    # 31, not 25, since 2026-11-26: the official-scoring line reuses this same
+    # solver image rather than building one of its own, and names it three times
+    # each in roadef2026_segment_routing_official_configured.json and
+    # smoke_tasr26_official.json (the Agent worker, the evaluator, and the worker
+    # lease override). Before that, 25 since 2026-11-25, when the worst-instance
+    # line did the same: three times in
     # roadef2026_segment_routing_worst_configured.json and once each in
     # accept_19_tasr26_layer3_deepseek_dsh.json and its smoke. Measured with
     # ``git grep -o <digest> -- examples | wc -l``, which is what this number means.
     "tasr26": ("a9f835a40d8af0e217c9a04570410933a6578fcca874269e6ba9823736b18071",
-               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 25),
+               "ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68", 31),
 }
 #: Every solver digest that has ever been superseded, including the ones replaced twice. The
 #: table above holds one predecessor per task, which is what the counts are measured against;
@@ -616,9 +620,10 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: Re-measure the same way after any rebase -- this counts what the tree holds, so
 #: it is a property of the merged tree and of no single branch, which is the
 #: mistake the sentence above exists to stop.
-#: 868 since 2026-11-26: the WildClawBench package gained one development
+#: 883 since 2026-11-26: the official-scoring roadef2026 package (13 files) and
+#: its two run configs. Before that, 868 since the WildClawBench package gained one development
 #: record (01_OFFLINE_GRADING.md). No configuration and no digest moved with it.
-EXAMPLE_FILES_READ = 868
+EXAMPLE_FILES_READ = 883
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
