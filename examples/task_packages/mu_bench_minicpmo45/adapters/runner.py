@@ -101,6 +101,10 @@ def lease_work_so_far(run_dir, limit=4000):
     from the environment.
     """
     parts = []
+    isolation = Path(run_dir) / "isolation.json"
+    if isolation.is_file():
+        parts.append("--- isolation.json ---\n"
+                     + isolation.read_text(encoding="utf-8", errors="replace")[:limit])
     phases = Path(run_dir) / "phases.jsonl"
     if phases.is_file():
         text = phases.read_text(encoding="utf-8", errors="replace")
@@ -248,6 +252,14 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
     return {"interface_version": bridge.INTERFACE_VERSION, "module": module, "sidecar": sidecar,
             "sandbox": root / "sessions", "mask_paths": [str(p) for p in mask_paths],
             "require_mask": options.get("require_mount_mask", True),
+            # The same predicate the side process will decide on, measured here
+            # in the lease where it decides it. Not the Bridge's own value --
+            # the Bridge is constructed inside the upstream run, out of this
+            # process's reach -- so this is the runner asking the same question
+            # of the same kernel moments earlier, and the record says so.
+            "mask_available": bool(bridge.masking_available()),
+            "unshare": list(bridge.UNSHARE),
+            "namespaces": [name for _, name in bridge.NAMESPACE_FLAGS],
             "from_candidate": from_candidate, "module_sha256": sha(module),
             "source": "candidate" if from_candidate else "package_default",
             "override": override,
@@ -751,6 +763,18 @@ def evaluate(candidate, target, run_dir):
     refuse_unmasked(masked, host_private)
     refuse_masked(masked, (harness["module"], harness["sidecar"], harness["sandbox"],
                            harness["errors"]))
+    # Written before the first case, because this is the one fact about an
+    # evaluation that its own failure used to take with it. A run with
+    # require_mount_mask false and no masking available is an evaluation
+    # measured with the run tree readable, and nothing in the old record said
+    # which of the two it had been.
+    write(run_dir / "isolation.json",
+          {"cover": "run_root" if recognized is not None else "evaluation_dir",
+           "masked_paths": harness["mask_paths"],
+           "require_mask": harness["require_mask"],
+           "mask_available": harness["mask_available"],
+           "namespaces": harness["namespaces"],
+           "unshare": harness["unshare"]})
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     try:
@@ -833,6 +857,8 @@ def evaluate(candidate, target, run_dir):
         write(run_dir / "protocol_receipt.json", {"upstream": REVISION, "overlay": overlay,
               "tool_protocol": {"interface_version": harness["interface_version"],
                                 "mount_mask_required": harness["require_mask"],
+                                "mask_available": harness["mask_available"],
+                                "namespaces": harness["namespaces"],
                                 "module_sha256": harness["module_sha256"],
                                 "from_candidate": harness["from_candidate"],
                                 "source": harness["source"], "override": harness["override"],

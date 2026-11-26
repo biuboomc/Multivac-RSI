@@ -1671,6 +1671,14 @@ def test_a_failed_evaluation_carries_its_logs_out_of_the_lease(tmp_path):
     assert "episodes finished: 2" in work and "meeting_03_quote_not_vote" in work
     assert "no spans and no episodes" in runner.lease_work_so_far(empty)
 
+    # And the one fact about an evaluation that its own failure used to take
+    # with it: whether the mount mask was there at all.
+    (run_dir / "isolation.json").write_text(
+        '{"cover": "evaluation_dir", "require_mask": false, "mask_available": false}',
+        encoding="utf-8")
+    carried = runner.lease_work_so_far(run_dir)
+    assert "isolation.json" in carried and '"mask_available": false' in carried
+
 
 def test_the_values_to_scrub_come_from_the_environment_and_not_a_list(tmp_path):
     """Enumerated at the producer, which is the environment the services get.
@@ -1727,3 +1735,71 @@ def test_the_upstream_failure_is_the_one_that_reads_the_logs():
     # Both ways the command can end badly. A timeout that printed the reason
     # into the log and then lost it is the same loss as an exit status.
     assert "CalledProcessError" in handler and "TimeoutExpired" in handler, handler[:200]
+
+
+def test_the_harness_records_the_mask_answer_this_lease_gave(tmp_path):
+    """Whether the mask was available, measured where it is decided.
+
+    `require_mount_mask` is only what the configuration asked for. The fact
+    that decides whether an evaluation ran isolated is what
+    ``masking_available()`` answered in that lease, and until now nothing
+    wrote it down: a run with the requirement relaxed and no namespaces
+    available produced numbers measured with the run tree readable, and its
+    record could not be told from a run that had the cover.
+
+    Measured on a CPU-pool node of this deployment on 2026-11-26, that answer
+    is False -- ``unshare --map-root-user --mount --pid --fork --mount-proc
+    --net`` fails with ``mount /proc failed: Operation not permitted`` -- so
+    this is not a hypothetical field.
+
+    The value is compared with the bridge's own predicate rather than with a
+    literal, so the test says the same thing on a kernel that allows it and on
+    one that does not.
+    """
+    runner, bridge_module = module("runner"), module("candidate_bridge")
+    harness = staged(tmp_path)
+
+    assert harness["mask_available"] is bridge_module.masking_available()
+    assert harness["unshare"] == list(bridge_module.UNSHARE)
+    assert harness["namespaces"] == [name for _, name in bridge_module.NAMESPACE_FLAGS]
+    # The four the sidecar is launched with, named here so dropping one from
+    # the module is a red line here and not a quieter evaluation.
+    assert harness["namespaces"] == ["user", "mount", "pid", "net"]
+    assert "--mount-proc" in harness["unshare"] and "--fork" in harness["unshare"]
+    # And the requirement stays what the configuration said, separately.
+    assert harness["require_mask"] is True
+
+
+def test_the_lease_writes_down_which_isolation_it_had():
+    """Read off the syntax: nothing runs ``evaluate`` outside a lease.
+
+    The record is written before the first case, so it survives the two ways a
+    round ends badly -- the failure carries it (the test above) and a receipt
+    carries it on success.
+    """
+    tree = ast.parse((PACKAGE / "adapters/runner.py").read_text(encoding="utf-8"))
+    evaluate = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "evaluate")
+    written = [node for node in ast.walk(evaluate)
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id == "write"
+               and "isolation.json" in ast.unparse(node.args[0])]
+    assert len(written) == 1, [ast.unparse(node.args[0]) for node in ast.walk(evaluate)
+                               if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                               and node.func.id == "write"]
+    keys = {ast.unparse(key).strip("'") for key in written[0].args[1].keys}
+    assert keys == {"cover", "masked_paths", "require_mask", "mask_available",
+                    "namespaces", "unshare"}, sorted(keys)
+    # Before the cases, not after: a round that dies in the first one still
+    # says what isolation it had.
+    body = [ast.unparse(node) for node in evaluate.body]
+    wrote = next(i for i, line in enumerate(body) if "isolation.json" in line)
+    first_case = next((i for i, line in enumerate(body) if "episodes:" in line), len(body))
+    assert wrote < first_case, (wrote, first_case)
+
+    # The answer comes from the bridge's own predicate, not from the option.
+    staged_fn = next(node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef) and node.name == "stage_tool_protocol")
+    source = ast.unparse(staged_fn)
+    assert "bridge.masking_available()" in source
+    assert "'mask_available': bool(bridge.masking_available())" in source.replace('"', "'")
