@@ -294,6 +294,14 @@ def aggregate_scores(scores, metric) -> float:
         raise SolverCheckerError("a split with no instances has no score")
     how = aggregate_of(metric)
     if how == "max":
+        if metric.get("objective") == "maximize":
+            # Documented in AGGREGATES, and a comment is not a guard: the
+            # number would be the best instance under a field name that reads
+            # as the worst one.
+            raise SolverCheckerError(
+                "metric.aggregate max reports the worst instance only for a score where lower is"
+                " better; under objective maximize it reports the best instance while reading as"
+                " the worst, so it is refused rather than reported under that name")
         return max(values)
     if how == "sum":
         return float(sum(values))
@@ -348,7 +356,9 @@ def expand_rle(pairs) -> tuple[float, ...]:
 
 
 #: Enough of a metric for :func:`_is_measured` to apply the pool mode's rule,
-#: for reading pool members whose own metric is not at hand.
+#: for reading pool members whose own metric is not at hand. It carries no
+#: precision, so it is never enough for :func:`_vector_at`: that one is always
+#: given the run's real metric.
 _POOL_MODE = {"score": LEXICOGRAPHIC_POOL}
 
 
@@ -375,25 +385,91 @@ def _is_measured(result, metric=None) -> bool:
     return True
 
 
-def _pool_points(result, pool) -> float:
-    """The share of the pool this solution is strictly better than.
+def _vector_at(result, metric) -> tuple[float, ...]:
+    """One instance's vector, refused unless produced at the precision the rule reads.
 
-    Official: a point for each member beaten, nothing for a tie, over the
-    pool's size -- so one instance contributes at most 1 and a twelve-instance
-    split sums into [0, 12]. Lower load is better, so a member this solution
-    beats is one whose vector is lexicographically greater.
+    The official order is read at a stated number of decimal places. This
+    project measured that the six-place values cannot be recovered from the
+    twelve-place output: among 47,784 entries there are values close to the
+    truncation and not equal to it, in both directions. So the precision has to
+    come from the checker (``--max-decimal-places``), and it travels with the
+    vector rather than being assumed here.
+
+    A vector of unknown precision is not comparable. An exact ``>`` over more
+    places than the rule reads awards a win where the rule sees a tie -- and
+    two solutions differing only from the seventh place is the ordinary case in
+    floating-point solver output, not a corner one. Refused rather than rounded,
+    because rounding a longer output to six places is exactly the derivation
+    that was measured not to work.
     """
+    want = metric.get("decimal_places")
+    if isinstance(want, bool) or not isinstance(want, int) or want < 0:
+        raise SolverCheckerError(
+            "a " + LEXICOGRAPHIC_POOL + " metric must declare decimal_places: the official order is"
+            " read at a stated precision, and the same vectors compared at another one are a"
+            " different order")
+    got = result.get("saturations_decimal_places")
+    if isinstance(got, bool) or got != want:
+        raise SolverCheckerError(
+            "this solution's vector declares %r decimal places and the metric declares %r; the"
+            " values at the rule's precision cannot be derived from a longer output, so the checker"
+            " has to be asked for that precision" % (got, want))
+    return expand_rle(result["saturations_rle"])
+
+
+def _pool_points(result, pool, metric) -> float:
+    """This instance's points: ``max(0, R - nb)``, the rules' own definition.
+
+    ``nb`` is the number of pool members whose solution is **strictly better**.
+    Strictly better means a lexicographically smaller load vector: λ(i) is the
+    i-th *largest* load, the checker returns the loads sorted decreasing, and
+    lower load is better. A tie is not strictly better, so **a tie costs
+    nothing** -- which is the whole difference from counting the members this
+    solution beats. Those two counts differ by exactly the number of ties, and
+    the runs this serves submitted one solution many times over, so their pool
+    is mostly ties with themselves.
+
+    ``R`` is declared and fixed for the run, never derived from the pool. The
+    rules set it "at the start of each phase, according to the number of
+    participants", and their example has 7 teams with R = 5 -- so R is not the
+    participant count, and ``max(0, ...)`` does bind. A pool-derived R would
+    make the scale move every time an attempt completes, which is what fixing R
+    avoids.
+
+    A member whose solution is not measurable can never be strictly better, so
+    it never raises ``nb``; and with R declared there is no denominator for it
+    to change either. That is why dropping such an entry from the pool, as
+    :func:`pool_vectors` does, changes no score.
+
+    Source: rules PDF §2.5.1. The text extraction is in this group's shared
+    notes as ``reference-roadef2026-rules-sections.md``, whose first line
+    carries the official URL. It is an extraction, not the PDF.
+
+    One modelling choice here is ours and not the rules': the rules count
+    *teams*, one solution each, and this treats each attempt of one run as a
+    team. That mapping is what makes the pool grow at all -- in the rules the
+    number of teams is fixed.
+    """
+    cap = metric.get("points_cap")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
+        raise SolverCheckerError(
+            "a " + LEXICOGRAPHIC_POOL + " metric must declare points_cap (R in the rules): the most"
+            " points one instance can earn, fixed for the run so the scale does not move as the"
+            " pool grows. There is no default, because a value chosen here would set the scale of"
+            " every score the run reports")
     members = tuple(pool)
     if not members:
         raise SolverCheckerError(
-            "a lexicographic_pool score has no pool to rank against; scoring it zero would be "
-            "indistinguishable from a solution that lost every comparison, and the baseline is "
-            "always a member")
-    mine = expand_rle(result["saturations_rle"])
-    return sum(1 for other in members if tuple(other) > mine) / len(members)
+            "a " + LEXICOGRAPHIC_POOL + " score has no pool to rank against. With R declared, an"
+            " empty pool means nb = 0, which is full marks -- so a pool that failed to load would"
+            " score every attempt at the maximum and make the selection between them meaningless."
+            " The baseline is always meant to be a member")
+    mine = _vector_at(result, metric)
+    better = sum(1 for other in members if tuple(other) < mine)
+    return float(max(0, cap - better))
 
 
-def _reference_vector(reference):
+def _reference_vector(reference, metric):
     """The baseline's own vector for one instance, when the references carry one.
 
     References were plain numbers before this score existed and still may be,
@@ -401,11 +477,11 @@ def _reference_vector(reference):
     pool member, rather than a member with an unreadable solution.
     """
     if isinstance(reference, dict) and reference.get("saturations_rle") is not None:
-        return expand_rle(reference["saturations_rle"])
+        return _vector_at(reference, metric)
     return None
 
 
-def pool_vectors(run_dir, ids, baseline=None) -> dict:
+def pool_vectors(run_dir, ids, baseline=None, metric=None) -> dict:
     """Each instance's pool: the baseline, then every attempt scored beside this one.
 
     The pool is not new state to keep. Every completed evaluation already wrote
@@ -425,9 +501,10 @@ def pool_vectors(run_dir, ids, baseline=None) -> dict:
     One level of sibling directories, never a walk of the run tree: that tree
     is live while this reads it.
     """
+    mode = metric if metric is not None else _POOL_MODE
     found: dict = {name: [] for name in ids}
     for name in ids:
-        vector = _reference_vector((baseline or {}).get(name))
+        vector = _reference_vector((baseline or {}).get(name), mode)
         if vector is not None:
             found[name].append(vector)
     root, mine = Path(run_dir).parent, Path(run_dir).name
@@ -445,7 +522,11 @@ def pool_vectors(run_dir, ids, baseline=None) -> dict:
         for name in ids:
             entry = detail.get(name)
             if isinstance(entry, dict) and _is_measured(entry, _POOL_MODE):
-                found[name].append(expand_rle(entry["saturations_rle"]))
+                # A member at another precision is refused, not skipped: a
+                # skip would quietly shrink the pool every score is divided by,
+                # while the mismatch means this run's protocol is not the one
+                # that produced it.
+                found[name].append(_vector_at(entry, mode))
     return {name: tuple(values) for name, values in found.items()}
 
 
@@ -462,7 +543,7 @@ def instance_score(result, reference, metric, pool=()):
         return penalty
     mode = metric["score"]
     if mode == LEXICOGRAPHIC_POOL:
-        return _pool_points(result, pool)
+        return _pool_points(result, pool, metric)
     objective, reference = float(result["objective"]), float(reference)
     if mode == "primal_gap":
         if objective == reference:
@@ -729,7 +810,7 @@ class SolverCheckerRunner:
         # Only a pool score needs the other attempts, and reading them is a
         # directory listing plus a read per attempt, so it happens only where
         # the score asks for it.
-        pool = (pool_vectors(run_dir, ids, baseline=references)
+        pool = (pool_vectors(run_dir, ids, baseline=references, metric=metric)
                 if metric["score"] == LEXICOGRAPHIC_POOL else {})
         scores = {name: instance_score(results[name], references[name], metric, pool=pool.get(name, ()))
                   for name in ids}

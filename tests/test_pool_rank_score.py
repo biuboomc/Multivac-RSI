@@ -15,16 +15,26 @@ What is verified here:
 
 * The comparison is **lexicographic over the whole vector**, so two solutions
   with the same worst link are still ordered by the next one down.
-* A point is scored for each pool member the candidate is **strictly** better
-  than, never for a tie, and the result is that count over the pool size.
+* The score is the official ``max(0, R - nb)``: ``nb`` counts the members with
+  a **strictly better** solution, and a tie is not strictly better, so a tie
+  costs nothing. Counting the members *beaten* instead differs by exactly the
+  number of ties and penalises them -- which is what this file asserted before,
+  and what #3/#4 would have been scored by, having submitted one solution many
+  times over.
+* ``R`` is **declared**, never derived from the pool. The rules fix it at the
+  start of a phase so the scale cannot move, and their own example has 7 teams
+  with R = 5, so ``max(0, ...)`` does bind.
 * An instance with no usable solution scores **zero** -- the official rule, and
   the same verdict ``instance_outcome`` reports, because both read one
   predicate.
 * The pool is **the attempts already written beside this one**, and a detail
   file that does not parse yet is an attempt that has not completed, which the
   official rule excludes anyway.
-* A larger pool can only lower a score, which makes the recomputed score a
-  **testable** quantity rather than a claim.
+* A **better** member entering the pool lowers a score and a **worse** one does
+  not change it. There is no invariant relating a recomputed score to the one
+  recorded at submit time: an earlier claim that a larger pool can only lower a
+  score was false, and was "verified" only by running the one direction that
+  confirmed it.
 """
 import json
 
@@ -39,7 +49,11 @@ from multivac_rsi_evals_solvers.solver_checker_backend import (
 #: an unusable instance scores nothing, and a split's score is the sum over its
 #: instances rather than their mean.
 POOL_METRIC = {"id": "official_points", "score": "lexicographic_pool", "objective": "maximize",
-               "infeasible_score": 0.0, "aggregate": "sum"}
+               "infeasible_score": 0.0, "aggregate": "sum", "decimal_places": 6, "points_cap": 30}
+
+#: R as the rules' own example sets it: small enough that ``max(0, R - nb)``
+#: binds, which is the case a pool-sized R can never produce.
+SMALL_CAP = {**POOL_METRIC, "points_cap": 2}
 
 #: One instance's load vector in the run-length form the checker emits at six
 #: decimal places: 3 links at 0.737021, then one at 0.5, then two at 0.25.
@@ -52,8 +66,17 @@ SAME_WORST_THEN_BETTER = [[0.737021, 3], [0.4, 1], [0.25, 2]]
 WORSE_WORST = [[0.741388, 3], [0.1, 1], [0.1, 2]]
 
 
-def _solution(rle, **extra):
-    return {"feasible": True, "objective": rle[0][0], "saturations_rle": rle, **extra}
+def _solution(rle, places=6, **extra):
+    """A checked solution, carrying the precision its vector was produced at.
+
+    The rules name the option (``--max-decimal-places 6``), so the precision is
+    part of what the checker returned and travels with the vector; a vector of
+    unknown precision is not comparable at the rule's precision.
+    """
+    out = {"feasible": True, "objective": rle[0][0], "saturations_rle": rle, **extra}
+    if places is not None:
+        out["saturations_decimal_places"] = places
+    return out
 
 
 # ------------------------------------------------------------- the comparison
@@ -67,28 +90,46 @@ def test_the_vector_decides_beyond_its_first_element():
     tie there.
     """
     pool = (expand_rle(SAME_WORST_THEN_WORSE), expand_rle(SAME_WORST_THEN_BETTER))
-    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == pytest.approx(0.5)
+    # One of the two is strictly better, decided past the first element.
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 29.0
 
 
-def test_a_point_for_each_member_beaten_and_none_for_a_tie():
-    pool = (expand_rle(WORSE_WORST), expand_rle(SAME_WORST_THEN_WORSE), expand_rle(MINE))
-    # Two of the three are strictly worse; the identical one is not beaten.
-    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == pytest.approx(2 / 3)
+def test_a_tie_is_not_strictly_better_so_it_costs_nothing():
+    """The whole difference between the official count and counting what this
+    solution beats. #3/#4 submitted one solution many times over, so the pool
+    they are scored in is mostly ties with themselves."""
+    pool = (expand_rle(MINE), expand_rle(MINE), expand_rle(MINE))
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 30.0
 
 
-def test_beating_no_one_scores_zero_and_beating_everyone_scores_one():
-    beaten_by_all = (expand_rle(MINE), expand_rle(SAME_WORST_THEN_BETTER))
-    assert instance_score(_solution(WORSE_WORST), 0.1, POOL_METRIC, pool=beaten_by_all) == 0.0
-    assert instance_score(_solution(MINE), 0.1, POOL_METRIC,
-                          pool=(expand_rle(WORSE_WORST),)) == 1.0
+def test_each_strictly_better_member_costs_exactly_one_point():
+    one = (expand_rle(SAME_WORST_THEN_BETTER),)
+    two = (expand_rle(SAME_WORST_THEN_BETTER), expand_rle(SAME_WORST_THEN_BETTER))
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=one) == 29.0
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=two) == 28.0
 
 
-def test_a_pool_score_with_no_pool_is_refused_rather_than_called_zero():
-    """Nothing to rank against is not the same as losing to everyone.
+def test_the_cap_binds_rather_than_going_negative():
+    """``max(0, R - nb)``. With R below the number of better members the points
+    are zero, not negative -- and the rules' own example has R = 5 with 7
+    teams, so this is the ordinary case there, not a corner."""
+    three_better = tuple(expand_rle(SAME_WORST_THEN_BETTER) for _ in range(3))
+    assert instance_score(_solution(MINE), 0.737021, SMALL_CAP, pool=three_better) == 0.0
 
-    Zero would be indistinguishable from a solution that lost every
-    comparison, and the baseline is always a pool member, so an empty pool is a
-    configuration that did not deliver one.
+
+def test_the_cap_is_declared_and_has_no_default():
+    """A default would set the scale of every score the run reports."""
+    without = {k: v for k, v in POOL_METRIC.items() if k != "points_cap"}
+    with pytest.raises(SolverCheckerError):
+        instance_score(_solution(MINE), 0.737021, without, pool=(expand_rle(WORSE_WORST),))
+
+
+def test_a_pool_score_with_no_pool_is_refused_rather_than_scored_full_marks():
+    """With R declared, an empty pool means nb = 0, which is full marks.
+
+    So a pool that failed to load would score every attempt at the maximum and
+    the selection between them would be meaningless -- a silent failure, where
+    the refusal is loud. The baseline is always meant to be a member.
     """
     with pytest.raises(SolverCheckerError):
         instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=())
@@ -141,7 +182,8 @@ def test_the_run_length_form_expands_to_the_vector_it_encodes():
 def _attempt(root, attempt_id, instance, rle):
     directory = root / attempt_id
     directory.mkdir(parents=True)
-    detail = {instance: {"feasible": True, "objective": rle[0][0], "saturations_rle": rle}}
+    detail = {instance: {"feasible": True, "objective": rle[0][0], "saturations_rle": rle,
+                         "saturations_decimal_places": 6}}
     (directory / "private_instance_results.json").write_text(json.dumps(detail), encoding="utf-8")
     return directory
 
@@ -159,7 +201,7 @@ def test_the_pool_is_the_attempts_already_written_beside_this_one(tmp_path):
     mine = runs / "att-mine"
     mine.mkdir()
 
-    found = pool_vectors(mine, ("inst-03",))
+    found = pool_vectors(mine, ("inst-03",), metric=POOL_METRIC)
     assert found["inst-03"] == (expand_rle(WORSE_WORST), expand_rle(SAME_WORST_THEN_WORSE))
 
 
@@ -168,7 +210,7 @@ def test_the_attempt_being_scored_is_not_its_own_pool_member(tmp_path):
     mine = _attempt(runs, "att-mine", "inst-03", MINE)
     _attempt(runs, "att-older", "inst-03", WORSE_WORST)
 
-    assert pool_vectors(mine, ("inst-03",))["inst-03"] == (expand_rle(WORSE_WORST),)
+    assert pool_vectors(mine, ("inst-03",), metric=POOL_METRIC)["inst-03"] == (expand_rle(WORSE_WORST),)
 
 
 def test_a_detail_file_still_being_written_is_not_a_pool_member(tmp_path):
@@ -183,7 +225,7 @@ def test_a_detail_file_still_being_written_is_not_a_pool_member(tmp_path):
     mine = runs / "att-mine"
     mine.mkdir()
 
-    assert pool_vectors(mine, ("inst-03",))["inst-03"] == (expand_rle(WORSE_WORST),)
+    assert pool_vectors(mine, ("inst-03",), metric=POOL_METRIC)["inst-03"] == (expand_rle(WORSE_WORST),)
 
 
 def test_an_instance_a_pool_member_has_no_vector_for_is_not_counted(tmp_path):
@@ -197,31 +239,76 @@ def test_an_instance_a_pool_member_has_no_vector_for_is_not_counted(tmp_path):
     mine = runs / "att-mine"
     mine.mkdir()
 
-    assert pool_vectors(mine, ("inst-03",))["inst-03"] == ()
+    assert pool_vectors(mine, ("inst-03",), metric=POOL_METRIC)["inst-03"] == ()
 
 
 # ------------------------------------------------------------- the aggregate
 
 def test_a_split_score_can_be_the_sum_over_its_instances():
-    assert aggregate_scores([0.5, 1.0, 0.25], POOL_METRIC) == pytest.approx(1.75)
+    assert aggregate_scores([30.0, 29.0, 0.0], POOL_METRIC) == pytest.approx(59.0)
 
 
-def test_the_sum_of_twelve_instance_points_is_the_official_range():
-    """Each instance contributes at most one point, so a twelve-instance split
-    scores in [0, 12] -- the range the official cross-team score has."""
-    assert aggregate_scores([1.0] * 12, POOL_METRIC) == pytest.approx(12.0)
+def test_the_sum_of_twelve_instances_spans_zero_to_twelve_R():
+    """Each instance contributes at most R, so a twelve-instance split scores in
+    [0, 12R] -- and 12R, not 12, is the range to read a reported number
+    against."""
+    assert aggregate_scores([30.0] * 12, POOL_METRIC) == pytest.approx(360.0)
     assert aggregate_scores([0.0] * 12, POOL_METRIC) == 0.0
+
+
+def test_an_aggregate_that_would_read_backwards_is_refused():
+    """``max`` reports the worst instance only where lower is better. Under a
+    maximised score it is the best instance, under a name that reads as the
+    worst -- documented in AGGREGATES, and a comment is not a guard."""
+    with pytest.raises(SolverCheckerError):
+        aggregate_scores([1.0, 2.0], {**POOL_METRIC, "aggregate": "max"})
 
 
 # --------------------------------------------------- what the pool does to it
 
-def test_a_larger_pool_can_only_lower_a_score():
-    """The guard the platform cannot hold, because only this layer knows that a
-    pool grows. A recomputed score above the recorded one means the pool was
-    computed wrongly, and this is the assertion that says so."""
+def test_a_better_member_entering_the_pool_lowers_a_score():
     at_submit = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
                                pool=(expand_rle(WORSE_WORST),))
     at_final = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
                               pool=(expand_rle(WORSE_WORST), expand_rle(SAME_WORST_THEN_BETTER)))
-    assert at_final <= at_submit
-    assert (at_submit, at_final) == (1.0, pytest.approx(0.5))
+    assert (at_submit, at_final) == (30.0, 29.0)
+
+
+def test_a_worse_member_entering_the_pool_does_not_change_a_score():
+    """And this is why there is no invariant relating a recomputed score to the
+    recorded one. The earlier claim that a larger pool can only lower a score
+    was false; under the share-of-pool form it could even raise it, 0.0 to 0.5.
+    """
+    at_submit = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
+                               pool=(expand_rle(SAME_WORST_THEN_BETTER),))
+    at_final = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
+                              pool=(expand_rle(SAME_WORST_THEN_BETTER), expand_rle(WORSE_WORST)))
+    assert (at_submit, at_final) == (29.0, 29.0)
+
+
+# -------------------------------------------- the precision the rule reads at
+
+def test_a_vector_of_unknown_precision_is_refused():
+    """The rules name ``--max-decimal-places 6``, and this project measured that
+    the six-place values cannot be recovered from the twelve-place output: among
+    47,784 entries there are values close to the truncation and not equal to it,
+    in both directions. So an undeclared precision is refused rather than
+    assumed -- an exact comparison over more places than the rule reads awards a
+    win where the rule sees a tie."""
+    with pytest.raises(SolverCheckerError):
+        instance_score(_solution(MINE, places=None), 0.737021, POOL_METRIC,
+                       pool=(expand_rle(WORSE_WORST),))
+
+
+def test_a_vector_at_the_wrong_precision_is_refused_not_rounded():
+    """Rounding twelve places to six here would be exactly the derivation that
+    was measured not to work."""
+    with pytest.raises(SolverCheckerError):
+        instance_score(_solution(MINE, places=12), 0.737021, POOL_METRIC,
+                       pool=(expand_rle(WORSE_WORST),))
+
+
+def test_the_metric_must_say_which_precision_it_reads():
+    without = {k: v for k, v in POOL_METRIC.items() if k != "decimal_places"}
+    with pytest.raises(SolverCheckerError):
+        instance_score(_solution(MINE), 0.737021, without, pool=(expand_rle(WORSE_WORST),))

@@ -225,10 +225,21 @@ def reached_model(row) -> bool:
 
 
 def session_outcomes(rows, detail, ids, metric):
-    """The outcome record of a split's sessions over the checker's per-instance scores."""
+    """The outcome record of a split's sessions over the checker's per-instance scores.
+
+    ``metric`` is the metric **mapping**, and the id is taken out of it here.
+    It used to be the id alone, which was enough while what counted as a
+    measured instance did not depend on the score mode. It does now
+    (:func:`instance_outcome` reads the mode to decide), and a parameter named
+    ``metric`` that held only an id made passing it on look like a one-argument
+    change -- it is not, and the mismatch showed up as ``'str' object has no
+    attribute 'get'``.
+    """
     sessions = {row.get("id"): row for row in rows}
-    classes = {name: session_outcome(sessions.get(name) or {}, instance_outcome(detail[name])) for name in ids}
-    return outcome_classes.summarize(classes, {name: detail[name].get("score") for name in ids}, metric=metric)
+    classes = {name: session_outcome(sessions.get(name) or {}, instance_outcome(detail[name], metric))
+               for name in ids}
+    return outcome_classes.summarize(classes, {name: detail[name].get("score") for name in ids},
+                                     metric=metric["id"])
 
 
 def instance_prompt(brief, instance_dir, prompt_files, images):
@@ -422,7 +433,7 @@ class PlanHarnessScorer:
                 "session_deadline_s": summary["session_deadline_s"],
                 # Beside the metrics: which sessions were measured, which timed
                 # out or wrote no plan, and the mean over the measured alone.
-                outcome_classes.METADATA_KEY: session_outcomes(rows, detail, ids, self.protocol["metric"]["id"])}
+                outcome_classes.METADATA_KEY: session_outcomes(rows, detail, ids, self.protocol["metric"])}
 
     def _sessions(self, candidate, split, ids, run_dir, driver, driver_environment, credential):
         """Run one evaluated session per instance of ``split``, each under :func:`session_deadline`."""

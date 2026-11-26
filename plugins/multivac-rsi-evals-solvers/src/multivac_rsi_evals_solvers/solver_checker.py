@@ -42,7 +42,10 @@ _METRIC_FIELDS = {"id", "objective", "score", "infeasible_score", "scale_floor",
                   # stated rule. Both are part of what the evaluation measures, so both
                   # belong in the frozen protocol. ``_require`` refuses any key not named
                   # here, so a configuration carrying them does not load until they are.
-                  "decimal_places", "tie_break"}
+                  # ``points_cap`` is R: declared, fixed for the run, and read by
+                  # ``_pool_points``. Permitted here, required there -- adding a key to
+                  # this set makes it loadable, not mandatory.
+                  "decimal_places", "tie_break", "points_cap"}
 #: The ``task_spec.json`` ``extra`` key under which a task package declares what
 #: identifies one of its instances (:func:`fingerprint_declaration`).
 FINGERPRINT_DECLARATION = "instance_fingerprints"
