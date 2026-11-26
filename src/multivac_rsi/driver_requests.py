@@ -36,8 +36,31 @@ def _require_a_client(client_live):
     is the only place it can do any good: a request that waited for a slot sent
     no byte, so its client may well have run out its own idle bound while it
     queued. Dispatching then produces a full generation written into a closed
-    socket and billed to a run that will never see it -- 20 such requests in
-    one measured child run, each charged the whole token bound.
+    socket and billed to a run that will never see it.
+
+    Measured, naming the run each number comes from -- both in the *lower* run
+    of a pKa layer2 smoke, on that run's own service, which is a second
+    deployment on its own lease and not the upper run's (they register under
+    the same name, ``configured-driver``, which is what makes them easy to
+    confuse):
+
+    ``pkasmoke07-20261126zb`` (the weights arm), 20 abandoned requests, every
+    one of them the Agent's: 16 ``BrokenPipeError`` and 4 ``TimeoutError``,
+    settled at the full bound for 3,276,800 tokens -- 59% of that child run's
+    5,533,308 charged tokens.
+
+    ``pkasmoke08-20261123zb`` (the harness arm), 22: 7 the Agent's and 15 an
+    evaluated session's, settled at their bounds for 3,598,777 of 20,124,091,
+    about 18%. The 15 are also the evidence that in the harness arm the
+    evaluated sessions share this service rather than a separate candidate
+    one.
+
+    Note which state these are in: they **settle**, they do not go
+    ``uncertain``. The upstream answered in full and reported usage at the
+    bound; what died was the proxy's write of that reply to its own client,
+    which the budget never observes. So a reader looking for this waste in a
+    ledger wants settlements at the bound, and an ``uncertain`` row is the
+    wrong thing to search for.
     """
     if client_live is None or client_live():
         return
