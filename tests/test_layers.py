@@ -1868,7 +1868,7 @@ def test_a_layer_over_a_configured_loop_is_offered_commit_loop(tmp_path):
     """Its improvement object is the cycle below, so the decision the brief
     leads with is the loop -- not the harness of an Agent that is not there."""
     coordinator, brief = _brief_over(tmp_path, cycle="configured_loop")
-    assert coordinator.lower_is_loop
+    assert coordinator.lower_has_loop_object
     assert "multivac-rsi layer commit-loop" in brief and "--loop-from-inventory" in brief
     assert "a configured loop" in brief and "the base task Agent" not in brief
     # The harness endings stay reachable, and say what they decide on.
@@ -1878,7 +1878,7 @@ def test_a_layer_over_a_configured_loop_is_offered_commit_loop(tmp_path):
 
 def test_a_layer_over_an_agent_session_is_offered_what_it_always_was(tmp_path):
     coordinator, brief = _brief_over(tmp_path, cycle="agent_session")
-    assert not coordinator.lower_is_loop
+    assert not coordinator.lower_has_loop_object
     assert "L0, the base task Agent" in brief and "commit-loop" not in brief
     assert "multivac-rsi layer commit -m" in brief and "currently runs harness v000" in brief
     # The number comes from the declared origin, like the two sibling branches:
@@ -1900,10 +1900,10 @@ def test_the_lower_run_says_what_its_rounds_are_and_the_layer_reads_it(tmp_path)
     the base cycle ``all_free`` whether an Agent or the loop runner walks it."""
     base, coordinator = _loop_committer(tmp_path, cycle=None)
     assert base.layer_link.status()["cycle"] == "agent_session"
-    assert coordinator.lower_cycle is None and not coordinator.lower_is_loop
+    assert coordinator.lower_cycle is None and not coordinator.lower_has_loop_object
     base.layer_link.declare_cycle("configured_loop")
     coordinator._observe(base.layer_link.status())
-    assert coordinator.lower_cycle == "configured_loop" and coordinator.lower_is_loop
+    assert coordinator.lower_cycle == "configured_loop" and coordinator.lower_has_loop_object
     # And the Agent's own `multivac-rsi layer describe` carries it.
     assert LayerAction(coordinator).describe()["lower_cycle"] == "configured_loop"
     with pytest.raises(ValueError, match="one of"):
@@ -1938,27 +1938,44 @@ def test_a_layered_finalization_counts_the_structure_replacements_below_it(tmp_p
     assert evaluation.final(None, None)["structure_replacements"] == 2
 
 
-def test_a_loop_is_refused_when_the_cycle_below_is_not_a_configured_loop(tmp_path):
-    """Below an Agent session or another layer, ``apply_loop`` would accept the
-    structure and the release would carry it down, but only ``loop_host`` reads
-    it, so it was silently dropped. ``_lower_object`` names L{n}-lower-loop at
-    L1 and above, so the object check never stood in for this."""
-    for cycle in (None, "agent_session"):
+def test_a_loop_is_refused_when_nothing_below_declares_a_cycle(tmp_path):
+    """The only ground left for refusing a loop. The base task's Agent session
+    has no cycle of its own, so there is no object to write -- where a layer
+    below has one, and used to be refused anyway.
+
+    The two states get different words because they are different facts: that
+    the run below declares no cycle, and that this layer has not heard from it
+    yet. The second does not license the first's conclusion, and the advice
+    differs too, so matching on the shared tail would not notice if the two were
+    ever merged. ``_lower_object`` names L{n}-lower-loop at L1 and above, so the
+    object check never stood in for this one."""
+    for cycle, expected in ((None, "has not reported what it walks"),
+                            ("agent_session", "declares no cycle")):
         base, coordinator = _loop_committer(tmp_path / str(cycle), cycle=cycle)
-        assert not coordinator.lower_is_loop and coordinator.lower_object
-        with pytest.raises(LayerError, match="not a configured loop") as refused:
+        assert not coordinator.lower_has_loop_object and coordinator.lower_object
+        with pytest.raises(LayerError, match=expected) as refused:
             coordinator.commit_loop("one operation at change", _loop_declaration())
-        assert "multivac-rsi layer commit -m" in str(refused.value)
+        assert "multivac-rsi layer pass -m" in str(refused.value)
         assert base.layer_link._pending_loop is None
         assert coordinator.ledger.versions("L1-lower-loop") == []
         assert coordinator.current["state"] == "open"
 
 
-def test_a_layer_over_a_layer_cannot_commit_a_loop(tmp_path):
+def test_a_layer_over_a_layer_may_commit_a_loop(tmp_path):
+    """Inverted on purpose, and this is the inversion the design is for. A layer
+    below was refused on the grounds that a committed loop would be carried down
+    and never applied. A layer's declared cycle is a loop object like any other,
+    so the refusal by depth is gone and only the absence of an object refuses.
+
+    The flag is still set by hand here, as it was: what pins that a real depth 2
+    sets it is ``test_the_declaration_alone_tells_a_layer_whether_another_layer_is_below``.
+    Committing is not yet applying -- that the cycle below actually changes is
+    the next commit's test, and it is red until then."""
     _base, coordinator = _loop_committer(tmp_path)
     coordinator.lower_is_layer = True
-    with pytest.raises(LayerError, match="another layer"):
-        coordinator.commit_loop("x", _loop_declaration())
+    assert coordinator.lower_has_loop_object
+    assert coordinator.commit_loop("one operation at change",
+                                   _loop_declaration())["object"] == "L1-lower-loop"
 
 
 def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="configured_loop"):
@@ -2049,50 +2066,67 @@ def test_the_declaration_alone_tells_a_layer_whether_another_layer_is_below(tmp_
     for depth in (1, 2, 3):
         _base, layers = _stack_committer(tmp_path / f"d{depth}", depth)
         top = layers[-1]
-        measured[depth] = (top.index, top.level, top.lower_is_layer, top.lower_is_loop)
+        measured[depth] = (top.index, top.level, top.lower_is_layer, top.lower_has_loop_object)
 
-    # The control arm: the base below is agent-driven, so a loop can be committed.
+    # Every height has a loop object now: at depth 1 the configured loop below,
+    # at 2 and 3 the declared cycle of the layer below. Before 4a this column
+    # read True, False, False and was what separated the heights; now
+    # ``lower_is_layer`` is the only thing that does.
     assert measured[1] == (1, 1, False, True)
-    assert measured[2] == (2, 2, True, False)
-    assert measured[3] == (3, 3, True, False)
+    assert measured[2] == (2, 2, True, True)
+    assert measured[3] == (3, 3, True, True)
+
+    # So the column has to be shown not to be a constant, which the three rows
+    # above no longer do: with nothing below declaring a cycle it is false, and
+    # that is the one state a loop is refused in.
+    _base, none_below = _stack_committer(tmp_path / "nocycle", 1, cycle=None)
+    assert (none_below[-1].lower_is_layer, none_below[-1].lower_has_loop_object) == (False, False)
 
 
-def test_a_loop_commits_at_depth_one_and_is_refused_by_name_above_it(tmp_path):
-    """The same call on the same fixture at three heights. The refusal is not a
-    constant string: it names the level it refused at, so a stack that
-    renumbered itself wrongly would say so here rather than in a run."""
-    _base, layers = _stack_committer(tmp_path / "one", 1)
-    # Control arm. The staged version is asserted non-empty here so that the
-    # empty lists below say something: an empty list for a name the code never
-    # writes would pass whatever happened.
-    answer = layers[-1].commit_loop("one operation at change", _loop_declaration())
-    assert answer["depth"] == 1 and answer["object"] == "L1-lower-loop"
-    assert layers[-1].ledger.versions("L1-lower-loop") != []
+def test_a_loop_commits_at_every_height_and_refuses_only_without_an_object(tmp_path):
+    """This pinned the opposite before 4a: depths 2 and 3 refused, by name. The
+    pivot is to refuse by whether the object exists rather than by depth, so the
+    heights that used to refuse now commit, and the state that refuses is having
+    no cycle below at all.
 
-    for depth in (2, 3):
-        _base, layers = _stack_committer(tmp_path / f"refuse{depth}", depth)
-        with pytest.raises(LayerError, match=f"below L{depth} is another layer"):
-            layers[-1].commit_loop("x", _loop_declaration())
-        # Refused before anything was staged below, at every height. The name is
-        # the one that height produces, as the control arm above shows for L1.
-        assert layers[-1].ledger.versions(f"L{depth}-lower-loop") == []
+    ``answer["depth"]`` is deliberately not asserted against the height. It is
+    ``structure.depth`` -- the committed loop's own nesting -- and it is 1 at
+    every height, so reading it as a stack measure would pass here and mean
+    nothing."""
+    for depth in (1, 2, 3):
+        _base, layers = _stack_committer(tmp_path / f"d{depth}", depth)
+        answer = layers[-1].commit_loop("one operation at change", _loop_declaration())
+        assert answer["object"] == f"L{depth}-lower-loop"
+        assert layers[-1].ledger.versions(f"L{depth}-lower-loop") != []
+
+    # The one refusal left. The non-empty lists above are what make this empty
+    # one mean something: an empty list for a name the code never writes would
+    # pass whatever happened.
+    base, layers = _stack_committer(tmp_path / "none", 1, cycle=None)
+    with pytest.raises(LayerError, match="has not reported what it walks"):
+        layers[-1].commit_loop("x", _loop_declaration())
+    assert base.layer_link._pending_loop is None
+    assert layers[-1].ledger.versions("L1-lower-loop") == []
 
 
-def test_a_declared_layer_below_outranks_the_cycle_that_run_reports(tmp_path):
-    """An adversarial arm, not a state a stack is expected to reach: the run
-    below reports ``configured_loop`` while the declaration says a layer stands
-    there. The declaration wins -- ``lower_is_loop`` is false and the commit is
-    refused -- and that asymmetry is the thing to keep. A unification of the two
-    ``lower_is_layer`` algorithms that let the observed cycle decide instead
-    would commit a loop into a layer, where it is carried down and never
-    applied, which is the failure the refusal exists to prevent."""
-    _base, layers = _stack_committer(tmp_path, 2, cycle="configured_loop")
-    top = layers[-1]
+def test_a_layer_below_has_a_loop_object_whatever_cycle_it_reports(tmp_path):
+    """The declaration is still load-bearing; the consequence is the opposite
+    one. This replaces an arm that asserted the declaration *refuses* a commit,
+    which was true until 4a.
 
-    assert top.lower_cycle == "configured_loop"
-    assert top.lower_is_layer is True and top.lower_is_loop is False
-    with pytest.raises(LayerError, match="below L2 is another layer"):
-        top.commit_loop("x", _loop_declaration())
+    What a reported cycle cannot do is tell a layer below from the base task
+    below: ``CYCLE_KINDS`` is ``agent_session`` and ``configured_loop``, with no
+    value meaning "a layer", and a layer's own run reports ``agent_session``
+    because a layer does have an Agent. So whichever of the two it reports, the
+    answer has to come from the declaration -- which is why ``lower_is_layer``
+    is the left half of the predicate and not a shortcut for the right half."""
+    for reported in ("agent_session", "configured_loop"):
+        _base, layers = _stack_committer(tmp_path / reported, 2, cycle=reported)
+        top = layers[-1]
+        assert top.lower_cycle == reported
+        assert top.lower_is_layer is True and top.lower_has_loop_object is True
+        assert top.commit_loop("one operation at change",
+                               _loop_declaration())["object"] == "L2-lower-loop"
 
 
 def _with_layer_operation(nested):

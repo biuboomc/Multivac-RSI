@@ -577,16 +577,32 @@ class LayerCoordinator:
             link.rounds_source = lambda: list(self.rounds)
 
     @property
-    def lower_is_loop(self) -> bool:
-        """Whether the cycle below is a configured loop this layer can replace.
+    def lower_has_loop_object(self) -> bool:
+        """Whether the level below has a declared cycle this layer can write.
 
-        A different question from :attr:`lower_is_layer`. A layer below is a
-        cycle too, but what stands at its positions is its own declaration and
-        its own Agent's decisions; ``layer_apply_loop`` is read at a boundary
-        only by a run whose rounds the platform's loop runner walks over a
-        declared structure. That run is the one that says so.
+        **Refuse by whether the object exists, not by depth.** Three things can
+        stand below a layer and only one of them has no cycle of its own:
+
+        * a configured loop -- the structure the platform's loop runner walks;
+        * another layer -- its own declared cycle, the same kind of structure,
+          which is what "a layer improves the algorithm of the layer below it"
+          means;
+        * an Agent session working the base task -- nothing declared, so there
+          is no loop object to write.
+
+        So this is an ``or`` where it used to be ``not ... and``: a layer below
+        was refused on the grounds that a committed loop would be carried down
+        and never applied, and the uniform-edit design makes it applied
+        instead.
+
+        ``lower_cycle`` cannot tell the second case from the third by itself.
+        ``layer_link.CYCLE_KINDS`` has two values, ``agent_session`` and
+        ``configured_loop``, and a layer's own run reports ``agent_session``
+        because a layer does have an Agent. What separates them is the
+        declaration, which is what :attr:`lower_is_layer` reads -- so the
+        declaration is load-bearing here and not a convenience.
         """
-        return not self.lower_is_layer and self.lower_cycle == "configured_loop"
+        return self.lower_is_layer or self.lower_cycle == "configured_loop"
 
     # ---- lifecycle
     def _runner(self, structure: LoopStructure):
@@ -1342,7 +1358,9 @@ class LayerCoordinator:
         # configured loop with no Agent deciding anything inside it. Calling
         # the third one "the base task Agent (L0)" told the one layer that can
         # replace an algorithm that it was reviewing a model.
-        loop_below = self.lower_is_loop
+        # Written out rather than reusing lower_has_loop_object: that is true for
+        # a layer below too, and this branch has already handled that case above.
+        loop_below = self.lower_cycle == "configured_loop"
         if self.lower_is_layer:
             lower = f"L{self.level - 1}, the layer Agent that improves the harness of L{self.level - 2}"
         elif loop_below:
@@ -1557,25 +1575,11 @@ class LayerCoordinator:
         if not isinstance(note, str) or not note.strip():
             raise LayerError("commit_loop needs a message with what you changed and why",
                              "invalid")
-        if not self.lower_is_loop:
-            # The lower run would accept it at its boundary and hand it down
-            # with the release, and nothing there would read it: only a run
-            # whose rounds the loop runner walks (loop_host) applies a loop.
-            # At L1 and above _lower_object always names an L{n}-lower-loop,
-            # so the object check below cannot stand in for this one.
-            below = ("another layer, whose cycle is its own declaration and its own Agent's decisions"
-                     if self.lower_is_layer else
-                     "an Agent session working the base task, which runs no declared loop")
-            raise LayerError(
-                f"the cycle below L{self.level} is {below}, not a configured loop, so a committed "
-                "loop would be carried down and never applied. Decide on its harness instead "
-                "(`multivac-rsi layer commit -m ...`), or end the activation with `multivac-rsi layer pass -m ...`",
-                "policy")
-        if not self.lower_object:
-            raise LayerError(
-                "this layer cannot name the improvement object of the cycle below it, so it "
-                "cannot commit a loop: declare primary_object in the lower run's "
-                "configuration, or improvement_objects with exactly one entry", "policy")
+        # Both preconditions live in one place. They were written out here as
+        # well, character for character, which is two copies of a refusal an
+        # Agent reads and acts on -- so a later edit to one of them would have
+        # given the two decision paths different words for the same state.
+        self._loop_below_or_refuse()
         try:
             structure = require_total(parse_declared_loop(dict(loop or {})),
                                       where=f"the loop L{self.level} commits")
@@ -1727,14 +1731,25 @@ class LayerCoordinator:
 
     def _loop_below_or_refuse(self) -> None:
         """The two preconditions of any decision about the cycle below's loop."""
-        if not self.lower_is_loop:
-            below = ("another layer, whose cycle is its own declaration and its own Agent's decisions"
-                     if self.lower_is_layer else
-                     "an Agent session working the base task, which runs no declared loop")
+        if not self.lower_has_loop_object:
+            # One refusal, two states, and they do not share a conclusion.
+            # "Declares no cycle" is a fact about the base task. "Has not said
+            # yet" is a fact about this layer's own observation, and it does not
+            # license the conclusion that there is nothing below to write -- nor
+            # the advice to go and edit a harness instead. So each state says
+            # what it knows and asks for the action that fits it.
+            if self.lower_cycle is None:
+                raise LayerError(
+                    f"the level below L{self.level} has not reported what it walks, so this layer "
+                    "cannot yet tell whether there is a cycle below to write. This layer learns it "
+                    "from the run below's own status; end the activation with "
+                    "`multivac-rsi layer pass -m ...` and decide at the next one",
+                    "policy")
             raise LayerError(
-                f"the cycle below L{self.level} is {below}, not a configured loop, so a committed "
-                "loop would be carried down and never applied. Decide on its harness instead "
-                "(`multivac-rsi layer commit -m ...`), or end the activation with `multivac-rsi layer pass -m ...`",
+                f"the level below L{self.level} is an Agent session working the base task, which "
+                "declares no cycle, so there is no loop object to write. Decide on its harness "
+                "instead (`multivac-rsi layer commit -m ...`), or end the activation with "
+                "`multivac-rsi layer pass -m ...`",
                 "policy")
         if not self.lower_object:
             raise LayerError(
