@@ -525,27 +525,52 @@ class ManagedModelService:
         if bound is None:
             raise ValueError('a managed Driver is reloaded after it has served, not before')
         identity,profile=bound
-        host.stop_model_service(self.lease,port=self.port,
-            expect_identity=identity,identity_profile=profile)
-        self.await_device_release(host)
-        if self.merged is not None:
-            # The merged tree belongs to the weights that are going away.
-            self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
-            self.merged=None
-        self.adapter_source=Path(adapter_source) if adapter_source else None
-        self.adapter=None
-        if self.adapter_source is not None:
-            from multivac_rsi.self_iteration import validate_adapter
-            self.adapter=validate_adapter(self.adapter_source)
-        else:
-            self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
-        # Back to what __init__ left them: resolve_adapter_serving decides again
-        # for the adapter that is about to be served, or for the bare base.
-        self.adapter_serving,self.adapter_serving_reason=None,None
-        host.trajectory_journal().append('driver_service_reload_started',lease_id=str(self.lease),
-            model=driver.model,previous_adapter_dir=previous,
-            adapter_dir=None if self.adapter_source is None else str(self.adapter_source))
-        return self.serve(host, driver)
+        # Before the stop, because everything after it can raise and a reload
+        # that left no server must not also leave no record. ``adapter_dir``
+        # comes from the argument: ``self.adapter_source`` still holds the old
+        # one here, and reading it would report the adapter being replaced as
+        # the one being served.
+        reload_id=hashlib.sha256(('%s|%s|%s|%.6f' % (
+            self.lease,self.port,self.servings,time.time())).encode()).hexdigest()[:16]
+        host.trajectory_journal().append('driver_service_reload_started',reload_id=reload_id,
+            lease_id=str(self.lease),model=driver.model,previous_adapter_dir=previous,
+            adapter_dir=None if adapter_source is None else str(Path(adapter_source)))
+        stage='stopping'
+        try:
+            host.stop_model_service(self.lease,port=self.port,
+                expect_identity=identity,identity_profile=profile)
+            stage='awaiting_device_release'
+            self.await_device_release(host)
+            if self.merged is not None:
+                # The merged tree belongs to the weights that are going away.
+                stage='removing_merged_tree'
+                self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+                self.merged=None
+            self.adapter_source=Path(adapter_source) if adapter_source else None
+            self.adapter=None
+            if self.adapter_source is not None:
+                from multivac_rsi.self_iteration import validate_adapter
+                stage='validating_adapter'
+                self.adapter=validate_adapter(self.adapter_source)
+            else:
+                stage='removing_adapter'
+                self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
+            # Back to what __init__ left them: resolve_adapter_serving decides again
+            # for the adapter that is about to be served, or for the bare base.
+            self.adapter_serving,self.adapter_serving_reason=None,None
+            stage='serving'
+            served=self.serve(host, driver)
+        except BaseException as error:
+            # The named stage is the whole point: "the reload failed" sends a
+            # reader nowhere, while "it failed awaiting_device_release" says
+            # the card did not come back and the deployment has no server.
+            host.trajectory_journal().append('driver_service_reload_finished',
+                reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
+                error_type=type(error).__name__)
+            raise
+        host.trajectory_journal().append('driver_service_reload_finished',
+            reload_id=reload_id,lease_id=str(self.lease),ok=True,stage='served')
+        return served
 
     def serve(self, host, driver):
         """The half that can happen again: this adapter, a server, a receipt.

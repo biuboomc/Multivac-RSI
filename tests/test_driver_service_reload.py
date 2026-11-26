@@ -237,6 +237,24 @@ def served_adapter(tmp_path, name):
 
 # -- the lease, the card and the base stay where they are -----------------
 
+def _reload_pair(calls):
+    """The started/finished pair of one reload, matched by ``reload_id``.
+
+    Matched by the id and not by adjacency: two lines that happen to sit next
+    to each other in one run say nothing about a run with two reloads, and
+    "pair phases on an id, not on event order" is the discipline the stop
+    guard's own docstring states.
+    """
+    started = [f for event, f in calls['journal'] if event == 'driver_service_reload_started']
+    finished = [f for event, f in calls['journal'] if event == 'driver_service_reload_finished']
+    assert len(started) == 1, 'exactly one start line: %r' % (started,)
+    assert len(finished) == 1, (
+        'a reload must always end with a line, whatever happened: %r' % (finished,))
+    assert started[0]['reload_id'] == finished[0]['reload_id'], (
+        'the pair must be joinable by id: %r vs %r' % (started[0], finished[0]))
+    assert started[0]['reload_id'], 'the id must not be empty'
+    return started[0], finished[0]
+
 
 def test_a_reload_serves_the_next_adapter_without_taking_another_lease(tmp_path, monkeypatch):
     """The whole point: one lease, one base transfer, two adapters, two servers."""
@@ -738,3 +756,165 @@ def test_a_reload_before_a_serving_has_no_identity_to_name(tmp_path, monkeypatch
     with pytest.raises(ValueError, match='after it has served'):
         service.reload(host, driver, adapter_source=None)
     assert calls['stop'] == []
+
+# -- the reload leaves a record whatever happens to it ----------------------
+
+
+def test_the_reload_is_recorded_before_the_server_is_stopped(tmp_path, monkeypatch):
+    """Everything after the stop can raise, so the record cannot come after it.
+
+    Asserted from inside the stop call rather than by reading the source: a
+    line that sits above the stop in the text but inside a branch that did not
+    run would satisfy a text check and still leave no record.
+    """
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+
+    inner, seen = host.stop_model_service, {}
+
+    def watching(*args, **kwargs):
+        seen['events'] = [event for event, _fields in calls['journal']]
+        return inner(*args, **kwargs)
+
+    host.stop_model_service = watching
+    service.reload(host, driver, adapter_source=adapter_dir(tmp_path / 'a2', weights=b'x'))
+
+    assert 'driver_service_reload_started' in seen.get('events', []), (
+        'the attempt must be on record before the server it is replacing is '
+        'ended; otherwise a failure in between leaves a deployment with no '
+        'server and a trajectory with no reload')
+
+
+def test_a_reload_that_succeeds_says_so_in_a_line_of_its_own(tmp_path, monkeypatch):
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+    service.reload(host, driver, adapter_source=adapter_dir(tmp_path / 'a2', weights=b'x'))
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is True
+    assert finished['stage'] == 'served'
+    assert 'error_type' not in finished
+
+
+def test_the_start_line_names_the_adapter_being_served_not_the_one_replaced(
+        tmp_path, monkeypatch):
+    """Above the stop, ``self.adapter_source`` is still the old one.
+
+    So the line takes the adapter from the argument. Without this the move
+    would have silently relabelled every reload: ``adapter_dir`` would name
+    the adapter going away and ``previous_adapter_dir`` the same thing.
+    """
+    first, second = (adapter_dir(tmp_path / 'a1'),
+                     adapter_dir(tmp_path / 'a2', weights=b'second'))
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'), adapter=first)
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+    service.reload(host, driver, adapter_source=second)
+    started, _finished = _reload_pair(calls)
+    assert started['adapter_dir'] == str(second)
+    assert started['previous_adapter_dir'] == str(first)
+
+
+def test_a_stop_that_fails_is_recorded_as_the_stopping_stage(tmp_path, monkeypatch):
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+
+    def refusing(*_args, **_kwargs):
+        raise RuntimeError('stopping the model service failed')
+
+    host.stop_model_service = refusing
+    with pytest.raises(RuntimeError, match='stopping the model service failed'):
+        service.reload(host, driver, adapter_source=None)
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is False
+    assert finished['stage'] == 'stopping', finished
+    assert finished['error_type'] == 'RuntimeError'
+
+
+def test_a_card_that_does_not_come_back_is_recorded_as_that_stage(tmp_path, monkeypatch):
+    """The stage is the point: it says the deployment has no server AND no card."""
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'), base_revision='r1')
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+    calls['device'].extend(['4117' + chr(10)] * 3)
+    service.device_release_timeout = 0
+    with pytest.raises(RuntimeError, match='did not release its device memory'):
+        service.reload(host, driver, adapter_source=adapter_dir(tmp_path / 'a3', weights=b'y'))
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is False
+    assert finished['stage'] == 'awaiting_device_release', finished
+
+
+def test_an_adapter_that_does_not_validate_is_recorded_as_that_stage(
+        tmp_path, monkeypatch):
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+
+    import multivac_rsi.self_iteration as self_iteration
+
+    def refusing(*_args, **_kwargs):
+        raise ValueError('not an adapter')
+
+    monkeypatch.setattr(self_iteration, 'validate_adapter', refusing)
+    with pytest.raises(ValueError, match='not an adapter'):
+        service.reload(host, driver, adapter_source=adapter_dir(tmp_path / 'a4', weights=b'z'))
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is False
+    assert finished['stage'] == 'validating_adapter', finished
+    assert finished['error_type'] == 'ValueError'
+
+
+def test_a_serve_that_fails_leaves_a_finished_line_too(tmp_path, monkeypatch):
+    """The second half of the review's point: a started line with no end."""
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+
+    def refusing(*_args, **_kwargs):
+        raise RuntimeError('the server did not come up')
+
+    monkeypatch.setattr(type(service), 'serve', lambda *a, **k: refusing())
+    with pytest.raises(RuntimeError, match='the server did not come up'):
+        service.reload(host, driver, adapter_source=None)
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is False
+    assert finished['stage'] == 'serving', finished
+
+
+def test_the_removal_of_the_adapter_is_its_own_stage(tmp_path, monkeypatch):
+    """A reload to the bare base removes the adapter; that can fail on its own."""
+    service = service_for(tmp_path, base=base_dir(tmp_path / 'base'),
+                          adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+
+    inner = service.compute.connect_exec
+
+    def refusing(lease, argv, timeout_s=None):
+        if list(argv[:2]) == ['rm', '-rf'] and ADAPTER_TARGET in argv:
+            raise RuntimeError('the deployment refused the removal')
+        return inner(lease, argv, timeout_s=timeout_s)
+
+    service.compute.connect_exec = refusing
+    with pytest.raises(RuntimeError, match='refused the removal'):
+        service.reload(host, driver, adapter_source=None)
+    _started, finished = _reload_pair(calls)
+    assert finished['ok'] is False
+    assert finished['stage'] == 'removing_adapter', finished
