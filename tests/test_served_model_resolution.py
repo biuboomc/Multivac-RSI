@@ -191,6 +191,19 @@ def _loaded_with_service(tmp_path, options):
     return RunConfig.load(path)
 
 
+def _loaded_without_service(tmp_path):
+    """The same minimal configuration, left as it is: no managed service.
+
+    ``_loaded_with_service`` adds one to this; a run that configures none is
+    this configuration unmodified. RunConfig is a frozen dataclass, so a
+    clause cannot take the field off a loaded one -- and it should not want
+    to: the shape under test is a configuration that never declared a service,
+    not a loaded one with a field knocked out.
+    """
+    path, _raw = setup_config(tmp_path)
+    return RunConfig.load(path)
+
+
 def _refusal(options):
     """Put the rule the question it is asked at launch, and return what it said.
 
@@ -338,3 +351,55 @@ def test_the_item_is_one_the_report_expects():
     assert 'driver_service_paths' in ITEMS
     # With the key absent from a report, the status says so by name.
     assert item_statuses({}).get('driver_service_paths') == 'absent'
+
+
+def test_a_run_with_no_managed_driver_records_why_rather_than_nothing(tmp_path):
+    """The branch that skips still leaves a finding, and the report has a word.
+
+    ``item_status`` draws on a fixed vocabulary -- absent / not-checked /
+    unchecked / empty / checked -- and only the last means the check ran and
+    passed. A skip that recorded nothing would read as "absent", the same word
+    as a key that was never in the report. The two checking branches are
+    covered above through ``_refusal``; this one drives the wiring, because
+    "every branch leaves content" is a claim about the wiring, not the rule.
+    """
+    from multivac_rsi.launch_readiness import LaunchRefusal, item_status
+    from multivac_rsi.task_package import load_task_package
+    config = _loaded_without_service(tmp_path)
+    assert not config.driver_service, 'this configuration must declare no managed Driver'
+    package = load_task_package(config.package)
+    try:
+        report = config.launch_readiness(package, {}, setup=None, environ={})
+    except LaunchRefusal as refused:
+        raise AssertionError('a run with no managed Driver was refused at launch: %s'
+                             % refused.public_message)
+    finding = report['driver_service_paths']
+    assert finding == {'checked': False,
+                       'reason': 'this run configures no managed Driver'}, finding
+    assert item_status(finding) == 'not-checked'
+
+def test_an_agentless_run_records_why_rather_than_nothing(tmp_path):
+    """The third branch: no Agent, so no managed Driver, so nothing to check.
+
+    The path option here is ``{self_model}`` -- the very shape that is refused
+    for a run which does start a Driver. So this clause pins both halves at
+    once: the skip leaves a reason the report can name, and an agentless run
+    is not refused over a service it never starts. Refusing it was the defect
+    in ``966c1e9c``.
+    """
+    from types import SimpleNamespace
+
+    from multivac_rsi.launch_readiness import LaunchRefusal, item_status
+    from multivac_rsi.task_package import load_task_package
+    config = _loaded_with_service(tmp_path, {'model_source': '{self_model}'})
+    package = load_task_package(config.package)
+    setup = SimpleNamespace(_plugin=SimpleNamespace(agentless=True))
+    try:
+        report = config.launch_readiness(package, {}, setup=setup, environ={})
+    except LaunchRefusal as refused:
+        raise AssertionError('an agentless run was refused at launch: %s'
+                             % refused.public_message)
+    finding = report['driver_service_paths']
+    assert finding == {'checked': False,
+                       'reason': 'an agentless run starts no managed Driver'}, finding
+    assert item_status(finding) == 'not-checked'

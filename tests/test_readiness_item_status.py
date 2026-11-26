@@ -122,7 +122,11 @@ def test_a_passing_check_only_launch_reports_what_each_item_proved(tmp_path, mon
             "gpu": {"gpu": 1}, "leases": {"leases": 2}, "framework_images": {},
             "candidate_production": {"training_outputs": []},
             "training_sequence_length": {"checked": False,
-                                         "reason": "no training length the platform reads"}}}) + "\n")
+                                         "reason": "no training length the platform reads"},
+            # What this run really produces: it configures no managed Driver,
+            # so the check is skipped with a reason rather than silently.
+            "driver_service_paths": {"checked": False,
+                                     "reason": "this run configures no managed Driver"}}}) + "\n")
         kwargs["stdout"].flush()
         return _Checked()
 
@@ -133,7 +137,8 @@ def test_a_passing_check_only_launch_reports_what_each_item_proved(tmp_path, mon
     assert summary["check_items"] == {"environment": "checked", "framework_images": "empty",
                                       "training_handoff": "not-checked", "candidate_production": "checked",
                                       "training_sequence_length": "not-checked",
-                                      "gpu": "checked", "leases": "checked"}
+                                      "gpu": "checked", "leases": "checked",
+                                      "driver_service_paths": "not-checked"}
 
 
 def test_the_sweep_prints_each_item_and_collects_what_nothing_checked(monkeypatch, capsys):
