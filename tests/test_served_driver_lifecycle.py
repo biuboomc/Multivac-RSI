@@ -20,6 +20,7 @@ block into the overlay it already carves that run's budget in, and the check
 applies the same fragment to the same document. Checking a run "as the layer
 will start it" is then one object, not two code paths agreeing by inspection.
 """
+import ast
 import json
 from types import SimpleNamespace
 
@@ -738,27 +739,120 @@ def test_a_holder_refuses_to_reload_while_a_run_below_is_using_the_service(tmp_p
     refuse_reload_while_serving(host)
 
 
+#: What makes a function a reload of a *model service* rather than of whatever
+#: else a program reloads. Measured: the package holds one other ``def reload``
+#: -- ``runs.py``, a console re-reading its own facts -- and none of these words
+#: appears in it.
+SERVICE_WORDS = ("stop_model_service", "launch_model_service", "serve_pid_path",
+                 "prepare_managed_driver", "served_model", "driver_service")
+
+
+def _candidate_modules(root):
+    """The modules that can hold a site, parsed once each.
+
+    A file whose text has neither ``def reload`` nor ``stop_model_service(``
+    cannot hold either kind of site, so it is never parsed: without this the
+    guard walked every module in the package and took a minute by itself, which
+    is how a merge-time check becomes one somebody turns off.
+    """
+    for path in sorted(root.rglob("*.py")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):  # pragma: no cover
+            continue
+        if "def reload" not in text and "stop_model_service(" not in text:
+            continue
+        try:
+            yield path, text, ast.parse(text)
+        except (SyntaxError, ValueError):  # pragma: no cover
+            continue
+
+
+def _reload_sites(root):
+    """Every function in the package that reloads a model service, however named.
+
+    Three ways in. The first is the original scope; the other two exist because
+    a substring over a whole file is only as narrow as the text it reads, which
+    is the same lesson the process-number guard already carries:
+
+    * named ``reload``/``reload_*`` inside ``driver_services/`` or
+      ``managed_driver.py``;
+    * named ``reload``/``reload_*`` anywhere in the package, when its own body
+      names a model service. ``runs.py`` has a ``reload`` that names none, and
+      a guard that fires on it would be turned off rather than fixed;
+    * calling ``stop_model_service(`` anywhere but at its own definition. A
+      reload need not be called one. ``Host.stop_model_service`` arrived with
+      the note that its caller "lands with the per-layer reload change", so the
+      most likely shape is orchestration that stops the server and prepares one
+      again -- named anything, sitting anywhere.
+    """
+    for path, text, tree in _candidate_modules(root):
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            named = node.name == "reload" or node.name.startswith("reload_")
+            if not named and "stop_model_service(" not in text:
+                continue
+            body = ast.get_source_segment(text, node) or ""
+            inside = path.name == "managed_driver.py" or path.parent.name == "driver_services"
+            stops = "stop_model_service(" in body and not (
+                path.name == "host.py" and node.name == "stop_model_service")
+            if (named and (inside or any(word in body for word in SERVICE_WORDS))) or stops:
+                yield path, node, body
+
+
+def _calls(node, name: str) -> bool:
+    """Does this function *call* that name -- not import it, not mention it.
+
+    A function's own body is the narrowest text available, and even that is too
+    wide for a substring: ``refuse_reload_while_serving`` is defined in one of
+    the files being read, so its own definition, or a bare import of it,
+    satisfies a substring test while changing nothing about what runs.
+    """
+    for inner in ast.walk(node):
+        if not isinstance(inner, ast.Call):
+            continue
+        func = inner.func
+        if isinstance(func, ast.Name) and func.id == name:
+            return True
+        if isinstance(func, ast.Attribute) and func.attr == name:
+            return True
+    return False
+
+
 def test_a_reload_cannot_land_without_asking_whether_the_service_is_shared():
     """The dependency, enforced at merge time rather than remembered.
 
-    No ``ManagedModelService`` has a reload today -- measured, and pinned here,
-    because the whole relay rests on it: the offer carries one reading of what
-    the service serves, and a reload moves that without anything below being
-    able to see it. The day a reload lands in one of these files, this says what
-    it has to call.
+    No model service has a reload today -- measured, and pinned here, because
+    the whole relay rests on it: the offer carries one reading of what the
+    service serves, and a reload moves that without anything below being able
+    to see it. The day a reload lands, this says what it has to call.
+
+    Checked against the real thing rather than only against mutations: the
+    reload on the pKa lane (``815715b1``, not merged) defines
+    ``ManagedModelService.reload`` in ``driver_services/contract.py`` and calls
+    ``host.stop_model_service`` from it, so both the first and the third way in
+    reach it.
     """
     import multivac_rsi
     root = pathlib.Path(multivac_rsi.__file__).parent
-    sources = {path: path.read_text(encoding="utf-8")
-               for path in [*(root / "driver_services").rglob("*.py"), root / "managed_driver.py"]}
-    reloads = {path.name: body for path, body in sources.items() if re.search(r"^\s*def reload", body, re.M)}
-    for name, body in reloads.items():
-        assert "refuse_reload_while_serving" in body, (
-            "%s has a reload and does not ask whether the service is held for runs below it; a reload"
-            " leaves the reading relayed to them stale and they cannot see it" % name)
-    if not reloads:
-        # The premise, so it cannot change in silence either.
-        assert all("def reload" not in body for body in sources.values())
+    sites = list(_reload_sites(root))
+    for path, node, _body in sites:
+        assert _calls(node, "refuse_reload_while_serving"), (
+            "%s:%s reloads a model service and does not ask whether that service is held for runs"
+            " below this one; a reload leaves the reading relayed to them stale and they cannot"
+            " see it" % (path.name, node.name))
+    if not sites:
+        # The premise, and the exclusion that keeps the predicate usable: the
+        # one other ``def reload`` in the package is a console's, and if a real
+        # one ever takes that shape the exclusion must be found by this line
+        # rather than by a run.
+        named = {"%s:%s" % (path.name, node.name)
+                 for path, _text, tree in _candidate_modules(root)
+                 for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and (node.name == "reload" or node.name.startswith("reload_"))}
+        assert named == {"runs.py:reload"}, named
 
 
 # ------------------------------- the document the child's controller will parse

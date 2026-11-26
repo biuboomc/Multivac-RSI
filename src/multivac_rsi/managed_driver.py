@@ -133,6 +133,11 @@ def reach_endpoint(driver, timeout_s: float = 30.0, *, expect_model: str | None 
                          " its health path (%s: %s); the deployment it was offered is gone, so this"
                          " run would be charged for a session with no model"
                          % (type(error).__name__, driver.health_path)) from None
+    # The listing comparison below rests on ``health_path`` being a path that
+    # answers with a model listing. It is ``/models`` by default and no shipped
+    # configuration overrides it, so the comparison does bite in production; a
+    # site that pointed it at a path which answers something else would turn it
+    # off silently, and nothing pins that coupling.
     listed = listed_models(body) if expect_model else []
     if listed and expect_model not in listed:
         raise ValueError("the model service held for this run by a layer above it answers, but no longer"
