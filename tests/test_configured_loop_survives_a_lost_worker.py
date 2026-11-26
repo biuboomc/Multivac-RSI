@@ -133,7 +133,7 @@ class LoopSetup(DefaultTaskSetup):
         return {"ok": True, "score": 0.75}
 
 
-def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000):
+def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000, with_loop=True):
     path, raw = setup_config(tmp_path)
     # The shared fixture's wall is 600 s against a 7200 s session -- a shape no
     # run has, because the session's grace alone (900 s) is longer than the
@@ -150,7 +150,7 @@ def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000):
                         # about the lease, not about evidence retention.
                         evidence={"native_trace": "disabled"})
     raw["task_setup"] = {"plugin": "loop-worker"}
-    raw["loop"] = {
+    declared = {
         "schema_version": "multivac_rsi.loop_structure.v1",
         # One lap: the operation writes the same bytes every time, and a second
         # submission of them is refused by the monitor's anti-cheat, which would
@@ -161,6 +161,8 @@ def loop_run(tmp_path, monkeypatch, *, rebindable=True, wall_s=9000):
                                         "plugin": "mutate = package:ops.py:mutate",
                                         "outputs": ["candidate"]}]}),
         "available": ["gate"]}
+    if with_loop:
+        raw["loop"] = declared
     path.write_text(json.dumps(raw), encoding="utf-8")
 
     LoopSetup.rebound = []
@@ -283,6 +285,30 @@ def test_a_wall_that_cannot_pay_for_a_replacement_refuses_it_and_says_so(tmp_pat
     assert refused[0]["data"]["unprepared_type"] == "ValueError"
     assert "leaves no time for a replacement worker" in refused[0]["data"]["unprepared_reason"]
     assert refused[0]["charged"] is False
+    # A refused replacement is still the ending of a run whose laps closed.
+    result = json.loads((config.run_dir / "control/result.json").read_text(encoding="utf-8"))
+    assert result["verdict"]["stop"] == "finalize_staging_error"
+    assert result["verdict"]["ok"] is False
+
+
+def test_a_run_with_no_loop_keeps_the_ordinary_staging_ending(tmp_path, monkeypatch):
+    """The other half, at the run level: only a closed loop earns the new word.
+
+    The same loss, the same refusal, in a run that declared no loop. Nothing was
+    measured before this session, so the ending must stay the one that says the
+    run never got going -- otherwise the new word marks every run and
+    distinguishes nothing.
+    """
+    config, made = loop_run(tmp_path, monkeypatch, rebindable=False, with_loop=False)
+    with pytest.raises(Exception):
+        run_from_config(config)
+    [backend] = made
+    assert backend.runtime_leases == 1
+    result = json.loads((config.run_dir / "control/result.json").read_text(encoding="utf-8"))
+    assert result["verdict"]["failure_stage"] == "staging"
+    assert result["verdict"]["stop"] == "staging_error"
+    [ended] = [row for row in events(config) if row["event"] == "agent_session_end"]
+    assert "loop_closed" not in ended and "rounds_run" not in ended
 
 
 def test_a_task_with_no_rebinding_loses_the_run_rather_than_finishing_it_elsewhere(
@@ -296,4 +322,16 @@ def test_a_task_with_no_rebinding_loses_the_run_rather_than_finishing_it_elsewhe
     assert backend.prepared == []
     result = json.loads((config.run_dir / "control/result.json").read_text(encoding="utf-8"))
     assert result["verdict"]["ok"] is False
-    assert result["verdict"]["failure_stage"] == "staging"
+    # The laps closed before this session, so the ending says so rather than
+    # reading like a run that never got going.
+    assert result["verdict"]["failure_stage"] == "finalize_staging"
+    assert result["verdict"]["stop"] == "finalize_staging_error"
+    [ended] = [row for row in events(config) if row["event"] == "agent_session_end"]
+    assert ended["loop_closed"] is True
+    assert ended["rounds_run"] == 1 and ended["laps_measured"] == 1
+    # loop_stopped mirrors the loop's own record of why it stopped: this
+    # loop ran out its declared rounds and nothing stopped it, so neither row
+    # carries one (the journal drops a field whose value is None).
+    [finished] = [row for row in events(config) if row["event"] == "loop_finished"]
+    assert ("stopped" in finished) == ("loop_stopped" in ended)
+    assert "loop_stopped" not in ended

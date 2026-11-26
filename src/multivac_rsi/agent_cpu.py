@@ -777,6 +777,12 @@ SESSION_FAILURE_STOPS = {
     # the Agent session) once evaluation is bound. Without its own name a lap
     # that failed an hour in read as "task_setup" -- v02cpu-flashrsi-20261114c.
     "configured_loop": "configured_loop_error",
+    # Staging the session that follows a loop which already closed: the laps
+    # ran, their measurements are on disk, and what failed is the copy that
+    # would have started the session that selects among them and scores the
+    # best on the held-out split. Under "staging_error" that was
+    # indistinguishable from a run that died before anything ran at all.
+    "finalize_staging": "finalize_staging_error",
     "staging": "staging_error",
     "session": "transport_error",
     "evidence": "evidence_retrieval_error",
@@ -922,6 +928,48 @@ def worker_lost(error: BaseException) -> str | None:
     """The stage in which this error was found to have lost its worker, if any."""
     stage = getattr(error, WORKER_LOST_ATTR, None)
     return str(stage) if stage else None
+
+
+#: What the session that failed had left to do, set on the exception by
+#: :func:`_mark_finalize_staging` out of the caller's own ``finalize_context``.
+FINALIZE_CONTEXT_ATTR = "rsi_finalize_context"
+
+
+def finalize_context_of(error: BaseException) -> dict | None:
+    """What this run's laps had already measured when the session could not start."""
+    facts = getattr(error, FINALIZE_CONTEXT_ATTR, None)
+    return dict(facts) if isinstance(facts, Mapping) else None
+
+
+def _mark_finalize_staging(error: BaseException, context) -> None:
+    """Name a staging failure that came after this run's own laps had closed.
+
+    ``agent_cpu`` sees only that a task setup returned. Whether that setup was a
+    loop, and what it measured, is the caller's knowledge, so the caller passes
+    a ``finalize_context`` that answers with those facts or with nothing.
+    Nothing is the ordinary staging ending, which a run with no loop -- or one
+    whose loop itself failed -- must keep: a new word that every staging
+    failure took would say no more than the old one did.
+
+    acc11o-1124a is why there are two words: thirty completed attempts, 241
+    per-unit results and a whole ``loop/summary.json`` on disk, recorded under
+    the same ``staging_error`` as a run that died before anything ran.
+    """
+    if context is None or failure_stage(error) != "staging":
+        return
+    try:
+        facts = context()
+    except Exception:
+        # The ending is a record, not a result: a caller that cannot say what
+        # its laps measured leaves the ordinary ending rather than none.
+        return
+    if not facts:
+        return
+    mark_failure_stage(error, "finalize_staging")
+    try:
+        setattr(error, FINALIZE_CONTEXT_ATTR, dict(facts))
+    except (AttributeError, TypeError):
+        pass
 
 
 def replacement_session_allowance_s(*, remaining_wall_s, reserve_s, grace_s) -> float | None:
@@ -1099,6 +1147,10 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
 
     A worker lost between the task setup and the session is the one failure that
     is not raised at once: the session is tried again on a fresh lease, at most
+    ``finalize_context`` is the caller's answer to "had this run's own laps
+    already closed before this session", and a staging failure that comes after
+    they did is named for that (:func:`_mark_finalize_staging`).
+
     :data:`LOST_WORKER_RELEASE_RETRIES` times. :func:`_mark_worker_lost` says
     what counts as lost and :class:`_ReadyOnce` why the task setup is not run
     again.
@@ -1106,6 +1158,7 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     stage = _Stage()
     ready = _ReadyOnce(options.pop("on_ready", None), options.pop("on_reacquired", None),
                        options.pop("on_replacing", None))
+    finalize = options.pop("finalize_context", None)
     attempts = 1 + LOST_WORKER_RELEASE_RETRIES
     for attempt in range(1, attempts + 1):
         try:
@@ -1115,6 +1168,10 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
                 # A stage the code it escaped from already named (``mark_failure_stage``,
                 # e.g. the configured loop inside task setup) is the more exact one.
                 mark_failure_stage(error, stage.name)
+            # Named here, before every raise below, so each way out of this loop
+            # carries the same ending: the refusal, the exhausted bound and the
+            # replacement that failed again are one ending, not three.
+            _mark_finalize_staging(error, finalize)
             # Both evidences, or this is the caller's failure to see: the unit of
             # this lease is gone (``_mark_worker_lost``) **and** it was found in
             # staging, before the session ran. A session that has already started

@@ -2756,10 +2756,29 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             replacement = ({'on_replacing': _on_replacing, 'on_reacquired': _on_reacquired}
                            if callable(getattr(setup, 'rebind_worker', None))
                            and backend.capabilities().retained_workspace_restore else {})
+            def _finalize_context():
+                """What this session had left to do, when the laps closed before it.
+
+                Nothing for a run whose laps did not close -- one with no
+                configured loop, one whose loop failed, or a mixed-mode run
+                whose loop runs beside the session -- so each of those keeps the
+                ordinary staging ending.
+                """
+                closed = loop_report['report']
+                if not closed:
+                    return None
+                laps = closed.get('laps') or []
+                return {'loop_closed': True, 'rounds_run': closed.get('rounds_run'),
+                        # Laps that were not refused: a refused lap submitted
+                        # nothing, so it is not one of the measured attempts.
+                        'laps_measured': sum(1 for lap in laps if not lap.get('refused')),
+                        'loop_stopped': closed.get('stopped')}
+
             try:
                 if resume is None:
                     report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage,
-                                                   on_ready=on_ready, **replacement)
+                                                   on_ready=on_ready, finalize_context=_finalize_context,
+                                                   **replacement)
                 else:
                     host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
                     report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,

@@ -268,6 +268,67 @@ def test_a_replacements_recomputed_startup_bound_replaces_the_first_leases():
     assert kept(None, "replacement") == 120.0
 
 
+def test_a_staging_failure_after_the_laps_closed_has_an_ending_of_its_own():
+    """The word for it, and the classification of that word.
+
+    acc11o-1124a completed thirty attempts and was recorded ``staging_error`` --
+    the same word as a run that died before anything ran at all. The two are not
+    the same ending, and the one that matters for a re-run decision is the one
+    that says the measurements are already on disk.
+    """
+    from multivac_rsi import event_outcome
+    assert agent_cpu.SESSION_FAILURE_STOPS["finalize_staging"] == "finalize_staging_error"
+    assert agent_cpu.SESSION_FAILURE_STOPS["staging"] == "staging_error"
+    assert event_outcome.stop_outcome("finalize_staging_error") == event_outcome.FAILED
+
+
+def test_the_ending_says_the_laps_closed_and_how_many_were_measured(tmp_path):
+    """The three facts the ending has to carry, on the exception that ends the run.
+
+    The caller is the one that knows the laps closed -- ``agent_cpu`` sees only
+    that a task setup returned -- so it says so, and only for the session that
+    had nothing left to do but finalize what the laps measured.
+    """
+    backend = LosingBackend(losses=2)
+    host = open_host(tmp_path, backend)
+    try:
+        with pytest.raises(BackendError) as raised:
+            session(host, tmp_path,
+                    on_ready=lambda compute, lease: None,
+                    on_reacquired=lambda compute, lease: None,
+                    finalize_context=lambda: {"loop_closed": True, "rounds_run": 30,
+                                              "laps_measured": 30, "loop_stopped": "lower_finished"})
+        error = raised.value
+        assert agent_cpu.failure_stage(error) == "finalize_staging"
+        assert agent_cpu.session_failure_stop(error) == "finalize_staging_error"
+        facts = agent_cpu.finalize_context_of(error)
+        assert facts["loop_closed"] is True and facts["rounds_run"] == 30
+        assert facts["laps_measured"] == 30 and facts["loop_stopped"] == "lower_finished"
+    finally:
+        host.close()
+
+
+def test_a_run_whose_laps_did_not_close_keeps_the_ordinary_staging_ending(tmp_path):
+    """A run with no configured loop, or one whose loop failed, is unchanged.
+
+    The distinction is the whole value of the new word: if every staging failure
+    took it, it would say no more than ``staging_error`` did.
+    """
+    backend = LosingBackend(losses=2)
+    host = open_host(tmp_path, backend)
+    try:
+        with pytest.raises(BackendError) as raised:
+            session(host, tmp_path,
+                    on_ready=lambda compute, lease: None,
+                    on_reacquired=lambda compute, lease: None,
+                    finalize_context=lambda: None)
+        assert agent_cpu.failure_stage(raised.value) == "staging"
+        assert agent_cpu.session_failure_stop(raised.value) == "staging_error"
+        assert agent_cpu.finalize_context_of(raised.value) is None
+    finally:
+        host.close()
+
+
 def test_a_session_whose_transport_drops_is_not_replaced(tmp_path, monkeypatch):
     """The session already ran: a fresh worker has nothing to do with it."""
     backend = FakeGpuBackend()
@@ -308,6 +369,34 @@ def test_a_worker_lost_after_the_session_started_is_not_replaced(tmp_path, monke
         assert agent_cpu.worker_lost(raised.value) == "session"
         assert len(backend.provisioned) == 1
         assert notes(host, "lost_worker_release_retry") == []
+    finally:
+        host.close()
+
+
+def test_a_session_that_had_already_started_does_not_take_the_finalize_ending(tmp_path, monkeypatch):
+    """The stage half of the condition, on its own.
+
+    The laps may well have closed before a session that then died in its own
+    exec -- that is the ordinary shape of every configured-loop run. What the
+    new ending claims is narrower: the session could not be *staged*. Without
+    the stage clause the word would be put on transport failures too, and would
+    then say nothing about where the run stopped.
+    """
+    backend = FakeGpuBackend()
+    host = open_host(tmp_path, backend)
+    try:
+        compute = host.host_compute()
+
+        def dropped(*args, **kwargs):
+            raise ConnectionError("remote closed")
+
+        monkeypatch.setattr(type(compute), "exec", dropped)
+        with pytest.raises(ConnectionError) as raised:
+            session(host, tmp_path, on_ready=lambda c, lease: None,
+                    finalize_context=lambda: {"loop_closed": True, "rounds_run": 30})
+        assert agent_cpu.failure_stage(raised.value) == "session"
+        assert agent_cpu.session_failure_stop(raised.value) == "transport_error"
+        assert agent_cpu.finalize_context_of(raised.value) is None
     finally:
         host.close()
 

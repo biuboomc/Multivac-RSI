@@ -8,7 +8,8 @@ import secrets
 import tempfile
 import uuid
 
-from multivac_rsi.agent_cpu import container_gate_endpoint, failure_stage, run_agent_cpu_worker, session_failure_stop
+from multivac_rsi.agent_cpu import (container_gate_endpoint, failure_stage, finalize_context_of,
+                                    run_agent_cpu_worker, session_failure_stop)
 from multivac_rsi.agent_process import AgentProcessSpec, DRIVER_CREDENTIAL_ENV, bind_agent_runtime_authority, configured_agent_env, finish_session, session_report
 from multivac_rsi.compute.lease import Role
 from multivac_rsi.compute.backend import NetworkMode
@@ -25,16 +26,18 @@ def compute_worker_engine_env(harness, env):
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,
-                          on_reacquired=None, on_replacing=None, continuation=None):
+                          on_reacquired=None, on_replacing=None, continuation=None,
+                          finalize_context=None):
     from multivac_rsi.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
         return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
-            on_reacquired=on_reacquired,on_replacing=on_replacing,
+            on_reacquired=on_reacquired,on_replacing=on_replacing,finalize_context=finalize_context,
             continuation=continuation,credential_override=binding.credential)
 
 
 def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,
-                           on_reacquired=None,on_replacing=None,continuation=None,credential_override=None):
+                           on_reacquired=None,on_replacing=None,continuation=None,credential_override=None,
+                           finalize_context=None):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -91,6 +94,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             # once, and only when these two say the run can take a fresh lease
             # (agent_cpu._ReadyOnce).
             on_reacquired=on_reacquired, on_replacing=on_replacing,
+            finalize_context=finalize_context,
             **continuation_args,
             **worker["resources"],
         )
@@ -99,7 +103,10 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
         # only a failure of the session's own exec stays "transport_error".
         journal.append("agent_session_end", session_id=spec.session_id, ok=False,
                        stop_reason=session_failure_stop(error), failure_stage=failure_stage(error),
-                       error_type=type(error).__name__)
+                       error_type=type(error).__name__,
+                       # What the laps had already measured, where the session
+                       # that was to select among them could not be staged.
+                       **(finalize_context_of(error) or {}))
         raise
     except BaseException:
         from multivac_rsi.controller_stop import stop_requested

@@ -63,6 +63,9 @@ STOPS_SKIPPED = ("not_applicable",)
 STOPS_FAILED = (
     # agent_cpu.SESSION_FAILURE_STOPS and the stop of an exception from an unknown stage
     "configuration_error", "provisioning_error", "task_setup_error", "configured_loop_error", "staging_error",
+    # Staging the session that would have selected from a closed loop's laps:
+    # the run failed, and the measurements it failed after are on disk.
+    "finalize_staging_error",
     "transport_error", "evidence_retrieval_error", "release_error", "unclassified_error",
     # agent_process: the session wrapper, its startup and evidence stops
     "missing_session_report", "transport_lost", "evidence_capture_error", "checkpoint_capture_error",
