@@ -109,12 +109,25 @@ def test_the_rule_the_four_ceilings_come_from():
                    "accept_06_osworld_layer2_harness_qwen27b_dsh.json"),
             "05": ("smoke_accept_05_osworld_layer2_weights_qwen27b_dsh.json",
                    "accept_05_osworld_layer2_weights_qwen27b_dsh.json")}
-    smoke_06, _formal_06 = (_config(name) for name in rows["06"])
-    # The stack's whole ceiling for the smoke that is going to run: what the
-    # layer holds plus what it allows below, against the allowance it was let
-    # out under.
-    assert own(smoke_06) + carve(smoke_06) == 2, (
-        "the smoke must not be allowed past the two cards it was let out under")
+    # What each smoke was let out under. Not derived from anything in this
+    # repository -- these are what the operator allowed, so they are written
+    # down with where they came from:
+    #
+    # * row 06: two cards for the whole stack.
+    # * row 05: three, allowed by the user on 2026-11-26 for this smoke only,
+    #   after its stack ceiling was reported as 3. Its *expected* peak is still
+    #   2, because the lower run's training lease and its candidate service
+    #   cannot be open together, so the ledger reading to watch is 2 and 3 is
+    #   the allowance rather than the expectation. A run that really reaches 3
+    #   means one of the assumptions behind that 2 has failed.
+    allowance = {"06": 2, "05": 3}
+    for row, (smoke_name, _formal_name) in rows.items():
+        smoke = _config(smoke_name)
+        assert own(smoke) + carve(smoke) == allowance[row], (
+            "row %s: the stack may hold %d cards (%d above + %d below) while this smoke was let"
+            " out under %d. A smoke's carve *is* that bound -- there is nothing else between it"
+            " and the gateway." % (row, own(smoke) + carve(smoke), own(smoke), carve(smoke),
+                                   allowance[row]))
     for row, (smoke_name, formal_name) in rows.items():
         smoke, formal = _config(smoke_name), _config(formal_name)
         assert carve(formal) == carve(smoke) + 1, (
@@ -134,6 +147,76 @@ def _keys(value, name: str):
     elif isinstance(value, list):
         for item in value:
             yield from _keys(item, name)
+
+
+#: What each lower run's declared GPU demand is made of, as its own
+#: configuration states it. The peaks in SHARING were read off
+#: ``launch_readiness`` once, by hand; these are the parts that reading was
+#: made of, so that a configuration which grows another part cannot leave the
+#: old number sitting there looking checked.
+PEAK_PARTS = {
+    # one target service per round, no training service of its own
+    "self_osworld_harness_27b.json": {"serve_gpu": 1, "trains": False},
+    # the same, plus the training lease that produces the candidate
+    "self_osworld_weights_27b.json": {"serve_gpu": 1, "trains": True},
+}
+
+
+def _declared_peak(lower_name: str) -> int:
+    """The lower run's declared GPU peak, derived from its own configuration.
+
+    Not a second copy of ``check_gpu_demand``: it adds up the parts that run
+    declares and nothing else -- the service its evaluation serves for a round,
+    and a training lease where the run has a training service. The managed
+    Driver is deliberately absent, because in these four stacks it is held by
+    the layer above and counted there.
+    """
+    raw = _config(lower_name)
+    serve = (raw["task_setup"]["options"]["evaluation"]["options"] or {}).get("serve") or {}
+    peak = int(serve.get("gpu", 0))
+    if raw.get("training") is not None:
+        peak += int(raw["task_setup"]["options"].get("overrides", {})
+                    .get("budget", {}).get("max_gpu_per_lease", 1))
+    return peak
+
+
+@pytest.mark.parametrize("name", sorted(SHARING))
+def test_the_peak_each_carve_was_set_from_is_still_what_the_lower_run_declares(name):
+    """The premise under the rule, which the rule itself cannot see.
+
+    ``test_the_rule_the_four_ceilings_come_from`` pins the relation between a
+    row's two ceilings. The number that relation is anchored to is a peak
+    somebody measured once and typed in, and a mistyped or outdated peak passes
+    that test and is lifted into the formal configuration by it. This reads the
+    parts the peak was made of straight off the lower run.
+    """
+    lower = LOWER[name]
+    parts = PEAK_PARTS[lower]
+    raw = _config(lower)
+    serve = (raw["task_setup"]["options"]["evaluation"]["options"] or {}).get("serve") or {}
+    assert int(serve.get("gpu", 0)) == parts["serve_gpu"], (
+        "%s now serves %r GPUs for a round, not %r: the peak the carves were set from has moved"
+        % (lower, serve.get("gpu"), parts["serve_gpu"]))
+    assert (raw.get("training") is not None) is parts["trains"], (
+        "%s has %s a training service now: the peak the carves were set from has moved"
+        % (lower, "gained" if raw.get("training") is not None else "lost"))
+    # And the number itself, from those parts: a smoke carries the peak.
+    if name.startswith("smoke_"):
+        assert SHARING[name] == _declared_peak(lower), (
+            "%s carries carve %d while its lower run declares a peak of %d. Either the carve is"
+            " wrong or the lower run changed; re-measure with the evaluation plugin built, do not"
+            " adjust one to match the other.\n"
+            "Two assumptions are built into that sum, and a change to either makes it too small"
+            " while this test stays green, so check them before trusting it:\n"
+            "  * a paired base arm shares the candidate's card -- one server, two names, one card"
+            " (weights_evaluation.py). A second server for the base arm would be another card.\n"
+            "  * a training lease and a serving lease never overlap, because a candidate's"
+            " provenance needs a RELEASED training receipt before a card is leased to serve it"
+            " (training_action.py) and a tracked command does not hand control back while it runs"
+            " (service_execution.py). That orders them inside one round; the pacing *between*"
+            " rounds has not been measured, so a round that starts training while the previous"
+            " round is still serving would hold two cards and this sum would say one."
+            % (name, SHARING[name], _declared_peak(lower)))
 
 
 @pytest.mark.parametrize("name", sorted(SHARING))
