@@ -759,11 +759,22 @@ def _begin_adapter(section: Mapping, weights: Mapping) -> None:
 
 
 def check_driver(state: Mapping, *, managed: bool, driver) -> None:
-    """Refuse a run whose Agent Driver is not the generation's Driver."""
+    """Refuse a run whose Agent Driver is not the generation's Driver.
+
+    ``managed`` is whether a managed Driver service is held for this run --
+    one it configures itself (``driver_service``) or one a layer above holds
+    for it (``served_driver``). Which of the two it is says where the service
+    process runs; it does not change what must be true here, that a generation
+    model reaches the Agent through a managed service rather than an endpoint
+    nobody can tie to these weights. That the service really serves *this*
+    generation's weights is not a question a configuration can answer, and is
+    asked of the running service in :func:`attach_driver`.
+    """
     generation = state["generation"]
     if generation.get("model") or weights_form(generation) == "adapter":
         if not managed:
-            raise ValueError("a generation model is served by the managed Driver service")
+            raise ValueError("a generation model is served by the managed Driver service, held by this"
+                             " run (driver_service) or by a layer above it (served_driver)")
     elif managed:
         raise ValueError("an external generation Driver does not use a managed Driver service")
     elif (driver.base_url.rstrip("/"), driver.model) != (generation["driver"]["base_url"].rstrip("/"),

@@ -63,6 +63,9 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     # Why a private snapshot was not shared into the object store, which until
     # now failed without a word (artifacts.SHARE_REFUSAL_RECORD), 2026-11-26.
     "multivac_rsi.share_refusal.v1",
+    # What a layer above holds for the run below it, in that run's own
+    # configuration (run_config.SERVED_DRIVER_SCHEMA), 2026-11-26.
+    "multivac_rsi.served_driver.v1",
 })
 
 
@@ -134,8 +137,13 @@ LIVE = {
     "src/multivac_rsi/evaluation_backend.py": 2,
     "src/multivac_rsi/task_actions.py": 1,
     # a configuration or a resume manifest somebody writes now: refused with what
-    # to change (run_config), never carried across the rename (run_resume)
-    "src/multivac_rsi/run_config.py": 1,
+    # to change (run_config), never carried across the rename (run_resume).
+    # The second run_config site is the served_driver block, which the platform
+    # writes into a run's overlay as it starts it and reads back seconds later
+    # in the same checkout -- a hand-down inside one launch, not stored data: a
+    # block of any other schema is a platform fault to refuse, not an old
+    # spelling to translate.
+    "src/multivac_rsi/run_config.py": 2,
     "src/multivac_rsi/run_resume.py": 2,
     # a request a controller is waiting on, answered by a tool of the same checkout
     "src/multivac_rsi/human_step.py": 1,

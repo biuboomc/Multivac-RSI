@@ -205,6 +205,14 @@ class RunConfig:
     #: interval that suits a 93-hour run on a shared filesystem is not the one
     #: that suits a smoke test.
     ownership: Mapping = field(default_factory=dict)
+    #: What a layer above has undertaken to serve for this run, as
+    #: :func:`served_driver_block` writes it: the declared served model, and at
+    #: launch the endpoint, the evidence of what is actually served and who
+    #: holds it. Put here by :func:`served_driver_overlay`, in the same overlay
+    #: that carves the run's budget (``multivac_rsi.child_runs``), so a served
+    #: run is one document and not an intention two readers interpret. Empty is
+    #: every run before this field: one that holds its own service, or needs none.
+    served_driver: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -220,7 +228,7 @@ class RunConfig:
         if self.source_overlay is not None:
             object.__setattr__(self, "source_overlay", freeze_json(self.source_overlay))
         for name in ("nodes", "fork", "storage", "loop", "invocation_levels", "observation",
-                     "placement", "ownership"):
+                     "placement", "ownership", "served_driver"):
             object.__setattr__(self, name, freeze_json(getattr(self, name)))
 
     @classmethod
@@ -244,7 +252,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "served_driver", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
         if raw.get("schema_version") != SCHEMA:
             # A configuration is not stored data: one written before the rename names
             # modules that no longer exist, so it is refused with what to change.
@@ -389,6 +397,21 @@ class RunConfig:
                        "options": expand(_object(service.get("options", {}), "driver_service.options"))}
             if shared:
                 service["shared_with_lower_layers"] = True
+        served_driver = _object(raw.get("served_driver", {}), "served_driver")
+        if served_driver:
+            if service:
+                # Two services for one Agent Driver: the endpoint in
+                # ``agent.driver`` can only be one of them, and which one would
+                # depend on the order two code paths happen to run in.
+                raise ValueError("a run is either holding a driver_service or being served one from"
+                                 " above (served_driver), not both")
+            _fields(served_driver, ("schema_version", "declared", "endpoint", "served", "holder"),
+                    "served_driver")
+            if served_driver.get("schema_version") != SERVED_DRIVER_SCHEMA:
+                raise ValueError("served_driver.schema_version must be " + SERVED_DRIVER_SCHEMA)
+            from multivac_rsi.driver_services.contract import SERVED_MODEL_OPTIONS
+            _fields(_object(served_driver.get("declared", {}), "served_driver.declared"),
+                    SERVED_MODEL_OPTIONS, "served_driver.declared")
         training={}
         if 'training' in raw:
             from multivac_rsi.training_launch import parse_training_launch
@@ -594,7 +617,7 @@ class RunConfig:
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
                    invocation_levels, observation=observation, placement=placement,
-                   ownership=ownership)
+                   ownership=ownership, served_driver=served_driver)
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -608,6 +631,8 @@ class RunConfig:
             raw["task_setup"] = {"plugin": self.task_setup, "options": thaw_json(self.task_setup_options)}
         if self.driver_service:
             raw["driver_service"] = thaw_json(self.driver_service)
+        if self.served_driver:
+            raw["served_driver"] = thaw_json(self.served_driver)
         if self.training:raw['training']=thaw_json(self.training)
         if self.inference:raw['inference']=thaw_json(self.inference)
         if self.framework_images:raw['framework_images']=thaw_json(self.framework_images)
@@ -721,7 +746,12 @@ class RunConfig:
             if self.transport != "compute_worker":
                 raise ValueError("self-iteration requires a Compute worker")
             from multivac_rsi import self_iteration as iteration
-            iteration.check_driver(self.self_iteration["state"], managed=bool(self.driver_service), driver=spec.driver)
+            # A holder, mine or one a layer above declared for me: which of
+            # the two it is says where the service runs, not whether the
+            # generation model is served by one (``served_driver``).
+            iteration.check_driver(self.self_iteration["state"],
+                                   managed=bool(self.driver_service) or bool(self.served_driver),
+                                   driver=spec.driver)
             generation_harness = self.self_iteration["state"]["generation"].get("harness")
             if (generation_harness is not None
                     and generation_harness.get("scope") == "outer_rsi_agent"
@@ -1272,8 +1302,6 @@ class RunConfig:
         if isinstance(base, str):
             overlay = lower_run_overlay(settings.get("base_patch"))
             declared = RunConfig.load(base, overlay=overlay)
-            config = (RunConfig.load(base, overlay=[*overlay, {"driver_service": None}])
-                      if serves is not None else declared)
         else:
             # The shape a controller is actually given. Every layered
             # configuration in this repository names its lower run by path, and
@@ -1294,13 +1322,22 @@ class RunConfig:
             if declared is None:
                 receipt["lower"]["checked"] = "resolved only: " + ", ".join(unresolved) + " is relative"
                 return
-            config = (load_resolved_lower({key: value for key, value in lower.items()
-                                           if key != "driver_service"})[0]
-                      if serves is not None else declared)
+        config = declared
         if serves is not None:
+            # Refused before the shape is modelled, not after: the model below
+            # is of a run whose service block has been taken out, and building
+            # it first would read a stack that is not allowed to exist.
             self._check_shared_service(serves, declared, name=name)
             self._check_shared_service_driver(dict(thaw_json(self.agent)).get("driver") or {},
                                               dict(declared.agent or {}).get("driver") or {}, name=name)
+            # Past those two, the offer is one descriptor and not the holder's
+            # own promoted model, so it names one served model.
+            offer = served_driver_overlay(served_driver_block(served_from_descriptor(sorted(serves)[0])))
+            if isinstance(base, str):
+                config = RunConfig.load(base, overlay=[*overlay, *offer])
+            else:
+                from multivac_rsi.child_runs import apply_overlays
+                config = load_resolved_lower(apply_overlays(lower, offer))[0]
         try:
             # Whether the layer can find the harness it edits was asked only
             # when the layer bound its lower run, ten minutes into a launch. A
@@ -2155,6 +2192,66 @@ def pty_device_refusal(harness, backend, options) -> str | None:
 #: can equal, which is the whole of what a reader needs to know about it --
 #: hence opaque rather than a descriptor with a placeholder in it.
 SERVES_OWN_PRODUCT = "the run's own promoted model"
+
+#: ``served_driver.schema_version``: what a layer above holds for a run below it.
+SERVED_DRIVER_SCHEMA = "multivac_rsi.served_driver.v1"
+
+
+def served_driver_block(declared: Mapping, *, endpoint=None, served=None, holder=None) -> dict:
+    """What a run is served from above, as one document.
+
+    ``declared`` is the holder's served-model options -- what the two
+    configurations were compared on (:data:`~multivac_rsi.driver_services.contract.SERVED_MODEL_OPTIONS`),
+    and all a check can know, since no service is running while a configuration
+    is checked. ``endpoint``, ``served`` and ``holder`` are what a launch adds:
+    the address to dial, the evidence of what the running service actually
+    serves (``ManagedModelService.served_model()``), and which run holds it.
+
+    One builder for both, so the check and the launch differ in what is known
+    and not in the shape of what they say.
+
+    Nothing in it is written as ``null``, at either level. The block travels in
+    an overlay and an overlay is a merge patch, where a null *deletes* the key
+    it lands on -- measured: a declaration carrying ``adapter_source: None``
+    came back from the loader without that key at all. An absent key and a null
+    one read the same through ``.get()``, which is how every reader of these
+    four options already reads them
+    (:func:`~multivac_rsi.driver_services.contract.normalized_served_options`),
+    so leaving them out is what makes the document the holder wrote and the
+    document the run below loads the same object.
+    """
+    def given(value):
+        return {key: item for key, item in dict(value).items() if item is not None}
+
+    block = {"schema_version": SERVED_DRIVER_SCHEMA, "declared": given(declared)}
+    for key, value in (("endpoint", endpoint), ("served", served), ("holder", holder)):
+        if value is not None:
+            block[key] = given(value)
+    return block
+
+
+def served_driver_overlay(block: Mapping) -> list:
+    """The overlay that turns a run into one served from above, for one hop.
+
+    The layer that starts a run below it applies this to the overlay it already
+    carves that run's budget in, and the check applies the same fragment to the
+    same document before reading the rest of it -- so "checked as the layer will
+    start it" is one fragment both sides use rather than two readings of an
+    intention. One hop: a run that was served passes on what it was handed as
+    it starts the run below it, which is the same code at any depth.
+    """
+    return [{"driver_service": None, "served_driver": dict(block)}]
+
+
+def served_from_descriptor(descriptor) -> dict:
+    """The served-model options a descriptor was built from.
+
+    The descriptor is positional in
+    :data:`~multivac_rsi.driver_services.contract.SERVED_MODEL_OPTIONS`, so this
+    is its inverse and not a second reading of the same declaration.
+    """
+    from multivac_rsi.driver_services.contract import SERVED_MODEL_OPTIONS
+    return dict(zip(SERVED_MODEL_OPTIONS, descriptor))
 
 LOWER_RUN_DEPTH = 4
 
