@@ -32,6 +32,22 @@ class ComputeAdapter(Protocol):
     def get(self, handle: object, source: str, destination: object | None = None) -> object: ...
     def release(self, handle: object) -> object: ...
     def usage(self, handle: object) -> Mapping[str, object]: ...
+    #: Backend-declared: whether ``exec`` keeps the environment it is given off
+    #: the unit's command line
+    #: (:attr:`multivac_rsi.compute.backend.Capabilities.env_out_of_band`). A
+    #: caller that delivers a credential through ``exec``'s ``env`` has to read
+    #: this and refuse an adapter that does not declare it: a transport writing
+    #: ``-e NAME=value`` into an argv publishes the credential to every process
+    #: listing on the unit.
+    #:
+    #: A native adapter must answer the question. Not implementing the method is
+    #: not a yes -- the read is ``getattr(compute, "env_out_of_band", None)``, so
+    #: silence is ``None`` and such a caller refuses. It stays out of
+    #: ``ADAPTER_METHODS["compute"]`` on purpose: an adapter whose transport
+    #: cannot make the guarantee is still a usable compute adapter, and is
+    #: refused at the one call that needs the guarantee rather than at
+    #: registration.
+    def env_out_of_band(self) -> bool: ...
 
 
 class EnvironmentAdapter(Protocol):
@@ -215,6 +231,18 @@ class ComputeClientAdapter:
             "peak_mem_gb": usage.peak_mem_gb,
             "peak_gpu_mem_gb": usage.peak_gpu_mem_gb,
         }
+
+    def env_out_of_band(self) -> bool:
+        """Backend-declared: whether ``exec`` keeps its environment off the argv.
+
+        Forwarded rather than left for the caller to find: this bridge is what
+        :attr:`multivac_rsi.evaluation_runtime.EvaluationRuntimeContext.compute`
+        carries, so a capability it does not answer is one an evaluation's own
+        guard cannot see. Read through this object the capability used to be
+        ``None`` for every backend, and a guard that refuses on anything but a
+        declared yes refused them all -- including the backend that declares it.
+        """
+        return self.client.env_out_of_band()
 
 
 class ArtifactStoreAdapter:
