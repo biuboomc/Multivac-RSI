@@ -3223,7 +3223,13 @@ class EvalBroker:
         :meth:`best_scored_attempt` it reads what has been measured and
         selects nothing.
         """
-        return tuple({"attempt_id": record.attempt_id, "score": self._scores[record.attempt_id]}
+        return tuple({"attempt_id": record.attempt_id, "score": self._scores[record.attempt_id],
+                      # Where this attempt's own receipts are, for a rule that
+                      # has to read them. Host-side only: it is a path on the
+                      # Host's disk, it is dropped where the designated
+                      # candidate is built, and it reaches nothing a run
+                      # reports and nothing the Agent is shown.
+                      "evaluation_run_dir": str(self._evaluation_run_dir(record.attempt_id))}
                      for record in self._history if record.attempt_id in self._scores)
 
     def best_scored_attempt(self) -> dict[str, Any] | None:

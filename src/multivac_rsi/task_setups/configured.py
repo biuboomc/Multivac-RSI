@@ -654,12 +654,13 @@ def _metric_spread(rounds) -> dict:
     return out
 
 
-#: The gate's own fields in :meth:`EvalBroker.best_scored_attempt`'s record,
-#: which the designation note already reports under its own names. A declared
-#: rule's record may carry more, and those are the ones that travel onto the
-#: receipt as the rule named them.
-_GATE_RECORD_FIELDS = ("attempt_id", "score", "scored_attempts", "completed_attempts",
-                       "direction", "metric", "split", "measured_on")
+#: Fields of a pool entry that stay on the Host. They say where on the Host's
+#: disk an attempt's receipts are: a rule that ranks a candidate against the
+#: other attempts has to read them, and nothing a run reports has any use for
+#: the path. Dropped where the designated candidate is built, so neither the
+#: journal note nor the report nor anything derived from them can carry it --
+#: including a rule that hands one back.
+_HOST_ONLY_FIELDS = ("evaluation_run_dir",)
 
 
 class ConfiguredTaskSetup:
@@ -1684,17 +1685,40 @@ class ConfiguredTaskSetup:
             return None
         return {key: counts[key] for key in keys}
 
-    def scored_so_far(self) -> dict:
+    def scored_so_far(self, *, consult_rule: bool = True) -> dict:
         """What this run has already measured, for a report that has no selection.
 
         It selects nothing: choosing the final candidate is the research
         decision and stays the Agent's. It only stops a run that ended without
         a selection from reporting nothing at all.
+
+        ``consult_rule=False`` is for the caller that must not run an
+        evaluation plugin's code: the controller's stop handler. Two reasons,
+        and either alone would be enough.
+
+        A stop skips finalization altogether, so no selection rule was
+        applied -- naming one in that report would be a statement about
+        something that did not happen. And that handler is the one path in the
+        system that must not depend on plugin code returning: its
+        ``try/except`` turns an exception into a recorded field, but a loop or
+        an unbounded read there simply never writes the stop report. A wall
+        clock would not fix it; it would only turn a hang into a wait.
+
+        Keeping the rule out also keeps that report the shape it has always
+        had. It is written to ``control/stopped_scored_attempts.json`` under a
+        declared schema version, with readers under its pre-rename name
+        (``legacy_identifiers``), and this repository refuses an undeclared key
+        rather than ignoring it (``monitor.py``: a key nobody reads is a rule
+        nobody enforces). Adding one silently would hold a declared schema to a
+        lower standard than this repository holds its own inputs to.
         """
         if self.broker is None:
             return {}
-        if not callable(getattr(self.broker, "best_scored_attempt", None)):
+        best = getattr(self.broker, "best_scored_attempt", None)
+        if not callable(best):
             return {"best_scored_attempt": None}
+        if not consult_rule:
+            return {"best_scored_attempt": best()}
         candidate, rule, unused = self._final_candidate()
         # Named even when it is the default one: a report that names its rule
         # only when the rule is unusual leaves the reader to infer the usual
@@ -1734,6 +1758,22 @@ class ConfiguredTaskSetup:
         and the caller records that it happened: designating the recorded
         maximum in silence would let a run whose selection rule never ran look
         normally finished.
+
+        A declared rule contributes exactly two things: **which attempt**, and
+        **its own account**, which travels under ``rule_report``. Every other
+        field of the record is the platform's own statement about what the gate
+        measured and is built here, never merged from what the rule returned. A
+        field named ``gate_score`` holding a number a plugin computed is a
+        measurement attributed to the wrong measurer, and neither the name nor
+        any test would show it: a reader comparing that number across runs
+        would be comparing a pool rank against a worst-instance load.
+
+        ``best is None`` and an empty pool are the same condition, because
+        ``best_scored_attempt`` and ``scored_attempts`` are both derived from
+        the broker's ``_scores`` -- with nothing scored there is nothing for a
+        rule to choose between, which is why that one return records no
+        refusal. Nothing guards that equivalence: change either side of the
+        broker and this becomes a genuinely silent skip.
         """
         best = self.broker.best_scored_attempt()
         comparator = getattr(getattr(self, "_plugin", None), "designate_final_attempt", None)
@@ -1744,6 +1784,10 @@ class ConfiguredTaskSetup:
             return best, "best_scored", {"rule_unusable": "this run's broker reports no pool of scored attempts"}
         try:
             pool = tuple(reader())
+        except Exception as error:  # noqa: BLE001 -- the broker's own failure, not the rule's
+            return best, "best_scored", {"rule_unusable": "this run's broker could not report its pool",
+                                         "pool_error_type": type(error).__name__}
+        try:
             chosen = comparator(pool)
         except Exception as error:  # noqa: BLE001 -- a rule, never a reason to lose the ending
             return best, "best_scored", {"rule_failed": type(error).__name__, "rule_error": str(error)}
@@ -1756,10 +1800,17 @@ class ConfiguredTaskSetup:
             return best, "best_scored", {
                 "rule_refused": ("the declared rule chose %r, which is not a scored attempt of this run"
                                  % attempt_id)}
-        # The chosen attempt's own recorded primary travels with it. Carrying
-        # the best attempt's number onto the chosen attempt would report one
-        # attempt's measurement under another's id.
-        return {**best, **records[attempt_id], **fields, "attempt_id": attempt_id}, "plugin_comparator", None
+        # Built here, not merged. The chosen attempt's own recorded primary
+        # travels with it -- carrying the best attempt's number onto the chosen
+        # attempt would report one attempt's measurement under another's id --
+        # and the rule's own numbers stay under ``rule_report``, where they
+        # cannot take a platform field's name.
+        report = {key: value for key, value in fields.items()
+                  if key != "attempt_id" and key not in _HOST_ONLY_FIELDS}
+        candidate = {**best, "attempt_id": attempt_id, "score": records[attempt_id].get("score")}
+        if report:
+            candidate["rule_report"] = report
+        return candidate, "plugin_comparator", None
 
     def _designate_best_scored(self, host, *, events, trigger, agent_stop, extra=None):
         """Designate the best measured attempt. One path, two triggers.
@@ -1801,13 +1852,14 @@ class ConfiguredTaskSetup:
                 "gate_split": best.get("split"),
                 "scored_attempts": best.get("scored_attempts"),
                 "completed_attempts": best.get("completed_attempts"),
-                # Whatever a declared rule reported beyond the gate's own
-                # fields -- its recomputed score, the pool it used, why that
-                # differs from the score recorded at submit time -- travels
-                # onto the receipt under its own name. A receipt carrying one
-                # of two scores for the same attempt leaves the run's own
-                # selection unreproducible by a reader.
-                **{key: value for key, value in best.items() if key not in _GATE_RECORD_FIELDS},
+                # What a declared rule reported about its own choice -- its
+                # recomputed score, the pool it used, why that differs from the
+                # score recorded at submit time -- under one key of its own. A
+                # receipt carrying one of two scores for the same attempt
+                # leaves the run's own selection unreproducible by a reader;
+                # carrying the rule's number in a slot named for the gate's
+                # would be worse, because it would read as reproducible.
+                **({"rule_report": best["rule_report"]} if "rule_report" in best else {}),
                 **(extra or {})}
         journal.append(events + "_designated",
                        attempt_id=designated["attempt_id"], **note)

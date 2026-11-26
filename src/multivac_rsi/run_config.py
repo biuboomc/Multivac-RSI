@@ -3255,7 +3255,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
             scored = None
             try:
                 summary = getattr(setup, 'scored_so_far', None)
-                scored = summary() if callable(summary) else None
+                # Without a rule: a stop applied no selection rule, and this
+                # handler must not depend on plugin code returning. See
+                # ``ConfiguredTaskSetup.scored_so_far``.
+                scored = summary(consult_rule=False) if callable(summary) else None
             except Exception as reporting_error:
                 scored = {'scored_report_error_type': type(reporting_error).__name__}
             if host is not None:
