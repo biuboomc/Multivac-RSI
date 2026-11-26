@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import math
@@ -102,8 +103,26 @@ def gate_subset(cases, limit):
 
 
 def load_bridge(path):
-    """The fixed side, loaded the way the lease loads every other asset."""
-    spec = importlib.util.spec_from_file_location("mu_candidate_bridge", path)
+    """The fixed side, loaded the way the lease loads every other asset.
+
+    With the loader named rather than guessed from the suffix. The platform
+    stages a declared asset at ``assets/<name>``
+    (``evaluation_execution.run_worker_evaluation``), so inside a lease this
+    path is ``/job/evaluation/assets/candidate_bridge`` with no ``.py`` on it,
+    and ``spec_from_file_location`` answers None for a path it cannot classify
+    instead of raising. ``module_from_spec(None)`` is then an AttributeError
+    about NoneType having no loader.
+
+    That is what ended the first evaluation of this package that ever got a
+    card: mupilot-20261126c waited 98 minutes for the GPU, held it 284 s, and
+    spent 40 of them reaching this line. Every test passed because a test
+    passes the path inside the package, which does end in ``.py``.
+    """
+    path = Path(path)
+    loader = importlib.machinery.SourceFileLoader("mu_candidate_bridge", str(path))
+    spec = importlib.util.spec_from_file_location("mu_candidate_bridge", path, loader=loader)
+    if spec is None or spec.loader is None:
+        raise ImportError("the candidate bridge asset cannot be loaded: " + path.name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

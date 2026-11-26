@@ -634,9 +634,14 @@ def test_a_runaway_allocation_costs_the_call_and_not_the_host(bridge, tmp_path):
 
 # ------------------------------------------- reading the two surfaces apart
 def staged(tmp_path, carried=True, override=None):
-    """Stage a tool protocol the way the lease does, and say which one it got."""
+    """Stage a tool protocol the way the lease does, and say which one it got.
+
+    The three assets are staged the way the platform stages them -- under
+    ``assets/<name>``, with no ``.py`` -- and not read out of the package.
+    Reading them out of the package is what let the suffixless path through
+    untested until a lease found it.
+    """
     runner = module("runner")
-    adapters = PACKAGE / "adapters"
     candidate = tmp_path / "artifact"
     if carried:
         (candidate / "harness").mkdir(parents=True)
@@ -644,9 +649,8 @@ def staged(tmp_path, carried=True, override=None):
             DEFAULT.read_text(encoding="utf-8") + "\n# submitted\n", encoding="utf-8")
     else:
         candidate.mkdir(parents=True)
-    options = {"candidate_bridge": str(adapters / "candidate_bridge.py"),
-               "candidate_sidecar": str(adapters / "candidate_sidecar.py"),
-               "tool_protocol_default": str(adapters / "tool_protocol_default.py")}
+    options = {name: str(staged_asset(tmp_path, name))
+               for name in ("candidate_bridge", "candidate_sidecar", "tool_protocol_default")}
     root = tmp_path / ("harness-%s-%s" % (carried, override))
     return runner.stage_tool_protocol(candidate, options, root, (tmp_path / "upstream",),
                                       override, tmp_path / "candidate_failures.jsonl")
@@ -1478,3 +1482,46 @@ def test_the_fingerprints_are_a_named_item_the_cover_must_reach(tmp_path):
     runner.refuse_unmasked(layout["new_mask"], (layout["fingerprints"],))
     with pytest.raises(RuntimeError, match="mount mask does not cover"):
         runner.refuse_unmasked(layout["runs_only"], (layout["fingerprints"],))
+
+
+def staged_asset(tmp_path, name):
+    """A fixed asset where the platform puts it: ``assets/<name>``, no suffix.
+
+    ``evaluation_execution`` stages every declared asset under its name
+    (``paths['{asset:' + name + '}'] = root / 'assets' / name``), so inside the
+    lease the runner is handed ``/job/evaluation/assets/candidate_bridge`` and
+    not a ``.py`` file. Read from the package -- which is what every test did --
+    the same option ends in ``.py``, and that difference is the whole of the
+    defect below.
+    """
+    staged = tmp_path / "assets" / name
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PACKAGE / "adapters" / (name + ".py"), staged)
+    return staged
+
+
+def test_the_bridge_loads_from_the_suffixless_path_the_lease_stages(tmp_path):
+    """The first evaluation that ever got a card died here, forty seconds in.
+
+    ``spec_from_file_location`` answers None for a path it cannot classify by
+    suffix, instead of raising, and ``module_from_spec(None)`` is then an
+    AttributeError about NoneType having no loader. mupilot-20261126c waited 98
+    minutes for a GPU, held it for 284 s, and spent 40 of them reaching this
+    line: "evaluator exited 1 ... AttributeError: 'NoneType' object has no
+    attribute 'loader'". Naming the loader takes the suffix out of it.
+    """
+    runner = module("runner")
+    bridge = runner.load_bridge(staged_asset(tmp_path, "candidate_bridge"))
+    assert bridge.INTERFACE_VERSION and callable(bridge.static_check)
+    assert callable(bridge.load) and bridge.CANDIDATE_RELATIVE_PATH
+
+
+def test_the_overlay_runs_from_the_suffixless_path_too(tmp_path):
+    """The other asset the runner executes by path, pinned in the lease's shape.
+
+    It goes through ``runpy.run_path``, which does not need the suffix -- but
+    nothing said so, and it is one line from the call that did.
+    """
+    import runpy
+    overlay = staged_asset(tmp_path, "overlay")
+    assert callable(runpy.run_path(str(overlay))["apply"])
