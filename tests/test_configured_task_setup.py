@@ -1,6 +1,7 @@
 """One configured lifecycle: tasks differ by options and a registered evaluation plugin."""
 import hashlib
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -345,6 +346,19 @@ def test_rebind_takes_only_the_workspace_this_run_already_bound(tmp_path, plugin
     assert setup.rebind_worker(host, package, compute, "replacement") == mount
     # Verified, not re-seeded.
     assert (mount / "solver.txt").read_text() == "the candidate this run produced"
+
+    # A directory seeded exactly like this run's, and still not this run's. The
+    # bare one below is refused by the seed check further down whether or not
+    # the mount is compared, so it pinned the comparison through nothing: the
+    # N7 mutation of the c3dd32e7 review turned that case red with "is missing
+    # solver.txt". This one can only be refused by the mount itself, and it is
+    # asked first so that it is the case a reverted comparison answers.
+    twin = config.run_dir / "a-twin-child"
+    shutil.copytree(mount, twin)
+    seeded = SimpleNamespace(host_mount_path=lambda lease: twin,
+                             agent_mount_path=compute.agent_mount_path)
+    with pytest.raises(ValueError, match="did not keep"):
+        setup.rebind_worker(host, package, seeded, "replacement")
 
     elsewhere = config.run_dir / "another-child"
     elsewhere.mkdir()
