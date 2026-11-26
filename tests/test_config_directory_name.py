@@ -36,6 +36,8 @@ OTHER_PROGRAMS = {
     "pip",              # pip.conf, written by an adapter and quoted by an image test
     "opencode",         # the opencode harness reads its own configuration directory
     "pkg",              # where the DSH runtime unpacks its native modules
+    "ms-playwright",    # Playwright's own browser cache: where it looks for a build,
+                        # so the WildClaw image stages the browsers it needs there
     # Not here: huggingface, which only the evidence pages spell -- and those are skipped,
     # so listing it would be an entry this test can never meet.
 }

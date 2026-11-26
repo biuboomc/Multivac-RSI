@@ -111,7 +111,10 @@ STILL_TAKING_A_PROXY = {
 #: What the walk reached when these numbers were measured. The file counts are exact because the
 #: universe is the point: a glob or a filter that stops matching must fail here rather than pass
 #: by reading nothing. The other two are floors on how much body the patterns were handed.
-TRACKED_DOCKERFILES, UNDER_DOCKER = 18, 16
+#: 19/17 since 2026-11-26: docker/wildclaw_openclaw/Dockerfile appeared, which
+#: carries the WildClaw grader dependencies. It declares one argument (BASE, the
+#: image it extends) and takes no proxy, so STILL_TAKING_A_PROXY does not move.
+TRACKED_DOCKERFILES, UNDER_DOCKER = 19, 17
 ARGUMENTS_DECLARED, INSTRUCTIONS_READ = 29, 39
 
 #: A Dockerfile that does the forbidden thing both ways, kept here rather than taken from the

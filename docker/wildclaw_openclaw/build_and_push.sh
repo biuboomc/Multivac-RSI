@@ -23,14 +23,21 @@ mkdir -p "$OUT" || exit 1
 
 eval "$(python3 -I - <<'PY'
 import json, os, shlex
-site = json.load(open(os.path.expanduser("~/.config/rsiplat/site.json")))
+from pathlib import Path
+# site_profile.CONFIG_DIR_NAME and site_profile.PROFILE_FILE, spelled out
+# because ``python3 -I`` ignores PYTHONPATH and so cannot import the package.
+# tests/test_config_directory_name.py compares every spelling under a config
+# home with the name the code builds, so the day that name moves this line
+# fails there instead of quietly reading a directory nothing creates.
+profile = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser() / "multivac-rsi" / "site.json"
+site = json.load(open(profile))
 values = site.get("values", site)
 print("OLD=" + shlex.quote(values["wildclawbench_openclaw_image"]))
 print("REPO=" + shlex.quote(values["user_images"]))
 PY
 )" || { echo "could not read the site profile"; exit 1; }
 PROXY="${https_proxy:-${HTTPS_PROXY:-}}"
-TAG="$REPO:rsiplat-wildclaw-graderdeps-$SUFFIX"
+TAG="$REPO:multivac-rsi-wildclaw-graderdeps-$SUFFIX"
 red() {
   sed -e "s|${PROXY:-__no_proxy__}|<proxy>|g" -e "s|$REPO|<user_images>|g" \
       -e "s|${OLD%@*}|<user_images>|g" -e "s|${OLD#*@}|<old_digest>|g"

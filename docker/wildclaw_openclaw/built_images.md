@@ -8,10 +8,14 @@ traced back to a recipe without a site profile in hand.
 The repository part is a placeholder for the same reason it is everywhere else:
 a deployment's registry is a site value. The digest is not.
 
-## `rsiplat-wildclaw-graderdeps-20261126`
+## `multivac-rsi-wildclaw-graderdeps-20261126`
 
 - image: `{site:user_images}@sha256:f4b6c4ef4761d8984b886f27104882894d91c0550d9176d20206037bd5116917`
 - replaced: `{site:user_images}@sha256:2caa05606ee2a8396e049241e8fe393b143c52e9b829377c56008f75e15770f7`
+- tag note: this digest was first pushed under a tag carrying the previous
+  product name, before the script above moved to the prefix in this heading.
+  That earlier tag still resolves to the same digest in the registry, and
+  neither tag is read by anything: the site value pins the digest.
 - built by: `docker/wildclaw_openclaw/build_and_push.sh`, `--network none`,
   from the context `prepare_offline_context.sh` staged
 - upstream task statements it satisfies: commit

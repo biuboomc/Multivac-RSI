@@ -616,7 +616,9 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: Re-measure the same way after any rebase -- this counts what the tree holds, so
 #: it is a property of the merged tree and of no single branch, which is the
 #: mistake the sentence above exists to stop.
-EXAMPLE_FILES_READ = 867
+#: 868 since 2026-11-26: the WildClawBench package gained one development
+#: record (01_OFFLINE_GRADING.md). No configuration and no digest moved with it.
+EXAMPLE_FILES_READ = 868
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded
