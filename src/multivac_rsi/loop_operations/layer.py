@@ -433,6 +433,28 @@ class HarnessVersions:
 
 
 # ------------------------------------------------------------- the engine
+def lower_is_another_layer(structure) -> bool:
+    """Whether what runs below this layer is another layer, or the base task.
+
+    Read from the declaration, which is the only thing that says: a layer's own
+    run looks the same from below whichever walks it, so the nesting is what
+    distinguishes "a layer is under me" from "the agent-driven base task is
+    under me".
+
+    One function because there were two algorithms. This one answered for a
+    layer built from a configuration; ``_restack`` answered for a layer that had
+    just rebuilt its declaration from an edited stack tree, by counting that
+    tree's rows. The two agree -- for a root-is-top stack the rows are the
+    layers plus the root, and for a platform-hosted one they are the layers
+    below plus the root, and both come out at the declared depth -- but they
+    agreed by arithmetic that holds in two host modes, not by construction. A
+    third host mode, or a tree that counts a row the declaration does not, would
+    have separated them silently, and the thing they disagree about decides
+    whether a committed loop is applied or carried down and lost.
+    """
+    return not nested_cycle(structure).is_agent_driven
+
+
 class LayerCoordinator:
     """One upper layer Lk, driving the declaration :func:`declare` produced.
 
@@ -476,7 +498,7 @@ class LayerCoordinator:
         #: task plugin could work out on its behalf. Empty when neither says,
         #: and then a loop cannot be committed at all.
         self.lower_object = str(self.settings.get("lower_object") or lower_object or "")
-        self.lower_is_layer = not nested_cycle(structure).is_agent_driven
+        self.lower_is_layer = lower_is_another_layer(structure)
         #: What the run below walks in its rounds, as that run itself reports it
         #: through ``LayerLink.status`` (``layer_link.CYCLE_KINDS``). Not
         #: readable from this layer's declaration: :func:`declare` gives the
@@ -878,11 +900,14 @@ class LayerCoordinator:
         """Recompile this run's own cycle from the edited tree, and renumber it."""
         from multivac_rsi.loop_operations.stack import compile_stack
         tree = self.stack_editor.tree
-        self.lower_is_layer = len(tree.rows) > 1
         layers = tree.settings_below_root()
         if self.host_mode == "legacy":
             layers.append(dict(self.settings))
         self.structure = declare(layers + ([dict(self.settings)] if self.host_mode == "platform" else []))
+        # After the rebuilt declaration, never before: the rule reads the
+        # declaration, so reading it earlier would answer for the stack as it
+        # was before this edit.
+        self.lower_is_layer = lower_is_another_layer(self.structure)
         self.index = len(layers) + (1 if self.host_mode == "platform" else 0)
         levels = tree.levels()
         self.origin = levels["origin"]

@@ -2009,6 +2009,23 @@ def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="con
     return base, layers
 
 
+def test_one_rule_answers_for_a_declaration_and_for_an_edited_stack(tmp_path):
+    """The coordinator's flag is the helper's answer about its own declaration,
+    at every height. This is what makes the two readings one reading: after a
+    run-time edit ``_restack`` rebuilds the declaration and asks the same
+    function, and ``tests/test_stack_host.py`` checks that end of it on a
+    running coordinator."""
+    from multivac_rsi.loop_operations.layer import lower_is_another_layer
+
+    for depth in (1, 2, 3):
+        _base, layers = _stack_committer(tmp_path / f"d{depth}", depth)
+        for coordinator in layers:
+            assert coordinator.lower_is_layer == lower_is_another_layer(coordinator.structure)
+    # And the rule is not a constant: it answered both ways above.
+    assert lower_is_another_layer(_declare(1, {})) is False
+    assert lower_is_another_layer(_declare(2, {})) is True
+
+
 def test_a_real_stack_is_three_layers_over_a_base_and_nothing_is_set_by_hand(tmp_path):
     """The fixture itself, pinned: without this the tests below could pass on a
     single coordinator holding an ``index=0`` link, which is depth 1 wearing a

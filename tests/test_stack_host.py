@@ -17,7 +17,7 @@ import pytest
 
 from multivac_rsi.child_runs import ChildControlClient, ChildControlServer, ChildRunError, ChildRunService
 from multivac_rsi.layer_link import AgentProfile, LayerError, LayerLink
-from multivac_rsi.loop_operations.layer import LayerCoordinator
+from multivac_rsi.loop_operations.layer import LayerCoordinator, lower_is_another_layer
 from multivac_rsi.loop_operations.stack import StackTree
 from multivac_rsi.loop_patch import LoopPatchError, StructureChain, queue_operator_patch
 from multivac_rsi.stack_host import FlatOwnership, StackEditor, check_stack
@@ -338,6 +338,11 @@ def test_insert_then_remove_on_a_running_coordinator(tmp_path):
     levels = [fields for event, fields in host.journal.events if event == "stack_levels_recomputed"]
     assert levels[-1]["index"] == 2 and levels[-1]["paths"] == ["L1", "L1/L0"]
     assert (coordinator.index, coordinator.level) == (2, 2)
+    # A layer stands below now, so the flag that decides whether a committed
+    # loop could ever be applied has to have moved with the edit -- and it has
+    # to be the rebuilt declaration's answer, not the one this run started from.
+    assert coordinator.lower_is_layer is True
+    assert coordinator.lower_is_layer == lower_is_another_layer(coordinator.structure)
     assert chain.records()[-1]["kind"] == "stack_edit"
     # The root's own brief follows its new lower run: the layer it holds a
     # harness for is the inserted one, and the next activation says so.
@@ -363,6 +368,11 @@ def test_insert_then_remove_on_a_running_coordinator(tmp_path):
     removed, = [fields for event, fields in host.journal.events if event == "layer_removed"]
     assert removed["lower"] == "lx-L0" and removed["height"] == 1
     assert (coordinator.index, coordinator.level) == (1, 1)
+    # And back again, which is the half a one-way test would miss: the base run
+    # is below once more, so a loop becomes committable again. Both directions
+    # on one running coordinator, so neither answer can be a constant.
+    assert coordinator.lower_is_layer is False
+    assert coordinator.lower_is_layer == lower_is_another_layer(coordinator.structure)
     # Driving the base run again, the root holds the version the base run ran.
     records = coordinator.versions.records()
     assert [row["kind"] for row in records] == ["initial", "stack_edit", "stack_edit"]
