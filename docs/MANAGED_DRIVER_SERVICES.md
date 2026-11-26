@@ -188,6 +188,83 @@ a service of its own, whether one is held for it from above, and what the run
 below it does; the layer number is where the receipt sits, not something it
 repeats.
 
+#### What a served run is given, and what it is not
+
+The block comes out of the run below and a `served_driver` block goes in, in
+the same overlay that carves that run's budget (`multivac_rsi.child_runs`), so
+the configuration a start checks is the configuration it starts. It carries the
+four options the two were compared on, the endpoint, the holder's reading of
+what its service actually serves (`served_model()`), and which run holds it.
+Nothing in it is written as null, because an overlay is a merge patch and a
+null deletes the key it lands on.
+
+A served run is given an **endpoint, not a lease**. `register_driver_service`
+requires a Host-owned deployment lease in that run's *own* gateway, and the
+lease is in the holder's — a run below is a separate controller process with a
+gateway of its own — so there is no second binding for one lease below, no
+service guard and no process-identity probe. What a served run does instead:
+
+* it keeps its own budgeted transport, so it meters its own requests against
+  the budget its parent carved for it, and takes the holder's endpoint and
+  bounds receipt (the same model, so the same token costs);
+* it dials the endpoint's health path once before its Agent starts, so a
+  deployment that is already gone stops the launch instead of failing the first
+  turn of a session that has been charged for;
+* it never releases that lease: `InheritedService.close` records
+  `served_driver_release_declined` and returns.
+
+Because the lease is not its own, the proof that the service serves *this* run's
+weights is the holder's reading, relayed through the overlay the holder wrote —
+and the comparison that uses it is unchanged. `self_iteration.attach_driver`
+refuses a service whose weight directory, or adapter directory, is not this
+generation's, so a shared base service cannot stand in for weights a run below
+is training. `check_driver` asks only that a holder exist: this run's own
+service, or one a layer above declared for it.
+
+#### Lifetime
+
+The holder releases its service last. A run's teardown closes the evaluation
+that owns its child-run service first, and that service stops the children and
+waits out one already in its own finalization; both endings go through it, an
+operator's finish and an operator's stop. An ordering is not an invariant, so
+the release also looks: a consumer still holding served children is closed, by
+that same call, and the child ids are recorded as
+`shared_service_served_runs_still_running`. The card is freed either way — a
+deployment held for nobody is the cost this feature exists to remove.
+
+A teardown does not signal a served child that is already in its own
+finalization -- signalling it there discards work the run has been charged for
+-- so the release waits that child out. The shared card is therefore held until
+the **last served run finishes**, not until the holder's attempts end, and that
+tail is the held-out evaluation: the part of a run where requests are most
+likely to stop. Anyone measuring the longest no-request gap on a shared card
+has to measure to the lease's release, not to the holder's last attempt.
+
+If the holder's process goes away, the runs it serves end with it: every child
+already watches its parent and stops when it loses it, which with a shared
+service is the difference between a stopped run and a run putting questions to
+a dead endpoint.
+
+A served run can also ask the endpoint what it says it serves. The liveness
+dial reads the model listing and refuses when the model the offer named is not
+in it -- the endpoint having been pointed at something else since the offer was
+made, which is the one kind of staleness a relayed reading cannot show. Only a
+positive mismatch refuses: a listing that cannot be parsed is not a
+disagreement, and this is not a dependency on any engine's listing shape. It
+says nothing about weight directories.
+
+**Sharing one service and reloading it in place are exclusive for now.** An
+offer carries the holder's reading at one instant, and a service reloaded in
+place serves something else afterwards. Two refusals hold that line. A start
+made while the live service no longer serves what the offer says is refused by
+name instead of being handed an offer that has gone stale, so an in-run reload
+has to re-make the offer and re-compare before the service can be handed on
+again. And the runs already being served cannot notice a reload at all, so a
+reload must first ask whether the service is held for anyone:
+`refuse_reload_while_serving` is that question, and a guard fails if a reload
+lands in `multivac_rsi.driver_services` without calling it. No managed service
+has a reload today; this is what it will have to do when one does.
+
 `max_concurrent_requests` is how many requests this service answers at once,
 and it defaults to 1. **It is one number shared by everything the run points at
 this service**: the Agent, the Agent of a layer below that shares the service
