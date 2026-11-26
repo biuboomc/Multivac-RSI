@@ -1216,7 +1216,16 @@ class ChildRunService:
                 continue
             report = self._finalization_evidence(child)
             attempts = None if report is None else report.get("completed_attempts")
-            if isinstance(attempts, int) and attempts <= 0:
+            # ``bool`` is a subclass of ``int``: ``isinstance(False, int)`` is
+            # true and ``False <= 0`` is true, so a report carrying
+            # ``completed_attempts: false`` would have been read as "nothing to
+            # finalize" on the strength of a value that is not a count at all.
+            # A malformed count waits, for the same reason an unreadable report
+            # waits -- it is not evidence that nothing is being finalized. The
+            # shape is the one ``activity/native.py`` already uses where a
+            # number must not be a bool.
+            counted = isinstance(attempts, int) and not isinstance(attempts, bool)
+            if counted and attempts <= 0:
                 # Past its session with nothing it could be scoring. Waiting
                 # here would hold its accelerator for the whole grace and
                 # produce nothing: measured on ``pkasmoke07-20261126zb``,

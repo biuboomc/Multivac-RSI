@@ -624,7 +624,14 @@ def test_a_child_with_nothing_to_finalize_is_not_waited_for(parent, tmp_path):
     accelerator for the full 1800 s while the service generated another 940 s
     for a session that had ended half an hour earlier.
     """
-    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    # The grace is wide and the bound on elapsed time is narrow, deliberately.
+    # This clause is the only one here that asserts an *upper* bound on wall
+    # clock, and this host runs several suites at once; with a grace of 3 s the
+    # margin was 0 s, and a loaded machine would have reddened it for a reason
+    # that has nothing to do with the predicate. 30 s of grace against a 5 s
+    # bound says the same thing with 25 s of room. The inverse clause below
+    # keeps a 3 s grace because a *lower* bound only gets more true under load.
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 30}
     service = _service(parent, tmp_path, limits=limits)
     child = service.start(purpose="layer", harness=_harness(tmp_path / "nothing", "SLEEP"))
     _running(service, child)
@@ -644,10 +651,10 @@ def test_a_child_with_nothing_to_finalize_is_not_waited_for(parent, tmp_path):
     skipped = [row for row in journal if row["event"] == "child_run_finalization_not_awaited"]
     assert [row["child_id"] for row in skipped] == [child]
     assert skipped[0]["completed_attempts"] == 0 and skipped[0]["stop"] == "turn_error"
-    assert skipped[0]["ok"] is False and skipped[0]["grace_s"] == 3
+    assert skipped[0]["ok"] is False and skipped[0]["grace_s"] == 30
     # The journal says what was decided; this says the grace was really not
     # spent. Both, because an implementation could skip the line and still wait.
-    assert elapsed < 3, "the grace was consumed anyway: %.2f s" % elapsed
+    assert elapsed < 5, "the grace was consumed anyway: %.2f s of 30" % elapsed
 
 
 def test_a_child_that_completed_an_attempt_still_gets_the_whole_grace(parent, tmp_path):
@@ -686,7 +693,10 @@ def test_only_the_attempt_count_decides_not_whether_the_session_said_ok(parent, 
     the count decides alone and this clause pins the corner the two readings
     disagree about.
     """
-    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    # Wide grace, narrow bound, for the reason given on the clause above: an
+    # upper bound on wall clock measured on a host that runs several suites at
+    # once needs margin, and 3 s of grace against a 3 s bound had none.
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 30}
     service = _service(parent, tmp_path, limits=limits)
     child = service.start(purpose="layer", harness=_harness(tmp_path / "okzero", "SLEEP"))
     _running(service, child)
@@ -704,7 +714,7 @@ def test_only_the_attempt_count_decides_not_whether_the_session_said_ok(parent, 
         'ok: true with no attempts must take the same path as ok: false with none')
     assert skipped[0]["ok"] is True and skipped[0]["completed_attempts"] == 0
     assert [row for row in journal if row["event"] == "child_run_finalization_awaited"] == []
-    assert elapsed < 3, "the grace was consumed anyway: %.2f s" % elapsed
+    assert elapsed < 5, "the grace was consumed anyway: %.2f s of 30" % elapsed
 
 
 def test_the_field_the_grace_reads_is_the_brokers_own_attempt_count():
@@ -718,11 +728,20 @@ def test_the_field_the_grace_reads_is_the_brokers_own_attempt_count():
     else under that name, this says which reader breaks.
     """
     broker = pathlib.Path(eval_broker.__file__).read_text(encoding="utf-8")
-    counted = broker.count('completed_attempts=len(self._history)')
-    assert counted >= 2, (
+    # Count whole lines, not substrings, and keep apart the one site that
+    # reports a different quantity: ``len(self._history) + reserved`` counts
+    # attempts that are only reserved, which is NOT what "nothing to finalize"
+    # may rest on. A substring count conflates them, and the first version of
+    # this guard did -- two sites of the wrong kind would have satisfied it.
+    lines = [line for line in broker.splitlines()
+             if 'completed_attempts=len(self._history)' in line]
+    exact = [line for line in lines if '+ reserved' not in line]
+    assert len(exact) == 4 and len(lines) == len(exact) + 1, (
         'the broker must still report completed_attempts as the length of its own history;'
         ' child_runs.close() reads that field to decide whether a child has anything to'
-        ' finalize (found %d sites)' % counted)
+        ' finalize. Found %d sites of which %d plain -- re-read them, and check whether the'
+        ' one that adds ``reserved`` is now the one that writes the report.'
+        % (len(lines), len(exact)))
     reader = pathlib.Path(child_runs.__file__).read_text(encoding="utf-8")
     assert 'report.get("completed_attempts")' in reader, (
         'child_runs must read the same field name the broker writes')
@@ -731,6 +750,79 @@ def test_the_field_the_grace_reads_is_the_brokers_own_attempt_count():
     assert 'a place in ``_history`` so it is counted' in broker, (
         'the comment that states how an attempt enters the history has moved;'
         ' re-read it before trusting completed_attempts == 0 to mean "nothing to finalize"')
+
+
+@pytest.mark.parametrize('value,waits', [(False, True), (True, True), ('0', True),
+                                        (0.0, True), (-1, False), (0, False)])
+def test_only_an_integer_count_can_say_there_is_nothing_to_finalize(parent, tmp_path, value, waits):
+    """Which values are a count, and which are merely falsy.
+
+    ``bool`` is a subclass of ``int``, so ``completed_attempts: false`` passed
+    ``isinstance(attempts, int)`` and ``False <= 0`` and was read as "nothing
+    to finalize" -- a decision to abandon a child's finalization taken on a
+    value that is not a count. Everything that is not a plain integer waits,
+    which is the same rule an unreadable report already gets: not evidence
+    that nothing is being finalized. A negative integer is a count, a wrong
+    one, and nothing is being finalized at a negative attempt either.
+
+    The grace here is short and nothing asserts the clock: what is measured is
+    which branch was taken, and the two clauses above already pin the relation
+    between the branch and the time it costs.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 1}
+    service = _service(parent, tmp_path, limits=limits)
+    child = service.start(purpose="layer",
+                          harness=_harness(tmp_path / ('shape-%s' % type(value).__name__), "SLEEP"))
+    _running(service, child)
+    report = service.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"ok": False, "stop": "turn_error",
+                                  "completed_attempts": value}), encoding="utf-8")
+    service.close()
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    awaited = [row["child_id"] for row in journal
+               if row["event"] == "child_run_finalization_awaited"]
+    skipped = [row["child_id"] for row in journal
+               if row["event"] == "child_run_finalization_not_awaited"]
+    if waits:
+        assert awaited == [child] and skipped == [], (
+            '%r is not a count, so it cannot be the reason a finalization is abandoned'
+            % (value,), journal)
+    else:
+        assert skipped == [child] and awaited == [], (
+            '%r is a count of no completed attempts' % (value,), journal)
+
+
+def test_an_empty_history_designates_nothing_and_records_that(parent):
+    """The other end of the same dependency, as behaviour and not as text.
+
+    ``close()`` reads ``completed_attempts`` to decide whether a child may
+    still be finalizing something. What makes zero mean "nothing to finalize"
+    is this end: a broker whose history is empty has no best scored attempt,
+    and the designation records that it skipped instead of designating
+    something unmeasured. The text guard above pins the field's name; this
+    pins what the number means, which is the part that would make the grace
+    wrong if it changed.
+    """
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+
+    class EmptyBroker:
+        """Only what the method reads: with no history it returns before the rest."""
+
+        _history = []
+        best_scored_attempt = eval_broker.EvalBroker.best_scored_attempt
+
+    broker = EmptyBroker()
+    assert broker.best_scored_attempt() is None
+    setup = SimpleNamespace(broker=broker, final_config={"plugin": "final"})
+    designated = ConfiguredTaskSetup._designate_best_scored(
+        setup, parent, events="child_run_final", trigger="close", agent_stop=None)
+    assert designated is None
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    skipped = [row for row in journal if row["event"] == "child_run_final_skipped"]
+    assert [row["reason"] for row in skipped] == ["no scored attempt"], journal
 
 
 def test_a_report_that_cannot_be_read_is_waited_for(parent, tmp_path):
