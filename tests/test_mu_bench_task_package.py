@@ -97,6 +97,54 @@ def test_configs_resolve_through_current_platform(tmp_path, monkeypatch):
         config.check_plugins()
 
 
+def seeded_workspace(root):
+    """The workspace this package's configurations actually build.
+
+    Its three seeds -- ``self/base``, ``methods/starter``, ``development`` --
+    and the directory the Agent's own harness profile is staged into, which is
+    why ``harness/`` exists in a real run and why a part declared at
+    ``harness/tool_protocol.py`` can look plausible and still not be there.
+    """
+    for rel in ("self/base", "methods/starter", "development/tool_free",
+                "development/tool_augmented", "harness/dsh"):
+        (root / rel).mkdir(parents=True, exist_ok=True)
+        (root / rel / "seeded.txt").write_text("fixture", encoding="utf-8")
+    return root
+
+
+def test_the_round_zero_object_baseline_can_be_taken_from_a_seeded_workspace(tmp_path):
+    """The step between "the configuration loads" and "the Agent works".
+
+    Before the first round the Broker versions every declared object, which
+    scans each declared part under its bound root with ``missing_ok`` false.
+    A part declared at a path the workspace seeds never create therefore does
+    not lie dormant: it ends the run at setup. This package declared one at
+    ``harness/tool_protocol.py`` -- where a submitted protocol sits inside the
+    *artifact*, beside the weights -- and the first launch anyone attempted
+    died there 148 seconds in with ``stop_reason=task_setup_error``, before an
+    episode ran. Nothing here caught it because every other test either
+    resolves the configuration statically or exercises one adapter alone.
+    """
+    from multivac_rsi.improvement_object import ImprovementObjectError, load_declarations
+    raw = read(PACKAGE / "improvement_objects.json")
+    declarations = {d.object_id: d for d in load_declarations(raw, declared_by="task")}
+    workspace = seeded_workspace(tmp_path / "workspace")
+    manifest = declarations["mu-bench-training-method"].scan(workspace)
+    assert [p.name for p in manifest.parts] == ["method"]
+    # The witness: the same declaration with one part at a path nothing seeds.
+    hacked = copy.deepcopy(raw)
+    for obj in hacked["objects"]:
+        if obj["object_id"] == "mu-bench-training-method":
+            obj["parts"].append({"name": "tool_protocol", "role": "harness",
+                                 "location": "harness/tool_protocol.py", "mutable": True})
+    with pytest.raises(ImprovementObjectError, match="harness/tool_protocol.py"):
+        load_declarations(hacked, declared_by="task")[0].scan(workspace)
+    # The Host-owned object is rooted at the package, where its parts do exist.
+    fixed = declarations["mu-bench-fixed-protocol"].scan(PACKAGE)
+    assert sorted(p.name for p in fixed.parts) == [
+        "candidate_bridge", "candidate_sidecar", "catalog", "scorer"]
+
+
 # The frame syntax moved behind the candidate interface on 2026-11-25: the
 # package's default implementation of it is what these two tests now read, and
 # they read it as the pure function it became. The properties are the author's

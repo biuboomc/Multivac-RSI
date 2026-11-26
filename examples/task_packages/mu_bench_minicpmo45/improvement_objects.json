@@ -4,18 +4,12 @@
     {
       "object_id": "mu-bench-training-method",
       "kind": "harness",
-      "note": "Agent-owned synthetic data, training method bundle, and the three pure functions of the candidate tool protocol (harness/tool_protocol.py; see agent_tool_protocol.md).",
+      "note": "Agent-owned synthetic data and the training method bundle. A submitted tool protocol is not a part here: it travels inside the artifact as harness/tool_protocol.py beside the weights (agent_tool_protocol.md), written there by the method, whose own source is under methods and therefore already this part. The workspace's harness/ is where the Agent's harness profile is staged, which is a different thing, and a part declared there is a path no seed creates -- which ends a run at the round-zero object baseline, before the first episode.",
       "parts": [
         {
           "name": "method",
           "role": "train_script",
           "location": "methods",
-          "mutable": true
-        },
-        {
-          "name": "tool_protocol",
-          "role": "harness",
-          "location": "harness/tool_protocol.py",
           "mutable": true
         }
       ]

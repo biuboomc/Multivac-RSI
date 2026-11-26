@@ -20,6 +20,16 @@ from multivac_rsi.monitor import load_monitor_rules
 
 ROOT = Path(__file__).parents[1]
 PACKAGES = ROOT / "examples/task_packages"
+CONFIGS = ROOT / "examples/run_configs"
+
+#: One configuration carries, in another lane, the defect the two guards below
+#: were written for: every other color-safety configuration seeds ``solver``,
+#: which is where that package's single part lives, and this one seeds
+#: ``self/harness`` instead. Whether the wrong half is its root or its seed is
+#: a question for whoever owns that configuration, so it is named here rather
+#: than changed. The guard asserts the set *equals* this one, so a fix removes
+#: this line rather than leaving an exception to rot.
+KNOWN_UNSEEDED = {("aisle_color_safety_self_harness.json", "color-safety-solver", "solver")}
 
 #: What a research task carries. A reader opening any of them finds these.
 REQUIRED = ("task_spec.json", "manifest.json", "evaluation.json", "targets.json",
@@ -252,3 +262,101 @@ def test_a_declared_upstream_revision_is_written_in_full(package: Path):
     short = [match for match in re.findall(r"@(?!sha256:)([0-9a-f]{6,63})\b", text)
              if len(match) != 40]
     assert not short, f"{package.name} pins abbreviated revisions {short}"
+
+
+def declared_objects(config: Path) -> list[tuple[dict, tuple[str, ...]]]:
+    """Every ``improvement_objects`` map in a configuration, with the workspace
+    seeds declared beside it.
+
+    The whole document is walked: a layered configuration keeps the lower
+    run's task setup inside its own, so a guard reading only the top level
+    would see none of them.
+    """
+    out: list[tuple[dict, tuple[str, ...]]] = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            objects = node.get("improvement_objects")
+            if isinstance(objects, dict):
+                seeds = tuple(
+                    str(seed["to"])
+                    for seed in ((node.get("workspace") or {}).get("seed") or ())
+                    if isinstance(seed, dict) and seed.get("to"))
+                out.append((objects, seeds))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(json.loads(config.read_text(encoding="utf-8")))
+    return out
+
+
+def part_locations() -> dict[str, list[tuple[str, str]]]:
+    """``object_id -> [(part name, location)]`` across every package.
+
+    One map rather than one per package, which the uniqueness assertion below
+    is what makes sound.
+    """
+    found: dict[str, list[tuple[str, str]]] = {}
+    for package in packages():
+        path = package / "improvement_objects.json"
+        if not path.exists():
+            continue
+        for obj in json.loads(path.read_text(encoding="utf-8"))["objects"]:
+            object_id = str(obj["object_id"])
+            assert object_id not in found, (
+                f"two packages declare improvement object {object_id!r}; part "
+                "locations are read by object id")
+            found[object_id] = [(str(p["name"]), str(p["location"]))
+                                for p in obj.get("parts", ())]
+    return found
+
+
+def test_every_configuration_that_declares_an_object_is_one_the_walk_reaches():
+    """The universe, counted at the producer.
+
+    A configuration that declares objects somewhere the walk does not reach is
+    checked by nothing, and the guard below would pass by being empty.
+    """
+    mentioned = {p.name for p in sorted(CONFIGS.glob("*.json"))
+                 if "improvement_objects" in p.read_text(encoding="utf-8")}
+    walked = {p.name for p in sorted(CONFIGS.glob("*.json")) if declared_objects(p)}
+    assert mentioned and mentioned == walked, sorted(mentioned ^ walked)
+
+
+def test_a_part_declared_under_the_workspace_is_there_before_the_first_round():
+    """A part the seeds never create ends the run at setup, not later.
+
+    The Broker versions every declared object before the first round, scanning
+    each declared part under its bound root with ``missing_ok`` false. So a
+    location nothing materialises is not a dormant declaration: mu-Bench
+    declared one at ``harness/tool_protocol.py`` -- where a submitted tool
+    protocol sits inside the *artifact*, while the workspace's ``harness/``
+    holds the Agent's staged harness profile -- and the first launch anyone
+    attempted ended 148 seconds in with ``stop_reason=task_setup_error``,
+    before an episode ran. ``--check-only`` passed it, and so did every test:
+    the configuration is valid, the package is well formed, and the two
+    statements only contradict each other once the workspace exists.
+
+    A seed deeper than the location covers it (``methods/starter`` covers a
+    part at ``methods``), and a seed above it does too.
+    """
+    locations = part_locations()
+    uncovered = set()
+    for config in sorted(CONFIGS.glob("*.json")):
+        for objects, seeds in declared_objects(config):
+            for object_id, root in objects.items():
+                if not isinstance(root, str) or not root.startswith("workspace"):
+                    continue
+                prefix = root.partition(":")[2].strip("/")
+                prefix = "" if prefix == "." else prefix
+                for name, location in locations.get(object_id, ()):
+                    full = "/".join(part for part in (prefix, location) if part)
+                    if not any(full == seed
+                               or full.startswith(seed.rstrip("/") + "/")
+                               or seed.startswith(full.rstrip("/") + "/")
+                               for seed in seeds):
+                        uncovered.add((config.name, object_id, name))
+    assert uncovered == KNOWN_UNSEEDED, sorted(uncovered ^ KNOWN_UNSEEDED)
