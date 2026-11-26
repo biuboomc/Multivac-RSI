@@ -785,3 +785,85 @@ def test_the_child_parses_a_configuration_with_no_service_of_its_own(tmp_path, p
     assert "driver_service" not in document
     assert document["served_driver"]["served"]["lease_id"] == "lease-1"
     service.close()
+
+
+# ------------------------------------------------ the cards the stack really takes
+
+def _deploy_leases(config):
+    """The deployment leases this configuration's own check counts for itself."""
+    return [lease for lease in config._session_leases({}) if lease[2] == "deploy"]
+
+
+def test_the_one_card_is_counted_once_over_the_whole_stack(tmp_path):
+    """E-8: not twice, and not nobody -- the three readings together.
+
+    The run that holds the deployment counts its card where the service is
+    configured; the run served by it counts none, because it takes none; and
+    the same configuration launched alone counts its own again. Both halves
+    matter: if both layers counted it the sum would be two and a stack that
+    fits would be refused, and if neither did the sum would be zero and a card
+    really held would be invisible to every budget check. The sum is one, which
+    with the per-round target service the lower run's evaluation deploys is the
+    two cards the smoke is allowed.
+
+    No code of its own: a deployment lease is appended only under
+    ``if self.driver_service`` (run_config._session_leases), so a run whose
+    block was taken out stops counting it by itself. This is the guard that
+    says so, since nothing else would notice if that stopped being true.
+    """
+    config, lower = _served_stack(tmp_path)
+    assert len(_deploy_leases(config)) == 1
+    alone = RunConfig.load(lower)
+    assert len(_deploy_leases(alone)) == 1, "launched alone it holds its own service"
+    offer = served_driver_block(served_from_descriptor(sorted(config._service_for_lower_runs(None))[0]))
+    served = RunConfig.load(lower, overlay=served_driver_overlay(offer))
+    assert _deploy_leases(served) == []
+    # The Agent's own worker lease is untouched: it is not the service.
+    assert any(lease[2] != "deploy" for lease in served._session_leases({}))
+
+
+def _served(tmp_path):
+    """Acceptance #6's lower run as the layer above will start it."""
+    config, lower = _served_stack(tmp_path)
+    offer = served_driver_block(served_from_descriptor(sorted(config._service_for_lower_runs(None))[0]))
+    return RunConfig.load(lower, overlay=served_driver_overlay(offer))
+
+
+def test_the_readiness_receipt_says_why_a_served_run_checked_no_service_paths(tmp_path):
+    """A reason that reads like "nothing here" is how a gap comes to look like a pass.
+
+    All three reasons together, because they are not interchangeable: no test
+    in the tree read this item at all before, and "this run configures no
+    managed Driver" is true of a served run while being the wrong true thing to
+    say about it.
+    """
+    served = _served(tmp_path)
+    item = served._service_paths_not_checked(False)
+    assert item["checked"] is False
+    assert "held for it by a layer above it" in item["reason"]
+    # The run that holds one: its paths are checked, so there is no reason to give.
+    holder, _lower = _served_stack(tmp_path / "again")
+    assert holder._service_paths_not_checked(False) is None
+    assert holder._service_paths_not_checked(True)["reason"].startswith("an agentless run")
+    # And a run with no service either way.
+    plain = RunConfig.load(_config(tmp_path / "plain"))
+    assert plain._service_paths_not_checked(False)["reason"] == "this run configures no managed Driver"
+
+
+def test_a_served_run_is_never_asked_for_paths_it_does_not_configure(tmp_path):
+    """The wiring: a readiness pass asks that question and skips the check.
+
+    Tolerant of the pass refusing for its own reasons -- it collects every
+    refusal and raises them joined -- because what this is about is that none
+    of them is about a service this run does not configure.
+    """
+    from multivac_rsi.launch_readiness import LaunchRefusal
+    from multivac_rsi.task_package import load_task_package
+    served = _served(tmp_path)
+    try:
+        findings = served.launch_readiness(load_task_package(served.package), {}, setup=None, environ={})
+    except LaunchRefusal as refused:
+        assert "driver_service.options" not in refused.public_message, refused.public_message
+    else:
+        item = findings["driver_service_paths"]
+        assert item["checked"] is False and "held for it by a layer above it" in item["reason"]

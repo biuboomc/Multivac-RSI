@@ -1391,6 +1391,39 @@ class RunConfig:
             bind_package_root(self.package)
         return setup
 
+    def _service_paths_not_checked(self, agentless: bool) -> dict | None:
+        """Why this run's managed-Driver paths were not checked, or None when they are.
+
+        Three reasons, and they are not interchangeable, which is why this is a
+        method and not a bare absent key: a missing key reads exactly like a
+        check that passed. A path still naming something nobody fills in kills
+        the service as it starts, holding a card while it does, so where there
+        *is* a service to start the paths are checked before anything is
+        leased.
+
+        ``served_driver``: the service this run uses is held for it by a layer
+        above, which is where its paths are checked and where its card is
+        counted. "This run configures no managed Driver" is true of it too, and
+        is the wrong true thing to say -- it reads as "there was nothing here".
+
+        No service at all: nothing to check. Agentless (a stack host, a
+        score-only evaluation): no Agent session, so no managed Driver is ever
+        started, nothing holds a card, and the reason for the check is absent
+        with it.
+
+        The question is what this run does, never where it sits in a stack, so
+        one answer serves any layer.
+        """
+        if self.served_driver:
+            return {"checked": False,
+                    "reason": "the model service this run uses is held for it by a layer above it,"
+                              " which is where its paths are checked and its card is counted"}
+        if not self.driver_service:
+            return {"checked": False, "reason": "this run configures no managed Driver"}
+        if agentless:
+            return {"checked": False, "reason": "an agentless run starts no managed Driver"}
+        return None
+
     def launch_readiness(self, package, factories=None, *, setup=None, environ=None) -> dict:
         """What must hold for this run to finish, checked before anything is leased.
 
@@ -1463,12 +1496,9 @@ class RunConfig:
         # The question is what this run does, not where it sits in a stack, so
         # one judgement serves any layer. The skip is recorded rather than left
         # out, because a missing key reads exactly like a check that passed.
-        if not self.driver_service:
-            out["driver_service_paths"] = {"checked": False,
-                                           "reason": "this run configures no managed Driver"}
-        elif agentless:
-            out["driver_service_paths"] = {"checked": False,
-                                           "reason": "an agentless run starts no managed Driver"}
+        skipped = self._service_paths_not_checked(agentless)
+        if skipped is not None:
+            out["driver_service_paths"] = skipped
         else:
             run("driver_service_paths",
                 lambda: _check_service_paths_resolved(self.driver_service["options"]))
