@@ -2,6 +2,8 @@
 import base64
 import io
 import json
+from multivac_rsi import eval_broker
+import pathlib
 import os
 import socket
 import subprocess
@@ -672,6 +674,63 @@ def test_a_child_that_completed_an_attempt_still_gets_the_whole_grace(parent, tm
             if row["event"] == "child_run_finalization_awaited"] == [child]
     assert [row for row in journal
             if row["event"] == "child_run_finalization_not_awaited"] == []
+
+
+def test_only_the_attempt_count_decides_not_whether_the_session_said_ok(parent, tmp_path):
+    """One condition, so ``ok: true`` with no attempts has one behaviour.
+
+    ``ok`` says how the session ended; it does not say whether a candidate
+    exists to be measured. A session that ended cleanly having completed
+    nothing has nothing to finalize, and a session that completed an attempt
+    and then failed may be scoring that candidate right now -- which is why
+    the count decides alone and this clause pins the corner the two readings
+    disagree about.
+    """
+    limits = {"max_children": 4, "max_concurrent": 2, "stop_grace_s": 5, "finalize_grace_s": 3}
+    service = _service(parent, tmp_path, limits=limits)
+    child = service.start(purpose="layer", harness=_harness(tmp_path / "okzero", "SLEEP"))
+    _running(service, child)
+    report = service.get(child).run_dir / "agent_process" / "report.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps({"ok": True, "stop": "selected", "returncode": 0,
+                                  "completed_attempts": 0}), encoding="utf-8")
+    started = time.time()
+    service.close()
+    elapsed = time.time() - started
+    journal = [json.loads(line) for line
+               in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    skipped = [row for row in journal if row["event"] == "child_run_finalization_not_awaited"]
+    assert [row["child_id"] for row in skipped] == [child], (
+        'ok: true with no attempts must take the same path as ok: false with none')
+    assert skipped[0]["ok"] is True and skipped[0]["completed_attempts"] == 0
+    assert [row for row in journal if row["event"] == "child_run_finalization_awaited"] == []
+    assert elapsed < 3, "the grace was consumed anyway: %.2f s" % elapsed
+
+
+def test_the_field_the_grace_reads_is_the_brokers_own_attempt_count():
+    """The dependency, pinned where it can fire rather than remembered.
+
+    ``close()`` decides whether to wait by reading ``completed_attempts`` out
+    of a child's report. That number is the broker's ``len(self._history)``,
+    and an attempt earns its place in that history by being accepted with a
+    validated receipt -- so zero of them means no candidate exists for the
+    final protocol to designate. If the broker ever starts counting something
+    else under that name, this says which reader breaks.
+    """
+    broker = pathlib.Path(eval_broker.__file__).read_text(encoding="utf-8")
+    counted = broker.count('completed_attempts=len(self._history)')
+    assert counted >= 2, (
+        'the broker must still report completed_attempts as the length of its own history;'
+        ' child_runs.close() reads that field to decide whether a child has anything to'
+        ' finalize (found %d sites)' % counted)
+    reader = pathlib.Path(child_runs.__file__).read_text(encoding="utf-8")
+    assert 'report.get("completed_attempts")' in reader, (
+        'child_runs must read the same field name the broker writes')
+    # And the meaning: a place in the history is what an accepted attempt
+    # earns, which is the step that makes "zero" mean "nothing to designate".
+    assert 'a place in ``_history`` so it is counted' in broker, (
+        'the comment that states how an attempt enters the history has moved;'
+        ' re-read it before trusting completed_attempts == 0 to mean "nothing to finalize"')
 
 
 def test_a_report_that_cannot_be_read_is_waited_for(parent, tmp_path):
