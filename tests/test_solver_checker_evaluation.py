@@ -13,7 +13,8 @@ from multivac_rsi.monitor import payload_digest
 from multivac_rsi_evals_solvers.solver_checker_backend import instance_score
 from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 from multivac_rsi.task_evaluation import TaskContext
-from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation, reference_values, write_checksums
+from multivac_rsi_evals_solvers.solver_checker import (SolverCheckerEvaluation, finalize_source,
+                                                       reference_values, write_checksums)
 
 IMAGE = "registry.example/toy@sha256:" + "0" * 64
 # Toy task: pick item indices whose values reach the target; fewer items is better.
@@ -651,6 +652,77 @@ def test_reference_values_run_a_trusted_solver_with_the_configured_commands(tmp_
     values, failed = reference_values(options, source=root, solver=solver(tmp_path, "greedy", GREEDY),
                                       work=tmp_path / "refs", jobs=2)
     assert values == OPTIMAL and failed == {}
+
+
+#: A checker that reports a load vector, and one field a source must not pin.
+VECTOR_CHECKER = CHECKER.replace(
+    'print(json.dumps({"feasible": ok, "objective": len(picked) if ok else None}))',
+    'print(json.dumps({"feasible": ok, "objective": len(picked) if ok else None,\n'
+    '    "saturations_rle": [[float(len(picked)), 2]], "saturations_decimal_places": 6,\n'
+    '    "total_segments": 99}))')
+
+
+def _reference_options(checker_name):
+    return {"solver": {"argv": ["sh", "{solver}/run.sh", "{instance}", "{output}"], "time_limit_s": 20,
+                       "output": "picked.json"},
+            "checker": {"argv": ["python3", "{checker}/" + checker_name, "{instance}", "{output}"],
+                        "timeout_s": 20}}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_reference_values_keeps_the_bare_number_by_default(tmp_path):
+    """Every frozen source but the official one carries plain numbers. Adding a
+    key nothing there reads would change their checksums, and so the evaluator
+    fingerprint of tasks that have already been measured -- so the new shape is
+    opt-in and this is the case that holds the default in place."""
+    root = source(tmp_path)
+    (root / "checker" / "vector.py").write_text(VECTOR_CHECKER, encoding="utf-8")
+    values, failed = reference_values(_reference_options("vector.py"), source=root,
+                                      solver=solver(tmp_path, "greedy", GREEDY),
+                                      work=tmp_path / "refs", jobs=2)
+    assert values == OPTIMAL and failed == {}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_reference_values_can_carry_the_fields_a_pool_score_compares(tmp_path):
+    """A pool score ranks whole load vectors, so the baseline needs its vector
+    pinned beside its objective -- and the only program holding the vector is
+    this one, at the moment it runs the checker. Asking a second program for it
+    later would be a second producer of the same number.
+
+    ``total_segments`` is in the checker's output and must *not* arrive: a
+    reference is pinned into the source, so folding in fields nothing scores
+    against would make the source's checksum depend on them.
+    """
+    root = source(tmp_path)
+    (root / "checker" / "vector.py").write_text(VECTOR_CHECKER, encoding="utf-8")
+    values, failed = reference_values(_reference_options("vector.py"), source=root,
+                                      solver=solver(tmp_path, "greedy", GREEDY),
+                                      work=tmp_path / "refs", jobs=2, detail=True)
+
+    assert failed == {}
+    assert values == {name: {"objective": float(count), "saturations_rle": [[float(count), 2]],
+                             "saturations_decimal_places": 6}
+                      for name, count in OPTIMAL.items()}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_a_detailed_reference_from_a_checker_with_no_vector_is_the_number_alone(tmp_path):
+    """``detail`` asks for whatever the checker reported, not for fields to be
+    invented: a task whose checker has no vector still finalizes, because
+    ``{"objective": x}`` is a shape the readers accept."""
+    root = source(tmp_path)
+    values, _failed = reference_values(_reference_options("check.py"), source=root,
+                                       solver=solver(tmp_path, "greedy", GREEDY),
+                                       work=tmp_path / "refs", detail=True)
+    assert values == {name: {"objective": float(count)} for name, count in OPTIMAL.items()}
+    # ``source`` hands the splits to the plugin as a dict, so the file a frozen
+    # source carries has to be written here before it can be finalized.
+    (root / "splits.json").write_text(json.dumps({"dev": ["a"], "validation": ["b", "c"],
+                                                  "test": ["d", "e"]}), encoding="utf-8")
+    finalize_source(root, references=values)
+    written = json.loads((root / "references.json").read_text(encoding="utf-8"))
+    assert written == {name: {"objective": float(count)} for name, count in OPTIMAL.items()}
 
 
 def _evaluate(tmp_path, evaluation, registry, target, program, label):

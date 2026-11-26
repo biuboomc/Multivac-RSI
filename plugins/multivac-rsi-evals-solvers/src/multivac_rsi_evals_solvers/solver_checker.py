@@ -726,7 +726,27 @@ def finalize_source(root, references=None, agent_split="dev"):
     return write_checksums(root)
 
 
-def reference_values(options, *, source, solver, work, only=None, jobs=1):
+#: What a reference may carry beside its number, when the checker reports it.
+_REFERENCE_DETAIL = ("saturations_rle", "saturations_decimal_places")
+
+
+def _reference_record(result):
+    """One reference as a frozen source may carry it.
+
+    These fields and no others. A reference is pinned into the source and read
+    on every evaluation, so it carries what scoring consults; folding in the
+    rest of one checker run's output -- timings, segment counts -- would make
+    the source's checksum, and so every task fingerprint derived from it,
+    depend on numbers nothing reads.
+    """
+    record = {"objective": float(result["objective"])}
+    for key in _REFERENCE_DETAIL:
+        if key in result:
+            record[key] = result[key]
+    return record
+
+
+def reference_values(options, *, source, solver, work, only=None, jobs=1, detail=False):
     """Run a trusted reference solver and the checker locally to fix reference objectives.
 
     This is a source-preparation step outside any run: it executes on the
@@ -763,8 +783,11 @@ def reference_values(options, *, source, solver, work, only=None, jobs=1):
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         results = dict(pool.map(one, names))
-    return ({name: r["objective"] for name, r in results.items() if r.get("feasible") is True},
-            {name: r for name, r in results.items() if r.get("feasible") is not True})
+    measured = {name: r for name, r in results.items() if r.get("feasible") is True}
+    failed = {name: r for name, r in results.items() if r.get("feasible") is not True}
+    if detail:
+        return {name: _reference_record(r) for name, r in measured.items()}, failed
+    return {name: r["objective"] for name, r in measured.items()}, failed
 
 
 def _main(argv=None):
@@ -783,6 +806,8 @@ def _main(argv=None):
     refs.add_argument("--work", required=True, help="empty directory for solver outputs")
     refs.add_argument("--only", nargs="*")
     refs.add_argument("--jobs", type=int, default=1)
+    refs.add_argument("--detail", action="store_true",
+                      help="carry the fields a pool score compares beside each objective")
     args = parser.parse_args(argv)
     if args.command == "pin":
         print(json.dumps(pin_source(args.source), indent=2))
@@ -793,7 +818,7 @@ def _main(argv=None):
         config = json.loads(Path(args.config).read_text(encoding="utf-8"))
         options = config["task_setup"]["options"]["evaluation"]["options"]
         values, failed = reference_values(options, source=args.source, solver=args.solver, work=args.work,
-                                          only=args.only, jobs=args.jobs)
+                                          only=args.only, jobs=args.jobs, detail=args.detail)
         print(json.dumps({"references": values, "failed": failed}, indent=2, sort_keys=True))
 
 
