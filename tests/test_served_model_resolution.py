@@ -24,10 +24,17 @@ the one configuration that was wrong:
 
 * every ``{...}`` a service's path options name is supplied by that
   configuration's own chain, or is one of the names something else fills in;
-* a chain in the ``adapter`` form declares an ``adapter_source``, because a run
-  whose purpose is to improve an adapter and whose service is declared without
-  one serves the bare base -- and then its held-out comparison is the reference
-  against the reference, which reads like a result and is not one.
+* a chain in the ``adapter`` form declares an ``adapter_source``, because that
+  block is what drives the run's **own Agent**, and a chain whose point is to
+  improve an adapter would otherwise drive every generation from the bare base:
+  the incumbent it promoted is never put in front of the model that produced
+  the next one. Measured, so the claim stays the right size: with
+  ``generations: 1`` ``{self_adapter}`` is the empty string throughout, so this
+  declaration changes nothing a one-generation chain serves -- it is what the
+  other four declare, what the receipt records, and what a second generation
+  needs. It is **not** what decides the held-out comparison: the arms are
+  served by the evaluation's own ``candidate_service`` against
+  ``reference_id``, which this block never touches.
 """
 import json
 import re
@@ -147,7 +154,12 @@ def test_a_chain_that_trains_an_adapter_declares_a_service_that_serves_it(name):
 
     ``{self_base}`` alone resolves perfectly well and serves the bare base, so a
     configuration can pass the clause above and still never put the adapter it
-    trains in front of the model. The three names are what the other adapter-form
+    trains in front of the Agent it drives. What this does *not* reach is the
+    held-out comparison: the candidate arm is served by the evaluation's
+    ``candidate_service`` with its own ``adapter_base``, against
+    ``reference_id``, and none of that is this block.
+
+    The three names are what the other adapter-form
     configurations declare, and ``base_revision`` is one of them because it is
     what the receipt records, and what the shared-service comparison the OSWorld
     lane is building will read (``SERVED_MODEL_OPTIONS``, not on this branch).
@@ -155,9 +167,10 @@ def test_a_chain_that_trains_an_adapter_declares_a_service_that_serves_it(name):
     document = json.loads((CONFIGS / name).read_text(encoding='utf-8'))
     options = document['driver_service'].get('options') or {}
     assert options.get('adapter_source') == '{self_adapter}', (
-        '%s trains an adapter and its managed service does not serve one: '
-        'declare "adapter_source": "{self_adapter}". Without it the run serves the bare base, '
-        'and its held-out comparison is the reference against the reference.' % name)
+        '%s trains an adapter and the service that drives its own Agent does not serve one: '
+        'declare "adapter_source": "{self_adapter}". Without it every generation is driven '
+        'by the bare base, so the chain never puts its own incumbent in front of the model '
+        'that produces the next one.' % name)
     assert options.get('model_source') == '{self_base}', (
         '%s should serve the chain\'s base, not %r' % (name, options.get('model_source')))
     assert options.get('base_revision') == '{self_base_revision}', (
