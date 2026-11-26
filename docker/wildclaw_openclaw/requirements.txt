@@ -1,0 +1,25 @@
+# What the pinned WildClawBench task statements ask pip to install, derived by
+# warmup_requirements.py from the checkout at upstream commit
+# 8e1fde746584ae1a9c49b70526d49a7a572625cd (61 task statements, 46 with a
+# warmup, 15 distinct foreground `pip install` lines).
+#
+# Regenerate and check:
+#   python3 -I warmup_requirements.py <checkout>            # print
+#   python3 -I warmup_requirements.py <checkout> --check     # compare with this file
+#
+# The two version floors are upstream's own. No other line is pinned here: a
+# satisfied requirement is what makes upstream's `pip install` a no-op, and
+# pinning a version this benchmark does not ask for would be this image
+# deciding the benchmark's dependency versions.
+beautifulsoup4
+fastapi
+numpy
+openai
+ortools>=9.0
+Pillow
+playwright
+pymupdf
+PyYAML>=6.0
+requests
+uvicorn
+weasyprint

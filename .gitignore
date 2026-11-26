@@ -41,3 +41,13 @@ docker/cpu_tasks/offline-packages/*
 # one machine's apt state, never part of the recipe.
 docker/agent-runner/offline-packages/*
 !docker/agent-runner/offline-packages/README.md
+
+# Staged by docker/wildclaw_openclaw/prepare_offline_context.sh so that the
+# WildClaw task image can be built with --network none: one machine's wheels
+# and Playwright browser builds, never part of the recipe. The requirement
+# list they are derived from is tracked.
+docker/wildclaw_openclaw/wheels/
+docker/wildclaw_openclaw/ms-playwright/
+docker/wildclaw_openclaw/wheels.log
+docker/wildclaw_openclaw/browsers.log
+docker/wildclaw_openclaw/.pwvenv/
