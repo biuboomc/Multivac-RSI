@@ -191,8 +191,45 @@ def _loaded_with_service(tmp_path, options):
     return RunConfig.load(path)
 
 
-def test_a_service_path_naming_something_nobody_fills_in_is_refused_at_load(tmp_path):
-    """Red on 186f2eda: the load succeeded and the run died hours later.
+def _refusal(options):
+    """Put the rule the question it is asked at launch, and return what it said.
+
+    The rule moved out of ``RunConfig.load`` and into ``launch_readiness``: the
+    reason to refuse is that the service dies as it starts while holding a card,
+    and whether this run starts one at all is known only once the task setup's
+    plugin is in hand. So these clauses ask the rule, and the clause below pins
+    that the stage which knows still asks it.
+    """
+    from multivac_rsi.run_config import _check_service_paths_resolved
+    return _check_service_paths_resolved(options)
+
+
+def test_a_run_that_does_start_a_managed_driver_reaches_the_refusal(tmp_path):
+    """The wiring rather than the rule: the stage that knows still asks.
+
+    This is the stage the defect walked straight through -- all four layer
+    configurations above the pKa run checked green, because no check path read
+    ``model_source``. The agentless half is pinned end to end by
+    ``test_launch_worst_case.py::test_a_score_only_run_counts_no_managed_driver_against_its_gpus``,
+    which grafts a managed service onto a score-only run and expects it to pass:
+    nothing starts it, so nothing can die holding a card.
+    """
+    from multivac_rsi.launch_readiness import LaunchRefusal
+    from multivac_rsi.task_package import load_task_package
+    config = _loaded_with_service(tmp_path, {'model_source': '{self_model}'})
+    package = load_task_package(config.package)
+    # setup=None is the no-plugin path the report describes in its own words,
+    # and with no plugin there is no `agentless`, so this counts as a run that
+    # starts a Driver. Other items may refuse as well -- every refusal is
+    # collected and joined -- so this asks whether mine is among them.
+    with pytest.raises(LaunchRefusal) as refused:
+        config.launch_readiness(package, {}, setup=None, environ={})
+    assert 'driver_service.options.model_source' in refused.value.public_message, (
+        refused.value.public_message)
+
+
+def test_a_service_path_naming_something_nobody_fills_in_is_refused(tmp_path):
+    """Red on 186f2eda: the check passed and the run died hours later.
 
     The message has to name the option and the name, because the refusal that
     used to catch this was ``invalid managed service assets or port`` from
@@ -200,7 +237,7 @@ def test_a_service_path_naming_something_nobody_fills_in_is_refused_at_load(tmp_
     raised at run time inside a lease.
     """
     with pytest.raises(ValueError) as refused:
-        _loaded_with_service(tmp_path, {'model_source': '{self_model}'})
+        _refusal({'model_source': '{self_model}'})
     said = str(refused.value)
     assert 'driver_service.options.model_source' in said, said
     assert '{self_model}' in said, said
@@ -216,12 +253,8 @@ def test_the_refusal_reads_every_path_option_the_contract_names(tmp_path):
     serves no adapter compares the reference against the reference.
     """
     for option in PATH_OPTIONS:
-        # its own directory: setup_config builds a package tree and refuses to
-        # build it twice in one place
-        each = tmp_path / option
-        each.mkdir()
         with pytest.raises(ValueError) as refused:
-            _loaded_with_service(each, {option: '{nobody_fills_this_in}'})
+            _refusal({option: '{nobody_fills_this_in}'})
         assert 'driver_service.options.' + option in str(refused.value)
 
 
@@ -234,6 +267,9 @@ def test_an_unbound_site_value_is_left_to_the_profile(tmp_path):
     values under ``examples/`` that name the base model this way, and it has a
     refusal of its own further on.
     """
+    # The rule is asked first, because it is the rule that could refuse it;
+    # that the value also survives a load is the second half.
+    assert _refusal({'model_source': '{site:base_model_qwen3_8_27b}'}) is None
     config = _loaded_with_service(
         tmp_path, {'model_source': '{site:base_model_qwen3_8_27b}'})
     assert config.driver_service['options']['model_source'] == '{site:base_model_qwen3_8_27b}'
@@ -261,10 +297,11 @@ def test_an_option_that_is_not_a_path_is_not_refused_for_a_name(tmp_path):
     left this file green. It is here as the measured example of why literal
     braces in this block are ordinary.
     """
-    config = _loaded_with_service(tmp_path, {
-        'model_source': '/somewhere/real',
-        'base_revision': '{self_base_revision}',
-        'server_args': ['--default-chat-template-kwargs', '{"enable_thinking": true}']})
+    block = {'model_source': '/somewhere/real',
+             'base_revision': '{self_base_revision}',
+             'server_args': ['--default-chat-template-kwargs', '{"enable_thinking": true}']}
+    assert _refusal(block) is None
+    config = _loaded_with_service(tmp_path, dict(block))
     options = config.driver_service['options']
     assert options['base_revision'] == '{self_base_revision}'
     assert options['server_args'][1] == '{"enable_thinking": true}'

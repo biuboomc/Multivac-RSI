@@ -64,12 +64,19 @@ def _check_service_paths_resolved(options):
     because no check path reads ``model_source`` and the launch pre-flight
     probes ``agent.driver`` endpoints rather than the weights a service reads.
 
-    Refused at load, where the configuration that is wrong is still in hand,
-    rather than at ``ManagedModelService.__init__``, whose
-    ``invalid managed service assets or port`` cannot say which of three
-    things it means.
+    Refused from ``launch_readiness``, before anything is leased, rather than
+    at ``ManagedModelService.__init__``, whose ``invalid managed service
+    assets or port`` cannot say which of three things it means.
+
+    Not at load. The reason to refuse is that the service dies as it starts
+    and holds a card while it does, and whether this run starts one at all is
+    known only once the task setup plugin is in hand (``agentless``). A
+    configuration that declares a service it never starts is not wrong in the
+    way this refusal is about, and an agentless run grafted one is how that
+    shape reaches the tests (``test_launch_worst_case``).
     """
     from multivac_rsi.driver_services.contract import SERVICE_PATH_OPTIONS
+    from multivac_rsi.launch_readiness import LaunchRefusal
     for option in SERVICE_PATH_OPTIONS:
         value = options.get(option)
         if not isinstance(value, str):
@@ -77,7 +84,7 @@ def _check_service_paths_resolved(options):
         for name in _PLACEHOLDER.findall(value):
             if _SITE_VALUE.fullmatch(name):
                 continue
-            raise ValueError(
+            raise LaunchRefusal(
                 "driver_service.options." + option + " is " + repr(value) + " and nothing"
                 " here fills in " + name + ", so the service would be given that name as a"
                 " path. {run_dir} and {config_dir} are filled in by this load, {site:NAME}"
@@ -355,7 +362,6 @@ class RunConfig:
             if not isinstance(service.get("plugin"), str) or not service["plugin"].strip():
                 raise ValueError("driver_service.plugin is required")
             service = {"plugin": service["plugin"], "options": expand(_object(service.get("options", {}), "driver_service.options"))}
-            _check_service_paths_resolved(service["options"])
         training={}
         if 'training' in raw:
             from multivac_rsi.training_launch import parse_training_launch
@@ -1212,6 +1218,23 @@ class RunConfig:
         # A stack host / score-only evaluation runs with no Agent: no session,
         # so neither the Agent's worker lease nor a managed Driver is held.
         agentless = getattr(plugin, "agentless", False) is True
+        # A path still naming something nobody fills in kills the service as it
+        # starts, holding a card while it does -- so it is refused here, before
+        # anything is leased. An agentless run starts no Agent session and so no
+        # managed Driver (``_lease_demand``): nothing starts, nothing holds a
+        # card, and the reason for the refusal is absent, so the refusal is too.
+        # The question is what this run does, not where it sits in a stack, so
+        # one judgement serves any layer. The skip is recorded rather than left
+        # out, because a missing key reads exactly like a check that passed.
+        if not self.driver_service:
+            out["driver_service_paths"] = {"checked": False,
+                                           "reason": "this run configures no managed Driver"}
+        elif agentless:
+            out["driver_service_paths"] = {"checked": False,
+                                           "reason": "an agentless run starts no managed Driver"}
+        else:
+            run("driver_service_paths",
+                lambda: _check_service_paths_resolved(self.driver_service["options"]))
         run("environment", lambda: readiness.check_environment(required, environ, providers=providers))
         # Where an image that was never pushed can be, before anything is
         # built or leased (``multivac_rsi.image_assembly``).
