@@ -251,7 +251,7 @@ def instance_rows(protocol, results, runs, ids):
         else:
             row["feasible"] = False
         if claims_record and name in references and not validity_only:
-            row[RECORD] = float(references[name])
+            row[RECORD] = reference_objective(references[name])
         duration = run.get("duration_s")
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
             row["seconds"] = round(float(duration), 2)
@@ -328,6 +328,33 @@ def reported_metrics(protocol) -> tuple[dict, ...]:
     primary = dict(protocol["metric"])
     extra = protocol.get("also") or ()
     return (primary, *({**primary, "aggregate": "mean", **dict(item)} for item in extra))
+
+
+def reference_objective(reference):
+    """The record number out of a reference, which may carry more than a number.
+
+    A pool score ranks load vectors, so the official source's references map an
+    instance to ``{"objective": ..., "saturations_rle": ...,
+    "saturations_decimal_places": ...}``. Every other frozen source maps it to
+    a bare number and must keep reading: adding a key nothing there consults
+    would change their checksums, and so the evaluator fingerprint of tasks
+    that are already measured.
+
+    This is the one place either shape is unwrapped, so the writer that
+    validates a source (``finalize_source``) and the readers that score against
+    it cannot disagree about which shapes are acceptable.
+
+    The refusal is this plugin's own error rather than the ``TypeError`` that
+    ``float()`` raises on a mapping: a malformed reference is the frozen
+    source's defect, and a TypeError surfacing out of a scoring call reads as
+    the candidate's.
+    """
+    value = reference.get("objective") if isinstance(reference, Mapping) else reference
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise SolverCheckerError(
+            "a reference must be a finite number, or a mapping whose 'objective' is one; got "
+            + repr(value)[:64])
+    return float(value)
 
 
 def expand_rle(pairs) -> tuple[float, ...]:
@@ -700,7 +727,7 @@ def instance_score(result, reference, metric, pool=()):
     mode = metric["score"]
     if mode == LEXICOGRAPHIC_POOL:
         return _pool_points(result, pool, metric)
-    objective, reference = float(result["objective"]), float(reference)
+    objective, reference = float(result["objective"]), reference_objective(reference)
     if mode == "primal_gap":
         if objective == reference:
             return 0.0
@@ -992,7 +1019,7 @@ class SolverCheckerRunner:
             if (isinstance(objective, (int, float)) and not isinstance(objective, bool)
                     and math.isfinite(objective)):
                 metrics[MEASURED] = float(objective)
-                metrics[RECORD] = float(references[ids[0]])
+                metrics[RECORD] = reference_objective(references[ids[0]])
         return {"status": "passed", "split": split, "instances": ids, "output_artifact_sha256": output_digest,
                 "metrics": metrics,
                 "per_task": instance_rows(self.protocol, results, runs, ids),

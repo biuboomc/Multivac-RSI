@@ -541,10 +541,15 @@ class SolverCheckerEvaluation:
         hidden = [i for name, ids in self.splits.items() if name != self.split_names["agent"] for i in ids]
         if not isinstance(references, dict) or any(name not in references for name in hidden):
             raise ValueError("reference values must cover every Host split instance")
+        from multivac_rsi_evals_solvers.solver_checker_backend import (
+            SolverCheckerError, reference_objective)
         for name in self._agent_ids() + hidden:
-            value = references.get(name)
-            if name in references and (isinstance(value, bool) or not isinstance(value, (int, float))):
-                raise ValueError("reference values must be numbers: " + name)
+            if name not in references:
+                continue
+            try:
+                reference_objective(references[name])
+            except SolverCheckerError as error:
+                raise ValueError("reference value is unusable: " + name + ": " + str(error)) from error
         digests = {split: {name: source_identity(instances / name)["sha256"] for name in ids}
                    for split, ids in self.splits.items()}
         if not checker.is_dir():
@@ -698,6 +703,8 @@ def write_checksums(root, folders=("instances", "checker"), files=("references.j
 
 def finalize_source(root, references=None, agent_split="dev"):
     """Write references.json (merged with ``references``), check it covers the Host splits, pin the source."""
+    from multivac_rsi_evals_solvers.solver_checker_backend import (
+        SolverCheckerError, reference_objective)
     root = Path(root).resolve()
     splits = json.loads((root / "splits.json").read_text(encoding="utf-8"))
     path = root / "references.json"
@@ -707,8 +714,14 @@ def finalize_source(root, references=None, agent_split="dev"):
     missing = sorted(name for split, ids in splits.items() if split != agent_split for name in ids if name not in values)
     if missing:
         raise ValueError("references lack Host split instances: " + ", ".join(missing))
-    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values.values()) or set(values) - known:
-        raise ValueError("references must map split instances to numbers")
+    unknown = sorted(set(values) - known)
+    if unknown:
+        raise ValueError("references name instances no split holds: " + ", ".join(unknown))
+    for name, value in sorted(values.items()):
+        try:
+            reference_objective(value)
+        except SolverCheckerError as error:
+            raise ValueError("reference for " + name + " is unusable: " + str(error)) from error
     path.write_text(json.dumps(dict(sorted(values.items())), indent=2) + "\n", encoding="utf-8")
     return write_checksums(root)
 

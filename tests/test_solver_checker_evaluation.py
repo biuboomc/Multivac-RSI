@@ -277,6 +277,64 @@ def test_a_single_instance_split_reports_its_measurement_and_record(tmp_path):
     evaluation.close(None)
 
 
+def _vector_references(tmp_path, evaluation):
+    """``bound``, with the frozen source's references in the official shape.
+
+    A near-copy rather than a flag on ``bound``: the references have to be
+    rewritten between building the source and ``freeze``, which is where they
+    are validated, and ``source`` is not idempotent so it cannot be called a
+    second time around it.
+    """
+    root = source(tmp_path)
+    (root / "references.json").write_text(json.dumps(
+        {name: {"objective": value, "saturations_rle": [[float(value), 2]],
+                "saturations_decimal_places": 6} for name, value in OPTIMAL.items()}), encoding="utf-8")
+    context = TaskContext(package=SimpleNamespace(task_spec=task()), sources={"toy": root})
+    fields = evaluation.prepare(context)
+    context.host = SimpleNamespace(run_dir=tmp_path / "run")
+    context.private_dir = tmp_path / "run/control/task"
+    context.private_dir.mkdir(parents=True)
+    evaluation.freeze(context)
+    evaluation.stage(context, tmp_path / "stage")
+    registry = default_evaluation_registry()
+    evaluation.bind(context, registry, tmp_path / "workspace")
+    return {**fields, "modality": "program", "feedback": "aggregate"}, registry
+
+
+@pytest.mark.skipif(os.name != "posix", reason="toy solver uses a POSIX shell entrypoint")
+def test_a_reference_that_carries_a_vector_freezes_scores_and_reports(tmp_path):
+    """A pool score ranks load vectors, so the official source's references map
+    an instance to a mapping instead of a number. Four separate places read a
+    reference as a number, and this runs all four in one evaluation: ``freeze``
+    validates every reference, ``instance_rows`` discloses the record on each
+    per-task row, ``instance_score`` converts before dispatching on the mode,
+    and a single-instance split reports the record beside the measurement.
+
+    A failure here surfaces as ``state == "completed"`` not holding, which
+    names nothing: the cause is in the evaluation's own log under the run dir.
+    """
+    evaluation = plugin(tmp_path, splits={"dev": ["a"], "validation": ["b"], "test": ["c"]})
+    target, registry = _vector_references(tmp_path, evaluation)
+    metrics, detail = _evaluate(tmp_path, evaluation, registry, target, GREEDY, "vector")
+
+    assert metrics["record_value"] == float(OPTIMAL["b"]), "the number comes out of the mapping"
+    assert metrics["mean_gap"] == 0.0
+    # The detail file keeps the reference whole, which is what makes it the
+    # pool's own baseline: ``pool_vectors`` reads the vector back out of here
+    # and needs no second source for it.
+    assert detail["b"]["reference"] == {"objective": OPTIMAL["b"], "saturations_rle": [[1.0, 2]],
+                                        "saturations_decimal_places": 6}
+
+    staged = json.loads((tmp_path / "stage/dev/references.json").read_text(encoding="utf-8"))
+    # The Agent is handed its split's reference whole, vector included. Whether
+    # the baseline's load profile belongs in Agent-visible feedback beside its
+    # objective is a question for the official package's configuration, not for
+    # this plugin; it is pinned here so deciding it changes a test rather than
+    # passing unnoticed.
+    assert staged["a"]["saturations_rle"] == [[float(OPTIMAL["a"]), 2]]
+    evaluation.close(None)
+
+
 def test_an_objective_score_reports_the_number_itself_and_no_record(tmp_path):
     """A record is somebody else's published value, so a gap against it is only as
     current as our copy. An objective score needs none: it is what the candidate
