@@ -152,8 +152,11 @@ def _keys(value, name: str):
 #: What each lower run's declared GPU demand is made of, as its own
 #: configuration states it. The peaks in SHARING were read off
 #: ``launch_readiness`` once, by hand; these are the parts that reading was
-#: made of, so that a configuration which grows another part cannot leave the
-#: old number sitting there looking checked.
+#: made of, so that a configuration which moves one of them cannot leave the
+#: old number sitting there looking checked. What this mapping cannot say is
+#: that no *new* kind of part appeared -- it names the parts that exist, and a
+#: second one of the same kind is read by neither it nor ``_declared_peak``;
+#: the test walks the document with ``_keys`` for that half.
 PEAK_PARTS = {
     # one target service per round, no training service of its own
     "self_osworld_harness_27b.json": {"serve_gpu": 1, "trains": False},
@@ -200,6 +203,24 @@ def test_the_peak_each_carve_was_set_from_is_still_what_the_lower_run_declares(n
     assert (raw.get("training") is not None) is parts["trains"], (
         "%s has %s a training service now: the peak the carves were set from has moved"
         % (lower, "gained" if raw.get("training") is not None else "lost"))
+    # Both terms of that sum are read from one fixed path each, so a part that
+    # *grows* is invisible to them where a part that *moves* is not: a second
+    # ``serve`` (another evaluation, or a second item in a list) would be
+    # another card the sum does not count. Measured 2026-11-26: one ``serve``
+    # in each lower configuration, and ``training`` present exactly where
+    # ``trains`` says. ``_keys`` walks the whole document, so this is the half
+    # ``PEAK_PARTS`` cannot state.
+    served = list(_keys(raw, "serve"))
+    assert len(served) == 1, (
+        "%s now declares %d sections named serve. _declared_peak reads one fixed path"
+        " (task_setup.options.evaluation.options.serve) and counts that one only, so the"
+        " peak the carves were set from is too small by whatever the others serve."
+        " Re-measure with the evaluation plugin built" % (lower, len(served)))
+    trainings = list(_keys(raw, "training"))
+    assert len(trainings) == (1 if parts["trains"] else 0), (
+        "%s now declares %d sections named training. _declared_peak adds one term for the"
+        " top-level training service and none for any other, so the peak is too small."
+        " Re-measure with the evaluation plugin built" % (lower, len(trainings)))
     # And the number itself, from those parts: a smoke carries the peak.
     if name.startswith("smoke_"):
         assert SHARING[name] == _declared_peak(lower), (
