@@ -794,7 +794,7 @@ def test_only_an_integer_count_can_say_there_is_nothing_to_finalize(parent, tmp_
             '%r is a count of no completed attempts' % (value,), journal)
 
 
-def test_an_empty_history_designates_nothing_and_records_that(parent):
+def test_an_empty_history_designates_nothing_and_records_that(parent, tmp_path):
     """The other end of the same dependency, as behaviour and not as text.
 
     ``close()`` reads ``completed_attempts`` to decide whether a child may
@@ -804,20 +804,42 @@ def test_an_empty_history_designates_nothing_and_records_that(parent):
     something unmeasured. The text guard above pins the field's name; this
     pins what the number means, which is the part that would make the grace
     wrong if it changed.
+
+    Driven through a real broker with nothing in it, not a stand-in. This
+    clause first used a class that supplied ``_history`` and borrowed the one
+    method, which is exactly as much as the method read *at the time* -- so
+    when ``best_scored_attempt`` was rewritten to go through
+    ``scored_attempts()``, the stand-in kept satisfying the old shape on this
+    branch and the clause only failed once the two branches were stacked, as a
+    green-plus-green-is-red. A real ``EvalBroker`` cannot drift from the class
+    under test: whatever that method comes to depend on, the object has it.
     """
     from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi.eval_broker import EvalBroker
+    from multivac_rsi.iteration_stop import IterationStop
+    from multivac_rsi.monitor import Monitor
 
-    class EmptyBroker:
-        """Only what the method reads: with no history it returns before the rest."""
+    from fakes import IdleEvaluationBackend
 
-        _history = []
-        best_scored_attempt = eval_broker.EvalBroker.best_scored_attempt
-
-    broker = EmptyBroker()
+    broker = EvalBroker(profile=None, workroot=tmp_path, monitor=Monitor(),
+                        evaluation_backend=IdleEvaluationBackend(), iteration_stop=IterationStop())
+    assert broker._history == [], 'a broker that has run nothing is the empty-history case'
     assert broker.best_scored_attempt() is None
-    setup = SimpleNamespace(broker=broker, final_config={"plugin": "final"})
-    designated = ConfiguredTaskSetup._designate_best_scored(
-        setup, parent, events="child_run_final", trigger="close", agent_stop=None)
+    # A real ``ConfiguredTaskSetup`` too, built the way the designation path's
+    # own tests build one (``tests/test_final_selection_rule.py``): the class
+    # itself, carrying the fields designation reads, with no method borrowed
+    # from it. A ``SimpleNamespace`` stood here and failed exactly as the
+    # broker stand-in did -- once designation went through
+    # ``self._final_candidate()`` the namespace had no such attribute, and
+    # again only once the branches were stacked.
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.broker = broker
+    setup.final_config = {"plugin": "final"}
+    setup.plugin = SimpleNamespace(selection_free=False)
+    setup.context = None
+    setup.overrides = {}
+    designated = setup._designate_best_scored(
+        parent, events="child_run_final", trigger="close", agent_stop=None)
     assert designated is None
     journal = [json.loads(line) for line
                in (parent.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
