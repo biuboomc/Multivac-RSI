@@ -36,10 +36,12 @@ read it, and the Agent's feedback projection does not carry it. A receipt
 without the record is ``unclassified``: readers say so instead of inferring
 classes from scores.
 
-One reader acts on it, and on one condition only: a candidate round whose
-record says *every* item is ``error`` measured nothing, and the Broker does
-not complete it (``EvalBroker._refuse_unmeasured_round``). Its metrics are
-still not changed.
+Two readers act on it, on one condition: a measurement whose record says
+that **no** item was ``scored`` measured nothing (:func:`unmeasured`). The
+Broker does not complete such a candidate round
+(``EvalBroker._refuse_unmeasured_round``) and does not report such a final
+evaluation as a score (``EvalBroker._submit_designated``). Their metrics are
+still not changed, and a partial measurement is a measurement.
 """
 
 from __future__ import annotations
@@ -138,6 +140,69 @@ def read(metadata) -> dict | None:
         out["metric"] = record["metric"]
         out["scored_mean"] = None if mean is None else float(mean)
     return out
+
+
+def unmeasured(record) -> bool:
+    """Whether a checked record (:func:`read`) says no unit of it was measured.
+
+    The one condition the Broker acts on, on both of its paths: at least one
+    item and none of them ``scored``. The other four classes are units with no
+    measured value -- an answer the checker rejected, a session that submitted
+    none, one that ran out of time, one that crashed -- and an evaluation of
+    only those reports the task's values for units that produced no answer. In
+    ``pkasmoke08-20261125zc`` that was ``max_abs_pka_error 14.0``, the package's
+    penalty for a missing answer, carried into promotion as a score.
+
+    Why not "every item errored", which is what this rule first said: that run's
+    own gate round was ``2 timeout + 2 error``, so ``error != items`` left it a
+    round, and its sealed arm was ``1 rejected + 1 no_submission``. The classes
+    differ in *why* nothing was measured, not in whether anything was.
+
+    A partial measurement is a measurement: one scored unit of two is a score
+    over one unit, and the denominator belongs in the record beside it rather
+    than in a refusal. Nothing to judge -- no record, no items -- is False: an
+    evaluation that reports no classes is ``unclassified``, never a refusal.
+    """
+    if not isinstance(record, Mapping):
+        return False
+    items, counts = record.get("items"), record.get("counts")
+    if not isinstance(items, int) or isinstance(items, bool) or items <= 0:
+        return False
+    if not isinstance(counts, Mapping):
+        return False
+    scored = counts.get(SCORED)
+    if not isinstance(scored, int) or isinstance(scored, bool):
+        return False
+    return scored == 0
+
+
+def counts_text(record) -> str:
+    """The per-class counts in reading order, for a refusal that names them.
+
+    Every class, including the zeroes: a refusal that printed only the nonzero
+    ones would read as if the others had not been looked at.
+    """
+    counts = record.get("counts") if isinstance(record, Mapping) else None
+    counts = counts if isinstance(counts, Mapping) else {}
+    return ", ".join("%s %d" % (name, int(counts.get(name) or 0)) for name in CLASSES)
+
+
+def counts_row(record) -> dict:
+    """The record's numbers as one flat mapping, for a trajectory row.
+
+    ``TrajectoryJournal.append`` keeps a mapping one level deep and scalar:
+    the values inside it that are not a bool, a number or a string are
+    dropped, so a nested ``{"counts": {...}}`` reaches the row as ``{}`` and
+    the counts are silently lost (measured 2026-11-26, on the first green run
+    of this rule). The item total and the five class counts are therefore one
+    flat level here, and stay nested where the medium is a JSON file -- a
+    broker answer, a finalization, ``promotion.json``.
+    """
+    counts = record.get("counts") if isinstance(record, Mapping) else None
+    counts = counts if isinstance(counts, Mapping) else {}
+    items = record.get("items") if isinstance(record, Mapping) else None
+    return {"items": int(items or 0),
+            **{name: int(counts.get(name) or 0) for name in CLASSES}}
 
 
 def report(metadata) -> dict:

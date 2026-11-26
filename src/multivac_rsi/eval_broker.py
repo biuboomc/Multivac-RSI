@@ -2066,6 +2066,7 @@ class EvalBroker:
         candidate is *already* in Host-owned immutable storage and copying it
         would only create a second thing that can disagree with the identity.
         """
+        from multivac_rsi import outcome_classes
         from multivac_rsi.eval_levels import SEALED_LEVEL
         from multivac_rsi.evaluation_backend import (EvaluationBackendError, EvaluationHandle,
                                                 _digest)
@@ -2284,6 +2285,43 @@ class EvalBroker:
                     "runtime")
             receipt = self.evaluation_backend.receipt(handle)
             metrics = self._host_metrics(receipt, candidate_sha256=designated.candidate_sha256)
+            # What this measurement measured, beside what it scored. Until this
+            # was read here, a final evaluation that scored nothing and one that
+            # scored everything were the same thing on this path: a set of
+            # finite floats that passed receipt validation. The split and the
+            # handle come along for the same reason -- the four
+            # ``final_evaluation_completed`` rows of pkasmoke08-20261125zc
+            # carried neither, and could not be told apart.
+            outcomes = self._outcome_record(receipt)
+            split = (str(self.evaluation_target.get("split"))
+                     if self.evaluation_target.get("split") is not None else None)
+            if outcome_classes.unmeasured(outcomes):
+                why = ("this final evaluation measured no unit: none of the %d units of the %r "
+                       "candidate was scored (%s in the receipt's outcome record), so its metrics "
+                       "are the task's values for units that produced no answer; a measurement "
+                       "that measured nothing is not this run's score"
+                       % (outcomes["items"], designated.label,
+                          outcome_classes.counts_text(outcomes)))
+                # The record first, then the refusal, so the one event name a
+                # final measurement writes carries this ending too.
+                # ``unmeasured`` rather than ``outcome``: ``outcome`` is the
+                # journal's own field and takes one of six values
+                # (``event_outcome.VALUES``), which this is not one of -- it
+                # would be dropped and the row classified ``failed``, which it
+                # also is. The counts go in flat, because a row keeps a mapping
+                # one level deep (``outcome_classes.counts_row``).
+                self.monitor.note_gate(
+                    "final_evaluation_completed", ok=False, attempt_id=aid,
+                    label=designated.label, source_attempt_id=designated.attempt_id,
+                    candidate_sha256=designated.candidate_sha256[:16], unmeasured=True,
+                    split=split, evaluation_handle=handle.id,
+                    # One clause, not the sentence: ``error`` is a tail-kept
+                    # field (``monitor._TAIL_KEYS``), so over 240 characters a
+                    # row keeps the END of the text and loses what it is about.
+                    error="no unit of %d was scored (%s)" % (
+                        outcomes["items"], outcome_classes.counts_text(outcomes)),
+                    outcomes=outcome_classes.counts_row(outcomes))
+                raise EvalBrokerError(why, "runtime")
         except (EvalBrokerError, EvaluationBackendError) as exc:
             # Every backend failure becomes one refusal the caller can act on,
             # including a retained evaluation that is not restorable because it
@@ -2297,16 +2335,26 @@ class EvalBroker:
                 "final evaluation execution or receipt validation failed; diagnostics "
                 "retained by Host", "runtime") from exc
         observed = self._stamp_observation(aid, run_dir)
+        # A partial measurement is a score, as it has always been, and the
+        # counts it was computed over are now beside it: the two numbers a gain
+        # is made of can come from different numbers of scored units.
+        counted = ({"outcomes": {"items": outcomes["items"], "counts": dict(outcomes["counts"])}}
+                   if outcomes is not None else {})
         self.monitor.note_gate(
             "final_evaluation_completed", ok=True, attempt_id=aid, label=designated.label, **observed,
             source_attempt_id=designated.attempt_id,
             candidate_sha256=designated.candidate_sha256[:16], metrics=dict(metrics),
+            split=split, evaluation_handle=handle.id,
+            # Flat in the row, nested in the answer: a row keeps a mapping one
+            # level deep and would drop the counts inside it.
+            **({"outcomes": outcome_classes.counts_row(outcomes)} if outcomes is not None else {}),
             completed_attempts=len(self._history))
         answer = {"attempt_id": aid, "accepted": True, "status": "completed",
                   "label": designated.label, "source_attempt_id": designated.attempt_id,
                   "candidate_sha256": designated.candidate_sha256, "recorded_sha256": measured,
                   "metrics": dict(metrics), "evaluation_handle": handle.agent_projection(),
-                  "receipt_dir": str(run_dir), "completed_attempts": len(self._history)}
+                  "receipt_dir": str(run_dir), "completed_attempts": len(self._history),
+                  **counted, **({"split": split} if split is not None else {})}
         self._designated_measured.setdefault(_same_measurement(designated, kind), dict(answer))
         return answer
 
@@ -2799,42 +2847,68 @@ class EvalBroker:
             candidate_fingerprint=str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
         )
 
+    def _outcome_record(self, receipt: Any) -> dict | None:
+        """One evaluation's checked outcome record, or None when it has none.
+
+        Every rule that judges a measurement by its outcomes reads it through
+        here, so two of them cannot come to read different things. A record
+        that does not hold together is None, the same as no record at all:
+        ``malformed`` is a distinction for a reader that reports
+        (``outcome_classes.report``), not for a rule that refuses.
+        """
+        from multivac_rsi import outcome_classes
+        metadata = (receipt.get("metadata") if isinstance(receipt, Mapping)
+                    else getattr(receipt, "metadata", None))
+        try:
+            return outcome_classes.read(metadata)
+        except outcome_classes.OutcomeClassError:
+            return None
+
     def _refuse_unmeasured_round(self, receipt: Any) -> None:
         """Refuse to complete a candidate round in which no unit was measured.
 
         The evaluation's outcome record (``multivac_rsi.outcome_classes``) is
         the one place a plugin says, per unit, whether anything was measured.
-        When it says every unit ended in ``error``, the receipt's metrics are
-        the defaults of units that never ran: in the OSWorld acceptance smoke
-        of 2026-11-23 ten tasks each had their first model request refused,
-        the receipt read ``overall_score 0.0`` (with ``agent_error_rate 1.0``,
-        which nothing reads), and the round was completed, counted as an
-        attempt and handed to the layer above, which committed a change on it.
+        When it says no unit was scored (``outcome_classes.unmeasured``), the
+        receipt's metrics are the values of units that produced no answer: in
+        the OSWorld acceptance smoke of 2026-11-23 ten tasks each had their
+        first model request refused, the receipt read ``overall_score 0.0``
+        (with ``agent_error_rate 1.0``, which nothing reads), and the round was
+        completed, counted as an attempt and handed to the layer above, which
+        committed a change on it.
+
+        The condition was "every unit ended in ``error``" until 2026-11-26, and
+        that is narrower than the thing it was for: the pKa smoke
+        ``pkasmoke08-20261125zc`` lost a round to ``2 timeout + 2 error``, where
+        ``error`` is not every unit, so the round was completed with the
+        package's penalty value 14.0 as its score.
 
         Raised as an evaluator failure, so it goes where every failed
         evaluation goes: written beside the receipt
         (``finalization_error.json``), never into ``_history`` -- so it counts
         towards neither ``min_attempts`` nor ``max_attempts``, opens no layer
         boundary, and the same candidate may be submitted again. Only this
-        condition: one measured unit, a ``timeout``, a missing or malformed
-        record all leave the round as it was. A reference evaluation and a
-        final protocol's measurement are not judged here.
+        condition: one measured unit of many, a missing or malformed record all
+        leave the round as it was. A reference evaluation is not judged here --
+        it is not a round -- and a final protocol's measurement is judged where
+        it is made.
         """
         if self.final_protocol:
+            # The same judgement, made where it can say what it judged: a final
+            # measurement is refused in ``_submit_designated``, which has the
+            # label, the split and the evaluation's own handle to put in the
+            # record it writes. Judged here it would be an unnamed finalization
+            # error beside a receipt instead.
             return
         from multivac_rsi import outcome_classes
-        metadata = receipt.get("metadata") if isinstance(receipt, Mapping) else getattr(receipt, "metadata", None)
-        try:
-            record = outcome_classes.read(metadata)
-        except outcome_classes.OutcomeClassError:
-            return
-        if record is None or not record["items"] or record["counts"][outcome_classes.ERROR] != record["items"]:
+        record = self._outcome_record(receipt)
+        if not outcome_classes.unmeasured(record):
             return
         raise EvalBrokerError(
-            "this round was not measured: all %d of its units ended in error (outcome class 'error' in "
-            "the receipt's outcome record), so its metrics measure no unit; the round is not completed "
-            "and not counted as an attempt. Fix what made the units fail and submit again"
-            % record["items"], "runtime")
+            "this round was not measured: none of its %d units was scored (%s in the receipt's "
+            "outcome record), so its metrics measure no unit; the round is not completed and not "
+            "counted as an attempt. Fix what made the units fail and submit again"
+            % (record["items"], outcome_classes.counts_text(record)), "runtime")
 
     def _certify_round(self, record: SubmitRecord, projected: Mapping[str, Any], *,
                        minimize: bool) -> None:

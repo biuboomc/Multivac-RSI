@@ -1,4 +1,4 @@
-"""A candidate round in which every unit ended in error is not a round.
+"""A candidate round in which no unit was measured is not a round.
 
 Written from one run. In the OSWorld acceptance smoke of 2026-11-23 a lower
 round's ten tasks all had their first model request refused. The receipt's
@@ -15,6 +15,14 @@ never enters the attempt history, so -- exactly like every other failed
 evaluation -- it counts towards neither ``min_attempts`` nor
 ``max_attempts``, opens no layer boundary, and the same candidate may be
 submitted again.
+
+The rule this file was written for refused only a round in which every unit
+ended in ``error``, which is narrower than "no unit was measured": the pKa
+smoke ``pkasmoke08-20261125zc`` lost a round to ``2 timeout + 2 error``, and
+that round was completed with the task's penalty value as its score. The
+condition is now ``outcome_classes.unmeasured`` and the round below is one
+instance of it; ``test_unscored_evaluation_is_not_a_score`` holds the others
+and the same judgement on the final path.
 """
 from __future__ import annotations
 
@@ -117,7 +125,7 @@ def test_a_round_with_every_unit_in_error_is_failed_and_not_counted(tmp_path):
         written = json.loads((tmp_path / "eval").glob("**/finalization_error.json").__next__()
                              .read_text(encoding="utf-8"))
         assert written["public_status"] == "failed" and written["retryable"] is True
-        assert "all 10 of its units" in written["error"]
+        assert "none of its 10 units was scored" in written["error"]
         # Nothing about it is final: once the units run, the same candidate is measured.
         backend.outcomes = classes(9, scored=1)
         again = submit(broker)
