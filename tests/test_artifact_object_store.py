@@ -244,3 +244,90 @@ def test_a_read_only_snapshot_is_relinked_when_another_run_adopted_first(tmp_pat
     finally:
         for item in [model, *model.rglob("*")]:
             os.chmod(item, 0o755)
+
+
+def _refusals(store_root):
+    path = Path(store_root) / "share_refusals.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_a_snapshot_that_could_not_be_adopted_says_so_beside_the_store(tmp_path):
+    """The silence was the finding; one line is what ends it.
+
+    Two runs each held two copies of one 27B base (accept05-osworld-1125h,
+    103.54 GiB; pkasmoke07-20261126za, 104 GB for a study that produced
+    nothing), no model among the store's 26,877 payloads, and not one word in
+    either run's trajectory journal -- the only way anyone found out was
+    counting inodes afterwards. The failure forced here is the real one, one
+    level out: ``rename(2)`` needs write permission on the directory holding
+    what is being moved, so a snapshot whose own parent is read-only cannot be
+    adopted however it is moded itself, and sharing still correctly leaves the
+    caller its private copy.
+    """
+    store = ObjectStore(tmp_path / "objects")
+    model = _model(tmp_path / "run/artifacts/art-fixture/model")
+    sha = "a" * 64
+    os.chmod(model.parent, 0o555)
+    try:
+        assert store.adopt(model, sha) is None
+        assert (model / "config.json").is_file()
+        assert not list((tmp_path / "objects/objects").iterdir())
+    finally:
+        os.chmod(model.parent, 0o755)
+    (row,) = _refusals(tmp_path / "objects")
+    assert row == {"schema_version": "multivac_rsi.share_refusal.v1", "at": row["at"],
+                   "reason": "adopt_rename", "sha256": sha, "path": str(model),
+                   "errno": "EACCES", "error": "PermissionError"}
+    assert isinstance(row["at"], float)
+    from multivac_rsi import storage
+    assert storage.share_refusals(tmp_path / "objects") == 1
+
+
+def test_a_store_that_cannot_be_written_to_still_lets_the_run_go_on(tmp_path):
+    """Recording is not the sharing, and sharing is not the run.
+
+    A store root nobody can append to -- a full volume, a mode stricter than
+    the platform set -- must not turn an unused space optimization into a
+    failed training submit.
+    """
+    store = ObjectStore(tmp_path / "objects")
+    model = _model(tmp_path / "run/artifacts/art-fixture/model")
+    os.chmod(model.parent, 0o555)
+    os.chmod(store.root, 0o555)
+    try:
+        assert store.adopt(model, "b" * 64) is None
+        assert not (store.root / "share_refusals.jsonl").exists()
+    finally:
+        os.chmod(store.root, 0o755)
+        os.chmod(model.parent, 0o755)
+
+
+def test_a_payload_that_could_not_be_linked_back_names_its_own_reason(tmp_path):
+    """The other silent exit: the store has the payload, the links fail.
+
+    ``_share_snapshot`` builds the linked copy beside the snapshot, so a
+    directory it cannot write into ends sharing exactly as quietly as a
+    refused adopt does -- leaving the snapshot as it was, which is right, and
+    still worth one line. The two reasons are told apart because the fixes are
+    different: one is a permission on the store's side, the other on the run's.
+    """
+    model = _read_only(_model(tmp_path / "model"))
+    holder = tmp_path / "run-2/artifacts/art-fixture"
+    try:
+        with object_store_scope(tmp_path / "objects") as store:
+            adopted = ArtifactStore(tmp_path / "run-1/artifacts").add_path(model)
+            holder.mkdir(parents=True)
+            snapshot = holder / model.name
+            shutil.copytree(model, snapshot, symlinks=True)
+            os.chmod(holder, 0o555)
+            try:
+                _share_snapshot(store, snapshot, adopted.sha256)
+            finally:
+                os.chmod(holder, 0o755)
+            (row,) = _refusals(tmp_path / "objects")
+            assert row["reason"] == "link_payload" and row["path"] == str(snapshot)
+            assert row["sha256"] == adopted.sha256 and row["errno"] == "EACCES"
+            assert (snapshot / "config.json").is_file()
+    finally:
+        for item in [model, *model.rglob("*"), holder, *holder.rglob("*")]:
+            os.chmod(item, 0o755)

@@ -503,6 +503,22 @@ def _unlinked(entry: Path) -> bool:
     return all(info.st_nlink == 1 for info in deciding)
 
 
+def share_refusals(store) -> int:
+    """How many snapshots stayed private: the line count of the store's record.
+
+    An operator reading this report asks why a weights run costs two copies of
+    its base. "26,877 objects, not one of them a model" answers that only
+    together with this number, which is why it sits in the same dict
+    (:meth:`multivac_rsi.artifacts.ObjectStore.record_refusal`).
+    """
+    from multivac_rsi.artifacts import SHARE_REFUSAL_RECORD
+    try:
+        with (Path(store) / SHARE_REFUSAL_RECORD).open(encoding="utf-8") as stream:
+            return sum(1 for line in stream if line.strip())
+    except OSError:
+        return 0
+
+
 def status(runs_root, store) -> dict:
     runs_root, store = Path(runs_root), Path(store)
     index = _store_files(store)
@@ -519,7 +535,8 @@ def status(runs_root, store) -> dict:
                         "bytes": sum(size for _sha, size, _path in index.values()),
                         "unlinked_bytes": sum(size for key, (_sha, size, _path) in index.items() if key not in linked),
                         "linked_by_several_runs_bytes": shared,
-                        "trash_entries": len(list((store / "trash").iterdir())) if (store / "trash").is_dir() else 0},
+                        "trash_entries": len(list((store / "trash").iterdir())) if (store / "trash").is_dir() else 0,
+                        "share_refusals": share_refusals(store)},
               "runs": []}
     for name in unique:
         run = runs_root / name

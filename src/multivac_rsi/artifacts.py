@@ -10,8 +10,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 import errno
 import hashlib
+import json
 import os
 import stat
+import time
 from itertools import chain
 import shutil
 import uuid
@@ -267,6 +269,11 @@ def link_or_copy_tree(source: str | Path, destination: str | Path) -> Path:
     return destination
 
 
+#: One line per snapshot that stayed private, in the store it could not reach:
+#: :meth:`ObjectStore.record_refusal`.
+SHARE_REFUSAL_RECORD = "share_refusals.jsonl"
+
+
 class ObjectStore:
     """Host-only content-addressed payloads shared by hard links across runs.
 
@@ -303,6 +310,36 @@ class ObjectStore:
             return None
         return entry / "payload"
 
+    def record_refusal(self, private: Path, sha256: str, reason: str,
+                       error: BaseException | None = None) -> None:
+        """Append one line saying a snapshot stayed private, and why.
+
+        Sharing is an optimization, so every failure that reaches here is
+        silent by design: the caller keeps its own copy and the run goes on.
+        The silence is what it cost. accept05-osworld-1125h and
+        pkasmoke07-20261126za each hold two copies of one 27B base (103.54 GiB
+        and 104 GB; the second a study that produced nothing at all), not one
+        of the store's 26,877 payloads is a model, and neither run's
+        trajectory journal contains the word ``adopt``. The only way anyone
+        found out was counting inodes after the run was over. This row is the
+        other half of that evidence, in the one place every run that tried has
+        in common -- and ``storage status`` reports how many there are beside
+        the object count whose emptiness is the first half.
+
+        Best-effort on purpose: a store that cannot even be appended to must
+        not fail the training submit that was only trying to save space.
+        """
+        row = {"schema_version": "multivac_rsi.share_refusal.v1", "at": time.time(),
+               "reason": reason, "sha256": sha256, "path": str(private)}
+        if error is not None:
+            row["errno"] = errno.errorcode.get(getattr(error, "errno", None) or 0, "")
+            row["error"] = type(error).__name__
+        try:
+            with (self.root / SHARE_REFUSAL_RECORD).open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(row, sort_keys=True) + "\n")
+        except OSError:
+            pass
+
     def adopt(self, private: Path, sha256: str) -> Path | None:
         """Move an already hashed private copy in; None keeps the caller's copy."""
         existing = self.lookup(sha256)
@@ -313,7 +350,8 @@ class ObjectStore:
         restore = _allow_rename(private)
         try:
             os.rename(private, staging / "payload")
-        except OSError:
+        except OSError as error:
+            self.record_refusal(private, sha256, "adopt_rename", error)
             if restore is not None:
                 try:
                     os.chmod(private, restore)
@@ -355,7 +393,7 @@ def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> None:
         if payload is None:
             payload = store.adopt(snapshot, sha256)
             if payload is None:
-                return
+                return  # adopt recorded why; this caller keeps its own copy.
             if not snapshot.exists():
                 # The snapshot itself became the payload; link it back.
                 link_or_copy_tree(payload, snapshot)
@@ -363,7 +401,8 @@ def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> None:
         linked = snapshot.with_name(snapshot.name + ".link-" + uuid.uuid4().hex)
         try:
             link_or_copy_tree(payload, linked)
-        except OSError:
+        except OSError as error:
+            store.record_refusal(snapshot, sha256, "link_payload", error)
             _discard_partial(linked)
             return
     if not snapshot.is_dir():

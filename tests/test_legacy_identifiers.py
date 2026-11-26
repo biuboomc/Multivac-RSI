@@ -60,6 +60,9 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     # What the weight retention budget removed, so a run asked for a candidate
     # it gave up can say so by name (storage.EVICTION_RECORD), 2026-11-25.
     "multivac_rsi.weight_eviction.v1",
+    # Why a private snapshot was not shared into the object store, which until
+    # now failed without a word (artifacts.SHARE_REFUSAL_RECORD), 2026-11-26.
+    "multivac_rsi.share_refusal.v1",
 })
 
 
