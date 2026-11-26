@@ -91,6 +91,23 @@ WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经
 密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/multivac-rsi/claude_driver_key`。
 gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/multivac-rsi/gpt_driver_key`。
 
+### 任务自己的服务凭据（一处例外，记在这里）
+
+规矩是「运行只认 `RSI_DRIVER_KEY`，站点配置负责映射」。模型凭据到今天为止全部如此。
+例外只有一类：任务包自己要调的**非模型**服务。mu-Bench 的语音评测要一个 TTS 和一个 ASR 端点，
+它们不是 Agent 的驱动模型、不走 driver 代理、也不在计费账本里，所以塞进 `RSI_DRIVER_KEY`
+只会让一个变量同时映射到三个不同的文件、而且谁都看不出哪个运行用了哪一个。
+它们各自有名字：`RSI_MUBENCH_TTS_TOKEN`、`RSI_MUBENCH_ASR_TOKEN`，仍然由站点 `credential_files`
+映射到控制节点上的文件，仍然只进控制器环境。
+
+边界三条，和模型凭据一样：不进序列化的 target（`scripts/site_leak_check.py` 看着）；
+不进租约的命令行——交付靠计算后端的私有环境，后端不声明 `env_out_of_band` 就拒绝起跑
+（共享模块 `leased_command.py` 和 mu-Bench 自己的预检各有一处）；候选 harness 的侧进程
+拿不到它们——侧进程的环境是四个名字，评测写凭据的那棵目录树整个被挡在它的挂载命名空间之外。
+
+新任务包要再开一个这样的变量，按这一条写：变量名带包名、只给非模型服务、三条边界都成立，
+并在这里加一行。
+
 ```bash
 python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access --patch agent_driver_claude_opus

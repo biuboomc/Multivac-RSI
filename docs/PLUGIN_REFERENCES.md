@@ -60,7 +60,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 ## 那么哪些该再搬进任务包
 
-评测已经搬出平台：`plugins/` 下 8 个发行包、71 个文件、20222 行（不含 `__init__.py`）。
+评测已经搬出平台：`plugins/` 下 8 个发行包、71 个文件、20241 行（不含 `__init__.py`）。
 剩下的问题是其中哪些还可以再往下搬一层，搬进单个任务包。这不能一刀切：一个 `package:` 引用**只能指向它自己的任务包内部**
 （这是故意的，见上面的约束），所以被多个任务共用的插件搬进任何一个包，
 要么其余的包看不见它，要么每个包各存一份。
@@ -111,7 +111,7 @@ benchmark 名下（`lm-eval` 一个名下两个文件），各自只被一个评
 **顺带量出来的两个文件**：`godel_reference_replay`（113 行）和 `rsibench_gpqa_projection`
 （271 行）——`src/`、`plugins/` 和 `examples/` 里没有任何东西提到它们，只有各自的测试。记在这里，没有删。
 那一桶现在有两个：`served_weights`（525 行，OSWorld 与 WildClaw 的任务包各自 import 它）
-和 `leased_command`（107 行，mu-Bench 的任务包 import 它）——没有评测入口到得了它们，
+和 `leased_command`（126 行，mu-Bench 的任务包 import 它）——没有评测入口到得了它们，
 是任务包自带的评测代码直接 import 的。
 还有 `godel_solver`（7 行）是另一回事：没有评测 import 或投递它，但 `godel_gpqa_drop`
 用 `score_backend` 直接按名字选它——只看可达性会把它当成死代码。

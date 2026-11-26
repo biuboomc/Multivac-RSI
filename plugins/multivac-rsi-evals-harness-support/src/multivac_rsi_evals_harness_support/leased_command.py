@@ -50,6 +50,25 @@ class LeasedCommand:
         # Construct a fresh adapter for this target, including a final split.
         internal = thaw_json(target)
         internal["adapter"] = "command"
+        # Everything assembled below is a credential: the scoped model tokens
+        # and whatever the package named in ``credential_env``. They reach the
+        # lease through the backend's private environment, and a backend
+        # without one passes them as ``-e NAME=value``, which leaves them in
+        # the command's argv -- in a process listing on the node and in
+        # whatever the scheduler records of the submission.
+        #
+        # The first consumer of this module carries this check in its own
+        # preflight, where it refuses before a run starts and is the one that
+        # should fire. This is the copy that holds for the next consumer,
+        # which will not think to write it: the hole the review found was that
+        # forgetting it here turned no test red.
+        if self.credential_env or self.providers:
+            out_of_band = getattr(self.context.compute, "env_out_of_band", None)
+            if out_of_band is not True:
+                raise ValueError(
+                    "this evaluation delivers credentials to the lease and this compute "
+                    "backend does not declare env_out_of_band: they would be visible in "
+                    "the command's argv")
         with ExitStack() as stack:
             environment = {}
             for destination, source in self.credential_env.items():

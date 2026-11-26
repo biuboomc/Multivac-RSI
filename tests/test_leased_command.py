@@ -26,6 +26,10 @@ def test_scope_cleanup_and_private_environment(monkeypatch, tmp_path, fails):
     monkeypatch.setenv('SPEECH_FIXTURE','fixture-speech-token')
 
     class Compute:
+        # What a real backend declares, and the condition for being handed a
+        # credential at all: see the refusal below.
+        env_out_of_band = True
+
         def exec(self, handle, argv, *, env, timeout_s):
             calls.append((argv, env))
     @dataclass
@@ -62,3 +66,37 @@ def test_scope_cleanup_and_private_environment(monkeypatch, tmp_path, fails):
     assert calls[0][1]['PRIVATE_SPEECH']=='fixture-speech-token'
     assert calls[0][1]['FIXED']=='1'
     assert 'fixture-scoped-token' not in json.dumps(target)
+
+
+def test_a_backend_without_a_private_environment_is_refused_a_credential(tmp_path):
+    """Here rather than in each consumer, because forgetting it was silent.
+
+    A backend that cannot deliver an environment out of band receives these
+    values as ``-e NAME=value``: the scoped model token and the package's own
+    service credentials, in the lease's argv. One consumer checks this in its
+    preflight. This is the check that does not depend on the consumer having
+    thought of it, and nothing exec's before it.
+    """
+    calls = []
+
+    class Compute:
+        env_out_of_band = False
+
+        def exec(self, handle, argv, *, env, timeout_s):
+            calls.append(argv)
+
+    @dataclass
+    class Context:
+        compute: object
+
+    target = {'adapter': 'fixture', 'evaluator_runtime': {'fingerprint': 'protocol'}}
+    adapter = leased_command.LeasedCommand(
+        target, Context(Compute()), host=object(), name='fixture', providers={}, transport={},
+        credential_env={'PRIVATE_SPEECH': 'SPEECH_FIXTURE'})
+    with pytest.raises(ValueError, match='env_out_of_band'):
+        adapter.score('candidate', target, run_dir=tmp_path)
+    assert calls == []
+    # And an evaluation that asks for no credential at all is not refused one.
+    plain = leased_command.LeasedCommand(
+        target, Context(Compute()), host=object(), name='fixture', providers={}, transport={})
+    assert plain.credential_env == {}
