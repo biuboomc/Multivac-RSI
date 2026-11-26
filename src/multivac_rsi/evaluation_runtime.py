@@ -333,13 +333,24 @@ class CommandEvaluationAdapter:
         metrics = raw.get("metrics") if isinstance(raw, Mapping) else None
         if not isinstance(metrics, Mapping) or not metrics:
             raise EvaluationRuntimeError("receipt.metrics must be a non-empty object")
+        # What the evaluator said about its own measurement, kept. Only the
+        # metrics used to survive this step, so a user-source evaluator's
+        # per-item outcome record (``outcome_classes``) reached the Broker as
+        # nothing at all -- and the two rules that read it, the in-round
+        # refusal and the final one, cannot refuse what they cannot see. The
+        # same loss is why ``configured.receipt_round_validity`` reads the file
+        # from disk instead of the receipt it is handed.
+        # ``returncode`` is written after, so it stays this adapter's own fact
+        # and an evaluator cannot overwrite it with a number of its choosing.
+        declared = raw.get("metadata") if isinstance(raw, Mapping) else None
         receipt = EvaluationReceipt(
             adapter=self.name,
             evaluator_fingerprint=raw.get("evaluator_fingerprint", self.evaluator_fingerprint),
             model_fingerprint=raw.get("model_fingerprint", target.get("execution_context", {}).get("candidate_sha256")),
             metrics={str(k): float(v) for k, v in metrics.items()},
             artifact=str(receipt_path),
-            metadata={"returncode": proc.returncode},
+            metadata={**({str(k): v for k, v in declared.items()} if isinstance(declared, Mapping) else {}),
+                      "returncode": proc.returncode},
         )
         from multivac_rsi.evaluation_backend import validate_evaluation_receipt
         receipt = validate_evaluation_receipt(receipt, target)
