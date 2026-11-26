@@ -30,32 +30,34 @@ class _PrivateEnvironment:
 def declared_out_of_band(compute):
     """Whether this compute object's ``exec`` keeps its environment off the argv.
 
-    Three shapes, because the capability is declared in one place and read
-    through two wrappers:
+    Two shapes, because the capability is declared in one place and read
+    through a wrapper:
 
-    * a method, which is what ``multivac_rsi.compute.client.ComputeClient`` has;
-    * a boolean, which is what the backend's ``Capabilities`` carries;
-    * absent, in which case the one object it may be hiding behind is asked --
-      the evaluation context carries the client wrapped in
-      ``multivac_rsi.adapters.ComputeClientAdapter``, which forwards ten
-      methods, has no ``__getattr__``, and does not forward this one.
+    * a method, which is what ``multivac_rsi.compute.client.ComputeClient``
+      has, and now also the ``ComputeClientAdapter`` an evaluation context
+      carries;
+    * a boolean, which is what the backend's ``Capabilities`` carries.
 
     Anything else is ``None``, and the caller refuses: a backend that cannot
     say it keeps the environment out of the command line is one that may put a
-    credential in it. The first version of this read the attribute off the
-    context's compute object and compared it with ``True``; it therefore
-    refused every real evaluation, since no real evaluation has that attribute
-    there, and no test saw it because the fixtures carried the boolean.
+    credential in it.
+
+    Two earlier versions are worth naming, because each was wrong in a way the
+    tests of the time could not see. The first read the attribute off the
+    context's compute object and compared it with ``True``; it refused every
+    real evaluation, because the adapter did not forward the capability, and
+    no test saw it because the fixtures carried the boolean. The second asked
+    the object the adapter kept behind it (``getattr(compute, "client", None)``),
+    which answered for that one wrapper and for nothing else: a native adapter
+    -- an object that satisfies the compute protocol without wrapping a client
+    -- has no such attribute, so a backend that does keep the environment off
+    the argv was refused anyway. The trunk now forwards the capability, so the
+    question is put to the object in hand and to nothing behind it.
     """
-    for holder in (compute, getattr(compute, "client", None)):
-        if holder is None:
-            continue
-        declared = getattr(holder, "env_out_of_band", None)
-        if callable(declared):
-            declared = declared()
-        if declared is not None:
-            return declared is True
-    return None
+    declared = getattr(compute, "env_out_of_band", None)
+    if callable(declared):
+        declared = declared()
+    return None if declared is None else declared is True
 
 
 class LeasedCommand:

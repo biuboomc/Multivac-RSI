@@ -129,38 +129,47 @@ def test_a_backend_without_a_private_environment_is_refused_a_credential(tmp_pat
     assert calls == []
 
 
-def test_the_capability_is_found_through_the_adapter_that_hides_it(tmp_path):
-    """What a real evaluation context carries, which no fixture here did.
+def test_the_capability_is_read_off_the_object_in_hand(tmp_path):
+    """One step, because the trunk now forwards the capability.
 
-    ``ComputeClientAdapter`` wraps the policy-gated client and forwards ten
-    methods; this capability is not one of them, and it defines no
-    ``__getattr__``. So on every real run the attribute was absent and the
-    check refused -- correctly by its own rule and wrongly about the backend,
-    which declares it. The shapes are asserted against the real classes below;
-    this is the behaviour.
+    What a real evaluation context carries is ``ComputeClientAdapter``: it
+    wraps the policy-gated client, forwards an explicit list of methods and
+    defines no ``__getattr__``. Until the trunk added this capability to that
+    list, the attribute was absent on every real run and this check refused --
+    correctly by its own rule and wrongly about the backend, which declares
+    it. The version in between asked the object the adapter kept
+    (``getattr(compute, "client", None)``); that answered for this one wrapper
+    and for nothing else, so the real class is the subject here rather than a
+    double shaped like it, and the last line below pins that nothing is asked
+    behind the object any more.
     """
+    from multivac_rsi.adapters import ComputeClientAdapter
     from multivac_rsi_evals_harness_support.leased_command import declared_out_of_band
 
     class Client:
+        def __init__(self, declared):
+            self.declared = declared
+
         def env_out_of_band(self):
-            return True
+            return self.declared
 
-    class Adapter:
-        def __init__(self, client):
-            self.client = client
-
-    assert declared_out_of_band(Adapter(Client())) is True
-    assert declared_out_of_band(Client()) is True
+    assert declared_out_of_band(ComputeClientAdapter(Client(True))) is True
+    assert declared_out_of_band(ComputeClientAdapter(Client(False))) is False
+    assert declared_out_of_band(Client(True)) is True
     assert declared_out_of_band(SimpleNamespace(env_out_of_band=True)) is True
     assert declared_out_of_band(SimpleNamespace(env_out_of_band=False)) is False
     assert declared_out_of_band(SimpleNamespace()) is None
-    assert declared_out_of_band(Adapter(SimpleNamespace())) is None
 
-    class Refusing:
+    # A native adapter has nothing behind it to ask, so the one step is the
+    # only step that could ever answer for it: silence is still None, and a
+    # declaration is now read.
+    class Native:
         def env_out_of_band(self):
-            return False
+            return True
 
-    assert declared_out_of_band(Adapter(Refusing())) is False
+    assert declared_out_of_band(Native()) is True
+    hidden = SimpleNamespace(client=SimpleNamespace(env_out_of_band=True))
+    assert declared_out_of_band(hidden) is None
 
 
 def test_the_capability_is_read_in_the_shape_the_real_client_has_it():
@@ -185,14 +194,14 @@ def test_the_capability_is_read_in_the_shape_the_real_client_has_it():
     assert "env_out_of_band" in Capabilities.__dataclass_fields__
     assert Capabilities.__dataclass_fields__["env_out_of_band"].default is False
 
-    # And the adapter the evaluation context carries, which is why the search
-    # above has a second step. When this stops being true -- when the adapter
-    # forwards the capability, which is where it belongs -- this assertion is
-    # the reminder to drop that step rather than leave it reaching into
-    # another module's attribute.
+    # And the adapter an evaluation context carries. The trunk forwards this
+    # capability now, which is what let the second step of that read go away.
+    # The adapter still defines no ``__getattr__``, so only the names it
+    # forwards exist on it: a capability it does not forward reads as silence
+    # rather than as a refusal the backend made, which is the failure mode
+    # this capability already went through once.
     from multivac_rsi.adapters import ComputeClientAdapter
 
-    assert not hasattr(ComputeClientAdapter, "env_out_of_band"), (
-        "the adapter now declares it: simplify declared_out_of_band to one step")
+    forwarded = inspect.getattr_static(ComputeClientAdapter, "env_out_of_band")
+    assert inspect.isfunction(forwarded), type(forwarded).__name__
     assert not hasattr(ComputeClientAdapter, "__getattr__")
-    assert "client" in inspect.signature(ComputeClientAdapter.__init__).parameters
