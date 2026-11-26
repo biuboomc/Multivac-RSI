@@ -2041,8 +2041,18 @@ class PolicyGateway:
         confirmed proves the unit is gone, and `release` leaves a lease that
         failed in FAILED rather than RELEASED, so "not RELEASED" refused exactly
         the case a replacement is for: the unit went away and the gateway failed
-        the lease (:func:`multivac_rsi.agent_cpu._mark_worker_lost`). An
-        unconfirmed release stays refused: that unit may still be running.
+        the lease (:func:`multivac_rsi.agent_cpu._mark_worker_lost`).
+
+        What this does **not** guarantee, so that the next reader does not rely
+        on it: a lease that reached RELEASED is taken as over whatever its
+        release reported. ``release`` records a non-GONE final state in
+        ``release_state`` and still moves the lease to RELEASED -- writing its
+        own ``release_unconfirmed`` note as it does -- so a unit the scheduler
+        still shows as running passes here. That predates this method (the
+        predicate it replaced, "not RELEASED", passed the same case) and
+        tightening it would change what a resumed run may bind, so it is listed
+        as its own change rather than altered in passing. In the terminal states
+        a replacement actually arrives in, an unconfirmed release is refused.
         """
         if live.rec.state is LeaseState.RELEASED:
             return True
