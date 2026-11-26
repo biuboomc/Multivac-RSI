@@ -27,6 +27,37 @@ class _PrivateEnvironment:
         return self.compute.exec(handle, argv, env={**dict(env or {}), **self.values}, timeout_s=timeout_s)
 
 
+def declared_out_of_band(compute):
+    """Whether this compute object's ``exec`` keeps its environment off the argv.
+
+    Three shapes, because the capability is declared in one place and read
+    through two wrappers:
+
+    * a method, which is what ``multivac_rsi.compute.client.ComputeClient`` has;
+    * a boolean, which is what the backend's ``Capabilities`` carries;
+    * absent, in which case the one object it may be hiding behind is asked --
+      the evaluation context carries the client wrapped in
+      ``multivac_rsi.adapters.ComputeClientAdapter``, which forwards ten
+      methods, has no ``__getattr__``, and does not forward this one.
+
+    Anything else is ``None``, and the caller refuses: a backend that cannot
+    say it keeps the environment out of the command line is one that may put a
+    credential in it. The first version of this read the attribute off the
+    context's compute object and compared it with ``True``; it therefore
+    refused every real evaluation, since no real evaluation has that attribute
+    there, and no test saw it because the fixtures carried the boolean.
+    """
+    for holder in (compute, getattr(compute, "client", None)):
+        if holder is None:
+            continue
+        declared = getattr(holder, "env_out_of_band", None)
+        if callable(declared):
+            declared = declared()
+        if declared is not None:
+            return declared is True
+    return None
+
+
 class LeasedCommand:
     def __init__(self, target, runtime_context, *, host, name, providers, transport,
                  authorize=None, credential_env=None):
@@ -70,9 +101,7 @@ class LeasedCommand:
             # no method is -- and so refused every backend, the declaring one
             # included. Nothing here was red because the fixture carried the
             # field; the timing pilot of 2026-11-26 is what measured it.
-            out_of_band = getattr(self.context.compute, "env_out_of_band", None)
-            if callable(out_of_band):
-                out_of_band = out_of_band()
+            out_of_band = declared_out_of_band(self.context.compute)
             if out_of_band is not True:
                 raise ValueError(
                     "this evaluation delivers credentials to the lease and this compute "

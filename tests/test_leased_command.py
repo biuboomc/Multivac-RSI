@@ -129,6 +129,40 @@ def test_a_backend_without_a_private_environment_is_refused_a_credential(tmp_pat
     assert calls == []
 
 
+def test_the_capability_is_found_through_the_adapter_that_hides_it(tmp_path):
+    """What a real evaluation context carries, which no fixture here did.
+
+    ``ComputeClientAdapter`` wraps the policy-gated client and forwards ten
+    methods; this capability is not one of them, and it defines no
+    ``__getattr__``. So on every real run the attribute was absent and the
+    check refused -- correctly by its own rule and wrongly about the backend,
+    which declares it. The shapes are asserted against the real classes below;
+    this is the behaviour.
+    """
+    from multivac_rsi_evals_harness_support.leased_command import declared_out_of_band
+
+    class Client:
+        def env_out_of_band(self):
+            return True
+
+    class Adapter:
+        def __init__(self, client):
+            self.client = client
+
+    assert declared_out_of_band(Adapter(Client())) is True
+    assert declared_out_of_band(Client()) is True
+    assert declared_out_of_band(SimpleNamespace(env_out_of_band=True)) is True
+    assert declared_out_of_band(SimpleNamespace(env_out_of_band=False)) is False
+    assert declared_out_of_band(SimpleNamespace()) is None
+    assert declared_out_of_band(Adapter(SimpleNamespace())) is None
+
+    class Refusing:
+        def env_out_of_band(self):
+            return False
+
+    assert declared_out_of_band(Adapter(Refusing())) is False
+
+
 def test_the_capability_is_read_in_the_shape_the_real_client_has_it():
     """The guard above was written against a fixture, and fixtures are not it.
 
@@ -150,3 +184,15 @@ def test_the_capability_is_read_in_the_shape_the_real_client_has_it():
     assert not isinstance(attribute, property)
     assert "env_out_of_band" in Capabilities.__dataclass_fields__
     assert Capabilities.__dataclass_fields__["env_out_of_band"].default is False
+
+    # And the adapter the evaluation context carries, which is why the search
+    # above has a second step. When this stops being true -- when the adapter
+    # forwards the capability, which is where it belongs -- this assertion is
+    # the reminder to drop that step rather than leave it reaching into
+    # another module's attribute.
+    from multivac_rsi.adapters import ComputeClientAdapter
+
+    assert not hasattr(ComputeClientAdapter, "env_out_of_band"), (
+        "the adapter now declares it: simplify declared_out_of_band to one step")
+    assert not hasattr(ComputeClientAdapter, "__getattr__")
+    assert "client" in inspect.signature(ComputeClientAdapter.__init__).parameters
