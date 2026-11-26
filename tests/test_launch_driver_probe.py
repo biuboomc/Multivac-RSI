@@ -284,6 +284,65 @@ def test_a_managed_driver_is_not_probed_before_the_run_deploys_it():
     assert "driver_service" in reading.reason and "managed-vllm" in reading.reason
 
 
+def test_an_evaluation_that_serves_its_own_target_is_not_probed():
+    """The target an evaluation serves per round has no endpoint before the round.
+
+    Measured, which is why this exists: ``smoke_accept_06`` was refused at
+    launch because the pre-flight sent a completion to
+    ``http://osworld-target.invalid/v1`` and the egress proxy answered 502 --
+    could_not_bill, and the launcher refuses on that. That endpoint is bound by
+    the evaluation when it leases a card and serves the target for a round, the
+    same way a ``driver_service`` endpoint is bound by the run, and
+    ``probe_driver`` already declines to dial a ``driver_service`` for exactly
+    that reason.
+    """
+    module = launcher()
+    with _Gateway(OUT_OF_QUOTA) as gateway:
+        config = {"agent": {"driver": {"kind": "openai_compatible", "base_url": gateway.base_url,
+                                       "model": "m", "api_protocol": "chat_completions",
+                                       "api_key_env": KEY_ENV}},
+                  "task_setup": {"options": {"evaluation": {"plugin": "osworld_harness", "options": {
+                      "serve": {"image": "an-image", "gpu": 1},
+                      "driver": {"kind": "local_serve",
+                                 "base_url": "http://osworld-target.invalid/v1",
+                                 "model": "osworld-target", "api_protocol": "chat_completions"}}}}}}
+        readings = module.probe_drivers(config, {KEY_ENV: PROBE_KEY})
+        dialled = " ".join(str(body) for body in gateway.sent)
+    by_place = {reading["at"]: reading for reading in readings}
+    served = by_place["task_setup.options.evaluation.options.driver"]
+    assert served["outcome"] == "not_probed" and served["billed"] is False
+    assert "serves its own target" in served["reason"]
+    # The point of the test, not a detail of it: nothing was sent there.
+    assert "osworld-target" not in dialled, dialled
+    # And the run's own driver is still probed, so this skips one site and not the pass.
+    assert by_place["agent.driver"]["outcome"] != "not_probed"
+
+
+def test_the_trails_it_skips_are_spelled_the_way_driver_sites_spells_them():
+    """Two walkers over one document: a skip that misspells a trail skips nothing.
+
+    ``served_per_round_sites`` returns trails and the probe loop matches them
+    against ``driver_sites``, so the two spellings have to agree -- including
+    through a list index and through an inlined lower configuration, which is
+    how a layered run's own lower evaluation appears once the launcher has
+    bound it.
+    """
+    module = launcher()
+    inner = {"serve": {"gpu": 1},
+             "driver": {"kind": "local_serve", "base_url": "http://x.invalid/v1", "model": "t"}}
+    config = {"task_setup": {"options": {"evaluation": {"options": {
+        "base_config": {"task_setup": {"options": {"evaluation": {"options": inner}}}},
+        "base_patch": [{"task_setup": {"options": {"evaluation": {"options": dict(inner)}}}}]}}}}}
+    skipped = module.served_per_round_sites(config)
+    named = [where for where, _ in module.driver_sites(config)]
+    assert skipped, "nothing recognised as served per round"
+    assert set(skipped) <= set(named), (
+        "these trails match no driver site, so matching them skips nothing: %r"
+        % sorted(set(skipped) - set(named)))
+    assert any("base_config" in where for where in skipped)
+    assert any("base_patch[0]" in where for where in skipped)
+
+
 def test_a_self_iteration_driver_is_probed_at_the_generation_it_resolves(tmp_path):
     """``{self_driver_base_url}``/``{self_driver_model}`` are bound by the run, not the launcher.
 

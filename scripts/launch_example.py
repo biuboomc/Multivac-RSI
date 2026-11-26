@@ -927,6 +927,42 @@ def _service_identity(spec) -> tuple:
 LOWER_RUN_TRAIL = "task_setup.options.evaluation.options<lower run>.agent.driver"
 
 
+def served_per_round_sites(value, trail: str = "") -> list[str]:
+    """Trails of ``driver`` sections whose endpoint exists only while a round runs.
+
+    The same fact a managed Driver has, one level in: an evaluation that
+    configures ``serve`` starts the target model itself, on a lease of its own,
+    for the duration of a round, and binds the endpoint then
+    (``target_serving.served_target``). The ``driver`` beside that ``serve``
+    therefore names a placeholder -- ``http://osworld-target.invalid/v1`` in the
+    OSWorld examples, the same ``*.invalid`` convention
+    ``http://managed-driver.invalid/v1`` uses.
+
+    ``probe_driver`` already declines to dial a run's own ``driver_service`` for
+    exactly this reason. This is that reasoning carried to the other place a
+    model service is started by the platform rather than named by the operator.
+    Measured on ``smoke_accept_06_osworld_layer2_harness_qwen27b_dsh`` as bound
+    for launch: it has three driver sites, this returns the one of them that is
+    served per round, and that one is precisely the site whose 502 refused the
+    launch.
+
+    A trail, not a section, because what the probe loop needs is to recognise a
+    site it is about to dial; the trails are spelled exactly as
+    :func:`driver_sites` spells them, and a test holds the two together.
+    """
+    found: list[str] = []
+    if isinstance(value, dict):
+        if value.get("serve") and isinstance(value.get("driver"), dict) and value["driver"]:
+            found.append(f"{trail}.driver" if trail else "driver")
+        for key, item in value.items():
+            here = f"{trail}.{key}" if trail else str(key)
+            found.extend(served_per_round_sites(item, here))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(served_per_round_sites(item, f"{trail}[{index}]"))
+    return found
+
+
 def lower_run_sites(config: dict) -> list[tuple[str, dict]]:
     """The driver of a layered run's lower Agent, as the layer will build it.
 
@@ -1029,8 +1065,21 @@ def probe_drivers(config: dict, env: dict, config_dir: Path | None = None) -> li
     # The lower run last: it is not in the file, and a service it shares with
     # a section that is becomes that section's ``also_at`` rather than the
     # other way round.
+    # An evaluation that serves its own target has no endpoint to dial either:
+    # same fact as a managed Driver, one level in, and the reading says so
+    # rather than the launch being refused over a placeholder.
+    served_per_round = set(served_per_round_sites(config))
     for where, declared in [*driver_sites(config), *lower_run_sites(config)]:
         if where == "agent.driver":
+            continue
+        if where in served_per_round:
+            readings.append({"at": where,
+                             "api_protocol": str(declared.get("api_protocol") or ""),
+                             **DriverProbe(NOT_PROBED, model=str(declared.get("model") or ""),
+                                           reason="this evaluation serves its own target (serve); the"
+                                                  " endpoint exists only while a round runs, and the"
+                                                  " target's own readiness is checked on the lease that"
+                                                  " serves it").to_dict()})
             continue
         named = where.rsplit(".", 1)[-1]
         try:
