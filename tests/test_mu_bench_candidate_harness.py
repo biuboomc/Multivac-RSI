@@ -1613,3 +1613,117 @@ def test_the_overlay_runs_from_the_suffixless_path_too(tmp_path):
     import runpy
     overlay = staged_asset(tmp_path, "overlay")
     assert callable(runpy.run_path(str(overlay))["apply"])
+
+
+def test_a_failed_evaluation_carries_its_logs_out_of_the_lease(tmp_path):
+    """What mupilot-20261126h cost: an exit status and no reason.
+
+    The upstream command exited 1 after 21 minutes and what came back from the
+    lease was ``request.json`` and the runtime. ``stdout`` was empty, because
+    the command's output goes to a log file under the worker's run directory,
+    and nothing under that directory is collected unless the evaluation
+    produces a receipt. Two hours of waiting for a card bought nothing that
+    says why.
+
+    So the failure reads those tails itself. Scrubbed by value: a log that
+    echoes a service URL with a key in it would otherwise write that key into
+    a file on shared storage, which is what this evaluation's isolation is
+    for.
+    """
+    runner = module("runner")
+    run_dir = tmp_path / "output"
+    (run_dir / "native" / "tool_free").mkdir(parents=True)
+    secret = "sk-" + "s" * 40
+    (run_dir / "tool_free.episodes.log").write_text(
+        "case 1 ok\nTraceback: it broke\nAuthorization: Bearer %s\n" % secret, encoding="utf-8")
+    (run_dir / "native" / "tool_free" / "server.log").write_text("x" * 9000, encoding="utf-8")
+
+    secrets = runner.secret_values({"TEXT_API_KEY": secret}, gateway_key="gw-" + "g" * 30)
+    report = runner.lease_log_tails(run_dir, secrets, limit=6000)
+
+    assert "tool_free.episodes.log" in report and "server.log" in report
+    assert "Traceback: it broke" in report
+    # The secret is gone, by value, and the reader is told it was there.
+    assert secret not in report and "<redacted:TEXT_API_KEY>" in report
+    # Bounded: the 9000-byte log contributes its last 6000 bytes and says so.
+    assert "(9000 bytes, last 6000)" in report and report.count("x" * 6000) == 1
+    assert "x" * 6001 not in report
+
+    # A log the lease cannot read is reported, not raised: this runs inside the
+    # handler of another failure, and a second exception there would replace
+    # the first one with its own.
+    (run_dir / "a-directory.log").mkdir()
+    assert "a-directory.log unreadable" in runner.lease_log_tails(run_dir, secrets)
+
+    empty = tmp_path / "nothing"
+    empty.mkdir()
+    assert "wrote no logs" in runner.lease_log_tails(empty, secrets)
+
+    # And the measurement this configuration is for, which the same failure
+    # also takes with it: the spans and how many cases finished.
+    (run_dir / "phases.jsonl").write_text(
+        '{"phase": "copy_upstream", "seconds": 61.2}\n'
+        '{"phase": "episodes:tool_free", "seconds": 1180.4}\n', encoding="utf-8")
+    (run_dir / "episodes" / "family_coordination_04").mkdir(parents=True)
+    (run_dir / "episodes" / "meeting_03_quote_not_vote").mkdir(parents=True)
+    work = runner.lease_work_so_far(run_dir)
+    assert "episodes:tool_free" in work and "1180.4" in work
+    assert "episodes finished: 2" in work and "meeting_03_quote_not_vote" in work
+    assert "no spans and no episodes" in runner.lease_work_so_far(empty)
+
+
+def test_the_values_to_scrub_come_from_the_environment_and_not_a_list(tmp_path):
+    """Enumerated at the producer, which is the environment the services get.
+
+    That environment is ``dict(os.environ, ...)``, so a token added to it
+    later is scrubbed without anybody remembering to add it here -- the
+    mistake this package has already made twice with lists of paths.
+    """
+    runner = module("runner")
+    env = {"TEXT_API_KEY": "k" * 20, "MULTIVAC_GATEWAY_TOKEN": "t" * 20,
+           "ASR_API_KEY": "a" * 20, "SOME_PASSWORD": "p" * 20,
+           "TEXT_BASE_URL": "http://service.example/v1", "PATH": "/usr/bin:/bin",
+           "MUBENCH_GATEWAY_KEY": "short", "MULTIVAC_EVAL_TEXT_MODEL": "a-model",
+           "WORKERS": 4}
+    picked = runner.secret_values(env, native_key="n" * 20, gateway_key="")
+
+    assert set(picked) == {"TEXT_API_KEY", "MULTIVAC_GATEWAY_TOKEN", "ASR_API_KEY",
+                           "SOME_PASSWORD", "native_key"}, sorted(picked)
+    # Not by pattern on the value: the URL and the model name stay, and a
+    # value too short to be a credential is not worth scrubbing a log for.
+    assert "TEXT_BASE_URL" not in picked and "MUBENCH_GATEWAY_KEY" not in picked
+    # A minted key that is empty is not a value to replace: every occurrence
+    # of "" is every position in the string.
+    assert "gateway_key" not in picked
+    assert picked["native_key"] == "n" * 20
+    # And a non-string in the environment does not take the scrub down with it.
+    assert "WORKERS" not in picked
+
+
+def test_the_upstream_failure_is_the_one_that_reads_the_logs():
+    """Read off the syntax, because nothing runs this outside an evaluation lease.
+
+    The log tails are useful only where they are attached to the failure that
+    destroys them, so this pins that the upstream command's own
+    ``subprocess.run`` is inside a handler that raises with them -- not that
+    the function exists somewhere in the module.
+    """
+    tree = ast.parse((PACKAGE / "adapters/runner.py").read_text(encoding="utf-8"))
+    evaluate = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "evaluate")
+    # By the handler and not by the body: ``evaluate`` wraps the whole services
+    # block in a try/finally that removes the credentials directory, and that
+    # one contains this call too -- asking "which try holds a subprocess.run"
+    # matched both and passed on the pair.
+    guarded = [node for node in ast.walk(evaluate) if isinstance(node, ast.Try)
+               and any("lease_log_tails" in ast.unparse(handler) for handler in node.handlers)]
+    assert len(guarded) == 1, len(guarded)
+    body = "".join(ast.unparse(item) for item in guarded[0].body)
+    assert "subprocess.run" in body and "check=True" in body, body[:200]
+    handler = "".join(ast.unparse(item) for item in guarded[0].handlers)
+    assert "secret_values" in handler, handler[:200]
+    assert "lease_work_so_far" in handler, handler[:200]
+    assert "raise RuntimeError" in handler and "from failure" in handler, handler[:200]
+    # Both ways the command can end badly. A timeout that printed the reason
+    # into the log and then lost it is the same loss as an exit status.
+    assert "CalledProcessError" in handler and "TimeoutExpired" in handler, handler[:200]

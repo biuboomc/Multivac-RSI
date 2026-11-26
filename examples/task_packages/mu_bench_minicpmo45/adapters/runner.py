@@ -66,6 +66,84 @@ def phase(run_dir, name):
             stream.write(line + "\n")
 
 
+def secret_values(env, **minted):
+    """Every value this lease holds that must not reach a log tail.
+
+    Enumerated at the producer -- the environment the services are given,
+    which is ``dict(os.environ, ...)`` -- rather than from a list of the names
+    somebody remembered: a token added to that environment later is covered
+    here without anybody noticing it has to be. The two keys this evaluation
+    mints for its own services are passed in, because they exist only in
+    memory and in files it chmods to 0600.
+    """
+    out = {}
+    for name, value in env.items():
+        if not isinstance(value, str) or len(value) < 8:
+            continue
+        if any(word in name.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD")):
+            out[name] = value
+    out.update({name: value for name, value in minted.items() if value})
+    return out
+
+
+def lease_work_so_far(run_dir, limit=4000):
+    """The spans and the episodes this evaluation finished before it failed.
+
+    The same loss as the logs, and the measurement this configuration exists
+    to take: ``phases.jsonl`` says how long the copy, the hydration and each
+    subset's episodes took, and the episodes directory says how many cases
+    actually finished. Both are under the worker's run directory, so both go
+    with the lease when there is no receipt. A failed round still answers
+    "how long does a case take" if the failure carries them.
+
+    No scrubbing here, unlike the log tails: these two are written by this
+    module -- a phase name and a case id -- and neither has ever held a value
+    from the environment.
+    """
+    parts = []
+    phases = Path(run_dir) / "phases.jsonl"
+    if phases.is_file():
+        text = phases.read_text(encoding="utf-8", errors="replace")
+        parts.append("--- phases.jsonl (last %d chars) ---\n%s" % (limit, text[-limit:]))
+    episodes = Path(run_dir) / "episodes"
+    if episodes.is_dir():
+        finished = sorted(entry.name for entry in episodes.iterdir())
+        parts.append("--- episodes finished: %d ---\n%s"
+                     % (len(finished), "\n".join(finished[:40])))
+    return "\n".join(parts) or "(no spans and no episodes were written)"
+
+
+def lease_log_tails(run_dir, secrets, limit=6000):
+    """The tails of the logs this evaluation wrote, scrubbed, for its failure.
+
+    Nothing the worker writes under its own run directory leaves the lease
+    unless the evaluation produces a receipt. Measured on mupilot-20261126h:
+    the upstream command exited 1 after 21 minutes, and what came back was
+    ``request.json`` and the runtime -- ``stdout`` was empty, because the
+    command's output goes to a log file in the run directory, and that file
+    went with the lease. Two hours of waiting for a card bought an exit status
+    and no reason.
+
+    So the failure carries the tails itself. Scrubbed by value, not by
+    pattern: a log that echoes a service URL with a key in it would otherwise
+    put that key in a file on shared storage, which is the one thing this
+    evaluation's own isolation exists to prevent.
+    """
+    parts = []
+    for path in sorted(Path(run_dir).glob("**/*.log")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as unreadable:
+            parts.append("--- %s unreadable: %s ---" % (path.name, unreadable.strerror))
+            continue
+        tail = text[-limit:]
+        parts.append("--- %s (%d bytes, last %d) ---\n%s" % (path.name, len(text), len(tail), tail))
+    report = "\n".join(parts) or "(this evaluation wrote no logs before it failed)"
+    for name, value in secrets.items():
+        report = report.replace(value, "<redacted:%s>" % name)
+    return report
+
+
 def gate_subset(cases, limit):
     """The first ``limit`` cases of each subset, spread over the domains.
 
@@ -730,8 +808,21 @@ def evaluate(candidate, target, run_dir):
                         command.extend(["--case", case["id"]])
                     with (run_dir / (subset + ".episodes.log")).open("wb") as log, \
                             phase(run_dir, "episodes:" + subset):
-                        subprocess.run(command, cwd=source, env=native_env, stdout=log, stderr=subprocess.STDOUT,
-                                       check=True, timeout=target["evaluator_runtime"]["timeout_s"])
+                        try:
+                            subprocess.run(command, cwd=source, env=native_env, stdout=log, stderr=subprocess.STDOUT,
+                                           check=True, timeout=target["evaluator_runtime"]["timeout_s"])
+                        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as failure:
+                            log.flush()
+                            raise RuntimeError(
+                                "upstream mu-Bench %s failed on subset %s, and nothing this "
+                                "evaluation wrote leaves the lease once it fails, so its spans "
+                                "and its logs follow:\n%s\n%s"
+                                % (type(failure).__name__, subset,
+                                   lease_work_so_far(run_dir),
+                                   lease_log_tails(run_dir, secret_values(native_env,
+                                                                          native_key=native_key,
+                                                                          gateway_key=gateway_key)))
+                            ) from failure
         spec = importlib.util.spec_from_file_location("mu_metrics", source / "mubench/metrics.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
