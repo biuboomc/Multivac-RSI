@@ -1742,6 +1742,7 @@ def test_the_upstream_failure_is_the_one_that_reads_the_logs():
     handler = "".join(ast.unparse(item) for item in guarded[0].handlers)
     assert "secret_values" in handler, handler[:200]
     assert "lease_work_so_far" in handler, handler[:200]
+    assert "lease_failure_causes" in handler, handler[:200]
     assert "raise RuntimeError" in handler and "from failure" in handler, handler[:200]
     # Both ways the command can end badly. A timeout that printed the reason
     # into the log and then lost it is the same loss as an exit status.
@@ -1883,6 +1884,49 @@ def test_the_run_root_marker_is_the_platforms_own_name():
     assert "from multivac_rsi.run_takeover import OWNER_FILE" in source
 
 
+def test_a_failed_lease_names_why_its_cases_failed(tmp_path):
+    """Measured on mupilot-20261126j, where the tail said every case failed and nothing else.
+
+    What survived the platform's 1000-character cut was six consecutive
+    ``{"case_id": ..., "status": "technical_error", "error_type":
+    "RuntimeError"}`` lines and a healthy model service. The per-case record
+    carries the class of the error and never its message, and the log's last
+    lines are per-case records, so the tail alone cannot say what failed.
+    """
+    runner = module("runner")
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "tool_free.episodes.log").write_text("\n".join(
+        ['{"case_id": "a__g-large", "status": "technical_error", "error_type": "RuntimeError"}',
+         '{"case_id": "b__g-large", "status": "technical_error", "error_type": "RuntimeError"}',
+         '{"case_id": "c__g-large", "status": "ok"}',
+         'Traceback (most recent call last):',
+         'RuntimeError: speech synthesis refused the request: token sup3rsecretvalue',
+         '{"case_id": "d__g-large", "status": "technical_error", "error_type": "RuntimeError"}']
+    ) + "\n", encoding="utf-8")
+    (run / "tool_augmented.episodes.log").write_text(
+        'urllib.error.HTTPError: HTTP Error 502: Bad Gateway\n', encoding="utf-8")
+    text = runner.lease_failure_causes(run, ["sup3rsecretvalue"])
+    # Counted over the whole log, not read off its last lines.
+    assert "3 technical_error/RuntimeError" in text, text
+    assert "1 ok" in text, text
+    # The newest distinct cause first, because the bound cuts the end: the
+    # line that names the class and the message, not the traceback header
+    # above it, which names nothing and would take one of the three slots.
+    assert text.index("speech synthesis") < text.index("502"), text
+    assert "most recent call last" not in text, text
+    assert "sup3rsecretvalue" not in text and "[scrubbed]" in text, text
+    # A per-case record is never offered as a cause: it has no message in it.
+    assert "case_id" not in text, text
+    assert len(text) <= 400, len(text)
+
+
+def test_a_lease_with_no_episode_log_says_so_rather_than_nothing(tmp_path):
+    """An empty string here would read as "the logs named no error", which is a claim."""
+    runner = module("runner")
+    assert "no episode log named a cause" in runner.lease_failure_causes(tmp_path, [])
+
+
 def test_the_failure_ends_with_the_record_the_platform_keeps():
     """Order, because only the last 1000 characters of this survive.
 
@@ -1900,6 +1944,12 @@ def test_the_failure_ends_with_the_record_the_platform_keeps():
     assert len(guarded) == 1
     raised = next(node for node in ast.walk(guarded[0]) if isinstance(node, ast.Raise))
     text = ast.unparse(raised)
-    assert text.index("lease_log_tails") < text.index("lease_work_so_far"), text
-    # Both halves of the one message get the same scrub list.
-    assert text.count("scrub") == 2, text
+    assert text.index("lease_log_tails") < text.index("lease_failure_causes") < \
+        text.index("lease_work_so_far"), text
+    # The two bounded parts are the ones that must survive: what named the
+    # failure (400) and the record (300) together fit inside the 1000, so what
+    # the cut takes is the end of the log tail.
+    assert all(part in text for part in ("lease_log_tails", "lease_failure_causes",
+                                         "lease_work_so_far")), text
+    # Every part of the one message gets the same scrub list.
+    assert text.count("scrub") == 3, text

@@ -133,6 +133,63 @@ def lease_work_so_far(run_dir, secrets, limit=300):
     return report
 
 
+def lease_failure_causes(run_dir, secrets, limit=400):
+    """What names why the cases failed, counted and deduplicated, for the message.
+
+    Measured on ``mupilot-20261126j``: upstream exited 1, and what survived the
+    platform's 1000-character tail was the end of the episode log -- six
+    consecutive lines of ``{"case_id": ..., "status": "technical_error",
+    "error_type": "RuntimeError"}`` and a healthy model service. The per-case
+    line carries the class of the error and never its message, so the tail said
+    that every case failed and nothing about what failed. ``mupilot-20261126h``
+    had already failed the same way at almost the same second (1269 s against
+    1282 s), with no evidence at all.
+
+    So this reads the same logs for two things the tail cannot be relied on to
+    hold: how many cases ended in each ``status``/``error_type`` pair, counted
+    over the whole log rather than its last lines, and the distinct lines that
+    are not a per-case record and do name an error -- a traceback's last line,
+    a refusal, a transport failure. The newest distinct ones come first,
+    because the bound cuts the end.
+    """
+    pairs, causes = {}, []
+    for log in sorted(Path(run_dir).glob("*.episodes.log")):
+        try:
+            text = log.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            causes.append("%s unreadable: %s" % (log.name, type(error).__name__))
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("{"):
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("status"):
+                    key = str(row["status"])
+                    if row.get("error_type"):
+                        key += "/" + str(row["error_type"])
+                    pairs[key] = pairs.get(key, 0) + 1
+                continue
+            if not re.search(r"Error|Exception|refus|timed out|HTTP", line):
+                # A traceback's header names nothing and would take one of the
+                # three slots from the line below it, which names the class and
+                # the message.
+                continue
+            if line not in causes:
+                causes.append(line)
+    out = ["cases: " + ", ".join("%d %s" % (count, key) for key, count in
+                                sorted(pairs.items(), key=lambda item: -item[1]))] if pairs else []
+    out += ["causes: " + " | ".join(line[:160] for line in reversed(causes[-3:]))] if causes else []
+    text = "\n".join(out) or "no episode log named a cause"
+    for value in secrets:
+        text = text.replace(value, "[scrubbed]")
+    return text[:limit]
+
+
 def lease_log_tails(run_dir, secrets, limit=6000):
     """The tails of the logs this evaluation wrote, scrubbed, for its failure.
 
@@ -935,10 +992,11 @@ def evaluate(candidate, target, run_dir):
                             # message.
                             raise RuntimeError(
                                 "upstream mu-Bench %s failed on subset %s, and nothing this "
-                                "evaluation wrote leaves the lease once it fails, so its logs "
-                                "and then its records follow:\n%s\n%s"
+                                "evaluation wrote leaves the lease once it fails, so its logs, "
+                                "then what named the failure, then its records follow:\n%s\n%s\n%s"
                                 % (type(failure).__name__, subset,
                                    lease_log_tails(run_dir, scrub),
+                                   lease_failure_causes(run_dir, scrub),
                                    lease_work_so_far(run_dir, scrub))
                             ) from failure
         spec = importlib.util.spec_from_file_location("mu_metrics", source / "mubench/metrics.py")
