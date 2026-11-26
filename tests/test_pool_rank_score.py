@@ -308,6 +308,44 @@ def test_a_vector_at_the_wrong_precision_is_refused_not_rounded():
                        pool=(expand_rle(WORSE_WORST),))
 
 
+#: What ``MINE`` expands to: 3 + 1 + 2.
+MINE_LENGTH = 6
+
+
+def test_a_vector_that_declares_its_length_is_scored_when_it_matches():
+    """The control arm. Without it the three refusals below would also pass
+    against a check that refused every declared length."""
+    assert instance_score(_solution(MINE, saturations_length=MINE_LENGTH), 0.737021, POOL_METRIC,
+                          pool=(expand_rle(WORSE_WORST),)) == 30.0
+
+
+def test_a_vector_with_no_declared_length_is_scored_as_before():
+    """Sources whose checker does not report one keep working: the field is
+    read when present, not required."""
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC,
+                          pool=(expand_rle(WORSE_WORST),)) == 30.0
+
+
+@pytest.mark.parametrize('declared', [MINE_LENGTH - 1, MINE_LENGTH + 1])
+def test_a_vector_that_disagrees_with_its_declared_length_is_refused(declared):
+    """A truncated encoding expands cleanly and then wins or loses a
+    lexicographic comparison on the wrong key, which nothing downstream can
+    tell from a genuine result. The declared length is the only place it can
+    be caught, and only if it is compared against."""
+    with pytest.raises(SolverCheckerError):
+        instance_score(_solution(MINE, saturations_length=declared), 0.737021, POOL_METRIC,
+                       pool=(expand_rle(WORSE_WORST),))
+
+
+@pytest.mark.parametrize('declared', [-1, 6.0, True, "6"])
+def test_a_declared_length_that_is_not_a_count_is_refused(declared):
+    """Including ``True``, which equals 1 in a comparison and would silently
+    accept any single-entry vector."""
+    with pytest.raises(SolverCheckerError):
+        instance_score(_solution(MINE, saturations_length=declared), 0.737021, POOL_METRIC,
+                       pool=(expand_rle(WORSE_WORST),))
+
+
 def test_the_metric_must_say_which_precision_it_reads():
     without = {k: v for k, v in POOL_METRIC.items() if k != "decimal_places"}
     with pytest.raises(SolverCheckerError):

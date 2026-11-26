@@ -441,7 +441,20 @@ def _vector_at(result, metric) -> tuple[float, ...]:
             "this solution's vector declares %r decimal places and the metric declares %r; the"
             " values at the rule's precision cannot be derived from a longer output, so the checker"
             " has to be asked for that precision" % (got, want))
-    return expand_rle(result["saturations_rle"])
+    vector = expand_rle(result["saturations_rle"])
+    # A declared length is checked, not carried. An encoding that lost entries
+    # expands cleanly and then loses or wins a lexicographic comparison on the
+    # wrong key, which no later measurement can distinguish from a genuine
+    # result. Absent on sources whose checker does not report it.
+    declared = result.get("saturations_length")
+    if declared is not None:
+        if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+            raise SolverCheckerError("saturations_length must be a non-negative integer")
+        if len(vector) != declared:
+            raise SolverCheckerError(
+                "the load vector expands to " + str(len(vector)) + " entries but declares "
+                + str(declared))
+    return vector
 
 
 def _points_cap(metric) -> int:
