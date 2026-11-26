@@ -2122,7 +2122,7 @@ class ConfiguredTaskSetup:
             final.close()
             return {"ok": False, "reason": "fixed final protocol cannot pair its arms",
                     "error": str(error), **annotations}
-        metrics, same_candidate_as, rounds, validity = {}, {}, {}, {}
+        metrics, same_candidate_as, rounds, validity, outcomes = {}, {}, {}, {}, {}
         try:
             # Repeat-major: repeat 1 measures the reference and then the
             # candidate, repeat 2 does it again, and so on. Label-major would
@@ -2161,6 +2161,12 @@ class ConfiguredTaskSetup:
                                                        for key, rows in rounds.items()}
                     return {**failure, **annotations}
                 rounds.setdefault(label, []).append(dict(answer["metrics"]))
+                if answer.get("outcomes"):
+                    # One entry per measurement, not a sum over the repeats:
+                    # what promotion shows beside a gain is how many units each
+                    # arm scored, and a repeat that scored fewer is exactly what
+                    # a sum would hide.
+                    outcomes.setdefault(label, []).append(dict(answer["outcomes"]))
                 verdict = receipt_round_validity(answer)
                 if verdict is not None:
                     if not verdict["valid"] and repeats != 1:
@@ -2194,6 +2200,7 @@ class ConfiguredTaskSetup:
                    if repeats != 1 else {}),
                 **({"same_candidate_as": same_candidate_as} if same_candidate_as else {}),
                 **({"round_validity": validity} if validity else {}),
+                **({"round_outcomes": outcomes} if outcomes else {}),
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
 

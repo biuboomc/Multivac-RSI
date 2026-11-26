@@ -907,6 +907,12 @@ def promote(host, section: Mapping, state: Mapping, finalization: Mapping, selec
                        "round_valid": False, "invalid_reason": text, "reason": text})
     else:
         record["selected_attempt_id"] = finalization.get("selected_attempt_id")
+        # Beside whatever this mode decides: the denominators the decision's
+        # numbers were measured over. Written for every mode, because a
+        # promotion that reads no metric is still a result somebody compares.
+        arm_outcomes = _arm_outcomes(finalization, policy.get("reference"))
+        if arm_outcomes:
+            record["outcomes"] = arm_outcomes
         exceeded, broken = None, []
         if "metric" in policy:
             metrics = finalization.get("metrics") or {}
@@ -1096,6 +1102,35 @@ def _invalid_final_arms(finalization: Mapping, policy: Mapping) -> list:
     arms = ["selected"] + ([policy["reference"]] if policy.get("reference") else [])
     return [(arm, verdicts[arm]) for arm in arms
             if isinstance(verdicts.get(arm), Mapping) and verdicts[arm].get("valid") is False]
+
+
+def _arm_outcomes(finalization: Mapping, reference) -> dict:
+    """Each compared arm's per-class counts, side by side.
+
+    The two numbers a gain is computed from can be measured over different
+    numbers of units, and the record used to say so nowhere: in the acceptance
+    runs #9, #10 and #13 the reference arm scored 7 of its 8 instances where
+    the selected arm scored 8 of 8, so the gain was a difference between a mean
+    over eight units and a mean over seven -- readable only by opening both
+    receipts. One entry per measurement of the arm, because ``final.repeats``
+    measures a label more than once and a sum over the repeats would hide a
+    repeat that scored fewer units than the others.
+
+    Empty when the final protocol reported no counts (an evaluation that
+    classifies nothing), which is the shape every run before 2026-11-26 has.
+    """
+    rows = finalization.get("round_outcomes") or {}
+    arms = ("selected", *((reference,) if reference else ()))
+    out = {}
+    for arm in arms:
+        entries = rows.get(arm)
+        if not isinstance(entries, list):
+            continue
+        counted = [{"items": entry.get("items"), "counts": dict(entry.get("counts") or {})}
+                   for entry in entries if isinstance(entry, Mapping)]
+        if counted:
+            out[arm] = counted
+    return out
 
 
 def _pair(metrics: Mapping, name: str, reference: str, *, kind: str = "promotion metric"):
