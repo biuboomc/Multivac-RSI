@@ -1015,7 +1015,14 @@ class WildClawOpenClawRunner:
         optional secret is unset, even though task agents can still use their
         browser or direct network tools.  An operator may supply
         ``BRAVE_API_KEY`` through ``ambient_env_names``; otherwise the Host
-        disables just this optional tool before the gateway starts.
+        disables just this optional tool before anything loads the config --
+        including ``openclaw models set``, which is why this runs before
+        :meth:`_inject_models`.
+
+        Any unresolvable ``apiKey`` counts, not only the literal
+        ``${BRAVE_API_KEY}``: an absent or differently written placeholder
+        refuses the same way. A literal key baked into the image is left as
+        it is, and a config with nothing to disable is not rewritten.
         """
         if os.environ.get("BRAVE_API_KEY"):
             return
@@ -1027,10 +1034,14 @@ class WildClawOpenClawRunner:
             "except Exception:\n"
             "    config = {}\n"
             "search = config.get('tools', {}).get('web', {}).get('search')\n"
-            "if isinstance(search, dict) and search.get('apiKey') == '${BRAVE_API_KEY}':\n"
+            "key = search.get('apiKey') if isinstance(search, dict) else None\n"
+            "# Reached only when the operator supplied no BRAVE_API_KEY, so any\n"
+            "# placeholder is unresolvable and an absent key is unusable. A literal\n"
+            "# key baked into the image is left alone.\n"
+            "if isinstance(search, dict) and (not isinstance(key, str) or not key or '${' in key):\n"
             "    search.clear()\n"
             "    search['enabled'] = False\n"
-            "path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')\n"
+            "    path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')\n"
         )
         self._exec(name, ["python3", "-c", script], timeout_s=30, secrets=secrets)
 
@@ -1245,8 +1256,13 @@ class WildClawOpenClawRunner:
                     self._copy_to(target, candidate, "/root", secrets=secrets)
                     self._install_skills(target, task, secrets=secrets)
                     self._put_text(target, _TASK_ENV_PATH, task_env, secrets=secrets)
-                    self._inject_models(target, target_proxy, secrets=secrets)
+                    # Before _inject_models: that method ends with two openclaw CLI
+                    # calls, and loading the config is what refuses when the image's
+                    # optional ${BRAVE_API_KEY} is unresolved -- so the mitigation has
+                    # to have run by then. Two of the eighteen gate cells of
+                    # acc15s-wcw-1125a died at exit 255 on exactly that ordering.
                     self._configure_optional_web_search(target, secrets=secrets)
+                    self._inject_models(target, target_proxy, secrets=secrets)
                     self._configure_model_timeout(target, self._effective_model_timeout_s(task), secrets=secrets)
                     self._start_file_relay(target, proxy, task, secrets=secrets)
                     self._run_warmup(target, task, secrets=secrets)

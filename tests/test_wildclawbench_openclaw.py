@@ -1071,6 +1071,64 @@ def test_without_a_judge_endpoint_the_checker_shares_the_agents_as_before(tmp_pa
         runner.evaluate(_workspace(tmp_path / "candidate2"), [task], agent, evidence_dir=tmp_path / "e2", judge=tcp)
 
 
+def test_the_optional_brave_tool_is_disabled_before_any_openclaw_cli_call(tmp_path):
+    """The mitigation has to run before anything loads OpenClaw's config.
+
+    ``_inject_models`` ends with ``openclaw models set`` and
+    ``openclaw config set``, and loading the config is what refuses an
+    unresolved ``${BRAVE_API_KEY}``. Two of the eighteen gate cells of
+    ``acc15s-wcw-1125a`` died at exit 255 on that order -- 64 s and 75 s in,
+    before any agent work -- while the mitigation sat one line too late. The
+    order is a property of the run, so it is pinned here rather than left to
+    whoever next reads the call site.
+    """
+    module = _runner_module()
+    runner, task, _ = _routing_runner(tmp_path, module)
+    order = []
+    runner._configure_optional_web_search = lambda name, *, secrets: order.append("web-search")
+    runner._inject_models = lambda name, proxy, *, secrets: order.append("inject-models")
+    agent = module.ProxyEndpoint("http://127.0.0.1:18790/v1", "agent-scope-key", "glm-5.3-flash", "agent-scope",
+                                 transport="shared_file", bridge_root="/bridges/agent")
+    runner.evaluate(_workspace(tmp_path / "candidate"), [task], agent, evidence_dir=tmp_path / "evidence")
+    assert order == ["web-search", "inject-models"]
+
+
+def test_the_brave_mitigation_disables_any_unresolvable_key_and_keeps_a_real_one(tmp_path, monkeypatch):
+    """What counts as unresolvable, measured by running the script it sends.
+
+    The earlier test asserts the script *says* ``enabled = False``; this one
+    runs it. The mitigation used to match only the exact literal
+    ``${BRAVE_API_KEY}``, so a config writing that placeholder any other way
+    reached ``openclaw`` unchanged and refused the whole unit. A literal key an
+    image carries is not this evaluator's to remove, and a config with nothing
+    to disable is not rewritten at all.
+    """
+    module = _runner_module()
+    source, _ = _source(tmp_path)
+    containers, calls = _containers()
+    runner = module.WildClawOpenClawRunner(
+        module.RunnerSettings(image="wildclaw@sha256:" + "6" * 64, proxy_advertise_host="h"),
+        source_root=source, containers=containers)
+    monkeypatch.delenv("BRAVE_API_KEY", raising=False)
+    runner._configure_optional_web_search("container-1", secrets=())
+    script = calls[0][1]["argv"][-1]
+    assert module._OPENCLAW_CONFIG_PATH in script
+
+    def run(config):
+        path = tmp_path / "openclaw.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        exec(compile(script.replace(module._OPENCLAW_CONFIG_PATH, str(path)), "<mitigation>", "exec"), {})
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    for key in ("${BRAVE_API_KEY}", "${BRAVE_API_KEY:-}", "${BRAVE_KEY}", "", None):
+        after = run({"tools": {"web": {"search": {"apiKey": key, "enabled": True}}},
+                     "models": {"left": "alone"}})
+        assert after["tools"]["web"]["search"] == {"enabled": False}, key
+        assert after["models"] == {"left": "alone"}, key
+    carried = {"tools": {"web": {"search": {"apiKey": "a-real-key", "enabled": True}}}}
+    assert run(carried) == carried
+
+
 def _judge_options():
     return {"max_output_tokens": 4096, "fill_output_tokens": 1024, "accept_output_alias": True,
             "admit_response_format": True}
