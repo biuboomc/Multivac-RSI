@@ -830,7 +830,16 @@ def run_layout(tmp_path):
     (run_root / "heval" / "frozen_candidates" / "reference-pristine_model").mkdir(parents=True)
     (run_root / "heval" / "candidate_artifacts" / "art-0001").mkdir(parents=True)
     harness_root = lease / "tmp" / "mu-cand-xxxx"
+    # What a lease gives instead, measured on mupilot-20261126g: the worker is
+    # handed ``<job>/evaluation/output`` and nothing of the run tree is in that
+    # filesystem, so no ancestor of it holds the controller's record.
+    job = lease / "job" / "evaluation"
+    job_run_dir = job / "output"
+    job_run_dir.mkdir(parents=True)
+    job_scratch = job / "mu-work-xxxx"
+    (job_scratch / "upstream").mkdir(parents=True)
     layout = {"scratch": scratch, "private": private, "run_dir": run_dir, "runs": runs,
+              "job_run_dir": job_run_dir, "job_scratch": job_scratch,
               "episodes": run_dir / "episodes", "model": scratch / "native-model",
               "source": scratch / "upstream", "harness_root": harness_root,
               "sibling": sibling, "run_root": run_root, "fingerprints": fingerprints,
@@ -1272,7 +1281,7 @@ PATH_ROOTS = {
     "episodes": "under run_dir",
     # The mask itself, and the one tree it may not reach.
     "masked": "the mask itself", "harness_root": "outside, on purpose",
-    "run_root": "the masked root itself, passed in by the evaluation plugin",
+    "recognized": "the run root when this filesystem has one above the evaluation",
     # Parameters of the module's other functions: a path the caller chose.
     # Named one by one so a new directory anywhere in the module is asked the
     # same question rather than inheriting an answer.
@@ -1321,17 +1330,35 @@ def test_every_directory_the_runner_builds_a_path_under_is_classified():
     assigned = {ast.unparse(node.targets[0]): ast.unparse(node.value)
                 for node in ast.walk(evaluate)
                 if isinstance(node, ast.Assign) and len(node.targets) == 1}
-    assert assigned["masked"] == "isolation_roots(run_dir, scratch, run_root_of(run_dir))"
+    assigned_nodes = {ast.unparse(node.targets[0]): node.value
+                      for node in ast.walk(evaluate)
+                      if isinstance(node, ast.Assign) and len(node.targets) == 1}
+    assert assigned["recognized"] == "run_root_of(run_dir)"
+    assert assigned["masked"] == "isolation_roots(run_dir, scratch, recognized)"
     assert assigned["harness_root"] == "candidate_root(masked)"
+    assert [ast.unparse(item) for item in assigned_nodes["host_private"].elts] == [
+        "source", "private", "episodes", "model",
+        "run_dir / 'gateway.log'", "run_dir / 'native'"]
     call = next(node for node in ast.walk(evaluate)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                 and node.func.id == "refuse_unmasked")
-    assert len(call.args) == 2 and ast.unparse(call.args[0]) == "masked"
-    assert [ast.unparse(item) for item in call.args[1].elts] == [
-        "source", "private", "episodes", "model",
-        "run_dir / 'gateway.log'", "run_dir / 'native'",
-        "run_root / 'control' / 'heldout_fingerprints.json'",
-        "run_root / 'ledger.jsonl'", "run_root / 'monitor_trajectory.md'"]
+    assert [ast.unparse(arg) for arg in call.args] == ["masked", "host_private"]
+    # The three items that exist only where the run tree does, and the test
+    # that decides it. A branch on anything but the recognized root -- on the
+    # cover's length, say -- would make the enumeration implicit again.
+    guarded = [node for node in ast.walk(evaluate) if isinstance(node, ast.If)
+               and ast.unparse(node.test) == "recognized is not None"]
+    assert len(guarded) == 1, [ast.unparse(node.test) for node in ast.walk(evaluate)
+                               if isinstance(node, ast.If)]
+    appended = [ast.unparse(node.value) for node in ast.walk(guarded[0])
+                if isinstance(node, ast.AugAssign) and ast.unparse(node.target) == "host_private"]
+    assert len(appended) == 1 and [item.strip() for item in appended[0].strip("[]").split(",")] == [
+        "recognized / 'control' / 'heldout_fingerprints.json'",
+        "recognized / 'ledger.jsonl'", "recognized / 'monitor_trajectory.md'"]
+    # Which shape the lease had, in the record the run keeps.
+    keys = {ast.unparse(key) for node in ast.walk(evaluate) if isinstance(node, ast.Dict)
+            for key in node.keys if key is not None}
+    assert "'cover'" in keys, sorted(keys)
 
 
 def test_a_run_that_says_nothing_about_the_mask_requires_it(tmp_path):
@@ -1448,12 +1475,65 @@ def test_the_root_is_recognized_and_not_a_count_of_parents(tmp_path):
     assert runner.run_root_of(run_dir) == root.resolve()
     assert run_dir.parent.parent != root and root in layout["fingerprints"].parents
     assert runner.isolation_roots(run_dir, scratch, runner.run_root_of(run_dir)) == (root,)
+    # Without the record there is no run root to recognize. That is an answer,
+    # not a fault -- see the lease test below -- so what has to hold here is
+    # that the record is what decides it and not the depth.
     (root / runner.RUN_ROOT_MARKER).unlink()
-    with pytest.raises(RuntimeError, match="owner.json"):
-        runner.run_root_of(run_dir)
-    for bad in (None, "", run_dir / "absent", layout["harness_root"]):
+    assert runner.run_root_of(run_dir) is None
+    for bad in ("", run_dir / "absent", layout["harness_root"]):
         with pytest.raises((RuntimeError, ValueError)):
             runner.isolation_roots(run_dir, scratch, bad)
+
+
+def test_a_lease_has_no_run_tree_above_this_evaluation_and_is_covered_anyway(tmp_path):
+    """The shape a lease really has, which is not the shape above.
+
+    mupilot-20261126g is the measurement. The worker is given
+    ``root / 'output'`` inside the job it was staged into, and the only host
+    directory the lease mounts is ``rsi_host_root / <platform name>`` at
+    ``/workspace/mount_space``, with ``rsi_host_root`` set to ``{run_dir}``.
+    So the fingerprints, the ledger and the trajectory are not in that
+    filesystem at all, and there is no ancestor of this evaluation's directory
+    holding the controller's record.
+
+    The refusal written for the other shape therefore refused every leased
+    evaluation: that run waited two hours for a card and then failed in 39
+    seconds with "no ancestor ... holds control/owner.json". Here the cover is
+    this evaluation's own directory and the scratch tree beside it, which is
+    every directory of the run's that exists in that filesystem, and the three
+    named items are not asked for because they are not paths here.
+    """
+    runner = module("runner")
+    layout = run_layout(tmp_path)
+    run_dir, scratch = layout["job_run_dir"], layout["job_scratch"]
+
+    assert runner.run_root_of(run_dir) is None
+    assert not any((parent / runner.RUN_ROOT_MARKER).exists()
+                   for parent in [run_dir, *run_dir.parents])
+
+    shipped = runner.isolation_roots(run_dir, scratch, None)
+    assert shipped == (run_dir.resolve(), scratch.resolve()), shipped
+    # The halves that have to keep holding in this shape: what the evaluation
+    # writes is covered, and what the side process reads is not.
+    runner.refuse_unmasked(shipped, (scratch / "upstream", run_dir / "episodes",
+                                     run_dir / "gateway.log", run_dir / "native"))
+    harness_root = runner.candidate_root(shipped)
+    try:
+        runner.refuse_masked(shipped, (harness_root / "tool_protocol.py",
+                                       harness_root / "sessions",
+                                       harness_root / "candidate_failures.jsonl"))
+    finally:
+        shutil.rmtree(harness_root, ignore_errors=True)
+
+    # Nested instead of beside: one root, because a tmpfs over a tmpfs takes
+    # MASK_SCRIPT (``set -e``) down halfway through.
+    inner = run_dir / "work"
+    inner.mkdir()
+    assert runner.isolation_roots(run_dir, inner, None) == (run_dir.resolve(),)
+    # And a scratch tree that is not there is still refused rather than left
+    # to fail inside the mask script.
+    with pytest.raises(RuntimeError, match="not a directory"):
+        runner.isolation_roots(run_dir, run_dir / "absent", None)
 
 
 def test_what_the_side_process_needs_is_outside_the_cover(tmp_path):

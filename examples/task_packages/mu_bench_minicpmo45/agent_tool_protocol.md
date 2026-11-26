@@ -123,13 +123,27 @@ Three layers carry that, and the protocol receipt names which were in force:
    it fails to reach what this evaluation writes or what the Host keeps.
 
    **How far up it goes**, stated rather than implied: to the run's own
-   directory, the one the platform gives this run, and no further. The runner
-   is told that directory by the evaluation plugin rather than counting
-   directories up from its own, because the depth is a property of the
-   Broker's layout: counting two levels would have stopped at `heval/` and
-   left the fingerprints readable, which is exactly what happened. Above the
-   run's directory are other runs, and whether this lease can see them at all
-   is a property of the lease's mount set that nothing here measures.
+   directory when that directory is in this filesystem, and no further. The
+   runner recognizes it by the record the controller writes in it
+   (`control/owner.json`) rather than counting directories up from its own,
+   because the depth is a property of the Broker's layout: counting two levels
+   would have stopped at `heval/` and left the fingerprints readable, which is
+   exactly what happened. It is not told the directory either — the context
+   the evaluation plugin prepares this target in carries no host yet.
+
+   **In a lease there is no run tree above this evaluation at all**, and the
+   cover is then this evaluation's own directory and the scratch tree beside
+   it, which is every directory of this run's that exists in that filesystem.
+   Measured, not assumed: the worker is handed `<job>/evaluation/output`, and
+   the only host directory the lease mounts is one child of the run's own
+   directory, mounted at `/workspace/mount_space`. The Host's records are not
+   there to read. The wider cover is for the shape where the run tree is
+   there, which is how an evaluation that runs in the controller's own process
+   sees it. Each receipt says which of the two shapes its lease had
+   (`tool_protocol.cover`), so you do not have to infer it. What nothing here
+   measures is a deployment that mounts the run tree somewhere that is not
+   above this evaluation's directory; the static gate and the sidecar are what
+   stand in front of that.
 
    Which namespace does what, measured one flag at a time rather than
    argued. **User** is the one carrying the weight: a process in a child user

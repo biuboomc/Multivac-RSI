@@ -184,7 +184,7 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
 RUN_ROOT_MARKER = Path("control") / "owner.json"
 
 
-def run_root_of(run_dir, limit=6):
+def run_root_of(run_dir):
     """The run's own directory: the nearest ancestor that owns this run.
 
     Recognized, not derived. The depth from this evaluation's directory is a
@@ -196,23 +196,34 @@ def run_root_of(run_dir, limit=6):
     filesystem the question it can answer: which ancestor holds the record the
     controller writes for the run it owns.
 
-    A wrong answer is not possible quietly: there is either an ancestor with
-    that record or there is not, and the second case is a refusal before the
-    first episode rather than a cover that misses the run.
+    ``None`` when no ancestor holds that record, which is what a leased
+    evaluation looks like and is not a fault. Measured on mupilot-20261126g:
+    the worker is given ``root / 'output'`` inside the job it was staged into
+    (``evaluation_execution.run_worker_evaluation``), and the only host
+    directory the lease mounts is ``rsi_host_root / <platform name>`` at
+    ``/workspace/mount_space`` (the rjob backend's ``RSI_MOUNT_DST``, with
+    ``rsi_host_root`` set to ``{run_dir}`` by every configuration here). So in
+    a lease there is no run tree above this evaluation's directory at all --
+    the fingerprints, the ledger and the trajectory are not in that
+    filesystem -- and an unconditional refusal here refused every leased
+    evaluation. That is what it did: mupilot-20261126g waited two hours for a
+    card and then refused in 39 seconds.
+
+    The walk is over every parent rather than a fixed depth, so the answer is
+    a property of the chain and not of a guessed number of levels. What it
+    cannot see is a deployment that mounts the run tree somewhere that is not
+    an ancestor of this directory; nothing in this module could cover that,
+    and the static gate and the sidecar are what stand in front of it.
     """
     run_dir = Path(run_dir).resolve()
-    for candidate in [run_dir, *run_dir.parents][:limit + 1]:
+    for candidate in [run_dir, *run_dir.parents]:
         if (candidate / RUN_ROOT_MARKER).is_file():
             return candidate
-    raise RuntimeError(
-        "no ancestor of this evaluation's directory holds %s, so the run's own "
-        "directory cannot be recognized and the mount mask has nothing to cover; "
-        "the evaluation is refused rather than run with the run tree readable"
-        % RUN_ROOT_MARKER.as_posix())
+    return None
 
 
 def isolation_roots(run_dir, scratch, run_root):
-    """The one directory the candidate's side process has covered: the run's own.
+    """What the candidate's side process has covered, in the shape this lease has.
 
     Not this evaluation's directory, not ``evaluation_runs``, and not a count
     of ``.parent``s from either. On the tree a real run builds -- read off
@@ -236,19 +247,50 @@ def isolation_roots(run_dir, scratch, run_root):
     ``run_root`` comes from :func:`run_root_of`, which recognizes the run's own
     directory by the record the controller writes in it. It is not derived from
     ``run_dir`` by counting, and it is not passed in from the plugin either:
-    the context the plugin prepares the target in carries no host yet. Every
-    way of being handed a wrong root is still refused here rather than measured
-    afterwards -- including a root that does not exist in this lease, which
-    would otherwise take the evaluation down inside ``MASK_SCRIPT``, which is
-    ``set -e``.
+    the context the plugin prepares the target in carries no host yet.
+
+    It is ``None`` in a lease, where there is no run tree above this
+    evaluation's directory to cover -- so there the cover is this evaluation's
+    own directory and the scratch tree beside it, which is every directory of
+    this run's that exists in that filesystem. The wider cover above is for
+    the shape where the run tree is there: an evaluation that runs in the
+    controller's own process, which is what every test here measures and what
+    the review's retrieval read the fingerprints through. Each shape gets the
+    cover its own filesystem calls for, rather than one of them getting a
+    refusal.
+
+    Every way of being handed a wrong root is still refused here rather than
+    measured afterwards -- including a root that does not exist in this lease,
+    which would otherwise take the evaluation down inside ``MASK_SCRIPT``,
+    which is ``set -e``.
     """
-    if run_root is None or not str(run_root).strip():
-        raise RuntimeError(
-            "this evaluation has no run directory to cover, so the mount mask has "
-            "nothing to cover; ``run_root_of`` recognizes it and the cover is not "
-            "optional")
-    root = Path(run_root).resolve()
     run_dir, scratch = Path(run_dir).resolve(), Path(scratch).resolve()
+    if run_root is None:
+        covers = []
+        for path, what in ((run_dir, "own run directory"), (scratch, "scratch tree")):
+            if path == path.parent:
+                raise RuntimeError(
+                    "this evaluation's %s is the filesystem root; a mask over it "
+                    "would cover the interpreter the side process runs" % what)
+            if not path.is_dir():
+                raise RuntimeError(
+                    "this evaluation's %s is not a directory in this lease, so the "
+                    "mask script would fail on it half-applied: %s"
+                    % (what, path.name))
+            covers.append(path)
+        # One of them inside the other is one root, not two: a nested pair
+        # would mount a tmpfs over a tmpfs, and MASK_SCRIPT is ``set -e``.
+        outer = [p for p in covers if not any(q != p and q in p.parents for q in covers)]
+        return tuple(outer)
+    # A blank root is not the same answer as there being no run tree above this
+    # evaluation. ``run_root_of`` says the second with ``None``; anything else
+    # falsy got here from somewhere that does not know what it is saying, and
+    # ``Path("")`` is the working directory, which the mask would then cover.
+    if not str(run_root).strip():
+        raise RuntimeError(
+            "the run root given to this evaluation is blank; no run tree to cover "
+            "is said with None, and a blank root would mask the working directory")
+    root = Path(run_root).resolve()
     if root == root.parent:
         raise RuntimeError(
             "the run root given to this evaluation is the filesystem root; a mask "
@@ -607,11 +649,8 @@ def evaluate(candidate, target, run_dir):
     episodes = run_dir / "episodes"
     episodes.mkdir(parents=True, exist_ok=True)
     private = scratch / "private-services"
-    masked = isolation_roots(run_dir, scratch, run_root_of(run_dir))
-    # The root after its checks, not the raw option: the named items in
-    # ``refuse_unmasked`` below are a guard against a later narrowing of this
-    # root, which is why they are written out rather than derived from it.
-    run_root = masked[0]
+    recognized = run_root_of(run_dir)
+    masked = isolation_roots(run_dir, scratch, recognized)
     harness_root = candidate_root(masked)
     # In the candidate's own tree, not the run's: the side process writes it and
     # the runner reads it back, so a cover over the run would silently empty it.
@@ -621,10 +660,17 @@ def evaluate(candidate, target, run_dir):
     # Named here, beside where they are constructed, rather than in the mask
     # list: this is the enumeration that has to be complete, and it is twenty
     # lines from the statements that create each of them.
-    refuse_unmasked(masked, (source, private, episodes, model,
-                             run_dir / "gateway.log", run_dir / "native",
-                             run_root / "control" / "heldout_fingerprints.json",
-                             run_root / "ledger.jsonl", run_root / "monitor_trajectory.md"))
+    host_private = [source, private, episodes, model,
+                    run_dir / "gateway.log", run_dir / "native"]
+    # Only where the run tree is in this filesystem. These three are the items
+    # the cover must reach once it is there -- a guard against a later
+    # narrowing of the root -- and in a lease they are not paths at all: there
+    # is no ancestor holding them, which is the measurement ``run_root_of``
+    # reports rather than a thing to hide.
+    if recognized is not None:
+        host_private += [recognized / "control" / "heldout_fingerprints.json",
+                         recognized / "ledger.jsonl", recognized / "monitor_trajectory.md"]
+    refuse_unmasked(masked, host_private)
     refuse_masked(masked, (harness["module"], harness["sidecar"], harness["sandbox"],
                            harness["errors"]))
     private.mkdir(mode=0o700)
@@ -700,6 +746,10 @@ def evaluate(candidate, target, run_dir):
                                 "from_candidate": harness["from_candidate"],
                                 "source": harness["source"], "override": harness["override"],
                                 "masked_paths": harness["mask_paths"],
+                                # Which shape this lease had, said out loud in
+                                # the record, so the next run states it instead
+                                # of somebody deriving it from the paths above.
+                                "cover": "run_root" if recognized is not None else "evaluation_dir",
                                 "failed_cases": sorted(failures)},
               "tool_free_protocol": "upstream-native", "tool_augmented_protocol": "minicpmo-native-text-tool-v1",
               "candidate_sha256": target["execution_context"]["candidate_sha256"], "split": target["split"],
