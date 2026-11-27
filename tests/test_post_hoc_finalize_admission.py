@@ -23,6 +23,7 @@ import time
 import pytest
 
 from multivac_rsi import post_hoc_finalize as post_hoc
+from multivac_rsi.legacy_identifiers import NEW_PACKAGE, OLD_PACKAGE
 from multivac_rsi.run_resumability import BROKER_STATE_SCHEMA
 
 CANDIDATES = ("baseline-solver", "selected")
@@ -294,8 +295,15 @@ def test_a_gate_state_of_another_schema_is_refused(tmp_path, schema):
 
 
 def test_a_legacy_named_gate_state_still_restores(tmp_path):
-    """The old product name is the same state; the comparison goes through the map."""
-    run = write_run(tmp_path / "legacyname", schema="rsiplat.eval_broker_state.v2")
+    """The old product name is the same state; the comparison goes through the map.
+
+    The old spelling is built from the map rather than typed, both because the
+    rename guard allows it nowhere else and because a test that typed it would
+    keep passing if the map stopped carrying it.
+    """
+    legacy = BROKER_STATE_SCHEMA.replace(NEW_PACKAGE, OLD_PACKAGE, 1)
+    assert legacy != BROKER_STATE_SCHEMA, "the state schema id must carry the package name"
+    run = write_run(tmp_path / "legacyname", schema=legacy)
     assert post_hoc.admit(run, budget=authorized()).gate_attempts == 30
 
 
