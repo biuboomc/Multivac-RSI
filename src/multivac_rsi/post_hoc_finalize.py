@@ -388,17 +388,36 @@ OVERLAY_ROOT = ("control", "finalize_after_the_fact")
 #: presence is also what makes a second ask a refusal.
 POINTER_PATH = ("control", "finalized_after_the_fact.json")
 
-#: What the online code reads out of a run directory, and therefore what the
-#: overlay has to hold before it is handed one. This list is not a guess: it
-#: grows by running the thing and being refused, which is why a path that is
-#: missing is :data:`REFUSALS`'s ``overlay_missing_input`` and never a read of
-#: the original directory. A silent fall-back is how a selection would reach
-#: the real gate state -- ``designate_unselected`` writes
-#: ``candidate_selection.json`` *and* rewrites ``broker_state.json``, so the
-#: copy is the whole point.
-OVERLAY_INPUTS = (
+#: The name the overlay's configuration must have, and where it must sit.
+#:
+#: Not cosmetic, and not a choice. A launch refuses a run directory that holds
+#: prior state (``_initial_run_dir_available``), and the one shape it does
+#: allow beside an ownership claim is "``source_path`` is
+#: ``run_dir/launch.json`` and every entry is one of ``launch.json``,
+#: ``controller.stdout.log``, ``controller.stderr.log``, each a plain file". So
+#: an overlay whose configuration sits at ``control/run_config.json`` is
+#: refused by the online path -- measured: that shape returns False, and an
+#: overlay holding only ``launch.json`` returns True. Naming it this way is how
+#: this path *satisfies* that refusal instead of being excused from it.
+LAUNCH_FILE = "launch.json"
+
+#: What is copied into the overlay only *after* the launch check has passed,
+#: because the check requires the overlay to hold nothing but
+#: :data:`LAUNCH_FILE`: a directory such as ``heval/`` present at launch time
+#: makes it return False (measured). The gate's state is here and not at
+#: prepare time for exactly that reason, and the ordering is pinned by a test
+#: that calls the real check.
+#:
+#: That this is a copy is the point rather than a precaution:
+#: ``designate_unselected`` writes ``candidate_selection.json`` *and* rewrites
+#: ``broker_state.json``, so a finalize pointed at the run's own file would
+#: edit the evidence of the attempts it is selecting among.
+#:
+#: The list is not a guess about what the online code reads: it grows by
+#: running the thing and being refused, which is why a missing path is
+#: ``overlay_missing_input`` and never a read of the original directory.
+STAGED_INPUTS = (
     ("heval", "broker_state.json"),
-    ("control", "run_config.json"),
 )
 
 
@@ -415,8 +434,9 @@ class Overlay:
 
     path: Path
     run_dir: Path
+    launch: Path
     provenance: Path
-    inputs: tuple[Path, ...]
+    staged: tuple[Path, ...] = ()
 
 
 def _platform_identity() -> dict:
@@ -444,11 +464,17 @@ def _stamp_now() -> str:
 
 
 def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
-    """Build the overlay this finalize will write into, and its provenance.
+    """Build the overlay this finalize will be launched into, and its provenance.
 
-    Copies every input in :data:`OVERLAY_INPUTS` and rewrites the copied
-    configuration's ``run_dir`` to the overlay, so the online code that reads
-    it writes here. Refuses rather than prepare a half-overlay.
+    The overlay is left holding exactly one entry, ``launch.json``: the run's
+    own configuration with its ``run_dir`` rewritten to the overlay. That is
+    what the online launch check allows, so this path goes through that check
+    rather than around it -- the one thing it must not do is weaken it.
+
+    Everything else waits. The gate's state is copied by :func:`stage` after
+    the check, and provenance is written *beside* the overlay rather than in
+    it, because either one present at launch time makes the check refuse
+    (measured, and pinned by a test that calls the real function).
     """
     run = admission.run_dir
     pointer = run.joinpath(*POINTER_PATH)
@@ -456,7 +482,10 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
         raise PostHocRefused("finalize_already_recorded",
                              "this run already records a post-hoc finalize",
                              pointer=str(pointer))
-    overlay = run.joinpath(*OVERLAY_ROOT) / (stamp or _stamp_now())
+    root = run.joinpath(*OVERLAY_ROOT)
+    name = stamp or _stamp_now()
+    overlay = root / name
+    provenance = root / (name + ".provenance.json")
     try:
         overlay.mkdir(parents=True)
     except FileExistsError:
@@ -464,29 +493,22 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
             "finalize_already_recorded",
             "an overlay for this moment is already here (%s); a second one would measure "
             "the same protocol twice" % overlay.name, overlay=str(overlay)) from None
-    copied = []
-    for relative in OVERLAY_INPUTS:
-        source = run.joinpath(*relative)
-        if not source.is_file():
-            raise PostHocRefused(
-                "overlay_missing_input",
-                "the overlay cannot hold %s, and this path does not read the original run "
-                "instead" % "/".join(relative), path="/".join(relative))
-        destination = overlay.joinpath(*relative)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(source.read_bytes())
-        copied.append(destination)
-    configuration = overlay / "control" / "run_config.json"
-    document = json.loads(configuration.read_text(encoding="utf-8"))
+    source = run / "control" / "run_config.json"
+    if not source.is_file():
+        raise PostHocRefused("overlay_missing_input",
+                             "the overlay cannot hold the run's configuration, and this path "
+                             "does not read the original run instead",
+                             path="control/run_config.json")
+    document = json.loads(source.read_text(encoding="utf-8"))
     document["run_dir"] = str(overlay)
-    configuration.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n",
-                             encoding="utf-8")
-    provenance = overlay / "provenance.json"
+    launch = overlay / LAUNCH_FILE
+    launch.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     provenance.write_text(json.dumps({
         "schema_version": PROVENANCE_SCHEMA,
-        "prepared_at": stamp or overlay.name,
+        "prepared_at": name,
         "run_dir": str(run),
         "overlay": str(overlay),
+        "launch": str(launch),
         # The ending this finalize is performed against, reconstructed from the
         # run's own record rather than assumed.
         "original": {"ended": True, "ok": admission.verdict.get("ok"),
@@ -510,8 +532,32 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
         "platform": _platform_identity(),
         "ownership": admission.ownership.get("reason"),
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return Overlay(path=overlay, run_dir=overlay, provenance=provenance,
-                   inputs=tuple(copied))
+    return Overlay(path=overlay, run_dir=overlay, launch=launch, provenance=provenance)
+
+
+def stage(admission: Admission, overlay: Overlay) -> Overlay:
+    """Copy the inputs that may only appear after the launch check has passed.
+
+    Called from inside the narrow path, once the overlay has been accepted as a
+    run directory and before the gate's state is restored. Not merged into
+    :func:`prepare`: an overlay carrying ``heval/`` is refused by
+    ``_initial_run_dir_available``, so the order is load-bearing rather than
+    stylistic.
+    """
+    staged = []
+    for relative in STAGED_INPUTS:
+        source = admission.run_dir.joinpath(*relative)
+        if not source.is_file():
+            raise PostHocRefused(
+                "overlay_missing_input",
+                "the overlay cannot hold %s, and this path does not read the original run "
+                "instead" % "/".join(relative), path="/".join(relative))
+        destination = overlay.path.joinpath(*relative)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(source.read_bytes())
+        staged.append(destination)
+    return Overlay(path=overlay.path, run_dir=overlay.run_dir, launch=overlay.launch,
+                   provenance=overlay.provenance, staged=tuple(staged))
 
 
 def record(admission: Admission, overlay: Overlay, report) -> Path:
@@ -544,7 +590,7 @@ def record(admission: Admission, overlay: Overlay, report) -> Path:
                              pointer=str(pointer)) from None
     return pointer
 
-__all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "OVERLAY_INPUTS",
+__all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "LAUNCH_FILE",
            "OVERLAY_ROOT", "Overlay", "POINTER_PATH", "PROMOTION_PATH", "PROVENANCE_SCHEMA",
-           "PostHocBudget", "PostHocRefused", "REFUSALS", "admit", "prepare", "receipt_labels",
-           "record"]
+           "PostHocBudget", "PostHocRefused", "REFUSALS", "STAGED_INPUTS", "admit", "prepare",
+           "receipt_labels", "record", "stage"]

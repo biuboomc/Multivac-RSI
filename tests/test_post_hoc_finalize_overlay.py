@@ -24,10 +24,12 @@ the original gate state and write its selection into it.
 """
 import hashlib
 import json
+import types
 
 import pytest
 
 from multivac_rsi import post_hoc_finalize as post_hoc
+from multivac_rsi.run_config import _initial_run_dir_available
 from test_post_hoc_finalize_admission import authorized, write_run
 
 EVIDENCE = ("control/result.json", "heval/broker_state.json", "loop/summary.json",
@@ -42,6 +44,15 @@ def paths_of(root):
     return {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
 
 
+def outside(root, overlay, paths):
+    """``paths`` that are not inside the overlay -- by path component, not by text.
+
+    ``s1.provenance.json`` starts with ``s1`` as a string and is not in it.
+    """
+    inside = str(overlay.path.relative_to(root)) + "/"
+    return {path for path in paths if not path.startswith(inside)}
+
+
 def test_the_overlay_is_a_run_directory_of_its_own_inside_the_run(tmp_path):
     run = write_run(tmp_path / "acc11o")
     overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="20261127T040000Z")
@@ -50,37 +61,75 @@ def test_the_overlay_is_a_run_directory_of_its_own_inside_the_run(tmp_path):
     assert overlay.path.is_dir()
 
 
-def test_the_overlay_holds_every_input_the_online_code_reads(tmp_path):
+def launch_check(overlay):
+    """The online launch check itself, on the overlay: it reads these two fields."""
+    return _initial_run_dir_available(
+        types.SimpleNamespace(run_dir=overlay.path, source_path=overlay.launch))
+
+
+def test_the_prepared_overlay_is_a_directory_the_online_launch_check_allows(tmp_path):
+    """The narrow path goes through that refusal, not around it.
+
+    ``_initial_run_dir_available`` allows exactly one shape beside an ownership
+    claim: ``source_path`` is ``run_dir/launch.json`` and every entry is one of
+    ``launch.json``, ``controller.stdout.log``, ``controller.stderr.log``, each
+    a plain file. So the overlay is left holding that one file and nothing
+    else, and this asserts it with the real function rather than by restating
+    its rule.
+    """
     run = write_run(tmp_path / "acc11o")
     overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
-    for relative in post_hoc.OVERLAY_INPUTS:
-        assert (overlay.path.joinpath(*relative)).is_file(), relative
+    assert [path.name for path in sorted(overlay.path.iterdir())] == [post_hoc.LAUNCH_FILE]
+    assert launch_check(overlay) is True
+
+
+def test_the_gate_state_is_staged_after_that_check_and_not_before(tmp_path):
+    """The ordering is load-bearing: ``heval/`` present at launch time is refused.
+
+    This is why :func:`stage` is separate from :func:`prepare` -- not style. If
+    a later change copies the gate state while preparing, this fails.
+    """
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    staged = post_hoc.stage(admission, overlay)
+    assert staged.staged == (overlay.path.joinpath(*post_hoc.GATE_STATE_PATH),)
+    assert launch_check(staged) is False
     # The gate's state is a copy, byte for byte: the selection the finalize
     # designates rewrites the copy and never the run's own.
     assert sha256_of(overlay.path.joinpath(*post_hoc.GATE_STATE_PATH)) == sha256_of(
         run.joinpath(*post_hoc.GATE_STATE_PATH))
 
 
+def test_provenance_sits_beside_the_overlay_and_not_inside_it(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
+    assert overlay.provenance.parent == overlay.path.parent
+    assert overlay.provenance.name == "s1.provenance.json"
+    assert launch_check(overlay) is True
+
+
+def test_an_input_that_cannot_be_staged_is_a_named_refusal(tmp_path, monkeypatch):
+    """Never a silent read of the original: that is how a selection reaches real evidence."""
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    monkeypatch.setattr(post_hoc, "STAGED_INPUTS",
+                        post_hoc.STAGED_INPUTS + (("heval", "heldout_fingerprints.json"),))
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.stage(admission, overlay)
+    assert caught.value.reason == "overlay_missing_input"
+    assert caught.value.detail["path"] == "heval/heldout_fingerprints.json"
+
+
 def test_the_copied_configuration_points_at_the_overlay(tmp_path):
     """Whatever the online code resolves against ``run_dir`` lands in the overlay."""
     run = write_run(tmp_path / "acc11o")
     overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
-    copied = json.loads((overlay.path / "control" / "run_config.json").read_text(encoding="utf-8"))
+    copied = json.loads(overlay.launch.read_text(encoding="utf-8"))
     assert copied["run_dir"] == str(overlay.path)
     original = json.loads((run / "control" / "run_config.json").read_text(encoding="utf-8"))
     assert original["run_dir"] == str(run)
-
-
-def test_an_input_the_overlay_cannot_hold_is_a_named_refusal(tmp_path, monkeypatch):
-    """Never a silent read of the original: that is how a selection reaches real evidence."""
-    run = write_run(tmp_path / "acc11o")
-    admission = post_hoc.admit(run, budget=authorized())
-    monkeypatch.setattr(post_hoc, "OVERLAY_INPUTS",
-                        post_hoc.OVERLAY_INPUTS + (("heval", "heldout_fingerprints.json"),))
-    with pytest.raises(post_hoc.PostHocRefused) as caught:
-        post_hoc.prepare(admission, stamp="s1")
-    assert caught.value.reason == "overlay_missing_input"
-    assert caught.value.detail["path"] == "heval/heldout_fingerprints.json"
 
 
 def test_the_provenance_says_what_was_read_and_what_was_authorized(tmp_path):
@@ -90,6 +139,7 @@ def test_the_provenance_says_what_was_read_and_what_was_authorized(tmp_path):
     document = json.loads(overlay.provenance.read_text(encoding="utf-8"))
     assert document["schema_version"] == post_hoc.PROVENANCE_SCHEMA
     assert document["run_dir"] == str(run) and document["overlay"] == str(overlay.path)
+    assert document["launch"] == str(overlay.launch)
     assert document["prepared_at"] == "20261127T040000Z"
     # The ending this finalize will be performed against, from the run's record.
     assert document["original"] == {"ended": True, "stop": "staging_error",
@@ -114,9 +164,9 @@ def test_preparing_an_overlay_changes_nothing_else_in_the_run(tmp_path):
     paths = paths_of(run)
     overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
     assert {name: sha256_of(run / name) for name in EVIDENCE} == before
-    new = {path for path in paths_of(run) - paths
-           if not path.startswith(str(overlay.path.relative_to(run)))}
-    assert new == set()
+    # The overlay's own subtree is excluded; provenance sits beside it.
+    assert outside(run, overlay, paths_of(run) - paths) == {
+        str(overlay.provenance.relative_to(run))}
 
 
 def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
@@ -130,9 +180,7 @@ def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
         "held_out": {"metric": "quality", "value": 0.83}})
     assert pointer == run.joinpath(*post_hoc.POINTER_PATH)
     assert {name: sha256_of(run / name) for name in EVIDENCE} == before
-    new = {path for path in paths_of(run) - paths
-           if not path.startswith(str(overlay.path.relative_to(run)))}
-    assert new == {str(pointer.relative_to(run))}
+    assert outside(run, overlay, paths_of(run) - paths) == {str(pointer.relative_to(run))}
     document = json.loads(pointer.read_text(encoding="utf-8"))
     assert document["schema_version"] == post_hoc.PROVENANCE_SCHEMA
     assert document["overlay"] == str(overlay.path)
