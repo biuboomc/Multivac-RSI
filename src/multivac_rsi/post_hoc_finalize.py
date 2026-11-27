@@ -71,6 +71,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -177,7 +178,7 @@ class Admission:
     budget: PostHocBudget
     verdict: dict
     acceptance: dict
-    loop_stopped: str
+    loop_stopped: str | None
     rounds_run: int
     gate_attempts: int
     attempt_floor: int | None
@@ -308,14 +309,35 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
             "measurement this run was configured to make"
             % (failure.get("stage") if isinstance(failure, dict) else failure,),
             failure=failure if isinstance(failure, dict) else None)
-    stopped = summary.get("stopped")
-    if not isinstance(stopped, str) or not stopped:
-        raise PostHocRefused("loop_did_not_close",
-                             "the loop recorded no ending of its own")
     rounds_run = summary.get("rounds_run")
     if isinstance(rounds_run, bool) or not isinstance(rounds_run, int) or rounds_run < 1:
         raise PostHocRefused("loop_did_not_close",
                              "the loop ran no round it could be finalized on")
+    # Two endings are legitimate and they look different on disk. A condition
+    # that stopped the loop is a string ("evaluation attempt limit reached
+    # (30)" for #11's first run). A loop that simply ran out its declared
+    # rounds is stopped by nothing, and the journal drops a field whose value
+    # is None, so its summary carries no ``stopped`` at all -- that is the
+    # cleanest ending there is, not a missing one. What may not pass is a loop
+    # that recorded no ending *and* did not run out its rounds: an
+    # ``until_stop`` loop has to say what stopped it.
+    declared = summary.get("rounds_configured")
+    ran_out = (isinstance(declared, int) and not isinstance(declared, bool)
+               and rounds_run >= declared)
+    # The loop writes ``stopped = ended or closed``, so "nothing stopped it"
+    # reaches disk as the empty string, while the journal's own row drops the
+    # field entirely. Both spellings mean the same thing and neither is an
+    # error, so they are normalised to one.
+    stopped = summary.get("stopped") or None
+    if stopped is not None and not isinstance(stopped, str):
+        raise PostHocRefused("loop_did_not_close",
+                             "the loop's own ending is not readable (%r)" % (stopped,))
+    if stopped is None and not ran_out:
+        raise PostHocRefused(
+            "loop_did_not_close",
+            "the loop recorded no ending and did not run out its declared rounds "
+            "(%r configured, %d run)" % (declared, rounds_run),
+            rounds_configured=declared, rounds_run=rounds_run)
     floor = ((result.get("agent_iteration_budget") or {}).get("effective") or {}).get("min_attempts")
     attempt_floor = floor if isinstance(floor, int) and not isinstance(floor, bool) else None
     if attempt_floor is not None and gate_attempts < attempt_floor:
@@ -420,6 +442,23 @@ LAUNCH_FILE = "launch.json"
 #: ``overlay_missing_input`` and never a read of the original directory.
 STAGED_INPUTS = (
     ("heval", "broker_state.json"),
+    # The frozen candidates, because the restored state is checked against its
+    # own tree: a reference's path has to resolve under
+    # ``<state>/../frozen_candidates`` or the Broker refuses with "saved
+    # reference candidate integrity mismatch". Found by running it, which is
+    # what this list is for -- and `control/references` is deliberately *not*
+    # here: it was the first guess and it changed nothing, because that check
+    # reads the frozen tree and not the reference directory.
+    ("heval", "frozen_candidates"),
+)
+
+#: Staged when the run has them, refused by nothing when it does not. A task
+#: that declares no reference has no ``control/references`` to copy; one whose
+#: restored state names references and cannot find the frozen copy is refused
+#: by the task setup itself ("retained reference is missing: <id>"), which is a
+#: better refusal than one invented here.
+STAGED_IF_PRESENT = (
+    ("control", "references"),
 )
 
 
@@ -439,6 +478,7 @@ class Overlay:
     launch: Path
     provenance: Path
     staged: tuple[Path, ...] = ()
+    moved: dict | None = None
 
 
 def _platform_identity() -> dict:
@@ -537,36 +577,102 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
     return Overlay(path=overlay, run_dir=overlay, launch=launch, provenance=provenance)
 
 
-def stage(admission: Admission, overlay: Overlay) -> Overlay:
-    """Copy the inputs that may only appear after the launch check has passed.
+def _move_staged_paths(run: Path, overlay: Path) -> dict:
+    """Point the staged state at the staged candidates, and at nothing else.
 
-    Called from inside the narrow path, once the overlay has been accepted as a
-    run directory and before the gate's state is restored. Not merged into
-    :func:`prepare`: an overlay carrying ``heval/`` is refused by
-    ``_initial_run_dir_available``, so the order is load-bearing rather than
-    stylistic.
+    A restored state is verified against its own tree: every reference's path
+    has to resolve under ``<the state>/../frozen_candidates`` *and* match the
+    digest recorded beside it, or the Broker refuses with "saved reference
+    candidate integrity mismatch". The original run's state names the original
+    run's paths, so a copy of it in another directory is refused until the
+    paths move with the bytes.
+
+    Exactly two fields are rewritten, and only where they really do point into
+    the run being finalized: a reference's ``path``, and a history record's
+    ``candidate_ref.frozen_path``. Nothing else of the document changes -- the
+    digests least of all -- so every integrity check still has to pass, on the
+    bytes that were copied. What was moved is recorded, because "the state was
+    edited" is the first thing a reader of this should want bounded.
+    """
+    state = overlay.joinpath(*GATE_STATE_PATH)
+    document = json.loads(state.read_text(encoding="utf-8"))
+    here, there = str(Path(run).resolve()), str(Path(overlay).resolve())
+
+    def moved(value):
+        return there + value[len(here):] if isinstance(value, str) and value.startswith(here) else None
+
+    counts = {"references": 0, "candidates": 0}
+    for reference in (document.get("references") or {}).values():
+        if isinstance(reference, dict):
+            destination = moved(reference.get("path"))
+            if destination is not None:
+                reference["path"] = destination
+                counts["references"] += 1
+    for record in document.get("history") or []:
+        candidate = record.get("candidate_ref") if isinstance(record, dict) else None
+        if isinstance(candidate, dict):
+            destination = moved(candidate.get("frozen_path"))
+            if destination is not None:
+                candidate["frozen_path"] = destination
+                counts["candidates"] += 1
+    state.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n",
+                     encoding="utf-8")
+    return counts
+
+
+def stage(admission: Admission, overlay: Overlay) -> Overlay:
+    """Copy the inputs that may only appear once the overlay is a run directory.
+
+    Called from inside the narrow path, after the launch check has accepted the
+    overlay *and* after the Host has been built on it -- both refuse a
+    directory that already holds state, and ``Host.from_task_package`` refuses
+    one whose ``control/`` holds more than an ownership claim. So this is not a
+    stylistic split from :func:`prepare`: the order is what makes the narrow
+    path legal.
+
+    That these are copies is the point rather than a precaution:
+    ``designate_unselected`` writes ``candidate_selection.json`` *and* rewrites
+    ``broker_state.json``, so a finalize pointed at the run's own files would
+    edit the evidence of the attempts it is selecting among.
     """
     staged = []
-    for relative in STAGED_INPUTS:
+    for relative in STAGED_INPUTS + STAGED_IF_PRESENT:
         source = admission.run_dir.joinpath(*relative)
-        if not source.is_file():
+        if not source.exists():
+            if relative in STAGED_IF_PRESENT:
+                continue
             raise PostHocRefused(
                 "overlay_missing_input",
                 "the overlay cannot hold %s, and this path does not read the original run "
                 "instead" % "/".join(relative), path="/".join(relative))
         destination = overlay.path.joinpath(*relative)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(source.read_bytes())
+        if source.is_dir():
+            shutil.copytree(source, destination, symlinks=False)
+        else:
+            destination.write_bytes(source.read_bytes())
         staged.append(destination)
+    before = hashlib.sha256(overlay.path.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest()
+    moved = _move_staged_paths(admission.run_dir, overlay.path)
+    (overlay.path / "staged.json").write_text(json.dumps({
+        "schema_version": PROVENANCE_SCHEMA,
+        "staged": [str(path.relative_to(overlay.path)) for path in staged],
+        "moved_paths": moved,
+        "gate_state_sha256_copied": before,
+        "gate_state_sha256_original": admission.gate_state_sha256,
+        "gate_state_sha256_moved": hashlib.sha256(
+            overlay.path.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest(),
+    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return Overlay(path=overlay.path, run_dir=overlay.run_dir, launch=overlay.launch,
-                   provenance=overlay.provenance, staged=tuple(staged))
+                   provenance=overlay.provenance, staged=tuple(staged), moved=moved)
+
 
 
 def record(admission: Admission, overlay: Overlay, report) -> Path:
     """Add the one file the original run gets: where the finalize went, and what it said.
 
-    Written with ``open("x")``: a second record is a refusal, not an
-    overwrite, for the same reason promotion is written that way.
+    Written with ``open("x")``: a second record is a refusal, not an overwrite,
+    for the same reason promotion is written that way.
     """
     run = admission.run_dir
     pointer = run.joinpath(*POINTER_PATH)
@@ -575,7 +681,11 @@ def record(admission: Admission, overlay: Overlay, report) -> Path:
         "schema_version": PROVENANCE_SCHEMA,
         "overlay": str(overlay.path),
         "provenance": str(overlay.provenance),
-        "ok": bool((report or {}).get("ok")),
+        # Whether the *finalize* did what it was asked. The run's own verdict is
+        # beside it and unchanged: a measurement performed afterwards does not
+        # turn a run that failed into one that did not.
+        "ok": bool(finalization.get("ok")),
+        "run_ok": bool((report or {}).get("ok")),
         "selected_attempt_id": finalization.get("selected_attempt_id"),
         "held_out": (report or {}).get("held_out"),
         "labels": list(admission.labels),
@@ -652,7 +762,11 @@ def reconstructed_report(admission: Admission) -> dict:
         "stop": required("stop", admission.verdict.get("stop"), kinds=str),
         "agent_stop": required("agent_stop", admission.verdict.get("agent_stop"), kinds=str),
         "session_stop": required("session_stop", session.get("session_stop"), kinds=str),
-        "loop": {"stopped": required("loop.stopped", admission.loop_stopped, kinds=str),
+        # Not re-checked here: admission already refused an unreadable ending,
+        # and None is what the online path itself carries for a loop that ran
+        # out its declared rounds -- so this passes through what the loop
+        # recorded rather than inventing a string for it.
+        "loop": {"stopped": admission.loop_stopped,
                  "rounds_run": admission.rounds_run},
     }
     attempts = session.get("completed_attempts")
@@ -663,7 +777,68 @@ def reconstructed_report(admission: Admission) -> dict:
     return report
 
 
+
+# ------------------------------------------------------------- the entry point
+
+@dataclass(frozen=True)
+class PostHocFinalize:
+    """What the narrow path inside a run needs from this one, and nothing more.
+
+    Passed to ``run_config.run_from_config(..., finalize_only=...)``. It is this
+    small on purpose: the orchestration should not import this module to know
+    how to stage an overlay or rebuild a report, and this module should not know
+    the order of the run's own steps.
+    """
+
+    admission: Admission
+    overlay: Overlay
+
+    @property
+    def budget(self) -> PostHocBudget:
+        return self.admission.budget
+
+    def before_binding(self) -> Overlay:
+        """Stage what may only appear once the overlay is an accepted run directory."""
+        return stage(self.admission, self.overlay)
+
+    def report(self) -> dict:
+        return reconstructed_report(self.admission)
+
+
+def finalize_after_the_fact(run_dir, *, budget: PostHocBudget, stamp: str | None = None,
+                            adapter_registry=None, dry_run: bool = False) -> dict:
+    """Perform the finalize one finished run configured and never got.
+
+    Admits the run (read-only, refusing by name), prepares the overlay it will
+    write into, and then hands the overlay to the online path as an ordinary
+    run directory with ``finalize_only`` set -- so the selection, the final
+    protocol, promotion and the result are produced by the same code a session
+    that ended normally goes through, not by a second implementation of it.
+
+    ``dry_run`` stops after admission and says what would happen: the labels it
+    would write, the ending it reconstructed, and the bounds it was given. It
+    spends nothing and writes nothing, not even an overlay.
+    """
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    admission = admit(run_dir, budget=budget)
+    if dry_run:
+        return {"ok": None, "dry_run": True, "run_dir": str(admission.run_dir),
+                "labels": list(admission.labels), "report": reconstructed_report(admission),
+                "gate_attempts": admission.gate_attempts,
+                "budget": {"evaluations": budget.evaluations, "wall_s": budget.wall_s,
+                           "card_hours": budget.card_hours},
+                "would_write": [str(admission.run_dir / FINAL_RECEIPT_ROOT / label)
+                                for label in admission.labels]}
+    overlay = prepare(admission, stamp=stamp)
+    report = run_from_config(RunConfig.load(overlay.launch), adapter_registry=adapter_registry,
+                             finalize_only=PostHocFinalize(admission, overlay))
+    record(admission, overlay, report)
+    return dict(report)
+
+
 __all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "LAUNCH_FILE",
+           "PostHocFinalize", "finalize_after_the_fact",
            "OVERLAY_ROOT", "Overlay", "POINTER_PATH", "PROMOTION_PATH", "PROVENANCE_SCHEMA",
            "PostHocBudget", "PostHocRefused", "REFUSALS", "STAGED_INPUTS", "admit", "prepare",
-           "receipt_labels", "reconstructed_report", "record", "stage", "REPORT_SOURCES"]
+           "receipt_labels", "reconstructed_report", "record", "stage", "REPORT_SOURCES",
+           "STAGED_IF_PRESENT"]

@@ -25,6 +25,7 @@ the original gate state and write its selection into it.
 import hashlib
 import json
 import types
+from pathlib import Path
 
 import pytest
 
@@ -93,12 +94,22 @@ def test_the_gate_state_is_staged_after_that_check_and_not_before(tmp_path):
     admission = post_hoc.admit(run, budget=authorized())
     overlay = post_hoc.prepare(admission, stamp="s1")
     staged = post_hoc.stage(admission, overlay)
-    assert staged.staged == (overlay.path.joinpath(*post_hoc.GATE_STATE_PATH),)
+    assert [path.relative_to(overlay.path) for path in staged.staged] == [
+        Path(*relative) for relative in post_hoc.STAGED_INPUTS + post_hoc.STAGED_IF_PRESENT]
     assert launch_check(staged) is False
-    # The gate's state is a copy, byte for byte: the selection the finalize
-    # designates rewrites the copy and never the run's own.
-    assert sha256_of(overlay.path.joinpath(*post_hoc.GATE_STATE_PATH)) == sha256_of(
-        run.joinpath(*post_hoc.GATE_STATE_PATH))
+    # The gate's state is a copy -- the selection the finalize designates
+    # rewrites `broker_state.json`, and it must rewrite the copy. The copy is
+    # the original with two kinds of path moved to where the bytes now are and
+    # nothing else, which is what `staged.json` records.
+    original = json.loads(run.joinpath(*post_hoc.GATE_STATE_PATH).read_text(encoding="utf-8"))
+    copied = json.loads(overlay.path.joinpath(*post_hoc.GATE_STATE_PATH)
+                        .read_text(encoding="utf-8"))
+    here, there = str(run.resolve()), str(overlay.path.resolve())
+    assert json.dumps(copied, sort_keys=True).replace(there, here) == json.dumps(
+        original, sort_keys=True)
+    record = json.loads((overlay.path / "staged.json").read_text(encoding="utf-8"))
+    assert record["gate_state_sha256_original"] == admission.gate_state_sha256
+    assert record["moved_paths"] == staged.moved
 
 
 def test_provenance_sits_beside_the_overlay_and_not_inside_it(tmp_path):

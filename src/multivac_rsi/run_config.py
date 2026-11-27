@@ -2038,7 +2038,8 @@ def _exit_abandoning_workers(code: int) -> None:
         os._exit(code)
 
 
-def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
+def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
+                    finalize_only=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from multivac_rsi.artifacts import object_store_scope
     with object_store_scope(config.artifact_object_store):
@@ -2052,7 +2053,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 raise ValueError("a generation chain is not resumed; continue it from " + where +
                                  ", as a new run with --parent-run <run_id>/generations/gen<k>")
             return _run_owned_chain(config, adapter_registry=adapter_registry)
-        return _run_from_config(config, adapter_registry=adapter_registry, resume=resume)
+        return _run_from_config(config, adapter_registry=adapter_registry, resume=resume,
+                                finalize_only=finalize_only)
 
 
 def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
@@ -2179,6 +2181,77 @@ def _run_generations(config: RunConfig, *, adapter_registry=None):
             break
     return {"ok": all(entry["ok"] for entry in chain["generations"]), "stop": chain["stop"],
             "self_iteration_chain": chain, "generation_report": report}
+
+
+def _require_configured_evaluation(host, *, before: str) -> None:
+    """The gate must be bound before anything measures with it.
+
+    One writer for one refusal, because there are now two paths that must not
+    proceed without it: the Agent session, and a post-hoc finalize (which binds
+    it through ``bind_worker_for_finalize`` -- satisfying this rather than
+    stepping around it).
+    """
+    if host._eval_broker is None:
+        raise ValueError("task setup did not bind configured evaluation before " + before)
+
+
+def _bind_worker_without_a_session(host, package, setup, config, finalize_only):
+    """Stand in for ``run_configured_worker`` when the run is only being finalized.
+
+    This is the narrow path of a post-hoc finalize, and it replaces exactly one
+    call. What it skips is therefore contiguous and has a name -- everything
+    that call does: the Driver transport and the TCP gate, the harness seed and
+    install onto the lease, the derived observation binding, the training and
+    inference bindings, ``_startup_node``, the staging copy, and the Agent
+    session itself. Nothing after that call changes: the finalization below,
+    ``_finalized_report`` and promotion run exactly as they do for a session
+    that ended normally, which is the whole point of finalizing here rather
+    than in a second implementation.
+
+    What it keeps is what a finalize cannot do without. The gate's broker is
+    opened on a submission workspace resolved from a lease
+    (``configured.bind_worker_for_finalize`` -> ``_bind_evaluation``), so there
+    has to be a lease; it is an **agent CPU lease and holds no card by
+    construction** -- ``agent_cpu_lease_spec`` takes no gpu argument, writes
+    ``gpu=0`` and refuses anything else -- and its time to live is the wall the
+    operator authorized for this finalize and nothing wider. It is released as
+    soon as the binding is done: the workroot is a host-side child of the run
+    directory, which is also why the online path can finalize after its own
+    worker has returned.
+
+    Two checks that the skipped span contains are handled rather than lost:
+    the gate must be bound (asserted here through the same
+    ``_require_configured_evaluation`` the session path uses), and the runtime
+    role must be one a runtime lease may take. The third,
+    ``NetworkMode.OPEN``, is deliberately not applied: its reason is that "the
+    configured Driver and TCP Gate require a connected runtime role", and this
+    path starts neither a Driver nor a gate and runs no session.
+    """
+    from multivac_rsi.agent_cpu import agent_cpu_lease_spec
+    from multivac_rsi.compute.lease import Role
+    bind = getattr(setup, "bind_worker_for_finalize", None)
+    if not callable(bind):
+        raise ValueError("a post-hoc finalize needs a task setup that can bind the gate it "
+                         "measured without running a session")
+    worker = thaw_json(config.worker)
+    role = Role(worker.get("role", "agent"))
+    if role not in {Role.AGENT, Role.WORKER}:
+        raise ValueError("configured Agent runtime role must be agent or worker")
+    resources = dict(worker.get("resources") or {})
+    spec = agent_cpu_lease_spec(
+        timeout_s=int(max(1.0, float(finalize_only.budget.wall_s))),
+        image=worker["image"], lease_role=role,
+        **{name: resources[name] for name in ("cpu", "mem_gb", "disk_gb") if name in resources})
+    compute = host.host_compute()
+    host.trajectory_journal().append("post_hoc_finalize_binding", role=role.value,
+                                     gpu=spec.gpu, wall_s=spec.timeout_s)
+    with compute.lease(spec, wait_timeout_s=float(spec.timeout_s)) as lease:
+        # Only once the overlay is an accepted run directory: the gate's state
+        # may not be in it while the launch check reads it.
+        finalize_only.before_binding()
+        bind(host, package, compute, lease)
+    _require_configured_evaluation(host, before="the post-hoc finalize")
+    return dict(finalize_only.report())
 
 
 def _startup_node(host, package, setup, config, fork, stage, lease):
@@ -2593,7 +2666,8 @@ def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall
     return max(spent, float(timeout_s) - float(elapsed_s) - allowed)
 
 
-def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
+def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
+                     finalize_only=None):
     from multivac_rsi.compute.resolver import ComputeBackendResolver
     from multivac_rsi.evaluation_runtime import default_evaluation_registry
     from multivac_rsi.host import Host
@@ -2609,6 +2683,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
         # The loop's laps have billed and recorded; replaying them against a
         # restored session would double every one of them.
         raise ValueError("a run with a configured loop structure is not resumable; start a new run")
+    if finalize_only is not None and resume is not None:
+        # Two different claims about what is on disk; neither can stand in for
+        # the other, so this is refused rather than resolved.
+        raise ValueError("a post-hoc finalize is not a resume; pass one or the other")
     if resume is None and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     launch_factories = config._launch_factories()
@@ -3000,8 +3078,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                 if callable(bind_derived):
                     # Agent-defined observation channels (multivac_rsi.observation.derived).
                     bind_derived(host, spec)
-                if host._eval_broker is None:
-                    raise ValueError("task setup did not bind configured evaluation before Agent execution")
+                _require_configured_evaluation(host, before="Agent execution")
                 if config.training:
                     from multivac_rsi.training_launch import bind_configured_training
                     bind_configured_training(host,thaw_json(config.training),registry,
@@ -3158,7 +3235,13 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None):
                         'loop_stopped': closed.get('stopped')}
 
             try:
-                if resume is None:
+                if finalize_only is not None:
+                    # One call stood in for, and one contiguous span skipped:
+                    # see _bind_worker_without_a_session. Everything from the
+                    # finalization below is shared with a session that ended.
+                    report = _bind_worker_without_a_session(host, package, setup, config,
+                                                            finalize_only)
+                elif resume is None:
                     report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage,
                                                    on_ready=on_ready, finalize_context=_finalize_context,
                                                    **replacement)

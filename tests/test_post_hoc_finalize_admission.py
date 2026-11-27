@@ -35,6 +35,7 @@ def authorized():
 
 
 def write_run(root, *, ended=True, recorded=True, loop_failure=None, rounds_run=30,
+              rounds_configured="until_stop", stopped=LOOP_STOPPED,
               attempts=30, min_attempts=30, selection=None, repeats=None,
               candidates=CANDIDATES, schema=BROKER_STATE_SCHEMA, final=True,
               authority=True, owner=None, layered=False, children=()):
@@ -59,19 +60,34 @@ def write_run(root, *, ended=True, recorded=True, loop_failure=None, rounds_run=
                                                  "max_attempts": 30}},
     }), encoding="utf-8")
     (root / "loop" / "summary.json").write_text(json.dumps({
-        "schema_version": "multivac_rsi.configured_loop.v1", "rounds_configured": "until_stop",
-        "rounds_run": rounds_run, "stopped": LOOP_STOPPED if loop_failure is None else "operation_failed",
+        "schema_version": "multivac_rsi.configured_loop.v1",
+        "rounds_configured": rounds_configured,
+        "rounds_run": rounds_run,
+        "stopped": stopped if loop_failure is None else "operation_failed",
         "failure": loop_failure, "laps": [], "selection": {"declared": False,
                                                            "performer": "agent",
                                                            "selected": False},
     }), encoding="utf-8")
+    # What the gate's own tree looks like beside the state: the candidates its
+    # history names and the references it verifies by digest.
+    for index in range(attempts):
+        frozen = root / "heval" / "frozen_candidates" / ("att-%04d" % index)
+        frozen.mkdir(parents=True, exist_ok=True)
+        (frozen / "solver.txt").write_text("candidate %d" % index, encoding="utf-8")
+    (root / "control" / "references" / "initial").mkdir(parents=True, exist_ok=True)
+    (root / "control" / "references" / "initial" / "solver.txt").write_text(
+        "initial solver", encoding="utf-8")
     (root / "heval" / "broker_state.json").write_text(json.dumps({
         "schema": schema,
         "history": [{"attempt_id": "att-%04d" % index, "payload_sha256": "0" * 64,
-                     "payload_path": "heval/frozen_candidates/att-%04d" % index}
+                     "payload_path": "solver.txt",
+                     "candidate_ref": {"frozen_path": str(
+                         root / "heval/frozen_candidates" / ("att-%04d" % index))}}
                     for index in range(attempts)],
         "scores": {"att-%04d" % index: 1.0 for index in range(attempts)},
         "selected_attempt_id": None,
+        "references": {"initial": {"path": str(root / "heval/frozen_candidates/reference-initial"),
+                                   "candidate_sha256": "b" * 64}},
     }), encoding="utf-8")
     options = {"overrides": {"unselected_fallback": "best_scored"}}
     if final:
@@ -188,6 +204,42 @@ def test_a_loop_that_died_mid_round_is_refused(tmp_path):
         post_hoc.admit(run, budget=authorized())
     assert caught.value.reason == "loop_did_not_close"
     assert caught.value.detail["failure"]["operation"] == "evolve"
+
+
+def test_a_loop_that_ran_out_its_declared_rounds_is_admitted_with_no_stop(tmp_path):
+    """Nothing stopped it, so its summary carries no ending -- the cleanest one.
+
+    The journal drops a field whose value is None, so a loop that ran its
+    declared rounds has no `stopped` at all. Refusing that shape would refuse
+    the runs this path exists for.
+    """
+    run = write_run(tmp_path / "ranout", rounds_configured=1, rounds_run=1,
+                    stopped=None, attempts=1, min_attempts=1)
+    admission = post_hoc.admit(run, budget=authorized())
+    assert admission.loop_stopped is None and admission.rounds_run == 1
+
+
+def test_a_loop_with_no_ending_that_did_not_run_out_its_rounds_is_refused(tmp_path):
+    """An `until_stop` loop has to say what stopped it."""
+    run = write_run(tmp_path / "noending", stopped=None)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "loop_did_not_close"
+    assert caught.value.detail == {"rounds_configured": "until_stop", "rounds_run": 30}
+
+
+def test_an_empty_ending_reads_the_same_as_none(tmp_path):
+    """`loop_host` writes `stopped = ended or closed`, so nothing stopping it is ''."""
+    run = write_run(tmp_path / "emptystop", rounds_configured=1, rounds_run=1,
+                    stopped="", attempts=1, min_attempts=1)
+    assert post_hoc.admit(run, budget=authorized()).loop_stopped is None
+
+
+def test_an_unreadable_loop_ending_is_refused(tmp_path):
+    run = write_run(tmp_path / "weird", stopped=17)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "loop_did_not_close"
 
 
 def test_a_prefix_of_the_attempts_is_refused(tmp_path):

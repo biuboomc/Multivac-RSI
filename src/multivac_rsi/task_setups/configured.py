@@ -1408,6 +1408,35 @@ class ConfiguredTaskSetup:
                 raise ValueError("retained research workspace is missing " + rel)
         self._bind_evaluation(host, package, mount, resume=True)
 
+    def bind_worker_for_finalize(self, host, package, compute, lease):
+        """Bind only what a finalize needs: the gate's workroot, and its restored history.
+
+        A post-hoc finalize has a gate to measure with and no Agent to run.
+        Neither of the other two binders fits it, and the reasons are worth
+        keeping:
+
+        * :meth:`bind_worker` opens the gate with ``resume=False``, which
+          refuses an existing state file -- and a post-hoc finalize exists
+          precisely because there is one. It also seeds the Agent's workspace
+          and publishes a brief into it, for an Agent that will not read it.
+        * :meth:`restore_worker` does open it with ``resume=True``, but it is
+          for a resumed *session*: it requires the retained agent stage and a
+          submission-workspace mapping that matches the new lease, neither of
+          which a fresh overlay has.
+
+        What is left is the pair that cannot be skipped: the submission
+        workspace on this lease, which is where the gate's workroot is
+        (``resolve_submission_workspace`` refuses anything that is not a direct
+        child of the run directory, so it outlives the lease), and the gate's
+        own history restored from the state staged beside it. The attempts
+        themselves are reached through the absolute ``frozen_path`` each history
+        entry carries, so nothing of the original run is copied to read them.
+        """
+        from multivac_rsi.task_setups.submission_workspace import resolve_submission_workspace
+        mount, _public = resolve_submission_workspace(host, compute, lease)
+        self.workspace = mount
+        self._seed_and_bind(host, package, mount, resume=True)
+
     def rebind_worker(self, host, package, compute, lease):
         """Bind this run to a replacement worker lease that kept its workspace.
 
@@ -1443,6 +1472,19 @@ class ConfiguredTaskSetup:
         mount, public = resolve_submission_workspace(host, compute, lease)
         publish_submission_workspace(host.run_dir / "agent_stage", public, staging_prefix=self.staging_prefix)
         self.workspace = mount
+        self._seed_and_bind(host, package, mount, resume=False)
+
+    def _seed_and_bind(self, host, package, mount, *, resume):
+        """Seed the submission workspace and bind the evaluation on it.
+
+        Shared by the two binders that start from an empty mount, because an
+        evaluation plugin's ``bind`` is handed this workspace and may read what
+        was seeded into it (the fixture plugin reads ``solver.txt``; refusing to
+        seed would break that contract quietly). ``resume`` is the one thing
+        they differ in: a session's first binding opens the gate fresh, and a
+        post-hoc finalize restores the history the run already billed.
+        """
+        from multivac_rsi.artifacts import path_identity
         for seed in self.workspace_config.get("seed", ()):
             source, destination = self._resolve(seed["from"]), mount / seed["to"]
             if seed.get("generation"):
@@ -1465,7 +1507,7 @@ class ConfiguredTaskSetup:
         for rel, mode in self.writable:
             (mount / rel).mkdir(parents=True, exist_ok=True)
             (mount / rel).chmod(mode)
-        self._bind_evaluation(host, package, mount, resume=False)
+        self._bind_evaluation(host, package, mount, resume=resume)
         (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
 
     def run_agentless(self, host, package):
