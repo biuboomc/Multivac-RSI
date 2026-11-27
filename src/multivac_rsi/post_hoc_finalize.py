@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 from collections.abc import Mapping
@@ -388,9 +389,11 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
         raise PostHocRefused("finalize_already_recorded",
                              "this run already recorded a selection")
     if run.joinpath(*POINTER_PATH).exists():
+        state = _pointer_state(run.joinpath(*POINTER_PATH))
         raise PostHocRefused("finalize_already_recorded",
-                             "this run already records a post-hoc finalize",
-                             pointer=str(run.joinpath(*POINTER_PATH)))
+                             "this run already records a post-hoc finalize (state: %s)%s"
+                             % (state, _POINTER_STATE_ADVICE.get(state, "")),
+                             pointer=str(run.joinpath(*POINTER_PATH)), state=state)
 
     # The authorized evaluation count is checked against the protocol after the run itself has
     # been cleared, so that a run which may not be finalized at all says so
@@ -571,13 +574,18 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
     """
     run = admission.run_dir
     pointer = run.joinpath(*POINTER_PATH)
-    if pointer.exists():
-        raise PostHocRefused("finalize_already_recorded",
-                             "this run already records a post-hoc finalize",
-                             pointer=str(pointer))
     root = run.joinpath(*OVERLAY_ROOT)
     name = stamp or _stamp_now()
     overlay = root / name
+    # The claim comes first, and it is the pointer itself, written with
+    # open("x"). Admission is read-only by design and takes no ownership, so
+    # two finalizes of one run started together would both admit; without a
+    # claim here both would spend their evaluations and the second would only
+    # be refused in `record`, after the money was gone. The run still gains
+    # exactly one file: `record` rewrites this one to its final state.
+    _write_pointer(pointer, {"schema_version": PROVENANCE_SCHEMA, "state": "pending",
+                             "overlay": str(overlay), "prepared_at": name},
+                   exclusive=True)
     provenance = root / (name + ".provenance.json")
     try:
         overlay.mkdir(parents=True)
@@ -771,15 +779,74 @@ def record(admission: Admission, overlay: Overlay, report) -> Path:
         "gate_attempts": admission.gate_attempts,
         "platform": _platform_identity(),
     }
-    pointer.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with pointer.open("x", encoding="utf-8") as stream:
-            stream.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
-    except FileExistsError:
-        raise PostHocRefused("finalize_already_recorded",
-                             "this run already records a post-hoc finalize",
-                             pointer=str(pointer)) from None
+    _own_pending_pointer(pointer, overlay)
+    document["state"] = "finalized"
+    _write_pointer(pointer, document, exclusive=False)
     return pointer
+
+
+#: What an operator should do about a pointer in each state, said in the refusal.
+_POINTER_STATE_ADVICE = {
+    "pending": ("; another finalize of this run is in progress or died without saying so -- "
+                "read its overlay before removing the pointer: it may have spent evaluations"),
+    "failed": ("; it failed after it was prepared and may have spent evaluations -- read its "
+               "overlay and the error recorded in the pointer before removing it"),
+}
+
+
+def _pointer_state(pointer: Path) -> str:
+    try:
+        state = json.loads(pointer.read_text(encoding="utf-8")).get("state")
+    except (OSError, ValueError, AttributeError):
+        return "unreadable"
+    # A pointer written before there were states is a finished finalize.
+    return state if isinstance(state, str) and state else "finalized"
+
+
+def _write_pointer(pointer: Path, document: dict, *, exclusive: bool) -> None:
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    if exclusive:
+        try:
+            with pointer.open("x", encoding="utf-8") as stream:
+                stream.write(text)
+        except FileExistsError:
+            state = _pointer_state(pointer)
+            raise PostHocRefused("finalize_already_recorded",
+                                 "this run already records a post-hoc finalize (state: %s)%s"
+                                 % (state, _POINTER_STATE_ADVICE.get(state, "")),
+                                 pointer=str(pointer), state=state) from None
+        return
+    staging = pointer.with_name(pointer.name + ".writing")
+    staging.write_text(text, encoding="utf-8")
+    os.replace(staging, pointer)
+
+
+def _own_pending_pointer(pointer: Path, overlay) -> None:
+    """Refuse unless the pointer is the pending claim this overlay's `prepare` wrote."""
+    try:
+        claim = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        claim = None
+    if (not isinstance(claim, dict) or claim.get("state") != "pending"
+            or claim.get("overlay") != str(overlay.path)):
+        state = _pointer_state(pointer) if pointer.exists() else "absent"
+        raise PostHocRefused("finalize_already_recorded",
+                             "the run's pointer is not this finalize's pending claim (state: %s)"
+                             % state, pointer=str(pointer), state=state)
+
+
+def _mark_failed(admission: Admission, overlay, error: BaseException) -> None:
+    """Leave a failed finalize's claim in place, saying so, so it keeps refusing."""
+    pointer = admission.run_dir.joinpath(*POINTER_PATH)
+    try:
+        _own_pending_pointer(pointer, overlay)
+    except PostHocRefused:
+        return
+    _write_pointer(pointer, {"schema_version": PROVENANCE_SCHEMA, "state": "failed",
+                             "overlay": str(overlay.path),
+                             "error": "%s: %s" % (type(error).__name__, str(error)[:2000])},
+                   exclusive=False)
 
 
 # ------------------------------------------------- the report it is handed
@@ -916,9 +983,13 @@ def finalize_after_the_fact(run_dir, *, budget: PostHocBudget, stamp: str | None
                 "would_write": [str(overlay_root / FINAL_RECEIPT_ROOT / label)
                                 for label in admission.labels]}
     overlay = prepare(admission, stamp=stamp)
-    report = run_from_config(RunConfig.load(overlay.launch), adapter_registry=adapter_registry,
-                             finalize_only=PostHocFinalize(admission, overlay))
-    record(admission, overlay, report)
+    try:
+        report = run_from_config(RunConfig.load(overlay.launch), adapter_registry=adapter_registry,
+                                 finalize_only=PostHocFinalize(admission, overlay))
+        record(admission, overlay, report)
+    except BaseException as error:
+        _mark_failed(admission, overlay, error)
+        raise
     return dict(report)
 
 

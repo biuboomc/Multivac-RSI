@@ -175,13 +175,21 @@ def test_preparing_an_overlay_changes_nothing_else_in_the_run(tmp_path):
     paths = paths_of(run)
     overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
     assert {name: sha256_of(run / name) for name in EVIDENCE} == before
-    # The overlay's own subtree is excluded; provenance sits beside it.
+    # The overlay's own subtree is excluded; provenance sits beside it, and the
+    # pointer is the claim `prepare` takes before anything is spent.
     assert outside(run, overlay, paths_of(run) - paths) == {
-        str(overlay.provenance.relative_to(run))}
+        str(overlay.provenance.relative_to(run)),
+        str(run.joinpath(*post_hoc.POINTER_PATH).relative_to(run))}
 
 
 def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
+    """One file outside the overlay, over the whole finalize: the pointer.
+
+    `prepare` writes it as the pending claim and `record` rewrites it in place,
+    so recording adds no path at all -- it changes the one that is there.
+    """
     run = write_run(tmp_path / "acc11o")
+    paths_at_start = paths_of(run)
     admission = post_hoc.admit(run, budget=authorized())
     overlay = post_hoc.prepare(admission, stamp="s1")
     before = {name: sha256_of(run / name) for name in EVIDENCE}
@@ -191,7 +199,9 @@ def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
         "held_out": {"metric": "quality", "value": 0.83}})
     assert pointer == run.joinpath(*post_hoc.POINTER_PATH)
     assert {name: sha256_of(run / name) for name in EVIDENCE} == before
-    assert outside(run, overlay, paths_of(run) - paths) == {str(pointer.relative_to(run))}
+    assert paths_of(run) - paths == set()
+    assert outside(run, overlay, paths_of(run) - paths_at_start) == {
+        str(pointer.relative_to(run)), str(overlay.provenance.relative_to(run))}
     document = json.loads(pointer.read_text(encoding="utf-8"))
     assert document["schema_version"] == post_hoc.PROVENANCE_SCHEMA
     assert document["overlay"] == str(overlay.path)
@@ -324,3 +334,71 @@ def test_only_paths_inside_the_run_are_moved_and_a_sibling_is_not(tmp_path):
     assert document["history"][0]["candidate_ref"]["frozen_path"] == str(
         overlay.resolve() / "heval" / "frozen_candidates" / "att-0001")
     assert document["history"][1]["candidate_ref"]["frozen_path"] == sibling
+
+
+def _pointer(run):
+    return json.loads(run.joinpath(*post_hoc.POINTER_PATH).read_text(encoding="utf-8"))
+
+
+def test_prepare_claims_the_run_before_anything_is_spent(tmp_path):
+    """Two finalizes started together: the second is refused at `prepare`, not at `record`."""
+    run = write_run(tmp_path / "acc11o")
+    first = post_hoc.admit(run, budget=authorized())
+    second = post_hoc.admit(run, budget=authorized())  # both admit: admission takes nothing
+    overlay = post_hoc.prepare(first, stamp="s1")
+    assert _pointer(run) == {"schema_version": post_hoc.PROVENANCE_SCHEMA, "state": "pending",
+                             "overlay": str(overlay.path), "prepared_at": "s1"}
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.prepare(second, stamp="s2")
+    assert caught.value.reason == "finalize_already_recorded"
+    assert caught.value.detail["state"] == "pending"
+    # Refused before its overlay existed: nothing of the second was made.
+    assert sorted(p.name for p in run.joinpath(*post_hoc.OVERLAY_ROOT).iterdir()
+                  if p.is_dir()) == ["s1"]
+
+
+def test_record_turns_the_claim_into_the_finalize_s_record(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    post_hoc.record(admission, overlay, {"ok": False, "task_finalization": {"ok": True}})
+    pointer = _pointer(run)
+    assert pointer["state"] == "finalized" and pointer["ok"] is True
+    assert pointer["overlay"] == str(overlay.path)
+    assert not run.joinpath(*post_hoc.POINTER_PATH[:-1],
+                            post_hoc.POINTER_PATH[-1] + ".writing").exists()
+
+
+def test_record_refuses_a_claim_that_is_not_its_own(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    stranger = post_hoc.Overlay(path=overlay.path.parent / "s9", run_dir=run,
+                                launch=overlay.launch, provenance=overlay.provenance,
+                                staged=(), moved={})
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.record(admission, stranger, {"ok": True})
+    assert caught.value.reason == "finalize_already_recorded"
+    assert _pointer(run)["state"] == "pending"
+
+
+def test_a_finalize_that_fails_leaves_a_failed_claim_that_keeps_refusing(tmp_path, monkeypatch):
+    """It may have spent evaluations; the next ask is told so, not let through."""
+    import multivac_rsi.run_config as run_config
+    run = write_run(tmp_path / "acc11o")
+    monkeypatch.setattr(run_config.RunConfig, "load", classmethod(lambda cls, path: object()))
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the evaluator lease never became ready")
+
+    monkeypatch.setattr(run_config, "run_from_config", broken)
+    with pytest.raises(RuntimeError):
+        post_hoc.finalize_after_the_fact(run, budget=authorized(), stamp="s1")
+    pointer = _pointer(run)
+    assert pointer["state"] == "failed"
+    assert "never became ready" in pointer["error"]
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "finalize_already_recorded"
+    assert caught.value.detail["state"] == "failed"
+    assert "may have spent evaluations" in str(caught.value)
