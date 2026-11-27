@@ -35,6 +35,22 @@ def authorized():
     return post_hoc.PostHocBudget.authorized(evaluations=2, wall_s=3600.0, card_hours=0.0)
 
 
+def launch_not_checked(monkeypatch):
+    """For a run written by :func:`write_run`: its configuration is a record, not a launch.
+
+    `write_run` writes the fields admission reads and no package, so
+    `post_hoc.launch_check` -- which loads and checks the configuration the
+    overlay would launch with -- refuses it ("package is required"), as it
+    should. Tests about admission, naming and the claim use this; the launch
+    check itself is tested on a run the platform launched
+    (`test_post_hoc_finalize_end_to_end.py`).
+    """
+    from multivac_rsi import post_hoc_finalize as post_hoc
+    monkeypatch.setattr(post_hoc, "launch_check",
+                        lambda admission, overlay: {"config_checked": False,
+                                                    "stand_in": "write_run"})
+
+
 def write_run(root, *, ended=True, recorded=True, loop_failure=None, rounds_run=30,
               rounds_configured="until_stop", stopped=LOOP_STOPPED,
               attempts=30, min_attempts=30, selection=None, repeats=None,

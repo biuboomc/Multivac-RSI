@@ -2038,6 +2038,34 @@ def _exit_abandoning_workers(code: int) -> None:
         os._exit(code)
 
 
+def parent_link_to_start(config: RunConfig, *, finalizing: bool):
+    """The parent link this launch opens: the run's ``child_control``, or None.
+
+    A child run serves its parent on a Unix socket in a folder the parent made
+    in its own host scratch (``ChildRunService``), and watches the parent's pid
+    to stop when it is gone. Both belong to the session the parent started.
+
+    A post-hoc finalize of that child has no parent and runs no session. The
+    parent has ended, the folder went with it, and opening the link anyway is
+    what failed #12's finalize three seconds in (``FileNotFoundError`` on the
+    socket folder). Had the folder still been there it would have been worse:
+    the pid watch compares against a parent that is gone and would have stopped
+    the finalize after its first poll. So nothing of the link is opened -- no
+    server, no layer link, no layer action; the last two act only at a
+    session's round boundaries, which a finalize never reaches. What the
+    recorded ``child_control`` still decides is unchanged: the run's budget is
+    its parent's carve (``budget_carved_by_parent``), and that carve is what it
+    was recorded with.
+
+    One function, because the dry run of a post-hoc finalize asks the same
+    question (``multivac_rsi.post_hoc_finalize``) and a pass there must mean the
+    real launch gets past this point.
+    """
+    if finalizing:
+        return None
+    return config.child_control
+
+
 def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     finalize_only=None):
     """Initialize once and delegate the entire research session to the Agent."""
@@ -2924,9 +2952,10 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
             host.trajectory_journal(),
             weight_sets=host.budget.spec.max_concurrent_weight_sets,
             object_store=config.artifact_object_store))
-        if config.child_control:
+        link = parent_link_to_start(config, finalizing=finalize_only is not None)
+        if link:
             from multivac_rsi.child_runs import ChildControlServer
-            if config.child_control["purpose"] == "layer":
+            if link["purpose"] == "layer":
                 from multivac_rsi.layer_link import AgentProfile, BaseLayerAction, LayerLink
                 # Seeded from wherever this run's profile comes from. The
                 # profile replaces the files it was seeded with and leaves the
@@ -2939,7 +2968,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     # The base task run: its rounds are the stack's boundaries.
                     host.layer_link.index = 0
                     host.bind_layer_action(BaseLayerAction(host.layer_link, host))
-            child_control = ChildControlServer(host, thaw_json(config.child_control),
+            child_control = ChildControlServer(host, thaw_json(link),
                                                workdir=config.worker.get("workdir", "/workspace")).start()
         _require_directory(heartbeat, "the startup record was written")
         path = config.run_dir / "control" / "run_config.json"

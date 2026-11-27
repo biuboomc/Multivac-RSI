@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from multivac_rsi import post_hoc_finalize as post_hoc
-from test_post_hoc_finalize_admission import write_run
+from test_post_hoc_finalize_admission import launch_not_checked, write_run
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "finalize_after_the_fact.py"
 
@@ -30,8 +30,9 @@ def bounds(run, *, evaluations="2", wall="600", cards="0"):
             "--budget-wall-s", wall, "--budget-card-hours", cards]
 
 
-def test_a_dry_run_reports_the_ending_and_spends_nothing(tmp_path, capsys):
+def test_a_dry_run_reports_the_ending_and_spends_nothing(tmp_path, capsys, monkeypatch):
     run = write_run(tmp_path / "acc11o")
+    launch_not_checked(monkeypatch)
     assert command().main(bounds(run) + ["--dry-run"]) == 0
     printed = capsys.readouterr().out
     assert "admitted, nothing written" in printed
@@ -54,9 +55,10 @@ def test_a_bound_left_out_is_refused_and_named(tmp_path, capsys, left_out):
                                            .replace("wall_s", "wall_s")]
 
 
-def test_zero_card_hours_is_a_bound_and_not_a_missing_one(tmp_path, capsys):
+def test_zero_card_hours_is_a_bound_and_not_a_missing_one(tmp_path, capsys, monkeypatch):
     """The one a 0-card finalize is typed with: `0` must not read as absent."""
     run = write_run(tmp_path / "acc11o")
+    launch_not_checked(monkeypatch)
     assert command().main(bounds(run, cards="0") + ["--dry-run", "--json"]) == 0
     answer = json.loads(capsys.readouterr().out)
     assert answer["budget"] == {"evaluations": 2, "wall_s": 600.0, "card_hours": 0.0}

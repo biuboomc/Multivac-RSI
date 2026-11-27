@@ -31,7 +31,7 @@ import pytest
 
 from multivac_rsi import post_hoc_finalize as post_hoc
 from multivac_rsi.run_config import _initial_run_dir_available
-from test_post_hoc_finalize_admission import authorized, write_run
+from test_post_hoc_finalize_admission import authorized, launch_not_checked, write_run
 
 EVIDENCE = ("control/result.json", "heval/broker_state.json", "loop/summary.json",
             "control/run_config.json")
@@ -246,7 +246,7 @@ def test_the_stamp_defaults_to_the_time_in_utc(tmp_path):
     assert overlay.path.name.endswith("Z") and len(overlay.path.name) == 16
 
 
-def test_a_dry_run_names_the_overlay_it_would_write_and_not_the_run_s_own_tree(tmp_path):
+def test_a_dry_run_names_the_overlay_it_would_write_and_not_the_run_s_own_tree(tmp_path, monkeypatch):
     """What an operator reads before they spend: the destination, correctly.
 
     A dry run that printed `<run>/final_evaluation/<label>` would describe the
@@ -255,6 +255,7 @@ def test_a_dry_run_names_the_overlay_it_would_write_and_not_the_run_s_own_tree(t
     accept it believing the receipts land there.
     """
     run = write_run(tmp_path / "acc11o")
+    launch_not_checked(monkeypatch)
     answer = post_hoc.finalize_after_the_fact(run, budget=authorized(), dry_run=True,
                                               stamp="s1")
     overlay = run.joinpath(*post_hoc.OVERLAY_ROOT) / "s1"
@@ -267,9 +268,10 @@ def test_a_dry_run_names_the_overlay_it_would_write_and_not_the_run_s_own_tree(t
     assert not run.joinpath(*post_hoc.OVERLAY_ROOT).exists()
 
 
-def test_without_a_stamp_the_overlay_name_is_shown_as_a_placeholder(tmp_path):
+def test_without_a_stamp_the_overlay_name_is_shown_as_a_placeholder(tmp_path, monkeypatch):
     """The stamp is taken when the overlay is made, so a dry run cannot know it."""
     run = write_run(tmp_path / "acc11o")
+    launch_not_checked(monkeypatch)
     answer = post_hoc.finalize_after_the_fact(run, budget=authorized(), dry_run=True)
     assert answer["overlay"].endswith("/<stamp>")
     assert str(run.joinpath(*post_hoc.OVERLAY_ROOT)) in answer["overlay"]
@@ -386,6 +388,7 @@ def test_a_finalize_that_fails_leaves_a_failed_claim_that_keeps_refusing(tmp_pat
     """It may have spent evaluations; the next ask is told so, not let through."""
     import multivac_rsi.run_config as run_config
     run = write_run(tmp_path / "acc11o")
+    launch_not_checked(monkeypatch)
     monkeypatch.setattr(run_config.RunConfig, "load", classmethod(lambda cls, path: object()))
 
     def broken(*args, **kwargs):

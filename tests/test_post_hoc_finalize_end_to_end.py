@@ -193,3 +193,120 @@ def test_a_dry_run_spends_nothing_and_writes_nothing(tmp_path, monkeypatch):
     assert evidence_of(config.run_dir) == before
     assert not config.run_dir.joinpath(*post_hoc.OVERLAY_ROOT).exists()
     assert not config.run_dir.joinpath(*post_hoc.POINTER_PATH).exists()
+
+
+# ---------------------------------------------------------------------------
+# A lower run whose parent is gone: #12's and #14's shape.
+#
+# Both are lower runs of a layer stack. Their recorded configuration carries the
+# `child_control` their parent wrote into them: a Unix socket in a 0700 folder
+# the parent made in its own host scratch, and the parent's pid. The parent has
+# ended and the folder is gone, and #12's finalize failed three seconds in on
+# exactly that (`FileNotFoundError` on the folder, from `ChildControlServer.start`).
+# The run here is launched *as* such a child -- its control server really starts
+# on a real private folder -- and the folder is then removed, as the parent's
+# cleanup removes it.
+
+
+def abandoned_as_a_lower_run(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import tempfile
+    config, made = loop_run(tmp_path, monkeypatch, rebindable=False)
+
+    class Entry:
+        name = "loop-worker"
+
+        def load(self):
+            return PostHocLoopSetup
+
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points",
+                        lambda: {"multivac_rsi.task_setups": [Entry()]})
+    launch = Path(config.source_path)
+    raw = json.loads(launch.read_text(encoding="utf-8"))
+    raw["loop"].pop("selection", None)
+    raw["task_setup"]["options"] = {"final": {"candidates": ["selected"],
+                                              "target": {"split": "test"}}}
+    # What `ChildRunService` makes: a private folder (mkdtemp is 0700), a socket
+    # path in it short enough for AF_UNIX, and the parent's pid. The pid is this
+    # process's parent so the watch, if it polled, would find it alive.
+    folder = Path(tempfile.mkdtemp(prefix="rsic-"))
+    raw["child_control"] = {"child_id": "l001-43f9d4", "purpose": "layer",
+                            "socket": str(folder / "control.sock"),
+                            "parent_pid": os.getppid(), "ssh": False}
+    launch.write_text(json.dumps(raw), encoding="utf-8")
+    config = RunConfig.load(launch)
+    try:
+        with pytest.raises(Exception):
+            run_from_config(config)
+    finally:
+        # The parent ends and its scratch goes with it.
+        shutil.rmtree(folder, ignore_errors=True)
+    assert not folder.exists()
+    result = json.loads((config.run_dir / "control/result.json").read_text(encoding="utf-8"))
+    assert result["verdict"]["agent_stop"] == "not_started"
+    assert result["candidate"] is None and result["held_out"] is None
+    return config, made, folder
+
+
+def journal_events(run_dir):
+    return [json.loads(line)["event"] for line
+            in (run_dir / "monitor_trajectory.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_lower_run_fixture_is_the_real_shape(tmp_path, monkeypatch):
+    """The original run really was a child: its control server started."""
+    config, _made, folder = abandoned_as_a_lower_run(tmp_path, monkeypatch)
+    assert "child_control_started" in journal_events(config.run_dir)
+    recorded = json.loads((config.run_dir / "control/run_config.json").read_text(encoding="utf-8"))
+    assert recorded["child_control"]["socket"] == str(folder / "control.sock")
+
+
+def test_a_lower_run_whose_parent_is_gone_is_finalized(tmp_path, monkeypatch):
+    config, _made, _folder = abandoned_as_a_lower_run(tmp_path, monkeypatch)
+    before = evidence_of(config.run_dir)
+    report = post_hoc.finalize_after_the_fact(config.run_dir, budget=budget(), stamp="s1")
+    assert report["task_finalization"]["ok"] is True
+    assert evidence_of(config.run_dir) == before
+    overlay = config.run_dir.joinpath(*post_hoc.OVERLAY_ROOT) / "s1"
+    # No link to a parent was opened: there is none.
+    assert "child_control_started" not in journal_events(overlay)
+    # And the recorded carve is still the run's: the overlay keeps child_control,
+    # so its budget stays the parent's carve rather than the package's standalone one.
+    launched = json.loads((overlay / post_hoc.LAUNCH_FILE).read_text(encoding="utf-8"))
+    assert launched["child_control"]["child_id"] == "l001-43f9d4"
+
+
+def test_the_dry_run_performs_the_launch_check(tmp_path, monkeypatch):
+    config, made, _folder = abandoned_as_a_lower_run(tmp_path, monkeypatch)
+    before = evidence_of(config.run_dir)
+    answer = post_hoc.finalize_after_the_fact(config.run_dir, budget=budget(), dry_run=True)
+    check = answer["launch_check"]
+    assert check["config_checked"] is True
+    # The question the real launch asks, answered by the same function.
+    assert check["parent_link"] is None
+    assert check["recorded_child_control"] == "l001-43f9d4"
+    # What a dry run cannot exercise without writing is named, not implied.
+    assert check["not_exercised"]
+    # Still nothing spent and nothing written in the run.
+    assert len(made) == 1
+    assert evidence_of(config.run_dir) == before
+    assert not config.run_dir.joinpath(*post_hoc.OVERLAY_ROOT).exists()
+    assert not config.run_dir.joinpath(*post_hoc.POINTER_PATH).exists()
+
+
+def test_the_dry_run_refuses_a_launch_that_would_open_a_gone_link(tmp_path, monkeypatch):
+    """Should the launch ever open the link again, the dry run says so by name.
+
+    The dry run asks `run_config.parent_link_to_start`, the function the launch
+    asks. Make it answer the way the code that failed #12 did, and the dry run
+    -- not the real finalize -- is where that is found.
+    """
+    config, _made, folder = abandoned_as_a_lower_run(tmp_path, monkeypatch)
+    monkeypatch.setattr("multivac_rsi.run_config.parent_link_to_start",
+                        lambda config, *, finalizing: config.child_control)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.finalize_after_the_fact(config.run_dir, budget=budget(), dry_run=True)
+    assert caught.value.reason == "launch_would_not_start"
+    assert str(folder) in str(caught.value)
+    assert not config.run_dir.joinpath(*post_hoc.POINTER_PATH).exists()

@@ -107,6 +107,7 @@ REFUSALS = (
     "report_not_reconstructible",
     "gate_state_changed",
     "seed_needs_a_model_copy",
+    "launch_would_not_start",
 )
 
 #: The refusals that say what a run *is*: nothing to designate, nothing to
@@ -567,6 +568,88 @@ def _stamp_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def launch_document(admission: Admission, overlay: Path) -> dict:
+    """The configuration the overlay is launched with: the run's own, run_dir moved.
+
+    One function for :func:`prepare`, which writes it, and :func:`launch_check`,
+    which checks it without writing anything in the run.
+    """
+    source = admission.run_dir / "control" / "run_config.json"
+    if not source.is_file():
+        raise PostHocRefused("overlay_missing_input",
+                             "the overlay cannot hold the run's configuration, and this path "
+                             "does not read the original run instead",
+                             path="control/run_config.json")
+    document = json.loads(source.read_text(encoding="utf-8"))
+    document["run_dir"] = str(overlay)
+    # The card bound, enforced rather than recorded: the overlay's budget may
+    # only tighten the run's, and a per-lease GPU ceiling of 0 makes the
+    # gateway refuse, at request time and by name, any lease that asks for a
+    # card -- the evaluation plugin's as well as this path's own. That is what
+    # `card_hours = 0` means here; see `PostHocBudget.authorized`.
+    options = document.setdefault("task_setup", {}).setdefault("options", {})
+    overrides = options.setdefault("overrides", {})
+    overrides.setdefault("budget", {}).update(CARD_CEILING)
+    # `child_control` is kept. A post-hoc finalize opens no link to the parent
+    # (`run_config.parent_link_to_start`), but the section still says this run's
+    # budget is its parent's carve, which is what it was recorded with.
+    return document
+
+
+#: What :func:`launch_check` cannot reach without writing, said rather than implied.
+LAUNCH_CHECK_NOT_EXERCISED = (
+    "task setup prepare_package and image checks",
+    "Host construction in the overlay",
+    "the agent CPU lease and its placement",
+    "staging the gate state and binding the gate",
+)
+
+
+def launch_check(admission: Admission, overlay: Path) -> dict:
+    """Check the launch a finalize would make, before anything is claimed.
+
+    #12's finalize admitted, dry-ran clean, and failed three seconds into the
+    real launch: admission reads the run's records (its ending, its gate, its
+    protocol), and the dry run stopped there, so nothing had loaded the
+    configuration the overlay launches with, let alone asked what that launch
+    opens. This does both, on the same code the launch runs: the document is
+    :func:`launch_document`'s, it is loaded by ``RunConfig.load`` and checked by
+    ``RunConfig.check`` -- the first thing ``run_from_config`` does -- and the
+    host-local link the launch would open is decided by
+    ``run_config.parent_link_to_start``, the function the launch calls. Should
+    that ever answer with a link again, its folder is looked for here and a
+    missing one is refused by name.
+
+    Nothing is written in the run; the document is loaded from a temporary file
+    outside it, because ``RunConfig.load`` reads a path.
+    """
+    import tempfile
+    from multivac_rsi import run_config
+    document = launch_document(admission, overlay)
+    with tempfile.TemporaryDirectory(prefix="post-hoc-launch-") as scratch:
+        path = Path(scratch) / LAUNCH_FILE
+        path.write_text(json.dumps(document), encoding="utf-8")
+        try:
+            config = run_config.RunConfig.load(path)
+            config.check()
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise PostHocRefused("launch_would_not_start",
+                                 "the configuration this finalize launches with does not check: %s: %s"
+                                 % (type(error).__name__, error)) from None
+    link = run_config.parent_link_to_start(config, finalizing=True)
+    if link:
+        folder = Path(link["socket"]).parent
+        if not folder.is_dir():
+            raise PostHocRefused("launch_would_not_start",
+                                 "the launch would open the parent link in %s, which is gone" % folder,
+                                 path=str(folder))
+    recorded = document.get("child_control") or {}
+    return {"config_checked": True,
+            "parent_link": dict(link) if link else None,
+            "recorded_child_control": recorded.get("child_id"),
+            "not_exercised": list(LAUNCH_CHECK_NOT_EXERCISED)}
+
+
 def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
     """Build the overlay this finalize will be launched into, and its provenance.
 
@@ -609,22 +692,7 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
                 "finalize_already_recorded",
                 "an overlay for this moment is already here (%s); a second one would measure "
                 "the same protocol twice" % overlay.name, overlay=str(overlay)) from None
-        source = run / "control" / "run_config.json"
-        if not source.is_file():
-            raise PostHocRefused("overlay_missing_input",
-                                 "the overlay cannot hold the run's configuration, and this path "
-                                 "does not read the original run instead",
-                                 path="control/run_config.json")
-        document = json.loads(source.read_text(encoding="utf-8"))
-        document["run_dir"] = str(overlay)
-        # The card bound, enforced rather than recorded: the overlay's budget may
-        # only tighten the run's, and a per-lease GPU ceiling of 0 makes the
-        # gateway refuse, at request time and by name, any lease that asks for a
-        # card -- the evaluation plugin's as well as this path's own. That is what
-        # `card_hours = 0` means here; see `PostHocBudget.authorized`.
-        options = document.setdefault("task_setup", {}).setdefault("options", {})
-        overrides = options.setdefault("overrides", {})
-        overrides.setdefault("budget", {}).update(CARD_CEILING)
+        document = launch_document(admission, overlay)
         launch = overlay / LAUNCH_FILE
         launch.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         made.append(launch)
@@ -1001,20 +1069,25 @@ def finalize_after_the_fact(run_dir, *, budget: PostHocBudget, stamp: str | None
     protocol, promotion and the result are produced by the same code a session
     that ended normally goes through, not by a second implementation of it.
 
-    ``dry_run`` stops after admission and says what would happen: the labels it
-    would write, the ending it reconstructed, and the bounds it was given. It
-    spends nothing and writes nothing, not even an overlay.
+    ``dry_run`` stops after admission and :func:`launch_check` and says what
+    would happen: the labels it would write, the ending it reconstructed, the
+    bounds it was given, and what the launch check covered and did not. It
+    spends nothing and writes nothing in the run, not even an overlay.
     """
     from multivac_rsi.run_config import RunConfig, run_from_config
     admission = admit(run_dir, budget=budget)
+    # Where the receipts would go, which is the overlay and never the run's
+    # own `final_evaluation`: naming the run's path here would describe the
+    # one thing this design promises not to do. The stamp is the overlay
+    # directory's name and is taken at `prepare` time, so it is shown as a
+    # placeholder unless the operator named it.
+    overlay_root = admission.run_dir.joinpath(*OVERLAY_ROOT) / (stamp or "<stamp>")
+    # Before the claim, in both modes: a launch that cannot start is refused
+    # while the run still has no pointer, and a dry run that passes has loaded
+    # and checked what the real one launches.
+    checked = launch_check(admission, overlay_root)
     if dry_run:
-        # Where the receipts would go, which is the overlay and never the run's
-        # own `final_evaluation`: naming the run's path here would describe the
-        # one thing this design promises not to do. The stamp is the overlay
-        # directory's name and is taken at `prepare` time, so it is shown as a
-        # placeholder unless the operator named it.
-        overlay_root = admission.run_dir.joinpath(*OVERLAY_ROOT) / (stamp or "<stamp>")
-        return {"ok": None, "dry_run": True, "run_dir": str(admission.run_dir),
+        return {"launch_check": checked, "ok": None, "dry_run": True, "run_dir": str(admission.run_dir),
                 "labels": list(admission.labels), "report": reconstructed_report(admission),
                 "gate_attempts": admission.gate_attempts,
                 "budget": {"evaluations": budget.evaluations, "wall_s": budget.wall_s,

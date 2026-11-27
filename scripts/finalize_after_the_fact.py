@@ -103,6 +103,13 @@ def summary(record: dict, *, stack: bool, dry_run: bool) -> str:
         lines.append("gate attempts: %s" % record.get("gate_attempts"))
         lines.append("would write %d receipt label(s): %s"
                      % (len(record.get("labels") or []), ", ".join(record.get("labels") or [])))
+        check = record.get("launch_check") or {}
+        lines.append("launch check: configuration loaded and checked=%s; parent link opened: %s"
+                     " (recorded child: %s)" % (check.get("config_checked"),
+                                                 check.get("parent_link") or "none",
+                                                 check.get("recorded_child_control")))
+        if check.get("not_exercised"):
+            lines.append("not exercised by the dry run: " + "; ".join(check["not_exercised"]))
         return "\n".join(lines)
     finalization = record.get("task_finalization") or {}
     lines.append("finalization ok: %s" % finalization.get("ok"))
