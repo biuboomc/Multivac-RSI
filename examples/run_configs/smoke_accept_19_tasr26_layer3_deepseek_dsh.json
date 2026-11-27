@@ -3,6 +3,11 @@
   "package": "../task_packages/rsi_layer",
   "run_dir": "{site:rsi_root}/runs/smk19-tasr26w-l3-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "placement": {
+    "placement_timeout_s": {
+      "default": 21600
+    }
+  },
   "compute": {
     "backend": "rjob",
     "options": {
@@ -163,7 +168,7 @@
                 }
               },
               "max_turns_per_activation": 24,
-              "activation_timeout_s": 5400
+              "activation_timeout_s": 21600
             },
             {
               "activation": {
@@ -174,7 +179,7 @@
                 }
               },
               "max_turns_per_activation": 24,
-              "activation_timeout_s": 5400
+              "activation_timeout_s": 21600
             }
           ],
           "propagate_up": true,

@@ -3,6 +3,14 @@
   "package": "../task_packages/roadef2026_segment_routing_worst",
   "run_dir": "{site:rsi_root}/runs/tasr26w-NEW_RUN_ID",
   "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}",
+    "placement_timeout_s": {
+      "default": 21600
+    }
+  },
   "compute": {
     "backend": "rjob",
     "options": {
