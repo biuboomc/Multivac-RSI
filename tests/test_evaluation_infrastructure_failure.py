@@ -329,6 +329,7 @@ def test_a_configured_loops_probe_on_failed_infrastructure_is_unmeasured_not_the
     raw["agent"].update(transport="compute_worker", worker=worker_settings())
     loop = probe_loop()
     loop["positions"] = total(loop["positions"])
+    loop["rounds"] = 2   # so the record shows whether a lap followed the failure
     raw.update(invocation_levels=[PROBE_LEVEL], loop=loop)
     path.write_text(json.dumps(raw), encoding="utf-8")
     monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
@@ -354,14 +355,89 @@ def test_a_configured_loops_probe_on_failed_infrastructure_is_unmeasured_not_the
 
     report = run_from_config(config)
 
+    # Both declared rounds ran -- the second one after the first's probe failed
+    # -- and the loop ended on its own round count, not on a failure and not on
+    # the unmeasured-laps bound (two laps are below its three).
+    loop = report["loop"]
+    assert loop["rounds_run"] == 2 and loop["stopped"] == ""
+    assert [lap["refused"] for lap in loop["laps"]] == [False, False]
+    assert [lap["steps"] for lap in loop["laps"]] == [["round/1/observe/0"], ["round/2/observe/0"]]
+    rows = [json.loads(line) for line in
+            (config.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    unmeasured = [row for row in rows if row["event"] == "loop_lap_unmeasured"]
+    assert [(row["round"], row["in_a_row"]) for row in unmeasured] == [(1, 1), (2, 2)]
+    # And the run went on to the Agent session, as a run whose loop finished does.
     assert started == [True]
-    assert report["loop"]["stopped"] != "operation_failed"
-    assert report.get("stop") != "infrastructure_failure"
+    assert report["ok"] is True and report["stop"] == "agent"
     assert not (config.run_dir / "control/runtime_failure.json").exists()
-    # The sweep offered 66 candidates; the first one's leases failed, so the
-    # other 65 were recorded unmeasured without a lease each.
-    assert len(scored) == 1
+    # Each lap's sweep offered 66 candidates; the first one's leases failed, so
+    # the other 65 were recorded unmeasured without a lease each.
+    assert len(scored) == 2
     log = config.run_dir / "heval/probe_evaluation/calls.jsonl"
-    [call] = [json.loads(line) for line in log.read_text().splitlines()]
-    assert call["unmeasured"] == 66
-    assert call["infrastructure_failure"]["lease_id"] == LEASE
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [call["unmeasured"] for call in calls] == [66, 66]
+    assert all(call["infrastructure_failure"]["lease_id"] == LEASE for call in calls)
+
+
+def test_an_operations_own_billed_evaluation_on_failed_infrastructure_still_ends_the_run(
+        tmp_path, monkeypatch):
+    """What still ends a run with ``stop: infrastructure_failure``, end to end.
+
+    After 2026-11-27 an evaluation whose leases failed is that evaluation
+    unmeasured on the two paths the platform owns: an unbilled probe
+    (``EvalBroker.evaluate_unbilled``) and the framework-owned gate
+    (``loop_host``). An operation that calls ``call["evaluate"](path=...)``
+    with no level submits to the billed gate itself, synchronously, and the
+    ``EvaluationInfrastructureError`` comes out of *the operation*: whether an
+    operation's own evaluation is one candidate or the end of its algorithm is
+    the operation's to say, so the loop records ``loop_operation_failed`` and
+    ``run_config`` ends the run legibly, as before. rsihub, gepa and declared
+    call ``evaluate`` this way when they are given the billed level.
+
+    The Agent-driven gate does not end a run here: ``agent_gate`` answers every
+    exception to the Agent. The fixed final set raises a plain
+    ``EvalBrokerError``, not this one.
+    """
+    from test_loop_host import OPS, total
+    from test_one_evaluation_lease_failure import LEASE as FIELD_LEASE, stuck_lease
+    from test_run_config import setup_config, worker_settings
+    from multivac_rsi.run_config import RunConfig, run_from_config
+
+    ops = OPS + '''
+
+def evaluate_myself(call):
+    (call["workspace"] / "own.txt").write_text("STUCK own candidate", encoding="utf-8")
+    out = call["evaluate"](path="own.txt", changed_surface="solver")
+    return {"observation": {"attempt": out.get("attempt_id")}}
+'''
+    # The transport #11 ran on: the loop runs inside the worker's on_ready.
+    path, raw = setup_config(tmp_path)
+    (tmp_path / "package" / "ops.py").write_text(ops, encoding="utf-8")
+    raw["agent"].update(transport="compute_worker", worker=worker_settings())
+    raw["loop"] = {"schema_version": "multivac_rsi.loop_structure.v1", "rounds": 2,
+                   "positions": total({"observe": [{
+                       "name": "own", "plugin": "own = package:ops.py:evaluate_myself",
+                       "outputs": ["observation"]}]})}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
+    config = RunConfig.load(path)
+    stuck_lease(monkeypatch)
+    started = []
+
+    def launch(host, spec, worker, *, stage_dir, on_ready, finalize_context=None):
+        on_ready(host.host_compute(), "lease-loop")
+        started.append(True)
+        return {"ok": True, "stop": "agent"}
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
+
+    with pytest.raises(EvaluationInfrastructureError):
+        run_from_config(config)
+
+    failure = json.loads((config.run_dir / "control/runtime_failure.json").read_text())
+    assert failure["stop"] == "infrastructure_failure"
+    assert failure["failure_stage"] == "configured_loop"
+    assert failure["infrastructure_failure"]["lease_id"] == FIELD_LEASE
+    assert failure["infrastructure_failure"]["purpose"] == "candidate"
+    assert started == []
+    summary = json.loads((config.run_dir / "loop/summary.json").read_text())
+    assert summary["stopped"] == "operation_failed" and summary["rounds_run"] == 0
