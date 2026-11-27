@@ -184,6 +184,16 @@ class LayerLink:
         #: for shape, but no base version can be compared and nothing is
         #: resolved.
         self.structure_chain = None
+        #: What a structure installed here must satisfy beyond the loop's own
+        #: checks, set by the host that attaches its chain. A configured loop
+        #: attaches none; a layer attaches its own rule, because a layer's cycle
+        #: is fixed by the run configuration apart from two option sets.
+        self._structure_check = None
+        #: Whether what walks this run's structure is a layer, which has a stack
+        #: for the ``layer`` operation to act on. Said by the host that attaches
+        #: the chain, because ``check_committed``'s refusal of that operation is
+        #: about a configured loop and nothing here can tell the two apart.
+        self._stacked = False
         self.package_root = None
         self.allowed = None
         #: The run's op-definition store (``op_definitions.OpDefStore``); with
@@ -299,11 +309,23 @@ class LayerLink:
                 raise LayerError(f"{op} needs the current driver's token; {self.driver['holder']} "
                                  "drives this run now", "not_driver")
 
-    def attach_structure(self, chain, *, package_root=None, allowed=None, opdefs=None) -> None:
-        """Say which structure this run walks, so patches have a base to meet."""
+    def attach_structure(self, chain, *, package_root=None, allowed=None, opdefs=None,
+                         check=None, stacked: bool = False) -> None:
+        """Say which structure this run walks, so patches have a base to meet.
+
+        ``check(base, result, ops)`` is what this run's structure must satisfy
+        beyond the loop's own checks, raising a
+        :class:`~multivac_rsi.loop_patch.LoopPatchError`. A configured loop passes
+        none and keeps the freedom it had. A layer passes
+        :func:`~multivac_rsi.loop_operations.stack.check_layer_structure`: its cycle is
+        fixed by the run configuration apart from two option sets, and until
+        this existed nothing held a structure handed down to a layer to that.
+        """
         from multivac_rsi.op_definitions import definer
         with self._cond:
             self.structure_chain = chain
+            self._structure_check = check
+            self._stacked = bool(stacked)
             self.package_root = package_root
             self.allowed = allowed
             self.opdefs = opdefs
@@ -589,9 +611,16 @@ class LayerLink:
             # A definition is known when this patch defines it, a patch already
             # pending at this boundary did, or the run's store holds it.
             known = {**dict((pending or {}).get("definitions") or {}), **dict(result.definitions)}
-            check_committed(result.structure, package_root=self.package_root,
+            check_committed(result.structure, stacked=self._stacked,
+                            package_root=self.package_root,
                             resolve=self.package_root is not None, allowed=self.allowed,
                             definitions=self._lookup(known))
+            # The host's own rule, last, on the structure that would be installed.
+            # Here rather than at the boundary that applies it, so the layer that
+            # wrote this hears the refusal in its own gate reply rather than from a
+            # round it has stopped watching.
+            if self._structure_check is not None:
+                self._structure_check(base_structure, result.structure, patch["ops"])
         except LoopPatchError as error:
             journal.append("loop_patch_refused", round=round_, author=author, kind=kind,
                            op_index=error.op_index, code=error.code,

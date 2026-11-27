@@ -1312,6 +1312,162 @@ def test_the_turn_an_agent_decides_inside_counts_as_answered(tmp_path):
     assert stalled["decision"]["outcome"] == "no_decision"
 
 
+def _wired_stack(tmp_path, depth=2, **kwargs):
+    """A real stack whose layers have opened their structure chains.
+
+    ``_stack_committer`` never starts a coordinator, and the chain plus the
+    link's knowledge of it are opened in ``start``. Calling the coordinator's
+    own ``open_structure_chain`` is what makes these tests exercise the code
+    rather than a hand-built stand-in of it.
+    """
+    base, layers = _stack_committer(tmp_path, depth, **kwargs)
+    for coordinator in layers:
+        coordinator.open_structure_chain()
+    return base, layers
+
+
+def _activation_patch(coordinator, every=1, at="observe->change:layer.activation",
+                      merge=None):
+    from multivac_rsi.loop_patch import PATCH_SCHEMA
+    return {"schema_version": PATCH_SCHEMA,
+            "base_version": coordinator.structure_chain.current()["digest"],
+            "ops": [{"op": "set_options", "at": at,
+                     "merge": merge if merge is not None else {
+                         "activation": {"plugin": "schedule",
+                                        "options": {"first_round": 1, "every": every}}}}]}
+
+
+def test_a_layer_tells_its_own_link_what_structure_it_walks(tmp_path):
+    """``attach_structure`` had one caller, and it was not the layer.
+
+    ``loop_host`` attaches a configured loop's chain; nothing attached a
+    layer's, so a layer's link kept ``structure_chain`` None while the layer
+    itself held a real chain. The layer above writes against the structure this
+    layer walks, so a chain nobody attached is a chain the layer above cannot
+    name -- and the two refusals in the tests below are what that produced.
+    """
+    base, layers = _wired_stack(tmp_path)
+    middle = layers[0]
+    assert middle.host.layer_link.structure_chain is middle.structure_chain
+    # The base run is not a layer and attaches nothing here: its own host does
+    # that if it walks a configured loop.
+    assert base.layer_link.structure_chain is None
+
+
+def test_the_layer_above_may_patch_the_activation_of_the_layer_below(tmp_path):
+    """The control arm: this is the edit the whole of 4b exists for.
+
+    Refused ``not_configured`` before this commit -- "this run walks no
+    configured loop, so there is no structure to patch" -- which is false of a
+    layer: it walks its own compiled cycle. The base version it is written
+    against is the layer's own current digest, so the conflict check is real
+    rather than a comparison with an empty structure.
+    """
+    _base, layers = _wired_stack(tmp_path)
+    middle = layers[0]
+    digest = middle.structure_chain.current()["digest"]
+    applied = middle.host.layer_link.apply_patch(
+        _activation_patch(middle), "wake every round", author="L2")
+    assert applied["base_version"] == digest
+    assert applied["next_version"] == applied["installed"]
+    assert [op["op"] for op in applied["ops"]] == ["set_options"]
+
+
+def test_a_cycle_handed_to_a_layer_may_differ_only_in_the_two_option_sets(tmp_path):
+    """Clause three, and it is the clause a whole structure needs.
+
+    A patch may only carry ``set_options`` at the two activation positions, so
+    "and nothing else differs" came free. A structure handed down whole has no
+    ops to judge, and the replace path ran only the loop's own checks. Both
+    arms here pass those checks and are caught by this clause alone: measured
+    with the clause disabled, both are accepted.
+
+    The arm I wrote first -- a cycle with ``layer.await_above`` removed -- is
+    not here, because it never reached this clause: ``unproduced_inputs``
+    refuses it earlier for wanting ``above_release``. An arm a pre-existing
+    check already catches says nothing about the new one.
+    """
+    import json
+
+    _base, layers = _wired_stack(tmp_path / "options")
+    middle = layers[0]
+    raw = middle.executed.to_dict()
+    changed = [op for op in raw["positions"]["observe"]
+               if op.get("plugin") == "layer.observe_lower"]
+    assert len(changed) == 1, "the arm has no target"
+    changed[0]["options"] = {"reach": "further"}
+    with pytest.raises(LayerError, match="only in the options of") as refused:
+        middle.host.layer_link.apply_loop(raw, "v9", "configure observe_lower", author="L2")
+    assert refused.value.code == "not_allowed"
+
+    _base, layers = _wired_stack(tmp_path / "extra")
+    middle = layers[0]
+    raw = middle.executed.to_dict()
+    rows = raw["positions"]["experiment->observe"]
+    twin = json.loads(json.dumps(next(op for op in rows if op.get("plugin") == "layer.record")))
+    # An output nothing reads, so totality and input production are satisfied.
+    twin["name"], twin["outputs"] = "layer.record.again", ["history_row_again"]
+    rows.append(twin)
+    # The same clause and so the same words as the arm above: what differs is
+    # the mutation, not the refusal, and the two mutations are what this test is
+    # about. Matching a different phrase here would suggest two clauses.
+    with pytest.raises(LayerError, match="only in the options of") as refused:
+        middle.host.layer_link.apply_loop(raw, "v9", "record twice", author="L2")
+    assert refused.value.code == "not_allowed"
+
+
+def test_a_layer_above_may_not_configure_a_position_a_layer_does_not_own(tmp_path):
+    """The clause that was already there, now reached from the layer above too.
+
+    It guarded an operator's patch only, because it ran inside
+    ``check_stack_patch`` and nothing called that for a handed-down structure.
+    """
+    _base, layers = _wired_stack(tmp_path)
+    middle = layers[0]
+    patch = _activation_patch(middle, at="observe:layer.observe_lower", merge={"reach": 1})
+    with pytest.raises(LayerError, match="takes set_options at") as refused:
+        middle.host.layer_link.apply_patch(patch, "reach further", author="L2")
+    assert refused.value.code == "not_allowed"
+
+
+def test_a_whole_cycle_handed_to_a_layer_is_checked_against_the_one_it_walks(tmp_path):
+    """Before this commit the base it was checked against was an empty structure.
+
+    ``apply_loop`` does not look at ``structure_chain``, so with none attached
+    ``_install`` fell through to ``LoopStructure()`` and recorded that as the
+    base. With the chain attached the recorded base is the layer's own digest,
+    which is what a later patch has to be written against.
+    """
+    _base, layers = _wired_stack(tmp_path)
+    top, middle = layers[-1], layers[0]
+    digest = middle.structure_chain.current()["digest"]
+    answer = top.commit_loop("hand L1 its own cycle back", middle.executed.to_dict())
+    assert answer["object"] == "L2-lower-loop"
+    pending = middle.host.layer_link._pending_loop
+    assert pending["base_version"] == digest and pending["kind"] == "replace"
+
+
+def test_a_layer_below_is_not_refused_a_loop_for_having_no_stack(tmp_path):
+    """The refusal 4a made false, in both of the two places that carried it.
+
+    ``commit_loop`` and ``loop_patch.check_committed`` each refused any
+    structure selecting the ``layer`` operation, on the ground that "a
+    configured loop has none". A layer below has a stack, and a valid cycle for
+    one necessarily carries those operations -- so after 4a opened the case,
+    these two refusals closed it again. The control arm is the state the
+    refusal was written for: a configured loop below still refuses.
+    """
+    _base, layers = _wired_stack(tmp_path / "layer-below")
+    top, middle = layers[-1], layers[0]
+    assert top.lower_is_layer is True
+    assert top.commit_loop("a cycle for L1", middle.executed.to_dict())["depth"] == 2
+
+    _base, layers = _wired_stack(tmp_path / "loop-below", depth=1)
+    only = layers[0]
+    assert only.lower_is_layer is False
+    with pytest.raises(LayerError, match="runs only in a layer run with a stack below it"):
+        only.commit_loop("a layer cycle for a configured loop", only.executed.to_dict())
+
 # ------------------------------------------ the lap, and a lower run that failed
 def _one_round(base, broker, submits, *, score=0.3, attempt="eval-1"):
     """Finish one base round and hold the boundary, as the base runner does."""

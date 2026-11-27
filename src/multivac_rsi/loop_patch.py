@@ -642,12 +642,16 @@ def check_definitions(structure: LoopStructure, lookup: Any) -> None:
             raise LoopPatchError(f"{where}: {ref} reads inputs {unread} the operation does not declare")
 
 
-def check_committed(structure: LoopStructure, *, package_root: Path | str | None = None,
+def check_committed(structure: LoopStructure, *, stacked: bool = False,
+                    package_root: Path | str | None = None,
                     resolve: bool = True, allowed: Any = None,
                     definitions: Any = None) -> LoopStructure:
     """The checks a committed structure passes before any run walks it.
 
-    Totality, inputs produced before they are read, no ``layer`` operation,
+    Totality, inputs produced before they are read, no ``layer`` operation
+    unless ``stacked`` (the run that will walk this is a layer, which has a
+    stack for that operation to act on -- a configured loop has none, which is
+    the whole of the refusal's premise and so cannot be assumed here),
     the plugin allow-list when ``allowed`` is given, pinned definitions when
     ``definitions`` (a ``ref -> definition`` lookup) is given, and a trial
     resolve of every selection. Raises :class:`LoopPatchError`.
@@ -661,10 +665,10 @@ def check_committed(structure: LoopStructure, *, package_root: Path | str | None
         row = unproduced[0]
         raise LoopPatchError(f"{row['operation']!r} at {row['position']} wants {row['input']!r}, "
                              "which nothing before it produces")
-    stacked = layer_selections(structure)
-    if stacked:
+    selections = layer_selections(structure) if not stacked else ()
+    if selections:
         raise LoopPatchError(
-            "it selects the 'layer' operation at " + ", ".join(stacked) + "; that operation "
+            "it selects the 'layer' operation at " + ", ".join(selections) + "; that operation "
             "runs only in a layer run with a stack below it, and a configured loop has none. "
             "Layers are stacked in the run configuration, not committed")
     if allowed is not None:

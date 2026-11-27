@@ -613,7 +613,6 @@ class LayerCoordinator:
                                     PROCESS_CYCLES: {process_newloop(structure).name: self.lower_run}})
 
     def start(self, adopt: Mapping[str, Any] | None = None) -> "LayerCoordinator":
-        from multivac_rsi.loop_patch import StructureChain
         # Resolved before the lower layer starts: an operation nobody installed
         # must fail before a stack has spent anything.
         self.runner = self._runner(self.executed)
@@ -626,8 +625,7 @@ class LayerCoordinator:
                                               lower_version=initial["version"],
                                               depth=self.structure.depth,
                                               operations=sorted(self.runner.operations))
-        self.structure_chain = StructureChain(Path(self.host.run_dir) / "loop/structures")
-        self.structure_chain.ensure_initial(self.executed, author="config")
+        self.open_structure_chain()
         self._write_history()
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"layer-L{self.level}")
         self._thread.start()
@@ -947,6 +945,32 @@ class LayerCoordinator:
             f"{item['event'].replace('_', ' ')}: {item['label']} ({item['child_id']})" for item in done)
             + f". You are L{self.level} now and your lower run is {self.stack_below()}."})
         return row
+
+    def open_structure_chain(self) -> None:
+        """This layer's own structure chain, and its link told what it walks.
+
+        Both together, in one place, because they answer one question: what the
+        layer above writes is written against the structure this layer walks,
+        so a chain nobody attached is a chain the layer above cannot name.
+        ``LayerLink.attach_structure`` had exactly one caller -- ``loop_host``,
+        for a configured loop -- which left a layer's link with
+        ``structure_chain`` None: a patch from the layer above was refused
+        "this run walks no configured loop", which is false of a layer (it
+        walks its own compiled cycle), and a whole structure handed down was
+        checked against an empty ``LoopStructure`` with no base to conflict
+        against.
+
+        ``check`` is the rule a layer's cycle obeys, and ``stacked`` says a
+        layer will walk this, so ``check_committed`` does not refuse the
+        ``layer`` operations such a cycle must have.
+        """
+        from multivac_rsi.loop_operations.stack import check_layer_structure
+        from multivac_rsi.loop_patch import StructureChain
+        self.structure_chain = StructureChain(Path(self.host.run_dir) / "loop/structures")
+        self.structure_chain.ensure_initial(self.executed, author="config")
+        if self.link is not None:
+            self.link.attach_structure(self.structure_chain, check=check_layer_structure,
+                                       stacked=True)
 
     def stack_below(self) -> str:
         """The run below this layer, as the live stack names it."""
@@ -1585,7 +1609,7 @@ class LayerCoordinator:
                                       where=f"the loop L{self.level} commits")
         except (ValueError, TypeError) as error:
             raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
-        stacked = layer_operations(structure)
+        stacked = layer_operations(structure) if not self.lower_is_layer else ()
         if stacked:
             # It would pass every check above and fail in the lower run at the
             # round it took effect: the layer operation is executed only by a

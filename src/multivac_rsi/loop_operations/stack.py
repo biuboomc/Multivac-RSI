@@ -145,21 +145,36 @@ def process_newloop(structure: LoopStructure) -> Operation:
     return rows[0]
 
 
-def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: LoopStructure) -> None:
-    """What may be patched in a layer's own structure, and that it still is one.
+def check_layer_structure(base: LoopStructure, result: LoopStructure, ops=()) -> None:
+    """What a layer's own structure may become, whoever writes it.
 
-    Raises :class:`~multivac_rsi.loop_patch.LoopPatchError` (``not_allowed`` for an op
-    outside what a layer structure takes, ``invalid`` for options that would
-    not load).
+    Four clauses. The first three say what may change; the fourth says the new
+    options load. ``ops`` is the patch's operation list where there is one, and
+    empty (or a single ``replace_structure``) for a structure handed down whole.
+
+    **Why clause three is stated rather than implied.** When this rule only ran
+    on an operator's patch, every op had to be ``set_options`` at one of the two
+    activation positions, so "and nothing else differs" came free. A structure
+    the layer above hands down whole has no ops to judge, and ``loop_host``'s
+    replace path ran only ``options_refusal`` -- so a replacement could have
+    installed a cycle with no ``layer.await_above``, after which the layer above
+    never reaches this layer again, or moved the process newloop the run
+    configuration fixed. Both authors meet one rule now.
     """
     from multivac_rsi.loop_operations.layer import check_settings, load_activation
-    from multivac_rsi.loop_patch import LoopPatchError, canonical, read_patch
+    from multivac_rsi.loop_patch import LoopPatchError, canonical
 
-    patch = read_patch(patch)
+    ops = list(ops or ())
     allowed = {f"{Position.OBSERVE_TO_CHANGE.value}:{ACTIVATION}",
                f"{Position.CHANGE.value}:{AGENT_ACTIVATION}"}
-    for index, op in enumerate(patch["ops"]):
-        if op.get("op") != "set_options" or op.get("at") not in allowed:
+    whole = len(ops) == 1 and ops[0].get("op") == "replace_structure"
+    # ``insert_layer`` / ``remove_layer`` are not refused here. Measured both
+    # ways: ``read_patch`` rejects them before this runs (``unsupported``:
+    # "insert_layer edits the stack, not a loop structure"), so a clause for
+    # them here could never fire, and a clause that cannot fire reads as the
+    # thing protecting this.
+    for index, op in enumerate(ops):
+        if not whole and (op.get("op") != "set_options" or op.get("at") not in allowed):
             raise LoopPatchError(
                 f"a layer's own structure takes set_options at {' or '.join(sorted(allowed))} "
                 f"only; {op.get('op')} at {op.get('at')!r} would change the stack itself, which is "
@@ -168,6 +183,14 @@ def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: Loo
     if canonical(process_newloop(base).to_dict()) != canonical(process_newloop(result).to_dict()):
         raise LoopPatchError("the lower run's process newloop is fixed by the run configuration",
                              code="not_allowed")
+    if canonical(_without_activation_options(base)) != canonical(_without_activation_options(result)):
+        raise LoopPatchError(
+            "a layer's own cycle may differ from the one it walks only in the options of "
+            + " and ".join(sorted(allowed))
+            + "; everything else -- which operations it performs, in which positions, and the "
+            "lower run's newloop -- is fixed by the run configuration. A cycle without "
+            f"{AWAIT_ABOVE} would also be a cycle the layer above can never reach again",
+            code="not_allowed")
     for position, plugin in ((Position.OBSERVE_TO_CHANGE, ACTIVATION),
                              (Position.CHANGE, AGENT_ACTIVATION)):
         options = dict(next(op for op in result.at(position) if op.plugin == plugin).options)
@@ -183,6 +206,33 @@ def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: Loo
         except (ValueError, TypeError) as error:
             raise LoopPatchError(f"{plugin}: {error}") from None
 
+
+def _without_activation_options(structure: LoopStructure) -> dict:
+    """``structure`` as a dict with the two patchable option sets taken out.
+
+    So that clause three of :func:`check_layer_structure` compares everything a
+    layer may **not** change, and nothing it may.
+    """
+    raw = structure.to_dict()
+    for position, plugin in ((Position.OBSERVE_TO_CHANGE, ACTIVATION),
+                             (Position.CHANGE, AGENT_ACTIVATION)):
+        for op in raw.get("positions", {}).get(position.value, ()):
+            if op.get("plugin") == plugin:
+                op.pop("options", None)
+    return raw
+
+
+def check_stack_patch(base: LoopStructure, patch: Mapping[str, Any], result: LoopStructure) -> None:
+    """An operator's patch of a layer's own structure, held to the layer's rule.
+
+    Raises :class:`~multivac_rsi.loop_patch.LoopPatchError` (``not_allowed`` for an op
+    outside what a layer structure takes, ``invalid`` for options that would
+    not load). The rule itself is :func:`check_layer_structure`, which the layer
+    above's commits meet through ``LayerLink._install``.
+    """
+    from multivac_rsi.loop_patch import read_patch
+
+    check_layer_structure(base, result, read_patch(patch)["ops"])
 
 # ------------------------------------------------------ the stack as a tree
 #: Where ``insert_layer`` takes a new layer's agent, driver, harness, image and
@@ -471,5 +521,6 @@ class LowerRun(ProcessCycle):
 __all__ = ["ACCEPT", "ACTIVATION", "AGENT_ACTIVATION", "AWAIT_ABOVE", "CARRIED", "LOWER_OUTPUTS",
            "LowerRun", "OBSERVE_LOWER", "PATCHABLE", "PROPAGATE_UP", "RECORD", "STACK_OPERATIONS",
            "STACK_SERVICE", "StackTree", "TEMPLATE_REF", "VALIDATE_DECISION", "accept", "activation", "agent_activation",
-           "await_above", "check_stack_patch", "compile_stack", "is_stack", "observe_lower",
+           "await_above", "check_layer_structure", "check_stack_patch", "compile_stack",
+           "is_stack", "observe_lower",
            "process_newloop", "propagate_up", "record", "validate_decision"]
