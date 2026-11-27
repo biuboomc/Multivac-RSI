@@ -306,10 +306,20 @@ def test_the_root_ledger_points_at_a_separately_accounted_evaluator_host(tmp_pat
 # ------------------------------------------------------- end to end
 
 
-def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_path, monkeypatch):
+def test_a_configured_loops_probe_on_failed_infrastructure_is_unmeasured_not_the_run_ended(
+        tmp_path, monkeypatch):
     """The shape of v02cpu-flashrsi-20261114c through ``run_from_config``: a
     worker-transport run whose loop probes unbilled inside ``on_ready``, and
-    whose probe fails on evaluator infrastructure."""
+    whose probe fails on evaluator infrastructure.
+
+    This test said the run *ended* here, legibly (``stop:
+    infrastructure_failure``), until 2026-11-27. acc11o-1126a showed what that
+    costs: one evaluation's lease that never came up ended a run at 8 of its
+    30 attempts with no final. One evaluation failing on infrastructure is now
+    that candidate unmeasured (``eval_broker._unmeasured_probe_row``), and what
+    ends a loop that measures nothing is ``loop_host.UNMEASURED_LAPS_CAP``
+    (test_one_evaluation_lease_failure.py).
+    """
     from test_loop_host import OPS, PROBE_LEVEL, probe_loop, total
     from test_run_config import setup_config, worker_settings
     from multivac_rsi.run_config import RunConfig, run_from_config
@@ -325,9 +335,12 @@ def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_pa
     config = RunConfig.load(path)
     detail = {"stage": "evaluation", "kind": "infrastructure", "retryable": True, "lease_id": LEASE,
               "lease_state": "FAILED", "handle": None, "node": None, "attempts": 3,
-              "attempt_id": "probe-a60c93c8f8/6", "purpose": "unbilled", "level": "probe"}
+              "attempt_id": "probe-a60c93c8f8/6", "purpose": "unbilled", "level": "probe",
+              "evaluation_handle": "eval-a60c93c8f8"}
+    scored = []
 
     def probe(self, level, label, path, digest, requester):
+        scored.append(label)
         raise EvaluationInfrastructureError("unbilled evaluation failed on evaluator infrastructure",
                                             detail=detail)
     monkeypatch.setattr(EvalBroker, "_probe_score_here", probe)
@@ -339,18 +352,16 @@ def test_a_configured_loop_ended_by_evaluator_infrastructure_ends_legibly(tmp_pa
         return {"ok": True, "stop": "agent"}
     monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
 
-    with pytest.raises(EvaluationInfrastructureError):
-        run_from_config(config)
-    assert started == []
-    failure = json.loads((config.run_dir / "control/runtime_failure.json").read_text())
-    assert failure["error_type"] == "EvaluationInfrastructureError"
-    # The loop failed, not the worker's task setup.
-    assert failure["failure_stage"] == "configured_loop"
-    assert failure["stop"] == "infrastructure_failure"
-    assert failure["infrastructure_failure"] == {**detail, "failure_stage": "configured_loop"}
-    result = json.loads((config.run_dir / "control/monitor_result.json").read_text())
-    assert result["ok"] is False and result["stop"] == "infrastructure_failure"
-    assert result["failure_stage"] == "configured_loop"
-    assert result["agent_session"] == {"agent_stop": "not_started", "session_stop": "not_started",
-                                       "completed_attempts": 0}
-    assert result["infrastructure_failure"]["lease_id"] == LEASE
+    report = run_from_config(config)
+
+    assert started == [True]
+    assert report["loop"]["stopped"] != "operation_failed"
+    assert report.get("stop") != "infrastructure_failure"
+    assert not (config.run_dir / "control/runtime_failure.json").exists()
+    # The sweep offered 66 candidates; the first one's leases failed, so the
+    # other 65 were recorded unmeasured without a lease each.
+    assert len(scored) == 1
+    log = config.run_dir / "heval/probe_evaluation/calls.jsonl"
+    [call] = [json.loads(line) for line in log.read_text().splitlines()]
+    assert call["unmeasured"] == 66
+    assert call["infrastructure_failure"]["lease_id"] == LEASE

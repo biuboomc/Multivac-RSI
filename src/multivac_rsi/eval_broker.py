@@ -97,6 +97,30 @@ def _infrastructure_failure(failure, **context) -> dict[str, Any] | None:
             **dict(failure.detail or {}), **context}
 
 
+def _unmeasured_probe_row(path: str | None, digest: str, infrastructure: Mapping[str, Any], *,
+                          attempted: bool) -> dict[str, Any]:
+    """An unbilled probe's row for a candidate its evaluator infrastructure did not measure.
+
+    No ``metrics``, so an algorithm that ranks probe rows ranks past it -- the
+    shape a probe that ran and measured nothing already had. The outcome record
+    is a whole one (``outcome_classes.read`` refuses a partial ``counts``), with
+    the candidate as its one item, in ``error``. Only the evaluation handle
+    names the failure here; the lease and its attempts stay in the Host's
+    records (the call log and the evaluation's own ``backend_state.json``).
+    """
+    from multivac_rsi import outcome_classes
+    handle = infrastructure.get("evaluation_handle")
+    if attempted:
+        reason = ("not measured: this candidate's evaluator leases did not become usable, "
+                  "after their fresh leases (evaluation %s)" % handle)
+    else:
+        reason = ("not evaluated: evaluator infrastructure failed earlier in this call "
+                  "(evaluation %s), so no lease was spent on this candidate" % handle)
+    return {"path": path, "candidate_sha256": digest, "metrics": {}, "unmeasured": True,
+            "attempted": attempted, "evaluation_handle": handle, "reason": reason,
+            "outcomes": outcome_classes.summarize({"candidate": outcome_classes.ERROR})}
+
+
 def _retry_reference_hint(reference_id: str, status: str) -> str:
     return (f"the {reference_id} reference evaluation {status}; request it again with retry_failed "
             f"(multivac-rsi eval submit-reference {reference_id} --retry-failed)")
@@ -1931,6 +1955,9 @@ class EvalBroker:
             types.SimpleNamespace(id=str(goal["id"]), public=bool(goal.get("public", True)))
             for goal in goals))
         results = []
+        #: The first evaluator-infrastructure failure of this call, if any: every
+        #: candidate after it is recorded unmeasured without a lease of its own.
+        infrastructure: dict[str, Any] | None = None
         for index, rel in enumerate(offered):
             candidate_rel = str(rel) if rel is not None else (
                 str(req["path"]) if req.get("path") else None)
@@ -1946,8 +1973,30 @@ class EvalBroker:
                 raise EvalBrokerError(
                     "monitor denied method: " + "; ".join(approval.reasons), "policy")
             digest = payload_digest(kind=kind, answers={}, path=path)
-            metrics, rows = self._probe_score(level, f"{call_id}/{index}", path, digest,
-                                              requester)
+            if infrastructure is not None:
+                # Same pool, same call: the next lease would most likely land
+                # where the last one did, and each one may cost two
+                # ``ready_timeout_s`` waits. Not leased, so not counted as
+                # attempted either.
+                results.append(_unmeasured_probe_row(candidate_rel, digest, infrastructure,
+                                                     attempted=False))
+                continue
+            try:
+                metrics, rows, outcomes = self._probe_score(
+                    level, f"{call_id}/{index}", path, digest, requester)
+            except EvaluationInfrastructureError as error:
+                # One evaluation's leases never became usable, after their fresh
+                # leases. That is this candidate unmeasured -- not the run broken:
+                # acc11o-1126a ended at 8 of 30 attempts on exactly this, while
+                # an evaluation that ran and measured nothing was already a row
+                # with no metric that the algorithm ranks past.
+                infrastructure = dict(error.infrastructure_failure)
+                self._count_evaluation(measured=False)
+                results.append(_unmeasured_probe_row(candidate_rel, digest, infrastructure,
+                                                     attempted=True))
+                continue
+            from multivac_rsi import outcome_classes
+            self._count_evaluation(measured=not outcome_classes.unmeasured(outcomes))
             row: dict[str, Any] = {
                 "path": candidate_rel, "candidate_sha256": digest,
                 "metrics": {name: value for name, value in metrics.items()
@@ -1963,21 +2012,45 @@ class EvalBroker:
                 row["per_task"] = rows
             results.append(row)
         self._calls.append({"level": level, "call_id": call_id, "candidates": len(results)})
+        unmeasured = sum(1 for row in results if row.get("unmeasured"))
         log = self._probe_log(level)
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"call_id": call_id, "level": level.name, "billed": False,
                                      "candidates": [row["candidate_sha256"] for row in results],
+                                     "unmeasured": unmeasured,
+                                     **({"infrastructure_failure": infrastructure}
+                                        if infrastructure is not None else {}),
                                      "at": time.time()}, ensure_ascii=False) + "\n")
-        self.monitor.note_gate("unbilled_evaluation", ok=True, call_id=call_id, level=level.name,
+        self.monitor.note_gate("unbilled_evaluation", ok=not unmeasured, call_id=call_id,
+                               level=level.name, unmeasured=unmeasured,
+                               evaluation_handle=(infrastructure or {}).get("evaluation_handle"),
                                receipt_root=level.receipt_root, candidates=len(results),
                                completed_attempts=len(self._history),
                                calls_made=self._calls_made(level))
         return {"call_id": call_id, "accepted": True, "level": level.name, "billed": False,
                 "completed_attempts": len(self._history), "candidates": results}
 
+    def _count_evaluation(self, *, measured: bool) -> None:
+        tally = self.__dict__.setdefault("_evaluation_tally", {"attempted": 0, "measured": 0})
+        tally["attempted"] += 1
+        tally["measured"] += bool(measured)
+
+    def evaluation_tally(self) -> dict[str, int]:
+        """How many evaluations this broker has settled, and how many measured something.
+
+        Counted where each one settles: an unbilled probe's candidate when it
+        returns or fails on infrastructure, a billed candidate when
+        ``attempt_status`` finalizes it. Not references, not cancelled ones,
+        and not a candidate a probe call skipped after an infrastructure
+        failure (it was never leased). The configured loop reads the
+        difference across one lap (``loop_host.UNMEASURED_LAPS_CAP``).
+        In memory only: a resumed loop starts its count again.
+        """
+        return dict(self.__dict__.get("_evaluation_tally") or {"attempted": 0, "measured": 0})
+
     def _probe_score(self, level, label: str, path: Path, digest: str,
-                     requester) -> tuple[dict, dict]:
+                     requester) -> tuple[dict, dict, dict | None]:
         """Score one candidate into the level's own receipt tree.
 
         A level naming a second set is measured by that set's own session: it
@@ -1993,8 +2066,12 @@ class EvalBroker:
             level, label, path, digest, requester)
 
     def _probe_score_here(self, level, label: str, path: Path, digest: str,
-                          requester) -> tuple[dict, dict]:
-        """Score one candidate on *this* session's set, with no further lookup."""
+                          requester) -> tuple[dict, dict, dict | None]:
+        """Score one candidate on *this* session's set, with no further lookup.
+
+        Returns its metrics, its per-task rows and its checked outcome record
+        (None when the receipt carries none).
+        """
         run_dir = level.receipt_dir(self._run_root()) / "evaluation_runs" / label
         run_dir.mkdir(parents=True, exist_ok=True)
         target = thaw_json(self.evaluation_target)
@@ -2042,7 +2119,8 @@ class EvalBroker:
                 "evaluation execution or receipt validation failed; diagnostics retained by "
                 "Host", "runtime") from error
         projected = self._adapter_metrics(receipt, candidate_sha256=digest)
-        return dict(projected["_adapter"]), dict(projected.get("_per_task") or {})
+        return (dict(projected["_adapter"]), dict(projected.get("_per_task") or {}),
+                self._outcome_record(receipt))
 
     def _submit_designated(self, req, designated, *, requester):
         """Measure one designated candidate on this session's final/sealed set.
@@ -3101,6 +3179,14 @@ class EvalBroker:
                         entry["error"] = "%s: %s" % (type(exc).__name__, exc)
                         entry["rejected"] = True
                         self._record_finalization_error(aid, entry, exc, rejected=True)
+                if not entry.get("reference_id") and state.state != "cancelled":
+                    # The one place a candidate evaluation settles, synchronous
+                    # or not. Completed into the history is measured; failed,
+                    # refused as unmeasured (fix-v) or rejected is not.
+                    # Cancelled is somebody's decision and is neither.
+                    self._count_evaluation(measured=(state.state == "completed"
+                                                     and not entry["error"]
+                                                     and not entry.get("rejected")))
                 entry["finalized"] = True
                 self._persist_state()
             public_state = ("rejected" if entry.get("rejected")
