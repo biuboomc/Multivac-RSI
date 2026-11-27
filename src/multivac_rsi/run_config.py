@@ -2214,7 +2214,11 @@ def _bind_worker_without_a_session(host, package, setup, config, finalize_only):
     has to be a lease; it is an **agent CPU lease and holds no card by
     construction** -- ``agent_cpu_lease_spec`` takes no gpu argument, writes
     ``gpu=0`` and refuses anything else -- and its time to live is the wall the
-    operator authorized for this finalize and nothing wider. It is released as
+    operator authorized for this finalize. Waiting for placement is bounded by
+    the same number and is not on that clock, so in elapsed time a finalize can
+    take up to twice the wall. The evaluation plugin's own leases are held to 0
+    cards by the ceiling `post_hoc_finalize.prepare` writes into the overlay's
+    budget, not by this spec. This lease is released as
     soon as the binding is done: the workroot is a host-side child of the run
     directory, which is also why the online path can finalize after its own
     worker has returned.

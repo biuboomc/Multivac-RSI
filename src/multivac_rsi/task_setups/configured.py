@@ -1428,9 +1428,11 @@ class ConfiguredTaskSetup:
         workspace on this lease, which is where the gate's workroot is
         (``resolve_submission_workspace`` refuses anything that is not a direct
         child of the run directory, so it outlives the lease), and the gate's
-        own history restored from the state staged beside it. The attempts
-        themselves are reached through the absolute ``frozen_path`` each history
-        entry carries, so nothing of the original run is copied to read them.
+        own history restored from the state staged beside it. The attempts are
+        read from the staged copy of the gate's frozen candidates:
+        ``post_hoc_finalize.stage`` copies them next to the staged state and
+        moves each history entry's ``frozen_path`` with them, because a restored
+        state is verified against its own tree.
         """
         from multivac_rsi.task_setups.submission_workspace import resolve_submission_workspace
         mount, _public = resolve_submission_workspace(host, compute, lease)

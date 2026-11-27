@@ -4,8 +4,7 @@ A run whose loop finished and whose selection and final measurement never
 happened has almost everything the final protocol needs already on disk: the
 gate's history, the frozen candidates, the configuration, and the ending it
 recorded. What it does not have is a Host to perform them, because the run is
-over. ``acc11o-1124a``, ``acc12g-1125a`` and ``acc14o-1125a``'s lower run all
-ended that way -- 30 of 30 attempts billed, the loop closed on its own terms,
+over. Three acceptance runs ended that way (the fix-x design note names them) -- 30 of 30 attempts billed, the loop closed on its own terms,
 and then ``staging_error`` with ``candidate: null`` -- so the measurement is
 paid for and the number the run was for was never published.
 
@@ -39,8 +38,8 @@ or to publish a number for a run that did not happen:
 * **The loop must have closed on its own terms.** ``loop/summary.json`` with no
   ``failure``, and a gate history that reaches the run's own attempt floor, is
   what says the measurement to be finalized is the one the run was configured
-  to make. A loop that died mid-round measured a prefix -- ``acc11o-1126a``
-  stopped at 8 of 30 with ``stopped="operation_failed"`` -- and finalizing a
+  to make. A loop that died mid-round measured a prefix -- one acceptance
+  rerun stopped at 8 of 30 with ``stopped="operation_failed"`` -- and finalizing a
   prefix publishes a number for a run that never ran.
 * **Nothing may already be recorded.** Every receipt directory the final
   protocol will write is computable from the configuration alone, before
@@ -338,7 +337,7 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
                              "the loop ran no round it could be finalized on")
     # Two endings are legitimate and they look different on disk. A condition
     # that stopped the loop is a string ("evaluation attempt limit reached
-    # (30)" for #11's first run). A loop that simply ran out its declared
+    # (30)" for a run that billed all 30 of its attempts). A loop that simply ran out its declared
     # rounds is stopped by nothing, and the journal drops a field whose value
     # is None, so its summary carries no ``stopped`` at all -- that is the
     # cleanest ending there is, not a missing one. What may not pass is a loop
@@ -1016,7 +1015,8 @@ def finalize_stack_after_the_fact(run_dir, *, budget: PostHocBudget, stamp=None,
 
     What the upper layer *would* report is a different question and not this
     one. Its ``task_finalization`` was a decision made when the lower run had
-    not finished ("accepted: base" for ``acc12g-1125a``), and whether a lower
+    not finished (an ``accepted: base`` recorded then, in the case that prompted
+    this), and whether a lower
     run finalized afterwards should change the stack's conclusion is a matter
     of what the number means, not of code. So this returns the upper layer's
     refusal instead of raising it, and the stack's own conclusion stays as the
