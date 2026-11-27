@@ -249,6 +249,16 @@ OPERATOR_FINISH_STOP = "operator_finish"
 #: may well hold for them, but no run has been measured ending that way with a
 #: selection in hand, and widening an allow-set is not a thing to do unmeasured.
 SELECTION_OUTLIVES_STOPS = frozenset({OPERATOR_FINISH_STOP, "session_time"})
+#: The one ending under which a clock in another field is read as the ending.
+#: ``runner.main`` moves the session's own stop into ``session_stop`` and writes
+#: this one when the session completed attempts and the gate it read held no
+#: selection; ``ok`` there already requires one of six names, so this rewrite is
+#: the only shape in which a clock reaches finalization without being the
+#: ``stop``. Outside it, ``session_stop`` and ``loop.stopped`` are not asked at
+#: all: a run a monitor, a guard or an operator's hard stop ended can carry a
+#: clock in either field, and reading it would measure exactly the ending this
+#: set refuses.
+CLOCK_REWRITE_STOP = "selection_missing"
 #: ``fallback.trigger`` when ``unselected_fallback: best_scored`` designated the
 #: gate's best for an Agent that stopped without selecting -- the Host chose.
 #: Runs before 2026-11-19 recorded ``agent_stopped_without_selecting``, which
@@ -2053,10 +2063,10 @@ class ConfiguredTaskSetup:
 
         The allow-set, asked in one place so the fallback branch and this read
         the same rule: the budget and the operator's finish by name, the
-        session's wall clock from either field the runner may leave it in, the
-        loop's wall deadline by its shape, and evaluator infrastructure only
-        where this run's ``handover_triggers`` name it -- which is the same
-        condition the fallback branch applies to it.
+        session's wall clock and the loop's wall deadline **under the runner's
+        rewrite only** (:data:`CLOCK_REWRITE_STOP`), and evaluator
+        infrastructure only where this run's ``handover_triggers`` name it --
+        which is the same condition the fallback branch applies to it.
 
         Everything else keeps today's behaviour. A run stopped for misconduct,
         by a guard, by a crash or by an operator's hard stop is not one whose
@@ -2067,10 +2077,17 @@ class ConfiguredTaskSetup:
         stop = report.get("stop")
         if stop in SELECTION_OUTLIVES_STOPS or stop in BUDGET_STOPS:
             return True
-        if report.get("session_stop") == "session_time":
-            return True
-        if _loop_wall_deadline(report):
-            return True
+        if stop == CLOCK_REWRITE_STOP:
+            # Both clauses only under the rewrite. A clock in another field says
+            # *a* clock ran out, not that the clock is what ended the session:
+            # asked on their own they admit an ending this set refuses, which is
+            # the one thing it exists for. ``session_time`` needs no clause here
+            # -- it is admitted by name above -- so the rewrite is the whole of
+            # what these two add.
+            if report.get("session_stop") == "session_time":
+                return True
+            if _loop_wall_deadline(report):
+                return True
         return bool(stop == INFRASTRUCTURE_STOP
                     and INFRASTRUCTURE_STOP in self._handover_triggers())
 

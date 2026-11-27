@@ -527,6 +527,64 @@ def test_an_ending_a_selection_does_not_outlive_still_measures_nothing(tmp_path,
         assert "task_fixed_final_protocol" not in [event for event, _ in noted], stop
         assert result["reason"] == "Agent did not finish and select a completed candidate", stop
 
+def test_a_clock_in_another_field_does_not_measure_an_ending_outside_the_set(tmp_path, final_session):
+    """The two clauses that read a clock are subordinate to the allow-set.
+
+    ``session_stop`` and ``loop.stopped`` say *a* clock ran out. They do not say
+    the clock is what ended the session, and asked on their own they let an
+    ending the set refuses keep the Agent's own selection -- which is the one
+    thing the set exists to prevent. The review caught it; both clauses were
+    written for one shape, and it is reachable only under the runner's rewrite
+    (:data:`configured.CLOCK_REWRITE_STOP`).
+
+    Both shapes here are ones the platform really produces. ``progress_error``
+    with the clock in ``session_stop`` is written by ``runner.main`` when the
+    gate read for a selection threw; a loop record saying ``wall_deadline``
+    travels on the report whatever ended the session, so it can sit under an
+    operator's hard stop.
+
+    What this pins is the predicate, because end to end these runs are still
+    measured -- by the **pre-existing** session and deadline handover, which
+    designates the *gate's best scored* under the triggers the run configures.
+    That is the Host choosing, recorded as ``host_fallback``, and it is not what
+    this commit changed; the second assertion is there so the difference stays
+    visible: the Agent's own selection is not what comes back.
+    """
+    reachable = ({"stop": "progress_error", "session_stop": "session_time"},
+                 {"stop": "operator_stop", "loop": {"stopped": "wall_deadline"}})
+    for extra in reachable:
+        label = extra["stop"] + ("+session_stop" if "session_stop" in extra else "+loop_deadline")
+        setup, host, package, noted = _setup(tmp_path / label.replace("+", "_"))
+        setup.broker.selected_attempt_id = "att-the-agents-own"
+        report = {**REPORT, **extra}
+        assert setup._selection_outlives(report) is False, label
+        result = setup.finalize(host, package, report)
+        assert result["selected_attempt_id"] != "att-the-agents-own", label
+        assert result["selected_by"] == "host_fallback", label
+
+
+def test_the_clock_clauses_admit_the_rewrite_they_were_written_for(tmp_path, final_session):
+    """And the arm they exist for, so narrowing them did not empty them.
+
+    ``selection_missing`` is the stop the runner leaves behind when it moves the
+    session's own ending into ``session_stop``; the loop's wall deadline arrives
+    on that same shape (``tests/test_loop_deadline_session_reserve.py``). Here
+    the gate holds a selection the runner's own read missed, and the ending is
+    the clock's -- so it is measured, and nothing is designated for the Agent.
+    """
+    for extra in ({"session_stop": "session_time"},
+                  {"session_stop": "session_time", "loop": {"stopped": "wall_deadline"}}):
+        label = "clock" if len(extra) == 1 else "clock-and-deadline"
+        setup, host, package, noted = _setup(tmp_path / label)
+        setup.broker.selected_attempt_id = "att-the-agents-own"
+        result = setup.finalize(host, package,
+                                {**REPORT, "stop": "selection_missing", **extra})
+        assert result["ok"] is True, label
+        assert result["selected_attempt_id"] == "att-the-agents-own", label
+        assert setup.broker.designated == [], label
+        assert "task_fixed_final_protocol" in [event for event, _ in noted], label
+
+
 def test_the_operator_trigger_wins_over_the_session_clock(tmp_path, final_session):
     """A grace that ran out and a session clock that also did: the person wins.
 
@@ -677,3 +735,4 @@ def test_both_consoles_offer_the_finish_beside_the_stop():
     exported = run_control.__all__
     for name in ("finish", "record_finish", "abandoned_finish", "FINISH_GRACE_S"):
         assert name in exported, "%s is public and not exported" % name
+
