@@ -110,6 +110,15 @@ REFUSALS = (
     "seed_needs_a_model_copy",
 )
 
+#: The refusals that say what a run *is*: nothing to designate, nothing to
+#: measure with, already done, or a loop that never closed. A lower run refused
+#: for one of these is simply not a candidate. Any other refusal says the run
+#: could not be judged *now* -- still running, still owned, unreadable, changed
+#: -- and a layer stack with such a run is refused whole, so that an
+#: authorization meant for "the lower run" is never spent on a sibling instead.
+NOT_A_CANDIDATE = ("gate_state_missing", "no_final_protocol", "finalize_already_recorded",
+                   "loop_did_not_close")
+
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
@@ -1026,6 +1035,15 @@ def finalize_stack_after_the_fact(run_dir, *, budget: PostHocBudget, stamp=None,
             admissible.append(child)
         except PostHocRefused as refusal:
             refused[str(child)] = refusal.reason
+    undecided = {path: reason for path, reason in refused.items()
+                 if reason not in NOT_A_CANDIDATE}
+    if undecided:
+        first = sorted(undecided.items())[0]
+        raise PostHocRefused(
+            first[1],
+            "lower run %s could not be judged (%s), so this stack is refused whole rather than "
+            "spending the authorization on whichever lower runs remain" % first,
+            runs=dict(sorted(undecided.items())))
     if len(admissible) > 1:
         raise PostHocRefused(
             "post_hoc_budget_not_authorized",
@@ -1040,17 +1058,19 @@ def finalize_stack_after_the_fact(run_dir, *, budget: PostHocBudget, stamp=None,
     try:
         admit(run, budget=budget)
         upper = {"attempted": False, "refused": None,
+                 "reason": "conclusion_is_a_decision",
                  "note": "the upper layer admits; its conclusion is still a decision, "
                          "so this did not perform it"}
     except PostHocRefused as refusal:
-        upper = {"attempted": False, "refused": refusal.reason, "note": str(refusal)}
+        upper = {"attempted": False, "refused": refusal.reason, "reason": refusal.reason,
+                 "note": str(refusal)}
     return {"run_dir": str(run), "children": {str(child): str(child) in performed
                                               for child in children},
             "finalized": performed, "refused": refused, "upper_layer": upper}
 
 
 __all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "LAUNCH_FILE",
-           "PostHocFinalize", "children_of", "finalize_after_the_fact",
+           "NOT_A_CANDIDATE", "PostHocFinalize", "children_of", "finalize_after_the_fact",
            "finalize_stack_after_the_fact",
            "OVERLAY_ROOT", "Overlay", "POINTER_PATH", "PROMOTION_PATH", "PROVENANCE_SCHEMA",
            "PostHocBudget", "PostHocRefused", "REFUSALS", "STAGED_INPUTS", "admit", "prepare",

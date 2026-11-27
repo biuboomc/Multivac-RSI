@@ -68,3 +68,44 @@ def test_the_children_are_the_ones_the_run_recorded_in_order(tmp_path):
     assert [path.parent.name for path in post_hoc.children_of(run)] == [
         "l000-first", "l001-second"]
     assert post_hoc.children_of(tmp_path / "nothing-here") == ()
+
+
+def test_a_lower_run_that_cannot_be_judged_now_refuses_the_whole_stack(tmp_path, monkeypatch):
+    """Still running is not "not a candidate": the authorization must not move to a sibling."""
+    run = write_run(tmp_path / "acc12g", layered=True,
+                    children=["l000-running", "l001-finished"])
+    write_run(run / "children" / "l000-running" / "run", ended=False)
+    monkeypatch.setattr(post_hoc, "finalize_after_the_fact",
+                        lambda child, **kwargs: pytest.fail("must not spend on the sibling"))
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.finalize_stack_after_the_fact(run, budget=authorized())
+    assert caught.value.reason == "run_is_not_ended"
+    assert list(caught.value.detail["runs"]) == [
+        str(run / "children" / "l000-running" / "run")]
+
+
+def test_a_lower_run_that_is_not_a_candidate_leaves_its_sibling_to_be_finalized(tmp_path,
+                                                                                  monkeypatch):
+    run = write_run(tmp_path / "acc12g", layered=True,
+                    children=["l000-done", "l001-finished"])
+    done = run / "children" / "l000-done" / "run"
+    done.joinpath(*post_hoc.POINTER_PATH).write_text("{}", encoding="utf-8")
+    performed = []
+    monkeypatch.setattr(post_hoc, "finalize_after_the_fact",
+                        lambda child, **kwargs: performed.append(child) or {"ok": True})
+    answer = post_hoc.finalize_stack_after_the_fact(run, budget=authorized())
+    assert [path.parent.name for path in performed] == ["l001-finished"]
+    assert answer["refused"] == {str(done): "finalize_already_recorded"}
+
+
+def test_the_upper_layer_s_answer_carries_a_reason_code_either_way(tmp_path, monkeypatch):
+    run = write_run(tmp_path / "acc12g", layered=True, children=["l001-43f9d4"])
+    monkeypatch.setattr(post_hoc, "finalize_after_the_fact", lambda child, **kwargs: {"ok": True})
+    # This fixture's upper layer has a gate history, so it admits.
+    answer = post_hoc.finalize_stack_after_the_fact(run, budget=authorized())
+    assert answer["upper_layer"]["reason"] == "conclusion_is_a_decision"
+    assert answer["upper_layer"]["attempted"] is False
+
+
+def test_the_classes_are_drawn_from_the_registry():
+    assert set(post_hoc.NOT_A_CANDIDATE) < set(post_hoc.REFUSALS)
