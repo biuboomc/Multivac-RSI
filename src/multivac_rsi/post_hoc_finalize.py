@@ -74,7 +74,7 @@ import re
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from multivac_rsi import legacy_identifiers, run_takeover
 from multivac_rsi.run_resumability import BROKER_STATE_SCHEMA
@@ -634,10 +634,19 @@ def _move_staged_paths(run: Path, overlay: Path) -> dict:
     """
     state = overlay.joinpath(*GATE_STATE_PATH)
     document = json.loads(state.read_text(encoding="utf-8"))
-    here, there = str(Path(run).resolve()), str(Path(overlay).resolve())
+    here, there = Path(run).resolve(), Path(overlay).resolve()
 
     def moved(value):
-        return there + value[len(here):] if isinstance(value, str) and value.startswith(here) else None
+        # Containment by path components, not by string prefix: a sibling
+        # directory such as ``<run>-backup`` starts with the run's name and is
+        # not inside it. (The broker's own check is ``is_relative_to``; this was
+        # the one string-prefix test left on the path into it.)
+        if not isinstance(value, str):
+            return None
+        path = PurePath(value)
+        if not path.is_absolute() or not path.is_relative_to(here):
+            return None
+        return str(there / path.relative_to(here))
 
     counts = {"references": 0, "candidates": 0}
     for reference in (document.get("references") or {}).values():

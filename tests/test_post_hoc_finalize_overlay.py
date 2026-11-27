@@ -303,3 +303,24 @@ def test_a_gate_state_that_changed_after_admission_is_not_staged(tmp_path):
     assert caught.value.reason == "gate_state_changed"
     assert caught.value.detail["admitted"] == admission.gate_state_sha256
     assert not (overlay.path / "staged.json").exists()
+
+
+def test_only_paths_inside_the_run_are_moved_and_a_sibling_is_not(tmp_path):
+    """`<run>-backup/...` starts with the run's name and is not inside it."""
+    run = (tmp_path / "acc11o").resolve()
+    overlay = run / "control" / "finalize_after_the_fact" / "s1"
+    (overlay / "heval").mkdir(parents=True)
+    inside = str(run / "heval" / "frozen_candidates" / "att-0001")
+    sibling = str(tmp_path.resolve() / "acc11o-backup" / "heval" / "frozen_candidates" / "att-0002")
+    (overlay / "heval" / "broker_state.json").write_text(json.dumps({
+        "references": {"initial": {"path": sibling}},
+        "history": [{"candidate_ref": {"frozen_path": inside}},
+                     {"candidate_ref": {"frozen_path": sibling}}],
+    }), encoding="utf-8")
+    counts = post_hoc._move_staged_paths(run, overlay)
+    document = json.loads((overlay / "heval" / "broker_state.json").read_text(encoding="utf-8"))
+    assert counts == {"references": 0, "candidates": 1}
+    assert document["references"]["initial"]["path"] == sibling
+    assert document["history"][0]["candidate_ref"]["frozen_path"] == str(
+        overlay.resolve() / "heval" / "frozen_candidates" / "att-0001")
+    assert document["history"][1]["candidate_ref"]["frozen_path"] == sibling
