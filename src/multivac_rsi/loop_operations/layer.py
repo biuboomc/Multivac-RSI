@@ -114,7 +114,27 @@ CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
 #: ``options``. A layer's own algorithm settings and nothing else: the stack's
 #: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
-                  "lower_object", "upper_write_gap")
+                  "lower_object", "upper_write_gap", "see_upper")
+
+#: Whether this layer may see a projection of the layer above it (§二 of the
+#: layers design page). Declared per layer, default off, and off means nothing
+#: is built, nothing is sent and nothing is recorded -- not "built and not
+#: read", which would put the upper run's state in a run that may not see it.
+#:
+#: Read by the layer **above** out of its own copy of this layer's declaration:
+#: ``level`` puts the settings in the boundary operation's options and
+#: ``compile_stack`` carries the declaration down as the process newloop, so the
+#: upper gets the configured value rather than one the lower run reports about
+#: itself.
+DEFAULT_SEE_UPPER = False
+
+#: What a layer below may see of the layer above it. A whitelist of keys, so a
+#: field added later fails the projection's own test until someone names it.
+UPPER_VIEW_FIELDS = ("level", "loop", "harness", "splits", "goal", "evaluation_of_me",
+                     "withheld_option_keys")
+
+#: What the projection puts where an option value is not given.
+WITHHELD = "<withheld>"
 
 #: Boundaries of this layer's own that the layer above may **not** overwrite the
 #: cycle on, counted after one of its writes takes effect: a write at boundary
@@ -253,6 +273,13 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
                          "above may not write on after one of its writes takes effect; it is a "
                          "positive integer (default %d), and %r would leave no bound at all"
                          % (DEFAULT_UPPER_WRITE_GAP, gap))
+    see = settings.get("see_upper", DEFAULT_SEE_UPPER)
+    if type(see) is not bool:
+        # Refused by name rather than coerced: "see_upper": "no" is truthy, and
+        # a run configured by hand is exactly where that is written.
+        raise ValueError("see_upper says whether this layer may see a projection of the layer "
+                         "above it; it is true or false (default %r), and %r is neither"
+                         % (DEFAULT_SEE_UPPER, see))
     turns = settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS)
     if type(turns) is not int or turns < 1:
         raise ValueError("max_turns_per_activation must be a positive integer")
@@ -386,6 +413,214 @@ def _one(structure: LoopStructure, position: Position) -> Operation:
     if position is Position.CHANGE and rows[0].newloop is None:
         raise ValueError("a layer's change fill holds the newloop of the cycle below it")
     return rows[0]
+
+
+# ------------------------------------------------- the projection upward (see_upper)
+def see_upper_declared(settings: Mapping[str, Any]) -> bool:
+    """Whether these layer settings ask for a projection of the layer above."""
+    return bool(settings.get("see_upper", DEFAULT_SEE_UPPER))
+
+
+def lower_wants_upper_view(declaration: LoopStructure) -> bool:
+    """Whether the layer below the one ``declaration`` describes asked to see upward.
+
+    Read from this layer's own declaration, which nests the layer below it: its
+    boundary operation's options **are** that layer's settings
+    (:func:`level` puts :func:`check_settings` there). So the upper gets the
+    configured value and needs nothing on the wire from the run it would be
+    describing.
+
+    False for L1, whose nested cycle is the base run's: L0 is the agent-driven
+    base task, not a layer, so it has no layer settings and no switch. What it
+    receives from above is :func:`~multivac_rsi.layer_link.base_notice`, which this
+    does not change.
+    """
+    try:
+        below = nested_cycle(declaration)
+        return see_upper_declared(boundary_operation(below).options or {})
+    except (ValueError, AttributeError):
+        return False
+
+
+def _is_withheld(value: str, run_root: Path | None) -> bool:
+    """Whether a string is one the projection replaces rather than gives.
+
+    A path, a value under the runs root, or a site value that ``bind_values``
+    already expanded. The whitelist below is not load-bearing on its own
+    because of this: an operator-supplied option inside a whitelisted key can
+    carry any of the three.
+    """
+    text = str(value)
+    if "{site:" in text:
+        return True
+    try:
+        if Path(text).is_absolute():
+            return True
+    except (OSError, ValueError):
+        return False
+    return run_root is not None and str(run_root) in text
+
+
+def _project_value(value, *, run_root: Path | None, where: str, withheld: list):
+    if isinstance(value, str):
+        if _is_withheld(value, run_root):
+            withheld.append(where)
+            return WITHHELD
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _project_value(item, run_root=run_root, where=f"{where}.{key}",
+                                         withheld=withheld)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_project_value(item, run_root=run_root, where=f"{where}[{index}]",
+                               withheld=withheld)
+                for index, item in enumerate(value)]
+    return value
+
+
+def project_structure(structure: LoopStructure, *, run_root: Path | None = None) -> tuple[dict, list]:
+    """The cycle as a layer below may see it, and what was withheld from it.
+
+    Selections are kept **verbatim**: a ``package:library:...`` selection names
+    a module inside a task package, not a file path, and reducing selections to
+    bare names would leave a layer knowing that its reviewer runs an operator
+    but not which one -- which is the whole of the design page's first row.
+
+    Option values are another matter. ``to_dict`` carries every operation's
+    options, and an activation plugin's options are whatever an operator wrote:
+    :func:`load_activation` hands them to the factory as keywords and resolves
+    an unregistered name through ``plugin_reference``, so a path or an expanded
+    ``{site:...}`` value can appear there -- and that is also one of the two
+    option sets the layer above may ``set_options`` into. So the rule **fails
+    closed**: only the keys below are given, anything else is replaced with
+    :data:`WITHHELD`, and a given value is replaced too when
+    :func:`_is_withheld` says so.
+
+    The withholding is **visible**: the second return value lists every place
+    one happened, so a reader can tell "an option you may not see" from "no
+    option" -- the distinction a silent drop destroys.
+
+    One whole subtree is replaced rather than projected: a ``placement:
+    process`` newloop, which carries the cycle of the run **below** the layer
+    being projected. That is the reader's own level, its boundary operation's
+    options are the reader's own settings handed back, and it says nothing
+    about the reader's reviewer.
+    """
+    from multivac_rsi.loop_operations.stack import ACTIVATION, AGENT_ACTIVATION
+    projected = {ACTIVATION: ("activation",),
+                 AGENT_ACTIVATION: ("max_turns_per_activation", "activation_timeout_s")}
+    withheld: list = []
+
+    def walk(node: Mapping, path: str) -> dict:
+        out = dict(node)
+        positions = {}
+        for position, rows in (node.get("positions") or {}).items():
+            if isinstance(rows, Mapping):
+                positions[position] = dict(rows)
+                continue
+            projected_rows = []
+            for row in rows:
+                row = dict(row)
+                name = str(row.get("plugin") or row.get("name") or "")
+                allowed = projected.get(name.split("=", 1)[0].strip(), ())
+                options = {}
+                for key, value in (row.get("options") or {}).items():
+                    where = f"{path}{position}:{row.get('name')}/{key}"
+                    if key not in allowed:
+                        withheld.append(where)
+                        options[key] = WITHHELD
+                        continue
+                    options[key] = _project_value(value, run_root=run_root, where=where,
+                                                  withheld=withheld)
+                if row.get("newloop") is not None and row.get("placement") == "process":
+                    # The cycle of the run **below** the layer this projects --
+                    # which is the reader's own level, and at depth 3 its own
+                    # level and the one under that. It says nothing about the
+                    # reader's reviewer, and its boundary operation's options
+                    # are the reader's own settings handed back. So it is
+                    # replaced rather than projected: a record of another run's
+                    # cycle is exactly what `require_total` treats it as.
+                    row["newloop"] = WITHHELD
+                    if row.get("options"):
+                        row["options"] = WITHHELD
+                    projected_rows.append(row)
+                    continue
+                if row.get("options") is not None:
+                    row["options"] = options
+                if row.get("newloop") is not None:
+                    row["newloop"] = walk(row["newloop"], f"{path}{row.get('name')}/")
+                projected_rows.append(row)
+            positions[position] = projected_rows
+        out["positions"] = positions
+        return out
+
+    return walk(structure.to_dict(), ""), withheld
+
+
+def upper_projection(coordinator) -> dict:
+    """What the layer below ``coordinator`` may see of it: a value, never a path.
+
+    Built here, in the process that owns the data, because the only thing that
+    travels upward today is :meth:`~multivac_rsi.layer_link.LayerLink.status` -- a
+    layer has ``await`` and ``turn_end`` upward and nothing else -- so a
+    projection cannot be pulled. It rides the release the upper performs
+    anyway, which makes it as fresh as the **last boundary** rather than as
+    fresh as the read: it is the state of the layer that reviewed this round.
+
+    Never in it: a held-out value, an instance fingerprint, a private result,
+    any file path, run dir or control endpoint, a split's members, or this
+    layer's view of any other layer or attempt.
+    """
+    run_root = None
+    try:
+        run_root = Path(coordinator.host.run_dir).parent
+    except (AttributeError, TypeError):
+        pass
+    loop, withheld = project_structure(coordinator.executed, run_root=run_root)
+    profile = coordinator.profile
+    agents_md = None
+    try:
+        root = profile.root() / "harness" / profile.engine / "profile"
+        agents_md = (root / "AGENTS.md").read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001 - any unbound workspace or missing file is "not yet"
+        agents_md = None
+    config = getattr(coordinator.host, "run_config", None)
+    goal = None
+    if config is not None:
+        try:
+            from multivac_rsi.run_config import thaw_json
+            goal = (thaw_json(config.agent).get("inventory") or {}).get("goal")
+        except Exception:  # noqa: BLE001 - a config shape without a goal is not an error
+            goal = None
+    return {
+        "level": getattr(coordinator, "level", coordinator.index),
+        "loop": loop,
+        # The harness is the apparatus that scores the run below, so it is
+        # visible (§七 §2.3①) and not proposable. Its text goes out verbatim:
+        # the rule that no held-out value is written into it is the operator's,
+        # the same rule as for a goal. An upper layer's harness may have been
+        # rewritten by the layer above it, so "operator-written" is not always
+        # true of it; what makes that safe is that no layer can see a held-out
+        # value either -- the Host holds them.
+        "harness": {"engine": profile.engine, "version": profile.version,
+                    "files": list(profile.files), "agents_md": agents_md},
+        # None means "not readable in this process", which is below the design
+        # page's ceiling of names and sizes and never above it: the member list
+        # is itself part of the answer, and reading it needs the site profile,
+        # which a layer run does not hold. Recording the sizes at launch is the
+        # way to fill this in without lowering the ceiling.
+        "splits": None,
+        "goal": goal if isinstance(goal, str) else None,
+        # A pointer, not a copy. The part already disclosed under the feedback
+        # policy is already in this run's own updates, and copying it here would
+        # be a second disclosure surface that can drift from the policy -- which
+        # is what "see_upper is not a bypass of the feedback policy" forbids.
+        "evaluation_of_me": {"where": "your own updates",
+                             "note": "what the layer above has told you about your rounds is in the "
+                                     "platform notices you already received; this projection adds "
+                                     "nothing to it."},
+        "withheld_option_keys": sorted(withheld),
+    }
 
 
 # ----------------------------------------------------------- harness versions
@@ -1064,9 +1299,50 @@ class LayerCoordinator:
                     f"{round_}; its ledger version is {version}."})
         return True
 
+    def upper_view(self) -> dict:
+        """``layer.upper``: the projection of the layer above, or why there is none.
+
+        Three answers, and they are deliberately distinguishable. The top of
+        the stack is **not** an error -- the switch is declarable but inert, so
+        a loop written for depth n runs unchanged when it is moved to the top --
+        but it must not read the same as a run that simply has not reached its
+        next boundary yet, which would tell a layer it is the top when it is
+        not.
+        """
+        if not see_upper_declared(self.settings):
+            return {"view": {}, "because": "see_upper is not declared for this layer"}
+        if self.link is None:
+            return {"view": {}, "because": "see_upper is declared and there is no layer above this run"}
+        view = self.link.upper_view
+        if view is None:
+            return {"view": {}, "because": "no projection received yet; the layer above sends one "
+                                           "when it releases the next boundary"}
+        return {"view": dict(view), "because": ""}
+
+    def send_upper_view(self, round_: int) -> bool:
+        """Hand the run below a projection of this layer, when it asked to see one.
+
+        Sent at the boundary this layer releases, on the channel that already
+        carries a harness and a loop down. Nothing is built when the layer below
+        did not declare ``see_upper``, so "off" is an absence rather than a
+        reading rule.
+        """
+        if not lower_wants_upper_view(self.structure):
+            return False
+        try:
+            self.service.control(self.lower_id).call("layer_upper_view",
+                                                     view=upper_projection(self))
+        except ChildRunError as error:
+            self.host.trajectory_journal().append("layer_upper_view_unreachable", index=self.index,
+                                                  round=round_, code=error.code)
+            return False
+        self.host.trajectory_journal().append("layer_upper_view_sent", index=self.index, round=round_)
+        return True
+
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""
         self._released_round = round_
+        self.send_upper_view(round_)
         relay = self.relay
         if relay is not None and round_ == relay.take_round and not relay.drives:
             # Fixture mode: lend the lease, and the relay's own lap releases.

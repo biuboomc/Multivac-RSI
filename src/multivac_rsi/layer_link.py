@@ -195,6 +195,10 @@ class LayerLink:
         #: about a configured loop and nothing here can tell the two apart.
         self._stacked = False
         self._write_gap = None
+        #: The last projection the layer above sent of itself (``see_upper``).
+        #: None until one arrives, which is what makes "not yet" and "there is
+        #: no layer above" two different answers.
+        self.upper_view = None
         self.package_root = None
         self.allowed = None
         #: The run's op-definition store (``op_definitions.OpDefStore``); with
@@ -344,6 +348,23 @@ class LayerLink:
         """
         with self._cond:
             self._write_gap = None if gap is None else int(gap)
+
+    def offer_upper_view(self, view: Mapping) -> dict:
+        """The layer above hands down a projection of itself.
+
+        Stored as it arrives rather than held for the release, because this is
+        a read the Agent performs during its round and no boundary is involved
+        in answering it. The projection is built in the upper process
+        (``multivac_rsi.loop_operations.layer.upper_projection``), which is where the
+        data is and where the whitelist is applied.
+        """
+        with self._cond:
+            self.upper_view = dict(view or {})
+            self.host.trajectory_journal().append(
+                "layer_upper_view_received", round=(self.boundary or {}).get("round"),
+                fields=sorted(self.upper_view),
+                withheld=len(self.upper_view.get("withheld_option_keys") or ()))
+            return {"received": True, "fields": sorted(self.upper_view)}
 
     def attach_observation(self, derived) -> None:
         """Say where this run's derived observation channels live."""
@@ -835,6 +856,12 @@ class LayerAction:
                 return c.history()
         if op == "status":
             return self._status()
+        if op == "upper":
+            # The one operation that reads upward. Answered by the coordinator
+            # because the top of the stack has no link to answer from, and the
+            # top is not a second kind of thing: it returns the empty
+            # projection with its own reason, not an error.
+            return c.upper_view()
         if op == "commit":
             return c.commit(str(payload.get("message") or ""))
         if op == "commit_loop":

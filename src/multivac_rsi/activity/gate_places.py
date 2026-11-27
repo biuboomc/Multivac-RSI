@@ -69,6 +69,8 @@ DEFINED: dict[str, tuple[str, str]] = {
     "observation.status": (OBSERVE, "reads the run's observation channels"),
     "lease.logs": (OBSERVE, "reads a lease's output, as the frozen TOOLS['job_output']"),
     "lease.state": (OBSERVE, "reads a lease's state; PLATFORM names it lease status, a command the CLI does not have"),
+    "layer.upper": (OBSERVE, "reads a projection of the layer above this one, as layer status reads the "
+                             "run below; see_upper decides whether there is one to read"),
     "layer.commit_patch": (CHANGE, "changes what the layer below runs, as layer commit"),
     "layer.revert": (CHANGE, "changes what the layer below runs back, as layer commit"),
     "lease.exec": (BY_COMMAND, "by its inner command, as PLATFORM's own note says; the rules place the Agent's call"),

@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,14 +15,15 @@ from multivac_rsi.loop_operations.layer import (HarnessVersions, LayerCoordinato
                                            StalledActivation, declare, harness_diff, load_activation)
 
 
-def _declare(index: int, settings=None):
+def _declare(index: int, settings=None, lower_settings=None):
     """The declaration of a stack of ``index`` upper layers, as a config's is.
 
     Only the top layer's settings are this layer's; the rows below it are there
     to make the nesting the right depth, which is what tells the coordinator
     whether the run below it is another layer or the agent-driven base task.
     """
-    rows = [{"activation": {"plugin": "schedule"}} for _ in range(index - 1)]
+    rows = [dict(lower_settings or {"activation": {"plugin": "schedule"}})
+            for _ in range(index - 1)]
     return declare([*rows, dict(settings or {})])
 
 
@@ -216,6 +218,8 @@ class _Control:
             return link.apply_harness(fields["path"], fields["version"], fields["note"])
         if op == "layer_apply_loop":
             return link.apply_loop(fields["loop"], fields["version"], fields["note"])
+        if op == "layer_upper_view":
+            return link.offer_upper_view(fields["view"])
         if op == "trace":
             raise ChildRunError("no live trace here", "not_ready")
         raise AssertionError(op)
@@ -2629,8 +2633,223 @@ def test_a_layer_over_a_layer_may_commit_a_loop(tmp_path):
                                    _loop_declaration())["object"] == "L1-lower-loop"
 
 
+# ------------------------------------------------ the projection upward (see_upper)
+_SEEING = {**_GAPPED, "see_upper": True}
+
+
+def _paths_in(value, path="view"):
+    """Every string in a projection that looks like a path or a site value."""
+    found = []
+    if isinstance(value, str):
+        if value.startswith("/") or "{site:" in value:
+            found.append((path, value))
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            found += _paths_in(item, f"{path}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found += _paths_in(item, f"{path}[{index}]")
+    return found
+
+
+def test_the_switch_is_read_from_the_declaration_the_upper_layer_already_holds(tmp_path):
+    """§⑩.1: the upper needs no field on the wire to know what the lower asked for.
+
+    ``level`` puts ``check_settings(settings)`` in the boundary operation's
+    options and ``declare`` nests one level per layer, so an upper layer's own
+    declaration **contains** the layer below's settings. Read there, the value
+    is the configured one rather than one the run being described reports about
+    itself.
+    """
+    from multivac_rsi.loop_operations.layer import declare, lower_wants_upper_view
+
+    seeing = {"activation": {"plugin": "schedule"}, "see_upper": True}
+    blind = {"activation": {"plugin": "schedule"}}
+    assert lower_wants_upper_view(declare([seeing, blind])) is True
+    assert lower_wants_upper_view(declare([blind, blind])) is False
+    # L1 nests the base run, which is not a layer: no settings, so no switch,
+    # and what L0 receives from above stays base_notice.
+    assert lower_wants_upper_view(declare([seeing])) is False
+
+
+def test_a_non_bool_see_upper_is_refused_by_name(tmp_path):
+    """Not coerced: ``"see_upper": "no"`` is truthy, and a run configured by
+    hand is exactly where that is written."""
+    from multivac_rsi.loop_operations.layer import DEFAULT_SEE_UPPER, check_settings
+
+    assert DEFAULT_SEE_UPPER is False
+    assert check_settings({}, "layer") == {}
+    assert check_settings({"see_upper": True}, "layer") == {"see_upper": True}
+    for bad in ("no", 0, 1, None, "true", []):
+        with pytest.raises(ValueError, match="see_upper"):
+            check_settings({"see_upper": bad}, "layer")
+
+
+def test_the_projection_gives_the_whitelisted_fields_and_no_others(tmp_path):
+    """The whitelist is a constant, so a field added later fails this test
+    until somebody names it -- which is the point of naming it."""
+    from multivac_rsi.loop_operations.layer import UPPER_VIEW_FIELDS, upper_projection
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    view = upper_projection(layers[1])
+    assert set(view) == set(UPPER_VIEW_FIELDS)
+    assert view["level"] == layers[1].level
+    assert view["loop"]["positions"], "the cycle it runs is the first row of the table"
+    assert view["harness"]["engine"] == "dsh"
+    assert sorted(view["evaluation_of_me"]) == ["note", "where"], "a pointer, not a copy"
+    # Below the design page's ceiling and never above it: a split's members are
+    # part of the answer, and the sizes need the site profile, which a layer
+    # run does not hold.
+    assert view["splits"] is None
+
+
+def test_no_value_in_the_projection_is_a_path_or_a_site_value(tmp_path):
+    """The witness for the construction rule. It walks the whole projection,
+    so a nested structure cannot smuggle one in under a key nobody reads."""
+    from multivac_rsi.loop_operations.layer import upper_projection
+
+    _base, layers = _wired_stack(tmp_path, 3, settings=_SEEING, lower_settings=_SEEING)
+    for coordinator in layers:
+        view = upper_projection(coordinator)
+        assert _paths_in(view) == [], "L%d" % coordinator.index
+
+
+def test_an_option_the_projection_does_not_whitelist_is_withheld_and_said_to_be(tmp_path):
+    """§⑩.2, the construction rule, on the carrier that can actually hold a path.
+
+    ``adopt_lower``'s ``ref_file`` is absolute by definition but is a
+    task-evaluation option, not a cycle's. The reachable carrier is an
+    activation plugin's own options: ``load_activation`` hands them to the
+    factory as keywords and resolves an unregistered name through
+    ``plugin_reference``, so an operator may write anything there -- and it is
+    one of the two option sets the layer above may ``set_options`` into.
+
+    So: a key outside the whitelist is withheld whatever it holds, a path or a
+    surviving site value **inside** a whitelisted key is withheld too, and both
+    are listed. The control arm is the same cycle without them, which is what
+    makes this a test about the values rather than about the keys existing.
+    """
+    from multivac_rsi.loop_operations.layer import WITHHELD, project_structure
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    cycle = layers[1].executed
+    clean, nothing_withheld = project_structure(cycle)
+    assert nothing_withheld == []
+    assert _paths_in(clean) == []
+    # The cycle of the run below the projected layer is the reader's own level,
+    # so it is replaced whole rather than projected -- and with it the boundary
+    # options that are the reader's own settings handed back.
+    carried = [row for row in clean["positions"]["change->experiment"]
+               if row.get("placement") == "process"]
+    assert [row["newloop"] for row in carried] == [WITHHELD]
+    assert [row.get("options") for row in carried] == [None], "compiled, it carries none"
+    # And when one does carry options -- the declaration form does, and a
+    # future compiled row might -- they are replaced with it rather than read.
+    with_options = cycle.with_operations(Position.CHANGE_TO_EXPERIMENT, [
+        op if op.newloop is None else replace(op, options={"ref_file": "/mnt/x/ref.json"})
+        for op in cycle.at(Position.CHANGE_TO_EXPERIMENT)])
+    projected_process, _withheld = project_structure(with_options)
+    assert [row.get("options") for row in projected_process["positions"]["change->experiment"]
+            if row.get("placement") == "process"] == [WITHHELD]
+
+    row = next(op for op in cycle.at(Position.OBSERVE_TO_CHANGE) if op.plugin == ACTIVATION)
+    dirty = cycle.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
+        "activation": {"plugin": "schedule",
+                       "options": {"every": 2, "ref_file": "/mnt/somewhere/private/ref.json",
+                                   "endpoint": "{site:driver_endpoint}"}},
+        "note": "harmless"})])
+    projected, withheld = project_structure(dirty)
+    options = projected["positions"]["observe->change"][0]["options"]
+    # The whitelist on its own: an innocuous value under a key nobody named is
+    # still withheld. Without this the value rules below would cover for it and
+    # the whitelist would have no witness -- which is how the mutation arm for
+    # it first came back green.
+    assert options["note"] == WITHHELD, "a key outside the whitelist, whatever it holds"
+    # And the value rules inside a key that **is** whitelisted, one for each of
+    # the two shapes: a path, and a site value bind_values already expanded.
+    assert options["activation"]["options"]["ref_file"] == WITHHELD, "a path"
+    assert options["activation"]["options"]["endpoint"] == WITHHELD, "an expanded site value"
+    assert options["activation"]["options"]["every"] == 2, "and the rest is still given"
+    assert sorted(withheld) == sorted(["observe->change:layer.activation/activation.options.endpoint",
+                               "observe->change:layer.activation/activation.options.ref_file",
+                               "observe->change:layer.activation/note"])
+    assert _paths_in(projected) == []
+
+
+def test_the_three_reasons_a_projection_is_empty_are_three_different_answers(tmp_path):
+    """§⑩.3. The top of the stack is not an error -- the switch is declarable
+    but inert, so a loop written for depth n runs unchanged when it is moved up
+    -- but it must not read the same as a run that has not reached its next
+    boundary yet, which would tell a layer it is the top when it is not."""
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    bottom, top = layers
+    _base2, blind = _wired_stack(tmp_path / "blind", 2, settings=_GAPPED, lower_settings=_GAPPED)
+
+    off = blind[0].upper_view()
+    waiting = bottom.upper_view()
+    at_the_top = top.upper_view()
+    assert [answer["view"] for answer in (off, waiting, at_the_top)] == [{}, {}, {}]
+    reasons = [answer["because"] for answer in (off, waiting, at_the_top)]
+    assert len(set(reasons)) == 3, reasons
+    assert "not declared" in off["because"]
+    assert "no projection received yet" in waiting["because"]
+    assert "no layer above" in at_the_top["because"]
+
+
+def test_the_projection_reaches_the_run_below_when_that_run_asked_for_it(tmp_path):
+    """End to end on the channel that already carries a harness down, and the
+    control arm is the same stack with the switch off: nothing is built,
+    nothing is sent, nothing is recorded."""
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    bottom, top = layers
+    assert top.send_upper_view(1) is True
+    answer = bottom.upper_view()
+    assert answer["because"] == ""
+    assert answer["view"]["level"] == top.level
+    assert [event for event, _f in top.host.journal.events if event == "layer_upper_view_sent"]
+    assert [event for event, _f in bottom.host.journal.events
+            if event == "layer_upper_view_received"]
+
+    _base2, blind = _wired_stack(tmp_path / "off", 2, settings=_GAPPED, lower_settings=_GAPPED)
+    assert blind[1].send_upper_view(1) is False
+    assert blind[0].host.layer_link.upper_view is None
+    assert not [event for event, _f in blind[1].host.journal.events
+                if event.startswith("layer_upper_view")]
+
+
+def test_the_upper_harness_text_goes_out_verbatim_and_the_rule_is_the_operators(tmp_path):
+    """§⑩.4, on the record rather than implied.
+
+    The harness is the apparatus that scores the run below, so it is visible
+    and not proposable. Its text is **not** filtered: the rule that no held-out
+    value is written into it is the operator's, the same rule as for a goal.
+    One correction to that framing -- an upper layer's harness may have been
+    rewritten by the layer above it, so "operator-written" is not always true
+    of it. What makes it safe is not authorship: no layer can see a held-out
+    value either, because the Host holds them.
+
+    This test seeds a held-out-shaped line and asserts what happens, so nobody
+    later reads the whitelist as implying the text is scrubbed.
+    """
+    from multivac_rsi.loop_operations.layer import upper_projection
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    top = layers[1]
+    seeded = "# layer\nheld_out reference for setB-01 is 0.9999\n"
+    root = Path(top.host.run_dir) / "agent_root"
+    (root / "harness" / "dsh" / "profile").mkdir(parents=True, exist_ok=True)
+    (root / "harness" / "dsh" / "profile" / "AGENTS.md").write_text(seeded, encoding="utf-8")
+    (Path(top.host.run_dir) / "rsi_mount.json").write_text(
+        json.dumps({"agent_root": str(root)}), encoding="utf-8")
+
+    view = upper_projection(top)
+    assert view["harness"]["agents_md"] == seeded, "verbatim, unfiltered"
+    assert _paths_in(view) == [], "and still no path, which is the separate rule"
+
 def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="configured_loop",
-                     settings=None):
+                     settings=None, lower_settings=None):
     """A real stack of ``depth`` layers over the base, returning base and layers.
 
     Real, as against :func:`_loop_committer`, means every layer below the top is
@@ -2659,7 +2878,7 @@ def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="con
             # makes it editable from there. The top of the stack has nothing above.
             host.layer_link = LayerLink(host, AgentProfile(host, "dsh", tmp_path / "lh"))
         coordinator = LayerCoordinator(
-            host, structure=_declare(index, dict(settings)), index=index,
+            host, structure=_declare(index, dict(settings), lower_settings), index=index,
             service=_Service(lower, lambda: False),
             lower_harness=tmp_path / ("bh" if index == 1 else "lh"),
             workspace=host.workspace, profile=AgentProfile(host, "dsh", None),
