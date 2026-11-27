@@ -106,6 +106,7 @@ REFUSALS = (
     "overlay_missing_input",
     "report_not_reconstructible",
     "gate_state_changed",
+    "seed_needs_a_model_copy",
 )
 
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -404,6 +405,27 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
             "this run's final protocol measures %d candidates (%s) and %d evaluation(s) "
             "were authorized" % (len(labels), ", ".join(labels), budget.evaluations),
             needed=len(labels), authorized=budget.evaluations, labels=list(labels))
+
+    # A post-hoc finalize binds the gate through the same seeding a session
+    # gets (`ConfiguredTaskSetup._seed_and_bind`), because an evaluation
+    # plugin's `bind` may read what was seeded. A ``generation`` seed is the
+    # exception that matters: it materializes a whole base model into the
+    # lease's workspace (`Host.copy_base_model_into`, a byte copy by default),
+    # for an Agent this path does not run -- inside the lease and after
+    # staging, where it either fails on the model's source or spends the
+    # authorized wall copying gigabytes. Whether a weights evaluation needs
+    # that model is not something this path can decide, so it is decided
+    # here, read-only, by refusing.
+    seeds = (options.get("workspace") or {}).get("seed") or ()
+    model_seeds = [seed.get("to") for seed in seeds
+                   if isinstance(seed, dict) and seed.get("generation")]
+    if model_seeds:
+        raise PostHocRefused(
+            "seed_needs_a_model_copy",
+            "the run seeds a model generation into its workspace (%s); binding the gate "
+            "would materialize it for an Agent that does not run, so this path does not "
+            "finalize such a run" % ", ".join(str(to) for to in model_seeds),
+            seeds=model_seeds)
 
     # -- the run named its authority, for provenance ----------------------
     authority, _ = _read_json(run / "control" / "authority.json", "protocol_differs",

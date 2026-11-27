@@ -456,3 +456,29 @@ def test_card_hours_above_zero_is_refused_because_nothing_could_hold_it(cards):
         post_hoc.PostHocBudget.authorized(evaluations=2, wall_s=600.0, card_hours=cards)
     assert caught.value.reason == "post_hoc_budget_not_authorized"
     assert "0 cards" in str(caught.value)
+
+
+def _with_seeds(run, seeds):
+    import json
+    config = run / "control" / "run_config.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["task_setup"]["options"]["workspace"] = {"seed": seeds}
+    config.write_text(json.dumps(document), encoding="utf-8")
+
+
+def test_a_run_that_seeds_a_model_generation_is_refused_before_anything_is_spent(tmp_path):
+    """The shape of the aime26/gpqa configured runs: `self/base` from a generation."""
+    run = write_run(tmp_path / "weights")
+    _with_seeds(run, [{"from": "package:solver.txt", "to": "solver.txt"},
+                      {"from": "source:model", "to": "self/base", "generation": "base"}])
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "seed_needs_a_model_copy"
+    assert caught.value.detail["seeds"] == ["self/base"]
+
+
+def test_ordinary_file_seeds_do_not_stop_a_finalize(tmp_path):
+    """The fixture plugin reads `solver.txt`; seeding files is what binding needs."""
+    run = write_run(tmp_path / "files")
+    _with_seeds(run, [{"from": "package:solver.txt", "to": "solver.txt"}])
+    assert post_hoc.admit(run, budget=authorized()).gate_attempts == 30
