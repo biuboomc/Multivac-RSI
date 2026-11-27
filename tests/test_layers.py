@@ -2758,7 +2758,10 @@ def test_an_option_the_projection_does_not_whitelist_is_withheld_and_said_to_be(
     dirty = cycle.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
         "activation": {"plugin": "schedule",
                        "options": {"every": 2, "ref_file": "/mnt/somewhere/private/ref.json",
-                                   "endpoint": "{site:driver_endpoint}"}},
+                                   "endpoint": "{site:driver_endpoint}",
+                                   "url": "https://gateway.example/v1",
+                                   "host": "gateway.internal.example",
+                                   "addr": "10.1.2.3"}},
         "note": "harmless"})])
     projected, withheld = project_structure(dirty)
     options = projected["positions"]["observe->change"][0]["options"]
@@ -2772,9 +2775,17 @@ def test_an_option_the_projection_does_not_whitelist_is_withheld_and_said_to_be(
     assert options["activation"]["options"]["ref_file"] == WITHHELD, "a path"
     assert options["activation"]["options"]["endpoint"] == WITHHELD, "an expanded site value"
     assert options["activation"]["options"]["every"] == 2, "and the rest is still given"
-    assert sorted(withheld) == sorted(["observe->change:layer.activation/activation.options.endpoint",
-                               "observe->change:layer.activation/activation.options.ref_file",
-                               "observe->change:layer.activation/note"])
+    # An endpoint is the case the first rule missed, and the review caught: a
+    # URL, a hostname and a bare address all answer False to Path.is_absolute,
+    # so they went out verbatim while §2.1 says "no control endpoints". Each is
+    # now withheld twice over -- by the parameter list of the plugin, which
+    # declares none of them, and by the shape of the value.
+    for key in ("url", "host", "addr", "endpoint", "ref_file"):
+        assert options["activation"]["options"][key] == WITHHELD, key
+    assert sorted(withheld) == sorted(
+        ["observe->change:layer.activation/activation.options." + key
+         for key in ("addr", "endpoint", "host", "ref_file", "url")]
+        + ["observe->change:layer.activation/note"])
     assert _paths_in(projected) == []
 
 
@@ -2818,6 +2829,90 @@ def test_the_projection_reaches_the_run_below_when_that_run_asked_for_it(tmp_pat
     assert not [event for event, _f in blind[1].host.journal.events
                 if event.startswith("layer_upper_view")]
 
+
+def test_an_activation_option_passes_only_if_its_plugin_declares_it(tmp_path):
+    """The review's must-fix: the key whitelist let any operator keyword through.
+
+    ``load_activation`` hands an activation's options to the factory as
+    keywords, so the factory's signature **is** the list of parameters that
+    selection has. Anything else is a key nobody declared, and a plugin the
+    projection cannot resolve has all of its options withheld rather than
+    guessed at -- the two cases are different and both fail closed.
+    """
+    from multivac_rsi.loop_operations.layer import WITHHELD, activation_parameters, project_structure
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    assert "every" in activation_parameters({"plugin": "schedule"})
+    assert "first_round" in activation_parameters({"plugin": "schedule"})
+    # Unresolvable is None, not (): a plugin that declares nothing has nothing
+    # to give, a plugin nobody can ask is one the projection must not read.
+    assert activation_parameters({"plugin": "no-such-activation-plugin"}) is None
+    assert activation_parameters({}) is None
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    cycle = layers[1].executed
+    row = next(op for op in cycle.at(Position.OBSERVE_TO_CHANGE) if op.plugin == ACTIVATION)
+    unknown = cycle.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
+        "activation": {"plugin": "no-such-activation-plugin",
+                       "options": {"every": 2, "secret": "whatever"}}})])
+    projected, withheld = project_structure(unknown)
+    options = projected["positions"]["observe->change"][0]["options"]["activation"]
+    assert options["plugin"] == "no-such-activation-plugin", "which policy reviews you, still shown"
+    assert options["options"] == {"every": WITHHELD, "secret": WITHHELD}
+    assert sorted(withheld) == sorted(
+        ["observe->change:layer.activation/activation.options.every",
+         "observe->change:layer.activation/activation.options.secret"])
+
+    # And the value screen on its own, which the parameter list would otherwise
+    # cover for: an endpoint written into a parameter the plugin **does**
+    # declare is still withheld, by its shape.
+    declared = cycle.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
+        "activation": {"plugin": "schedule", "options": {"every": "https://gateway.example/v1"}}})])
+    projected_declared, withheld_declared = project_structure(declared)
+    given = projected_declared["positions"]["observe->change"][0]["options"]["activation"]["options"]
+    assert given == {"every": WITHHELD}
+    assert withheld_declared == ["observe->change:layer.activation/activation.options.every"]
+
+
+def test_the_projection_is_sent_from_where_this_layer_holds_the_claim(tmp_path):
+    """``layer_upper_view`` is a driver operation, so placement is not a detail.
+
+    ``child_runs.DRIVER_OPS`` carries it, and ``LayerLink.check_driver`` refuses
+    a driver operation that does not carry the current driver's token once the
+    run is claimed. So the send belongs where this coordinator is about to
+    release the run below itself -- not before the relay hand-off, where the
+    claim may be somebody else's and the call would be refused ``not_driver``,
+    leaving the run below at "not received yet" for good.
+
+    A refusal is recorded rather than raised, because a projection is not worth
+    a boundary.
+    """
+    from multivac_rsi.child_runs import DRIVER_OPS
+
+    assert "layer_upper_view" in DRIVER_OPS
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    bottom, top = layers
+
+    # Released by this layer, which holds the claim here: the view arrives.
+    top.release_lower(1)
+    assert bottom.upper_view()["view"]["level"] == top.level
+
+    # And the refusal the claim can produce is recorded, not raised.
+    link = bottom.host.layer_link
+    link.open_boundary(2)   # a claim is opened at a held boundary, as a release is
+    link.claim("driver-token-at-least-16", "somebody else", child_id=top.lower_id)
+    with pytest.raises(LayerError) as refused:
+        link.check_driver("not-the-driver", "layer_upper_view")
+    assert refused.value.code == "not_driver"
+
+    def refuse(*_args, **_fields):
+        raise ChildRunError("not_driver", "not_driver")
+
+    top.service.control = lambda _id: SimpleNamespace(call=refuse)
+    assert top.send_upper_view(2) is False
+    assert [fields for event, fields in top.host.journal.events
+            if event == "layer_upper_view_unreachable"]
 
 def test_the_upper_harness_text_goes_out_verbatim_and_the_rule_is_the_operators(tmp_path):
     """§⑩.4, on the record rather than implied.

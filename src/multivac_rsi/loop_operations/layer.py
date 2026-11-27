@@ -78,6 +78,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import os
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
@@ -442,43 +443,141 @@ def lower_wants_upper_view(declaration: LoopStructure) -> bool:
         return False
 
 
-def _is_withheld(value: str, run_root: Path | None) -> bool:
+#: What a string must not look like to be given in a projection. A path and an
+#: unexpanded ``{site:`` marker were the first rule; **they are not enough**, and
+#: the review said why: most expanded site values are not paths. A URL, a
+#: hostname, a domain or a registry address all answer False to
+#: ``Path.is_absolute``, so a control endpoint written into an operator-supplied
+#: option would have gone out verbatim -- which §2.1's "no control endpoints" is
+#: exactly about.
+_HOSTLIKE = re.compile(
+    r"(://)"                                     # any scheme
+    r"|(^[\w.-]+:\d{2,5}(/|$))"                   # host:port
+    r"|(^\d{1,3}(\.\d{1,3}){3}$)"                 # a bare IPv4
+    r"|(^[\w-]+(\.[\w-]+){1,}$)")                 # a dotted name (a domain or a host)
+
+
+def _is_withheld(value: str, run_dir: Path | None) -> bool:
     """Whether a string is one the projection replaces rather than gives.
 
-    A path, a value under the runs root, or a site value that ``bind_values``
-    already expanded. The whitelist below is not load-bearing on its own
-    because of this: an operator-supplied option inside a whitelisted key can
-    carry any of the three.
+    A site value ``bind_values`` already expanded, a path, something shaped
+    like an endpoint, or a string naming this run's own directory. The key
+    whitelist is not load-bearing on its own because of this, and neither is
+    this screen on its own: an operator-supplied option can carry any of them,
+    so the projection applies both and omits what it cannot place.
+
+    ``run_dir`` is this run's directory, and the name says so: it used to be
+    called ``run_root`` and be ``run_dir.parent``, which for a layer child is
+    ``children/<id>``, not the runs root -- the name and the value disagreed,
+    and an absolute path was already refused by the clause above it, so the
+    test was doing nothing. Now it means what it says.
     """
     text = str(value)
     if "{site:" in text:
+        return True
+    if _HOSTLIKE.search(text):
         return True
     try:
         if Path(text).is_absolute():
             return True
     except (OSError, ValueError):
-        return False
-    return run_root is not None and str(run_root) in text
+        return True
+    return run_dir is not None and str(run_dir) in text
 
 
-def _project_value(value, *, run_root: Path | None, where: str, withheld: list):
+def activation_parameters(spec) -> tuple[str, ...] | None:
+    """The keywords the selected activation plugin declares, or None if unresolvable.
+
+    ``load_activation`` hands an activation's options to the factory as
+    keywords, so the factory's own signature is the list of parameters that
+    selection has -- and anything else in the options is a key nobody declared.
+    Read here so the projection can pass **only** declared parameters: the
+    review's must-fix, because whitelisting the whole ``activation`` key let any
+    operator-written keyword through and the value screen alone was never meant
+    to carry that weight.
+
+    None rather than an empty tuple when the plugin cannot be resolved: those
+    are different, and the caller withholds every option for a plugin it cannot
+    ask (fail closed), while a plugin that declares nothing has nothing to give.
+    """
+    import inspect
+    spec = dict(spec or {})
+    name = spec.get("plugin")
+    if not isinstance(name, str) or not name:
+        return None
+    factory = BUILTIN_ACTIVATIONS.get(name)
+    if factory is None:
+        try:
+            from multivac_rsi.plugin_reference import resolve
+            entry, = resolve(ACTIVATION_GROUP, (name,),
+                             missing="layer activation plugin is not registered")
+            factory = entry.load()
+        except Exception:  # noqa: BLE001 - unresolvable is "withhold", never a raise here
+            return None
+    try:
+        parameters = inspect.signature(factory).parameters.values()
+    except (TypeError, ValueError):
+        return None
+    return tuple(p.name for p in parameters
+                 if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY))
+
+
+def _project_value(value, *, run_dir: Path | None, where: str, withheld: list, allowed=None):
+    """One option value, with ``allowed`` naming the keys of a mapping that may pass.
+
+    ``allowed`` None means every key of this mapping may pass (its values are
+    still screened); a tuple means only those, and the rest are withheld by
+    name. That is how an activation's options are held to the parameters its
+    plugin declares.
+    """
     if isinstance(value, str):
-        if _is_withheld(value, run_root):
+        if _is_withheld(value, run_dir):
             withheld.append(where)
             return WITHHELD
         return value
     if isinstance(value, Mapping):
-        return {str(key): _project_value(item, run_root=run_root, where=f"{where}.{key}",
-                                         withheld=withheld)
-                for key, item in value.items()}
+        out = {}
+        for key, item in value.items():
+            if allowed is not None and str(key) not in allowed:
+                withheld.append(f"{where}.{key}")
+                out[str(key)] = WITHHELD
+                continue
+            out[str(key)] = _project_value(item, run_dir=run_dir, where=f"{where}.{key}",
+                                           withheld=withheld)
+        return out
     if isinstance(value, (list, tuple)):
-        return [_project_value(item, run_root=run_root, where=f"{where}[{index}]",
+        return [_project_value(item, run_dir=run_dir, where=f"{where}[{index}]",
                                withheld=withheld)
                 for index, item in enumerate(value)]
     return value
 
 
-def project_structure(structure: LoopStructure, *, run_root: Path | None = None) -> tuple[dict, list]:
+def _project_activation(value, *, run_dir: Path | None, where: str, withheld: list):
+    """An ``activation`` option: the selection name, and only declared parameters.
+
+    The selection stays, because which policy reviews this run is the point of
+    showing the cycle at all. Its options are held to
+    :func:`activation_parameters`; a plugin that cannot be resolved has **all**
+    of its options withheld, since the projection cannot tell what they are.
+    """
+    if not isinstance(value, Mapping):
+        return _project_value(value, run_dir=run_dir, where=where, withheld=withheld)
+    declared = activation_parameters(value)
+    out = {}
+    for key, item in value.items():
+        if str(key) == "plugin":
+            out["plugin"] = _project_value(item, run_dir=run_dir, where=f"{where}.plugin",
+                                           withheld=withheld)
+        elif str(key) == "options":
+            out["options"] = _project_value(item, run_dir=run_dir, where=f"{where}.options",
+                                            withheld=withheld, allowed=declared or ())
+        else:
+            withheld.append(f"{where}.{key}")
+            out[str(key)] = WITHHELD
+    return out
+
+
+def project_structure(structure: LoopStructure, *, run_dir: Path | None = None) -> tuple[dict, list]:
     """The cycle as a layer below may see it, and what was withheld from it.
 
     Selections are kept **verbatim**: a ``package:library:...`` selection names
@@ -530,8 +629,12 @@ def project_structure(structure: LoopStructure, *, run_root: Path | None = None)
                         withheld.append(where)
                         options[key] = WITHHELD
                         continue
-                    options[key] = _project_value(value, run_root=run_root, where=where,
-                                                  withheld=withheld)
+                    if key == "activation":
+                        options[key] = _project_activation(value, run_dir=run_dir, where=where,
+                                                           withheld=withheld)
+                    else:
+                        options[key] = _project_value(value, run_dir=run_dir, where=where,
+                                                      withheld=withheld)
                 if row.get("newloop") is not None and row.get("placement") == "process":
                     # The cycle of the run **below** the layer this projects --
                     # which is the reader's own level, and at depth 3 its own
@@ -571,12 +674,12 @@ def upper_projection(coordinator) -> dict:
     any file path, run dir or control endpoint, a split's members, or this
     layer's view of any other layer or attempt.
     """
-    run_root = None
+    run_dir = None
     try:
-        run_root = Path(coordinator.host.run_dir).parent
+        run_dir = Path(coordinator.host.run_dir)
     except (AttributeError, TypeError):
         pass
-    loop, withheld = project_structure(coordinator.executed, run_root=run_root)
+    loop, withheld = project_structure(coordinator.executed, run_dir=run_dir)
     profile = coordinator.profile
     agents_md = None
     try:
@@ -1342,7 +1445,6 @@ class LayerCoordinator:
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""
         self._released_round = round_
-        self.send_upper_view(round_)
         relay = self.relay
         if relay is not None and round_ == relay.take_round and not relay.drives:
             # Fixture mode: lend the lease, and the relay's own lap releases.
@@ -1354,6 +1456,16 @@ class LayerCoordinator:
             else:
                 try:
                     relay.drive(round_)
+                    # The relay holds the claim and releases in its own lap, so
+                    # this coordinator's own control calls would be refused
+                    # ``not_driver`` (``LayerLink.check_driver``). Said rather
+                    # than skipped silently: the run below keeps the projection
+                    # it already has, and the next boundary this layer drives
+                    # sends one.
+                    if lower_wants_upper_view(self.structure):
+                        self.host.trajectory_journal().append(
+                            "layer_upper_view_not_sent", index=self.index, round=round_,
+                            because="the relay drives this boundary")
                     return
                 except ChildRunError as error:
                     # The relay could not release: take the lease back and do it here.
@@ -1361,6 +1473,10 @@ class LayerCoordinator:
                                                           round=round_, code=error.code)
                     relay.give_back(round_, to_token=self.service.token_of(self.lower_id),
                                     to=self.driver_label)
+        # Sent from here, where this coordinator is about to release the lower run
+        # itself: ``layer_upper_view`` is a driver operation, so it needs the
+        # claim, and this is the one place in this method that holds it.
+        self.send_upper_view(round_)
         try:
             self.service.control(self.lower_id).call("layer_release", round=round_, notice=None)
         except ChildRunError as error:
