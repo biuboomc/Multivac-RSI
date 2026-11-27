@@ -2633,7 +2633,8 @@ def _finalized_report(report, finalization):
     configured for (the loop deadline, a run budget, the session's wall clock)
     is the run's configured ending, so it is ok with that ending's own stop and
     the session's stop kept as ``agent_stop``; so is a budget that ended the
-    session after the Agent had selected, once that selection was measured.
+    session after the Agent had selected, once that selection was measured, and
+    so is an operator's finish the Agent answered.
     Every other ending keeps its verdict. An Agent that stopped its own
     session with no selection fails the run under the ending finalization
     named (``multivac_rsi.monitoring.runtime.AGENT_STOP_ENDINGS``), not as a final
@@ -2651,6 +2652,9 @@ def _finalized_report(report, finalization):
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_handover"}
     if _budget_ended_after_selection(report, finalization):
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": "budget_ended_selected"}
+    if _operator_finished_after_selection(report, finalization):
+        return {**report, "ok": True, "agent_stop": report.get("stop"),
+                "stop": "operator_finished_selected"}
     if _session_handover_completed(report, finalization):
         from multivac_rsi.task_setups.configured import SESSION_HANDOVER_STOP
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": SESSION_HANDOVER_STOP}
@@ -4008,6 +4012,25 @@ def _budget_handover_completed(report, finalization):
     return (finalization.get("ok") is True and isinstance(fallback, Mapping)
             and fallback.get("trigger") == "budget_exhausted"
             and report.get("stop") in BUDGET_STOPS)
+
+
+def _operator_finished_after_selection(report, finalization):
+    """An operator closed the research after the Agent selected, and it was measured.
+
+    The same shape as :func:`_budget_ended_after_selection`, for the same
+    reason: without it the run reads ``ok: false`` with a held-out receipt in
+    hand, which is what :func:`_deadline_handover_completed` exists to fix. The
+    operator's finish is then the run's ending (``operator_finished_selected``)
+    and the session's own stop is kept as ``agent_stop``.
+
+    ``fallback is None`` is what distinguishes it from a finish nobody
+    answered: that one is handed over, keeps its own trigger, and says
+    ``selected_by: host_fallback``.
+    """
+    from multivac_rsi.task_setups.configured import OPERATOR_FINISH_STOP
+    return (finalization.get("ok") is True and finalization.get("fallback") is None
+            and report.get("stop") == OPERATOR_FINISH_STOP
+            and bool(finalization.get("selected_attempt_id")))
 
 
 def _budget_ended_after_selection(report, finalization):

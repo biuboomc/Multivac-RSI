@@ -222,6 +222,33 @@ INFRASTRUCTURE_STOP = "infrastructure_failure"
 #: ``runner.own_loop``). Not an operator *stop*: that one skips finalization
 #: altogether and this one exists so it does not have to.
 OPERATOR_FINISH_STOP = "operator_finish"
+
+#: Session endings a selection the Agent already made **outlives**: the clock,
+#: the budget or the operator ran out, and nothing about the run is in doubt.
+#: Such a selection stands and is measured like any other, which is what the
+#: budget case has said since it was written ("A budget that ended the session
+#: after the Agent had selected leaves that selection standing").
+#:
+#: An allow-set and not "any ending", which is the review's must-fix and the
+#: reason is the gate: a run a monitor or a policy stopped for misconduct, a
+#: guard stopped, a crash ended, or an operator hard-stopped is **not** a run
+#: whose candidate should come back with a held-out number. Those keep today's
+#: behaviour, which is to report the ending and measure nothing.
+#:
+#: ``session_time`` is read from ``stop`` or ``session_stop``, because the runner
+#: rewrites a session that completed attempts and selected nothing to
+#: ``selection_missing`` and keeps the clock in ``session_stop``. The loop wall
+#: deadline and ``infrastructure_failure`` are not names in here: the first is a
+#: shape (:func:`_loop_wall_deadline`) and the second is allowed only where the
+#: run's own ``handover_triggers`` name it, both asked through
+#: :meth:`ConfiguredTaskSetup._selection_outlives`.
+#:
+#: Deliberately **not** in the set, and named so the absence is a decision
+#: rather than an oversight: ``max_turns``, ``wall_time`` and
+#: ``process_timeout``. They are limits like the two above and the same argument
+#: may well hold for them, but no run has been measured ending that way with a
+#: selection in hand, and widening an allow-set is not a thing to do unmeasured.
+SELECTION_OUTLIVES_STOPS = frozenset({OPERATOR_FINISH_STOP, "session_time"})
 #: ``fallback.trigger`` when ``unselected_fallback: best_scored`` designated the
 #: gate's best for an Agent that stopped without selecting -- the Host chose.
 #: Runs before 2026-11-19 recorded ``agent_stopped_without_selecting``, which
@@ -2021,6 +2048,32 @@ class ConfiguredTaskSetup:
             agent_stop=report.get("stop"),
             extra={"session_stop": report.get("session_stop") or report.get("stop")})
 
+    def _selection_outlives(self, report) -> bool:
+        """Whether a selection already made survives the way this session ended.
+
+        The allow-set, asked in one place so the fallback branch and this read
+        the same rule: the budget and the operator's finish by name, the
+        session's wall clock from either field the runner may leave it in, the
+        loop's wall deadline by its shape, and evaluator infrastructure only
+        where this run's ``handover_triggers`` name it -- which is the same
+        condition the fallback branch applies to it.
+
+        Everything else keeps today's behaviour. A run stopped for misconduct,
+        by a guard, by a crash or by an operator's hard stop is not one whose
+        candidate may come back with a held-out number: the gate cannot see
+        what it was stopped for, so measuring the candidate anyway would reward
+        it.
+        """
+        stop = report.get("stop")
+        if stop in SELECTION_OUTLIVES_STOPS or stop in BUDGET_STOPS:
+            return True
+        if report.get("session_stop") == "session_time":
+            return True
+        if _loop_wall_deadline(report):
+            return True
+        return bool(stop == INFRASTRUCTURE_STOP
+                    and INFRASTRUCTURE_STOP in self._handover_triggers())
+
     def finalize(self, host, package, report):
         from multivac_rsi.evaluation_runtime import evaluation_backend_from_config
         if getattr(self.plugin, "selection_free", False) is True:
@@ -2034,11 +2087,18 @@ class ConfiguredTaskSetup:
             result = dict(self.plugin.final(self.context, self.broker))
             return {**result, "ok": bool(report.get("ok")) and result.get("ok") is True}
         fallback = None
-        # A budget that ended the session after the Agent had selected leaves
-        # that selection standing: it is measured like any other.
-        selected_before_budget = (report.get("stop") in BUDGET_STOPS and self.broker is not None
-                                  and bool(self.broker.selected_attempt_id))
-        if not selected_before_budget and (
+        # An ending that arrived after the Agent had selected leaves that
+        # selection standing, where the ending is one a selection outlives
+        # (:data:`SELECTION_OUTLIVES_STOPS`, :meth:`_selection_outlives`): it is
+        # measured like any other. Written for a budget first, and it was true
+        # of the budget for a reason that has nothing to do with budgets --
+        # measured on tasr26offsmoke-20261128a, where an operator finish the
+        # Agent *answered* still ran the hand-over, the broker refused it as
+        # redundant, finalization came back not-ok and the fixed final protocol
+        # never ran. The selection was on disk; the held-out number was lost.
+        selection_stands = (self.broker is not None and bool(self.broker.selected_attempt_id)
+                            and self._selection_outlives(report))
+        if not selection_stands and (
                 not report.get("ok") or self.broker is None or not self.broker.selected_attempt_id):
             # Not selecting for the Agent, but not discarding the measurements
             # either. The base of epfl6-layered-20261102b had three scored

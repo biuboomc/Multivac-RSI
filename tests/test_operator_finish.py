@@ -435,6 +435,98 @@ def test_a_closed_session_that_chose_nothing_hands_over_and_is_measured(tmp_path
     assert designation["gate_metric"] == BEST["metric"] and designation["gate_split"] == "validation"
 
 
+def test_a_closed_session_that_did_choose_keeps_its_selection_and_is_measured(tmp_path, final_session):
+    """The case this file never had, and the one the smoke ended on.
+
+    Every other test here runs with a broker that selected nothing, which is
+    the half of the finish an operator sees when the grace runs out. The other
+    half is the Agent answering the request: it calls ``eval.request_final``,
+    the broker records the selection, and the session then ends
+    ``operator_finish`` -- so its report is ``ok: false``, because a stopped
+    session is not ok.
+
+    Measured on `tasr26offsmoke-20261128a` before this test existed: the
+    handover ran anyway, the broker refused it ("already the final candidate"),
+    finalization came back not-ok, and the stop was rewritten to
+    ``task_finalization_failed`` -- so the fixed final protocol never ran and a
+    finish that worked exactly as designed reported a failed run with no
+    held-out number. The selection is not the thing that was lost; the
+    measurement of it is.
+
+    So: nothing is designated, the selection stands, and the final protocol
+    still runs. The control arm is the test above it, where the Agent chose
+    nothing and the gate's best is still handed over -- the difference between
+    them is the selection and nothing else.
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+    result = setup.finalize(host, package, dict(REPORT))
+
+    assert setup.broker.designated == [], "the Agent chose; nothing is handed over for it"
+    assert result["ok"] is True
+    assert result["selected_attempt_id"] == "att-the-agents-own"
+    assert "selected_by" not in result and "fallback" not in result
+    events = [event for event, _ in noted]
+    assert "operator_handover_designated" not in events
+    assert "task_fixed_final_protocol" in events, "the held-out measurement the finish exists for"
+    assert final_session.seen
+
+
+def test_an_operator_finish_that_was_measured_is_the_runs_ending_not_a_failure(tmp_path):
+    """The fourth ``*_after_selection`` ending, beside ``budget_ended_selected``.
+
+    Without a name for it the run reads ``ok: false, stop: operator_finish``
+    while holding a held-out receipt, which is the shape
+    ``_deadline_handover_completed`` was written to fix. With one, the operator's
+    finish is the run's ending and the session's own stop is kept as
+    ``agent_stop``.
+    """
+    from multivac_rsi.run_config import _finalized_report, _operator_finished_after_selection
+
+    report = dict(REPORT)
+    measured = {"ok": True, "selected_attempt_id": "att-the-agents-own"}
+    assert _operator_finished_after_selection(report, measured) is True
+    outcome = _finalized_report(report, measured)
+    assert outcome["ok"] is True
+    assert outcome["stop"] == "operator_finished_selected"
+    assert outcome["agent_stop"] == "operator_finish"
+
+    # A finish nobody answered keeps the handover's own ending, and a
+    # finalization that really failed still says so.
+    handed = {"ok": True, "selected_attempt_id": "att-best", "fallback": {"trigger": "operator_finish"}}
+    assert _operator_finished_after_selection(report, handed) is False
+    assert _finalized_report(report, {"ok": False})["stop"] == "task_finalization_failed"
+
+def test_an_ending_a_selection_does_not_outlive_still_measures_nothing(tmp_path, final_session):
+    """The allow-set's control arm, and the reason it is a set and not "any ending".
+
+    The clause this commit generalises could have been generalised all the way:
+    a selection stands, whatever ended the session. The review refused that,
+    and the reason is the gate. A run a monitor or a policy stopped for
+    misconduct, a guard stopped, a crash ended or an operator **hard**-stopped
+    is not a run whose candidate may come back with a held-out number -- the
+    gate cannot see what it was stopped for, so measuring the candidate anyway
+    would reward exactly what it cannot see.
+
+    So an ending outside :data:`configured.SELECTION_OUTLIVES_STOPS` keeps
+    today's behaviour: nothing is designated, nothing is measured, and the run
+    is not ok even with a selection in hand. ``progress_error`` stands for the
+    class here (``event_outcome.STOPS_FAILED``); ``operator_stop`` and
+    ``controller_signal`` are in it too, which is why an operator's *stop* and
+    an operator's *finish* read differently at this line.
+    """
+    from multivac_rsi.task_setups.configured import SELECTION_OUTLIVES_STOPS
+
+    for stop in ("progress_error", "operator_stop", "controller_signal", "max_turns"):
+        assert stop not in SELECTION_OUTLIVES_STOPS, stop
+        setup, host, package, noted = _setup(tmp_path / stop)
+        setup.broker.selected_attempt_id = "att-the-agents-own"
+        result = setup.finalize(host, package, {**REPORT, "stop": stop})
+        assert result["ok"] is False, stop
+        assert setup.broker.designated == [], stop
+        assert "task_fixed_final_protocol" not in [event for event, _ in noted], stop
+        assert result["reason"] == "Agent did not finish and select a completed candidate", stop
+
 def test_the_operator_trigger_wins_over_the_session_clock(tmp_path, final_session):
     """A grace that ran out and a session clock that also did: the person wins.
 

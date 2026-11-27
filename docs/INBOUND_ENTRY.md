@@ -72,7 +72,15 @@ failing that, the `BudgetSpec` default.
   the designation event too, so a hand-over whose final evaluation then
   failed is still reported as a hand-over, not as the Agent's choice. A selection the
   Agent made before the budget ran out is measured as it stands, with stop
-  `budget_ended_selected`.
+  `budget_ended_selected`; a selection the Agent made when an operator closed
+  the research is measured the same way, with stop
+  `operator_finished_selected`. Both are in
+  `task_setups.configured.SELECTION_OUTLIVES_STOPS`, with the session's wall
+  clock and (by their own conditions) the loop's wall deadline and evaluator
+  infrastructure. An ending outside that set measures nothing even with a
+  selection in hand -- a run stopped for misconduct, by a guard, by a crash or
+  by an operator's hard stop is not one whose candidate comes back with a
+  held-out number.
 - `submit` returns `warnings` when a tightened budget leaves less than the
   config's own final evaluation needs.
 - Lower layers inherit the deadline. When `multivac_rsi.child_runs` starts a layer
