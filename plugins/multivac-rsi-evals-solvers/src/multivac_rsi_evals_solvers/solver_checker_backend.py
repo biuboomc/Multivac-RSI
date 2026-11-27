@@ -855,6 +855,15 @@ def _last_json(stdout):
     return None
 
 
+#: Fresh leases one evaluator lease may take after the first, set here rather
+#: than read from the run's ``lease_ready_retries`` (which also governs train and
+#: deploy leases). With the protocol's default ``ready_timeout_s`` of 3600 the
+#: worst wall one evaluator lease costs is (1 + 1) x 3600 = 7200 s -- what a
+#: single wait cost before a placed lease that never came up was replaced at
+#: all (acc11o-1126a). The run's default of 2 would make that 3 x 3600.
+EVALUATION_LEASE_READY_RETRIES = 1
+
+
 class SolverCheckerRunner:
     """Runs a frozen solver and the checker in separate Host-requested leases."""
 
@@ -882,14 +891,15 @@ class SolverCheckerRunner:
         return root, sorted(expected)
 
     def _lease(self, compute, resources, timeout_s, label):
-        # A lease that dies before READY is replaced by a fresh one, a bounded
-        # number of times (the run's ``lease_ready_retries``): nothing of the
-        # candidate ran on it, so this evaluation -- one handle, one receipt --
-        # simply continues on the replacement. When they all fail the
-        # ``LeaseNotReady`` it raises is classified as an infrastructure failure.
+        # A lease that dies before READY, or was placed and never came up by
+        # ``ready_timeout_s``, is replaced by a fresh one, once
+        # (:data:`EVALUATION_LEASE_READY_RETRIES`): nothing of the candidate ran
+        # on it, so this evaluation -- one handle, one receipt -- simply
+        # continues on the replacement. When both fail the ``LeaseNotReady`` it
+        # raises is classified as an infrastructure failure.
         lease = compute.request_ready(LeaseSpec(Role.HEVAL, self.protocol["image"], int(timeout_s), gpu=0,
             cpu=resources["cpu"], mem_gb=resources["mem_gb"], disk_gb=resources["disk_gb"], label=label),
-            timeout_s=self.protocol["ready_timeout_s"])
+            timeout_s=self.protocol["ready_timeout_s"], retries=EVALUATION_LEASE_READY_RETRIES)
         return lease
 
     def _launch(self, compute, lease, name):

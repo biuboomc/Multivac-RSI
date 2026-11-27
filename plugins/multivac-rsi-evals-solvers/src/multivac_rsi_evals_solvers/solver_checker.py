@@ -275,7 +275,7 @@ class SolverCheckerEvaluation:
                  instances_dir="instances", checker_dir="checker", references="references.json",
                  feedback_split="validation", final_split="test", agent_split="dev", suite="solver task",
                  candidate_kind="solver_program", entrypoint="run.sh", require_offline=True, checksums=None,
-                 shards=1, max_candidate_mb=64, max_output_mb=512, ready_timeout_s=7200, max_evaluator_leases=400,
+                 shards=1, max_candidate_mb=64, max_output_mb=512, ready_timeout_s=3600, max_evaluator_leases=400,
                  checker_only=(), feedback_detail="measure", also=()):
         from multivac_rsi_evals_solvers.solver_checker_backend import AGGREGATES, FEEDBACK_DETAILS, SCORES, _ID
         self.compute_config, self.image, self.source = evaluator_compute, image, source

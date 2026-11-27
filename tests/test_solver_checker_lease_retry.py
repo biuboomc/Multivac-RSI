@@ -79,11 +79,13 @@ def test_when_every_fresh_lease_is_refused_the_failure_is_infrastructure(tmp_pat
             assert status.state == "failed" and backend.receipt(handle) is None
             # Not "unknown, not retryable" -- what v02cpu-flashrsi-20261114c recorded.
             assert status.failure.agent_projection() == {"kind": "infrastructure", "retryable": True}
-            assert state["submissions"] == 3  # the default: two fresh leases after the first
+            # The evaluator's own bound: one fresh lease after the first
+            # (EVALUATION_LEASE_READY_RETRIES), not the run's lease_ready_retries.
+            assert state["submissions"] == 2
             document = json.loads((tmp_path / "eval/backend_state.json").read_text())
             assert document["failure"] == {"kind": "infrastructure", "retryable": True}
-            assert document["infrastructure"]["attempts"] == 3
-            assert len(document["infrastructure"]["failed_leases"]) == 3
+            assert document["infrastructure"]["attempts"] == 2
+            assert len(document["infrastructure"]["failed_leases"]) == 2
             assert document["infrastructure"]["handle"] is None
         finally:
             backend.close()
