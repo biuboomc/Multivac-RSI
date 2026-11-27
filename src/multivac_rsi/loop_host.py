@@ -780,12 +780,28 @@ def store_definitions(store: Any, journal: Any, definitions: Mapping[str, Any], 
 #: times in a row is not going anywhere. A lap that completes resets the count.
 REFUSED_LAPS_CAP = 20
 
+#: Laps in a row in which at least one evaluation settled and none measured
+#: anything, after which the loop stops (:data:`UNMEASURED_LAPS`). A lap in
+#: which no evaluation settled neither counts nor resets the count; one that
+#: measured anything resets it. Read from ``EvalBroker.evaluation_tally``.
+#:
+#: Since 2026-11-27 an evaluation whose leases never became usable is that
+#: candidate unmeasured instead of the run ended (acc11o-1126a ended at 8 of 30
+#: attempts on one). Without a bound of its own, a broken evaluator pool would
+#: then spend every lap of an ``until_stop`` loop on nothing. Not
+#: :data:`REFUSED_LAPS_CAP`'s 20: a 30-attempt run would burn two thirds of
+#: itself first, and every such lap can cost two ``ready_timeout_s`` waits per
+#: evaluation lease. Three is the review's number for "the pool is broken, not
+#: unlucky".
+UNMEASURED_LAPS_CAP = 3
+
 #: The stops this loop gives itself, named so that a reader of
 #: ``summary.json`` or the journal is told which one it was rather than finding
 #: an empty string.
 REFUSED_LAPS = "refused_laps_exhausted"
 CONFIG_STRUCTURE_REFUSED = "configured_structure_refused"
 ROLLBACK_FAILED = "structure_rollback_failed"
+UNMEASURED_LAPS = "unmeasured_laps_exhausted"
 
 #: Which operations have to be told the file inside the part, by name, from the
 #: registry that resolves operation names:
@@ -1056,6 +1072,27 @@ def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: 
     return out
 
 
+def evaluation_tally(broker: Any) -> dict[str, int] | None:
+    """The broker's settled-evaluation counts, or None for a broker that keeps none."""
+    read = getattr(broker, "evaluation_tally", None)
+    return dict(read()) if callable(read) else None
+
+
+def unmeasured_bound_reached(journal: Any, host: Any, round_: int, laps_: int) -> str:
+    """Say that the loop stopped because its evaluations measured nothing, lap after lap."""
+    journal.append("loop_unmeasured_laps_exhausted", round=round_, laps=int(laps_),
+                   cap=UNMEASURED_LAPS_CAP)
+    link = getattr(host, "layer_link", None)
+    if link is not None and hasattr(link, "note_refusal"):
+        link.note_refusal(
+            round_=round_, step="", operation="", error_type="UnmeasuredLapsExhausted",
+            text=("%d laps in a row evaluated candidates and measured none of them, which "
+                  "is this loop's bound, so it stopped. The evaluations failed or measured no "
+                  "unit; their records say which (an evaluator lease that never became "
+                  "usable is the usual cause)." % laps_))
+    return UNMEASURED_LAPS
+
+
 def refusal_bound_reached(journal: Any, host: Any, round_: int, laps_: int,
                           lap: Any) -> str:
     """Say that the loop stopped because nothing was coming out of it.
@@ -1283,12 +1320,24 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         except EvalBrokerError as error:
             journal.append("loop_framework_evaluation", step=step_id,
                            ok=False, error=str(error))
-            if getattr(error, "infrastructure_failure", None) is not None:
-                # Not a refusal of this candidate: the evaluator's leases failed
-                # before they could run it, after their fresh leases. Ending the
-                # lap would carry on as if the candidate had been judged; the
-                # run ends instead, legibly (``stop: infrastructure_failure``).
-                raise
+            infrastructure = getattr(error, "infrastructure_failure", None)
+            if infrastructure is not None:
+                # The evaluator's leases failed before they could run this
+                # candidate, after their fresh leases: this candidate is
+                # unmeasured, and the next lap's is a fresh chance. Until
+                # 2026-11-27 this ended the run (``stop:
+                # infrastructure_failure``); acc11o-1126a lost 22 of its 30
+                # attempts to one such lease. What ends a loop whose
+                # evaluations keep failing is UNMEASURED_LAPS_CAP. Not judged,
+                # so not a StopLap, which would end the round loop.
+                journal.append("loop_evaluation_unmeasured", step=step_id,
+                               attempt_id=str(infrastructure.get("attempt_id") or ""),
+                               evaluation_handle=infrastructure.get("evaluation_handle"),
+                               lease_id=infrastructure.get("lease_id"),
+                               attempts=infrastructure.get("attempts"))
+                raise CandidateRefused(
+                    "this candidate was not measured: its evaluator leases did not become "
+                    "usable, after their fresh leases") from error
             raise StopLap("framework evaluation refused: " + str(error)) from error
         current["evaluated"] = True
         gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
@@ -1407,6 +1456,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     pending: BaseException | None = None
     #: Laps in a row that produced nothing (see :data:`REFUSED_LAPS_CAP`).
     refused_in_a_row = 0
+    #: Laps in a row whose evaluations measured nothing (:data:`UNMEASURED_LAPS_CAP`).
+    unmeasured_in_a_row = 0
     try:
         # ``not ended`` rather than ``True``: a launch structure that was refused
         # has already named this loop's stop, and there is no lap to walk.
@@ -1507,10 +1558,24 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 if changed:
                     runner = build_runner(structure)
             current.update(round=index, candidate=None, evaluated=False, invalid=None)
+            before = evaluation_tally(broker)
             lap = runner.lap(index, carried=carried)
             laps.append(lap)
             carried = dict(lap.carried)
             _append(laps_log, lap.to_dict())
+            after = evaluation_tally(broker)
+            if before is not None and after is not None:
+                settled = after["attempted"] - before["attempted"]
+                if after["measured"] > before["measured"]:
+                    unmeasured_in_a_row = 0
+                elif settled > 0:
+                    unmeasured_in_a_row += 1
+                    journal.append("loop_lap_unmeasured", round=index, evaluations=settled,
+                                   in_a_row=unmeasured_in_a_row, cap=UNMEASURED_LAPS_CAP)
+                    if unmeasured_in_a_row >= UNMEASURED_LAPS_CAP:
+                        ended = unmeasured_bound_reached(journal, host, index,
+                                                         unmeasured_in_a_row)
+                        break
             if lap.refusal_kind:
                 # An operation refused the inputs it was given: its options, its
                 # target, the size of the batch it offered. That ends this lap
