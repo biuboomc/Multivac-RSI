@@ -188,12 +188,16 @@ def test_a_lease_lost_on_a_known_node_is_replaced_away_from_that_node(tmp_path):
         host.close()
 
 
-def test_a_wait_that_times_out_is_not_retried_and_releases_its_lease(tmp_path):
+def test_a_wait_that_times_out_in_the_queue_is_not_retried_and_releases_its_lease(tmp_path):
+    # Still queued at the caller's deadline: a fresh submission would wait in
+    # the same queue. Raised as a lease failure now, not a bare TimeoutError
+    # (test_ready_deadline_is_infrastructure.py says why).
     backend = RefusingBackend(queue_polls=10 ** 9)
     host = open_host(tmp_path, backend)
     try:
-        with pytest.raises(TimeoutError):
+        with pytest.raises(LeaseNotReady) as raised:
             host.host_compute().request_ready(spec(), timeout_s=0.2)
+        assert raised.value.placed is False
         assert backend.submissions == 1
         [live] = host.gateway._live.values()
         assert live.rec.state.terminal

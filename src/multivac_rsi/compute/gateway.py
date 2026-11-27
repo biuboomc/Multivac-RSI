@@ -51,6 +51,7 @@ from multivac_rsi.compute.lease import (
     LeaseNotReady,
     LeaseRecord,
     PlacementTimeout,
+    ReadyDeadlinePassed,
     LeaseRejected,
     LeaseSpec,
     LeaseState,
@@ -1227,14 +1228,25 @@ class PolicyGateway:
         for attempt in range(1, attempts + 1):
             lid = self.request(spec, requester)
             try:
-                self.wait(lid, "READY", timeout_s, requester=requester)
+                try:
+                    self.wait(lid, "READY", timeout_s, requester=requester)
+                except TimeoutError as timed_out:
+                    # This is the *final* deadline -- only ``request_ready``
+                    # knows that; ``wait`` is also polled in slices by callers
+                    # that wait on (``readiness.wait_compute_ready``), so its
+                    # own TimeoutError stays what it is.
+                    raise self._ready_deadline_passed(lid, timeout_s) from timed_out
                 return lid
             except LeaseNotReady as error:
                 failed.append(error.lease_id)
                 self._release_quietly(lid, requester)
-                if isinstance(error, PlacementTimeout) or error.state != LeaseState.FAILED.value:
+                replaceable = (error.state == LeaseState.FAILED.value
+                               or (isinstance(error, ReadyDeadlinePassed) and error.placed))
+                if isinstance(error, PlacementTimeout) or not replaceable:
                     # A placement timeout is not replaced either: a fresh
-                    # submission would wait in the same queue.
+                    # submission would wait in the same queue -- nor is a lease
+                    # whose deadline came while it was still queued, for the
+                    # same reason.
                     # KILLED, TIMEOUT, REJECTED: somebody ended it on purpose
                     # (a controller stop, research closing, its own deadline);
                     # a replacement would undo that rather than recover.
@@ -1247,6 +1259,8 @@ class PolicyGateway:
                 self.budget.ledger.record(LedgerKind.NOTE, ref=error.lease_id, charged=False,
                     note="lease failed before READY; requesting a fresh lease", data={
                         "operation": "lease_ready_retry", "failed_lease": error.lease_id,
+                        "cause": ("ready_deadline" if isinstance(error, ReadyDeadlinePassed)
+                                  else "failed"),
                         "attempt": attempt, "attempts": attempts, "role": spec.role.value,
                         "label": spec.label, "handle": error.handle, "node": error.node,
                         "avoiding_node": avoided})
@@ -1255,6 +1269,21 @@ class PolicyGateway:
                 self._release_quietly(lid, requester)
                 raise
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _ready_deadline_passed(self, lid: LeaseId, timeout_s: float) -> ReadyDeadlinePassed:
+        """The lease's identity and phase at the moment its caller stopped waiting."""
+        live = self._live_of(lid)
+        with live.lock:
+            state, phase = live.rec.state.value, live.phase
+            node = self._placement(live)
+            handle = str(live.handle) if live.handle else None
+            reason = live.failure_reason
+        placed = phase is not None and phase != BackendState.PENDING.value
+        return ReadyDeadlinePassed(
+            f"lease {lid} was not READY within its caller's {timeout_s:g}s "
+            f"(state={state}, backend phase={phase})",
+            lease_id=str(lid), state=state, reason=reason, handle=handle, node=node,
+            deadline_s=timeout_s, phase=phase, placed=placed)
 
     def _release_quietly(self, lid: LeaseId, requester: Requester) -> None:
         try:

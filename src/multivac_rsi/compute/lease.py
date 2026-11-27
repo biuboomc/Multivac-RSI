@@ -149,6 +149,34 @@ class LeaseNotReady(RuntimeError):
                 "handle": self.handle, "node": self.node}
 
 
+class ReadyDeadlinePassed(LeaseNotReady):
+    """The caller's own wait for READY ran out while the lease was still coming up.
+
+    ``PolicyGateway.request_ready`` raised a bare ``TimeoutError`` here, which is
+    neither this class's family nor anything ``classify_failure`` recognises, so
+    an evaluation that ran into it was recorded ``failure: {kind: unknown,
+    retryable: false}`` and the Broker read "the run is broken" rather than "the
+    evaluator's lease never came up" (acc11o-1126a, #11's rerun). ``LeaseNotReady``
+    was built for exactly that record when the lease *ended* first; this is the
+    other half, when the deadline does.
+
+    ``phase`` is the lease's open backend phase at the deadline and ``placed``
+    says whether it had left the scheduler's queue: a lease still queued is not
+    replaced (a fresh one would wait in the same queue, as with
+    :class:`PlacementTimeout`), one that was placed and never came up is.
+    """
+
+    retryable = True
+
+    def __init__(self, message: str, *, deadline_s: float, phase: str | None, placed: bool,
+                 **identity):
+        super().__init__(message, **identity)
+        self.deadline_s, self.phase, self.placed = float(deadline_s), phase, bool(placed)
+
+    def detail(self) -> dict[str, object]:
+        return {**super().detail(), "ready_deadline_s": self.deadline_s, "phase": self.phase}
+
+
 class PlacementTimeout(LeaseNotReady):
     """The scheduler never placed the lease within its placement timeout.
 
