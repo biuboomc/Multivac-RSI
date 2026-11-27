@@ -866,6 +866,16 @@ class PolicyGateway:
             self._record_held(live)
         elif st in (BackendState.PREEMPTED, BackendState.GONE) and not rec.state.terminal:
             self._fail(live, f"backend reports {st.value}")
+        elif st == BackendState.EXITED and rec.state == LeaseState.PROVISIONING:
+            # A unit that exited before it was ever usable will not become
+            # usable. Without this branch the lease stayed PROVISIONING with
+            # its open phase ``exited``, which neither the queue bound
+            # (PENDING) nor the boot bound (STARTING) reads, so nothing failed
+            # it: acc11o-1126a's heval lease-3f6ead4b12b5 went pending ->
+            # starting -> exited and waited out its caller's 7200 s, and the
+            # run ended at 8 of its 30 attempts. Failed here, it is an
+            # infra_failure that ``request_ready`` replaces away from the node.
+            self._fail(live, "backend reports exited before the lease was ready")
         elif (st == BackendState.EXITED and rec.state in (LeaseState.READY, LeaseState.RUNNING)
               and getattr(self._caps, "bounded_placeholder", False)):
             self._expire_placeholder(live)
