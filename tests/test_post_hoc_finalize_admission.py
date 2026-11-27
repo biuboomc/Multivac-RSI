@@ -84,6 +84,16 @@ def write_run(root, *, ended=True, recorded=True, loop_failure=None, rounds_run=
         "schema_version": "multivac_rsi.run_config.v1", "run_dir": str(root),
         "task_setup": {"options": options},
     }), encoding="utf-8")
+    # What the online finalization reads its session ending from; a run that
+    # ended without a session still has it (acc11o-1124a: session_stop
+    # "not_started", completed_attempts 30).
+    (root / "control" / "monitor_result.json").write_text(json.dumps({
+        "schema_version": "multivac_rsi.monitor.result.v1", "ok": False,
+        "stop": "staging_error", "agent_stop": "not_started",
+        "failure_stage": "staging", "task_finalization": None,
+        "agent_session": {"agent_stop": "not_started", "session_stop": "not_started",
+                          "completed_attempts": attempts},
+    }), encoding="utf-8")
     if authority:
         (root / "control" / "authority.json").write_text(json.dumps({
             "schema_version": "multivac_rsi.run_authority.v1", "sha256": "a" * 64,

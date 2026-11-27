@@ -71,6 +71,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -102,6 +103,7 @@ REFUSALS = (
     "finalize_already_recorded",
     "protocol_differs",
     "overlay_missing_input",
+    "report_not_reconstructible",
 )
 
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -590,7 +592,78 @@ def record(admission: Admission, overlay: Overlay, report) -> Path:
                              pointer=str(pointer)) from None
     return pointer
 
+
+# ------------------------------------------------- the report it is handed
+
+#: Where every key of the report the online finalization reads comes from.
+#: There is no default in this table on purpose: a key that cannot be read is
+#: :data:`REFUSALS`'s ``report_not_reconstructible`` with its own name.
+REPORT_SOURCES = (
+    ("ok", "control/result.json", "run_verdict.ok"),
+    ("stop", "control/result.json", "run_verdict.stop"),
+    ("agent_stop", "control/result.json", "run_verdict.agent_stop"),
+    ("session_stop", "control/monitor_result.json", "agent_session.session_stop"),
+    ("loop.stopped", "loop/summary.json", "stopped"),
+)
+
+
+def reconstructed_report(admission: Admission) -> dict:
+    """The report the online finalization branches read, rebuilt from the run's record.
+
+    ``configured.finalize`` and ``_finalized_report`` do not take "the run
+    failed" for an answer: they branch on *how* it ended. ``report["stop"]``
+    is compared against the infrastructure, operator-finish and budget stops,
+    ``report["session_stop"]`` goes through the session wall clock,
+    ``report["loop"]["stopped"]`` through the loop wall deadline, and the gate's
+    own ``selected_attempt_id`` decides whether there is a selection to honour.
+
+    Handing it ``{"ok": False, "stop": "staging_error"}`` and nothing else --
+    which is what the first draft of this design proposed -- would send every
+    post-hoc finalize down ``unselected_fallback``. That is the *fallback*, not
+    this run's ending, and a finalize that always takes it is not performing the
+    run's protocol, it is performing one.
+
+    So every key comes from the run's own record (:data:`REPORT_SOURCES`) and a
+    key that is not there refuses by name rather than taking a default. #11's
+    first run reconstructs to ``ok: false`` / ``stop: staging_error`` /
+    ``agent_stop: not_started`` / ``session_stop: not_started`` and a loop that
+    stopped on "evaluation attempt limit reached (30)" -- which does land on the
+    unselected fallback, because that is how it ended: the loop ran out its
+    attempts, the session never started, and the Agent never selected.
+    """
+    run = admission.run_dir
+    monitor, _ = _read_json(run / "control" / "monitor_result.json",
+                            "report_not_reconstructible", "the run's monitor result")
+    session = monitor.get("agent_session")
+    session = session if isinstance(session, Mapping) else {}
+
+    def required(key, value, *, kinds):
+        if not isinstance(value, kinds) or (isinstance(value, str) and not value):
+            where = next((f"{path} ({field})") for name, path, field in REPORT_SOURCES
+                         if name == key)
+            raise PostHocRefused(
+                "report_not_reconstructible",
+                "%s cannot be read from this run's record (%s), and this path does not "
+                "default it: the finalization branches on it" % (key, where), key=key)
+        return value
+
+    report = {
+        "ok": required("ok", admission.verdict.get("ok"), kinds=bool),
+        "stop": required("stop", admission.verdict.get("stop"), kinds=str),
+        "agent_stop": required("agent_stop", admission.verdict.get("agent_stop"), kinds=str),
+        "session_stop": required("session_stop", session.get("session_stop"), kinds=str),
+        "loop": {"stopped": required("loop.stopped", admission.loop_stopped, kinds=str),
+                 "rounds_run": admission.rounds_run},
+    }
+    attempts = session.get("completed_attempts")
+    if isinstance(attempts, int) and not isinstance(attempts, bool):
+        # Not required: the online report carries it only on the paths that
+        # could count, and the gate's own history is what this path counts by.
+        report["completed_attempts"] = attempts
+    return report
+
+
 __all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "LAUNCH_FILE",
            "OVERLAY_ROOT", "Overlay", "POINTER_PATH", "PROMOTION_PATH", "PROVENANCE_SCHEMA",
            "PostHocBudget", "PostHocRefused", "REFUSALS", "STAGED_INPUTS", "admit", "prepare",
-           "receipt_labels", "record", "stage"]
+           "receipt_labels", "reconstructed_report", "record", "stage", "REPORT_SOURCES"]
