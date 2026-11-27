@@ -379,6 +379,20 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
                              "this run already records a post-hoc finalize",
                              pointer=str(run.joinpath(*POINTER_PATH)))
 
+    # The authorized evaluation count is checked against the protocol after the run itself has
+    # been cleared, so that a run which may not be finalized at all says so
+    # rather than complaining about a number. Nothing has been spent either way. The final protocol
+    # performs exactly one evaluation per receipt label, so an authorization
+    # below that count would be spent through rather than held to: a budget
+    # field nothing compares against is not a bound, and the wall and the
+    # 0-card spec are the only two this path could otherwise enforce.
+    if len(labels) > budget.evaluations:
+        raise PostHocRefused(
+            "post_hoc_budget_not_authorized",
+            "this run's final protocol measures %d candidates (%s) and %d evaluation(s) "
+            "were authorized" % (len(labels), ", ".join(labels), budget.evaluations),
+            needed=len(labels), authorized=budget.evaluations, labels=list(labels))
+
     # -- the run named its authority, for provenance ----------------------
     authority, _ = _read_json(run / "control" / "authority.json", "protocol_differs",
                               "the run's recorded authority")

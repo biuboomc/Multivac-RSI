@@ -395,3 +395,55 @@ def test_a_layered_run_lists_its_lower_runs_in_order(tmp_path):
 def test_every_refusal_names_one_of_the_declared_reasons():
     with pytest.raises(ValueError):
         post_hoc.PostHocRefused("something_went_wrong", "no")
+
+
+def test_an_authorization_below_the_protocol_s_evaluation_count_is_refused(tmp_path):
+    """The one bound that was recorded and never compared against anything.
+
+    The final protocol measures one candidate per receipt label, so the number
+    of evaluations it will bill is known before anything is spent. Authorizing
+    fewer and proceeding would spend through the authorization; the wall and the
+    0-card spec were the only two bounds this path actually enforced.
+    """
+    run = write_run(tmp_path / "acc11o")
+    budget = post_hoc.PostHocBudget.authorized(evaluations=1, wall_s=600.0, card_hours=0.0)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=budget)
+    assert caught.value.reason == "post_hoc_budget_not_authorized"
+    assert caught.value.detail["needed"] == 2 and caught.value.detail["authorized"] == 1
+    assert "baseline-solver" in str(caught.value)
+
+
+def test_authorizing_exactly_what_the_protocol_measures_is_enough(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    budget = post_hoc.PostHocBudget.authorized(evaluations=2, wall_s=600.0, card_hours=0.0)
+    assert len(post_hoc.admit(run, budget=budget).labels) == 2
+
+
+def test_authorizing_more_than_the_protocol_measures_is_not_an_error(tmp_path):
+    """Headroom is the operator's business; only too little is a refusal."""
+    run = write_run(tmp_path / "acc11o")
+    budget = post_hoc.PostHocBudget.authorized(evaluations=9, wall_s=600.0, card_hours=0.0)
+    assert len(post_hoc.admit(run, budget=budget).labels) == 2
+
+
+def test_a_run_that_may_not_be_finalized_says_so_rather_than_naming_the_budget(tmp_path):
+    """Two true refusals, and the run's own state is the one worth reading.
+
+    A run whose receipts are already on disk may not be finalized at all, so
+    the authorization is beside the point; the repeat protocol below also
+    measures more candidates than this budget authorizes, and the refusal must
+    still be the one about the run.
+    """
+    run = write_run(tmp_path / "repeated", repeats=2)
+    # A label this protocol really writes -- checked, because a made-up name
+    # would find no receipt and let the budget refusal win for the wrong reason.
+    import json
+    final = json.loads((run / "control" / "run_config.json").read_text(
+        encoding="utf-8"))["task_setup"]["options"]["final"]
+    labels = post_hoc.receipt_labels(final)
+    assert "selected.repeat-2" in labels and len(labels) > authorized().evaluations
+    (run / post_hoc.FINAL_RECEIPT_ROOT / "selected.repeat-2").mkdir(parents=True)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "finalize_already_recorded"
