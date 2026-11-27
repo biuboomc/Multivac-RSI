@@ -874,16 +874,22 @@ class LayerCoordinator:
         """The cycle the layer above handed down, applied to this layer's own loop.
 
         Returns whether this layer's structure changed. The chain row it writes
-        carries ``ledger_version``, as ``loop_host`` does, so this layer's chain
-        can be lined up against the versions the layer above's ledger recorded
-        for the same commits.
+        carries ``from_above_version``: what the layer above called this commit,
+        which is its ledger version for a whole replacement and its *own* next
+        chain version for a patch -- ``commit_patch`` records a ledger version
+        only after the install returns, so at install time there is none to
+        carry. ``ledger_version`` is written beside it only for a replacement,
+        where that is what the value is. One name over both would make a reader
+        of this chain -- 4c's provenance, first -- believe the wrong one.
 
         **Checked again here, against the base current now.** A whole
         replacement carries no base digest -- ``LayerLink.apply_loop`` installs
         with ``check_base=False`` -- so the structure ``_install`` compared
         against can be stale by this boundary: a second commit in the same
         round, or a stack edit, moved it. A patch has the digest conflict check
-        to fall back on; a replacement has nothing, which is why the rule runs
+        to fall back on **at commit** -- ``_install`` compares its
+        ``base_version`` there, and nothing compares it again here -- while a
+        replacement has nothing at either moment, which is why the rule runs
         twice rather than once.
 
         Idempotent across a restart: a staged payload whose ledger version is
@@ -907,7 +913,7 @@ class LayerCoordinator:
             path.unlink(missing_ok=True)
             return False
         version = handed.get("version")
-        if version is not None and any(row.get("ledger_version") == version
+        if version is not None and any(row.get("from_above_version") == version
                                        for row in chain.records()):
             # Already applied before the restart that left this file behind.
             journal.append("layer_loop_from_above_already_applied", index=self.index,
@@ -937,14 +943,17 @@ class LayerCoordinator:
             return False
         row = chain.record(structure, kind=kind, author=author, round_=round_,
                            patch=handed.get("patch"), note=str(handed.get("note") or ""),
-                           ledger_version=version)
+                           from_above_version=version,
+                           ledger_version=version if kind != "patch" else None,
+                           applied_at_lower_round=round_)
         self.executed = structure
         self.runner = self._runner(structure)
         path.unlink(missing_ok=True)
         event = "loop_structure_patched" if kind == "patch" else "loop_structure_replaced"
         journal.append(event, index=self.index, round=round_, version=row["version"],
                        parent=row["parent"], digest=row["digest"], author=author,
-                       ledger_version=version, source="layer_above",
+                       from_above_version=version, source="layer_above",
+                       applied_at_lower_round=round_,
                        ops=ops_text(handed.get("ops") or ()))
         self.own_updates.append({
             "source": f"L{self.level + 1} (the layer above you)",
@@ -1076,9 +1085,33 @@ class LayerCoordinator:
         ``layer`` operations such a cycle must have.
         """
         from multivac_rsi.loop_operations.stack import check_layer_structure
-        from multivac_rsi.loop_patch import StructureChain
+        from multivac_rsi.loop_patch import StructureChain, digest
         self.structure_chain = StructureChain(Path(self.host.run_dir) / "loop/structures")
+        head = self.structure_chain.current()
         self.structure_chain.ensure_initial(self.executed, author="config")
+        if head is not None and head.get("digest") != digest(self.executed):
+            # A revive walks the cycle this run's configuration compiles, not the
+            # one the chain head holds, so an applied cycle is reverted here. The
+            # revert itself belongs to 4d; being silent about it does not. The
+            # layer above has a ledger row saying this run walks what it
+            # committed, and 4c's provenance reads this chain, so both would
+            # otherwise report a cycle this run is not walking.
+            self.host.trajectory_journal().append(
+                "layer_applied_cycle_reverted_on_revive", index=self.index,
+                reverted_version=head.get("version"), reverted_author=head.get("author"),
+                reverted_from_above_version=head.get("from_above_version"),
+                walking_digest=digest(self.executed))
+            self.own_updates.append({
+                "source": "the platform",
+                "note": "this run was revived and now walks the cycle its configuration "
+                        f"declares; the cycle recorded as {head.get('version')} "
+                        f"(from {head.get('author')}) is not in effect."})
+            if self.link is not None and head.get("author") != "config":
+                self.link.note_refusal(
+                    round_=int(head.get("round") or 0), step="", operation="",
+                    error_type="AppliedCycleRevertedOnRevive",
+                    text="the run below was revived and walks the cycle its configuration "
+                         f"declares again; {head.get('version')} is recorded but not in effect")
         if self.link is not None:
             self.link.attach_structure(self.structure_chain, check=check_layer_structure,
                                        stacked=True)

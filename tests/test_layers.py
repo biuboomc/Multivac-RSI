@@ -1580,7 +1580,7 @@ def test_a_staged_cycle_survives_a_restart_and_is_applied_once(tmp_path):
         end of this test.
         """
         return [row for row in coordinator.structure_chain.records()
-                if row.get("ledger_version") == installed["installed"]]
+                if row.get("from_above_version") == installed["installed"]]
 
     assert applied_rows(middle) == []
 
@@ -1621,6 +1621,19 @@ def test_a_staged_cycle_survives_a_restart_and_is_applied_once(tmp_path):
     head = again.structure_chain.current()
     assert head["version"] != applied_version and head["kind"] == "compile"
     assert head["digest"] == digest(again.executed)
+
+    # And the revert is not silent. It stays 4d's to fix, but the layer above
+    # holds a ledger row saying this run walks what it committed, and 4c's
+    # provenance reads this chain, so both would otherwise report a cycle this
+    # run is not walking.
+    reverted = [fields for event, fields in middle.host.journal.events
+                if event == "layer_applied_cycle_reverted_on_revive"]
+    assert len(reverted) == 1, [event for event, _ in middle.host.journal.events]
+    assert reverted[0]["reverted_version"] == applied_version
+    assert reverted[0]["reverted_from_above_version"] == installed["installed"]
+    told = [row for row in middle.host.layer_link.status()["refusals"]
+            if row["error_type"] == "AppliedCycleRevertedOnRevive"]
+    assert told and applied_version in told[-1]["text"]
 
 
 def test_a_whole_cycle_is_checked_again_where_it_is_applied(tmp_path):
