@@ -1409,10 +1409,27 @@ def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
 def require_total(structure: LoopStructure, *, where: str = "loop") -> LoopStructure:
     """Refuse a declaration that leaves any of the six positions unspoken.
 
-    Recursive, because a ``newloop`` is another whole cycle and the same three
-    intents collide in it: a nested lap whose connections are unspoken is as
-    unreadable as an outer one, and the layered configurations are the place
-    where "the lower loop does that" was being assumed rather than written.
+    Recursive into a ``newloop`` **this** cycle walks, because such a newloop is
+    another whole lap of this run and the same three intents collide in it: a
+    nested lap whose connections are unspoken is as unreadable as an outer one.
+
+    It stops at a ``placement: process`` newloop, which no lap of this run
+    walks: :meth:`LoopRunner.perform` refuses a non-inline operation unless the
+    run registered a cycle for it, so what such a newloop holds is a **record of
+    another run's cycle**, and that run's own structure is where the rule
+    belongs. Carrying the record is what ``compile_stack`` does, and above the
+    bottom layer the record is the lower layer's *declaration*
+    (:func:`multivac_rsi.loop_operations.layer.level`): the nesting and that layer's
+    settings, three of the six positions unspoken because framework steps fill
+    them when the cycle is compiled. This vocabulary cannot say that --
+    ``framework`` is :data:`FRAMEWORK_OWNED_POSITION`'s declaration alone and
+    ``nobody`` would be false of them -- so the rule applied there refused an
+    artifact that cannot satisfy it. Measured on 2026-11-28: it refused the
+    executed cycle of **every layer above the bottom one**, and with it every
+    patch and every whole cycle handed down to those layers, the three-layer
+    run's own L3->L2 edit included. What the recursion protected there is true
+    by construction anyway: each layer's own compiled cycle is total at its own
+    level, which ``tests/test_layers.py`` now measures at three heights.
     """
     missing = structure.missing_positions()
     if missing:
@@ -1425,10 +1442,13 @@ def require_total(structure: LoopStructure, *, where: str = "loop") -> LoopStruc
               "does nothing here, the position is the Agent's, nobody noticed -- "
               "and a runner cannot tell them apart")
     for position, op in structure.newloops():
-        if op.newloop is not None:
-            require_total(op.newloop,
-                          where=f"{where}: the newloop of {op.name} "
-                                f"at {position.value}")
+        if op.newloop is None:
+            continue
+        if op.placement is Placement.PROCESS:
+            continue
+        require_total(op.newloop,
+                      where=f"{where}: the newloop of {op.name} "
+                            f"at {position.value}")
     return structure
 
 

@@ -378,7 +378,6 @@ def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
     assert c3.service.started == [("layer", "v000", None)]
 
 
-
 def test_a_layer_reads_its_childs_verdict_after_it_stopped_watching(tmp_path):
     """``close()`` stops the watch thread before the child-run service waits out
     the child's own finalization, so the thread can exit hours before the lower
@@ -1468,6 +1467,10 @@ def test_a_layer_below_is_not_refused_a_loop_for_having_no_stack(tmp_path):
     with pytest.raises(LayerError, match="runs only in a layer run with a stack below it"):
         only.commit_loop("a layer cycle for a configured loop", only.executed.to_dict())
 
+_GAPPED = {"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 3}},
+           "max_turns_per_activation": 3, "activation_timeout_s": 30}
+
+
 def _hand_down_activation(middle, every, *, round_=1, note="wake more often"):
     """The whole path: L2 installs, L2 releases, L1 reads it at its lap.
 
@@ -1477,6 +1480,10 @@ def _hand_down_activation(middle, every, *, round_=1, note="wake more often"):
     arrives in round n is applied at n+1.
     """
     link = middle.host.layer_link
+    # A patch is installed only while the boundary is held, and ``release``
+    # below leaves it released -- so a second hand-down needs its own boundary.
+    # A no-op at the round the fixture already opened.
+    link.open_boundary(round_)
     installed = link.apply_patch(_activation_patch(middle, every=every), note, author="L2")
     link.release(round_, None)
     read = middle.await_above(round_)
@@ -1705,6 +1712,61 @@ def test_the_layer_above_is_applied_before_the_operators_patch(tmp_path):
     turns = dict(next(op for op in middle.executed.at(Position.CHANGE)
                       if op.plugin == "layer.agent_activation").options)
     assert turns["max_turns_per_activation"] == 3
+
+
+def _process_newloop(structure):
+    """The cycle a layer carries for the run below it, as a record."""
+    from multivac_rsi.loop_structure import Placement
+    return next(op.newloop for _position, op in structure.newloops()
+                if op.newloop is not None and op.placement is Placement.PROCESS)
+
+
+def test_a_layer_above_the_bottom_one_can_be_patched_at_all(tmp_path):
+    """Found by the adjacency test below: only L1 could be written to.
+
+    ``compile_stack`` carries the cycle below as a ``placement: process``
+    newloop, unchanged. For L1 that is the base run's ``all_free``, total by
+    construction; for every layer above it, it is the lower **layer's
+    declaration**, which ``level`` leaves at two positions. ``require_total``
+    recursed into it, so the executed cycle of L2 and up was refused -- "the
+    newloop of L1 at change->experiment does not declare observe,
+    observe->change, change->experiment" -- and with it every patch and every
+    whole cycle handed down to those layers. The three-layer run's own L3->L2
+    edit is the case 4b exists for, and it was refused for the height alone.
+
+    The carried declaration cannot be made total in this vocabulary: those
+    three positions are filled by framework steps when the cycle is compiled,
+    and ``framework`` is ``experiment``'s declaration alone while ``nobody``
+    would be false of them. So the recursion stops at a process newloop when a
+    layer will walk the structure, and what the rule protected stays true: each
+    run's own compiled cycle is total at its own level, which is the first
+    thing asserted here.
+    """
+    from multivac_rsi.loop_structure import LoopStructureError, require_total
+
+    _base, layers = _wired_stack(tmp_path, 3, settings=_GAPPED)
+    for coordinator in layers:
+        # Total at its own level, at every height: that is what the rule was
+        # protecting and it holds by construction.
+        assert coordinator.executed.is_total, "L%d" % coordinator.index
+        require_total(coordinator.executed)
+    # What is carried for the run below is the one that is not total above the
+    # bottom layer, and the bottom layer is the control arm: the base run's
+    # all_free is total, which is why nothing failed until there were three.
+    carried = {c.index: _process_newloop(c.executed) for c in layers}
+    assert carried[1].is_total and carried[1].is_agent_driven
+    for index in (2, 3):
+        assert not carried[index].is_total
+        with pytest.raises(LoopStructureError, match="does not declare observe"):
+            require_total(carried[index])
+
+    # And so the edit the height used to refuse goes through.
+    middle = layers[1]
+    assert _activation_decision(middle, 3) is False, "every=3 from round 1"
+    _hand_down_activation(middle, every=2, round_=1)
+    assert middle._apply_from_above(2) is True
+    assert _activation_decision(middle, 3) is True
+
 
 # ------------------------------------------ the lap, and a lower run that failed
 def _one_round(base, broker, submits, *, score=0.3, attempt="eval-1"):
