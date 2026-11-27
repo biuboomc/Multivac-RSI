@@ -238,7 +238,7 @@ def _read_json(path: Path, reason: str, what: str):
     return document, raw
 
 
-def _children_of(run_dir: Path) -> tuple[Path, ...]:
+def children_of(run_dir: Path) -> tuple[Path, ...]:
     """The lower runs a layered run holds, in the order its directory records them."""
     root = run_dir / "children"
     if not root.is_dir():
@@ -392,7 +392,7 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
         run_dir=run, budget=budget, verdict=dict(verdict), acceptance=dict(acceptance),
         loop_stopped=stopped, rounds_run=rounds_run, gate_attempts=gate_attempts,
         attempt_floor=attempt_floor, labels=labels,
-        layered=bool(result.get("layered")), children=_children_of(run),
+        layered=bool(result.get("layered")), children=children_of(run),
         gate_state_sha256=hashlib.sha256(state_raw.encode("utf-8")).hexdigest(),
         authority=dict(authority), ownership=dict(ownership))
 
@@ -836,8 +836,65 @@ def finalize_after_the_fact(run_dir, *, budget: PostHocBudget, stamp: str | None
     return dict(report)
 
 
+
+def finalize_stack_after_the_fact(run_dir, *, budget: PostHocBudget, stamp=None,
+                                  adapter_registry=None, dry_run: bool = False) -> dict:
+    """Finalize a layered run: its lower runs, which are where the attempts are.
+
+    A layer stack is one recursive loop, and a post-hoc finalize follows that
+    shape -- but not by pretending the two levels are the same run. The lower
+    run holds the gate, the attempts and the candidates, so it is what gets
+    finalized. The upper layer bills no attempt of its own: its
+    ``heval/broker_state.json`` carries no history, so :func:`admit` refuses it
+    ``gate_state_missing``, and that is right rather than something to relax.
+
+    What the upper layer *would* report is a different question and not this
+    one. Its ``task_finalization`` was a decision made when the lower run had
+    not finished ("accepted: base" for ``acc12g-1125a``), and whether a lower
+    run finalized afterwards should change the stack's conclusion is a matter
+    of what the number means, not of code. So this returns the upper layer's
+    refusal instead of raising it, and the stack's own conclusion stays as the
+    run recorded it until somebody decides otherwise.
+
+    One authorization, one run: if more than one lower run could be finalized
+    this refuses rather than spending the same authorized bounds several times
+    over.
+    """
+    run = Path(run_dir)
+    children = children_of(run)
+    admissible, refused = [], {}
+    for child in children:
+        try:
+            admit(child, budget=budget)
+            admissible.append(child)
+        except PostHocRefused as refusal:
+            refused[str(child)] = refusal.reason
+    if len(admissible) > 1:
+        raise PostHocRefused(
+            "post_hoc_budget_not_authorized",
+            "this stack has %d lower runs that could be finalized and one authorization; "
+            "authorize each run separately" % len(admissible),
+            runs=[str(child) for child in admissible])
+    performed = {}
+    for child in admissible:
+        performed[str(child)] = finalize_after_the_fact(
+            child, budget=budget, stamp=stamp, adapter_registry=adapter_registry,
+            dry_run=dry_run)
+    try:
+        admit(run, budget=budget)
+        upper = {"attempted": False, "refused": None,
+                 "note": "the upper layer admits; its conclusion is still a decision, "
+                         "so this did not perform it"}
+    except PostHocRefused as refusal:
+        upper = {"attempted": False, "refused": refusal.reason, "note": str(refusal)}
+    return {"run_dir": str(run), "children": {str(child): str(child) in performed
+                                              for child in children},
+            "finalized": performed, "refused": refused, "upper_layer": upper}
+
+
 __all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "LAUNCH_FILE",
-           "PostHocFinalize", "finalize_after_the_fact",
+           "PostHocFinalize", "children_of", "finalize_after_the_fact",
+           "finalize_stack_after_the_fact",
            "OVERLAY_ROOT", "Overlay", "POINTER_PATH", "PROMOTION_PATH", "PROVENANCE_SCHEMA",
            "PostHocBudget", "PostHocRefused", "REFUSALS", "STAGED_INPUTS", "admit", "prepare",
            "receipt_labels", "reconstructed_report", "record", "stage", "REPORT_SOURCES",
