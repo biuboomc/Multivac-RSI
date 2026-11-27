@@ -594,63 +594,75 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
     _write_pointer(pointer, {"schema_version": PROVENANCE_SCHEMA, "state": "pending",
                              "overlay": str(overlay), "prepared_at": name},
                    exclusive=True)
-    provenance = root / (name + ".provenance.json")
+    # From here on the claim is held, and nothing has been spent. A refusal or
+    # error before the overlay is handed back gives the claim up rather than
+    # leaving it pending: a pending or failed pointer tells the next operator
+    # that evaluations may have been spent, and none were.
+    made = []
     try:
-        overlay.mkdir(parents=True)
-    except FileExistsError:
-        raise PostHocRefused(
-            "finalize_already_recorded",
-            "an overlay for this moment is already here (%s); a second one would measure "
-            "the same protocol twice" % overlay.name, overlay=str(overlay)) from None
-    source = run / "control" / "run_config.json"
-    if not source.is_file():
-        raise PostHocRefused("overlay_missing_input",
-                             "the overlay cannot hold the run's configuration, and this path "
-                             "does not read the original run instead",
-                             path="control/run_config.json")
-    document = json.loads(source.read_text(encoding="utf-8"))
-    document["run_dir"] = str(overlay)
-    # The card bound, enforced rather than recorded: the overlay's budget may
-    # only tighten the run's, and a per-lease GPU ceiling of 0 makes the
-    # gateway refuse, at request time and by name, any lease that asks for a
-    # card -- the evaluation plugin's as well as this path's own. That is what
-    # `card_hours = 0` means here; see `PostHocBudget.authorized`.
-    options = document.setdefault("task_setup", {}).setdefault("options", {})
-    overrides = options.setdefault("overrides", {})
-    overrides.setdefault("budget", {}).update(CARD_CEILING)
-    launch = overlay / LAUNCH_FILE
-    launch.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    provenance.write_text(json.dumps({
-        "schema_version": PROVENANCE_SCHEMA,
-        "prepared_at": name,
-        "run_dir": str(run),
-        "overlay": str(overlay),
-        "launch": str(launch),
-        "budget_ceiling_written": dict(CARD_CEILING),
-        # The ending this finalize is performed against, reconstructed from the
-        # run's own record rather than assumed.
-        "original": {"ended": True, "ok": admission.verdict.get("ok"),
-                     "stop": admission.verdict.get("stop"),
-                     "agent_stop": admission.verdict.get("agent_stop"),
-                     "failure_stage": admission.verdict.get("failure_stage"),
-                     "loop_stopped": admission.loop_stopped},
-        "gate": {"attempts": admission.gate_attempts,
-                 "attempt_floor": admission.attempt_floor,
-                 "state_sha256": admission.gate_state_sha256,
-                 "selected_attempt_id": None},
-        "authority_sha256": admission.authority.get("sha256"),
-        "labels": list(admission.labels),
-        "budget": {"evaluations": admission.budget.evaluations,
-                   "wall_s": admission.budget.wall_s,
-                   "card_hours": admission.budget.card_hours,
-                   # Whose money this is. The original run's budget is spent and
-                   # accounts for the attempts; this is an operator's new charge.
-                   "spent_by": "post_hoc_finalize",
-                   "charged_to_the_original_run": False},
-        "platform": _platform_identity(),
-        "ownership": admission.ownership.get("reason"),
-    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return Overlay(path=overlay, run_dir=overlay, launch=launch, provenance=provenance)
+        provenance = root / (name + ".provenance.json")
+        try:
+            overlay.mkdir(parents=True)
+            made.append(overlay)
+        except FileExistsError:
+            raise PostHocRefused(
+                "finalize_already_recorded",
+                "an overlay for this moment is already here (%s); a second one would measure "
+                "the same protocol twice" % overlay.name, overlay=str(overlay)) from None
+        source = run / "control" / "run_config.json"
+        if not source.is_file():
+            raise PostHocRefused("overlay_missing_input",
+                                 "the overlay cannot hold the run's configuration, and this path "
+                                 "does not read the original run instead",
+                                 path="control/run_config.json")
+        document = json.loads(source.read_text(encoding="utf-8"))
+        document["run_dir"] = str(overlay)
+        # The card bound, enforced rather than recorded: the overlay's budget may
+        # only tighten the run's, and a per-lease GPU ceiling of 0 makes the
+        # gateway refuse, at request time and by name, any lease that asks for a
+        # card -- the evaluation plugin's as well as this path's own. That is what
+        # `card_hours = 0` means here; see `PostHocBudget.authorized`.
+        options = document.setdefault("task_setup", {}).setdefault("options", {})
+        overrides = options.setdefault("overrides", {})
+        overrides.setdefault("budget", {}).update(CARD_CEILING)
+        launch = overlay / LAUNCH_FILE
+        launch.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        made.append(launch)
+        made.append(provenance)
+        provenance.write_text(json.dumps({
+            "schema_version": PROVENANCE_SCHEMA,
+            "prepared_at": name,
+            "run_dir": str(run),
+            "overlay": str(overlay),
+            "launch": str(launch),
+            "budget_ceiling_written": dict(CARD_CEILING),
+            # The ending this finalize is performed against, reconstructed from the
+            # run's own record rather than assumed.
+            "original": {"ended": True, "ok": admission.verdict.get("ok"),
+                         "stop": admission.verdict.get("stop"),
+                         "agent_stop": admission.verdict.get("agent_stop"),
+                         "failure_stage": admission.verdict.get("failure_stage"),
+                         "loop_stopped": admission.loop_stopped},
+            "gate": {"attempts": admission.gate_attempts,
+                     "attempt_floor": admission.attempt_floor,
+                     "state_sha256": admission.gate_state_sha256,
+                     "selected_attempt_id": None},
+            "authority_sha256": admission.authority.get("sha256"),
+            "labels": list(admission.labels),
+            "budget": {"evaluations": admission.budget.evaluations,
+                       "wall_s": admission.budget.wall_s,
+                       "card_hours": admission.budget.card_hours,
+                       # Whose money this is. The original run's budget is spent and
+                       # accounts for the attempts; this is an operator's new charge.
+                       "spent_by": "post_hoc_finalize",
+                       "charged_to_the_original_run": False},
+            "platform": _platform_identity(),
+            "ownership": admission.ownership.get("reason"),
+        }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return Overlay(path=overlay, run_dir=overlay, launch=launch, provenance=provenance)
+    except BaseException:
+        _release_claim(pointer, overlay, made)
+        raise
 
 
 def _move_staged_paths(run: Path, overlay: Path) -> dict:
@@ -842,6 +854,26 @@ def _own_pending_pointer(pointer: Path, overlay) -> None:
         raise PostHocRefused("finalize_already_recorded",
                              "the run's pointer is not this finalize's pending claim (state: %s)"
                              % state, pointer=str(pointer), state=state)
+
+
+def _release_claim(pointer: Path, overlay: Path, made) -> None:
+    """Undo a claim `prepare` took and could not finish: nothing was spent yet.
+
+    Only this prepare's own pending claim is removed, and only what this
+    prepare made (files first, then the overlay directory if it is empty).
+    """
+    for path in reversed(made):
+        try:
+            path.rmdir() if path.is_dir() else path.unlink()
+        except OSError:
+            pass
+    try:
+        claim = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if (isinstance(claim, dict) and claim.get("state") == "pending"
+            and claim.get("overlay") == str(overlay)):
+        pointer.unlink()
 
 
 def _mark_failed(admission: Admission, overlay, error: BaseException) -> None:

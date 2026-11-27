@@ -402,3 +402,29 @@ def test_a_finalize_that_fails_leaves_a_failed_claim_that_keeps_refusing(tmp_pat
     assert caught.value.reason == "finalize_already_recorded"
     assert caught.value.detail["state"] == "failed"
     assert "may have spent evaluations" in str(caught.value)
+
+
+def test_a_prepare_refused_after_its_claim_gives_the_claim_up(tmp_path):
+    """A reused stamp: nothing was spent, so the pointer must not say it might have been."""
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    existing = run.joinpath(*post_hoc.OVERLAY_ROOT) / "s1"
+    existing.mkdir(parents=True)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.prepare(admission, stamp="s1")
+    assert caught.value.reason == "finalize_already_recorded"
+    assert not run.joinpath(*post_hoc.POINTER_PATH).exists()
+    assert existing.is_dir()  # what was there before is not this prepare's to remove
+    # And the run can be finalized afterwards under another name.
+    assert post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s2").path.is_dir()
+
+
+def test_a_prepare_that_cannot_read_the_configuration_leaves_nothing_behind(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    (run / "control" / "run_config.json").unlink()
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.prepare(admission, stamp="s1")
+    assert caught.value.reason == "overlay_missing_input"
+    assert not run.joinpath(*post_hoc.POINTER_PATH).exists()
+    assert not (run.joinpath(*post_hoc.OVERLAY_ROOT) / "s1").exists()
