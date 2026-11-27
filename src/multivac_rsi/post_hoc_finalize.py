@@ -522,7 +522,18 @@ STAGED_INPUTS = (
 #: better refusal than one invented here.
 STAGED_IF_PRESENT = (
     ("control", "references"),
+    # Where a candidate is restored from when its frozen copy is not used
+    # (`EvalBroker`'s artifact adapter is rooted at `<heval>/candidate_artifacts`).
+    ("heval", "candidate_artifacts"),
+    # Each round's carry-over scan, which the final scan reads beside its own.
+    ("heval", "practice_carryover"),
+    # Attempts a resume wrote off: the restore reads them as known identities.
+    ("heval", "attempt_disposition.jsonl"),
 )
+
+#: The saved state's evaluations that were still unobserved when the run ended:
+#: their backend folders are staged with them (:func:`_stage_pending_evaluations`).
+PENDING_EVALUATION_KEYS = ("reference_evaluations", "candidate_evaluations")
 
 
 @dataclass(frozen=True)
@@ -851,56 +862,152 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
         raise
 
 
-def _move_staged_paths(run: Path, overlay: Path) -> dict:
-    """Point the staged state at the staged candidates, and at nothing else.
-
-    A restored state is verified against its own tree: every reference's path
-    has to resolve under ``<the state>/../frozen_candidates`` *and* match the
-    digest recorded beside it, or the Broker refuses with "saved reference
-    candidate integrity mismatch". The original run's state names the original
-    run's paths, so a copy of it in another directory is refused until the
-    paths move with the bytes.
-
-    Exactly two fields are rewritten, and only where they really do point into
-    the run being finalized: a reference's ``path``, and a history record's
-    ``candidate_ref.frozen_path``. Nothing else of the document changes -- the
-    digests least of all -- so every integrity check still has to pass, on the
-    bytes that were copied. What was moved is recorded, because "the state was
-    edited" is the first thing a reader of this should want bounded.
-    """
-    state = overlay.joinpath(*GATE_STATE_PATH)
-    document = json.loads(state.read_text(encoding="utf-8"))
+def _moved_under(run: Path, overlay: Path):
+    """A function moving one value from under the original run to under the overlay, or None."""
     here, there = Path(run).resolve(), Path(overlay).resolve()
 
     def moved(value):
         # Containment by path components, not by string prefix: a sibling
         # directory such as ``<run>-backup`` starts with the run's name and is
-        # not inside it. (The broker's own check is ``is_relative_to``; this was
-        # the one string-prefix test left on the path into it.)
+        # not inside it.
         if not isinstance(value, str):
             return None
         path = PurePath(value)
         if not path.is_absolute() or not path.is_relative_to(here):
             return None
         return str(there / path.relative_to(here))
+    return moved
 
-    counts = {"references": 0, "candidates": 0}
-    for reference in (document.get("references") or {}).values():
-        if isinstance(reference, dict):
-            destination = moved(reference.get("path"))
-            if destination is not None:
-                reference["path"] = destination
-                counts["references"] += 1
-    for record in document.get("history") or []:
-        candidate = record.get("candidate_ref") if isinstance(record, dict) else None
-        if isinstance(candidate, dict):
-            destination = moved(candidate.get("frozen_path"))
-            if destination is not None:
-                candidate["frozen_path"] = destination
-                counts["candidates"] += 1
+
+def _move_strings(document, moved, counts, top=None):
+    """Rewrite every string ``moved`` moves, counting by top-level key."""
+    if isinstance(document, dict):
+        for key in list(document):
+            document[key] = _move_strings(document[key], moved, counts, key if top is None else top)
+        return document
+    if isinstance(document, list):
+        return [_move_strings(item, moved, counts, top) for item in document]
+    destination = moved(document)
+    if destination is None:
+        return document
+    counts[top] = counts.get(top, 0) + 1
+    return destination
+
+
+def _move_staged_paths(run: Path, overlay: Path) -> dict:
+    """Point the staged state at the staged tree: every path under the run moves.
+
+    A restored state is verified against its own tree: a reference's path must
+    resolve under ``<state>/../frozen_candidates``, and a saved evaluation's
+    handle under ``<state>/../evaluation_runs`` -- #12's fourth finalize was
+    refused on that one ("saved reference handle is outside this run"), the
+    first two having been the only fields moved. So the rule is the
+    configuration's (``_rewrite_to_overlay``): every value under the original
+    run names the same place under the overlay. Nothing else changes -- no
+    digest, no identity -- so every integrity check still has to pass on the
+    copied bytes. The count of what moved, per top-level key, is recorded.
+    """
+    state = overlay.joinpath(*GATE_STATE_PATH)
+    document = json.loads(state.read_text(encoding="utf-8"))
+    counts = {}
+    _move_strings(document, _moved_under(run, overlay), counts)
     state.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n",
                      encoding="utf-8")
     return counts
+
+
+def _stage_pending_evaluations(run: Path, overlay: Path) -> dict:
+    """Stage the backend folders of the evaluations the run never observed.
+
+    #12 ended with two: the baseline reference and the last round's candidate,
+    both ``completed`` in their own ``backend_state.json`` and neither settled
+    in the gate's state. Restoring the gate reattaches each one
+    (``EvalBroker._resume_evaluation``), and the evaluation bridge reads its
+    receipt back from ``<handle.run_dir>/backend_state.json`` -- it does not run
+    it again (``resume_completed``). That document names its own ``run_dir``
+    and receipt path, and is sealed with a digest over itself
+    (``evaluation_state_matches_digest``). So each folder is copied, those paths
+    move as everything else does, and the document is sealed again with the
+    platform's own digest. What was resealed, and its digest before and after,
+    is returned and recorded in ``staged.json``; the receipt's bytes and every
+    other field are the original's.
+    """
+    from multivac_rsi.evaluation_backend import evaluation_state_digest, evaluation_state_matches_digest
+    original = json.loads(Path(run).joinpath(*GATE_STATE_PATH).read_text(encoding="utf-8"))
+    moved = _moved_under(run, overlay)
+    resealed = {}
+    for key in PENDING_EVALUATION_KEYS:
+        for aid in sorted(original.get(key) or {}):
+            source = Path(run) / "heval" / "evaluation_runs" / aid
+            if not source.is_dir():
+                raise PostHocRefused("overlay_missing_input",
+                                     "the gate's state names an unobserved evaluation whose folder "
+                                     "is not in the run", path="heval/evaluation_runs/" + aid)
+            destination = Path(overlay) / "heval" / "evaluation_runs" / aid
+            shutil.copytree(source, destination, symlinks=False)
+            state = destination / "backend_state.json"
+            document = json.loads(state.read_text(encoding="utf-8"))
+            if not evaluation_state_matches_digest(document):
+                raise PostHocRefused("overlay_missing_input",
+                                     "an unobserved evaluation's state does not match its own digest "
+                                     "in the run, so it is not staged", path=str(state.relative_to(overlay)))
+            before = document.pop("sha256")
+            counts = {}
+            _move_strings(document, moved, counts)
+            document["sha256"] = evaluation_state_digest(document)
+            state.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n",
+                             encoding="utf-8")
+            resealed[aid] = {"sha256_original": before, "sha256_staged": document["sha256"],
+                             "moved": counts}
+    return resealed
+
+
+def stage_tree(run: Path, overlay: Path, *, check_copied=None) -> tuple[list, dict]:
+    """Copy the gate's tree into the overlay and point it at itself.
+
+    The one implementation of staging, called by :func:`stage` and by the tests
+    that bind a real gate on an overlay, so the two cannot drift. Copies
+    :data:`STAGED_INPUTS` and :data:`STAGED_IF_PRESENT`, hands the copied
+    state's digest to ``check_copied`` before anything in it moves, moves every
+    path (:func:`_move_staged_paths`), stages the unobserved evaluations
+    (:func:`_stage_pending_evaluations`) and writes ``staged.json``.
+    """
+    run, overlay = Path(run), Path(overlay)
+    staged = []
+    for relative in STAGED_INPUTS + STAGED_IF_PRESENT:
+        source = run.joinpath(*relative)
+        if not source.exists():
+            if relative in STAGED_IF_PRESENT:
+                continue
+            raise PostHocRefused(
+                "overlay_missing_input",
+                "the overlay cannot hold %s, and this path does not read the original run "
+                "instead" % "/".join(relative), path="/".join(relative))
+        destination = overlay.joinpath(*relative)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir():
+            shutil.copytree(source, destination, symlinks=False)
+        else:
+            destination.write_bytes(source.read_bytes())
+        staged.append(destination)
+    copied = hashlib.sha256(overlay.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest()
+    if check_copied is not None:
+        check_copied(copied)
+    moved = _move_staged_paths(run, overlay)
+    resealed = _stage_pending_evaluations(run, overlay)
+    staged.extend(overlay / "heval" / "evaluation_runs" / aid for aid in resealed)
+    (overlay / "staged.json").write_text(json.dumps({
+        "schema_version": PROVENANCE_SCHEMA,
+        "staged": [str(path.relative_to(overlay)) for path in staged],
+        "moved_paths": moved,
+        "pending_evaluations_resealed": resealed,
+        "gate_state_sha256_copied": copied,
+        "gate_state_sha256_original": hashlib.sha256(
+            run.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest(),
+        "gate_state_sha256_moved": hashlib.sha256(
+            overlay.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest(),
+    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return staged, moved
 
 
 def stage(admission: Admission, overlay: Overlay) -> Overlay:
@@ -918,44 +1025,18 @@ def stage(admission: Admission, overlay: Overlay) -> Overlay:
     ``broker_state.json``, so a finalize pointed at the run's own files would
     edit the evidence of the attempts it is selecting among.
     """
-    staged = []
-    for relative in STAGED_INPUTS + STAGED_IF_PRESENT:
-        source = admission.run_dir.joinpath(*relative)
-        if not source.exists():
-            if relative in STAGED_IF_PRESENT:
-                continue
-            raise PostHocRefused(
-                "overlay_missing_input",
-                "the overlay cannot hold %s, and this path does not read the original run "
-                "instead" % "/".join(relative), path="/".join(relative))
-        destination = overlay.path.joinpath(*relative)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, destination, symlinks=False)
-        else:
-            destination.write_bytes(source.read_bytes())
-        staged.append(destination)
-    before = hashlib.sha256(overlay.path.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest()
-    if before != admission.gate_state_sha256:
+    def admitted_bytes(copied):
         # Admission read and digested the gate's state; this copied it, later.
         # Everything downstream -- the attempts, the designation, the receipts --
         # rests on that one document, so the copy has to be the bytes that were
         # admitted, not whatever is there now.
-        raise PostHocRefused(
-            "gate_state_changed",
-            "the gate's state changed between admission and staging (admitted %s, copied %s); "
-            "admit the run again" % (admission.gate_state_sha256[:16], before[:16]),
-            admitted=admission.gate_state_sha256, copied=before)
-    moved = _move_staged_paths(admission.run_dir, overlay.path)
-    (overlay.path / "staged.json").write_text(json.dumps({
-        "schema_version": PROVENANCE_SCHEMA,
-        "staged": [str(path.relative_to(overlay.path)) for path in staged],
-        "moved_paths": moved,
-        "gate_state_sha256_copied": before,
-        "gate_state_sha256_original": admission.gate_state_sha256,
-        "gate_state_sha256_moved": hashlib.sha256(
-            overlay.path.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest(),
-    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        if copied != admission.gate_state_sha256:
+            raise PostHocRefused(
+                "gate_state_changed",
+                "the gate's state changed between admission and staging (admitted %s, copied %s); "
+                "admit the run again" % (admission.gate_state_sha256[:16], copied[:16]),
+                admitted=admission.gate_state_sha256, copied=copied)
+    staged, moved = stage_tree(admission.run_dir, overlay.path, check_copied=admitted_bytes)
     return Overlay(path=overlay.path, run_dir=overlay.run_dir, launch=overlay.launch,
                    provenance=overlay.provenance, staged=tuple(staged), moved=moved)
 

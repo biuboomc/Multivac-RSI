@@ -95,7 +95,8 @@ def test_the_gate_state_is_staged_after_that_check_and_not_before(tmp_path):
     overlay = post_hoc.prepare(admission, stamp="s1")
     staged = post_hoc.stage(admission, overlay)
     assert [path.relative_to(overlay.path) for path in staged.staged] == [
-        Path(*relative) for relative in post_hoc.STAGED_INPUTS + post_hoc.STAGED_IF_PRESENT]
+        Path(*relative) for relative in post_hoc.STAGED_INPUTS + post_hoc.STAGED_IF_PRESENT
+        if relative in post_hoc.STAGED_INPUTS or run.joinpath(*relative).exists()]
     assert launch_check(staged) is False
     # The gate's state is a copy -- the selection the finalize designates
     # rewrites `broker_state.json`, and it must rewrite the copy. The copy is
@@ -331,7 +332,7 @@ def test_only_paths_inside_the_run_are_moved_and_a_sibling_is_not(tmp_path):
     }), encoding="utf-8")
     counts = post_hoc._move_staged_paths(run, overlay)
     document = json.loads((overlay / "heval" / "broker_state.json").read_text(encoding="utf-8"))
-    assert counts == {"references": 0, "candidates": 1}
+    assert counts == {"history": 1}
     assert document["references"]["initial"]["path"] == sibling
     assert document["history"][0]["candidate_ref"]["frozen_path"] == str(
         overlay.resolve() / "heval" / "frozen_candidates" / "att-0001")
@@ -431,3 +432,73 @@ def test_a_prepare_that_cannot_read_the_configuration_leaves_nothing_behind(tmp_
     assert caught.value.reason == "overlay_missing_input"
     assert not run.joinpath(*post_hoc.POINTER_PATH).exists()
     assert not (run.joinpath(*post_hoc.OVERLAY_ROOT) / "s1").exists()
+
+
+def test_an_unobserved_evaluation_is_staged_and_restores_from_its_receipt(tmp_path):
+    """#12's fourth finalize: "saved reference handle is outside this run".
+
+    #12 ended with two evaluations ``completed`` in their own backend state and
+    never observed by the gate, so the saved state still holds their handles,
+    naming the original run. Restoring the gate on the overlay reattaches each
+    one through the evaluation backend, which reads the receipt back from
+    ``<handle.run_dir>/backend_state.json`` -- a document that names its own
+    folder and is sealed with a digest over itself. The backend here is the
+    platform's own, writing that document the way #12's did; the restore is the
+    same bridge reading it back on the staged copy, with the evaluator gone so
+    nothing can be run again.
+    """
+    import sys
+    from multivac_rsi.evaluation_backend import (EvaluationCapabilities, EvaluationHandle,
+                                                 ThreadedEvaluationBackend)
+    from multivac_rsi.evaluation_runtime import CommandEvaluationAdapter
+    run = (tmp_path / "acc11o").resolve()
+    (run / "heval" / "frozen_candidates").mkdir(parents=True)
+    script = tmp_path / "evaluate.py"
+    script.write_text("import json,sys; json.dump({'metrics': {'score': 0.8}},open(sys.argv[2],'w'))",
+                      encoding="utf-8")
+    candidate = tmp_path / "candidate"
+    candidate.write_text("solver", encoding="utf-8")
+    target = {"adapter": "command", "modality": "llm", "candidate_kind": "code", "feedback": "aggregate",
+              "metrics": [{"id": "score"}], "evaluator_runtime": {"fingerprint": "eval@sha256:test"}}
+    caps = EvaluationCapabilities(name="command", modalities=frozenset({"llm"}),
+                                  candidate_kinds=frozenset({"code"}))
+
+    def factory(_target):
+        return CommandEvaluationAdapter("command", (sys.executable, str(script), "{candidate}", "{receipt}"),
+                                        "eval@sha256:test")
+    first = ThreadedEvaluationBackend(factory, caps)
+    try:
+        handle = first.evaluate(candidate, target, run_dir=run / "heval" / "evaluation_runs" / "att-0031")
+        first.wait(handle, timeout_s=5)
+    finally:
+        first.close()
+    backend_state = run / "heval" / "evaluation_runs" / "att-0031" / "backend_state.json"
+    original_bytes = backend_state.read_bytes()
+    (run / "heval" / "broker_state.json").write_text(json.dumps({
+        "reference_evaluations": {},
+        "candidate_evaluations": {"att-0031": {"handle": {
+            "id": handle.id, "backend": handle.backend, "run_dir": str(handle.run_dir)}}},
+        "history": []}), encoding="utf-8")
+    overlay = run / "control" / "finalize_after_the_fact" / "s1"
+    overlay.mkdir(parents=True)
+
+    post_hoc.stage_tree(run, overlay)
+
+    state = json.loads((overlay / "heval" / "broker_state.json").read_text(encoding="utf-8"))
+    moved = state["candidate_evaluations"]["att-0031"]["handle"]["run_dir"]
+    assert moved == str(overlay / "heval" / "evaluation_runs" / "att-0031")
+    script.unlink()  # restoring must not run the evaluator again
+    resumed = ThreadedEvaluationBackend(factory, caps)
+    try:
+        staged = EvaluationHandle(handle.id, handle.backend, Path(moved))
+        assert resumed.resume(staged) == staged
+        assert resumed.receipt(staged).metrics == {"score": 0.8}
+    finally:
+        resumed.close()
+    # The run's own folder is byte for byte what it was; the copy was resealed,
+    # and staged.json says so with both digests.
+    assert backend_state.read_bytes() == original_bytes
+    record = json.loads((overlay / "staged.json").read_text(encoding="utf-8"))
+    row = record["pending_evaluations_resealed"]["att-0031"]
+    assert row["sha256_original"] == json.loads(original_bytes)["sha256"]
+    assert row["sha256_staged"] != row["sha256_original"]

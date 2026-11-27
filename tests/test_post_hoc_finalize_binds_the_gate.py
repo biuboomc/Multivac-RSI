@@ -77,24 +77,13 @@ def a_host_on_a_post_hoc_overlay(tmp_path, package, config, name="overlay"):
     `PostHocFinalize.before_binding`, and this reproduces it rather than
     describing it.
     """
-    import shutil
     overlay = tmp_path / name
     overlay.mkdir()
     host = Host.from_task_package(package, LocalProcessBackend(tmp_path / (name + "-units")),
                                   overlay, defer_evaluation=True)
-    for relative in post_hoc.STAGED_INPUTS + post_hoc.STAGED_IF_PRESENT:
-        source = config.run_dir.joinpath(*relative)
-        if not source.exists():
-            continue
-        destination = overlay.joinpath(*relative)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if source.is_dir():
-            shutil.copytree(source, destination)
-        else:
-            destination.write_bytes(source.read_bytes())
-    # What `stage` does, by the same code: the restored state is checked
-    # against its own tree, so the paths move with the bytes.
-    post_hoc._move_staged_paths(config.run_dir, overlay)
+    # What `stage` does, by the same function: copy the gate's tree, then point
+    # it at itself -- the restored state is checked against its own tree.
+    post_hoc.stage_tree(config.run_dir, overlay)
     mount = overlay / "agent-child"
     mount.mkdir()
     return host, overlay, mount
@@ -192,3 +181,5 @@ def test_a_gateway_held_to_0_cards_per_lease_refuses_one_by_name(tmp_path):
         host.agent_context().compute.release(released)
     finally:
         host.close()
+
+
