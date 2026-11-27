@@ -238,7 +238,11 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                            "proposed": len(variants),
                            "reason": "no probe returned %r, so there is nothing "
                                      "to re-rank" % metric},
-                "candidate": None}
+                # Every output evolve declares, as the every-repeat ending
+                # below does: a declared output left unset fails the step, and
+                # this is the ending a probe call whose evaluator leases failed
+                # reaches (every row unmeasured).
+                "candidate": None, "selection": None}
 
     ranked.sort(key=lambda row: row["score"], reverse=(objective == "maximize"))
     fresh = [row for row in ranked if not row["repeat"]]
