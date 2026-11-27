@@ -1,0 +1,327 @@
+"""The gate in front of finalizing a run after the fact.
+
+Every fixture here is the shape of a real run that ended this way --
+``acc11o-1124a``: ``ended: true``, ``stop: staging_error``,
+``agent_stop: not_started``, ``acceptance.selection: null``, a
+``loop/summary.json`` with ``rounds_run: 30`` / ``failure: null`` /
+``stopped: "evaluation attempt limit reached (30)"``, a gate state of
+``multivac_rsi.eval_broker_state.v2`` with 30 history entries, and
+``final.candidates == ["baseline-solver", "selected"]`` on split ``test``. The
+refusal fixtures each change one of those fields to what another real run
+recorded, so what is tested is the difference between runs that may be
+finalized after the fact and runs that may not -- not a shape invented here.
+
+The one that matters most is ``acc11o-1126a``: the same task, the same
+configuration, and a loop that died in round 10 with
+``stopped: "operation_failed"`` at 8 of 30 attempts. Finalizing that one would
+publish a held-out number for a run that measured a prefix, so it is refused by
+name, and that is the test below with ``loop_failure``.
+"""
+import json
+import time
+
+import pytest
+
+from multivac_rsi import post_hoc_finalize as post_hoc
+from multivac_rsi.run_resumability import BROKER_STATE_SCHEMA
+
+CANDIDATES = ("baseline-solver", "selected")
+LOOP_STOPPED = "evaluation attempt limit reached (30)"
+
+
+def authorized():
+    """What an operator states on the command for a 0-card post-hoc finalize."""
+    return post_hoc.PostHocBudget.authorized(evaluations=2, wall_s=3600.0, card_hours=0.0)
+
+
+def write_run(root, *, ended=True, recorded=True, loop_failure=None, rounds_run=30,
+              attempts=30, min_attempts=30, selection=None, repeats=None,
+              candidates=CANDIDATES, schema=BROKER_STATE_SCHEMA, final=True,
+              authority=True, owner=None, layered=False, children=()):
+    """One run directory in the shape ``acc11o-1124a`` left on disk."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "control").mkdir(exist_ok=True)
+    (root / "loop").mkdir(exist_ok=True)
+    (root / "heval").mkdir(exist_ok=True)
+    verdict = {"run": ".", "recorded": recorded, "ok": False, "stop": "staging_error",
+               "agent_stop": "not_started", "failure_stage": "staging",
+               "failure_type": "BackendError",
+               "failure_error": "rjob left queue into gone before READY", "level": "run"}
+    (root / "control" / "result.json").write_text(json.dumps({
+        "schema_version": "multivac_rsi.run_result.v1", "run_id": "run", "ended": ended,
+        "layered": layered, "verdict": verdict, "run_verdict": verdict,
+        "candidate": None, "held_out": None,
+        "acceptance": {"stop": "staging_error", "selection": selection, "selected_by": None,
+                       "handover": None, "final_protocol": None, "final_requested": False,
+                       "gate": None, "gate_feedback": None, "scope": None},
+        "agent_iteration_budget": {"effective": {"mode": "attempts",
+                                                 "min_attempts": min_attempts,
+                                                 "max_attempts": 30}},
+    }), encoding="utf-8")
+    (root / "loop" / "summary.json").write_text(json.dumps({
+        "schema_version": "multivac_rsi.configured_loop.v1", "rounds_configured": "until_stop",
+        "rounds_run": rounds_run, "stopped": LOOP_STOPPED if loop_failure is None else "operation_failed",
+        "failure": loop_failure, "laps": [], "selection": {"declared": False,
+                                                           "performer": "agent",
+                                                           "selected": False},
+    }), encoding="utf-8")
+    (root / "heval" / "broker_state.json").write_text(json.dumps({
+        "schema": schema,
+        "history": [{"attempt_id": "att-%04d" % index, "payload_sha256": "0" * 64,
+                     "payload_path": "heval/frozen_candidates/att-%04d" % index}
+                    for index in range(attempts)],
+        "scores": {"att-%04d" % index: 1.0 for index in range(attempts)},
+        "selected_attempt_id": None,
+    }), encoding="utf-8")
+    options = {"overrides": {"unselected_fallback": "best_scored"}}
+    if final:
+        protocol = {"candidates": list(candidates), "target": {"split": "test"},
+                    "report": {}}
+        if repeats is not None:
+            protocol["repeats"] = repeats
+        options["final"] = protocol
+    (root / "control" / "run_config.json").write_text(json.dumps({
+        "schema_version": "multivac_rsi.run_config.v1", "run_dir": str(root),
+        "task_setup": {"options": options},
+    }), encoding="utf-8")
+    if authority:
+        (root / "control" / "authority.json").write_text(json.dumps({
+            "schema_version": "multivac_rsi.run_authority.v1", "sha256": "a" * 64,
+            "configuration": {},
+        }), encoding="utf-8")
+    if owner is not None:
+        (root / "control" / "owner.json").write_text(json.dumps(owner), encoding="utf-8")
+    for name in children:
+        write_run(root / "children" / name / "run")
+    return root
+
+
+def tree_of(root):
+    """Every path under ``root`` with its size and mtime -- what a read must not change."""
+    return {str(path.relative_to(root)): (path.stat().st_size, path.stat().st_mtime_ns)
+            for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def test_a_closed_loop_with_no_final_is_admitted(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    assert admission.labels == CANDIDATES
+    assert (admission.gate_attempts, admission.attempt_floor) == (30, 30)
+    assert admission.loop_stopped == LOOP_STOPPED
+    assert admission.verdict["stop"] == "staging_error"
+    assert admission.rounds_run == 30
+    assert admission.layered is False and admission.children == ()
+    # Provenance has to be able to name what it read.
+    assert len(admission.gate_state_sha256) == 64
+    assert admission.authority["sha256"] == "a" * 64
+    assert admission.ownership["reason"] == "no_owner"
+
+
+def test_the_gate_writes_nothing(tmp_path):
+    """Asking costs the run nothing, whether the answer is yes or no."""
+    run = write_run(tmp_path / "acc11o")
+    before = tree_of(run)
+    post_hoc.admit(run, budget=authorized())
+    assert tree_of(run) == before
+    (run / "control" / "self_iteration").mkdir()
+    (run / "control" / "self_iteration" / "promotion.json").write_text("{}", encoding="utf-8")
+    refused = tree_of(run)
+    with pytest.raises(post_hoc.PostHocRefused):
+        post_hoc.admit(run, budget=authorized())
+    assert tree_of(run) == refused
+
+
+def test_a_run_that_never_recorded_an_ending_is_refused(tmp_path):
+    run = write_run(tmp_path / "live", ended=False)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "run_is_not_ended"
+
+
+def test_a_run_with_no_recorded_verdict_is_refused(tmp_path):
+    run = write_run(tmp_path / "novedict", recorded=False)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "run_is_not_ended"
+
+
+def test_a_run_a_controller_still_holds_is_refused(tmp_path):
+    """A fresh heartbeat from a record this process cannot identify is a live controller."""
+    # ``pid`` is what makes it a claim at all (``run_takeover.owner_record``), and
+    # with no boot id or pid namespace in the record this process cannot compare
+    # that pid to anything -- which is exactly the cross-machine case, where the
+    # heartbeat is all there is and a fresh one means a live controller.
+    run = write_run(tmp_path / "owned", owner={
+        "schema_version": "multivac_rsi.run_owner.v1", "host": "another-host",
+        "pid": 999999, "heartbeat_at_wall": time.time(), "heartbeat_interval_s": 30.0,
+        "heartbeat_expiry_intervals": 3, "started_at_wall": time.time() - 60.0})
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "run_is_still_owned"
+    assert caught.value.detail["ownership"] == "heartbeat_fresh"
+
+
+def test_a_released_owner_does_not_hold_the_run(tmp_path):
+    run = write_run(tmp_path / "released", owner={
+        "schema_version": "multivac_rsi.run_owner.v1", "host": "another-host",
+        "pid": 999999, "heartbeat_at_wall": time.time(), "released_at_wall": time.time(),
+        "heartbeat_interval_s": 30.0, "heartbeat_expiry_intervals": 3})
+    assert post_hoc.admit(run, budget=authorized()).ownership["reason"] == "released"
+
+
+def test_a_loop_that_died_mid_round_is_refused(tmp_path):
+    """``acc11o-1126a``: an operation raised in round 10, at 8 of 30 attempts."""
+    run = write_run(tmp_path / "acc11o1126a", attempts=8, rounds_run=9, loop_failure={
+        "stage": "lap", "round": 10, "step": "round/10/change/0", "operation": "evolve",
+        "error_type": "EvalBrokerError"})
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "loop_did_not_close"
+    assert caught.value.detail["failure"]["operation"] == "evolve"
+
+
+def test_a_prefix_of_the_attempts_is_refused(tmp_path):
+    """A loop that closed cleanly but short of this run's own floor is still a prefix."""
+    run = write_run(tmp_path / "shortrun", attempts=8, min_attempts=30)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "loop_did_not_close"
+    assert caught.value.detail == {"gate_attempts": 8, "attempt_floor": 30}
+
+
+def test_a_final_receipt_already_on_disk_is_refused(tmp_path):
+    run = write_run(tmp_path / "done")
+    (run / post_hoc.FINAL_RECEIPT_ROOT / "selected").mkdir(parents=True)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "finalize_already_recorded"
+    assert caught.value.detail["labels"] == ["selected"]
+
+
+def test_a_repeat_receipt_already_on_disk_is_refused(tmp_path):
+    """The label set the check uses is the configuration's, repeats included."""
+    run = write_run(tmp_path / "repeated", repeats=2)
+    (run / post_hoc.FINAL_RECEIPT_ROOT / "selected.repeat-2").mkdir(parents=True)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.detail["labels"] == ["selected.repeat-2"]
+
+
+def test_a_recorded_promotion_is_refused(tmp_path):
+    run = write_run(tmp_path / "promoted")
+    run.joinpath(*post_hoc.PROMOTION_PATH).parent.mkdir(parents=True)
+    run.joinpath(*post_hoc.PROMOTION_PATH).write_text("{}", encoding="utf-8")
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "finalize_already_recorded"
+
+
+def test_a_recorded_selection_is_refused(tmp_path):
+    run = write_run(tmp_path / "selected", selection="att-0007")
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "finalize_already_recorded"
+
+
+@pytest.mark.parametrize("schema", ["multivac_rsi.eval_broker_state.v1", "", None])
+def test_a_gate_state_of_another_schema_is_refused(tmp_path, schema):
+    run = write_run(tmp_path / "otherschema", schema=schema)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "gate_state_missing"
+
+
+def test_a_legacy_named_gate_state_still_restores(tmp_path):
+    """The old product name is the same state; the comparison goes through the map."""
+    run = write_run(tmp_path / "legacyname", schema="rsiplat.eval_broker_state.v2")
+    assert post_hoc.admit(run, budget=authorized()).gate_attempts == 30
+
+
+def test_a_gate_with_no_history_is_refused(tmp_path):
+    run = write_run(tmp_path / "nohistory", attempts=0, min_attempts=0)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "gate_state_missing"
+
+
+def test_a_missing_gate_state_is_refused(tmp_path):
+    run = write_run(tmp_path / "nostate")
+    run.joinpath(*post_hoc.GATE_STATE_PATH).unlink()
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "gate_state_missing"
+
+
+def test_a_run_without_a_final_protocol_is_refused(tmp_path):
+    run = write_run(tmp_path / "nofinal", final=False)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "no_final_protocol"
+
+
+def test_a_final_protocol_with_no_split_is_refused(tmp_path):
+    run = write_run(tmp_path / "nosplit")
+    config = json.loads((run / "control" / "run_config.json").read_text(encoding="utf-8"))
+    config["task_setup"]["options"]["final"]["target"] = {}
+    (run / "control" / "run_config.json").write_text(json.dumps(config), encoding="utf-8")
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "no_final_protocol"
+
+
+def test_a_run_that_did_not_record_its_authority_is_refused(tmp_path):
+    run = write_run(tmp_path / "noauthority", authority=False)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "protocol_differs"
+
+
+def test_the_labels_are_the_online_rule_and_the_online_order():
+    """``_receipt_label`` / ``DesignatedCandidate.receipt_label``: repeat-major order."""
+    assert post_hoc.receipt_labels({"candidates": ["a", "b"]}) == ("a", "b")
+    assert post_hoc.receipt_labels({"candidates": ["a", "b"], "repeats": 3}) == (
+        "a", "b", "a.repeat-2", "b.repeat-2", "a.repeat-3", "b.repeat-3")
+
+
+@pytest.mark.parametrize("repeats", [0, 33, True, 1.0, "2"])
+def test_an_unusable_repeat_count_is_refused(repeats):
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.receipt_labels({"candidates": ["a"], "repeats": repeats})
+    assert caught.value.reason == "no_final_protocol"
+
+
+@pytest.mark.parametrize("left_out", ["evaluations", "wall_s", "card_hours"])
+def test_every_bound_must_be_authorized_on_the_command(left_out):
+    stated = {"evaluations": 2, "wall_s": 3600.0, "card_hours": 0.0}
+    stated.pop(left_out)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.PostHocBudget.authorized(**stated)
+    assert caught.value.reason == "post_hoc_budget_not_authorized"
+    assert caught.value.detail["missing"] == [left_out]
+
+
+def test_no_cards_is_an_authorized_bound_and_no_wall_is_not():
+    assert authorized().card_hours == 0.0
+    with pytest.raises(post_hoc.PostHocRefused):
+        post_hoc.PostHocBudget.authorized(evaluations=2, wall_s=0.0, card_hours=0.0)
+    with pytest.raises(post_hoc.PostHocRefused):
+        post_hoc.PostHocBudget.authorized(evaluations=0, wall_s=60.0, card_hours=0.0)
+
+
+def test_a_budget_that_was_never_authorized_cannot_be_passed(tmp_path):
+    run = write_run(tmp_path / "unbudgeted")
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget={"evaluations": 2})
+    assert caught.value.reason == "post_hoc_budget_not_authorized"
+
+
+def test_a_layered_run_lists_its_lower_runs_in_order(tmp_path):
+    run = write_run(tmp_path / "acc12g", layered=True, children=["l001-43f9d4", "l000-aaaaaa"])
+    admission = post_hoc.admit(run, budget=authorized())
+    assert admission.layered is True
+    assert [path.parent.name for path in admission.children] == ["l000-aaaaaa", "l001-43f9d4"]
+
+
+def test_every_refusal_names_one_of_the_declared_reasons():
+    with pytest.raises(ValueError):
+        post_hoc.PostHocRefused("something_went_wrong", "no")

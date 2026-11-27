@@ -1,0 +1,372 @@
+"""Admission for finalizing one run after the fact.
+
+A run whose loop finished and whose selection and final measurement never
+happened has almost everything the final protocol needs already on disk: the
+gate's history, the frozen candidates, the configuration, and the ending it
+recorded. What it does not have is a Host to perform them, because the run is
+over. ``acc11o-1124a``, ``acc12g-1125a`` and ``acc14o-1125a``'s lower run all
+ended that way -- 30 of 30 attempts billed, the loop closed on its own terms,
+and then ``staging_error`` with ``candidate: null`` -- so the measurement is
+paid for and the number the run was for was never published.
+
+This module is the gate in front of that narrow path. It decides, read-only,
+whether one particular run directory may be finalized after the fact, and
+refuses by name when it may not.
+
+It is a gate and nothing else: it opens no session, performs no lap, requests
+no lease, and writes nothing at all -- not a journal row, not an ownership
+claim -- so asking about a run costs that run nothing, and a caller may ask
+about a run it will never touch. ``--dry-run`` is therefore this function and
+a print.
+
+The two refusals that guard the online paths are not weakened and not routed
+around. ``run_config`` still refuses to resume a configured loop ("the loop's
+laps have billed and recorded; replaying them against a restored session would
+double every one of them") and still refuses to launch into a non-empty
+``run_dir``. This path is neither: it replays no lap and starts no run. What it
+does is perform the finalization the run already configured, once, on the
+attempts the run already billed.
+
+Why each condition is here -- every one of them is a way to spend money twice
+or to publish a number for a run that did not happen:
+
+* **The run must be over, and unowned.** A live controller is still writing the
+  directory this would read. Liveness is not decided here: ``run_takeover``
+  already weighs a readable pid against a heartbeat, and refuses a stale claim
+  from another host rather than guessing across machines. This takes its
+  verdict and its words. v1 does not accept ``force``: a post-hoc finalize is
+  never urgent enough to overrule cross-machine arbitration.
+* **The loop must have closed on its own terms.** ``loop/summary.json`` with no
+  ``failure``, and a gate history that reaches the run's own attempt floor, is
+  what says the measurement to be finalized is the one the run was configured
+  to make. A loop that died mid-round measured a prefix -- ``acc11o-1126a``
+  stopped at 8 of 30 with ``stopped="operation_failed"`` -- and finalizing a
+  prefix publishes a number for a run that never ran.
+* **Nothing may already be recorded.** Every receipt directory the final
+  protocol will write is computable from the configuration alone, before
+  anything runs, by the same pure rule the online path uses
+  (:func:`receipt_labels`). So "already finalized" is a path check rather than
+  a guess, and asking twice is a named refusal instead of a second
+  measurement.
+* **The gate's state must restore.** Without it there is no attempt to
+  designate and no scores to fall back on.
+* **The protocol must be the run's own.** The configuration is read out of the
+  run directory itself, so this path cannot be pointed at a different protocol
+  than the one that produced the attempts -- which is a stronger guarantee than
+  comparing two configurations and declaring them equal. What it does require
+  is that the run recorded its authority, because that is what provenance has
+  to name afterwards.
+* **The money must be authorized on the command.** The original run's budget is
+  spent and belongs to another accounting. This measurement is new money, so
+  the operator states its three bounds explicitly and not one of them has a
+  default.
+
+The budget is checked first, before anything is read: it is the caller's own
+input, and a missing bound is the caller's mistake rather than a fact about the
+run.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from multivac_rsi import legacy_identifiers, run_takeover
+from multivac_rsi.run_resumability import BROKER_STATE_SCHEMA
+
+#: Where a configured task's final protocol leaves its receipts, under the run
+#: directory (``eval_levels.OFFICIAL_RECEIPT_ROOTS`` names it among the three
+#: official roots).
+FINAL_RECEIPT_ROOT = "final_evaluation"
+
+#: Where the gate's own state is, relative to the run directory.
+GATE_STATE_PATH = ("heval", "broker_state.json")
+
+#: Where promotion records itself. ``self_iteration`` creates it with
+#: ``open("x")``, so its presence is also the online path's own guard.
+PROMOTION_PATH = ("control", "self_iteration", "promotion.json")
+
+#: Every reason this gate may refuse. A refusal carries one of these and
+#: nothing else, so a caller can act on the reason and an operator reading a
+#: log is never told "it failed".
+REFUSALS = (
+    "post_hoc_budget_not_authorized",
+    "run_is_not_ended",
+    "run_is_still_owned",
+    "gate_state_missing",
+    "loop_did_not_close",
+    "no_final_protocol",
+    "finalize_already_recorded",
+    "protocol_differs",
+)
+
+_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
+class PostHocRefused(Exception):
+    """One named reason this run may not be finalized after the fact."""
+
+    def __init__(self, reason: str, message: str, **detail):
+        if reason not in REFUSALS:
+            raise ValueError(
+                "a post-hoc finalize refusal must be one of " + ", ".join(REFUSALS))
+        super().__init__("%s: %s" % (reason, message))
+        self.reason = reason
+        self.detail = dict(detail)
+
+
+@dataclass(frozen=True)
+class PostHocBudget:
+    """The three bounds an operator authorized for one post-hoc finalize.
+
+    Not derived from the original run and not defaulted. The original run's
+    budget records what that run was allowed to spend and most of these runs
+    spent all of it; this is a new charge, made by an operator, after the fact,
+    and the three numbers are what they put their name to.
+    """
+
+    evaluations: int
+    wall_s: float
+    card_hours: float
+
+    @classmethod
+    def authorized(cls, *, evaluations=None, wall_s=None, card_hours=None) -> "PostHocBudget":
+        """The bounds the operator stated, or a refusal naming what they left out."""
+        missing = [name for name, value in (("evaluations", evaluations),
+                                            ("wall_s", wall_s),
+                                            ("card_hours", card_hours)) if value is None]
+        if missing:
+            raise PostHocRefused(
+                "post_hoc_budget_not_authorized",
+                "a post-hoc finalize spends new money, so it has no default bounds: state "
+                + ", ".join(missing) + " on the command",
+                missing=missing)
+        if isinstance(evaluations, bool) or not isinstance(evaluations, int) or evaluations < 1:
+            raise PostHocRefused("post_hoc_budget_not_authorized",
+                                 "the evaluation bound must be an integer of at least 1")
+        for name, value, floor in (("wall_s", wall_s, 0.0), ("card_hours", card_hours, 0.0)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value < floor:
+                raise PostHocRefused(
+                    "post_hoc_budget_not_authorized",
+                    "the %s bound must be a number of at least %g" % (name, floor))
+        if float(wall_s) <= 0.0:
+            raise PostHocRefused("post_hoc_budget_not_authorized",
+                                 "the wall_s bound must be greater than zero")
+        return cls(evaluations=int(evaluations), wall_s=float(wall_s),
+                   card_hours=float(card_hours))
+
+
+@dataclass(frozen=True)
+class Admission:
+    """What the gate read, for the finalize that follows it and for provenance.
+
+    Everything here came off disk read-only. ``labels`` is the full set of
+    receipt directories the final protocol will write, which is what made
+    "already finalized" decidable before anything ran; ``children`` is the
+    lower runs a layered run holds, in the order its ``children`` directory
+    records them, for the recursion that finalizes a stack bottom-up.
+    """
+
+    run_dir: Path
+    budget: PostHocBudget
+    verdict: dict
+    acceptance: dict
+    loop_stopped: str
+    rounds_run: int
+    gate_attempts: int
+    attempt_floor: int | None
+    labels: tuple[str, ...]
+    layered: bool
+    children: tuple[Path, ...]
+    gate_state_sha256: str
+    authority: dict
+    ownership: dict
+
+
+def receipt_labels(final_config) -> tuple[str, ...]:
+    """Every receipt directory one final protocol will write, from configuration alone.
+
+    The same pure rule the online path uses -- ``configured._receipt_label``
+    and ``DesignatedCandidate.receipt_label``, which are kept equal to each
+    other: the first measurement of a label keeps the label, and repeat *n*
+    adds ``.repeat-<n>``. In the online order, repeat by repeat.
+
+    This being a pure function of the configuration is the whole reason
+    idempotence is free here: the set of paths a finalize would write is known
+    before it writes one, so a second ask is a refusal rather than a second
+    measurement.
+    """
+    if not isinstance(final_config, dict):
+        raise PostHocRefused("no_final_protocol",
+                             "the run configuration declares no final protocol")
+    candidates = final_config.get("candidates")
+    if (not isinstance(candidates, list) or not candidates
+            or not all(isinstance(name, str) and _LABEL.fullmatch(name) for name in candidates)):
+        raise PostHocRefused(
+            "no_final_protocol",
+            "final.candidates must name at least one candidate label")
+    repeats = final_config.get("repeats", 1)
+    if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= 32:
+        raise PostHocRefused("no_final_protocol",
+                             "final.repeats must be an integer from 1 to 32")
+    return tuple(label if step == 1 else "%s.repeat-%d" % (label, step)
+                 for step in range(1, repeats + 1) for label in candidates)
+
+
+def _read_json(path: Path, reason: str, what: str):
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise PostHocRefused(reason, "%s is not on disk" % what, path=str(path)) from None
+    except OSError as error:
+        raise PostHocRefused(reason, "%s could not be read (%s)" % (what, type(error).__name__),
+                             path=str(path)) from error
+    try:
+        document = json.loads(raw)
+    except ValueError as error:
+        raise PostHocRefused(reason, "%s is not readable JSON" % what,
+                             path=str(path)) from error
+    if not isinstance(document, dict):
+        raise PostHocRefused(reason, "%s is not an object" % what, path=str(path))
+    return document, raw
+
+
+def _children_of(run_dir: Path) -> tuple[Path, ...]:
+    """The lower runs a layered run holds, in the order its directory records them."""
+    root = run_dir / "children"
+    if not root.is_dir():
+        return ()
+    found = []
+    for entry in sorted(root.iterdir(), key=lambda item: item.name):
+        run = entry / "run"
+        if entry.is_dir() and run.is_dir():
+            found.append(run)
+    return tuple(found)
+
+
+def admit(run_dir, *, budget: PostHocBudget) -> Admission:
+    """Whether this run may be finalized after the fact; read-only, refuses by name.
+
+    Raises :class:`PostHocRefused` with one of :data:`REFUSALS`. Writes
+    nothing: a refusal and an admission leave the run directory byte for byte
+    as it was.
+    """
+    if not isinstance(budget, PostHocBudget):
+        raise PostHocRefused(
+            "post_hoc_budget_not_authorized",
+            "a post-hoc finalize needs an authorized budget, not " + type(budget).__name__)
+    run = Path(run_dir)
+
+    # -- the run is over -------------------------------------------------
+    result, _ = _read_json(run / "control" / "result.json", "run_is_not_ended",
+                           "the run's own result")
+    if result.get("ended") is not True:
+        raise PostHocRefused("run_is_not_ended",
+                             "this run has not recorded an ending (ended is %r)"
+                             % (result.get("ended"),))
+    verdict = result.get("run_verdict") or result.get("verdict") or {}
+    if not isinstance(verdict, dict) or not verdict.get("recorded"):
+        raise PostHocRefused("run_is_not_ended",
+                             "the run recorded no verdict to reconstruct its ending from")
+    acceptance = result.get("acceptance") if isinstance(result.get("acceptance"), dict) else {}
+
+    # -- and nobody is still writing it ----------------------------------
+    ownership = run_takeover.owner_verdict(run)
+    if ownership.get("owned"):
+        raise PostHocRefused(
+            "run_is_still_owned",
+            "a controller still holds this run (%s); finalizing it now would read a "
+            "directory somebody is writing" % ownership.get("reason"),
+            ownership=ownership.get("reason"))
+
+    # -- the gate's history restores -------------------------------------
+    state_path = run.joinpath(*GATE_STATE_PATH)
+    state, state_raw = _read_json(state_path, "gate_state_missing", "the gate's own state")
+    if legacy_identifiers.current(state.get("schema")) != BROKER_STATE_SCHEMA:
+        raise PostHocRefused("gate_state_missing",
+                             "the gate state is of another schema (%r)" % (state.get("schema"),))
+    history = state.get("history")
+    if not isinstance(history, list) or not history:
+        raise PostHocRefused("gate_state_missing",
+                             "the gate state carries no attempt history")
+    gate_attempts = len(history)
+
+    # -- the loop closed on its own terms --------------------------------
+    summary, _ = _read_json(run / "loop" / "summary.json", "loop_did_not_close",
+                            "the loop's summary")
+    if summary.get("failure") is not None:
+        failure = summary.get("failure")
+        raise PostHocRefused(
+            "loop_did_not_close",
+            "the loop ended on a failure (%s), so its attempts are a prefix of the "
+            "measurement this run was configured to make"
+            % (failure.get("stage") if isinstance(failure, dict) else failure,),
+            failure=failure if isinstance(failure, dict) else None)
+    stopped = summary.get("stopped")
+    if not isinstance(stopped, str) or not stopped:
+        raise PostHocRefused("loop_did_not_close",
+                             "the loop recorded no ending of its own")
+    rounds_run = summary.get("rounds_run")
+    if isinstance(rounds_run, bool) or not isinstance(rounds_run, int) or rounds_run < 1:
+        raise PostHocRefused("loop_did_not_close",
+                             "the loop ran no round it could be finalized on")
+    floor = ((result.get("agent_iteration_budget") or {}).get("effective") or {}).get("min_attempts")
+    attempt_floor = floor if isinstance(floor, int) and not isinstance(floor, bool) else None
+    if attempt_floor is not None and gate_attempts < attempt_floor:
+        raise PostHocRefused(
+            "loop_did_not_close",
+            "the gate billed %d attempts and this run's own floor is %d; finalizing a "
+            "prefix publishes a number for a run that did not happen"
+            % (gate_attempts, attempt_floor),
+            gate_attempts=gate_attempts, attempt_floor=attempt_floor)
+
+    # -- the protocol is on disk, and is this run's own -------------------
+    config, _ = _read_json(run / "control" / "run_config.json", "no_final_protocol",
+                           "the run's own configuration")
+    options = ((config.get("task_setup") or {}).get("options") or {})
+    labels = receipt_labels(options.get("final"))
+    target = (options.get("final") or {}).get("target")
+    if not isinstance(target, dict) or not isinstance(target.get("split"), str) or not target["split"]:
+        raise PostHocRefused("no_final_protocol",
+                             "the final protocol names no split to measure on")
+
+    # -- nothing of the finalize is recorded yet --------------------------
+    recorded = [label for label in labels
+                if (run / FINAL_RECEIPT_ROOT / label).exists()]
+    if recorded:
+        raise PostHocRefused(
+            "finalize_already_recorded",
+            "the final protocol already has receipts here (%s); a second ask would be a "
+            "second measurement" % ", ".join(recorded),
+            labels=recorded)
+    promotion = run.joinpath(*PROMOTION_PATH)
+    if promotion.exists():
+        raise PostHocRefused("finalize_already_recorded",
+                             "this run already recorded a promotion")
+    if acceptance.get("selection") is not None:
+        raise PostHocRefused("finalize_already_recorded",
+                             "this run already recorded a selection")
+
+    # -- the run named its authority, for provenance ----------------------
+    authority, _ = _read_json(run / "control" / "authority.json", "protocol_differs",
+                              "the run's recorded authority")
+    if not isinstance(authority.get("sha256"), str) or not authority["sha256"]:
+        raise PostHocRefused(
+            "protocol_differs",
+            "the run's authority record carries no identity, so a post-hoc finalize "
+            "could not say afterwards which protocol it measured")
+
+    return Admission(
+        run_dir=run, budget=budget, verdict=dict(verdict), acceptance=dict(acceptance),
+        loop_stopped=stopped, rounds_run=rounds_run, gate_attempts=gate_attempts,
+        attempt_floor=attempt_floor, labels=labels,
+        layered=bool(result.get("layered")), children=_children_of(run),
+        gate_state_sha256=hashlib.sha256(state_raw.encode("utf-8")).hexdigest(),
+        authority=dict(authority), ownership=dict(ownership))
+
+
+__all__ = ["Admission", "FINAL_RECEIPT_ROOT", "PostHocBudget", "PostHocRefused",
+           "REFUSALS", "admit", "receipt_labels"]
