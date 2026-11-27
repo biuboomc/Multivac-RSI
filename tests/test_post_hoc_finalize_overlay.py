@@ -502,3 +502,29 @@ def test_an_unobserved_evaluation_is_staged_and_restores_from_its_receipt(tmp_pa
     row = record["pending_evaluations_resealed"]["att-0031"]
     assert row["sha256_original"] == json.loads(original_bytes)["sha256"]
     assert row["sha256_staged"] != row["sha256_original"]
+    # What moved, by name: the folder and the receipt, nothing of the target.
+    assert sorted(row["moved_pointers"]) == ["/receipt/artifact", "/run_dir"]
+
+
+def test_an_unobserved_evaluation_whose_target_names_the_run_is_refused(tmp_path):
+    """Its target is the identity the receipt was measured under: it is not moved."""
+    from multivac_rsi.evaluation_backend import evaluation_state_digest
+    run = (tmp_path / "acc11o").resolve()
+    (run / "heval" / "frozen_candidates").mkdir(parents=True)
+    folder = run / "heval" / "evaluation_runs" / "att-0031"
+    folder.mkdir(parents=True)
+    document = {"run_dir": str(folder), "state": "completed",
+                "target": {"adapter": "command", "data": str(run / "inputs")}}
+    document["sha256"] = evaluation_state_digest(document)
+    (folder / "backend_state.json").write_text(json.dumps(document), encoding="utf-8")
+    (run / "heval" / "broker_state.json").write_text(json.dumps({
+        "reference_evaluations": {},
+        "candidate_evaluations": {"att-0031": {"handle": {"id": "e", "backend": "command",
+                                                          "run_dir": str(folder)}}},
+        "history": []}), encoding="utf-8")
+    overlay = run / "control" / "finalize_after_the_fact" / "s1"
+    overlay.mkdir(parents=True)
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.stage_tree(run, overlay)
+    assert caught.value.reason == "evaluation_target_names_the_run"
+    assert caught.value.detail["pointers"] == ["/target/data"]

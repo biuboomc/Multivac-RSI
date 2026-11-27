@@ -383,3 +383,26 @@ def test_the_dry_run_names_what_it_kept_and_why(tmp_path, monkeypatch):
     # link is never opened; it is named, with the reason.
     assert any(pointer.startswith("/child_control") for pointer in kept)
     assert all(post_hoc.KEPT_REFERENCES[post_hoc.kept_reference(pointer)] for pointer in kept)
+
+
+
+def test_a_run_named_through_a_symlink_is_rewritten_all_the_same(tmp_path, monkeypatch):
+    """The operator's `--run` is not always the spelling the run recorded.
+
+    `RunConfig.load` resolves `run_dir`, so every `{run_dir}` value in the
+    record is the resolved path; an operator may name the run through a link.
+    Matched against the operator's spelling alone, nothing moved, the launch
+    check saw nothing, and the lease folder went into the original run again --
+    #12's third failure, after the claim.
+    """
+    config, _made = abandoned(tmp_path, monkeypatch)
+    alias = tmp_path / "runs-alias"
+    alias.symlink_to(config.run_dir.parent, target_is_directory=True)
+    named = alias / config.run_dir.name
+    before = tree_of(config.run_dir)
+    report = post_hoc.finalize_after_the_fact(named, budget=budget(), stamp="s1")
+    assert report["task_finalization"]["ok"] is True
+    assert tree_of(config.run_dir) == before
+    launched = json.loads((config.run_dir.joinpath(*post_hoc.OVERLAY_ROOT) / "s1" / post_hoc.LAUNCH_FILE)
+                          .read_text(encoding="utf-8"))
+    assert launched["compute"]["options"]["root"] == str(named.joinpath(*post_hoc.OVERLAY_ROOT) / "s1" / "units")

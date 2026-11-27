@@ -108,6 +108,7 @@ REFUSALS = (
     "gate_state_changed",
     "seed_needs_a_model_copy",
     "launch_would_not_start",
+    "evaluation_target_names_the_run",
 )
 
 #: The refusals that say what a run *is*: nothing to designate, nothing to
@@ -580,7 +581,7 @@ def _stamp_now() -> str:
 
 
 #: Values in a run's recorded configuration that name the original run, the
-#: layer stack it belongs to, or host scratch, and that the overlay keeps on
+#: layer stack it belongs to, or the parent's scratch, and that the overlay keeps on
 #: purpose. Each has its reason; everything else that names one of those places
 #: is rewritten to the overlay (:func:`_rewrite_to_overlay`) or, if it is not
 #: under the run, refused by :func:`launch_check`. The table this comes from is
@@ -609,6 +610,51 @@ def _stack_root(run: Path) -> Path:
     return run
 
 
+def run_roots(run) -> tuple[Path, ...]:
+    """Every spelling of the original run a recorded value may start with.
+
+    The run as the operator named it (made absolute), the same resolved, and
+    the ``run_dir`` the run's own configuration records -- which is what
+    ``{run_dir}`` was expanded to when it launched, and which ``RunConfig.load``
+    resolves -- with its resolved form. One list, for the configuration's
+    rewrite, the reference scan and the staged state's move: before it, the
+    first two compared against the operator's spelling and the third against
+    the resolved one, so a symlinked or relative ``--run`` moved nothing and
+    let #12's original failure back in after the claim.
+    """
+    given = Path(os.path.abspath(str(run)))
+    roots = [given, given.resolve()]
+    config = given / "control" / "run_config.json"
+    try:
+        recorded = json.loads(config.read_text(encoding="utf-8")).get("run_dir")
+    except (OSError, ValueError):
+        recorded = None
+    if isinstance(recorded, str) and recorded:
+        roots += [Path(recorded), Path(recorded).resolve()]
+    unique = []
+    for root in roots:
+        if root not in unique:
+            unique.append(root)
+    return tuple(unique)
+
+
+def _relative_in(value, roots) -> PurePath | None:
+    """``value``'s path below the first root containing it, by path components, or None.
+
+    Components, not string prefix: ``<run>-backup`` starts with the run's name
+    and is not inside it.
+    """
+    if not isinstance(value, str):
+        return None
+    path = PurePath(value)
+    if not path.is_absolute():
+        return None
+    for root in roots:
+        if path.is_relative_to(root):
+            return path.relative_to(root)
+    return None
+
+
 def _strings(value, pointer=""):
     if isinstance(value, dict):
         for key, item in value.items():
@@ -620,30 +666,32 @@ def _strings(value, pointer=""):
         yield pointer, value
 
 
-def _under(value: str, root: Path) -> bool:
-    return value == str(root) or value.startswith(str(root) + "/")
+def _in_overlay_root(relative: PurePath | None) -> bool:
+    return relative is not None and relative.parts[:len(OVERLAY_ROOT)] == OVERLAY_ROOT
 
 
-def original_run_references(document, run: Path) -> list[tuple[str, str]]:
-    """Every value naming the original run, its layer stack, or host scratch.
+def original_run_references(document, run) -> list[tuple[str, str]]:
+    """Every value naming the original run, its layer stack, or the parent's scratch.
 
     Returned as ``(json_pointer, kind)`` with kind ``run``, ``stack`` or
     ``parent_scratch``. The overlay itself and ``/run_dir`` are not references:
-    they are where this finalize writes.
+    they are where this finalize writes. The run is matched in every spelling
+    :func:`run_roots` gives.
     """
-    overlay_root = run.joinpath(*OVERLAY_ROOT)
-    stack = _stack_root(run)
+    roots = run_roots(run)
+    stacks = tuple(dict.fromkeys(_stack_root(root) for root in roots if _stack_root(root) != root))
     found = []
     for pointer, value in _strings(document):
-        if pointer == "/run_dir" or _under(value, overlay_root):
+        relative = _relative_in(value, roots)
+        if pointer == "/run_dir" or _in_overlay_root(relative):
             continue
         if pointer == "/child_control/socket":
-            # The parent's host scratch by definition, wherever the parent put it
+            # The parent's scratch by definition, wherever the parent put it
             # (`ChildRunService` makes the folder; #12's was under /var/tmp).
             found.append((pointer, "parent_scratch"))
-        elif _under(value, run):
+        elif relative is not None:
             found.append((pointer, "run"))
-        elif stack != run and _under(value, stack):
+        elif _relative_in(value, stacks) is not None:
             found.append((pointer, "stack"))
     # No rule on /tmp or /var/tmp by prefix: a package or a source may sit there
     # legitimately (the suite's own fixtures do), and a prefix cannot tell the
@@ -652,7 +700,7 @@ def original_run_references(document, run: Path) -> list[tuple[str, str]]:
     return found
 
 
-def _rewrite_to_overlay(document, run: Path, overlay: Path) -> list[str]:
+def _rewrite_to_overlay(document, roots, overlay: Path) -> list[str]:
     """Move every value under the original run to the same place under the overlay.
 
     These are what a configuration writes as ``{run_dir}/...`` -- the lease
@@ -662,9 +710,9 @@ def _rewrite_to_overlay(document, run: Path, overlay: Path) -> list[str]:
     launch is now the overlay. Left alone, #12's third finalize bound its lease
     workspace in the original run (``resolve_submission_workspace``: "must be a
     separate direct run child") and left an empty lease folder there.
+    ``roots`` is :func:`run_roots`'s list.
     """
     moved = []
-    overlay_root = run.joinpath(*OVERLAY_ROOT)
 
     def visit(value, pointer):
         if isinstance(value, dict):
@@ -673,10 +721,10 @@ def _rewrite_to_overlay(document, run: Path, overlay: Path) -> list[str]:
             return value
         if isinstance(value, list):
             return [visit(item, pointer + "/" + str(index)) for index, item in enumerate(value)]
-        if (isinstance(value, str) and pointer != "/run_dir" and _under(value, run)
-                and not _under(value, overlay_root) and kept_reference(pointer) is None):
+        relative = _relative_in(value, roots) if pointer != "/run_dir" else None
+        if relative is not None and not _in_overlay_root(relative) and kept_reference(pointer) is None:
             moved.append(pointer)
-            return str(overlay) + value[len(str(run)):]
+            return str(Path(overlay) / relative) if relative.parts else str(overlay)
         return value
     visit(document, "")
     return moved
@@ -697,7 +745,7 @@ def launch_document(admission: Admission, overlay: Path, *, rewritten: list | No
                              path="control/run_config.json")
     document = json.loads(source.read_text(encoding="utf-8"))
     document["run_dir"] = str(overlay)
-    moved = _rewrite_to_overlay(document, admission.run_dir, overlay)
+    moved = _rewrite_to_overlay(document, run_roots(admission.run_dir), overlay)
     if rewritten is not None:
         rewritten.extend(moved)
     # The card bound, enforced rather than recorded: the overlay's budget may
@@ -751,7 +799,8 @@ def launch_check(admission: Admission, overlay: Path) -> dict:
     if left:
         raise PostHocRefused("launch_would_not_start",
                              "the configuration this finalize launches with still names the "
-                             "original run, its layer stack or host scratch at %s" % ", ".join(left),
+                             "original run, its layer stack or the parent's scratch at %s"
+                             % ", ".join(left),
                              references=left)
     with tempfile.TemporaryDirectory(prefix="post-hoc-launch-") as scratch:
         path = Path(scratch) / LAUNCH_FILE
@@ -865,34 +914,40 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
 
 
 def _moved_under(run: Path, overlay: Path):
-    """A function moving one value from under the original run to under the overlay, or None."""
-    here, there = Path(run).resolve(), Path(overlay).resolve()
+    """A function moving one value from under the original run to under the overlay, or None.
+
+    The same containment rule as the configuration's (:func:`run_roots`,
+    :func:`_relative_in`); the destination is the overlay, resolved.
+    """
+    roots, there = run_roots(run), Path(overlay).resolve()
 
     def moved(value):
-        # Containment by path components, not by string prefix: a sibling
-        # directory such as ``<run>-backup`` starts with the run's name and is
-        # not inside it.
-        if not isinstance(value, str):
+        relative = _relative_in(value, roots)
+        if relative is None:
             return None
-        path = PurePath(value)
-        if not path.is_absolute() or not path.is_relative_to(here):
-            return None
-        return str(there / path.relative_to(here))
+        return str(there / relative)
     return moved
 
 
-def _move_strings(document, moved, counts, top=None):
-    """Rewrite every string ``moved`` moves, counting by top-level key."""
+def _move_strings(document, moved, counts, top=None, pointers=None, pointer=""):
+    """Rewrite every string ``moved`` moves, counting by top-level key.
+
+    ``pointers``, when given, receives the JSON pointer of each value moved.
+    """
     if isinstance(document, dict):
         for key in list(document):
-            document[key] = _move_strings(document[key], moved, counts, key if top is None else top)
+            document[key] = _move_strings(document[key], moved, counts, key if top is None else top,
+                                          pointers, pointer + "/" + str(key))
         return document
     if isinstance(document, list):
-        return [_move_strings(item, moved, counts, top) for item in document]
+        return [_move_strings(item, moved, counts, top, pointers, pointer + "/" + str(index))
+                for index, item in enumerate(document)]
     destination = moved(document)
     if destination is None:
         return document
     counts[top] = counts.get(top, 0) + 1
+    if pointers is not None:
+        pointers.append(pointer)
     return destination
 
 
@@ -935,7 +990,8 @@ def _stage_pending_evaluations(run: Path, overlay: Path) -> dict:
     other field are the original's.
     """
     from multivac_rsi.evaluation_backend import evaluation_state_digest, evaluation_state_matches_digest
-    original = json.loads(Path(run).joinpath(*GATE_STATE_PATH).read_text(encoding="utf-8"))
+    # The staged copy, whose bytes admission digested -- not the run's file again.
+    original = json.loads(Path(overlay).joinpath(*GATE_STATE_PATH).read_text(encoding="utf-8"))
     moved = _moved_under(run, overlay)
     resealed = {}
     for key in PENDING_EVALUATION_KEYS:
@@ -954,13 +1010,23 @@ def _stage_pending_evaluations(run: Path, overlay: Path) -> dict:
                                      "an unobserved evaluation's state does not match its own digest "
                                      "in the run, so it is not staged", path=str(state.relative_to(overlay)))
             before = document.pop("sha256")
-            counts = {}
-            _move_strings(document, moved, counts)
+            counts, pointers = {}, []
+            _move_strings(document, moved, counts, pointers=pointers)
+            touched = [pointer for pointer in pointers if pointer == "/target" or pointer.startswith("/target/")]
+            if touched:
+                # The target is the identity the receipt was measured under and
+                # is compared, by digest, when it is restored ("retained
+                # evaluation target differs"). A path in it naming the run would
+                # have to move, and moving it would change what was measured.
+                raise PostHocRefused("evaluation_target_names_the_run",
+                                     "an unobserved evaluation's target names the original run at %s; "
+                                     "moving it would change the identity the receipt was measured "
+                                     "under" % ", ".join(touched), evaluation=aid, pointers=touched)
             document["sha256"] = evaluation_state_digest(document)
             state.write_text(json.dumps(document, ensure_ascii=False, sort_keys=True) + "\n",
                              encoding="utf-8")
             resealed[aid] = {"sha256_original": before, "sha256_staged": document["sha256"],
-                             "moved": counts}
+                             "moved_pointers": pointers}
     return resealed
 
 
