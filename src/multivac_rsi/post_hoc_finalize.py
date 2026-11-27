@@ -105,6 +105,7 @@ REFUSALS = (
     "protocol_differs",
     "overlay_missing_input",
     "report_not_reconstructible",
+    "gate_state_changed",
 )
 
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -690,6 +691,16 @@ def stage(admission: Admission, overlay: Overlay) -> Overlay:
             destination.write_bytes(source.read_bytes())
         staged.append(destination)
     before = hashlib.sha256(overlay.path.joinpath(*GATE_STATE_PATH).read_bytes()).hexdigest()
+    if before != admission.gate_state_sha256:
+        # Admission read and digested the gate's state; this copied it, later.
+        # Everything downstream -- the attempts, the designation, the receipts --
+        # rests on that one document, so the copy has to be the bytes that were
+        # admitted, not whatever is there now.
+        raise PostHocRefused(
+            "gate_state_changed",
+            "the gate's state changed between admission and staging (admitted %s, copied %s); "
+            "admit the run again" % (admission.gate_state_sha256[:16], before[:16]),
+            admitted=admission.gate_state_sha256, copied=before)
     moved = _move_staged_paths(admission.run_dir, overlay.path)
     (overlay.path / "staged.json").write_text(json.dumps({
         "schema_version": PROVENANCE_SCHEMA,

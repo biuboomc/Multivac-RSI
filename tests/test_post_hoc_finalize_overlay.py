@@ -289,3 +289,17 @@ def test_the_ceiling_tightens_a_budget_the_run_already_overrode(tmp_path):
     budget = json.loads(overlay.launch.read_text(encoding="utf-8"))[
         "task_setup"]["options"]["overrides"]["budget"]
     assert budget == {"max_gpu_per_lease": 0, "wall_s": 999}
+
+
+def test_a_gate_state_that_changed_after_admission_is_not_staged(tmp_path):
+    """Admission digests the state; staging copies it later. They must be the same bytes."""
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    state = run / "heval" / "broker_state.json"
+    state.write_text(state.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.stage(admission, overlay)
+    assert caught.value.reason == "gate_state_changed"
+    assert caught.value.detail["admitted"] == admission.gate_state_sha256
+    assert not (overlay.path / "staged.json").exists()
