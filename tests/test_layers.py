@@ -2761,7 +2761,7 @@ def test_an_option_the_projection_does_not_whitelist_is_withheld_and_said_to_be(
                                    "endpoint": "{site:driver_endpoint}",
                                    "url": "https://gateway.example/v1",
                                    "host": "gateway.internal.example",
-                                   "addr": "10.1.2.3"}},
+                                   "addr": "10.0.0.5"}},
         "note": "harmless"})])
     projected, withheld = project_structure(dirty)
     options = projected["positions"]["observe->change"][0]["options"]
