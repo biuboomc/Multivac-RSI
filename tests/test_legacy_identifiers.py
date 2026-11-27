@@ -46,6 +46,12 @@ TABLE_FILE = "src/multivac_rsi/legacy_identifiers.py"
 #: A schema identifier introduced after the rename has no old spelling. Name it
 #: here when you add one, so that the table stays exactly "what existed then".
 NEW_SINCE_RENAME: frozenset = frozenset({
+    # The provenance of a finalize performed after the run ended, and the one
+    # file that points the finished run at it (post_hoc_finalize), 2026-11-27.
+    # New since the rename for the same reason finish_request.v1 is: there is no
+    # pre-rename spelling of it, and an entry in the table would assert a
+    # provenance that never existed.
+    "multivac_rsi.post_hoc_finalize.v1",
     # The receipt of the live chunks a worker writes during a session (runner.live_stream), 2026-11-22.
     "multivac_rsi.live_stream.v1",
     # What a synchronous evaluator's own failure left behind, beside the
@@ -168,7 +174,7 @@ LIVE = {
     "src/multivac_rsi/live_pull.py": 1,
 }
 #: How many comparisons of a stored schema identifier go through ``current``.
-THROUGH_CURRENT = 51
+THROUGH_CURRENT = 52
 
 
 #: ==, !=, in, not in. (Spelled this way because the leak check reads an

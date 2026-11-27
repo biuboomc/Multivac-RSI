@@ -101,6 +101,7 @@ REFUSALS = (
     "no_final_protocol",
     "finalize_already_recorded",
     "protocol_differs",
+    "overlay_missing_input",
 )
 
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -349,6 +350,10 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
     if acceptance.get("selection") is not None:
         raise PostHocRefused("finalize_already_recorded",
                              "this run already recorded a selection")
+    if run.joinpath(*POINTER_PATH).exists():
+        raise PostHocRefused("finalize_already_recorded",
+                             "this run already records a post-hoc finalize",
+                             pointer=str(run.joinpath(*POINTER_PATH)))
 
     # -- the run named its authority, for provenance ----------------------
     authority, _ = _read_json(run / "control" / "authority.json", "protocol_differs",
@@ -368,5 +373,178 @@ def admit(run_dir, *, budget: PostHocBudget) -> Admission:
         authority=dict(authority), ownership=dict(ownership))
 
 
-__all__ = ["Admission", "FINAL_RECEIPT_ROOT", "PostHocBudget", "PostHocRefused",
-           "REFUSALS", "admit", "receipt_labels"]
+
+# --------------------------------------------------------------- the overlay
+
+#: What this path's two documents are. New since the rename, so it has no old
+#: spelling: it is listed in ``NEW_SINCE_RENAME`` in
+#: ``tests/test_legacy_identifiers.py`` rather than in the table.
+PROVENANCE_SCHEMA = "multivac_rsi.post_hoc_finalize.v1"
+
+#: Where the overlays live, under the original run.
+OVERLAY_ROOT = ("control", "finalize_after_the_fact")
+
+#: The one file a post-hoc finalize adds to the original run directory. Its
+#: presence is also what makes a second ask a refusal.
+POINTER_PATH = ("control", "finalized_after_the_fact.json")
+
+#: What the online code reads out of a run directory, and therefore what the
+#: overlay has to hold before it is handed one. This list is not a guess: it
+#: grows by running the thing and being refused, which is why a path that is
+#: missing is :data:`REFUSALS`'s ``overlay_missing_input`` and never a read of
+#: the original directory. A silent fall-back is how a selection would reach
+#: the real gate state -- ``designate_unselected`` writes
+#: ``candidate_selection.json`` *and* rewrites ``broker_state.json``, so the
+#: copy is the whole point.
+OVERLAY_INPUTS = (
+    ("heval", "broker_state.json"),
+    ("control", "run_config.json"),
+)
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """A run directory of its own, inside the run it finalizes.
+
+    The post-hoc Host is given :attr:`run_dir`, so everything the online code
+    resolves against a run directory -- its trajectory journal, the final
+    protocol's receipts, promotion, the result it writes -- lands here instead
+    of in the finished run. Nothing has to be intercepted path by path, which
+    is why this is an overlay and not a set of patches.
+    """
+
+    path: Path
+    run_dir: Path
+    provenance: Path
+    inputs: tuple[Path, ...]
+
+
+def _platform_identity() -> dict:
+    """Which code is performing this finalize, for provenance.
+
+    A post-hoc finalize is *expected* to run on newer code than the run did --
+    that is the point when the fix the run needed landed afterwards -- so the
+    record has to say which code it was. On this deployment a run executes from
+    a ``platform-snapshot-<sha>`` tree, and that sha is the identity; off it,
+    the version and the source root are what there is.
+    """
+    from multivac_rsi import __version__
+    root = Path(__file__).resolve().parent
+    sha = None
+    for part in root.parts:
+        if part.startswith("platform-snapshot-"):
+            sha = part[len("platform-snapshot-"):]
+            break
+    return {"version": __version__, "source_root": str(root), "code_sha256": sha}
+
+
+def _stamp_now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
+    """Build the overlay this finalize will write into, and its provenance.
+
+    Copies every input in :data:`OVERLAY_INPUTS` and rewrites the copied
+    configuration's ``run_dir`` to the overlay, so the online code that reads
+    it writes here. Refuses rather than prepare a half-overlay.
+    """
+    run = admission.run_dir
+    pointer = run.joinpath(*POINTER_PATH)
+    if pointer.exists():
+        raise PostHocRefused("finalize_already_recorded",
+                             "this run already records a post-hoc finalize",
+                             pointer=str(pointer))
+    overlay = run.joinpath(*OVERLAY_ROOT) / (stamp or _stamp_now())
+    try:
+        overlay.mkdir(parents=True)
+    except FileExistsError:
+        raise PostHocRefused(
+            "finalize_already_recorded",
+            "an overlay for this moment is already here (%s); a second one would measure "
+            "the same protocol twice" % overlay.name, overlay=str(overlay)) from None
+    copied = []
+    for relative in OVERLAY_INPUTS:
+        source = run.joinpath(*relative)
+        if not source.is_file():
+            raise PostHocRefused(
+                "overlay_missing_input",
+                "the overlay cannot hold %s, and this path does not read the original run "
+                "instead" % "/".join(relative), path="/".join(relative))
+        destination = overlay.joinpath(*relative)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(source.read_bytes())
+        copied.append(destination)
+    configuration = overlay / "control" / "run_config.json"
+    document = json.loads(configuration.read_text(encoding="utf-8"))
+    document["run_dir"] = str(overlay)
+    configuration.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n",
+                             encoding="utf-8")
+    provenance = overlay / "provenance.json"
+    provenance.write_text(json.dumps({
+        "schema_version": PROVENANCE_SCHEMA,
+        "prepared_at": stamp or overlay.name,
+        "run_dir": str(run),
+        "overlay": str(overlay),
+        # The ending this finalize is performed against, reconstructed from the
+        # run's own record rather than assumed.
+        "original": {"ended": True, "ok": admission.verdict.get("ok"),
+                     "stop": admission.verdict.get("stop"),
+                     "agent_stop": admission.verdict.get("agent_stop"),
+                     "failure_stage": admission.verdict.get("failure_stage"),
+                     "loop_stopped": admission.loop_stopped},
+        "gate": {"attempts": admission.gate_attempts,
+                 "attempt_floor": admission.attempt_floor,
+                 "state_sha256": admission.gate_state_sha256,
+                 "selected_attempt_id": None},
+        "authority_sha256": admission.authority.get("sha256"),
+        "labels": list(admission.labels),
+        "budget": {"evaluations": admission.budget.evaluations,
+                   "wall_s": admission.budget.wall_s,
+                   "card_hours": admission.budget.card_hours,
+                   # Whose money this is. The original run's budget is spent and
+                   # accounts for the attempts; this is an operator's new charge.
+                   "spent_by": "post_hoc_finalize",
+                   "charged_to_the_original_run": False},
+        "platform": _platform_identity(),
+        "ownership": admission.ownership.get("reason"),
+    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return Overlay(path=overlay, run_dir=overlay, provenance=provenance,
+                   inputs=tuple(copied))
+
+
+def record(admission: Admission, overlay: Overlay, report) -> Path:
+    """Add the one file the original run gets: where the finalize went, and what it said.
+
+    Written with ``open("x")``: a second record is a refusal, not an
+    overwrite, for the same reason promotion is written that way.
+    """
+    run = admission.run_dir
+    pointer = run.joinpath(*POINTER_PATH)
+    finalization = (report or {}).get("task_finalization") or {}
+    document = {
+        "schema_version": PROVENANCE_SCHEMA,
+        "overlay": str(overlay.path),
+        "provenance": str(overlay.provenance),
+        "ok": bool((report or {}).get("ok")),
+        "selected_attempt_id": finalization.get("selected_attempt_id"),
+        "held_out": (report or {}).get("held_out"),
+        "labels": list(admission.labels),
+        "gate_attempts": admission.gate_attempts,
+        "platform": _platform_identity(),
+    }
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with pointer.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    except FileExistsError:
+        raise PostHocRefused("finalize_already_recorded",
+                             "this run already records a post-hoc finalize",
+                             pointer=str(pointer)) from None
+    return pointer
+
+__all__ = ["Admission", "FINAL_RECEIPT_ROOT", "GATE_STATE_PATH", "OVERLAY_INPUTS",
+           "OVERLAY_ROOT", "Overlay", "POINTER_PATH", "PROMOTION_PATH", "PROVENANCE_SCHEMA",
+           "PostHocBudget", "PostHocRefused", "REFUSALS", "admit", "prepare", "receipt_labels",
+           "record"]

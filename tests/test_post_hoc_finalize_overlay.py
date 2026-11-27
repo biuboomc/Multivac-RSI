@@ -1,0 +1,177 @@
+"""Where a post-hoc finalize writes: an overlay, and one pointer into the run.
+
+The run directory this reads is finished evidence. It holds the attempts that
+were billed, the receipts that were validated, the ledger they were charged
+against and the trajectory that records all of it, and a finalize performed
+after the fact must not be able to rewrite any of that -- not by overwriting a
+file and not by appending a row. So the post-hoc Host is given a *different*
+run directory: an overlay under the original run, with the inputs the online
+code reads copied into it. The online code then writes its journal, its
+receipts, its promotion and its result where it always does, relative to the
+run directory it was given, and every one of those lands in the overlay.
+
+What the original run gets is one file that did not exist before,
+``control/finalized_after_the_fact.json``, pointing at the overlay. The tests
+below pin exactly that: after preparing an overlay and recording a result, the
+only new paths in the run are the overlay and that pointer, and the four
+documents that carry the run's own evidence have the same sha256 they had
+before.
+
+An input the overlay does not hold is a named refusal, never a read of the
+original directory. That is the difference between an overlay and a
+half-overlay: a path that silently falls back would let the online code open
+the original gate state and write its selection into it.
+"""
+import hashlib
+import json
+
+import pytest
+
+from multivac_rsi import post_hoc_finalize as post_hoc
+from test_post_hoc_finalize_admission import authorized, write_run
+
+EVIDENCE = ("control/result.json", "heval/broker_state.json", "loop/summary.json",
+            "control/run_config.json")
+
+
+def sha256_of(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def paths_of(root):
+    return {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()}
+
+
+def test_the_overlay_is_a_run_directory_of_its_own_inside_the_run(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="20261127T040000Z")
+    assert overlay.path == run.joinpath(*post_hoc.OVERLAY_ROOT) / "20261127T040000Z"
+    assert overlay.run_dir == overlay.path
+    assert overlay.path.is_dir()
+
+
+def test_the_overlay_holds_every_input_the_online_code_reads(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
+    for relative in post_hoc.OVERLAY_INPUTS:
+        assert (overlay.path.joinpath(*relative)).is_file(), relative
+    # The gate's state is a copy, byte for byte: the selection the finalize
+    # designates rewrites the copy and never the run's own.
+    assert sha256_of(overlay.path.joinpath(*post_hoc.GATE_STATE_PATH)) == sha256_of(
+        run.joinpath(*post_hoc.GATE_STATE_PATH))
+
+
+def test_the_copied_configuration_points_at_the_overlay(tmp_path):
+    """Whatever the online code resolves against ``run_dir`` lands in the overlay."""
+    run = write_run(tmp_path / "acc11o")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
+    copied = json.loads((overlay.path / "control" / "run_config.json").read_text(encoding="utf-8"))
+    assert copied["run_dir"] == str(overlay.path)
+    original = json.loads((run / "control" / "run_config.json").read_text(encoding="utf-8"))
+    assert original["run_dir"] == str(run)
+
+
+def test_an_input_the_overlay_cannot_hold_is_a_named_refusal(tmp_path, monkeypatch):
+    """Never a silent read of the original: that is how a selection reaches real evidence."""
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    monkeypatch.setattr(post_hoc, "OVERLAY_INPUTS",
+                        post_hoc.OVERLAY_INPUTS + (("heval", "heldout_fingerprints.json"),))
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.prepare(admission, stamp="s1")
+    assert caught.value.reason == "overlay_missing_input"
+    assert caught.value.detail["path"] == "heval/heldout_fingerprints.json"
+
+
+def test_the_provenance_says_what_was_read_and_what_was_authorized(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="20261127T040000Z")
+    document = json.loads(overlay.provenance.read_text(encoding="utf-8"))
+    assert document["schema_version"] == post_hoc.PROVENANCE_SCHEMA
+    assert document["run_dir"] == str(run) and document["overlay"] == str(overlay.path)
+    assert document["prepared_at"] == "20261127T040000Z"
+    # The ending this finalize will be performed against, from the run's record.
+    assert document["original"] == {"ended": True, "stop": "staging_error",
+                                    "agent_stop": "not_started", "ok": False,
+                                    "failure_stage": "staging",
+                                    "loop_stopped": admission.loop_stopped}
+    assert document["gate"] == {"attempts": 30, "attempt_floor": 30,
+                                "state_sha256": admission.gate_state_sha256,
+                                "selected_attempt_id": None}
+    assert document["authority_sha256"] == "a" * 64
+    assert document["labels"] == list(admission.labels)
+    # The three bounds an operator put their name to, and that this is new money.
+    assert document["budget"] == {"evaluations": 2, "wall_s": 3600.0, "card_hours": 0.0,
+                                  "spent_by": "post_hoc_finalize",
+                                  "charged_to_the_original_run": False}
+    assert document["platform"]["code_sha256"] or document["platform"]["version"]
+
+
+def test_preparing_an_overlay_changes_nothing_else_in_the_run(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    before = {name: sha256_of(run / name) for name in EVIDENCE}
+    paths = paths_of(run)
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
+    assert {name: sha256_of(run / name) for name in EVIDENCE} == before
+    new = {path for path in paths_of(run) - paths
+           if not path.startswith(str(overlay.path.relative_to(run)))}
+    assert new == set()
+
+
+def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    before = {name: sha256_of(run / name) for name in EVIDENCE}
+    paths = paths_of(run)
+    pointer = post_hoc.record(admission, overlay, {
+        "ok": True, "task_finalization": {"ok": True, "selected_attempt_id": "att-0007"},
+        "held_out": {"metric": "quality", "value": 0.83}})
+    assert pointer == run.joinpath(*post_hoc.POINTER_PATH)
+    assert {name: sha256_of(run / name) for name in EVIDENCE} == before
+    new = {path for path in paths_of(run) - paths
+           if not path.startswith(str(overlay.path.relative_to(run)))}
+    assert new == {str(pointer.relative_to(run))}
+    document = json.loads(pointer.read_text(encoding="utf-8"))
+    assert document["schema_version"] == post_hoc.PROVENANCE_SCHEMA
+    assert document["overlay"] == str(overlay.path)
+    assert document["selected_attempt_id"] == "att-0007"
+    assert document["held_out"] == {"metric": "quality", "value": 0.83}
+    assert document["ok"] is True
+
+
+def test_a_second_ask_is_refused_once_the_pointer_is_there(tmp_path):
+    """Idempotence: the run's own record says a post-hoc finalize happened."""
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    post_hoc.record(admission, post_hoc.prepare(admission, stamp="s1"), {"ok": True})
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.admit(run, budget=authorized())
+    assert caught.value.reason == "finalize_already_recorded"
+    assert "post-hoc" in str(caught.value)
+
+
+def test_the_pointer_is_never_overwritten(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    overlay = post_hoc.prepare(admission, stamp="s1")
+    post_hoc.record(admission, overlay, {"ok": True})
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.record(admission, overlay, {"ok": False})
+    assert caught.value.reason == "finalize_already_recorded"
+
+
+def test_two_overlays_cannot_share_a_stamp(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    admission = post_hoc.admit(run, budget=authorized())
+    post_hoc.prepare(admission, stamp="s1")
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.prepare(admission, stamp="s1")
+    assert caught.value.reason == "finalize_already_recorded"
+
+
+def test_the_stamp_defaults_to_the_time_in_utc(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()))
+    assert overlay.path.name.endswith("Z") and len(overlay.path.name) == 16
