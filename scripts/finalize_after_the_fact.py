@@ -42,7 +42,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--budget-wall-s", type=float, metavar="S",
                     help="wall seconds it may hold its lease for (no default)")
     ap.add_argument("--budget-card-hours", type=float, metavar="H",
-                    help="card-hours it may spend; 0 for a 0-card finalize (no default)")
+                    help="must be 0: a post-hoc finalize is held to 0 cards per lease, "
+                         "which the gateway enforces; a positive number is refused (no default)")
     ap.add_argument("--stamp", metavar="NAME", default=None,
                     help="name the overlay directory instead of taking the time")
     ap.add_argument("--this-run-only", action="store_true",

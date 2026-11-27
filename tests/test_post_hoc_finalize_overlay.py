@@ -263,3 +263,29 @@ def test_without_a_stamp_the_overlay_name_is_shown_as_a_placeholder(tmp_path):
     answer = post_hoc.finalize_after_the_fact(run, budget=authorized(), dry_run=True)
     assert answer["overlay"].endswith("/<stamp>")
     assert str(run.joinpath(*post_hoc.OVERLAY_ROOT)) in answer["overlay"]
+
+
+def test_the_overlay_carries_the_0_card_ceiling_the_gateway_enforces(tmp_path):
+    """`card_hours = 0` is enforced through the run's own budget, not recorded beside it."""
+    run = write_run(tmp_path / "acc11o")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
+    launch = json.loads(overlay.launch.read_text(encoding="utf-8"))
+    assert launch["task_setup"]["options"]["overrides"]["budget"]["max_gpu_per_lease"] == 0
+    provenance = json.loads(overlay.provenance.read_text(encoding="utf-8"))
+    assert provenance["budget_ceiling_written"] == {"max_gpu_per_lease": 0}
+    # And only the overlay's copy: the run's own configuration is untouched.
+    original = json.loads((run / "control/run_config.json").read_text(encoding="utf-8"))
+    assert "budget" not in original["task_setup"]["options"].get("overrides", {})
+
+
+def test_the_ceiling_tightens_a_budget_the_run_already_overrode(tmp_path):
+    run = write_run(tmp_path / "acc11o")
+    config = run / "control/run_config.json"
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["task_setup"]["options"]["overrides"] = {"budget": {"max_gpu_per_lease": 2,
+                                                                 "wall_s": 999}}
+    config.write_text(json.dumps(document), encoding="utf-8")
+    overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()), stamp="s1")
+    budget = json.loads(overlay.launch.read_text(encoding="utf-8"))[
+        "task_setup"]["options"]["overrides"]["budget"]
+    assert budget == {"max_gpu_per_lease": 0, "wall_s": 999}

@@ -158,3 +158,37 @@ def test_the_binder_refuses_a_workspace_that_is_not_this_run_s(tmp_path, plugin)
     finally:
         host.close()
         setup.close(host)
+
+
+def test_the_real_task_setup_applies_the_ceiling_to_the_package_the_gateway_reads(tmp_path, plugin):
+    """`prepare` writes ``overrides.budget.max_gpu_per_lease = 0``; the real setup must take it.
+
+    It is a tightening, so `_tighten_only_budget` accepts it, and it lands in
+    the package budget the gateway reads its ceilings from.
+    """
+    config, package = _package(tmp_path)
+    options = options_for(tmp_path)
+    options["overrides"] = {**options.get("overrides", {}), "budget": dict(post_hoc.CARD_CEILING)}
+    setup = ConfiguredTaskSetup(**options)
+    assert setup.prepare_package(package).task_spec.budget.max_gpu_per_lease == 0
+
+
+def test_a_gateway_held_to_0_cards_per_lease_refuses_one_by_name(tmp_path):
+    """The other half, at 0 specifically (the gateway's own test pins 1).
+
+    The role table here allows cards, so what refuses is the budget ceiling
+    and not a role's own limit -- for a weights run's evaluation that is the
+    path that would be taken, before anything is placed.
+    """
+    from multivac_rsi.compute.lease import LeaseRejected, Role
+    from test_resource_limits import _host, _spec
+    host = _host(tmp_path, max_gpu_per_lease=0, max_concurrent_gpus=8)
+    try:
+        with pytest.raises(LeaseRejected) as caught:
+            host.agent_context().compute.request(_spec(Role.TRAIN, gpu=1))
+        assert caught.value.code == "resource_limit"
+        assert "max_gpu_per_lease=0" in caught.value.reason
+        released = host.agent_context().compute.request(_spec(Role.ENV, gpu=0))
+        host.agent_context().compute.release(released)
+    finally:
+        host.close()

@@ -447,3 +447,12 @@ def test_a_run_that_may_not_be_finalized_says_so_rather_than_naming_the_budget(t
     with pytest.raises(post_hoc.PostHocRefused) as caught:
         post_hoc.admit(run, budget=authorized())
     assert caught.value.reason == "finalize_already_recorded"
+
+
+@pytest.mark.parametrize("cards", [0.5, 1.0, 8.0])
+def test_card_hours_above_zero_is_refused_because_nothing_could_hold_it(cards):
+    """The card bound is a per-lease ceiling of 0; it cannot say "this many"."""
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.PostHocBudget.authorized(evaluations=2, wall_s=600.0, card_hours=cards)
+    assert caught.value.reason == "post_hoc_budget_not_authorized"
+    assert "0 cards" in str(caught.value)

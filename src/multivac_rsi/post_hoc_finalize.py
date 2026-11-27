@@ -159,6 +159,17 @@ class PostHocBudget:
         if float(wall_s) <= 0.0:
             raise PostHocRefused("post_hoc_budget_not_authorized",
                                  "the wall_s bound must be greater than zero")
+        if float(card_hours) != 0.0:
+            # Not a preference: the one card bound this path can enforce is a
+            # per-lease ceiling of 0 (written into the overlay's budget, refused
+            # by the gateway at request time), and a ceiling says "none" or
+            # "some", never "this many card-hours". Accepting a positive number
+            # would be accepting a bound nothing compares against.
+            raise PostHocRefused(
+                "post_hoc_budget_not_authorized",
+                "a post-hoc finalize is held to 0 cards and can be held to nothing in between: "
+                "card-hours must be 0 (a finalize whose evaluation needs a card is not one this "
+                "path performs)", card_hours=card_hours)
         return cls(evaluations=int(evaluations), wall_s=float(wall_s),
                    card_hours=float(card_hours))
 
@@ -438,6 +449,9 @@ POINTER_PATH = ("control", "finalized_after_the_fact.json")
 #: overlay holding only ``launch.json`` returns True. Naming it this way is how
 #: this path *satisfies* that refusal instead of being excused from it.
 LAUNCH_FILE = "launch.json"
+#: What a post-hoc finalize writes into the overlay's ``overrides.budget``: the
+#: one card bound the gateway enforces (`compute.gateway._enforce_resource_limits`).
+CARD_CEILING = {"max_gpu_per_lease": 0}
 
 #: What is copied into the overlay only *after* the launch check has passed,
 #: because the check requires the overlay to hold nothing but
@@ -557,6 +571,14 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
                              path="control/run_config.json")
     document = json.loads(source.read_text(encoding="utf-8"))
     document["run_dir"] = str(overlay)
+    # The card bound, enforced rather than recorded: the overlay's budget may
+    # only tighten the run's, and a per-lease GPU ceiling of 0 makes the
+    # gateway refuse, at request time and by name, any lease that asks for a
+    # card -- the evaluation plugin's as well as this path's own. That is what
+    # `card_hours = 0` means here; see `PostHocBudget.authorized`.
+    options = document.setdefault("task_setup", {}).setdefault("options", {})
+    overrides = options.setdefault("overrides", {})
+    overrides.setdefault("budget", {}).update(CARD_CEILING)
     launch = overlay / LAUNCH_FILE
     launch.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     provenance.write_text(json.dumps({
@@ -565,6 +587,7 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
         "run_dir": str(run),
         "overlay": str(overlay),
         "launch": str(launch),
+        "budget_ceiling_written": dict(CARD_CEILING),
         # The ending this finalize is performed against, reconstructed from the
         # run's own record rather than assumed.
         "original": {"ended": True, "ok": admission.verdict.get("ok"),
