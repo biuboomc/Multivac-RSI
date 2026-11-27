@@ -568,11 +568,113 @@ def _stamp_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def launch_document(admission: Admission, overlay: Path) -> dict:
-    """The configuration the overlay is launched with: the run's own, run_dir moved.
+#: Values in a run's recorded configuration that name the original run, the
+#: layer stack it belongs to, or host scratch, and that the overlay keeps on
+#: purpose. Each has its reason; everything else that names one of those places
+#: is rewritten to the overlay (:func:`_rewrite_to_overlay`) or, if it is not
+#: under the run, refused by :func:`launch_check`. The table this comes from is
+#: §十 of the design note.
+KEPT_REFERENCES = {
+    "/child_control": "the parent link is never opened by a finalize "
+                      "(run_config.parent_link_to_start); the section still marks the budget "
+                      "as the parent's carve, which is what the run was recorded with",
+    "/agent/harness_profile": "a read-only input RunConfig.check validates; a finalize installs "
+                              "no harness and writes nothing there",
+}
+
+
+def kept_reference(pointer: str) -> str | None:
+    """The :data:`KEPT_REFERENCES` key a JSON pointer falls under, or None."""
+    for key in KEPT_REFERENCES:
+        if pointer == key or pointer.startswith(key + "/"):
+            return key
+    return None
+
+
+def _stack_root(run: Path) -> Path:
+    """The top of the layer stack a lower run (``<upper>/children/<id>/run``) belongs to."""
+    if run.name == "run" and run.parent.parent.name == "children":
+        return _stack_root(run.parent.parent.parent)
+    return run
+
+
+def _strings(value, pointer=""):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings(item, pointer + "/" + str(key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _strings(item, pointer + "/" + str(index))
+    elif isinstance(value, str):
+        yield pointer, value
+
+
+def _under(value: str, root: Path) -> bool:
+    return value == str(root) or value.startswith(str(root) + "/")
+
+
+def original_run_references(document, run: Path) -> list[tuple[str, str]]:
+    """Every value naming the original run, its layer stack, or host scratch.
+
+    Returned as ``(json_pointer, kind)`` with kind ``run``, ``stack``,
+    ``parent_scratch`` or ``host_scratch``. The overlay itself and ``/run_dir`` are not references:
+    they are where this finalize writes.
+    """
+    overlay_root = run.joinpath(*OVERLAY_ROOT)
+    stack = _stack_root(run)
+    found = []
+    for pointer, value in _strings(document):
+        if pointer == "/run_dir" or _under(value, overlay_root):
+            continue
+        if pointer == "/child_control/socket":
+            # The parent's host scratch by definition, wherever the parent put it
+            # (`ChildRunService` makes the folder; #12's was under /var/tmp).
+            found.append((pointer, "parent_scratch"))
+        elif _under(value, run):
+            found.append((pointer, "run"))
+        elif stack != run and _under(value, stack):
+            found.append((pointer, "stack"))
+        elif value.startswith(("/var/tmp/", "/tmp/")):
+            found.append((pointer, "host_scratch"))
+    return found
+
+
+def _rewrite_to_overlay(document, run: Path, overlay: Path) -> list[str]:
+    """Move every value under the original run to the same place under the overlay.
+
+    These are what a configuration writes as ``{run_dir}/...`` -- the lease
+    mount roots and transfer roots of the rjob backend, for the run's own
+    compute and the evaluator's -- expanded to the original run when it was
+    launched. ``{run_dir}`` means the run directory of the launch, and the
+    launch is now the overlay. Left alone, #12's third finalize bound its lease
+    workspace in the original run (``resolve_submission_workspace``: "must be a
+    separate direct run child") and left an empty lease folder there.
+    """
+    moved = []
+    overlay_root = run.joinpath(*OVERLAY_ROOT)
+
+    def visit(value, pointer):
+        if isinstance(value, dict):
+            for key in list(value):
+                value[key] = visit(value[key], pointer + "/" + str(key))
+            return value
+        if isinstance(value, list):
+            return [visit(item, pointer + "/" + str(index)) for index, item in enumerate(value)]
+        if (isinstance(value, str) and pointer != "/run_dir" and _under(value, run)
+                and not _under(value, overlay_root) and kept_reference(pointer) is None):
+            moved.append(pointer)
+            return str(overlay) + value[len(str(run)):]
+        return value
+    visit(document, "")
+    return moved
+
+
+def launch_document(admission: Admission, overlay: Path, *, rewritten: list | None = None) -> dict:
+    """The configuration the overlay is launched with: the run's own, moved to the overlay.
 
     One function for :func:`prepare`, which writes it, and :func:`launch_check`,
-    which checks it without writing anything in the run.
+    which checks it without writing anything in the run. ``rewritten``, when
+    given, receives the JSON pointers of the values moved to the overlay.
     """
     source = admission.run_dir / "control" / "run_config.json"
     if not source.is_file():
@@ -582,6 +684,9 @@ def launch_document(admission: Admission, overlay: Path) -> dict:
                              path="control/run_config.json")
     document = json.loads(source.read_text(encoding="utf-8"))
     document["run_dir"] = str(overlay)
+    moved = _rewrite_to_overlay(document, admission.run_dir, overlay)
+    if rewritten is not None:
+        rewritten.extend(moved)
     # The card bound, enforced rather than recorded: the overlay's budget may
     # only tighten the run's, and a per-lease GPU ceiling of 0 makes the
     # gateway refuse, at request time and by name, any lease that asks for a
@@ -590,9 +695,10 @@ def launch_document(admission: Admission, overlay: Path) -> dict:
     options = document.setdefault("task_setup", {}).setdefault("options", {})
     overrides = options.setdefault("overrides", {})
     overrides.setdefault("budget", {}).update(CARD_CEILING)
-    # `child_control` is kept. A post-hoc finalize opens no link to the parent
-    # (`run_config.parent_link_to_start`), but the section still says this run's
-    # budget is its parent's carve, which is what it was recorded with.
+    # `child_control` is kept (KEPT_REFERENCES): a post-hoc finalize opens no
+    # link to the parent. What bounds this finalize is not the parent's budget --
+    # there is no parent to charge -- but its own authorization: evaluations at
+    # most the labels', 0 cards per lease, and the agent lease's wall.
     return document
 
 
@@ -625,7 +731,15 @@ def launch_check(admission: Admission, overlay: Path) -> dict:
     """
     import tempfile
     from multivac_rsi import run_config
-    document = launch_document(admission, overlay)
+    rewritten = []
+    document = launch_document(admission, overlay, rewritten=rewritten)
+    references = original_run_references(document, admission.run_dir)
+    left = [pointer for pointer, _kind in references if kept_reference(pointer) is None]
+    if left:
+        raise PostHocRefused("launch_would_not_start",
+                             "the configuration this finalize launches with still names the "
+                             "original run, its layer stack or host scratch at %s" % ", ".join(left),
+                             references=left)
     with tempfile.TemporaryDirectory(prefix="post-hoc-launch-") as scratch:
         path = Path(scratch) / LAUNCH_FILE
         path.write_text(json.dumps(document), encoding="utf-8")
@@ -647,6 +761,8 @@ def launch_check(admission: Admission, overlay: Path) -> dict:
     return {"config_checked": True,
             "parent_link": dict(link) if link else None,
             "recorded_child_control": recorded.get("child_id"),
+            "rewritten_to_overlay": rewritten,
+            "kept_references": [pointer for pointer, _kind in references],
             "not_exercised": list(LAUNCH_CHECK_NOT_EXERCISED)}
 
 
@@ -692,7 +808,8 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
                 "finalize_already_recorded",
                 "an overlay for this moment is already here (%s); a second one would measure "
                 "the same protocol twice" % overlay.name, overlay=str(overlay)) from None
-        document = launch_document(admission, overlay)
+        rewritten = []
+        document = launch_document(admission, overlay, rewritten=rewritten)
         launch = overlay / LAUNCH_FILE
         launch.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         made.append(launch)
@@ -704,6 +821,7 @@ def prepare(admission: Admission, *, stamp: str | None = None) -> Overlay:
             "overlay": str(overlay),
             "launch": str(launch),
             "budget_ceiling_written": dict(CARD_CEILING),
+            "rewritten_to_overlay": rewritten,
             # The ending this finalize is performed against, reconstructed from the
             # run's own record rather than assumed.
             "original": {"ended": True, "ok": admission.verdict.get("ok"),

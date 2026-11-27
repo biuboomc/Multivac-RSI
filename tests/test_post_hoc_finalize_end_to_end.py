@@ -47,7 +47,13 @@ class PostHocLoopSetup(_NotRebindable):
         super().__init__()
 
     def bind_worker_for_finalize(self, host, package, compute, lease):
-        self.workspace = Path(compute.host_mount_path(lease))
+        # The real binder's first step, not a stand-in for it: the workspace
+        # must be a direct child of the run directory that binds it. Without
+        # this the stand-in bound the gate in the *original* run's workspace,
+        # and #12's real finalize found out what that means
+        # (`ConfiguredTaskSetup.bind_worker_for_finalize`).
+        from multivac_rsi.task_setups.submission_workspace import resolve_submission_workspace
+        self.workspace, _public = resolve_submission_workspace(host, compute, lease)
         host.bind_eval_session(broker=EvalBroker.open_from_package(
             package, workroot=self.workspace, run_dir=host.run_dir / "heval",
             journal=host.trajectory_journal(), resume=True))
@@ -310,3 +316,70 @@ def test_the_dry_run_refuses_a_launch_that_would_open_a_gone_link(tmp_path, monk
     assert caught.value.reason == "launch_would_not_start"
     assert str(folder) in str(caught.value)
     assert not config.run_dir.joinpath(*post_hoc.POINTER_PATH).exists()
+
+
+# ---------------------------------------------------------------------------
+# The overlay names the overlay. #12's third real finalize bound its lease's
+# workspace in the original run: the recorded configuration's mount roots were
+# written as `{run_dir}/...`, expanded to the original run when it launched, and
+# copied into the overlay unchanged. The run's whole tree is compared here, not
+# six evidence files, because a lease folder appearing next to them is exactly
+# what the evidence list could not see.
+
+
+def tree_of(run_dir):
+    """Every path in the run, with a digest for files -- except what a finalize may add."""
+    allowed = (run_dir.joinpath(*post_hoc.POINTER_PATH), run_dir.joinpath(*post_hoc.OVERLAY_ROOT))
+    tree = {}
+    for path in sorted(run_dir.rglob("*")):
+        if path == allowed[0] or path == allowed[1] or allowed[1] in path.parents:
+            continue
+        tree[str(path.relative_to(run_dir))] = sha256_of(path) if path.is_file() else "dir"
+    return tree
+
+
+def test_the_finalize_adds_nothing_to_the_run_but_its_pointer_and_overlay(tmp_path, monkeypatch):
+    config, _made = abandoned(tmp_path, monkeypatch)
+    before = tree_of(config.run_dir)
+    post_hoc.finalize_after_the_fact(config.run_dir, budget=budget(), stamp="s1")
+    assert tree_of(config.run_dir) == before
+
+
+def test_the_recorded_mount_root_names_the_original_run_and_the_overlay_s_does_not(tmp_path, monkeypatch):
+    config, _made = abandoned(tmp_path, monkeypatch)
+    recorded = json.loads((config.run_dir / "control/run_config.json").read_text(encoding="utf-8"))
+    # The real shape: `{run_dir}/units` was expanded to the original run at launch.
+    assert recorded["compute"]["options"]["root"] == str(config.run_dir / "units")
+    found = post_hoc.original_run_references(recorded, config.run_dir)
+    assert "/compute/options/root" in [pointer for pointer, _kind in found]
+
+    admission = post_hoc.admit(config.run_dir, budget=budget())
+    overlay = config.run_dir.joinpath(*post_hoc.OVERLAY_ROOT) / "s1"
+    rewritten = []
+    document = post_hoc.launch_document(admission, overlay, rewritten=rewritten)
+    assert document["compute"]["options"]["root"] == str(overlay / "units")
+    assert "/compute/options/root" in rewritten
+    left = [pointer for pointer, _kind in post_hoc.original_run_references(document, config.run_dir)
+            if not post_hoc.kept_reference(pointer)]
+    assert left == []
+
+
+def test_the_launch_check_refuses_a_document_that_still_names_the_original_run(tmp_path, monkeypatch):
+    """Should a value naming the run ever be left behind, it is refused by its pointer."""
+    config, _made = abandoned(tmp_path, monkeypatch)
+    monkeypatch.setattr(post_hoc, "_rewrite_to_overlay", lambda document, run, overlay: [])
+    with pytest.raises(post_hoc.PostHocRefused) as caught:
+        post_hoc.finalize_after_the_fact(config.run_dir, budget=budget(), dry_run=True)
+    assert caught.value.reason == "launch_would_not_start"
+    assert "/compute/options/root" in caught.value.detail["references"]
+    assert not config.run_dir.joinpath(*post_hoc.POINTER_PATH).exists()
+
+
+def test_the_dry_run_names_what_it_kept_and_why(tmp_path, monkeypatch):
+    config, _made, _folder = abandoned_as_a_lower_run(tmp_path, monkeypatch)
+    answer = post_hoc.finalize_after_the_fact(config.run_dir, budget=budget(), dry_run=True)
+    kept = answer["launch_check"]["kept_references"]
+    # The socket is in the gone parent's scratch and is kept only because the
+    # link is never opened; it is named, with the reason.
+    assert any(pointer.startswith("/child_control") for pointer in kept)
+    assert all(post_hoc.KEPT_REFERENCES[post_hoc.kept_reference(pointer)] for pointer in kept)
