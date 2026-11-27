@@ -627,8 +627,8 @@ def _under(value: str, root: Path) -> bool:
 def original_run_references(document, run: Path) -> list[tuple[str, str]]:
     """Every value naming the original run, its layer stack, or host scratch.
 
-    Returned as ``(json_pointer, kind)`` with kind ``run``, ``stack``,
-    ``parent_scratch`` or ``host_scratch``. The overlay itself and ``/run_dir`` are not references:
+    Returned as ``(json_pointer, kind)`` with kind ``run``, ``stack`` or
+    ``parent_scratch``. The overlay itself and ``/run_dir`` are not references:
     they are where this finalize writes.
     """
     overlay_root = run.joinpath(*OVERLAY_ROOT)
@@ -645,8 +645,10 @@ def original_run_references(document, run: Path) -> list[tuple[str, str]]:
             found.append((pointer, "run"))
         elif stack != run and _under(value, stack):
             found.append((pointer, "stack"))
-        elif value.startswith(("/var/tmp/", "/tmp/")):
-            found.append((pointer, "host_scratch"))
+    # No rule on /tmp or /var/tmp by prefix: a package or a source may sit there
+    # legitimately (the suite's own fixtures do), and a prefix cannot tell the
+    # parent's scratch from an input. The parent's scratch is known by where it
+    # is recorded, which is the first rule above.
     return found
 
 
