@@ -1468,6 +1468,231 @@ def test_a_layer_below_is_not_refused_a_loop_for_having_no_stack(tmp_path):
     with pytest.raises(LayerError, match="runs only in a layer run with a stack below it"):
         only.commit_loop("a layer cycle for a configured loop", only.executed.to_dict())
 
+def _hand_down_activation(middle, every, *, round_=1, note="wake more often"):
+    """The whole path: L2 installs, L2 releases, L1 reads it at its lap.
+
+    ``apply_patch`` only leaves the record pending on the link. It becomes
+    ``boundary["loop"]`` when the layer above releases, and nothing stages it
+    until ``await_above`` reads it -- which is inside L1's lap, and is why what
+    arrives in round n is applied at n+1.
+    """
+    link = middle.host.layer_link
+    installed = link.apply_patch(_activation_patch(middle, every=every), note, author="L2")
+    link.release(round_, None)
+    read = middle.await_above(round_)
+    assert read["loop_version"] == installed["installed"], read
+    return installed
+
+
+def _activation_decision(coordinator, round_):
+    """Whether this layer's own cycle would activate at ``round_``.
+
+    Built from the structure the coordinator would walk, through the same
+    loader the operation uses, so this is the decision the layer makes and not
+    a reading of its options.
+    """
+    from multivac_rsi.loop_operations.layer import load_activation
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    options = dict(next(op for op in coordinator.executed.at(Position.OBSERVE_TO_CHANGE)
+                        if op.plugin == ACTIVATION).options)
+    return load_activation(options.get("activation")).active({"round": round_, "activations": ()})
+
+
+def test_the_layer_above_changes_the_round_the_layer_below_wakes_in(tmp_path):
+    """What 4b is for, asserted as a decision rather than as a record.
+
+    ``ScheduleActivation.active`` is ``round >= first_round and
+    (round - first_round) % every == 0``. L1 starts on ``every: 3``, so round 2
+    is not its round. L2 hands down ``every: 1`` and, once the boundary applies
+    it, round 2 **is** -- which is the lower layer's Agent waking up because the
+    layer above changed its cycle.
+
+    Before this commit the staged cycle reached the boundary and the boundary
+    recorded its version and dropped it, so every assertion below about round 2
+    was false while the version was already in the ledger.
+    """
+    # A schedule with a gap in it: round 2 is not L1's round, which is what
+    # makes the change the layer above hands down observable as a decision.
+    _base, layers = _wired_stack(tmp_path, settings={"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 3}},
+                   "max_turns_per_activation": 3, "activation_timeout_s": 30})
+    middle = layers[0]
+    # Control: the cycle it walks now does not wake at round 2, and does at 4.
+    assert _activation_decision(middle, 2) is False
+    assert _activation_decision(middle, 4) is True
+
+    _hand_down_activation(middle, every=1)
+    assert middle._apply_from_above(2) is True
+    assert _activation_decision(middle, 2) is True
+
+
+def test_a_cycle_handed_down_takes_effect_at_the_next_boundary_not_this_one(tmp_path):
+    """The one-round delay, asserted as itself.
+
+    ``layer.await_above`` is a registered operation of this layer's own cycle,
+    so the release is read inside the lap for round n by an operation of the
+    structure that lap is walking; a runner's structure cannot be swapped under
+    a lap in progress. So what arrives in round n is what round n+1 walks.
+    ``loop_host`` reads its boundary before its lap and applies in the same
+    round -- a layer cannot, and if that ever changes this assertion is where it
+    is said.
+    """
+    # A schedule with a gap in it: round 2 is not L1's round, which is what
+    # makes the change the layer above hands down observable as a decision.
+    _base, layers = _wired_stack(tmp_path, settings={"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 3}},
+                   "max_turns_per_activation": 3, "activation_timeout_s": 30})
+    middle = layers[0]
+    before = middle.executed
+    _hand_down_activation(middle, every=1)
+    # Staged, and nothing about the cycle this lap walks has moved.
+    assert (Path(middle.host.run_dir) / "loop" / "from_above.json").is_file()
+    assert middle.executed is before and _activation_decision(middle, 2) is False
+    middle._apply_from_above(2)
+    assert middle.executed is not before
+
+
+def test_a_staged_cycle_survives_a_restart_and_is_applied_once(tmp_path):
+    """Staged on disk, because the release is consumed when it is read.
+
+    ``LayerLink.release`` clears ``_pending_loop``, so a coordinator that held
+    the payload only in memory would lose, on a restart between the lap and the
+    next boundary, a cycle the layer above has already committed and recorded a
+    ledger version for. And the file has to be applied **once**: a restart
+    after the chain row was written must not write a second.
+    """
+    # A schedule with a gap in it: round 2 is not L1's round, which is what
+    # makes the change the layer above hands down observable as a decision.
+    _base, layers = _wired_stack(tmp_path, settings={"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 3}},
+                   "max_turns_per_activation": 3, "activation_timeout_s": 30})
+    middle = layers[0]
+    from multivac_rsi.loop_patch import digest
+
+    installed = _hand_down_activation(middle, every=1)
+
+    def applied_rows(coordinator):
+        """Chain rows carrying this commit's ledger version.
+
+        Not every row: ``open_structure_chain`` calls ``ensure_initial``, and a
+        revived coordinator's ``executed`` is the configured cycle compiled in
+        ``__init__`` rather than the chain head, so each revive below records a
+        ``compile`` row of its own. Which is itself a finding, recorded at the
+        end of this test.
+        """
+        return [row for row in coordinator.structure_chain.records()
+                if row.get("ledger_version") == installed["installed"]]
+
+    assert applied_rows(middle) == []
+
+    # The restart: a new coordinator over the same run directory and the same
+    # structure chain, with nothing carried over in memory.
+    revived = LayerCoordinator(
+        middle.host, structure=_declare(1, dict(middle.settings)), index=1,
+        service=middle.service, lower_harness=middle.lower_harness,
+        workspace=middle.workspace, profile=middle.profile, link=middle.host.layer_link,
+        poll_s=0.02, final_review=False)
+    revived.open_structure_chain()
+    assert revived._apply_from_above(2) is True
+    assert _activation_decision(revived, 2) is True
+    assert len(applied_rows(revived)) == 1
+    applied_version = applied_rows(revived)[0]["version"]
+
+    # The file is gone, and a second boundary applies nothing. The guard is not
+    # the file's absence alone: a payload left behind by a crash between the
+    # chain row and the unlink is dropped by its ledger version.
+    again = LayerCoordinator(
+        middle.host, structure=_declare(1, dict(middle.settings)), index=1,
+        service=middle.service, lower_harness=middle.lower_harness,
+        workspace=middle.workspace, profile=middle.profile, link=middle.host.layer_link,
+        poll_s=0.02, final_review=False)
+    again.open_structure_chain()
+    again._stage_from_above(2, {
+        **installed, "version": installed["installed"],
+        "loop": json.loads((Path(middle.host.run_dir) / "loop" / "structures"
+                            / (applied_version + ".json")).read_text())})
+    assert again._apply_from_above(3) is False
+    assert len(applied_rows(again)) == 1
+
+    # Measured here and not fixed here: a revived layer walks the cycle its
+    # configuration compiles, not the chain head, so the applied cycle itself
+    # does not survive a restart -- only the staged payload does. The same shape
+    # as a stack edit recompiling over an applied loop, and left with it to 4d.
+    assert _activation_decision(again, 2) is False
+    head = again.structure_chain.current()
+    assert head["version"] != applied_version and head["kind"] == "compile"
+    assert head["digest"] == digest(again.executed)
+
+
+def test_a_whole_cycle_is_checked_again_where_it_is_applied(tmp_path):
+    """A replacement carries no base digest, so the base can move under it.
+
+    ``LayerLink.apply_loop`` installs with ``check_base=False``: the structure
+    ``_install`` compared against is the one current when the layer above
+    committed, and by the boundary that applies it a second commit in the same
+    round or a stack edit may have moved it. A patch has the digest conflict
+    check to fall back on; a replacement has nothing, so the rule runs again
+    here -- against the base current now.
+
+    The arm stages a payload by hand because that is the state being tested: a
+    cycle that passed on arrival and does not pass now. The refusal has to
+    reach the layer that wrote it, which reads this run's
+    ``LayerLink.status()["refusals"]`` and never its journal.
+    """
+    _base, layers = _wired_stack(tmp_path)
+    middle = layers[0]
+    walking = middle.executed
+    stale = middle.executed.to_dict()
+    for op in stale["positions"]["observe"]:
+        if op.get("plugin") == "layer.observe_lower":
+            op["options"] = {"reach": "further"}
+    middle._stage_from_above(2, {"loop": stale, "kind": "replace", "author": "L2",
+                                 "version": "L2-lower-loop@v0007", "note": "stale by now",
+                                 "ops": []})
+    assert middle._apply_from_above(2) is False
+    assert middle.executed is walking
+    refusals = middle.host.layer_link.status()["refusals"]
+    assert refusals and refusals[-1]["error_type"] == "LayerStructureRefused"
+    assert "only in the options of" in refusals[-1]["text"]
+
+
+def test_the_layer_above_is_applied_before_the_operators_patch(tmp_path):
+    """One order for both hosts, and the reason is the stale patch.
+
+    ``loop_host`` states it: the layer's patches take effect at a boundary
+    before an operator's, each against what is current by then, so an operator
+    patch written against the pre-layer digest is refused as stale rather than
+    merged. Were the order reversed, that patch would apply cleanly and
+    silently undo the layer above.
+    """
+    from multivac_rsi.loop_patch import INBOX, pending_operator_patches
+    from multivac_rsi.loop_structure import Position
+
+    # A schedule with a gap in it: round 2 is not L1's round, which is what
+    # makes the change the layer above hands down observable as a decision.
+    _base, layers = _wired_stack(tmp_path, settings={"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 3}},
+                   "max_turns_per_activation": 3, "activation_timeout_s": 30})
+    middle = layers[0]
+    stale_digest = middle.structure_chain.current()["digest"]
+    _hand_down_activation(middle, every=1)
+
+    # An operator patch written against the digest from before the layer's.
+    loop_dir = Path(middle.host.run_dir) / "loop"
+    (loop_dir / INBOX).mkdir(parents=True, exist_ok=True)
+    (loop_dir / INBOX / "p1.json").write_text(json.dumps({
+        "author": "operator",
+        "patch": {"schema_version": "multivac_rsi.loop_patch.v1", "base_version": stale_digest,
+                  "ops": [{"op": "set_options", "at": "change:layer.agent_activation",
+                           "merge": {"max_turns_per_activation": 9}}]}}), encoding="utf-8")
+    assert len(list(pending_operator_patches(loop_dir))) == 1
+
+    middle._apply_from_above(2)
+    middle._apply_operator_patches(2)
+    # The layer's change stands; the operator's was refused as stale, not merged.
+    assert _activation_decision(middle, 2) is True
+    turns = dict(next(op for op in middle.executed.at(Position.CHANGE)
+                      if op.plugin == "layer.agent_activation").options)
+    assert turns["max_turns_per_activation"] == 3
+
 # ------------------------------------------ the lap, and a lower run that failed
 def _one_round(base, broker, submits, *, score=0.3, attempt="eval-1"):
     """Finish one base round and hold the boundary, as the base runner does."""
@@ -2134,7 +2359,8 @@ def test_a_layer_over_a_layer_may_commit_a_loop(tmp_path):
                                    _loop_declaration())["object"] == "L1-lower-loop"
 
 
-def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="configured_loop"):
+def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="configured_loop",
+                     settings=None):
     """A real stack of ``depth`` layers over the base, returning base and layers.
 
     Real, as against :func:`_loop_committer`, means every layer below the top is
@@ -2149,8 +2375,8 @@ def _stack_committer(tmp_path, depth, *, lower_object="base-harness", cycle="con
     Activations are placed the way ``_activate`` leaves one, as there; the stack
     tests near the top of this file are the ones that drive rounds end to end.
     """
-    settings = {"activation": {"plugin": "schedule", "options": {"every": 1}},
-                "max_turns_per_activation": 3, "activation_timeout_s": 30}
+    settings = dict(settings or {"activation": {"plugin": "schedule", "options": {"every": 1}},
+                                 "max_turns_per_activation": 3, "activation_timeout_s": 30})
     base = _Host(tmp_path / "L0")
     base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
     _harness(tmp_path / "lh", "# layer v0")

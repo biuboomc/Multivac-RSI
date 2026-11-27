@@ -802,6 +802,11 @@ class LayerCoordinator:
             except ChildRunError as error:
                 self.host.trajectory_journal().append("layer_driver_return_failed", index=self.index,
                                                       round=round_, code=error.code)
+        # The layer above's first, then the operator's, each against what is
+        # current by then -- ``loop_host``'s own order, for its own reason: a
+        # stale operator patch is refused rather than silently reversing the
+        # layer above's change.
+        self._apply_from_above(round_)
         if self._apply_operator_patches(round_):
             # The stack was edited at this boundary: the run that held it was
             # lent to a new layer or taken back from a removed one, and is not
@@ -836,10 +841,116 @@ class LayerCoordinator:
             self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **harness})
         if released.get("notice"):
             self.own_updates.append({"source": f"L{self.level + 1} notice", "note": released["notice"]})
+        if released.get("loop"):
+            self._stage_from_above(int(released.get("round") or round_), released["loop"])
         return {"round": released.get("round"),
                 "harness_version": (released.get("harness") or {}).get("version"),
                 "loop_version": (released.get("loop") or {}).get("version"),
                 "notice": bool(released.get("notice"))}
+
+    def _staged_path(self) -> Path:
+        return Path(self.host.run_dir) / "loop" / "from_above.json"
+
+    def _stage_from_above(self, round_: int, handed: Mapping[str, Any]) -> None:
+        """Keep what the layer above handed down until the next boundary applies it.
+
+        On disk, not on this instance. A release is consumed from the link when
+        it is read (``LayerLink.release`` clears ``_pending_loop``), so a
+        restart between this lap and the next boundary would lose a cycle the
+        layer above has already committed and recorded a ledger version for.
+        """
+        path = self._staged_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"round": int(round_), "handed": dict(handed)}
+        temporary = path.with_suffix(".json.writing")
+        temporary.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n",
+                             encoding="utf-8")
+        temporary.replace(path)
+        self.host.trajectory_journal().append("layer_loop_staged_from_above", index=self.index,
+                                              round=round_, version=handed.get("version"),
+                                              kind=handed.get("kind"))
+
+    def _apply_from_above(self, round_: int) -> bool:
+        """The cycle the layer above handed down, applied to this layer's own loop.
+
+        Returns whether this layer's structure changed. The chain row it writes
+        carries ``ledger_version``, as ``loop_host`` does, so this layer's chain
+        can be lined up against the versions the layer above's ledger recorded
+        for the same commits.
+
+        **Checked again here, against the base current now.** A whole
+        replacement carries no base digest -- ``LayerLink.apply_loop`` installs
+        with ``check_base=False`` -- so the structure ``_install`` compared
+        against can be stale by this boundary: a second commit in the same
+        round, or a stack edit, moved it. A patch has the digest conflict check
+        to fall back on; a replacement has nothing, which is why the rule runs
+        twice rather than once.
+
+        Idempotent across a restart: a staged payload whose ledger version is
+        already in the chain is dropped rather than applied twice.
+        """
+        from multivac_rsi.loop_operations.stack import check_layer_structure
+        from multivac_rsi.loop_patch import LoopPatchError, ops_text
+        from multivac_rsi.loop_structure import LoopStructure
+
+        path, chain = self._staged_path(), self.structure_chain
+        if chain is None or not path.is_file():
+            return False
+        journal = self.host.trajectory_journal()
+        try:
+            staged = json.loads(path.read_text(encoding="utf-8"))
+            handed = dict(staged.get("handed") or {})
+        except (OSError, ValueError) as error:
+            journal.append("loop_patch_refused", index=self.index, round=round_,
+                           author="layer_above", kind="", op_index=None, code="invalid",
+                           reason=scrub(str(error))[:600], source="layer_above")
+            path.unlink(missing_ok=True)
+            return False
+        version = handed.get("version")
+        if version is not None and any(row.get("ledger_version") == version
+                                       for row in chain.records()):
+            # Already applied before the restart that left this file behind.
+            journal.append("layer_loop_from_above_already_applied", index=self.index,
+                           round=round_, version=version)
+            path.unlink(missing_ok=True)
+            return False
+        author = str(handed.get("author") or "layer_above")
+        kind = str(handed.get("kind") or "replace")
+        current = chain.current()
+        base = chain.structure(current["version"]) if current else LoopStructure()
+        try:
+            structure = LoopStructure.from_dict(dict(handed["loop"]))
+            check_layer_structure(base, structure, handed.get("ops") or ())
+        except (LoopPatchError, KeyError, ValueError, TypeError) as error:
+            reason = error.describe() if isinstance(error, LoopPatchError) else str(error)
+            code = getattr(error, "code", "invalid")
+            # The run keeps the structure it was walking, and the reason goes to
+            # the layer that wrote it -- not only to this run's journal, which
+            # that layer never reads.
+            journal.append("loop_patch_refused", index=self.index, round=round_, author=author,
+                           kind=kind, op_index=getattr(error, "op_index", None), code=code,
+                           reason=scrub(reason)[:600], source="layer_above")
+            if self.link is not None:
+                self.link.note_refusal(round_=round_, step="", operation="",
+                                       error_type="LayerStructureRefused", text=reason)
+            path.unlink(missing_ok=True)
+            return False
+        row = chain.record(structure, kind=kind, author=author, round_=round_,
+                           patch=handed.get("patch"), note=str(handed.get("note") or ""),
+                           ledger_version=version)
+        self.executed = structure
+        self.runner = self._runner(structure)
+        path.unlink(missing_ok=True)
+        event = "loop_structure_patched" if kind == "patch" else "loop_structure_replaced"
+        journal.append(event, index=self.index, round=round_, version=row["version"],
+                       parent=row["parent"], digest=row["digest"], author=author,
+                       ledger_version=version, source="layer_above",
+                       ops=ops_text(handed.get("ops") or ()))
+        self.own_updates.append({
+            "source": f"L{self.level + 1} (the layer above you)",
+            "note": "the cycle you walk was changed by the layer above at round "
+                    f"{round_}; its ledger version is {version}."})
+        return True
 
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""
