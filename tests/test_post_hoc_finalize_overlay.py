@@ -234,3 +234,32 @@ def test_the_stamp_defaults_to_the_time_in_utc(tmp_path):
     run = write_run(tmp_path / "acc11o")
     overlay = post_hoc.prepare(post_hoc.admit(run, budget=authorized()))
     assert overlay.path.name.endswith("Z") and len(overlay.path.name) == 16
+
+
+def test_a_dry_run_names_the_overlay_it_would_write_and_not_the_run_s_own_tree(tmp_path):
+    """What an operator reads before they spend: the destination, correctly.
+
+    A dry run that printed `<run>/final_evaluation/<label>` would describe the
+    one thing this design promises not to do -- write into the finished run's
+    own tree -- and an operator would reasonably refuse on that basis, or worse,
+    accept it believing the receipts land there.
+    """
+    run = write_run(tmp_path / "acc11o")
+    answer = post_hoc.finalize_after_the_fact(run, budget=authorized(), dry_run=True,
+                                              stamp="s1")
+    overlay = run.joinpath(*post_hoc.OVERLAY_ROOT) / "s1"
+    assert answer["overlay"] == str(overlay)
+    assert answer["would_write"] == [str(overlay / post_hoc.FINAL_RECEIPT_ROOT / label)
+                                     for label in answer["labels"]]
+    assert not any(path.startswith(str(run / post_hoc.FINAL_RECEIPT_ROOT))
+                   for path in answer["would_write"])
+    # And it is still a dry run: no overlay, no pointer, nothing written.
+    assert not run.joinpath(*post_hoc.OVERLAY_ROOT).exists()
+
+
+def test_without_a_stamp_the_overlay_name_is_shown_as_a_placeholder(tmp_path):
+    """The stamp is taken when the overlay is made, so a dry run cannot know it."""
+    run = write_run(tmp_path / "acc11o")
+    answer = post_hoc.finalize_after_the_fact(run, budget=authorized(), dry_run=True)
+    assert answer["overlay"].endswith("/<stamp>")
+    assert str(run.joinpath(*post_hoc.OVERLAY_ROOT)) in answer["overlay"]

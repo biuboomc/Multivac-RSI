@@ -822,12 +822,19 @@ def finalize_after_the_fact(run_dir, *, budget: PostHocBudget, stamp: str | None
     from multivac_rsi.run_config import RunConfig, run_from_config
     admission = admit(run_dir, budget=budget)
     if dry_run:
+        # Where the receipts would go, which is the overlay and never the run's
+        # own `final_evaluation`: naming the run's path here would describe the
+        # one thing this design promises not to do. The stamp is the overlay
+        # directory's name and is taken at `prepare` time, so it is shown as a
+        # placeholder unless the operator named it.
+        overlay_root = admission.run_dir.joinpath(*OVERLAY_ROOT) / (stamp or "<stamp>")
         return {"ok": None, "dry_run": True, "run_dir": str(admission.run_dir),
                 "labels": list(admission.labels), "report": reconstructed_report(admission),
                 "gate_attempts": admission.gate_attempts,
                 "budget": {"evaluations": budget.evaluations, "wall_s": budget.wall_s,
                            "card_hours": budget.card_hours},
-                "would_write": [str(admission.run_dir / FINAL_RECEIPT_ROOT / label)
+                "overlay": str(overlay_root),
+                "would_write": [str(overlay_root / FINAL_RECEIPT_ROOT / label)
                                 for label in admission.labels]}
     overlay = prepare(admission, stamp=stamp)
     report = run_from_config(RunConfig.load(overlay.launch), adapter_registry=adapter_registry,
