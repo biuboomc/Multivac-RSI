@@ -194,6 +194,7 @@ class LayerLink:
         #: the chain, because ``check_committed``'s refusal of that operation is
         #: about a configured loop and nothing here can tell the two apart.
         self._stacked = False
+        self._write_gap = None
         self.package_root = None
         self.allowed = None
         #: The run's op-definition store (``op_definitions.OpDefStore``); with
@@ -330,6 +331,19 @@ class LayerLink:
             self.allowed = allowed
             self.opdefs = opdefs
             self._define = definer(opdefs) if opdefs is not None else None
+
+    def set_write_gap(self, gap: int | None) -> None:
+        """How many of this run's boundaries follow one write from above.
+
+        A layer's own ``upper_write_gap``, told to the link by the layer in
+        :meth:`~multivac_rsi.loop_operations.layer.LayerCoordinator.open_structure_chain`,
+        so that a write which could otherwise only be refused at the boundary
+        that applied it is refused here instead -- in the reply the layer above
+        is reading. None leaves the link with no bound, which is what a
+        configured loop has: nothing is layered over it.
+        """
+        with self._cond:
+            self._write_gap = None if gap is None else int(gap)
 
     def attach_observation(self, derived) -> None:
         """Say where this run's derived observation channels live."""
@@ -582,13 +596,25 @@ class LayerLink:
                  check_base: bool, label: str) -> dict:
         """Apply ``patch`` to what this run holds, check the result, and hold it pending."""
         from multivac_rsi.loop_patch import (LoopPatchError, apply_patch, check_committed, digest,
-                                        ops_text, read_patch)
+                                        last_upper_write_round, ops_text, read_patch,
+                                        starvation_refusal)
         from multivac_rsi.loop_structure import LoopStructure
         round_ = (self.boundary or {}).get("round")
         journal = self.host.trajectory_journal()
         chain = self.structure_chain
         base = None
         try:
+            if self._write_gap is not None:
+                # A cycle installed while this boundary is held takes effect at
+                # the next one (the layer below reads the release inside its own
+                # lap, which is the one-round delay), so that is the boundary
+                # the bound is about. Refused here as well as there, so the
+                # layer above hears it in its own reply rather than from a round
+                # it has stopped watching.
+                starved = starvation_refusal(last_upper_write_round(chain), self._write_gap,
+                                             (round_ or 0) + 1)
+                if starved is not None:
+                    raise LoopPatchError(starved, code="starved")
             patch = read_patch(patch)
             with self._cond:
                 pending = self._pending_loop

@@ -378,6 +378,7 @@ def test_a_four_layer_stack_acts_top_down_on_its_schedule(tmp_path):
     assert c3.service.started == [("layer", "v000", None)]
 
 
+
 def test_a_layer_reads_its_childs_verdict_after_it_stopped_watching(tmp_path):
     """``close()`` stops the watch thread before the child-run service waits out
     the child's own finalization, so the thread can exit hours before the lower
@@ -1713,6 +1714,10 @@ def test_the_layer_above_is_applied_before_the_operators_patch(tmp_path):
                       if op.plugin == "layer.agent_activation").options)
     assert turns["max_turns_per_activation"] == 3
 
+def _provenance_rows(coordinator):
+    return [fields for event, fields in coordinator.host.journal.events
+            if event == "layer_boundary_provenance"]
+
 
 def _process_newloop(structure):
     """The cycle a layer carries for the run below it, as a record."""
@@ -1767,6 +1772,196 @@ def test_a_layer_above_the_bottom_one_can_be_patched_at_all(tmp_path):
     assert middle._apply_from_above(2) is True
     assert _activation_decision(middle, 3) is True
 
+def test_the_layer_above_cannot_overwrite_the_next_boundary_too(tmp_path):
+    """§七②: a write taking effect at b closes b+1 .. b+K, K default 1.
+
+    The reason is on the record: a layer above writing at every boundary leaves
+    the lower run never walking a cycle of its own, which is the consequence
+    "upper wins, overwrite directly" was refused for -- the lower run evaluated
+    on an algorithm it did not choose.
+
+    Refused in the **gate**, which is where the layer above is listening. A
+    cycle installed while boundary n is held takes effect at n+1 (the layer
+    below reads the release inside its own lap), so n+1 is the boundary the
+    bound reads here.
+    """
+    _base, layers = _wired_stack(tmp_path, settings=_GAPPED)
+    middle = layers[0]
+    link = middle.host.layer_link
+    assert middle.upper_write_gap == 1
+    _hand_down_activation(middle, every=1, round_=1)
+    assert middle._apply_from_above(2) is True            # b = 2
+
+    # Installed while boundary 2 is held, so it would take effect at 3 -- and
+    # boundary 3 is this run's own.
+    link.open_boundary(2)
+    with pytest.raises(LayerError) as refused:
+        link.apply_patch(_activation_patch(middle, every=2), "wake more often", author="L2")
+    assert refused.value.code == "starved"
+    assert "boundaries 3 to 3 are this run's own" in str(refused.value)
+    assert link._pending_loop is None, "a refused write holds nothing pending"
+    assert _activation_decision(middle, 2) is True, "the cycle from boundary 2 is still the one"
+
+    # Boundary 4 is open again, which is what makes the arm above a bound and
+    # not a block: installed at 3, in effect at 4.
+    _hand_down_activation(middle, every=2, round_=3)
+    assert middle._apply_from_above(4) is True
+    assert _activation_decision(middle, 3) is True
+
+
+def test_the_boundary_refuses_a_cycle_the_gate_did_not_read(tmp_path):
+    """The second place the bound is enforced, and why it is not one place.
+
+    The gate reads the chain as it stands when the layer above commits; the
+    boundary reads it as it stands when the cycle would take effect, and
+    between the two the last upper write can move -- another staged payload
+    applied, this run revived. A payload already on disk never passes the gate
+    again, so without this the moved case installs a cycle inside the window.
+
+    The refusal here is the lower run's own, so it goes up through
+    ``note_refusal`` rather than into a reply nobody is waiting on, and the
+    payload is **dropped** rather than held for b+K+1: holding it honours the
+    arithmetic and still gives the layer above every boundary after the first
+    gap, which is the starvation the bound exists for.
+    """
+    _base, layers = _wired_stack(tmp_path, settings=_GAPPED)
+    middle = layers[0]
+    _hand_down_activation(middle, every=1, round_=1)
+    staged = json.loads(middle._staged_path().read_text(encoding="utf-8"))
+    assert middle._apply_from_above(2) is True            # b = 2
+
+    # The shape the release stages, with a version this chain has not seen --
+    # so the idempotence check passes it on to the bound.
+    middle._stage_from_above(2, {**staged["handed"], "version": "upper-v2"})
+    assert middle._apply_from_above(3) is False
+    refusals = middle.host.layer_link.status()["refusals"]
+    assert refusals[-1]["error_type"] == "UpperWriteStarvesLowerRun"
+    assert "boundaries 3 to 3 are this run's own" in refusals[-1]["text"]
+    assert not middle._staged_path().is_file(), "dropped, not held for b+K+1"
+    assert [fields for event, fields in middle.host.journal.events
+            if event == "loop_patch_refused" and fields.get("code") == "starved"]
+    assert _activation_decision(middle, 2) is True
+
+
+def test_the_bound_is_read_from_the_chain_so_it_survives_a_restart(tmp_path):
+    """A bound held in memory is no bound after the first revive.
+
+    ``applied_at_lower_round`` is written by ``_apply_from_above`` and by
+    nothing else, so the boundary of the last upper write is recoverable from
+    the chain -- which is where both places that enforce the bound read it.
+    """
+    _base, layers = _wired_stack(tmp_path, settings=_GAPPED)
+    middle = layers[0]
+    _hand_down_activation(middle, every=1, round_=1)
+    assert middle._apply_from_above(2) is True
+
+    revived = LayerCoordinator(
+        middle.host, structure=_declare(1, dict(middle.settings)), index=1,
+        service=middle.service, lower_harness=middle.lower_harness,
+        workspace=middle.workspace, profile=middle.profile, link=middle.host.layer_link,
+        poll_s=0.02, final_review=False)
+    revived.open_structure_chain()
+    assert revived._last_upper_write_round() == 2
+
+    link = revived.host.layer_link
+    link.open_boundary(2)
+    with pytest.raises(LayerError) as refused:
+        link.apply_patch(_activation_patch(revived, every=2), "again", author="L2")
+    assert refused.value.code == "starved"
+
+
+def test_the_boundary_row_counts_overwrites_and_not_authorship(tmp_path):
+    """The counter the ruling asked for could not zero, so it was redefined.
+
+    A layer never authors its own cycle: the only writers of its chain are
+    ``config`` (``ensure_initial``), ``operator`` (``_apply_operator_patches``,
+    ``_restack``) and the layer above. So "+1 from above, 0 from this layer"
+    would grow every round even with the bound fully honoured. Counted as
+    consecutive boundaries at which an upper write took effect it does zero --
+    and under a working bound it can only reach ``upper_write_gap``, which
+    makes it the witness that the bound holds rather than the starvation
+    reading. That reading is the two cumulative scalars beside it.
+
+    ``cycle_author`` stays, and this test is also what shows why it is not the
+    counter: it reads ``L2`` at every boundary below, the ones the bound gave
+    back to this run included.
+    """
+    _base, layers = _wired_stack(tmp_path, settings=_GAPPED)
+    middle = layers[0]
+    _hand_down_activation(middle, every=1, round_=1)
+    for round_ in (2, 3, 4):
+        if round_ == 4:
+            _hand_down_activation(middle, every=2, round_=3)
+        middle._record_boundary_provenance(round_, middle._apply_from_above(round_))
+
+    rows = _provenance_rows(middle)
+    assert [row["round"] for row in rows] == [2, 3, 4]
+    assert [row["upper_write_applied"] for row in rows] == [True, False, True]
+    # Zeroes at the boundary the bound gave back, and never exceeds K.
+    assert [row["upper_sourced_streak"] for row in rows] == [1, 0, 1]
+    assert max(row["upper_sourced_streak"] for row in rows) <= middle.upper_write_gap
+    # The at-a-glance reading: two of three boundaries went to the layer above.
+    assert [(row["upper_overwrites"], row["boundaries_held"]) for row in rows] == [
+        (1, 1), (1, 2), (2, 3)]
+    # Authorship, which is why it could not be the counter: L2 at every boundary.
+    assert [row["cycle_author"] for row in rows] == ["L2", "L2", "L2"]
+    assert all(isinstance(value, (int, float, str, bool, type(None)))
+               for row in rows for value in row.values()), "a trajectory row stays flat"
+
+
+def test_a_layer_cannot_reach_past_the_run_directly_below_it(tmp_path):
+    """§七①: adjacency, pinned where it actually lives.
+
+    No refusal is added, because no refusal is reachable: nothing in
+    ``loop_operations/layer.py`` or ``layer_link.py`` takes a target level, and
+    every write goes to ``self.service.control(self.lower_id)`` -- the one run a
+    coordinator holds a handle on. L3 cannot name L1, so a commit-time refusal
+    naming both levels would guard a branch no input reaches.
+
+    What this asserts is the property the ruling protects: L3's commit reaches
+    L2 and leaves **nothing** at L1 -- no pending loop, no chain row, no staged
+    payload. The day a target parameter is introduced, the refusal ships with it
+    and this test is where the absence is noticed.
+    """
+    _base, layers = _wired_stack(tmp_path / "three", 3, settings=_GAPPED)
+    bottom, middle, top = layers[0], layers[1], layers[2]
+    bottom_rows = len(bottom.structure_chain.records())
+
+    _hand_down_activation(middle, every=1, round_=1)   # L3 -> L2, through L2's link
+    # Staged at L2, because ``await_above`` has already read the release: that
+    # is the whole of what the write reached.
+    assert (Path(middle.host.run_dir) / "loop" / "from_above.json").is_file()
+
+    assert bottom.host.layer_link._pending_loop is None
+    assert len(bottom.structure_chain.records()) == bottom_rows
+    assert not (Path(bottom.host.run_dir) / "loop" / "from_above.json").is_file()
+    assert bottom._last_upper_write_round() is None
+    # And the only run L3 holds a handle on is the one directly below it:
+    # there is no second handle for it to name, which is why no refusal is
+    # reachable and this property is what the ruling can be held to.
+    assert top.lower_id == top.service.child.id
+    assert top.lower_id != middle.service.child.id
+
+
+def test_an_unreadable_write_gap_refuses_the_configuration(tmp_path):
+    """§七②.3: K's default is load-bearing, so it never falls back to 0.
+
+    Absent means the declared default; present and unusable means refused. A
+    clamp to 0 would leave the bound in the design page and nowhere else, and a
+    run configured by hand is exactly where that happens.
+    """
+    from multivac_rsi.loop_operations.layer import DEFAULT_UPPER_WRITE_GAP, check_settings
+
+    assert check_settings({}, "layer") == {}  # absent: no refusal, the default stands
+    _base, layers = _wired_stack(tmp_path / "default")
+    assert layers[0].upper_write_gap == DEFAULT_UPPER_WRITE_GAP
+
+    for bad in (0, -1, 1.5, True, "1", None):
+        with pytest.raises(ValueError, match="upper_write_gap"):
+            check_settings({"upper_write_gap": bad}, "layer")
+    # The control arm: a usable value is accepted, so the refusals above are
+    # about the value and not about the field being present at all.
+    assert check_settings({"upper_write_gap": 3}, "layer") == {"upper_write_gap": 3}
 
 # ------------------------------------------ the lap, and a lower run that failed
 def _one_round(base, broker, submits, *, score=0.3, attempt="eval-1"):

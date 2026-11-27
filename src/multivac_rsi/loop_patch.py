@@ -684,6 +684,47 @@ def check_committed(structure: LoopStructure, *, stacked: bool = False,
     return structure
 
 
+# ------------------------------------------------- what the layer above may write
+def last_upper_write_round(chain) -> int | None:
+    """The last boundary of this run's at which a cycle from the layer above took effect.
+
+    ``applied_at_lower_round`` is written by
+    ``multivac_rsi.loop_operations.layer.LayerCoordinator._apply_from_above`` and by
+    nothing else, so the chain answers this across a restart as well. Read from
+    the chain and not from an attribute for that reason: a bound held in memory
+    is no bound after the first revive.
+    """
+    if chain is None:
+        return None
+    rounds = [row["applied_at_lower_round"] for row in chain.records()
+              if isinstance(row.get("applied_at_lower_round"), int)]
+    return max(rounds) if rounds else None
+
+
+def starvation_refusal(last: int | None, gap: int, round_: int) -> str | None:
+    """Why a cycle from above may not take effect at ``round_``, if it may not.
+
+    The window is ``b+1 … b+K`` for a write that took effect at ``b``: K
+    boundaries of the lower run's own after each upper write, so the densest an
+    upper layer can write at K=1 is every other boundary. The other reading --
+    K counting from ``b`` inclusive -- makes K=1 no bound at all, which is why
+    this one is implemented.
+
+    One function because two places ask it: the gate the layer above commits
+    through, so it hears "starved" in its own reply, and the boundary that
+    applies a staged cycle, which is the line of defence for a payload the gate
+    never saw. Two copies of one rule drift, and this rule is the one thing
+    standing between the lower run and an evaluation on a cycle it never had a
+    chance to keep.
+    """
+    if last is None or round_ > last + gap:
+        return None
+    return ("the layer above wrote the cycle this run walks at boundary %d, and "
+            "upper_write_gap is %d, so boundaries %d to %d are this run's own: it has to be "
+            "evaluated on a cycle it had a chance to keep. Write again at boundary %d or "
+            "later" % (last, gap, last + 1, last + gap, last + gap + 1))
+
+
 # ---------------------------------------------------------- version chain
 def atomic_write(path: Path | str, data: str | bytes = b"", *, source: Path | str | None = None,
                  mode: int | None = None) -> None:

@@ -114,7 +114,23 @@ CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
 #: ``options``. A layer's own algorithm settings and nothing else: the stack's
 #: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
-                  "lower_object")
+                  "lower_object", "upper_write_gap")
+
+#: Boundaries of this layer's own that the layer above may **not** overwrite the
+#: cycle on, counted after one of its writes takes effect: a write at boundary
+#: ``b`` closes ``b+1 … b+K``. 1 means the densest an upper layer can write is
+#: every other boundary.
+#:
+#: Why there is a bound at all (§七②): an upper layer that writes at every
+#: boundary leaves the lower run never walking a cycle of its own, which
+#: reproduces the consequence we refused "upper wins, overwrite directly" for --
+#: the lower run evaluated on an algorithm it did not choose, with its own
+#: round's attribution gone.
+#:
+#: It is **not** in ``PATCHABLE``, so it lives in this layer's declaration and
+#: the layer above cannot patch it. A bound the bounded party can raise is not
+#: one.
+DEFAULT_UPPER_WRITE_GAP = 1
 
 DEFAULT_MAX_TURNS = 40
 DEFAULT_ACTIVATION_TIMEOUT_S = 21600.0
@@ -228,6 +244,15 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
     if unknown:
         raise ValueError(f"{label} has unknown fields: " + ", ".join(sorted(unknown)))
     load_activation(settings.get("activation"))
+    gap = settings.get("upper_write_gap", DEFAULT_UPPER_WRITE_GAP)
+    if type(gap) is not int or gap < 1:
+        # Refused, never clamped to 0: at 0 the starvation bound exists in the
+        # design page and nowhere else, and a run configured by hand is exactly
+        # where that happens.
+        raise ValueError("upper_write_gap is the number of this layer's boundaries the layer "
+                         "above may not write on after one of its writes takes effect; it is a "
+                         "positive integer (default %d), and %r would leave no bound at all"
+                         % (DEFAULT_UPPER_WRITE_GAP, gap))
     turns = settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS)
     if type(turns) is not int or turns < 1:
         raise ValueError("max_turns_per_activation must be a positive integer")
@@ -511,6 +536,18 @@ class LayerCoordinator:
         #: patch is written against; ``None`` until observed.
         self.lower_structure: dict | None = None
         self.policy = load_activation(self.settings.get("activation"))
+        self.upper_write_gap = int(self.settings.get("upper_write_gap", DEFAULT_UPPER_WRITE_GAP))
+        #: Consecutive boundaries of this layer's at which a write from the layer
+        #: above took effect. Under a working bound this never exceeds
+        #: ``upper_write_gap``; a larger value is the bound leaking, which is what
+        #: this field is for. It is not the starvation reading -- see
+        #: ``upper_overwrites`` / ``boundaries_held`` for that.
+        self.upper_sourced_streak = 0
+        #: This layer's boundaries overwritten from above, and how many it has
+        #: had. Two flat scalars rather than a ratio, so neither is derived and
+        #: both can be read against the bound.
+        self.upper_overwrites = 0
+        self.boundaries_held = 0
         self.max_turns = int(self.settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS))
         self.activation_timeout_s = float(self.settings.get("activation_timeout_s",
                                                             DEFAULT_ACTIVATION_TIMEOUT_S))
@@ -806,7 +843,8 @@ class LayerCoordinator:
         # current by then -- ``loop_host``'s own order, for its own reason: a
         # stale operator patch is refused rather than silently reversing the
         # layer above's change.
-        self._apply_from_above(round_)
+        applied = self._apply_from_above(round_)
+        self._record_boundary_provenance(round_, applied)
         if self._apply_operator_patches(round_):
             # The stack was edited at this boundary: the run that held it was
             # lent to a new layer or taken back from a removed one, and is not
@@ -847,6 +885,58 @@ class LayerCoordinator:
                 "harness_version": (released.get("harness") or {}).get("version"),
                 "loop_version": (released.get("loop") or {}).get("version"),
                 "notice": bool(released.get("notice"))}
+
+    def _record_boundary_provenance(self, round_: int, applied: bool) -> None:
+        """One trajectory row per boundary: whose cycle this run walks and the bound's state.
+
+        Written here and not in ``consult`` (the ``layer.activation`` operation)
+        for two reasons: ``_boundary`` runs every round even when the lap raises
+        -- ``_lap`` journals ``layer_lap_error`` and returns, and ``laps.jsonl``
+        is not written at all for that round -- and "did a write from above take
+        effect here" is a fact about the boundary, not about the lap.
+
+        Flat scalars only. A nested counts mapping is dropped silently on the way
+        into a trajectory row.
+        """
+        self.boundaries_held += 1
+        if applied:
+            self.upper_overwrites += 1
+            self.upper_sourced_streak += 1
+        else:
+            self.upper_sourced_streak = 0
+        head = self.structure_chain.current() if self.structure_chain is not None else None
+        self.host.trajectory_journal().append(
+            "layer_boundary_provenance", index=self.index, round=round_,
+            upper_write_applied=bool(applied),
+            cycle_author=(head or {}).get("author"),
+            cycle_version=(head or {}).get("version"),
+            cycle_from_above_version=(head or {}).get("from_above_version"),
+            upper_sourced_streak=self.upper_sourced_streak,
+            upper_overwrites=self.upper_overwrites,
+            boundaries_held=self.boundaries_held,
+            upper_write_gap=self.upper_write_gap)
+
+    def _last_upper_write_round(self) -> int | None:
+        """The last boundary of this layer's at which a write from above took effect.
+
+        Read from the chain rather than from an attribute, so it survives a
+        restart: ``applied_at_lower_round`` is written by
+        :meth:`_apply_from_above` and by nothing else.
+        """
+        from multivac_rsi.loop_patch import last_upper_write_round
+        return last_upper_write_round(self.structure_chain)
+
+    def _starvation_refusal(self, round_: int) -> str | None:
+        """Why a write from above may not take effect at ``round_``, if it may not.
+
+        The window itself is :func:`multivac_rsi.loop_patch.starvation_refusal`, which
+        the gate the layer above commits through asks as well. This is the
+        second of the two places it is enforced: the one that catches a payload
+        the gate never saw -- staged before this run was revived, or released
+        from a boundary earlier than the one applying it.
+        """
+        from multivac_rsi.loop_patch import starvation_refusal
+        return starvation_refusal(self._last_upper_write_round(), self.upper_write_gap, round_)
 
     def _staged_path(self) -> Path:
         return Path(self.host.run_dir) / "loop" / "from_above.json"
@@ -922,6 +1012,19 @@ class LayerCoordinator:
             return False
         author = str(handed.get("author") or "layer_above")
         kind = str(handed.get("kind") or "replace")
+        starved = self._starvation_refusal(round_)
+        if starved is not None:
+            journal.append("loop_patch_refused", index=self.index, round=round_, author=author,
+                           kind=kind, op_index=None, code="starved",
+                           reason=scrub(starved)[:600], source="layer_above")
+            if self.link is not None:
+                self.link.note_refusal(round_=round_, step="", operation="",
+                                       error_type="UpperWriteStarvesLowerRun", text=starved)
+            # Dropped, not held for b+K+1. Holding it would honour the arithmetic
+            # and still give the layer above every boundary after the first gap,
+            # which is the starvation the bound exists for.
+            path.unlink(missing_ok=True)
+            return False
         current = chain.current()
         base = chain.structure(current["version"]) if current else LoopStructure()
         try:
@@ -1087,6 +1190,11 @@ class LayerCoordinator:
         from multivac_rsi.loop_operations.stack import check_layer_structure
         from multivac_rsi.loop_patch import StructureChain, digest
         self.structure_chain = StructureChain(Path(self.host.run_dir) / "loop/structures")
+        if self.link is not None:
+            # The gate needs this layer's K: the compiled cycle carries the
+            # activation and the Agent's options, not the layer's settings, so
+            # the link is told rather than left to read it off the structure.
+            self.link.set_write_gap(self.upper_write_gap)
         head = self.structure_chain.current()
         self.structure_chain.ensure_initial(self.executed, author="config")
         if head is not None and head.get("digest") != digest(self.executed):
