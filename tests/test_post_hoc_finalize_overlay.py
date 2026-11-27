@@ -195,9 +195,16 @@ def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
     overlay = post_hoc.prepare(admission, stamp="s1")
     before = {name: sha256_of(run / name) for name in EVIDENCE}
     paths = paths_of(run)
+    # The shape run_from_config returns: the held-out measurement is the
+    # finalization's per-label metrics. There is no top-level ``held_out``
+    # (that is run_result's summary field); a stand-in that had one is why the
+    # pointers of #12 and #14 recorded ``held_out: null``.
     pointer = post_hoc.record(admission, overlay, {
-        "ok": True, "task_finalization": {"ok": True, "selected_attempt_id": "att-0007"},
-        "held_out": {"metric": "quality", "value": 0.83}})
+        "ok": False, "stop": "staging_error",
+        "task_finalization": {"ok": True, "selected_attempt_id": "att-0007",
+                              "selected_by": "host_fallback",
+                              "metrics": {"baseline-solver": {"quality": 0.71},
+                                          "selected": {"quality": 0.83}}}})
     assert pointer == run.joinpath(*post_hoc.POINTER_PATH)
     assert {name: sha256_of(run / name) for name in EVIDENCE} == before
     assert paths_of(run) - paths == set()
@@ -207,8 +214,9 @@ def test_recording_the_result_adds_exactly_one_file_to_the_run(tmp_path):
     assert document["schema_version"] == post_hoc.PROVENANCE_SCHEMA
     assert document["overlay"] == str(overlay.path)
     assert document["selected_attempt_id"] == "att-0007"
-    assert document["held_out"] == {"metric": "quality", "value": 0.83}
-    assert document["ok"] is True
+    assert document["held_out"] == {"baseline-solver": {"quality": 0.71},
+                                    "selected": {"quality": 0.83}}
+    assert document["ok"] is True and document["run_ok"] is False
 
 
 def test_a_second_ask_is_refused_once_the_pointer_is_there(tmp_path):

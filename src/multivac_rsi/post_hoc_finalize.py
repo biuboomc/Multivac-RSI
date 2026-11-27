@@ -1129,7 +1129,11 @@ def record(admission: Admission, overlay: Overlay, report) -> Path:
         "ok": bool(finalization.get("ok")),
         "run_ok": bool((report or {}).get("ok")),
         "selected_attempt_id": finalization.get("selected_attempt_id"),
-        "held_out": (report or {}).get("held_out"),
+        # What the finalize measured, per label, where the report keeps it.
+        # It read ``report["held_out"]`` -- a key this report never has (that
+        # is run_result's summary field) -- so #12's and #14's pointers said
+        # ``null`` beside a finalize that had measured both labels.
+        "held_out": finalization.get("metrics") or None,
         "labels": list(admission.labels),
         "gate_attempts": admission.gate_attempts,
         "platform": _platform_identity(),
