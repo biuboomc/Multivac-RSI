@@ -4026,10 +4026,26 @@ def _operator_finished_after_selection(report, finalization):
     ``fallback is None`` is what distinguishes it from a finish nobody
     answered: that one is handed over, keeps its own trigger, and says
     ``selected_by: host_fallback``.
+
+    Two endings reach this, and only one carries the name. Answered promptly,
+    the session ends ``stop_reason: "selected"`` and says nothing about a
+    finish; answered late, it ends ``operator_finish``. Measured on
+    `tasr26offsmoke-20261128d`: finalization kept that selection and measured
+    it (``task_finalization{ok: true, selected_attempt_id: att-44278ce509}``,
+    metrics for both arms on the final target) and the run still read
+    ``ok: false, stop: "selected"`` -- a held-out receipt in hand and a failed
+    verdict over it, which is the shape
+    :func:`_deadline_handover_completed` exists to fix. So the second ending is
+    read off ``operator_finish_answered``, which
+    :meth:`~multivac_rsi.task_setups.configured.ConfiguredTaskSetup.finalize`
+    sets only when the session ended ``selected`` **and** the broker was
+    holding the operator's request -- the narrowing lives there, at the one
+    place that read the request, and this reads its answer.
     """
     from multivac_rsi.task_setups.configured import OPERATOR_FINISH_STOP
     return (finalization.get("ok") is True and finalization.get("fallback") is None
-            and report.get("stop") == OPERATOR_FINISH_STOP
+            and (report.get("stop") == OPERATOR_FINISH_STOP
+                 or finalization.get("operator_finish_answered") is True)
             and bool(finalization.get("selected_attempt_id")))
 
 

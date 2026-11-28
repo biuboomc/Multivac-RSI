@@ -783,6 +783,10 @@ def test_a_selection_made_in_answer_to_a_finish_is_measured(tmp_path, final_sess
     assert "task_fixed_final_protocol" in events, "the held-out measurement the finish exists for"
     assert "operator_handover_designated" not in events
     assert final_session.seen
+    # The run report needs to know this measurement happened under an answered
+    # finish, and it is not in ``report["stop"]`` to be read: finalization is
+    # the only party that read the request, so it says so.
+    assert result["operator_finish_answered"] is True
 
 
 def test_the_same_ending_without_a_finish_request_still_measures_nothing(tmp_path, final_session):
@@ -856,3 +860,52 @@ def test_an_ending_above_the_attempt_floor_never_reaches_the_clause(tmp_path, fi
     assert result["ok"] is True
     assert result["selected_attempt_id"] == "att-the-agents-own"
     assert setup.broker.designated == []
+
+
+def test_the_answered_finish_is_the_runs_ending_under_the_selected_stop_too(tmp_path):
+    """Row A at the report level, measured on `tasr26offsmoke-20261128d`.
+
+    The handover clause got the held-out number -- that run recorded
+    ``task_finalization{ok: true, selected_attempt_id: att-44278ce509}`` with
+    metrics for both arms on the final target -- and the run still read
+    ``ok: false, stop: "selected"``, because ``_operator_finished_after_selection``
+    asks for the finish **by name** here as well. One run, two places keyed on
+    the same name; this is the second one.
+
+    The ending it lands on is the one row B already uses,
+    ``operator_finished_selected``: the two shapes differ in what the session
+    called its stop, not in what happened, so they report as one ending with
+    the session's own stop kept as ``agent_stop``.
+    """
+    from multivac_rsi.run_config import _finalized_report, _operator_finished_after_selection
+
+    report = {**REPORT, "stop": "selected", "ok": False}
+    measured = {"ok": True, "selected_attempt_id": "att-the-agents-own",
+                "operator_finish_answered": True}
+    assert _operator_finished_after_selection(report, measured) is True
+    outcome = _finalized_report(report, measured)
+    assert outcome["ok"] is True
+    assert outcome["stop"] == "operator_finished_selected"
+    assert outcome["agent_stop"] == "selected"
+
+
+def test_a_selection_without_an_answered_finish_is_not_that_ending(tmp_path):
+    """The report-level control arms, one per way this could be let in too far.
+
+    A session that ended ``selected`` with its floor met is an ordinary
+    finished run and keeps its own verdict; and a finish **nobody** answered
+    keeps the handover's ending, which is what ``selected_by: host_fallback``
+    is for. Neither may borrow ``operator_finished_selected``.
+    """
+    from multivac_rsi.run_config import _operator_finished_after_selection
+
+    report = {**REPORT, "stop": "selected", "ok": False}
+    assert _operator_finished_after_selection(
+        report, {"ok": True, "selected_attempt_id": "att-x"}) is False
+    assert _operator_finished_after_selection(
+        report, {"ok": True, "selected_attempt_id": "att-best",
+                 "operator_finish_answered": True,
+                 "fallback": {"trigger": "operator_finish"}}) is False
+    assert _operator_finished_after_selection(
+        report, {"ok": False, "selected_attempt_id": "att-x",
+                 "operator_finish_answered": True}) is False

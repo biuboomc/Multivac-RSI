@@ -2159,6 +2159,19 @@ class ConfiguredTaskSetup:
         # Agent *answered* still ran the hand-over, the broker refused it as
         # redundant, finalization came back not-ok and the fixed final protocol
         # never ran. The selection was on disk; the held-out number was lost.
+        # Whether this measurement is happening under an operator's finish the
+        # Agent answered promptly: the ending whose session stop is ``selected``
+        # and whose only mark of the finish is the request itself
+        # (:meth:`_selection_outlives`). The run report needs this and cannot
+        # read it off ``report["stop"]``, which says ``selected`` and nothing
+        # more; finalization is the party that read the request, so it says so
+        # in what it returns. Measured on `tasr26offsmoke-20261128d`: the
+        # clause below got the held-out number and the run still read
+        # ``ok: false, stop: "selected"``, because the report asks for the
+        # finish by name too (``run_config._operator_finished_after_selection``).
+        answered = ({"operator_finish_answered": True}
+                    if report.get("stop") == AGENT_SELECTED_STOP and self._finish_requested()
+                    else {})
         selection_stands = (self.broker is not None and bool(self.broker.selected_attempt_id)
                             and self._selection_outlives(report))
         if not selection_stands and (
@@ -2244,12 +2257,13 @@ class ConfiguredTaskSetup:
                 if kept_id is not None else {})
         hook = getattr(self.plugin, "final", None)
         if hook is not None:
-            outcome = {**dict(hook(self.context, self.broker)), **kept,
+            outcome = {**dict(hook(self.context, self.broker)), **kept, **answered,
                        **self._final_annotations(host, package, ["selected"], {})}
             return outcome if fallback is None else {
                 **outcome, "selected_by": "host_fallback", "fallback": fallback}
         selected = self.broker.selected_payload_path()
-        result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id, **kept}
+        result = {"ok": True, "selected_attempt_id": self.broker.selected_attempt_id,
+                  **kept, **answered}
         if fallback is not None:
             # The session still reports its own ok False; this says the number
             # below belongs to a candidate the Host designated, not one the
