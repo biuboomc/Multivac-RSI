@@ -16,6 +16,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+import logging
 from typing import Any, Callable, Mapping
 
 from multivac_rsi import event_outcome
@@ -546,6 +547,22 @@ class EvalBroker:
     #: :func:`multivac_rsi.practice_carryover.round_scanner`.
     candidate_scan: Any = None
     candidate_scan_wait: float = 2.0
+    #: For an evaluation whose primary score is a property of the pool (the
+    #: plugin's ``ranks_against_pool()``), the plugin's ``rank_pool``: given the
+    #: scored attempts, it names the attempt the pool currently designates.
+    #: Such a score's recorded numbers are each measured against a different
+    #: pool, so neither the best of them nor the difference between two is an
+    #: order: an identical later attempt records less. When bound, the best
+    #: scored attempt is the designation and ``improved`` is "this attempt
+    #: became the designation, ahead of the baseline too". None (every other
+    #: evaluation, and the final protocol): both read the recorded numbers,
+    #: exactly as before. The configured task setup binds it.
+    pool_ranker: Any = None
+    #: Given a reference's metrics and its evaluation directory, a sentence when its primary already sits at
+    #: the metric's ceiling -- a metric no candidate can then rise above -- else
+    #: None. Bound by the configured task setup from the plugin's
+    #: ``primary_ceiling``; journaled as ``reference_at_metric_ceiling``.
+    reference_ceiling: Any = None
     _candidate_scans: dict = field(default_factory=dict, repr=False)
     #: Every reference the run's configuration declares (``references`` of a
     #: configured task), which :meth:`bind_reference` may freeze. The
@@ -3163,6 +3180,13 @@ class EvalBroker:
                             entry["metrics"] = self._adapter_metrics(receipt, candidate_sha256=expected_digest)["_adapter"]
                             self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])
+                            ceiling = (self.reference_ceiling(entry["metrics"], self._evaluation_run_dir(aid))
+                                       if self.reference_ceiling else None)
+                            if ceiling:
+                                logging.getLogger(__name__).warning("reference %s: %s", entry["reference_id"], ceiling)
+                                self.monitor.note_gate("reference_at_metric_ceiling", ok=False,
+                                                       reference_id=entry["reference_id"], attempt_id=aid,
+                                                       reason=ceiling)
                         else:
                             metrics = self._adapter_metrics(receipt, candidate_sha256=expected_digest)
                             self._refuse_unmeasured_round(receipt)
@@ -3408,6 +3432,16 @@ class EvalBroker:
         goals = self._public_goals()
         minimize = bool(goals) and goals[0].get("direction") == "minimize"
         attempt_id, score = (min if minimize else max)(scored, key=lambda pair: pair[1])
+        ranked = self._pool_designation(self.scored_attempts())
+        rule = {}
+        if ranked is not None:
+            if ranked.get("attempt_id") in dict(scored):
+                attempt_id = ranked["attempt_id"]
+                score = dict(scored)[attempt_id]
+                rule = {"rule": "pool_rank", "pool_size": ranked.get("pool_at_final")}
+            else:
+                rule = {"rule": "recorded_best", "pool_rank_unusable": ranked.get("error")
+                        or "the pool designated no scored attempt"}
         # The split this session is bound to, named in the record. These scores
         # come from the gate target, which for every configured task so far is
         # a feedback split and not the split a finished run is scored on (for
@@ -3421,7 +3455,50 @@ class EvalBroker:
                 "metric": str(goals[0].get("id")) if goals else None,
                 "split": (str(self.evaluation_target.get("split"))
                           if self.evaluation_target.get("split") is not None else None),
-                "measured_on": "final_protocol" if self.final_protocol else "gate_session"}
+                "measured_on": "final_protocol" if self.final_protocol else "gate_session",
+                **rule}
+
+    def _pool_designation(self, pool, *, baseline_contends=False):
+        """The bound ``pool_ranker``'s designation over ``pool``, or None when none is bound.
+
+        A ranker that fails is reported as ``{"error": ...}`` rather than
+        raised: the order is advice to readers of the run, and a scored round
+        must not be lost to it.
+        """
+        if self.pool_ranker is None or not pool:
+            return None
+        try:
+            ranked = self.pool_ranker(tuple(pool), baseline_contends=baseline_contends)
+        except Exception as error:  # noqa: BLE001 -- recorded on the result, never raised
+            return {"error": "%s: %s" % (type(error).__name__, error)}
+        return dict(ranked) if isinstance(ranked, Mapping) else None
+
+    def _pool_improved(self, attempt_id, aggregate):
+        """``improved`` under a pool score, and what the Agent is told beside it.
+
+        True when, over the scored attempts plus this one and with the
+        baseline contending, this attempt is the designation: ahead of every
+        earlier attempt and of the baseline by the designation's own order.
+        Recorded once, at this attempt's completion; a later attempt may take
+        the designation away and this record keeps what was true then.
+        """
+        pool = (*self.scored_attempts(),
+                {"attempt_id": attempt_id, "score": aggregate,
+                 "evaluation_run_dir": str(self._evaluation_run_dir(attempt_id))})
+        ranked = self._pool_designation(pool, baseline_contends=True)
+        if ranked is None or "error" in ranked:
+            return None, {"pool_rank_error": (ranked or {}).get("error", "no designation")}
+        current = ranked.get("attempt_id")
+        if current is None:
+            # The baseline leads: the designation among attempts is still told.
+            among = self._pool_designation(pool) or {}
+            current = among.get("attempt_id")
+        return ranked.get("attempt_id") == attempt_id, {
+            # The pool this attempt's at-submit number was measured against is
+            # the baseline plus the attempts before it: the designation's
+            # participants, less this attempt.
+            "pool_size": int(ranked.get("pool_at_final") or len(pool)) - 1,
+            "designated_attempt_id": current}
 
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""
@@ -4061,7 +4138,11 @@ class EvalBroker:
                 if goal.get("direction") == "minimize":
                     delta = -delta
                 improved = delta > 0 and delta >= float(goal.get("minimum_delta") or 0)
+            pool_fields = {}
+            if self.pool_ranker is not None and aggregate is not None:
+                improved, pool_fields = self._pool_improved(attempt_id, aggregate)
             return {
+                **pool_fields,
                 "attempt_id": attempt_id, "status": "completed", "ok": True,
                 "score": aggregate, "aggregate": aggregate, "metrics": metrics,
                 "primary_metric": primary, "profile_id": self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id"),

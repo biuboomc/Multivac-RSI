@@ -29,6 +29,16 @@ decides, smaller is better. The vector is dense and fixed-length — every arc i
 included, 47784 entries on setB-08 — so two solutions of one instance always carry vectors of the
 same length and the comparison needs no convention for a missing tail.
 
+**What an attempt records at submit is not the rules' points** (changed 2026-11-28). Scored at
+submit, `max(0, R - nb)` was flat at the top: the baseline, ranked against its own vector, got `R`,
+and so did every candidate nothing in the pool beat — smoke `tasr26offsmoke-20261128i` recorded 60
+for the baseline and for two candidates strictly better on 9 of 12 instances. An attempt now records,
+per instance, the **share of the pool it strictly beats** (`beaten / |pool|`, the form decided on
+2026-11-26), so the baseline records 0. Those numbers are measured against different pools and are
+not an order: the best attempt and `improved` come from the designation below, recomputed over one
+pool, and the final protocol's arms are ranked against each other (`rescore_arms_symmetrically`).
+The rules' points are what the **designation** applies:
+
 The score of one instance is points against a pool, as the rules score a phase:
 
 ```

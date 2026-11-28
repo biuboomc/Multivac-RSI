@@ -508,6 +508,55 @@ class SolverCheckerEvaluation:
             return None
         return designate_by_pool_rank(pool, self.metric)
 
+    def ranks_against_pool(self) -> bool:
+        """Whether this evaluation's primary score is a property of the pool.
+
+        Read by the configured task setup: such a score's recorded numbers are
+        not comparable across attempts, so the broker orders attempts by
+        :meth:`designate_final_attempt` instead, a numeric score stop is
+        refused, and the final protocol's arms are rescored symmetrically.
+        """
+        from multivac_rsi_evals_solvers.solver_checker_backend import LEXICOGRAPHIC_POOL
+        return self.metric["score"] == LEXICOGRAPHIC_POOL
+
+    def rank_pool(self, pool, *, baseline_contends=False):
+        """The current designation over ``pool`` (the broker's scored attempts)."""
+        from multivac_rsi_evals_solvers.solver_checker_backend import designate_by_pool_rank
+        return designate_by_pool_rank(pool, self.metric, baseline_contends=baseline_contends)
+
+    def final_arm_scores(self, arms):
+        """The final protocol's arms, each scored against the others (order-free)."""
+        from multivac_rsi_evals_solvers.solver_checker_backend import rescore_arms_symmetrically
+        return rescore_arms_symmetrically(arms, self.metric)
+
+    def primary_ceiling(self, n_instances):
+        """The most a split of ``n_instances`` can score, when that is known."""
+        from multivac_rsi_evals_solvers.solver_checker_backend import primary_ceiling
+        return primary_ceiling(self.metric, n_instances)
+
+    def reference_at_ceiling(self, metrics, evaluation_run_dir):
+        """A sentence when a reference's primary already equals the metric's ceiling, else None.
+
+        A reference at the ceiling leaves no candidate any room to score above
+        it: the run cannot show a gain on its primary metric at all. The pool
+        score's at-submit form scores the reference 0; this is the guard that
+        says so on a real run, for this metric and any later one.
+        """
+        detail = Path(evaluation_run_dir) / "private_instance_results.json"
+        try:
+            count = len(json.loads(detail.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
+        ceiling = self.primary_ceiling(count)
+        value = (metrics or {}).get(self.metric["id"])
+        if ceiling is None or not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        if value >= ceiling:
+            return ("its %s is %g, the most %d instances can score under this metric: no candidate can"
+                    " score above the reference, so the run cannot show a gain on its primary metric"
+                    % (self.metric["id"], value, count))
+        return None
+
     def metric_directions(self):
         """Which way each scored metric points, from the configuration alone.
 

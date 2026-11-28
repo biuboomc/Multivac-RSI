@@ -484,6 +484,11 @@ TIE_BREAK_ORDER = ("best_known_instances (rules 2.5.1)", "worst_instance_mlu (ou
                    "earlier attempt (ours)")
 
 
+#: The baseline's name among contenders when it contends (``baseline_contends``).
+#: Not an attempt id any broker issues, so it cannot collide with one.
+BASELINE = "<baseline>"
+
+
 def _attempt_details(pool) -> dict:
     """Every pool attempt's Host-private per-instance detail, by attempt id.
 
@@ -515,7 +520,7 @@ def _attempt_details(pool) -> dict:
     return out
 
 
-def designate_by_pool_rank(pool, metric):
+def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
     """The attempt to designate, by recomputing ``max(0, R - nb)`` over the final pool.
 
     ``nb`` is recounted here against *every* completed attempt, so all of them
@@ -535,6 +540,12 @@ def designate_by_pool_rank(pool, metric):
 
     Returns None for an empty pool, which lets the platform fall back and
     record that it did, rather than inventing a candidate out of no attempts.
+
+    ``baseline_contends`` ranks the baseline as a contender too, earliest of
+    all, so that an attempt only leads if it is ahead of the baseline as well:
+    that is what ``improved`` asks (``EvalBroker._pool_improved``). When the
+    baseline leads, ``attempt_id`` is None and ``baseline_leads`` is True. A
+    final designation never passes it: it has to name an attempt.
     """
     entries = [item for item in pool if item]
     if not entries:
@@ -550,6 +561,7 @@ def designate_by_pool_rank(pool, metric):
     #: disagreement can name both sides rather than just report one.
     reference_from: dict = {}
     objectives: dict = {aid: [] for aid in details}
+    baseline_objectives: dict = {}
     for aid, detail in details.items():
         for name in instances:
             entry = detail.get(name)
@@ -563,6 +575,7 @@ def designate_by_pool_rank(pool, metric):
                 known = baseline.get(name)
                 if known is None:
                     baseline[name], reference_from[name] = reference, aid
+                    baseline_objectives[name] = reference_objective(entry.get("reference"))
                 elif reference != known:
                     # The same choice this module makes for a precision
                     # mismatch, and for the same reason: the disagreement means
@@ -581,13 +594,22 @@ def designate_by_pool_rank(pool, metric):
             if measured:
                 objectives[aid].append(float(entry["objective"]))
 
+    contenders = list(details)
+    if baseline_contends and baseline:
+        # The baseline as one more participant: its own vector on each
+        # instance it has one for, its own record numbers, first in order.
+        for name in instances:
+            vectors[name][BASELINE] = baseline.get(name)
+        objectives[BASELINE] = list(baseline_objectives.values())
+        order[BASELINE] = -1
+        contenders.insert(0, BASELINE)
     points, nb_of, beats_of, best_known = {}, {}, {}, {}
-    for aid in details:
+    for aid in contenders:
         nb_by, beats_by, total, unbeaten = {}, {}, 0.0, 0
         for name in instances:
             mine = vectors[name][aid]
             others = [other for other_id, other in vectors[name].items() if other_id != aid]
-            if name in baseline:
+            if name in baseline and aid != BASELINE and BASELINE not in vectors[name]:
                 others.append(baseline[name])
             if mine is None:
                 # No measurable solution: no points, and nothing to compare.
@@ -604,7 +626,7 @@ def designate_by_pool_rank(pool, metric):
         worst = max(objectives[aid]) if objectives[aid] else float("inf")
         return (-points[aid], -best_known[aid], worst, order[aid])
 
-    ranked = sorted(details, key=key)
+    ranked = sorted(contenders, key=key)
     winner = ranked[0]
     used = "none"
     if len(ranked) > 1:
@@ -615,7 +637,8 @@ def designate_by_pool_rank(pool, metric):
                 used = "none" if label == "points" else label
                 break
     return {
-        "attempt_id": winner,
+        "attempt_id": None if winner == BASELINE else winner,
+        **({"baseline_leads": winner == BASELINE} if baseline_contends else {}),
         "points_cap": cap,
         "pool_at_final": len(details) + (1 if baseline else 0),
         "official_points_final": points[winner],
@@ -639,7 +662,24 @@ def designate_by_pool_rank(pool, metric):
 
 
 def _pool_points(result, pool, metric) -> float:
-    """This instance's points: ``max(0, R - nb)``, the rules' own definition.
+    """This instance's at-submit score: the share of the pool this solution strictly beats.
+
+    ``#members strictly worse than this solution / |pool|``, in [0, 1] -- the
+    form decided on 2026-11-26 (design-tasr26-official-metric-20261126.md). The
+    rules' ``max(0, R - nb)`` below is kept for the designation
+    (:func:`designate_by_pool_rank`), where the pool is every attempt; scored at
+    submit it was flat at the top by construction: the baseline, ranked against
+    its own vector, got R, and so did every candidate nothing in the pool beat,
+    whether it tied the baseline or beat it on every instance -- smoke
+    tasr26offsmoke-20261128i scored 60 for the baseline and for two candidates
+    strictly better on 9 of 12 instances, and ``improved`` could never fire.
+    Counting what this solution beats gives the baseline 0 (it beats nothing in
+    a pool of itself) and a candidate one per instance it beats it on.
+
+    The rest of this docstring is the rules' definition, which the
+    designation applies:
+
+    This instance's points: ``max(0, R - nb)``, the rules' own definition.
 
     ``nb`` is the number of pool members whose solution is **strictly better**.
     Strictly better means a lexicographically smaller load vector: λ(i) is the
@@ -680,8 +720,12 @@ def _pool_points(result, pool, metric) -> float:
             " score every attempt at the maximum and make the selection between them meaningless."
             " The baseline is always meant to be a member")
     mine = _vector_at(result, metric)
-    better = sum(1 for other in members if tuple(other) < mine)
-    return float(max(0, cap - better))
+    # ``cap`` is still read, so a pool metric without R is refused here as
+    # before: the designation needs it, and a run should not find that out at
+    # its end.
+    del cap
+    beaten = sum(1 for other in members if tuple(other) > mine)
+    return beaten / len(members)
 
 
 def _reference_vector(reference, metric):
@@ -743,6 +787,65 @@ def pool_vectors(run_dir, ids, baseline=None, metric=None) -> dict:
                 # that produced it.
                 found[name].append(_vector_at(entry, mode))
     return {name: tuple(values) for name, values in found.items()}
+
+
+def rescore_arms_symmetrically(arms, metric) -> dict:
+    """Each final-protocol arm's score against the other arms only, order-free.
+
+    ``arms`` maps a label to the evaluation directory of one measurement of
+    it; every label is one repeat's arm. The final protocol measures its arms
+    one after another, so the in-order score of the first arm never saw the
+    second: under the pool score the baseline, measured first, is ranked
+    against itself alone. This ranks every arm against all the others: per
+    instance, ``#other arms strictly beaten / #other arms``, summed (by the
+    metric's own aggregate). A measured solution beats a missing or infeasible
+    one; a missing one beats nobody and scores 0 there.
+
+    With two arms this is "instances where the selected strictly beats the
+    baseline" against "instances where the baseline strictly beats the
+    selected" -- the comparison the held-out number exists to make.
+    """
+    labels = sorted(arms)
+    if len(labels) < 2:
+        raise SolverCheckerError("a symmetric rescore needs at least two arms; got " + repr(labels))
+    details = {}
+    for label in labels:
+        path = Path(arms[label]) / "private_instance_results.json"
+        try:
+            details[label] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise SolverCheckerError("cannot read arm %s's per-instance detail at %s: %s"
+                                     % (label, path, error)) from None
+    instances = sorted({name for detail in details.values() for name in detail if isinstance(detail[name], dict)})
+    vectors = {label: {name: (_vector_at(details[label][name], metric)
+                              if isinstance(details[label].get(name), dict)
+                              and _is_measured(details[label][name], _POOL_MODE) else None)
+                       for name in instances} for label in labels}
+    out = {}
+    for label in labels:
+        per_instance = []
+        for name in instances:
+            mine = vectors[label][name]
+            if mine is None:
+                per_instance.append(float(metric["infeasible_score"]))
+                continue
+            others = [vectors[other][name] for other in labels if other != label]
+            beaten = sum(1 for other in others if other is None or other > mine)
+            per_instance.append(beaten / len(others))
+        out[label] = aggregate_scores(per_instance, metric)
+    return out
+
+
+def primary_ceiling(metric, n_instances):
+    """The most a split of ``n_instances`` can score under ``metric``, or None.
+
+    Known for the pool score only: at most one per instance (every member
+    beaten). The gap, ratio and objective modes have no ceiling a candidate is
+    known to be able to reach.
+    """
+    if metric.get("score") == LEXICOGRAPHIC_POOL and metric.get("aggregate") == "sum":
+        return float(n_instances)
+    return None
 
 
 def score_direction(metric) -> str:

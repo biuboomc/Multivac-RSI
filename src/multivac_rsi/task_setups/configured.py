@@ -295,6 +295,34 @@ def declared_goal_directions(package) -> dict:
     return {name: next(iter(found)) for name, found in seen.items() if len(found) == 1}
 
 
+def plugin_ranks_against_pool(plugin) -> bool:
+    """Whether an evaluation plugin's primary score is a property of the pool (its ``ranks_against_pool()``)."""
+    ranks = getattr(plugin, "ranks_against_pool", None)
+    return bool(callable(ranks) and ranks() is True)
+
+
+def refuse_a_numeric_target_on_a_pool_score(plugin, overrides) -> None:
+    """A numeric ``score`` stop names no fixed achievement when the score is pool-relative.
+
+    The same number means something else once the pool has grown, so it is
+    refused at the launch check, before anything is leased. ``"none"``,
+    ``attempts`` and ``wall_time`` stay allowed.
+    """
+    if not plugin_ranks_against_pool(plugin):
+        return
+    from multivac_rsi.iteration_stop import IterationStop
+    raw = overrides.get("iteration_stop") or overrides.get("stop")
+    if raw is None:
+        return
+    stop = IterationStop.from_mapping(raw)
+    if stop.mode == "score" and stop.threshold is not None:
+        raise ValueError(
+            "a score stop with threshold %g on a pool-relative primary metric: the at-submit score is"
+            " measured against a pool that grows, so no number names the same achievement twice."
+            ' Use "threshold": "none" (the operator finishes), or an attempts or wall_time stop'
+            % stop.threshold)
+
+
 def refuse_contradicting_directions(directions, package, *, label) -> None:
     """Refuse an evaluation target that points a metric the other way from the package's goal.
 
@@ -1084,6 +1112,22 @@ class ConfiguredTaskSetup:
                 " gate scores, so that check was decided about a kind this run does not score"
                 % (self.evaluation_config["plugin"], declared, prepared))
 
+    def _ranks_against_pool(self) -> bool:
+        return plugin_ranks_against_pool(getattr(self, "_plugin", None))
+
+    def _bind_pool_order(self, broker):
+        """Give the broker the plugin's pool order and ceiling check, when the plugin has them.
+
+        Under a score that is a property of the pool, recorded numbers are not
+        comparable across attempts (``EvalBroker.pool_ranker``). Any plugin may
+        declare ``reference_at_ceiling``; it is a report, never a refusal.
+        """
+        if self._ranks_against_pool() and callable(getattr(self._plugin, "rank_pool", None)):
+            broker.pool_ranker = self._plugin.rank_pool
+        ceiling = getattr(self._plugin, "reference_at_ceiling", None)
+        if callable(ceiling):
+            broker.reference_ceiling = ceiling
+
     def evaluation_capability_check(self, package, *, prepared):
         """Check every target this run will open a session on against the plugin's declared backend.
 
@@ -1096,6 +1140,7 @@ class ConfiguredTaskSetup:
         from multivac_rsi.evaluation_preflight import check_targets, run_targets
         if getattr(self.plugin, "selection_free", False) is True:
             return {"checked": [], "unchecked": [], "skipped": "the plugin scores nothing"}
+        refuse_a_numeric_target_on_a_pool_score(self.plugin, getattr(self, "overrides", None) or {})
         declared = getattr(self.plugin, "metric_directions", None)
         if callable(declared):
             refuse_contradicting_directions(
@@ -1674,6 +1719,7 @@ class ConfiguredTaskSetup:
                                                    object_roots={name: self._resolve(ref)
                                                                  for name, ref in self.object_roots.items()})
         self._stamp_observation(self.broker)
+        self._bind_pool_order(self.broker)
         # Each candidate the gate scores is scanned for what it carries of the
         # practice instances, and its feedback says so -- a report, never a
         # refusal (``multivac_rsi.practice_carryover.round_scanner``).
@@ -2351,6 +2397,9 @@ class ConfiguredTaskSetup:
             return {"ok": False, "reason": "fixed final protocol cannot pair its arms",
                     "error": str(error), **annotations}
         metrics, same_candidate_as, rounds, validity, outcomes = {}, {}, {}, {}, {}
+        #: Per repeat, the attempt id each label was measured as (for the
+        #: symmetric rescore of a pool score, ``_rescore_final_arms``).
+        measured_as: dict = {}
         try:
             # Repeat-major: repeat 1 measures the reference and then the
             # candidate, repeat 2 does it again, and so on. Label-major would
@@ -2389,6 +2438,7 @@ class ConfiguredTaskSetup:
                                                        for key, rows in rounds.items()}
                     return {**failure, **annotations}
                 rounds.setdefault(label, []).append(dict(answer["metrics"]))
+                measured_as.setdefault(index, {})[label] = (answer.get("attempt_id"), answer.get("same_candidate_as"))
                 if answer.get("outcomes"):
                     # One entry per measurement, not a sum over the repeats:
                     # what promotion shows beside a gain is how many units each
@@ -2418,10 +2468,14 @@ class ConfiguredTaskSetup:
                 if answer.get("same_candidate_as"):
                     # Evaluated once: this label's numbers are the earlier label's receipt.
                     same_candidate_as[label] = str(answer["same_candidate_as"])
+            rescore = self._rescore_final_arms(final, measured_as, rounds)
+            if rescore is not None:
+                metrics = {label: _mean_metrics(rows) for label, rows in rounds.items()}
         finally:
             final.close()
         reported = self._report_targets(host, package)
         return {**result, "metrics": metrics, **annotations,
+                **({"final_rescore": rescore} if rescore is not None else {}),
                 **({"repeats": repeats,
                     "metric_repeats": {label: [dict(row) for row in rows] for label, rows in rounds.items()},
                     "metric_spread": {label: _metric_spread(rows) for label, rows in rounds.items()}}
@@ -2431,6 +2485,45 @@ class ConfiguredTaskSetup:
                 **({"round_outcomes": outcomes} if outcomes else {}),
                 **({"report_metrics": reported} if reported else {}),
                 **thaw_json(self.final_config.get("report", {}))}
+
+    def _rescore_final_arms(self, final, measured_as, rounds):
+        """Score a pool metric's final arms against each other, not in measurement order.
+
+        The arms are measured one after another, so in order the first one
+        (the baseline) is ranked against itself alone and every arm's number
+        depends on when it ran. For a plugin that ranks against a pool, each
+        repeat's arms are rescored against the other arms only
+        (``final_arm_scores``), the primary of each row is replaced, and the
+        in-order figure stays beside it as ``<primary>_in_order``. Returns the
+        record of what was done, or None when nothing was.
+        """
+        scorer = getattr(self._plugin, "final_arm_scores", None)
+        if not self._ranks_against_pool() or not callable(scorer):
+            return None
+        primary = str(self.plugin.metric["id"])
+        dirs = {str(item["attempt_id"]): item["evaluation_run_dir"] for item in final.scored_attempts()}
+        record = {"rule": "each arm ranked against the other arms of its repeat, order-free",
+                  "metric": primary, "repeats": []}
+        for index in sorted(measured_as):
+            labels = measured_as[index]
+            arms = {}
+            for label, (attempt_id, same_as) in labels.items():
+                source = attempt_id if attempt_id in dirs else None
+                if source is None and same_as is not None:
+                    # Evaluated once: this label's numbers are the earlier label's receipt.
+                    source = labels.get(str(same_as).split(".repeat-")[0], (None, None))[0]
+                if source not in dirs:
+                    return {**record, "skipped": "arm %s has no evaluation directory to read" % label}
+                arms[label] = dirs[source]
+            if len(arms) < 2:
+                return None
+            scores = scorer(arms)
+            for label, value in scores.items():
+                row = rounds[label][index - 1]
+                row[primary + "_in_order"] = row.get(primary)
+                row[primary] = value
+            record["repeats"].append({"repeat": index, "scores": dict(scores)})
+        return record
 
     def _final_splits(self, package):
         """The splits the final protocol and its report targets measure, as their targets name them."""

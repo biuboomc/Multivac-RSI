@@ -35,40 +35,51 @@ this suite.
 
 ## What your score is, and what it is not
 
-Your score on an instance is **points against a pool**, the way the challenge
-scores a phase:
+Your score on an instance is **the share of a pool your solution strictly
+beats**:
 
-    nb  = how many solutions in the pool are strictly better than yours
-          (by the vector comparison above)
-    pts = max(0, R - nb)          R is a constant declared in the configuration
-    0                             if your solution is infeasible or missing
+    beaten = how many solutions in the pool are strictly worse than yours
+             (by the vector comparison above)
+    score  = beaten / (size of the pool)        between 0 and 1
+    0                                           if your solution is infeasible or missing
 
-Your score for the attempt is the sum over the instances.
+Your score for the attempt is the sum over the instances: between 0 and the
+number of instances.
 
 The pool is the reference baseline plus **every attempt of this run that has
 already been evaluated**. That mapping — one attempt standing where the
-challenge puts one competing team — is ours, not the rules'. It is what makes
-the pool grow as the run proceeds, and it has one consequence you must hold on
-to:
+challenge puts one competing team — is ours, not the rules'. The baseline,
+ranked against itself, scores 0; a solution that beats it on an instance scores
+on that instance. The pool grows as the run proceeds, and that has one
+consequence you must hold on to:
 
 > **A score lower than last round does not mean this round's solution is
 > worse.**
 
 Each completed attempt joins the pool, so by the time you submit your next
-attempt the pool contains all of your previous ones. A sequence of genuinely
-improving solutions can score flat or falling, because each is measured against
-a strictly stronger field than the last. The reverse is also true: one bad
-attempt entering the pool makes every later attempt look better.
+attempt the pool contains all of your previous ones. Resubmitting the same
+solution scores less, because it now ties one more member; a genuinely better
+solution can score less too. The reverse is also true: one bad attempt entering
+the pool makes every later attempt look better.
 
-So the pool score answers "where does this rank in the field as it stands",
-not "how good is this solution". **Cross-round comparison of pool scores is
-invalid.** To tell whether you have improved, compare your solutions' vectors
-on the same instances — you are shown your own per-instance measurements, and
-those do not move when the pool does.
+So **cross-round comparison of these scores is invalid**, and you do not have to
+make one. Each result also tells you:
 
-The designation at the end of the run does not use the scores you were shown.
-Every retained attempt is re-ranked against the final pool, all at once, so the
-comparison that picks the run's answer is made on one consistent field.
+- `pool_size`: how many solutions this attempt's score was measured against;
+- `designated_attempt_id`: the attempt the whole pool ranks first **now**, by
+  the challenge's own points over every attempt (below);
+- `improved`: true when this attempt, at its completion, became that
+  designation and is also ahead of the baseline.
+
+To see where your solutions differ, compare their vectors on the same
+instances — you are shown your own per-instance measurements, and those do not
+move when the pool does.
+
+The designation — now and at the end of the run — does not use the scores you
+were shown. Every retained attempt is re-ranked against the same pool, all at
+once, by the challenge's own points (`max(0, R - nb)`, `nb` = solutions strictly
+better, `R` a constant), so the comparison that picks the run's answer is made
+on one consistent field.
 
 ## Finishing, and being stopped
 

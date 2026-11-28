@@ -15,15 +15,17 @@ What is verified here:
 
 * The comparison is **lexicographic over the whole vector**, so two solutions
   with the same worst link are still ordered by the next one down.
-* The score is the official ``max(0, R - nb)``: ``nb`` counts the members with
-  a **strictly better** solution, and a tie is not strictly better, so a tie
-  costs nothing. Counting the members *beaten* instead differs by exactly the
-  number of ties and penalises them -- which is what this file asserted before,
-  and what #3/#4 would have been scored by, having submitted one solution many
-  times over.
-* ``R`` is **declared**, never derived from the pool. The rules fix it at the
-  start of a phase so the scale cannot move, and their own example has 7 teams
-  with R = 5, so ``max(0, ...)`` does bind.
+* The at-submit score is the **share of the pool this solution strictly
+  beats** -- the form decided on 2026-11-26. It was the rules' ``max(0, R - nb)``
+  for a while, and that form is flat at the top when scored at submit: the
+  baseline ranked against its own vector got R, and so did every candidate
+  nothing beat, however much better (smoke tasr26offsmoke-20261128i: 60 for
+  the baseline and for candidates strictly better on 9 of 12 instances). The
+  rules' form stays where every attempt is in the pool: the designation
+  (test_official_designation). A tie beats nobody, so resubmitting one
+  solution records less each time; the order between attempts is the
+  designation's, not the recorded numbers' (test_pool_order).
+* ``R`` is still **declared** and required: the designation reads it.
 * An instance with no usable solution scores **zero** -- the official rule, and
   the same verdict ``instance_outcome`` reports, because both read one
   predicate.
@@ -90,31 +92,32 @@ def test_the_vector_decides_beyond_its_first_element():
     tie there.
     """
     pool = (expand_rle(SAME_WORST_THEN_WORSE), expand_rle(SAME_WORST_THEN_BETTER))
-    # One of the two is strictly better, decided past the first element.
-    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 29.0
+    # One of the two is strictly worse, decided past the first element.
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 0.5
 
 
-def test_a_tie_is_not_strictly_better_so_it_costs_nothing():
-    """The whole difference between the official count and counting what this
-    solution beats. #3/#4 submitted one solution many times over, so the pool
-    they are scored in is mostly ties with themselves."""
+def test_a_tie_beats_nobody():
+    """The baseline, scored against its own vector, records 0: the floor, so a
+    candidate that beats it anywhere records more. Under the rules' form a tie
+    cost nothing and the baseline sat at the ceiling instead."""
     pool = (expand_rle(MINE), expand_rle(MINE), expand_rle(MINE))
-    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 30.0
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 0.0
 
 
-def test_each_strictly_better_member_costs_exactly_one_point():
-    one = (expand_rle(SAME_WORST_THEN_BETTER),)
-    two = (expand_rle(SAME_WORST_THEN_BETTER), expand_rle(SAME_WORST_THEN_BETTER))
-    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=one) == 29.0
-    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=two) == 28.0
+def test_the_score_is_the_share_of_the_pool_strictly_beaten():
+    worse, better = expand_rle(SAME_WORST_THEN_WORSE), expand_rle(SAME_WORST_THEN_BETTER)
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=(worse,)) == 1.0
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=(worse, better)) == 0.5
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC,
+                          pool=(worse, worse, better)) == pytest.approx(2 / 3)
+    assert instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=(better,)) == 0.0
 
 
-def test_the_cap_binds_rather_than_going_negative():
-    """``max(0, R - nb)``. With R below the number of better members the points
-    are zero, not negative -- and the rules' own example has R = 5 with 7
-    teams, so this is the ordinary case there, not a corner."""
-    three_better = tuple(expand_rle(SAME_WORST_THEN_BETTER) for _ in range(3))
-    assert instance_score(_solution(MINE), 0.737021, SMALL_CAP, pool=three_better) == 0.0
+def test_the_score_does_not_depend_on_R():
+    """R scales the designation's points; the at-submit share has no R in it."""
+    pool = (expand_rle(SAME_WORST_THEN_WORSE), expand_rle(SAME_WORST_THEN_BETTER))
+    assert (instance_score(_solution(MINE), 0.737021, SMALL_CAP, pool=pool)
+            == instance_score(_solution(MINE), 0.737021, POOL_METRIC, pool=pool) == 0.5)
 
 
 def test_the_cap_is_declared_and_has_no_default():
@@ -248,11 +251,10 @@ def test_a_split_score_can_be_the_sum_over_its_instances():
     assert aggregate_scores([30.0, 29.0, 0.0], POOL_METRIC) == pytest.approx(59.0)
 
 
-def test_the_sum_of_twelve_instances_spans_zero_to_twelve_R():
-    """Each instance contributes at most R, so a twelve-instance split scores in
-    [0, 12R] -- and 12R, not 12, is the range to read a reported number
-    against."""
-    assert aggregate_scores([30.0] * 12, POOL_METRIC) == pytest.approx(360.0)
+def test_the_sum_of_twelve_instances_spans_zero_to_twelve():
+    """Each instance contributes at most 1 (every member beaten), so a
+    twelve-instance split scores in [0, 12]."""
+    assert aggregate_scores([1.0] * 12, POOL_METRIC) == pytest.approx(12.0)
     assert aggregate_scores([0.0] * 12, POOL_METRIC) == 0.0
 
 
@@ -271,19 +273,19 @@ def test_a_better_member_entering_the_pool_lowers_a_score():
                                pool=(expand_rle(WORSE_WORST),))
     at_final = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
                               pool=(expand_rle(WORSE_WORST), expand_rle(SAME_WORST_THEN_BETTER)))
-    assert (at_submit, at_final) == (30.0, 29.0)
+    assert (at_submit, at_final) == (1.0, 0.5)
 
 
-def test_a_worse_member_entering_the_pool_does_not_change_a_score():
-    """And this is why there is no invariant relating a recomputed score to the
-    recorded one. The earlier claim that a larger pool can only lower a score
-    was false; under the share-of-pool form it could even raise it, 0.0 to 0.5.
-    """
+def test_a_worse_member_entering_the_pool_raises_a_score():
+    """So no invariant relates a score recorded in one pool to one in another,
+    in either direction -- which is why the order between attempts is the
+    designation's, recomputed over one pool (test_pool_order), and never the
+    difference of two recorded numbers."""
     at_submit = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
                                pool=(expand_rle(SAME_WORST_THEN_BETTER),))
     at_final = instance_score(_solution(MINE), 0.737021, POOL_METRIC,
                               pool=(expand_rle(SAME_WORST_THEN_BETTER), expand_rle(WORSE_WORST)))
-    assert (at_submit, at_final) == (29.0, 29.0)
+    assert (at_submit, at_final) == (0.0, 0.5)
 
 
 # -------------------------------------------- the precision the rule reads at
@@ -316,14 +318,14 @@ def test_a_vector_that_declares_its_length_is_scored_when_it_matches():
     """The control arm. Without it the three refusals below would also pass
     against a check that refused every declared length."""
     assert instance_score(_solution(MINE, saturations_length=MINE_LENGTH), 0.737021, POOL_METRIC,
-                          pool=(expand_rle(WORSE_WORST),)) == 30.0
+                          pool=(expand_rle(WORSE_WORST),)) == 1.0
 
 
 def test_a_vector_with_no_declared_length_is_scored_as_before():
     """Sources whose checker does not report one keep working: the field is
     read when present, not required."""
     assert instance_score(_solution(MINE), 0.737021, POOL_METRIC,
-                          pool=(expand_rle(WORSE_WORST),)) == 30.0
+                          pool=(expand_rle(WORSE_WORST),)) == 1.0
 
 
 @pytest.mark.parametrize('declared', [MINE_LENGTH - 1, MINE_LENGTH + 1])

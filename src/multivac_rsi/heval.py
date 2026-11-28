@@ -64,6 +64,11 @@ AGENT_VISIBLE_RESULT_FIELDS: frozenset[str] = frozenset(
         "improved",  # optional 1-bit when Host publishes comparison
         "n_tasks",
         "selected",  # True when this attempt was final_submit'd
+        # A pool score's context: the at-submit number is measured against a
+        # pool of this size, and the attempt the pool designates now -- so the
+        # Agent need not compare numbers measured against different pools.
+        "pool_size",
+        "designated_attempt_id",
         # Where the candidate holds practice-instance results or ids, and how
         # many -- never a value, an id or anything about held-out instances
         # (``multivac_rsi.practice_carryover.agent_projection``).
