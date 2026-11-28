@@ -304,7 +304,14 @@ yet, so while you are waiting the place to look is the scheduler's own queue.
 the site profile: `rjob_charged_group`, `rjob_ssh_namespace`,
 `rjob_private_machine` (`""` sends no selector at all, which is what a hand
 submission does) and, for the carded side, `rjob_gpu_charged_group`,
-`rjob_gpu_namespace`, `rjob_gpu_ssh_namespace`, `rjob_gpu_private_machine`. One
+`rjob_gpu_namespace`, `rjob_gpu_ssh_namespace`, `rjob_gpu_private_machine`.
+Once `rjob_gpu_charged_group` splits the groups by card count, `rjob_charged_group`
+must be the group 0-card leases bill to -- one that accepts a 0-card job and has
+nodes to place it on -- because every unit that names no pool takes it for its
+worker, Agent and evaluator leases. Nothing in the profile can show a group that
+accepts such a job and never places it; the run then waits out its placement
+bound (`stop: placement_timeout`), which is why a run-level `placement` block
+below is the dependable way to say it. One
 0-card field has no profile entry — `namespace` — so a deployment whose CPU pool
 sits in a namespace of its own has to say so per run. That goes in a **run-level
 `placement` block**, which every `rjob`-family unit inherits for the fields it
