@@ -463,6 +463,53 @@ def test_only_a_request_a_client_waits_on_is_refused_at_the_bound(gpu_host, monk
     assert not host_side.is_alive() and not probe.is_alive(), 'both waiters got the slot once the holder left'
 
 
+def test_the_configured_client_a_proxy_uses_passes_the_bound_through(gpu_host, monkeypatch):
+    """The bound reaches a proxy's driver through ``request_scope``, not ``guard.request``.
+
+    In a run the proxy's driver is built by ``configured_model_client``, whose
+    request context is its own ``request_scope``. The other clauses hand the
+    driver ``guard.request`` directly, so a ``request_scope`` that dropped
+    ``bounded`` -- or took it and did not pass it on -- would put every proxy
+    request back on the unbounded wait with all of them green. This drives the
+    production path: a forwarded request queued behind a holder is refused.
+    """
+    from types import SimpleNamespace
+    from multivac_rsi.driver_transport import configured_model_client, BOUND_VERSION
+    bound = SimpleNamespace(
+        capabilities=lambda: {'version': BOUND_VERSION, 'enforced_total_tokens': True,
+                              'protocols': ['chat_completions']},
+        bound_request=lambda path, payload: 64, close=lambda: None)
+    monkeypatch.setattr('multivac_rsi.driver_transport.selected_bound_entry',
+                        lambda name: SimpleNamespace(load=lambda: lambda **kwargs: bound))
+    compute, lease, spec, guard = service(gpu_host, name='scoped-wait-v1', request_queue_wait_s=0.2)
+    live = gpu_host.gateway._live[lease]
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with guard.request():
+            held.set()
+            assert release.wait(WAIT_S), 'the test never released the slot'
+
+    def never_sent(request, timeout):
+        raise AssertionError('a request queued behind the holder reached the upstream')
+
+    transport = {'kind': 'budgeted_proxy', 'bounds_plugin': 'fixture', 'service_binding': 'scoped-wait-v1'}
+    with configured_model_client(gpu_host, spec, transport, opener=never_sent) as client:
+        assert client._context_bounds_queue, 'request_scope no longer accepts bounded'
+        holder, holder_errors = start(hold, 'holder')
+        assert held.wait(WAIT_S), 'the holder took the slot'
+        queued, queued_errors = start(lambda: client.forward_request(payload(1)), 'queued')
+        queued.join(5)
+        refused_in_time = not queued.is_alive()
+        release.set()
+        queued.join(WAIT_S)
+        holder.join(WAIT_S)
+    assert refused_in_time, 'the forwarded request waited past the bound'
+    assert [type(e) for e in queued_errors] == [DriverServiceBusy], queued_errors
+    assert not holder_errors, holder_errors
+    assert not live.service_inflight, live.service_inflight
+
+
 def test_the_wait_bound_is_declared_and_defaults_above_the_client_bound(gpu_host):
     """The bound is declared, positive, and larger than the client's own.
 

@@ -47,7 +47,6 @@ class AgentDriver(Protocol):
         """Return the controller model fingerprint, if known."""
 
 
-#: Inference operation per supported API protocol (relative to the base URL).
 def _accepts_keyword(func, name: str) -> bool:
     """Whether ``func`` takes ``name`` as a keyword; False when it cannot be read."""
     import inspect
@@ -59,6 +58,8 @@ def _accepts_keyword(func, name: str) -> bool:
         return False
     return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
+
+#: Inference operation per supported API protocol (relative to the base URL).
 OPERATIONS = {"chat_completions": "/chat/completions", "responses": "/responses", "messages": "/messages"}
 
 #: The key billed one call at the endpoint named in the reading.
