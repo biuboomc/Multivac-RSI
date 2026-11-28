@@ -510,6 +510,11 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
                 # below the 2400 a 12-instance split sums to, and was only kept from
                 # ending the run by a second bug (the target pointed official_points
                 # down), under which any infeasible candidate's 0 would have reached it.
+                # With no target and no max_attempts or wall_s beside it, research on
+                # this line ends only at the operator's finish or at the session's
+                # wall clock -- so the line depends on both: the finish path that
+                # ends a selected session cleanly (``operator_finish_answered``) and
+                # the wall the configuration sets (3,812,195 s).
                 assert metric["objective"] == "maximize", metric
                 assert "threshold" in stop and stop["threshold"] is None, (
                     path.name + ": the stop threshold is " + repr(stop.get("threshold")) + "; on "
