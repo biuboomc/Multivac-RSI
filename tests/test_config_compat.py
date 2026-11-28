@@ -422,6 +422,13 @@ def _lower_evaluation(config: dict) -> dict:
     return {}
 
 
+def _lower_metric(stack: dict) -> dict:
+    """The decision metric of the base configuration a stack drives."""
+    name = stack["base_config"].replace("{config_dir}/", "")
+    base = json.loads((ROOT / "examples/run_configs" / name).read_text(encoding="utf-8"))
+    return dict(base["task_setup"]["options"]["evaluation"]["options"]["metric"])
+
+
 def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make():
     """A run with no attempt limit still has to be able to pay for its attempts.
 
@@ -490,6 +497,22 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
             assert attempts == stack["budget"]["wall_s"] // TASR26_SECONDS_PER_ATTEMPT, (
                 "the attempts this run may make is its wall divided by the measured seconds per "
                 "attempt; one of the three moved and the table did not")
+            metric = _lower_metric(stack)
+            if metric["id"] == "official_points":
+                # On 2026-11-28 the formal run moved to the official package and
+                # metric, with no ending of its own before the operator's finish or
+                # the wall. The stop stays ``score`` because only ``score`` holds
+                # research open (``EvalBroker._stop_holds_research_open``): under
+                # ``agent_decides`` or ``wall_time`` the lower Agent may select at any
+                # time, and its selection ends the whole stack. So the threshold sits
+                # above the most the metric can give -- a target no candidate can
+                # reach, which is how "no score ends this run" is written down.
+                assert metric["objective"] == "maximize", metric
+                assert stop["threshold"] > metric["points_cap"], (
+                    path.name + ": the stop threshold is " + repr(stop["threshold"]) + " on a "
+                    "metric capped at " + repr(metric["points_cap"]) + ", so a candidate can "
+                    "reach it and end the run before the operator does")
+                continue
             # The threshold carries an intent the number alone cannot: the ask was
             # *strictly* below 0.3, and IterationStop.reached is ``score <= threshold``
             # for a minimised metric, so the configured value has to sit under 0.3 for

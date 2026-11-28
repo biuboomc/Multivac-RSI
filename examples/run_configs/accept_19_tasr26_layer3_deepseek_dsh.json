@@ -92,7 +92,7 @@
       "evaluation": {
         "plugin": "layer",
         "options": {
-          "base_config": "{config_dir}/roadef2026_segment_routing_worst_configured.json",
+          "base_config": "{config_dir}/roadef2026_segment_routing_official_configured.json",
           "base_patch": [
             "{config_dir}/../config_fragments/accept_agent_deepseek_dsh.json",
             {
@@ -143,8 +143,8 @@
                     ],
                     "stop": {
                       "mode": "score",
-                      "threshold": 0.29999999,
-                      "min_attempts": 5
+                      "threshold": 201,
+                      "min_attempts": 1
                     },
                     "budget": {
                       "wall_s": 3812195,
