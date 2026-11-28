@@ -1587,11 +1587,8 @@ def test_a_staged_cycle_survives_a_restart_and_is_applied_once(tmp_path):
     def applied_rows(coordinator):
         """Chain rows carrying this commit's ledger version.
 
-        Not every row: ``open_structure_chain`` calls ``ensure_initial``, and a
-        revived coordinator's ``executed`` is the configured cycle compiled in
-        ``__init__`` rather than the chain head, so each revive below records a
-        ``compile`` row of its own. Which is itself a finding, recorded at the
-        end of this test.
+        Not every row: the chain also holds the configured ``compile`` row,
+        and the end of this test pins that a revive adds nothing to it.
         """
         return [row for row in coordinator.structure_chain.records()
                 if row.get("from_above_version") == installed["installed"]]
@@ -1627,27 +1624,27 @@ def test_a_staged_cycle_survives_a_restart_and_is_applied_once(tmp_path):
     assert again._apply_from_above(3) is False
     assert len(applied_rows(again)) == 1
 
-    # Measured here and not fixed here: a revived layer walks the cycle its
-    # configuration compiles, not the chain head, so the applied cycle itself
-    # does not survive a restart -- only the staged payload does. The same shape
-    # as a stack edit recompiling over an applied loop, and left with it to 4d.
-    assert _activation_decision(again, 2) is False
+    # The applied cycle survives the restart (4d). Until 4d this pinned the
+    # opposite: the revived layer walked the cycle its configuration compiles,
+    # and ``ensure_initial`` wrote that cycle as a ``compile`` row over the
+    # applied one -- so the layer above held a ledger row saying this run walks
+    # what it committed, and 4c's provenance read a chain whose head said
+    # otherwise. Now the revive adopts the head, and writes nothing over it:
+    # the head is already what it walks.
+    assert _activation_decision(again, 2) is True
     head = again.structure_chain.current()
-    assert head["version"] != applied_version and head["kind"] == "compile"
+    assert head["version"] == applied_version
     assert head["digest"] == digest(again.executed)
-
-    # And the revert is not silent. It stays 4d's to fix, but the layer above
-    # holds a ledger row saying this run walks what it committed, and 4c's
-    # provenance reads this chain, so both would otherwise report a cycle this
-    # run is not walking.
-    reverted = [fields for event, fields in middle.host.journal.events
-                if event == "layer_applied_cycle_reverted_on_revive"]
-    assert len(reverted) == 1, [event for event, _ in middle.host.journal.events]
-    assert reverted[0]["reverted_version"] == applied_version
-    assert reverted[0]["reverted_from_above_version"] == installed["installed"]
-    told = [row for row in middle.host.layer_link.status()["refusals"]
-            if row["error_type"] == "AppliedCycleRevertedOnRevive"]
-    assert told and applied_version in told[-1]["text"]
+    assert [row["kind"] for row in again.structure_chain.records()].count("compile") == 1
+    events = [event for event, _ in middle.host.journal.events]
+    assert "layer_applied_cycle_reverted_on_revive" not in events
+    resumed = [fields for event, fields in middle.host.journal.events
+               if event == "layer_applied_cycle_resumed_on_revive"]
+    assert [fields["version"] for fields in resumed] == [applied_version]
+    assert resumed[0]["from_above_version"] == installed["installed"]
+    # Nothing to tell the layer above: its ledger row is true again.
+    assert not [row for row in middle.host.layer_link.status()["refusals"]
+                if row["error_type"] == "AppliedCycleRevertedOnRevive"]
 
 
 def test_a_whole_cycle_is_checked_again_where_it_is_applied(tmp_path):
@@ -3976,3 +3973,141 @@ def test_applying_a_proposal_from_below_does_not_move_the_upper_write_window(tmp
     assert top._apply_from_below(3) is True
     assert last_upper_write_round(top.structure_chain) == before
     assert "applied_at_lower_round" not in top.structure_chain.current()
+
+
+
+# ------------------------------------------------- 4d: an applied cycle survives a restart
+#: L1 wakes every third round from round 1, so a cycle the layer above hands
+#: down (every 1, every 2) is observable as a decision at rounds 2 and 3.
+EVERY_THIRD = {"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 3}},
+               "max_turns_per_activation": 3, "activation_timeout_s": 30}
+
+
+def _revive(middle):
+    """A new coordinator over the same run directory, nothing carried in memory."""
+    revived = LayerCoordinator(
+        middle.host, structure=_declare(1, dict(middle.settings)), index=1,
+        service=middle.service, lower_harness=middle.lower_harness,
+        workspace=middle.workspace, profile=middle.profile, link=middle.host.layer_link,
+        poll_s=0.02, final_review=False)
+    revived.open_structure_chain()
+    return revived
+
+
+def _applied(tmp_path):
+    """L1 with one cycle handed down by L2 and applied: (coordinator, its chain version)."""
+    _base, layers = _wired_stack(tmp_path, settings=EVERY_THIRD)
+    middle = layers[0]
+    _hand_down_activation(middle, every=1)
+    assert middle._apply_from_above(2) is True
+    return middle, middle.structure_chain.current()["version"]
+
+
+def test_a_cycle_applied_twice_survives_a_restart_as_the_second(tmp_path):
+    """The head is reached in two steps, and the revive re-checks it in one.
+
+    The revive re-checks the head against the cycle the configuration compiles,
+    not against the cycle it was applied over. If the rule refused a structure
+    reachable in two steps and not in one, a revive would roll back a cycle this
+    run legitimately applied -- so that is measured here, not argued.
+    """
+    _base, layers = _wired_stack(tmp_path, settings=EVERY_THIRD)
+    middle = layers[0]
+    _hand_down_activation(middle, every=1, round_=1)
+    assert middle._apply_from_above(2) is True
+    # Not before boundary 4: the cycle applied at 2 is this run's own until
+    # ``upper_write_gap`` (1) more boundaries have passed (4c's gate).
+    second = _hand_down_activation(middle, every=2, round_=4)
+    assert middle._apply_from_above(5) is True
+    head = middle.structure_chain.current()
+    assert head["from_above_version"] == second["installed"]
+
+    revived = _revive(middle)
+    assert revived.structure_chain.current()["version"] == head["version"]
+    # every 2 from round 1: off at 2, on at 3. Neither every 1 (on at 2) nor the
+    # configured every 3 (off at 3) says both.
+    assert _activation_decision(revived, 2) is False
+    assert _activation_decision(revived, 3) is True
+
+
+def test_a_head_the_rule_now_refuses_is_rolled_back_on_the_record(tmp_path, monkeypatch):
+    """The one way a revive may still not walk its head: the rule refuses it now.
+
+    A revive on code whose rule changed. The run walks what its configuration
+    compiles, 4c's three announcements stay -- and the chain says so with a row
+    of its own, the L0 precedent's (``loop_host``: ``kind="rollback"``,
+    ``author="platform"``, ``rolled_back_from``/``rolled_back_to``), instead of a
+    ``compile`` row by ``config`` written over the applied one.
+    """
+    from multivac_rsi.loop_operations import stack
+    from multivac_rsi.loop_patch import LoopPatchError, digest
+
+    middle, applied = _applied(tmp_path)
+
+    def refuses(base, result, ops=()):
+        raise LoopPatchError("the rule this run was revived under refuses it")
+
+    monkeypatch.setattr(stack, "check_layer_structure", refuses)
+    revived = _revive(middle)
+    assert _activation_decision(revived, 2) is False, "the configured every 3"
+
+    rows = revived.structure_chain.records()
+    configured = [row for row in rows if row["kind"] == "compile"]
+    assert len(configured) == 1, "no compile row written over the applied one"
+    head = rows[-1]
+    assert head["kind"] == "rollback" and head["author"] == "platform"
+    assert head["rolled_back_from"] == applied
+    assert head["rolled_back_to"] == configured[0]["version"]
+    assert head["because"] == "revive"
+    assert head["digest"] == digest(revived.executed) == configured[0]["digest"]
+
+    events = [event for event, _ in middle.host.journal.events]
+    assert "layer_applied_cycle_reverted_on_revive" in events
+    assert "layer_applied_cycle_resumed_on_revive" not in events
+    told = [row for row in middle.host.layer_link.status()["refusals"]
+            if row["error_type"] == "AppliedCycleRevertedOnRevive"]
+    assert told and applied in told[-1]["text"]
+
+
+def test_a_rollback_row_that_cannot_be_written_fails_as_itself(tmp_path, monkeypatch):
+    """The chain write is its own step, as in the L0 precedent.
+
+    A full disk or a read-only directory is not the rule's refusal and not the
+    revive's failure: it is journalled as itself and the revive goes on, on the
+    cycle the configuration compiles.
+    """
+    from multivac_rsi.loop_operations import stack
+    from multivac_rsi.loop_patch import LoopPatchError, StructureChain, digest
+
+    middle, applied = _applied(tmp_path)
+
+    def refuses(base, result, ops=()):
+        raise LoopPatchError("the rule this run was revived under refuses it")
+
+    def full(self, *args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(stack, "check_layer_structure", refuses)
+    monkeypatch.setattr(StructureChain, "record", full)
+    revived = _revive(middle)
+
+    failed = [fields for event, fields in middle.host.journal.events
+              if event == "layer_cycle_rollback_failed"]
+    assert len(failed) == 1 and failed[0]["error_type"] == "OSError"
+    assert failed[0]["from_version"] == applied
+    assert revived.structure_chain.current()["version"] == applied, "nothing was written"
+    configured = next(row for row in revived.structure_chain.records() if row["kind"] == "compile")
+    assert digest(revived.executed) == configured["digest"]
+
+
+def test_a_revive_with_nothing_applied_writes_nothing(tmp_path):
+    """Control arm: a head that is the configured cycle is left as it is."""
+    _base, layers = _wired_stack(tmp_path, settings=EVERY_THIRD)
+    middle = layers[0]
+    before = middle.structure_chain.records()
+    assert [row["kind"] for row in before] == ["compile"]
+    _revive(middle)
+    assert middle.structure_chain.records() == before
+    events = [event for event, _ in middle.host.journal.events]
+    assert "layer_applied_cycle_resumed_on_revive" not in events
+    assert "layer_applied_cycle_reverted_on_revive" not in events

@@ -2019,33 +2019,108 @@ class LayerCoordinator:
             # the link is told rather than left to read it off the structure.
             self.link.set_write_gap(self.upper_write_gap)
         head = self.structure_chain.current()
-        self.structure_chain.ensure_initial(self.executed, author="config")
-        if head is not None and head.get("digest") != digest(self.executed):
-            # A revive walks the cycle this run's configuration compiles, not the
-            # one the chain head holds, so an applied cycle is reverted here. The
-            # revert itself belongs to 4d; being silent about it does not. The
-            # layer above has a ledger row saying this run walks what it
-            # committed, and 4c's provenance reads this chain, so both would
-            # otherwise report a cycle this run is not walking.
-            self.host.trajectory_journal().append(
-                "layer_applied_cycle_reverted_on_revive", index=self.index,
-                reverted_version=head.get("version"), reverted_author=head.get("author"),
-                reverted_from_above_version=head.get("from_above_version"),
-                walking_digest=digest(self.executed))
-            self.own_updates.append({
-                "source": "the platform",
-                "note": "this run was revived and now walks the cycle its configuration "
-                        f"declares; the cycle recorded as {head.get('version')} "
-                        f"(from {head.get('author')}) is not in effect."})
-            if self.link is not None and head.get("author") != "config":
-                self.link.note_refusal(
-                    round_=int(head.get("round") or 0), step="", operation="",
-                    error_type="AppliedCycleRevertedOnRevive",
-                    text="the run below was revived and walks the cycle its configuration "
-                         f"declares again; {head.get('version')} is recorded but not in effect")
+        if head is None:
+            # A fresh run: v0000 is the cycle its configuration declares.
+            self.structure_chain.ensure_initial(self.executed, author="config")
+        elif head.get("digest") != digest(self.executed):
+            # A revive whose chain head is not what the configuration compiles:
+            # a cycle was applied to this run before it stopped. Until 4d this
+            # called ``ensure_initial`` regardless, which wrote the configured
+            # cycle as a ``compile`` row *over* the applied one, and the run
+            # walked the configured cycle -- the applied one was lost to a
+            # restart, with the layer above holding a ledger row saying this run
+            # walks what it committed.
+            self._resume_head(head)
         if self.link is not None:
             self.link.attach_structure(self.structure_chain, check=check_layer_structure,
                                        stacked=True)
+
+    def _resume_head(self, head: Mapping[str, Any]) -> None:
+        """A revive walks its chain head: an applied cycle survives a restart.
+
+        ``__init__`` compiles ``self.executed`` from the configuration, because
+        that is all it has before the chain is open. The chain head is what this
+        run actually walked last -- a cycle the layer above handed down, or an
+        operator's patch -- so a revive adopts it, and writes no row: the head
+        already says what it walks. Nothing goes to the layer above either; its
+        ledger row ("the run below walks what I committed") is true again.
+
+        Re-checked with this layer's own rule (``check_layer_structure``)
+        against the configured cycle, and its file against its row's digest,
+        before it is walked. The head was applied in this run and passed the
+        rule then; what this guards against is a revive on code whose rule has
+        since changed, or a torn structure file. Either way the run walks what
+        its configuration compiles, and :meth:`_revert_on_revive` puts that on
+        the record.
+        """
+        from multivac_rsi.loop_operations.stack import check_layer_structure
+        from multivac_rsi.loop_patch import LoopPatchError, digest
+        try:
+            adopted = self.structure_chain.structure(str(head.get("version")))
+            if digest(adopted) != head.get("digest"):
+                raise ValueError(f"{head.get('version')}.json does not hold the structure "
+                                 "its row's digest names")
+            check_layer_structure(self.executed, adopted)
+        except (LoopPatchError, OSError, ValueError, KeyError, TypeError) as error:
+            self._revert_on_revive(head, error)
+            return
+        self.executed, self.runner = adopted, self._runner(adopted)
+        self.host.trajectory_journal().append(
+            "layer_applied_cycle_resumed_on_revive", index=self.index,
+            version=head.get("version"), author=head.get("author"),
+            from_above_version=head.get("from_above_version"), digest=head.get("digest"))
+
+    def _revert_on_revive(self, head: Mapping[str, Any], refused: Exception) -> None:
+        """The head could not be walked: the configured cycle, and the record of why.
+
+        A row of its own, the L0 precedent's (``loop_host``'s rollback:
+        ``kind="rollback"``, ``author="platform"``, ``rolled_back_from`` and
+        ``rolled_back_to``), and not a ``compile`` row by ``config``: the chain
+        is the record of what this run walked, and going back is one more thing
+        it walked. ``rolled_back_to`` names the row that holds the configured
+        cycle; it is left out only when no row does, which a chain compiled by
+        code whose ``compile_stack`` has since changed could be.
+
+        The chain write is its own step and fails as itself, as in the
+        precedent: a full disk is journalled as ``layer_cycle_rollback_failed``
+        and the revive goes on. The three announcements are 4c's, unchanged --
+        the layer above has a ledger row saying this run walks what it
+        committed, and 4c's provenance reads this chain, so both are told.
+        """
+        from multivac_rsi.loop_patch import digest
+        journal = self.host.trajectory_journal()
+        chain = self.structure_chain
+        walking = digest(self.executed)
+        to_version = next((row.get("version") for row in reversed(chain.records())
+                           if row.get("digest") == walking), None)
+        try:
+            chain.record(self.executed, kind="rollback", author="platform",
+                         round_=int(head.get("round") or 0),
+                         note=(f"this run was revived and could not walk {head.get('version')} "
+                               f"({type(refused).__name__}), so it walks the cycle its "
+                               "configuration declares"),
+                         rolled_back_from=head.get("version"), rolled_back_to=to_version,
+                         because="revive")
+        except (OSError, ValueError, KeyError) as error:
+            journal.append("layer_cycle_rollback_failed", index=self.index, because="revive",
+                           from_version=head.get("version"), to_version=to_version,
+                           error_type=type(error).__name__)
+        journal.append(
+            "layer_applied_cycle_reverted_on_revive", index=self.index,
+            reverted_version=head.get("version"), reverted_author=head.get("author"),
+            reverted_from_above_version=head.get("from_above_version"),
+            walking_digest=walking, refused_by=type(refused).__name__)
+        self.own_updates.append({
+            "source": "the platform",
+            "note": "this run was revived and now walks the cycle its configuration "
+                    f"declares; the cycle recorded as {head.get('version')} "
+                    f"(from {head.get('author')}) is not in effect."})
+        if self.link is not None and head.get("author") != "config":
+            self.link.note_refusal(
+                round_=int(head.get("round") or 0), step="", operation="",
+                error_type="AppliedCycleRevertedOnRevive",
+                text="the run below was revived and walks the cycle its configuration "
+                     f"declares again; {head.get('version')} is recorded but not in effect")
 
     def stack_below(self) -> str:
         """The run below this layer, as the live stack names it."""
