@@ -632,6 +632,54 @@ def test_a_stack_edit_says_which_applied_cycle_it_dropped(tmp_path):
     coordinator.stack_editor.close()
 
 
+def test_a_stack_edit_then_a_revive_rolls_back_to_the_configured_cycle(tmp_path):
+    """A stack edit does not survive a revive, and the revive says so.
+
+    A revive rebuilds the stack tree from the configuration
+    (``_stack_editor``: "its tree as configured") -- an edit made while the run
+    was up is not persisted. So the chain head is a ``stack_edit`` row written
+    for a shape the revived run no longer has, and walking it would be wrong.
+    The revive re-checks the head against the configured cycle; when the rule
+    refuses it, the revive walks the configured cycle and writes a rollback row
+    (``because="revive"``) with 4c's announcements -- not silently. Known
+    limitation, not fixed here: the edited stack shape itself is lost.
+    """
+    from test_layers import EVERY_THIRD
+    from multivac_rsi.loop_patch import digest
+
+    coordinator, host = _root_with_a_tree(tmp_path)
+    # A layer inserted below the root, as StackEditor inserts one: this
+    # run's own index moves from 1 to 2, so its recompiled cycle differs.
+    editor = coordinator.stack_editor
+    editor.tree = editor.tree.inserted(0, "l002-new", dict(EVERY_THIRD))
+    edited = coordinator._restack(2, "operator", ADDED)
+    assert coordinator.index == 2
+    editor.close()
+
+    revived = LayerCoordinator(
+        host, structure=_declare(1, dict(EVERY_THIRD)), index=1,
+        service=coordinator.service, lower_harness=coordinator.lower_harness,
+        workspace=coordinator.workspace, profile=coordinator.profile, link=None,
+        poll_s=0.02, final_review=False)
+    revived.stack_editor = StackEditor(StackTree(
+        [("lower", {}, True)], mode="legacy", root_settings=EVERY_THIRD, max_height=2))
+    revived.open_structure_chain()
+
+    rows = revived.structure_chain.records()
+    configured = next(row for row in rows if row["kind"] == "compile")
+    assert edited["digest"] != configured["digest"], "premise: the edit changed the cycle"
+    head = rows[-1]
+    assert head["kind"] == "rollback" and head["author"] == "platform"
+    assert head["because"] == "revive"
+    assert head["rolled_back_from"] == edited["version"]
+    assert head["rolled_back_to"] == configured["version"]
+    assert digest(revived.executed) == configured["digest"]
+    events = [event for event, _ in host.journal.events]
+    assert "layer_applied_cycle_reverted_on_revive" in events
+    assert "layer_applied_cycle_resumed_on_revive" not in events
+    revived.stack_editor.close()
+
+
 def test_a_stack_edit_with_nothing_applied_says_nothing_was_dropped(tmp_path):
     """Control arm: the cycle in effect is the one the declaration compiles."""
     coordinator, host = _root_with_a_tree(tmp_path)
