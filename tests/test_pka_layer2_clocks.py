@@ -285,3 +285,33 @@ def test_the_child_session_ends_its_whole_ending_before_its_own_wall(row):
         "write), so the final protocol is cut off and held_out stays null"
         % (row["name"], margin, needed, row["finalization_calls"], row["held_out_wave_s"],
            RESULT_WRITE_S))
+
+
+#: The pKa package's ``budget.wall_s``, a ceiling (``budget_ceilings``): a run
+#: configuration can tighten it and never raise it. 518400 s (6 d), raised from
+#: 345600 s on 2026-11-28 under the user's standing decision
+#: "排队不计时先用扩大大量的预算解决" (queue time does not stop the clock; meet it with a much
+#: larger budget for now). Measured on ``pkasmoke08-20261123zb``: one attempt
+#: about 2.3 h, so 30 attempts plus the reference and the ending are about 92 h
+#: with no queue time at all, and 345600 s left a formal lower run no room to
+#: queue for a card.
+PACKAGE_WALL_CEILING_S = 518400
+
+
+def _package_wall_s():
+    spec = json.loads((ROOT / "examples/task_packages" / PACKAGE / "task_spec.json").read_text())
+    assert "wall_s" in spec["extra"]["budget_ceilings"], "the package wall is no longer a ceiling"
+    return spec["budget"]["wall_s"]
+
+
+def test_the_package_wall_ceiling_is_the_recorded_one():
+    assert _package_wall_s() == PACKAGE_WALL_CEILING_S
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_lower_wall_fits_under_the_package_ceiling(row):
+    """A lower wall above the ceiling is not a longer run: the package wins and
+    every clock above it in this file was computed for a wall that never applies."""
+    assert row["lower_wall_s"] <= _package_wall_s(), (
+        "%s: the lower run asks for a %.0f s wall and its package caps wall_s at %.0f s"
+        % (row["name"], row["lower_wall_s"], _package_wall_s()))
