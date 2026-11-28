@@ -909,3 +909,52 @@ def test_a_selection_without_an_answered_finish_is_not_that_ending(tmp_path):
     assert _operator_finished_after_selection(
         report, {"ok": False, "selected_attempt_id": "att-x",
                  "operator_finish_answered": True}) is False
+
+
+def test_a_broker_that_raises_on_the_request_is_not_read_as_no_request(tmp_path, final_session):
+    """An unexpected error from the request read surfaces; it is not "no request".
+
+    ``EvalBroker.finish_request`` already answers None for the failures it
+    expects -- a missing or unparsable file (``OSError``/``ValueError``) -- and
+    caches a request once seen, so in the promptly-answered shape finalization
+    does not read the disk again at all. What is left to raise is something
+    nobody planned for, and swallowing it here would quietly turn a measurable
+    ending into an unmeasured one: the held-out number lost and nothing saying
+    why. So it propagates.
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+
+    def broken():
+        raise RuntimeError("the request read failed in a way nobody planned for")
+
+    setup.broker.finish_request = broken
+    with pytest.raises(RuntimeError, match="nobody planned for"):
+        setup.finalize(host, package, {**REPORT, "stop": "selected"})
+
+
+def test_a_finish_request_under_a_met_floor_only_renames_the_ending(tmp_path, final_session):
+    """Floor met, the Agent selected on its own, and a request was on disk.
+
+    Deliberate, and written down so nobody reads it as a leak: finalization marks
+    this ``operator_finish_answered`` -- the session ended ``selected`` and the
+    broker holds a request -- so the run's ending is ``operator_finished_selected``,
+    the same name the late-answered shape (row B) gets. The verdict does not
+    move: ``ok`` was already true, because the floor was met. Only the name of
+    the ending changes, and the name it changes to is true: an operator did
+    close this run's research, and the Agent's selection is what was measured.
+    """
+    from multivac_rsi.run_config import _finalized_report
+
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+    setup.broker.finish = dict(A_READ_REQUEST)
+    report = {**REPORT, "stop": "selected", "ok": True}
+    result = setup.finalize(host, package, report)
+    assert result["ok"] is True
+    assert result["operator_finish_answered"] is True
+
+    outcome = _finalized_report(report, result)
+    assert outcome["ok"] is True, "the verdict was already true and stays true"
+    assert outcome["stop"] == "operator_finished_selected"
+    assert outcome["agent_stop"] == "selected"

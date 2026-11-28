@@ -2072,17 +2072,20 @@ class ConfiguredTaskSetup:
         answering None for a broker with no state file -- a final protocol's
         broker is one, and research there is already over.
 
-        Defensive because this is asked while deciding whether to measure: a
-        broker that cannot answer must not be able to turn a measurable ending
-        into an unmeasured one by raising.
+        Not wrapped in a ``try``. The failures a request read is expected to
+        have -- a missing or unparsable file -- are already answered None
+        inside ``finish_request``, and a request once seen is cached there, so
+        in the promptly-answered shape this does not touch the disk at all.
+        What is left to raise is something nobody planned for, and reading that
+        as "no request" would quietly turn a measurable ending into an
+        unmeasured one: the held-out number lost and nothing saying why. A
+        broker that has no ``finish_request`` at all is different -- it cannot
+        hold a request, so it holds none.
         """
         broker = self.broker
         if broker is None or not callable(getattr(broker, "finish_request", None)):
             return False
-        try:
-            return broker.finish_request() is not None
-        except Exception:  # noqa: BLE001 - an unreadable request is "no request"
-            return False
+        return broker.finish_request() is not None
 
     def _selection_outlives(self, report) -> bool:
         """Whether a selection already made survives the way this session ended.
