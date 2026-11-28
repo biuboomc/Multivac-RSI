@@ -165,3 +165,19 @@ def test_a_recorded_budget_reads_back_as_the_same_budget():
                 {"mode": "agent_decides"}):
         once = IterationStop.from_mapping(raw)
         assert IterationStop.from_mapping(once.to_dict()).to_dict() == once.to_dict()
+
+
+def test_no_target_spelled_null_or_none_is_one_budget():
+    """"none" and the older null both mean a score policy with no target.
+
+    Read raw, they differed: a package or record with null beside a run with
+    "none" was noted as a budget the run configuration changed, and a record
+    carrying both spellings was refused as given twice.
+    """
+    spelled = {"mode": "score", "threshold": "none", "min_attempts": 1}
+    nulled = {"mode": "score", "threshold": None, "min_attempts": 1}
+    assert same_budget(spelled, nulled)
+    assert budget_mapping({"stop": nulled, "iteration_stop": spelled})["threshold"] == "none"
+    assert budget_record(spelled, nulled, configured_as="run config")["differs_from_package"] is False
+    # Only "no target" is folded: a number is still a different budget from it.
+    assert not same_budget(spelled, {**spelled, "threshold": 0.3})

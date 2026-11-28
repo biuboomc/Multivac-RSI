@@ -61,12 +61,11 @@ BUDGET_KEY_LEGACY = "stop"
 #: What a record of the budget says it is, for a reader who has only the file.
 BUDGET_MEANS = ("the Agent's own iteration budget: how many candidate attempts it may "
                 "complete and must complete before it may select a final candidate")
-#: The fields that make two budgets the same budget. ``to_dict`` adds keys that
-#: are None for a mode that does not use them, so a comparison reads these.
 #: The ``score`` threshold that names no target. A string, not null: a null
 #: inside a ``base_patch`` (JSON merge patch) deletes the key it sits on.
 NO_TARGET = "none"
-
+#: The fields that make two budgets the same budget. ``to_dict`` adds keys that
+#: are None for a mode that does not use them, so a comparison reads these.
 BUDGET_FIELDS = ("mode", "min_attempts", "max_attempts", "wall_s", "threshold")
 
 
@@ -161,7 +160,14 @@ def same_budget(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None)
     def normal(raw):
         if not isinstance(raw, Mapping):
             return None
-        return tuple(raw.get(name) for name in BUDGET_FIELDS)
+        values = {name: raw.get(name) for name in BUDGET_FIELDS}
+        # A score policy's "no target" has two spellings -- "none", and the
+        # null older records and unpatched configurations carry -- and they are
+        # one budget: otherwise a package or record in one spelling and a run in
+        # the other reads as a changed budget, or is refused as given twice.
+        if values["mode"] == "score" and values["threshold"] is None:
+            values["threshold"] = NO_TARGET
+        return tuple(values[name] for name in BUDGET_FIELDS)
     return normal(left) == normal(right)
 
 
