@@ -371,6 +371,12 @@ class _Broker:
         self.tmp_path = tmp_path
         self.selected_attempt_id = None
         self.designated = []
+        #: What ``EvalBroker.finish_request`` answers: the operator's request to
+        #: close this run's research, read off disk and cached there.
+        self.finish = None
+
+    def finish_request(self):
+        return self.finish
 
     def best_scored_attempt(self):
         return BEST
@@ -736,3 +742,117 @@ def test_both_consoles_offer_the_finish_beside_the_stop():
     for name in ("finish", "record_finish", "abandoned_finish", "FINISH_GRACE_S"):
         assert name in exported, "%s is public and not exported" % name
 
+
+
+#: What EvalBroker.finish_request answers once a request has been read.
+#: Named for the answer and not the file, because FINISH_REQUEST in this
+#: module is already the path a request is written to.
+A_READ_REQUEST = {"at": 1795829824.0, "by": "a person", "via": "command line", "grace_s": 3600.0}
+
+
+def test_a_selection_made_in_answer_to_a_finish_is_measured(tmp_path, final_session):
+    """Row A of the enumeration, and the shape the second real run took.
+
+    Measured on `tasr26offsmoke-20261128c` (959b0e5d, which carried the fix
+    keyed on the operator_finish stop): the Agent answered the finish **six
+    seconds** after it arrived, so the session ended ``stop_reason: "selected"``
+    and never carried ``operator_finish`` at all. ``ok`` was false for one
+    reason -- ``runner.main`` compares completed attempts against the
+    configured ``min_attempts``, and the gate had already stood that floor down
+    for this very request (``eval_broker``: ``floor_stood_down:
+    "operator_finish"``) -- so finalization matched no allow-set member, ran the
+    handover, and the broker refused it because the Agent's attempt was already
+    the final candidate. Selection yes, held-out no.
+
+    What the two shapes share is the request, not the stop name. So the clause
+    reads the request, from the same file the gate read when it stood the floor
+    down.
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+    setup.broker.finish = dict(A_READ_REQUEST)
+    report = {**REPORT, "stop": "selected"}
+    assert setup._selection_outlives(report) is True
+
+    result = setup.finalize(host, package, report)
+    assert result["ok"] is True
+    assert result["selected_attempt_id"] == "att-the-agents-own"
+    assert setup.broker.designated == [], "the Agent chose; nothing is handed over for it"
+    assert "selected_by" not in result and "fallback" not in result
+    events = [event for event, _ in noted]
+    assert "task_fixed_final_protocol" in events, "the held-out measurement the finish exists for"
+    assert "operator_handover_designated" not in events
+    assert final_session.seen
+
+
+def test_the_same_ending_without_a_finish_request_still_measures_nothing(tmp_path, final_session):
+    """The clause's own control arm: the request is what carries it, not the stop.
+
+    Nearly unreachable in a real run -- without the floor standing down the gate
+    refuses ``request_final``, so there would be no selection to stand -- which
+    is why this arm pins the clause rather than a run: a selection that appeared
+    under ``selected`` with the floor unmet and **nobody** having asked to
+    finish is not a run whose candidate may come back measured.
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+    report = {**REPORT, "stop": "selected"}
+    assert setup.broker.finish_request() is None
+    assert setup._selection_outlives(report) is False
+
+    result = setup.finalize(host, package, report)
+    assert result["ok"] is False
+    assert setup.broker.designated == []
+    assert result["reason"] == "Agent did not finish and select a completed candidate"
+
+
+def test_a_finish_request_does_not_rescue_an_ending_the_set_refuses(tmp_path, final_session):
+    """The review's must-narrow: the request alone whitewashes nothing.
+
+    Written as ``stop == "selected" and a request``, not as "a request and a
+    selection". A run a guard, a monitor or a policy stopped for misconduct, a
+    crash ended, or an operator **hard**-stopped can hold a finish request from
+    earlier in its life -- and the request must not turn any of those into a
+    measured ending. The gate cannot see what it was stopped for, so measuring
+    its candidate anyway would reward exactly what it cannot see.
+    """
+    for stop in ("progress_error", "operator_stop", "controller_signal", "max_turns"):
+        setup, host, package, noted = _setup(tmp_path / stop)
+        setup.broker.selected_attempt_id = "att-the-agents-own"
+        setup.broker.finish = dict(A_READ_REQUEST)
+        report = {**REPORT, "stop": stop}
+        assert setup._selection_outlives(report) is False, stop
+        result = setup.finalize(host, package, report)
+        assert result["ok"] is False, stop
+        assert setup.broker.designated == [], stop
+        assert "task_fixed_final_protocol" not in [event for event, _ in noted], stop
+
+
+def test_the_late_answer_is_still_carried_by_its_name_and_not_by_the_request(tmp_path):
+    """Row B does not start depending on the request: the name still carries it.
+
+    ``operator_finish`` is in the allow-set, so a run that ended that way is
+    measured whether or not finalization can read the request -- which matters
+    because a broker that has no state file reads nothing (a final protocol's
+    broker is one).
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+    assert setup.broker.finish_request() is None
+    assert setup._selection_outlives(dict(REPORT)) is True, "by name, with no request to read"
+
+
+def test_an_ending_above_the_attempt_floor_never_reaches_the_clause(tmp_path, final_session):
+    """Row F: ``ok`` is true there, so the branch this fix lives in is skipped.
+
+    Pinned because the enumeration says F is already right: the attempt ceiling
+    ends a session with the floor met, ``runner.main`` calls it ok, and a
+    selection that stands needs no clause at all. If that ever changes, this
+    says so here rather than in a run.
+    """
+    setup, host, package, noted = _setup(tmp_path)
+    setup.broker.selected_attempt_id = "att-the-agents-own"
+    result = setup.finalize(host, package, {**REPORT, "stop": "attempts", "ok": True})
+    assert result["ok"] is True
+    assert result["selected_attempt_id"] == "att-the-agents-own"
+    assert setup.broker.designated == []

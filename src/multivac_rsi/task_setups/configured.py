@@ -259,6 +259,11 @@ SELECTION_OUTLIVES_STOPS = frozenset({OPERATOR_FINISH_STOP, "session_time"})
 #: clock in either field, and reading it would measure exactly the ending this
 #: set refuses.
 CLOCK_REWRITE_STOP = "selection_missing"
+#: The session's own ending when the Agent selected: what it reports when it
+#: answers an operator's finish promptly, instead of ``operator_finish``. On its
+#: own it says nothing about a finish -- a selection under it is only measured
+#: when the broker is holding the operator's request as well.
+AGENT_SELECTED_STOP = "selected"
 #: ``fallback.trigger`` when ``unselected_fallback: best_scored`` designated the
 #: gate's best for an Agent that stopped without selecting -- the Host chose.
 #: Runs before 2026-11-19 recorded ``agent_stopped_without_selecting``, which
@@ -2058,15 +2063,54 @@ class ConfiguredTaskSetup:
             agent_stop=report.get("stop"),
             extra={"session_stop": report.get("session_stop") or report.get("stop")})
 
+    def _finish_requested(self) -> bool:
+        """Whether this run's broker is holding an operator's finish request.
+
+        The same read the gate makes when it stands the attempt floor down
+        (:meth:`~multivac_rsi.eval_broker.EvalBroker.finish_request`): off the
+        run's own ``control/finish_request.json``, cached once seen, and
+        answering None for a broker with no state file -- a final protocol's
+        broker is one, and research there is already over.
+
+        Defensive because this is asked while deciding whether to measure: a
+        broker that cannot answer must not be able to turn a measurable ending
+        into an unmeasured one by raising.
+        """
+        broker = self.broker
+        if broker is None or not callable(getattr(broker, "finish_request", None)):
+            return False
+        try:
+            return broker.finish_request() is not None
+        except Exception:  # noqa: BLE001 - an unreadable request is "no request"
+            return False
+
     def _selection_outlives(self, report) -> bool:
         """Whether a selection already made survives the way this session ended.
 
         The allow-set, asked in one place so the fallback branch and this read
-        the same rule: the budget and the operator's finish by name, the
+        the same rule: the budget and the operator's finish by name, a selection
+        the Agent made **in answer to** an operator's finish (below), the
         session's wall clock and the loop's wall deadline **under the runner's
         rewrite only** (:data:`CLOCK_REWRITE_STOP`), and evaluator
         infrastructure only where this run's ``handover_triggers`` name it --
         which is the same condition the fallback branch applies to it.
+
+        An operator's finish has two endings, and only one of them carries the
+        name. Measured on `tasr26offsmoke-20261128c`: the Agent answered the
+        request six seconds after it arrived, so the session ended
+        ``stop_reason: "selected"`` and never said ``operator_finish`` at all,
+        while ``ok`` was false for the one reason it can be -- ``runner.main``
+        compares completed attempts against the configured ``min_attempts``,
+        and the gate had already stood that floor down **for this request**
+        (``eval_broker``, ``floor_stood_down: "operator_finish"``). Answered
+        late, the same run ends ``operator_finish``. What the two share is the
+        request, so this reads the request, out of the same file the gate read
+        when it stood the floor down.
+
+        Narrow on purpose: the ending must be ``selected`` as well. A run a
+        guard, a monitor or a policy stopped, a crash ended or an operator
+        **hard**-stopped can be holding a request from earlier in its life, and
+        a request must not turn any of those into a measured ending.
 
         Everything else keeps today's behaviour. A run stopped for misconduct,
         by a guard, by a crash or by an operator's hard stop is not one whose
@@ -2076,6 +2120,8 @@ class ConfiguredTaskSetup:
         """
         stop = report.get("stop")
         if stop in SELECTION_OUTLIVES_STOPS or stop in BUDGET_STOPS:
+            return True
+        if stop == AGENT_SELECTED_STOP and self._finish_requested():
             return True
         if stop == CLOCK_REWRITE_STOP:
             # Both clauses only under the rewrite. A clock in another field says
