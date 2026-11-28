@@ -449,15 +449,6 @@ def configure_upper_declared(settings: Mapping[str, Any]) -> bool:
     return bool(settings.get("configure_upper", DEFAULT_CONFIGURE_UPPER))
 
 
-def _leaf_paths(value: Any, path: tuple[str, ...] = ()):
-    """Every key path in ``value`` that ends at something other than a mapping."""
-    if isinstance(value, Mapping) and value:
-        for key, inner in value.items():
-            yield from _leaf_paths(inner, (*path, str(key)))
-    elif path:
-        yield path
-
-
 def proposal_refusal(ops: Sequence[Mapping[str, Any]], *,
                      withheld: Sequence[str] = ()) -> tuple[str, str] | None:
     """Why this proposal cannot be written at all, asked from the ops alone.
@@ -475,9 +466,15 @@ def proposal_refusal(ops: Sequence[Mapping[str, Any]], *,
     above, which has the cycle; the layer below holds a redacted projection and
     cannot apply a patch to it.
 
-    ``withheld`` is the projection's own list of what it hid. A value this layer
-    was not shown is one it must not write over, so a merge that names a
-    withheld key -- or anything under one -- is refused by key.
+    ``withheld`` is the projection's own list of what it hid, and the rule is
+    asked of the **top-level** keys of a merge, because that is the granularity
+    at which a value is replaced: ``set_options`` does ``options[key] = value``,
+    so naming ``activation`` replaces the whole selection and every sub-value
+    inside it, including the ones the projection hid, which revert to whatever
+    the factory defaults to. Checking only the paths the merge spells out would
+    let exactly that through -- the same hole as a removal, from the other
+    direction. So a merge key is refused when a withheld address is that key or
+    anything under it.
     """
     from multivac_rsi.loop_operations.stack import ACTIVATION, AGENT_ACTIVATION
     from multivac_rsi.loop_structure import Position
@@ -495,13 +492,16 @@ def proposal_refusal(ops: Sequence[Mapping[str, Any]], *,
                     + " or ".join(sorted(allowed))
                     + f"; {op.get('op')} at {op.get('at')!r} would edit the cycle above rather than "
                       "its activation, and no author may do that")
-        for leaf in _leaf_paths(op.get("merge") or {}):
-            for depth in range(1, len(leaf) + 1):
-                address = f"{op.get('at')}/" + ".".join(leaf[:depth])
-                if address in hidden:
-                    return ("withheld",
-                            f"op {index}: {'.'.join(leaf)} was withheld from the projection you were "
-                            f"shown ({'.'.join(leaf[:depth])}), so this layer cannot write over it")
+        for key in dict(op.get("merge") or {}):
+            prefix = f"{op.get('at')}/{key}"
+            hit = next((address for address in sorted(hidden)
+                        if address == prefix or address.startswith(prefix + ".")), None)
+            if hit is not None:
+                return ("withheld",
+                        f"op {index}: setting {key} replaces it whole, and {hit} was withheld from "
+                        "the projection you were shown -- the value you cannot read would be "
+                        "replaced by whatever this layer's plugin defaults to. Propose a key whose "
+                        "value you were shown")
         # The two static halves of clause four. ``set_options`` replaces an
         # option's value whole, so the merge carries complete values: the key
         # list is a table and the values load, both without the cycle.
@@ -804,6 +804,8 @@ def upper_projection(coordinator) -> dict:
         run_dir = Path(coordinator.host.run_dir)
     except (AttributeError, TypeError):
         pass
+    from multivac_rsi.loop_patch import digest
+
     loop, withheld = project_structure(coordinator.executed, run_dir=run_dir)
     head = None
     chain = getattr(coordinator, "structure_chain", None)
@@ -855,13 +857,19 @@ def upper_projection(coordinator) -> dict:
                                      "platform notices you already received; this projection adds "
                                      "nothing to it."},
         "withheld_option_keys": sorted(withheld),
-        # The version and digest of the cycle this layer **walks**, read off its
-        # own chain head. Deliberately not the digest of ``loop`` above: that
-        # one is redacted -- values withheld, the process newloop replaced whole
-        # -- so digesting it would name a structure nobody runs. A proposal's
-        # ``base_version`` is this digest, which is the only reason it travels.
+        # The version and digest of the cycle this layer **walks**. The digest is
+        # taken from that cycle and not from the chain head, which can differ:
+        # a revived run walks what its configuration compiles and records only
+        # an event saying so, so until the next chain row the head names a cycle
+        # that is not in effect -- and a proposal written against it would be
+        # refused as a conflict by the side that compares ``digest(executed)``.
+        # Deliberately not the digest of ``loop`` above either: that one is
+        # redacted -- values withheld, the process newloop replaced whole -- so
+        # digesting it would name a structure nobody runs, and it cannot even be
+        # parsed. A proposal's ``base_version`` is this digest, which is the
+        # only reason it travels.
         "cycle_version": (head or {}).get("version"),
-        "cycle_digest": (head or {}).get("digest"),
+        "cycle_digest": digest(coordinator.executed),
         # Answers to what this layer below proposed, carried down on the channel
         # that already brings the projection: the second half of the receipt
         # pair, so the proposing run records the verdict in its own journal
@@ -1658,6 +1666,16 @@ class LayerCoordinator:
             self._record_answer(proposal, accepted=False, code=refusal[0], reason=refusal[1],
                                 round_=round_, by="the platform")
             return None
+        waiting = self.pending_proposal
+        if waiting and waiting.get("id") != proposal["id"]:
+            # The Agent above never answered the last one and the layer below
+            # has written another. The new one stands -- one is pending at a
+            # time -- but the old one leaves a receipt on both sides rather than
+            # vanishing with no record that it was ever asked.
+            self._record_answer(waiting, accepted=False, code="superseded",
+                                reason="the layer below proposed something else before this layer "
+                                       "answered this one; propose it again if it still stands",
+                                round_=round_, by="the platform")
         self.pending_proposal = {**proposal, "collected_at_round": int(round_)}
         journal.append("proposal_from_lower", index=self.index, round=round_, id=proposal["id"],
                        proposer=proposal.get("proposer"), ops=proposal.get("ops"),

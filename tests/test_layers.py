@@ -3448,6 +3448,21 @@ def test_the_projection_names_the_version_and_digest_of_the_cycle_above(tmp_path
     head = top.structure_chain.current()
     assert view["cycle_version"] == head["version"]
     assert view["cycle_digest"] == head["digest"] == digest(top.executed)
+    # And when the two disagree, the digest follows the cycle. A revived run
+    # walks what its configuration compiles and records an event rather than a
+    # chain row (``open_structure_chain``), so the head can name a cycle that is
+    # not in effect -- and the receiving side compares ``digest(executed)``, so
+    # a projection naming the head would make every proposal a conflict.
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+    row = next(op for op in top.executed.at(Position.OBSERVE_TO_CHANGE) if op.plugin == ACTIVATION)
+    walked = top.executed.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
+        "activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 7}}})])
+    top.executed = walked
+    top.release_lower(2)
+    moved = bottom.upper_view()["view"]
+    assert moved["cycle_digest"] == digest(walked) != head["digest"]
+    assert moved["cycle_version"] == head["version"], "the head is still what the chain says"
     # Stronger than "a different digest": the projection's loop cannot be
     # digested at all. Redaction leaves ``<withheld>`` where option objects
     # were, so it is no longer a structure -- which is exactly why the digest
@@ -3583,6 +3598,50 @@ def test_a_proposal_may_not_write_a_value_this_layer_was_not_shown(tmp_path):
     shown = bottom.propose_upward("write what I can", _proposal(
         view, at="change:layer.agent_activation", merge={"max_turns_per_activation": 3}))
     assert shown["proposed"] is True, "a key the projection showed is proposable"
+
+
+def test_setting_a_key_whole_is_refused_when_a_value_inside_it_was_withheld(tmp_path):
+    """The review's must-fix: the hole a removal has, from the other direction.
+
+    ``set_options`` replaces a key's value whole, so a merge naming
+    ``activation`` replaces every sub-value inside it -- including the ones the
+    projection hid, which go back to whatever the plugin's factory defaults to.
+    Checking only the paths the merge spells out let that through: here the
+    hidden key is one the merge never mentions, so the old rule found no match
+    and the proposal passed.
+
+    The fixture is the reachable one: an option key its plugin does not declare
+    is withheld (``activation_parameters`` reads the factory's signature), while
+    a declared int is shown. So ``secret`` is hidden, ``every`` is not, and a
+    proposal that sets ``activation`` would drop ``secret``.
+    """
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    row = next(op for op in top.executed.at(Position.OBSERVE_TO_CHANGE) if op.plugin == ACTIVATION)
+    hiding = top.executed.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
+        "activation": {"plugin": "schedule",
+                       "options": {"first_round": 1, "every": 2, "secret": "whatever"}}})])
+    top.executed = hiding
+    top.structure_chain.record(hiding, kind="stack_edit", author="the operator", round_=1)
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+    assert view["withheld_option_keys"] == [
+        "observe->change:layer.activation/activation.options.secret"], "one hidden, one shown"
+
+    whole = bottom.propose_upward("review me every fourth round", _proposal(
+        view, merge={"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 4}}}))
+    assert whole["proposed"] is False and whole["code"] == "withheld"
+    assert "secret" in whole["reason"], "and it says which value it would have dropped"
+    assert bottom.host.layer_link.take_proposal() is None
+
+    # The control arm: the other patchable position has nothing hidden under it,
+    # so the same shape of proposal is held. What was refused is the key.
+    assert bottom.propose_upward("fewer turns", _proposal(
+        view, at="change:layer.agent_activation",
+        merge={"max_turns_per_activation": 2}))["proposed"] is True
 
 
 def test_a_proposal_whose_activation_cannot_load_is_refused_in_the_authors_own_reply(tmp_path):
@@ -3748,6 +3807,32 @@ def test_a_proposal_is_collected_at_a_boundary_and_handed_to_the_agent_not_appli
 
     # Taken once: a second collection at the next boundary finds nothing.
     assert top.collect_proposal(3) is None
+
+
+def test_a_proposal_the_agent_never_answered_gets_a_receipt_when_another_replaces_it(tmp_path):
+    """One is pending at a time, and the one that goes leaves a record.
+
+    The author may write a second proposal before the layer above has answered
+    the first. The second stands -- that is the author changing its mind -- but
+    the first must not vanish: without a receipt neither side can later say what
+    was asked and what became of it, which is the whole point of the pair.
+    """
+    bottom, top, first = _proposed(tmp_path, every=3)
+    top.collect_proposal(2)
+    assert top.pending_proposal["id"] == first["id"]
+
+    second = bottom.propose_upward("no, every second round",
+                                   _proposal(bottom.upper_view()["view"], every=2))
+    assert second["proposed"] is True and second["id"] != first["id"]
+    top.collect_proposal(3)
+    assert top.pending_proposal["id"] == second["id"], "the later one is the pending one"
+
+    mine = [fields for event, fields in top.host.journal.events if event == "configured_from_lower"]
+    assert [(entry["id"], entry["accepted"], entry["code"]) for entry in mine] == [
+        (first["id"], False, "superseded")]
+    top.release_lower(4)
+    assert [(entry["id"], entry["code"]) for entry in _answers(bottom)] == [
+        (first["id"], "superseded")]
 
 
 def test_the_agent_above_commits_a_proposal_and_it_takes_effect_at_its_next_boundary(tmp_path):
