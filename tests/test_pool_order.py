@@ -252,6 +252,28 @@ def test_the_final_protocol_rescores_its_arms_and_keeps_the_in_order_figure(tmp_
     assert rounds["selected"][0] == {METRIC["id"]: 3.0, METRIC["id"] + "_in_order": 3.0}
 
 
+def test_two_arms_that_share_one_receipt_are_rescored_alike(tmp_path):
+    """A label not measured again (``same_candidate_as``) answers with the earlier label's
+    receipt directory, so two arms of a repeat can read one directory: the rescore still
+    runs, and neither arm beats the other on any instance."""
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
+    baseline = _write(tmp_path, "fin-1", {name: BASE for name in INSTANCES})
+    harness = _write(tmp_path, "fin-2", {"a": BETTER, "b": BETTER, "c": BETTER, "d": WORSE})
+    checker = SimpleNamespace(metric=METRIC)
+    checker.final_arm_scores = functools.partial(SolverCheckerEvaluation.final_arm_scores, checker)
+    setup = SimpleNamespace(_plugin=checker, plugin=checker, _ranks_against_pool=lambda: True)
+    rounds = {"baseline-solver": [{METRIC["id"]: 0.0}],
+              "generation_harness": [{METRIC["id"]: 3.0}],
+              "selected": [{METRIC["id"]: 3.0}]}
+    record = ConfiguredTaskSetup._rescore_final_arms(setup, None, {1: {
+        "baseline-solver": str(baseline), "generation_harness": str(harness), "selected": str(harness)}}, rounds)
+    assert "skipped" not in record
+    scores = record["repeats"][0]["scores"]
+    assert scores["selected"] == scores["generation_harness"]
+    assert scores["selected"] > scores["baseline-solver"]
+
+
 def _two_repeats(tmp_path):
     from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
     from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
@@ -300,4 +322,3 @@ def test_a_numeric_target_the_package_declares_is_refused_too():
     # An override replaces it, as prepare_package does.
     refuse_a_numeric_target_on_a_pool_score(_Pool(), _effective_stop(package, {
         "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 2}}))
-
