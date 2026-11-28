@@ -407,7 +407,7 @@ def test_a_queued_request_is_refused_once_the_wait_bound_passes(gpu_host, monkey
     assert entered.wait(WAIT_S), 'the holder reached the upstream'
     until(lambda: len(live.service_inflight) == 1, 'the holder took the slot')
     with pytest.raises(DriverServiceBusy) as refused:
-        with guard.request():
+        with guard.request(bounded=True):
             pass
     assert refused.value.retry_after_s > 0, refused.value.retry_after_s
     # The point of refusing is that the slot is still the holder's: a waiter
@@ -416,6 +416,51 @@ def test_a_queued_request_is_refused_once_the_wait_bound_passes(gpu_host, monkey
     proceed.set()
     holder.join(WAIT_S)
     assert not holder_errors, holder_errors
+
+
+def test_only_a_request_a_client_waits_on_is_refused_at_the_bound(gpu_host, monkeypatch):
+    """The bound belongs to the proxy and the bridge, not to the Host.
+
+    A refusal is something to hand a client with a Retry-After. The Host's own
+    requests and the readiness probes go through the same guard but have no
+    client whose idle bound they could outlast and nobody to answer with 429,
+    and a holder has been measured keeping a slot for 936 s -- past the 600 s
+    default. So at one slot an in-process request must keep waiting past the
+    bound, while a forwarded request queued behind the same holder is refused.
+    """
+    compute, lease, spec, guard = service(gpu_host, name='client-bound-v1', request_queue_wait_s=0.2)
+    driver = metered(gpu_host, spec, guard)
+    assert driver._context_bounds_queue, 'the guard can bound a client request'
+    live = gpu_host.gateway._live[lease]
+    entered, proceed = threading.Event(), threading.Event()
+
+    def send(path, body=None):
+        if not entered.is_set():
+            entered.set()
+            assert proceed.wait(WAIT_S), 'the test never let the holder finish'
+        return dict(REPLY)
+
+    monkeypatch.setattr(driver, '_send_request', send)
+    holder, holder_errors = start(lambda: driver.forward_request(payload(1)), 'holder')
+    assert entered.wait(WAIT_S), 'the holder reached the upstream'
+    until(lambda: len(live.service_inflight) == 1, 'the holder took the slot')
+    host_side, host_errors = start(lambda: driver._request_once(spec.operation, payload(2)), 'host-side')
+    def probe_once():
+        with guard.request():
+            pass
+    probe, probe_errors = start(probe_once, 'probe')
+    with pytest.raises(DriverServiceBusy):
+        driver.forward_request(payload(3))
+    time.sleep(0.6)
+    assert host_side.is_alive() and not host_errors, host_errors
+    assert probe.is_alive() and not probe_errors, probe_errors
+    assert len(live.service_inflight) == 1, live.service_inflight
+    proceed.set()
+    holder.join(WAIT_S)
+    host_side.join(WAIT_S)
+    probe.join(WAIT_S)
+    assert not holder_errors and not host_errors and not probe_errors, (holder_errors, host_errors, probe_errors)
+    assert not host_side.is_alive() and not probe.is_alive(), 'both waiters got the slot once the holder left'
 
 
 def test_the_wait_bound_is_declared_and_defaults_above_the_client_bound(gpu_host):

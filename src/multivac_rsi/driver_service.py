@@ -92,11 +92,13 @@ class DriverServiceBinding:
     #: raising it belongs with the session deadlines: more requests at once is
     #: more throughput and a slower reply to each one.
     max_concurrent_requests: int = 1
-    #: How long a request may wait for one of those slots before it is refused
-    #: with :class:`DriverServiceBusy`. It sits under
-    #: :data:`CLIENT_IDLE_BOUND_S` and registration refuses a value that does
-    #: not, because the whole point is that this bound, and not the client's,
-    #: is the one that ends a queue.
+    #: How long a request that a client is waiting on may wait for one of
+    #: those slots before it is refused with :class:`DriverServiceBusy`. Only
+    #: :meth:`DriverServiceGuard.request` with ``bounded=True`` applies it --
+    #: the proxy and the file bridge, which answer a client -- and an
+    #: in-process caller waits as before. Registration checks only that it is
+    #: a positive, finite number; it is not compared with
+    #: :data:`CLIENT_IDLE_BOUND_S` (see :func:`_validated_queue_wait`).
     request_queue_wait_s: float = DEFAULT_QUEUE_WAIT_S
 
 
@@ -275,7 +277,7 @@ class DriverServiceGuard:
             raise DriverServiceUnavailable('bound driver process was replaced')
 
     @contextmanager
-    def request(self):
+    def request(self, *, bounded=False):
         """Admit one request, hand it the service, retire it.
 
         The lock is held to check the deployment and to register the request,
@@ -291,14 +293,28 @@ class DriverServiceGuard:
         observations only once a slot has really freed -- every woken waiter
         would otherwise pay for a cluster call and a container command, under
         this lock, to find the slot already taken.
+
+        ``bounded`` is for a request a client is waiting on (the proxy and the
+        file bridge): its wait ends at ``request_queue_wait_s`` with
+        :class:`DriverServiceBusy`, which they answer as 429 with Retry-After.
+        Every other caller -- the Host's own requests, the readiness probes --
+        has no client whose idle bound it could outlast and nobody to hand a
+        429 to, so it waits for the slot unbounded, as it always did.
         """
         live=self.host.gateway._live.get(self.binding.lease_id)
         if live is None:raise DriverServiceUnavailable('bound driver deployment is missing')
         token=object()
         with live.lock:
             self._admit(live)
-            deadline=time.monotonic()+self.binding.request_queue_wait_s
+            deadline=time.monotonic()+self.binding.request_queue_wait_s if bounded else None
             while len(live.service_inflight)>=self.binding.max_concurrent_requests:
+                if deadline is None:
+                    live.service_slots.wait()
+                    self._admit_here(live)
+                    if len(live.service_inflight)>=self.binding.max_concurrent_requests:
+                        continue
+                    self._admit_remotely(live)
+                    continue
                 remaining=deadline-time.monotonic()
                 # Refusing here is the whole change. A waiter that stays loses
                 # to the client's own idle bound, and the request it is holding

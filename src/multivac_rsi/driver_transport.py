@@ -103,9 +103,9 @@ def configured_model_client(host,driver_spec,transport,*,opener=None,purpose=Non
     bound=selected_bound_entry(config['bounds_plugin']).load()(driver=driver_spec,**dict(config.get('options',{})))
     active=True
     @contextmanager
-    def request_scope():
+    def request_scope(*,bounded=False):
         if not active:raise RuntimeError('configured model client context is closed')
-        with guard.request() if guard is not None else nullcontext():
+        with guard.request(bounded=bounded) if guard is not None else nullcontext():
             yield
     try:
         caps=bound.capabilities()

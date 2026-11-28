@@ -48,6 +48,17 @@ class AgentDriver(Protocol):
 
 
 #: Inference operation per supported API protocol (relative to the base URL).
+def _accepts_keyword(func, name: str) -> bool:
+    """Whether ``func`` takes ``name`` as a keyword; False when it cannot be read."""
+    import inspect
+    if func is None:
+        return False
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
 OPERATIONS = {"chat_completions": "/chat/completions", "responses": "/responses", "messages": "/messages"}
 
 #: The key billed one call at the endpoint named in the reading.
@@ -513,6 +524,10 @@ class OpenAICompatibleDriver:
         if request_context is not None and not callable(request_context):raise ValueError('driver request context must be callable')
         from contextlib import nullcontext
         self._request_context=request_context or nullcontext
+        #: Whether the context can bound a client's wait for a service slot.
+        #: Only :meth:`forward_request` and :meth:`stream_request` ask for it:
+        #: they carry a client's request, and the Host's own calls do not.
+        self._context_bounds_queue=_accepts_keyword(request_context,'bounded')
         self.usage = DriverUsage()
         self._model_fingerprint: str | None = None
         import threading
@@ -712,11 +727,15 @@ class OpenAICompatibleDriver:
             raise ValueError('forwarded request must bind the selected driver model without streaming')
         from multivac_rsi.driver_requests import openai_usage_tokens
         path = self.spec.operation
-        with self._request_context():
+        with self._client_slot():
             return self._request_budget.execute(operation=path, payload=payload,
                 token_bound=self._request_token_bound(path, payload), send=lambda: self._send_request(path, payload),
                 usage=lambda response: openai_usage_tokens(response, protocol=self.spec.api_protocol),
                 reply=self._reply_facts, request_id=request_id, client=client, client_live=client_live)
+
+    def _client_slot(self):
+        """The request context for a request a client is waiting on: bounded when it can be."""
+        return self._request_context(bounded=True) if self._context_bounds_queue else self._request_context()
 
     def _prepared(self, payload: bytes) -> bytes:
         """The request as the bound transport sends it; it may add the declared output allowance."""
@@ -780,7 +799,7 @@ class OpenAICompatibleDriver:
             raise ValueError('streaming request must bind the selected driver model')
         path = self.spec.operation
         def guarded_stream():
-            with self._request_context():
+            with self._client_slot():
                 yield from self._request_budget.execute_stream(operation=path,payload=payload,
                     token_bound=self._request_token_bound(path,payload),protocol=self.spec.api_protocol,
                     send=lambda:self._send_stream_request(path,payload),reject_unresolved=reject_unresolved,
