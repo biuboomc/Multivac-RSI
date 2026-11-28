@@ -2415,8 +2415,10 @@ class ConfiguredTaskSetup:
             return {"ok": False, "reason": "fixed final protocol cannot pair its arms",
                     "error": str(error), **annotations}
         metrics, same_candidate_as, rounds, validity, outcomes = {}, {}, {}, {}, {}
-        #: Per repeat, the attempt id each label was measured as (for the
-        #: symmetric rescore of a pool score, ``_rescore_final_arms``).
+        #: Per repeat, the receipt directory each label's measurement wrote (for
+        #: the symmetric rescore of a pool score, ``_rescore_final_arms``). A
+        #: label that was not evaluated again (``same_candidate_as``) answers
+        #: with the earlier label's receipt directory, which is the one to read.
         measured_as: dict = {}
         try:
             # Repeat-major: repeat 1 measures the reference and then the
@@ -2456,7 +2458,7 @@ class ConfiguredTaskSetup:
                                                        for key, rows in rounds.items()}
                     return {**failure, **annotations}
                 rounds.setdefault(label, []).append(dict(answer["metrics"]))
-                measured_as.setdefault(index, {})[label] = (answer.get("attempt_id"), answer.get("same_candidate_as"))
+                measured_as.setdefault(index, {})[label] = answer.get("receipt_dir")
                 if answer.get("outcomes"):
                     # One entry per measurement, not a sum over the repeats:
                     # what promotion shows beside a gain is how many units each
@@ -2518,6 +2520,7 @@ class ConfiguredTaskSetup:
         scorer = getattr(self._plugin, "final_arm_scores", None)
         if not self._ranks_against_pool() or not callable(scorer):
             return None
+        del final  # the answers carry their receipt directories (``measured_as``)
         primary = str(self.plugin.metric["id"])
         record = {"rule": "each arm ranked against the other arms of its repeat, order-free",
                   "metric": primary}
@@ -2531,22 +2534,19 @@ class ConfiguredTaskSetup:
         # rescored: a half-rewritten result would report one repeat's
         # order-free number averaged with another's in-order one, or a
         # ``metric_repeats`` that disagrees with ``metrics``.
-        try:
-            dirs = {str(item["attempt_id"]): item["evaluation_run_dir"] for item in final.scored_attempts()}
-        except Exception as error:  # noqa: BLE001 -- a rescore of measured results, never a reason to lose them
-            return skipped("the final session could not list its evaluations: %s" % error)
+        #
+        # Each arm is read where its measurement wrote: the final session keeps
+        # a measurement under its *label* (``final_evaluation/<label>``), not
+        # under an attempt id, and a reference arm is never among the scored
+        # attempts at all -- smoke tasr26offsmoke-20261128j skipped this rescore
+        # for that reason, until it read the answer's own ``receipt_dir``.
         computed = []
         for index in sorted(measured_as):
-            labels = measured_as[index]
             arms = {}
-            for label, (attempt_id, same_as) in labels.items():
-                source = attempt_id if attempt_id in dirs else None
-                if source is None and same_as is not None:
-                    # Evaluated once: this label's numbers are the earlier label's receipt.
-                    source = labels.get(str(same_as).split(".repeat-")[0], (None, None))[0]
-                if source not in dirs:
+            for label, receipt_dir in measured_as[index].items():
+                if not receipt_dir or not Path(receipt_dir).is_dir():
                     return skipped("repeat %d: arm %s has no evaluation directory to read" % (index, label))
-                arms[label] = dirs[source]
+                arms[label] = receipt_dir
             if len(arms) < 2:
                 return skipped("repeat %d has fewer than two arms to rank against each other" % index)
             try:

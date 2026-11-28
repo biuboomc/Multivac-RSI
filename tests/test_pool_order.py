@@ -241,12 +241,12 @@ def test_the_final_protocol_rescores_its_arms_and_keeps_the_in_order_figure(tmp_
     checker.ranks_against_pool = lambda: True
     setup = SimpleNamespace(_plugin=checker, plugin=checker)
     setup._ranks_against_pool = lambda: True
-    final = SimpleNamespace(scored_attempts=lambda: ({"attempt_id": "fin-1", "evaluation_run_dir": str(baseline)},
-                                                     {"attempt_id": "fin-2", "evaluation_run_dir": str(selected)}))
     # In order: the baseline ran first against itself alone (0), the selected second.
+    # The final session keeps each measurement under its label and never lists a
+    # reference arm among its scored attempts, so the answers' receipt_dir is read.
     rounds = {"baseline-solver": [{METRIC["id"]: 0.0}], "selected": [{METRIC["id"]: 3.0}]}
     record = ConfiguredTaskSetup._rescore_final_arms(
-        setup, final, {1: {"baseline-solver": ("fin-1", None), "selected": ("fin-2", None)}}, rounds)
+        setup, None, {1: {"baseline-solver": str(baseline), "selected": str(selected)}}, rounds)
     assert record["repeats"] == [{"repeat": 1, "scores": {"baseline-solver": 1.0, "selected": 3.0}}]
     assert rounds["baseline-solver"][0] == {METRIC["id"]: 1.0, METRIC["id"] + "_in_order": 0.0}
     assert rounds["selected"][0] == {METRIC["id"]: 3.0, METRIC["id"] + "_in_order": 3.0}
@@ -272,11 +272,9 @@ def test_a_repeat_that_cannot_be_rescored_leaves_every_row_as_measured(tmp_path)
     import copy
     cls, setup, dirs, rounds = _two_repeats(tmp_path)
     before = copy.deepcopy(rounds)
-    final = SimpleNamespace(scored_attempts=lambda: tuple({"attempt_id": aid, "evaluation_run_dir": str(path)}
-                                                          for aid, path in dirs.items()))
-    record = cls._rescore_final_arms(setup, final, {
-        1: {"baseline-solver": ("fin-1", None), "selected": ("fin-2", None)},
-        2: {"baseline-solver": ("fin-3", None), "selected": ("fin-4", None)}}, rounds)
+    record = cls._rescore_final_arms(setup, None, {
+        1: {"baseline-solver": str(dirs["fin-1"]), "selected": str(dirs["fin-2"])},
+        2: {"baseline-solver": str(dirs["fin-3"]), "selected": str(dirs["fin-3"].parent / "fin-4")}}, rounds)
     assert "repeat 2" in record["skipped"] and record["metrics_are"].startswith("in-order")
     assert rounds == before
 
@@ -286,10 +284,8 @@ def test_an_arm_whose_detail_cannot_be_read_falls_back_to_the_measured_figures(t
     cls, setup, dirs, rounds = _two_repeats(tmp_path)
     (dirs["fin-2"] / "private_instance_results.json").unlink()
     before = copy.deepcopy(rounds)
-    final = SimpleNamespace(scored_attempts=lambda: tuple({"attempt_id": aid, "evaluation_run_dir": str(path)}
-                                                          for aid, path in dirs.items()))
-    record = cls._rescore_final_arms(setup, final, {
-        1: {"baseline-solver": ("fin-1", None), "selected": ("fin-2", None)}}, rounds)
+    record = cls._rescore_final_arms(setup, None, {
+        1: {"baseline-solver": str(dirs["fin-1"]), "selected": str(dirs["fin-2"])}}, rounds)
     assert "SolverCheckerError" in record["skipped"]
     assert rounds == before
 
@@ -304,3 +300,4 @@ def test_a_numeric_target_the_package_declares_is_refused_too():
     # An override replaces it, as prepare_package does.
     refuse_a_numeric_target_on_a_pool_score(_Pool(), _effective_stop(package, {
         "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 2}}))
+
