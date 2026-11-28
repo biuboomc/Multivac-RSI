@@ -63,6 +63,10 @@ BUDGET_MEANS = ("the Agent's own iteration budget: how many candidate attempts i
                 "complete and must complete before it may select a final candidate")
 #: The fields that make two budgets the same budget. ``to_dict`` adds keys that
 #: are None for a mode that does not use them, so a comparison reads these.
+#: The ``score`` threshold that names no target. A string, not null: a null
+#: inside a ``base_patch`` (JSON merge patch) deletes the key it sits on.
+NO_TARGET = "none"
+
 BUDGET_FIELDS = ("mode", "min_attempts", "max_attempts", "wall_s", "threshold")
 
 
@@ -206,14 +210,19 @@ class IterationStop:
             return cls(mode=mode, wall_s=seconds, min_attempts=minimum)
         if mode == "score":
             threshold = raw.get("threshold")
-            # ``"threshold": null``, written out, is a score policy with no target:
-            # research stays open until the operator finishes the run or a cap
-            # given here is met. Only the explicit null means that; a missing
-            # key is still refused, so a misspelt one cannot turn a stop off.
-            if "threshold" in raw and threshold is None:
-                pass
+            # ``"threshold": "none"`` is a score policy with no target: research
+            # stays open until the operator finishes the run or a cap given here
+            # is met. An explicit null means the same in a configuration read as
+            # it is -- but not inside a ``base_patch``, which is a JSON merge patch
+            # whose null *removes* the key: the formal TASR26 run's null vanished
+            # that way and its bound lower run refused itself at --check-only. So
+            # "none" is the spelling that survives every path, and the one this
+            # writes back. A missing key is still refused, so a misspelt one
+            # cannot turn a stop off.
+            if threshold == NO_TARGET or ("threshold" in raw and threshold is None):
+                threshold = None
             elif isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
-                raise ValueError("iteration_stop.threshold must be a finite number, or null for no target")
+                raise ValueError('iteration_stop.threshold must be a finite number, or "none" for no target')
             maximum, seconds = raw.get("max_attempts"), raw.get("wall_s")
             if maximum is not None and int(maximum) < minimum:
                 raise ValueError("iteration_stop.max_attempts must be >= min_attempts")
@@ -232,9 +241,10 @@ class IterationStop:
             "min_attempts": self.min_attempts,
         }
         if self.threshold is not None or self.mode == "score":
-            # A score policy always says its target, null included, so that what
-            # it writes reads back as the same policy (``from_mapping``).
-            out["threshold"] = self.threshold
+            # A score policy always says its target, "none" included, so that
+            # what it writes reads back as the same policy (``from_mapping``)
+            # even after a merge patch, which would drop a null.
+            out["threshold"] = NO_TARGET if self.threshold is None else self.threshold
         return out
 
     def target_text(self) -> str:

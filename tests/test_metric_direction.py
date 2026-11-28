@@ -107,22 +107,48 @@ def test_the_launch_check_refuses_a_plugin_that_points_a_metric_the_wrong_way():
 
 
 # ------------------------------------------------------------- a score stop with no target
-OPEN = {"mode": "score", "threshold": None, "min_attempts": 1}
+OPEN = {"mode": "score", "threshold": "none", "min_attempts": 1}
 
 
-def test_a_null_threshold_holds_research_open_whatever_the_score():
+def test_a_none_threshold_holds_research_open_whatever_the_score():
     """No number is a target: neither direction reaches it, and the record reads back the same."""
     stop = IterationStop.from_mapping(OPEN)
+    assert stop.threshold is None
     for score in (0.0, 2400.0, -1e300, 1e300):
         assert not stop.reached(score, minimize=False) and not stop.reached(score, minimize=True)
     assert stop.reject_submit(completed_attempts=10_000, elapsed_s=1e9, target_reached=False) is None
-    assert stop.to_dict()["threshold"] is None
+    assert stop.to_dict()["threshold"] == "none"
     assert IterationStop.from_mapping(stop.to_dict()) == stop
     assert stop.target_text() == "the operator finishes this run"
 
 
+def test_an_explicit_null_still_reads_as_no_target():
+    """Records written before "none" carry a null; they read back as the same policy."""
+    assert IterationStop.from_mapping({**OPEN, "threshold": None}) == IterationStop.from_mapping(OPEN)
+
+
+def test_no_target_survives_the_merge_patch_a_layer_applies_and_null_does_not():
+    """Why "none": a layer's base_patch is a JSON merge patch, and its null deletes the key.
+
+    The formal TASR26 run carried ``"threshold": null`` in a base_patch; bound, its
+    lower stop had no threshold and was refused at --check-only.
+    """
+    from multivac_rsi.child_runs import apply_overlays
+
+    base = {"stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 4}}
+    nulled = apply_overlays(base, [{"stop": {"mode": "score", "threshold": None, "max_attempts": None}}])["stop"]
+    assert "threshold" not in nulled
+    with pytest.raises(ValueError, match="threshold"):
+        IterationStop.from_mapping(nulled)
+    kept = apply_overlays(base, [{"stop": {"mode": "score", "threshold": "none", "max_attempts": None}}])["stop"]
+    assert IterationStop.from_mapping(kept).threshold is None
+    # And a policy written back with to_dict survives a second patch the same way.
+    again = apply_overlays(base, [{"stop": IterationStop.from_mapping(kept).to_dict()}])["stop"]
+    assert IterationStop.from_mapping(again) == IterationStop.from_mapping(kept)
+
+
 def test_a_missing_threshold_is_still_refused():
-    """Only the explicit null turns the target off; a misspelt key must not."""
+    """Only "none" (or an explicit null) turns the target off; a misspelt key must not."""
     with pytest.raises(ValueError, match="threshold"):
         IterationStop.from_mapping({"mode": "score", "min_attempts": 1, "treshold": 0.3})
 

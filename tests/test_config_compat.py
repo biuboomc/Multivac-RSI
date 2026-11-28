@@ -16,6 +16,8 @@ parser, and the d4 lane's own parser gives the same structure for it.
 from __future__ import annotations
 
 import json
+
+from multivac_rsi.iteration_stop import NO_TARGET
 from pathlib import Path
 
 from multivac_rsi.loop_patch import digest
@@ -504,10 +506,14 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
                 # the wall. The stop stays ``score`` because only ``score`` holds
                 # research open (``EvalBroker._stop_holds_research_open``): under
                 # ``agent_decides`` or ``wall_time`` the lower Agent may select at any
-                # time, and its selection ends the whole stack. Its threshold is an
-                # explicit null -- no target at all -- rather than a number above the
-                # metric's reach: the first try, 201 "above the 200-point cap", was
-                # below the 2400 a 12-instance split sums to, and was only kept from
+                # time, and its selection ends the whole stack. Its threshold is
+                # "none" -- no target at all -- rather than a number above the
+                # metric's reach. (Not null: this stop sits in a ``base_patch``, a
+                # JSON merge patch, whose null deletes the key, and the bound lower
+                # run then refused itself at --check-only; test_bound_lower_runs reads
+                # every layered example as bound.) The number tried first, 201,
+                # "above the 200-point cap", was below the 2400 a 12-instance split
+                # sums to, and was only kept from
                 # ending the run by a second bug (the target pointed official_points
                 # down), under which any infeasible candidate's 0 would have reached it.
                 # With no target and no max_attempts or wall_s beside it, research on
@@ -516,10 +522,12 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
                 # ends a selected session cleanly (``operator_finish_answered``) and
                 # the wall the configuration sets (3,812,195 s).
                 assert metric["objective"] == "maximize", metric
-                assert "threshold" in stop and stop["threshold"] is None, (
+                assert stop.get("threshold") == NO_TARGET, (
                     path.name + ": the stop threshold is " + repr(stop.get("threshold")) + "; on "
-                    "official_points the formal run has no score target, written as an explicit null, "
-                    "so that no candidate can end it before the operator does")
+                    "official_points the formal run has no score target, written \"none\", so that "
+                    "no candidate can end it before the operator does")
+                # As bound (patches applied, the shape that starts), the same stop is
+                # read in test_bound_lower_runs::test_the_formal_run_binds_*.
                 continue
             # The threshold carries an intent the number alone cannot: the ask was
             # *strictly* below 0.3, and IterationStop.reached is ``score <= threshold``
