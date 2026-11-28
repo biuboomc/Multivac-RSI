@@ -222,5 +222,13 @@
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       }
     }
+  },
+  "placement": {
+    "charged_group": "{site:cpu_charged_group}",
+    "namespace": "{site:cpu_namespace}",
+    "ssh_namespace": "{site:cpu_namespace}",
+    "placement_timeout_s": {
+      "default": 21600
+    }
   }
 }

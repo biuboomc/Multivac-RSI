@@ -315,3 +315,20 @@ def test_the_lower_wall_fits_under_the_package_ceiling(row):
     assert row["lower_wall_s"] <= _package_wall_s(), (
         "%s: the lower run asks for a %.0f s wall and its package caps wall_s at %.0f s"
         % (row["name"], row["lower_wall_s"], _package_wall_s()))
+
+
+@pytest.mark.parametrize("name", IDS)
+def test_the_run_names_the_zero_card_pool_its_lower_run_inherits(name):
+    """pkasmoke08-20261128a died here, before anything was scored.
+
+    A config naming no pool gets the site's carded rjob pool, and a 0-card
+    lease there matches no node: the upper Agent's CPU lease sat pending for
+    1800 s and the run stopped with ``PlacementTimeout``. A run-level
+    ``placement`` names the CPU pool once; ``launch_example`` hands it to the
+    lower run, so the lower Agent and evaluator leases land there too.
+    """
+    raw = json.loads((CONFIGS / name).read_text(encoding="utf-8"))
+    placement = raw.get("placement") or {}
+    assert placement.get("charged_group") == "{site:cpu_charged_group}", (name, placement)
+    assert placement.get("namespace") == "{site:cpu_namespace}", (name, placement)
+    assert (placement.get("placement_timeout_s") or {}).get("default", 0) >= 21600, (name, placement)
