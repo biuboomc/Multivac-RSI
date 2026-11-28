@@ -745,6 +745,26 @@ def pool_vectors(run_dir, ids, baseline=None, metric=None) -> dict:
     return {name: tuple(values) for name, values in found.items()}
 
 
+def score_direction(metric) -> str:
+    """Which way one score mode's number points: ``"minimize"`` or ``"maximize"``.
+
+    The gap, ratio and primal-gap modes are built so that lower is better
+    whatever the problem's own direction -- :func:`instance_score` subtracts
+    the reference the right way round for a maximised problem. Two modes are
+    not: an ``objective`` score is the problem's own number, so it points the
+    way the problem does, and a ``lexicographic_pool`` score is points
+    (``_pool_points``: R minus the pool members strictly better), more of
+    which is better. Saying "lower is better" for every mode, as the target
+    did, inverted the broker's stop, ``improved`` and best-scored order for
+    those two.
+    """
+    if metric["score"] == LEXICOGRAPHIC_POOL:
+        return "maximize"
+    if metric["score"] == "objective":
+        return str(metric["objective"])
+    return "minimize"
+
+
 def instance_score(result, reference, metric, pool=()):
     """One instance's score; infeasible, missing or timed-out results get the configured penalty.
 

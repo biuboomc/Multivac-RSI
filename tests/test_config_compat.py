@@ -504,14 +504,17 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
                 # the wall. The stop stays ``score`` because only ``score`` holds
                 # research open (``EvalBroker._stop_holds_research_open``): under
                 # ``agent_decides`` or ``wall_time`` the lower Agent may select at any
-                # time, and its selection ends the whole stack. So the threshold sits
-                # above the most the metric can give -- a target no candidate can
-                # reach, which is how "no score ends this run" is written down.
+                # time, and its selection ends the whole stack. Its threshold is an
+                # explicit null -- no target at all -- rather than a number above the
+                # metric's reach: the first try, 201 "above the 200-point cap", was
+                # below the 2400 a 12-instance split sums to, and was only kept from
+                # ending the run by a second bug (the target pointed official_points
+                # down), under which any infeasible candidate's 0 would have reached it.
                 assert metric["objective"] == "maximize", metric
-                assert stop["threshold"] > metric["points_cap"], (
-                    path.name + ": the stop threshold is " + repr(stop["threshold"]) + " on a "
-                    "metric capped at " + repr(metric["points_cap"]) + ", so a candidate can "
-                    "reach it and end the run before the operator does")
+                assert "threshold" in stop and stop["threshold"] is None, (
+                    path.name + ": the stop threshold is " + repr(stop.get("threshold")) + "; on "
+                    "official_points the formal run has no score target, written as an explicit null, "
+                    "so that no candidate can end it before the operator does")
                 continue
             # The threshold carries an intent the number alone cannot: the ask was
             # *strictly* below 0.3, and IterationStop.reached is ``score <= threshold``

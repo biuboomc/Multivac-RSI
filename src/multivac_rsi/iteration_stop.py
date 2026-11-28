@@ -206,14 +206,20 @@ class IterationStop:
             return cls(mode=mode, wall_s=seconds, min_attempts=minimum)
         if mode == "score":
             threshold = raw.get("threshold")
-            if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
-                raise ValueError("iteration_stop.threshold must be a finite number")
+            # ``"threshold": null``, written out, is a score policy with no target:
+            # research stays open until the operator finishes the run or a cap
+            # given here is met. Only the explicit null means that; a missing
+            # key is still refused, so a misspelt one cannot turn a stop off.
+            if "threshold" in raw and threshold is None:
+                pass
+            elif isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
+                raise ValueError("iteration_stop.threshold must be a finite number, or null for no target")
             maximum, seconds = raw.get("max_attempts"), raw.get("wall_s")
             if maximum is not None and int(maximum) < minimum:
                 raise ValueError("iteration_stop.max_attempts must be >= min_attempts")
             if seconds is not None and int(seconds) < 1:
                 raise ValueError("iteration_stop.wall_s must be positive")
-            return cls(mode=mode, threshold=float(threshold), min_attempts=minimum,
+            return cls(mode=mode, threshold=None if threshold is None else float(threshold), min_attempts=minimum,
                        max_attempts=None if maximum is None else int(maximum),
                        wall_s=None if seconds is None else int(seconds))
         return cls(mode=mode, min_attempts=minimum)
@@ -225,13 +231,22 @@ class IterationStop:
             "wall_s": self.wall_s,
             "min_attempts": self.min_attempts,
         }
-        if self.threshold is not None:
+        if self.threshold is not None or self.mode == "score":
+            # A score policy always says its target, null included, so that what
+            # it writes reads back as the same policy (``from_mapping``).
             out["threshold"] = self.threshold
         return out
 
+    def target_text(self) -> str:
+        """What keeps research open under a ``score`` policy, in words."""
+        if self.threshold is None:
+            return "the operator finishes this run"
+        return f"a candidate's primary metric reaches {self.threshold:g}"
+
     def reached(self, score: Any, *, minimize: bool = False) -> bool:
         """Whether one candidate's primary score meets the ``score`` target."""
-        if self.mode != "score" or isinstance(score, bool) or not isinstance(score, (int, float)):
+        if (self.mode != "score" or self.threshold is None
+                or isinstance(score, bool) or not isinstance(score, (int, float))):
             return False
         return score <= self.threshold if minimize else score >= self.threshold
 

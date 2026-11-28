@@ -53,7 +53,7 @@ CONTINUATION_NOTICE = (
 # Agent's word; an earlier stop is answered with this notice.
 SCORE_STOP_NOTICE = (
     "[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode score) "
-    "keeps research going until a candidate's primary metric reaches {threshold}{caps}. "
+    "keeps research going until {target}{caps}. "
     "That has not happened yet, so the session continues: write .rsi/agent_next.json with "
     "{{\"prompt\": \"<your next step>\"}} and keep improving the candidate."
 )
@@ -407,7 +407,7 @@ def run_owned_session(
                 caps = "".join(text for value, text in (
                     (stop.max_attempts, f", or {stop.max_attempts} evaluations complete"),
                     (stop.wall_s, f", or {stop.wall_s} s of research pass")) if value is not None)
-                current = SCORE_STOP_NOTICE.format(threshold=f"{stop.threshold:g}", caps=caps)
+                current = SCORE_STOP_NOTICE.format(target=stop.target_text(), caps=caps)
                 continue
             if completed > 0 and not state.get("selected_attempt_id"):
                 return {"stop": "selection_missing", "turns": turn, "completed_attempts": completed}

@@ -278,6 +278,42 @@ _FRAMEWORK = "framework:"
 BASELINE_RETRIES = 2
 
 
+def declared_goal_directions(package) -> dict:
+    """Each metric's direction as the task package declares its goals: ``{id: direction}``.
+
+    Read from ``extra.evaluation_goals`` -- what the package says better means,
+    and what the Agent is shown. A metric two targets declare differently is
+    left out rather than guessed.
+    """
+    extra = getattr(getattr(package, "task_spec", None), "extra", None)
+    goals = extra.get("evaluation_goals") if isinstance(extra, Mapping) else None
+    seen: dict = {}
+    for target in (goals or {}).get("targets", ()) if isinstance(goals, Mapping) else ():
+        for metric in target.get("metrics", ()) if isinstance(target, Mapping) else ():
+            if isinstance(metric, Mapping) and metric.get("direction") in ("minimize", "maximize"):
+                seen.setdefault(str(metric.get("id")), set()).add(metric["direction"])
+    return {name: next(iter(found)) for name, found in seen.items() if len(found) == 1}
+
+
+def refuse_contradicting_directions(directions, package, *, label) -> None:
+    """Refuse an evaluation target that points a metric the other way from the package's goal.
+
+    The broker reads the *target's* direction (``EvalBroker._public_goals``) for
+    the stop, ``improved`` and the best-scored order. A plugin that wrote
+    "minimize" for a metric its package declares "maximize" turned all three
+    round, and nothing compared the two: the official TASR26 package ran that
+    way, its first attempt tying the baseline, which hid it. Only metrics both
+    sides name are compared.
+    """
+    declared = declared_goal_directions(package)
+    wrong = sorted((name, direction, declared[name]) for name, direction in dict(directions or {}).items()
+                   if name in declared and direction in ("minimize", "maximize") and direction != declared[name])
+    if wrong:
+        raise ValueError(
+            label + " points " + "; ".join("%s %s where the task package declares %s" % item for item in wrong)
+            + ": the broker would judge the stop, an improvement and the best attempt the wrong way round")
+
+
 def _role_names(raw, label):
     from multivac_rsi.compute.lease import Role
     if not isinstance(raw, (list, tuple)) or any(not isinstance(name, str) for name in raw) or len(set(raw)) != len(raw):
@@ -990,6 +1026,9 @@ class ConfiguredTaskSetup:
         self.context.package = package
         fields = dict(self.plugin.prepare(self.context))
         self._check_prepared_candidate_kind(fields)
+        refuse_contradicting_directions(
+            {str(m.get("id")): m.get("direction") for m in fields.get("metrics", ()) if isinstance(m, Mapping)},
+            package, label="evaluation plugin %r's prepared target" % self.evaluation_config["plugin"])
         raw = package.host.run_intent.to_dict()
         raw["evaluation"].update(fields)
         if "stop" in self.overrides:
@@ -1057,6 +1096,11 @@ class ConfiguredTaskSetup:
         from multivac_rsi.evaluation_preflight import check_targets, run_targets
         if getattr(self.plugin, "selection_free", False) is True:
             return {"checked": [], "unchecked": [], "skipped": "the plugin scores nothing"}
+        declared = getattr(self.plugin, "metric_directions", None)
+        if callable(declared):
+            refuse_contradicting_directions(
+                dict(declared()), package,
+                label="evaluation plugin %r's declared metric directions" % self.evaluation_config["plugin"])
         evaluation = self.gate_target(package, prepared=prepared)
         targets = run_targets(evaluation, final_config=self.final_config, probe_config=self.probe_config)
         return check_targets(targets, self.plugin, label="evaluation plugin " + repr(self.evaluation_config["plugin"]))

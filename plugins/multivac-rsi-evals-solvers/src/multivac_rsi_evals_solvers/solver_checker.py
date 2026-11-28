@@ -508,6 +508,21 @@ class SolverCheckerEvaluation:
             return None
         return designate_by_pool_rank(pool, self.metric)
 
+    def metric_directions(self):
+        """Which way each scored metric points, from the configuration alone.
+
+        :meth:`prepare` writes these into the target, and the launch check
+        (``ConfiguredTaskSetup.evaluation_capability_check``) compares them with
+        the task package's declared goals before anything is leased -- which it
+        can only do because they need no context.
+        """
+        from multivac_rsi_evals_solvers.solver_checker_backend import score_direction
+        out = {self.metric["id"]: score_direction(self.metric), "feasible_rate": "maximize"}
+        for item in self.also:
+            out[item["id"]] = score_direction({"score": item["score"],
+                                               "objective": item.get("objective", self.metric["objective"])})
+        return out
+
     def evaluation_fields(self):
         """The capability fields :meth:`prepare` sets on the target."""
         from multivac_rsi_evals_solvers.solver_checker_backend import NAME
@@ -573,16 +588,19 @@ class SolverCheckerEvaluation:
             **({"feedback_detail": self.feedback_detail} if self.feedback_detail != "measure" else {}),
             **{k: v for k, v in self.limits.items() if k != "max_evaluator_leases"}}
         self.fingerprint = evaluator_fingerprint(self.protocol)
-        # Every score mode is oriented so that lower is better.
+        # Each score points the way its mode makes it point (``score_direction``):
+        # gap, ratio and primal-gap scores lower-is-better, an objective score
+        # the problem's own way, a pool score higher-is-better.
         disclosed = self.feedback_detail == "measure"
-        metric = {"id": self.metric["id"], "direction": "minimize", "public": disclosed}
+        directions = self.metric_directions()
+        metric = {"id": self.metric["id"], "direction": directions[self.metric["id"]], "public": disclosed}
         return {**self.evaluation_fields(), "suite": self.suite, "split": self.split_names["feedback"],
                 "metrics": [metric, {"id": FEASIBLE_RATE, "direction": "maximize", "public": True},
                             # The scored metric is first, and the broker reads the
                             # first public goal as the primary one: the stop
                             # threshold, ``improved`` and the selection are all
                             # that one. These are reported beside it.
-                            *({"id": item["id"], "direction": "minimize", "public": disclosed}
+                            *({"id": item["id"], "direction": directions[item["id"]], "public": disclosed}
                               for item in self.also),
                             # Reported, never optimised: the Agent reads its own number and the record.
                             # An objective score is already that number and names no record.

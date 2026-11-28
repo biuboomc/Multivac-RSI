@@ -3776,8 +3776,8 @@ class EvalBroker:
         caps = "".join(text for value, text in (
             (stop.max_attempts, f", or {stop.max_attempts} completed evaluations"),
             (stop.wall_s, f", or {stop.wall_s} s of research")) if value is not None)
-        return (f"the stop policy keeps research open until a candidate's primary metric reaches "
-                f"{stop.threshold:g}{caps}; keep improving the candidate")
+        return (f"the stop policy keeps research open until {stop.target_text()}"
+                f"{caps}; keep improving the candidate")
 
     def _keep_reference(self, rid: Any, req: Mapping[str, Any] | None) -> dict[str, Any]:
         """Keep a measured reference (e.g. the base model) when no candidate beats it.
