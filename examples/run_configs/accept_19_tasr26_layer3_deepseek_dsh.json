@@ -168,7 +168,10 @@
                 }
               },
               "max_turns_per_activation": 24,
-              "activation_timeout_s": 21600
+              "activation_timeout_s": 21600,
+              "upper_write_gap": 1,
+              "see_upper": true,
+              "configure_upper": true
             },
             {
               "activation": {
@@ -179,7 +182,10 @@
                 }
               },
               "max_turns_per_activation": 24,
-              "activation_timeout_s": 21600
+              "activation_timeout_s": 21600,
+              "upper_write_gap": 1,
+              "see_upper": true,
+              "configure_upper": true
             }
           ],
           "propagate_up": true,

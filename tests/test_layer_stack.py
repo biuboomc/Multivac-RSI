@@ -39,8 +39,10 @@ DECLARATION_DIGESTS = {
     # stack of *two* upper layers over an Agent base run. Its own digest, and a
     # different one from its smoke, because the declaration is the layers and
     # the two differ in L2's activation schedule (every fifth round against
-    # every second) and in nothing else.
-    "accept_19_tasr26_layer3_deepseek_dsh.json": "ecb9793c",
+    # every second) and, since 2026-11-28, in ``see_upper`` and
+    # ``configure_upper``: the formal run declares both on both layers and the
+    # smoke declares neither. Was ecb9793c before the two switches.
+    "accept_19_tasr26_layer3_deepseek_dsh.json": "eaaa5103",
     "smoke_accept_19_tasr26_layer3_deepseek_dsh.json": "d85e6b4b",
     # Acceptance rows 5 and 6: the same one-entry schedule declaration as
     # val_tasr26_double_dsh, which is why the digest is the same one.
