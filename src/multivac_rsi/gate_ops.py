@@ -43,7 +43,11 @@ LAYER_UPPER = ("describe", "status", "history", "trajectory", "trace", "files", 
                # The one operation that reads **upward**: the projection of the
                # layer above this one (``see_upper``). Every other name here
                # acts on the run below.
-               "upper")
+               "upper",
+               # The one operation that writes **upward**, and it does not
+               # write: it offers the layer above an edit of its own activation,
+               # which that layer commits or refuses (``configure_upper``).
+               "propose")
 LAYER_BASE = ("describe", "status", "turn_end", "resume")
 OBSERVATION = ("status", "patch")
 #: ``action.list`` is answered by the gate; the others go to the bound task action.

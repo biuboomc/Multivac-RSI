@@ -1092,6 +1092,9 @@ def build_parser() -> argparse.ArgumentParser:
                           ("upper", "what the layer above you runs, where your run declares see_upper: "
                                     "its cycle, its harness and its goal, and nothing of the evaluation "
                                     "beyond what you have already been told"),
+                          ("propose", "offer the layer above you an edit of when it reviews you, where "
+                                      "your run declares configure_upper: it commits or refuses it, and "
+                                      "nothing changes until it does"),
                           ("history", "base task round scores, your activations and the lower harness versions"),
                           ("trajectory", "a lower layer's Monitor trajectory events"),
                           ("trace", "a lower layer Agent's harness events (reasoning, tool calls, results)"),

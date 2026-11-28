@@ -85,6 +85,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import threading
 import time
+import uuid
 from typing import Any, Callable, Mapping, Sequence
 
 from multivac_rsi.improvement_object import (Decision, DecisionOutcome, ImprovementObjectError,
@@ -115,7 +116,7 @@ CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
 #: ``options``. A layer's own algorithm settings and nothing else: the stack's
 #: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
-                  "lower_object", "upper_write_gap", "see_upper")
+                  "lower_object", "upper_write_gap", "see_upper", "configure_upper")
 
 #: Whether this layer may see a projection of the layer above it (§二 of the
 #: layers design page). Declared per layer, default off, and off means nothing
@@ -129,10 +130,21 @@ LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_
 #: itself.
 DEFAULT_SEE_UPPER = False
 
+#: Whether this layer may propose an edit of the cycle the layer above it walks
+#: (§2.3 of the layers design page). Declared per layer, default off. A proposal
+#: is not a write: what it can reach is the two activation option sets
+#: ``check_layer_structure`` allows, and those decide **when** the layer above
+#: reviews this one and for how long -- so the layer above commits it or refuses
+#: it, and nothing is applied by the proposing side.
+#:
+#: It requires ``see_upper``: a proposal is written against the digest of the
+#: cycle above, and only the projection carries that digest.
+DEFAULT_CONFIGURE_UPPER = False
+
 #: What a layer below may see of the layer above it. A whitelist of keys, so a
 #: field added later fails the projection's own test until someone names it.
 UPPER_VIEW_FIELDS = ("level", "loop", "harness", "splits", "goal", "evaluation_of_me",
-                     "withheld_option_keys")
+                     "withheld_option_keys", "cycle_version", "cycle_digest")
 
 #: What the projection puts where an option value is not given.
 WITHHELD = "<withheld>"
@@ -274,6 +286,20 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
                          "above may not write on after one of its writes takes effect; it is a "
                          "positive integer (default %d), and %r would leave no bound at all"
                          % (DEFAULT_UPPER_WRITE_GAP, gap))
+    configure = settings.get("configure_upper", DEFAULT_CONFIGURE_UPPER)
+    if type(configure) is not bool:
+        # By name rather than coerced, for the reason see_upper is: "no" is truthy.
+        raise ValueError("configure_upper says whether this layer may propose an edit of the cycle "
+                         "the layer above it walks; it is true or false (default %r), and %r is "
+                         "neither" % (DEFAULT_CONFIGURE_UPPER, configure))
+    if configure and not bool(settings.get("see_upper", DEFAULT_SEE_UPPER)):
+        # Refused at the declaration, not at the first proposal: a proposal
+        # carries the digest of the cycle above, which only the projection
+        # names, so this pair could never produce a valid one and a launch is
+        # where a configuration that cannot work should be said to not work.
+        raise ValueError("configure_upper needs see_upper: a proposal is written against the digest "
+                         "of the cycle above, and that digest is only in the projection see_upper "
+                         "sends")
     see = settings.get("see_upper", DEFAULT_SEE_UPPER)
     if type(see) is not bool:
         # Refused by name rather than coerced: "see_upper": "no" is truthy, and
@@ -417,6 +443,99 @@ def _one(structure: LoopStructure, position: Position) -> Operation:
 
 
 # ------------------------------------------------- the projection upward (see_upper)
+def configure_upper_declared(settings: Mapping[str, Any]) -> bool:
+    """Whether this layer may propose an edit of the cycle above it."""
+    return bool(settings.get("configure_upper", DEFAULT_CONFIGURE_UPPER))
+
+
+def _leaf_paths(value: Any, path: tuple[str, ...] = ()):
+    """Every key path in ``value`` that ends at something other than a mapping."""
+    if isinstance(value, Mapping) and value:
+        for key, inner in value.items():
+            yield from _leaf_paths(inner, (*path, str(key)))
+    elif path:
+        yield path
+
+
+def proposal_refusal(ops: Sequence[Mapping[str, Any]], *,
+                     withheld: Sequence[str] = ()) -> tuple[str, str] | None:
+    """Why this proposal cannot be written at all, asked from the ops alone.
+
+    The half of :func:`~multivac_rsi.loop_operations.stack.check_layer_structure` that
+    needs no structure: clause one, which takes ``set_options`` at the two
+    activation positions and refuses every other operation and address --
+    "a layer never edits its own structure", and a proposal from below is not
+    the exception to that (the exception is who may *commit* one). Asked here so
+    an operation that could never be committed is refused in the author's own
+    reply, at the author's own round, which is the discipline every other patch
+    in :mod:`multivac_rsi.loop_patch` is held to.
+
+    The other three clauses compare whole structures and are asked by the layer
+    above, which has the cycle; the layer below holds a redacted projection and
+    cannot apply a patch to it.
+
+    ``withheld`` is the projection's own list of what it hid. A value this layer
+    was not shown is one it must not write over, so a merge that names a
+    withheld key -- or anything under one -- is refused by key.
+    """
+    from multivac_rsi.loop_operations.stack import ACTIVATION, AGENT_ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    from multivac_rsi.loop_operations.stack import PATCHABLE
+
+    positions = {f"{Position.OBSERVE_TO_CHANGE.value}:{ACTIVATION}": ACTIVATION,
+                 f"{Position.CHANGE.value}:{AGENT_ACTIVATION}": AGENT_ACTIVATION}
+    allowed = set(positions)
+    hidden = set(withheld or ())
+    for index, op in enumerate(ops or ()):
+        if op.get("op") != "set_options" or op.get("at") not in allowed:
+            return ("not_allowed",
+                    f"op {index}: a proposal takes set_options at "
+                    + " or ".join(sorted(allowed))
+                    + f"; {op.get('op')} at {op.get('at')!r} would edit the cycle above rather than "
+                      "its activation, and no author may do that")
+        for leaf in _leaf_paths(op.get("merge") or {}):
+            for depth in range(1, len(leaf) + 1):
+                address = f"{op.get('at')}/" + ".".join(leaf[:depth])
+                if address in hidden:
+                    return ("withheld",
+                            f"op {index}: {'.'.join(leaf)} was withheld from the projection you were "
+                            f"shown ({'.'.join(leaf[:depth])}), so this layer cannot write over it")
+        # The two static halves of clause four. ``set_options`` replaces an
+        # option's value whole, so the merge carries complete values: the key
+        # list is a table and the values load, both without the cycle.
+        plugin = positions[op.get("at")]
+        merge = dict(op.get("merge") or {})
+        removes = {str(key) for key in op.get("remove") or ()}
+        stray = removes - PATCHABLE[plugin]
+        if stray:
+            return ("not_allowed", f"op {index}: {plugin} takes "
+                    + ", ".join(sorted(PATCHABLE[plugin])) + "; not " + ", ".join(sorted(stray)))
+        if removes:
+            # A removal's effect is not in the patch. The four clauses accept
+            # one -- clause three strips both option sets before comparing and
+            # clause four asks ``load_activation(None)``, which defaults to the
+            # schedule policy at every round -- so removing is a silent reset to
+            # a value this layer was never shown. What a proposal asks for has
+            # to be readable in the proposal.
+            return ("not_allowed", f"op {index}: a proposal sets a value and does not remove one. "
+                    + "Removing " + ", ".join(sorted(removes)) + " leaves the platform's default "
+                    "in place, which is a value you were not shown; propose the value you want "
+                    "instead")
+        unknown = set(merge) - PATCHABLE[plugin]
+        if unknown:
+            return ("not_allowed", f"op {index}: {plugin} takes "
+                    + ", ".join(sorted(PATCHABLE[plugin])) + "; not " + ", ".join(sorted(unknown)))
+        try:
+            if plugin == ACTIVATION and "activation" in merge:
+                load_activation(merge["activation"])
+            elif plugin == AGENT_ACTIVATION:
+                check_settings(merge, plugin)
+        except (ValueError, TypeError) as error:
+            return ("invalid", f"op {index}: {plugin}: {error}")
+    return None
+
+
 def see_upper_declared(settings: Mapping[str, Any]) -> bool:
     """Whether these layer settings ask for a projection of the layer above."""
     return bool(settings.get("see_upper", DEFAULT_SEE_UPPER))
@@ -660,6 +779,11 @@ def project_structure(structure: LoopStructure, *, run_dir: Path | None = None) 
     return walk(structure.to_dict(), ""), withheld
 
 
+def _proposal_refused(code: str, reason: str) -> dict:
+    """One shape for every reason a proposal is not held (§2.5 of the design page)."""
+    return {"proposed": False, "code": code, "reason": reason}
+
+
 def upper_projection(coordinator) -> dict:
     """What the layer below ``coordinator`` may see of it: a value, never a path.
 
@@ -680,6 +804,13 @@ def upper_projection(coordinator) -> dict:
     except (AttributeError, TypeError):
         pass
     loop, withheld = project_structure(coordinator.executed, run_dir=run_dir)
+    head = None
+    chain = getattr(coordinator, "structure_chain", None)
+    if chain is not None:
+        try:
+            head = chain.current()
+        except OSError:  # a chain whose log cannot be read names no version
+            head = None
     profile = coordinator.profile
     agents_md = None
     try:
@@ -723,6 +854,13 @@ def upper_projection(coordinator) -> dict:
                                      "platform notices you already received; this projection adds "
                                      "nothing to it."},
         "withheld_option_keys": sorted(withheld),
+        # The version and digest of the cycle this layer **walks**, read off its
+        # own chain head. Deliberately not the digest of ``loop`` above: that
+        # one is redacted -- values withheld, the process newloop replaced whole
+        # -- so digesting it would name a structure nobody runs. A proposal's
+        # ``base_version`` is this digest, which is the only reason it travels.
+        "cycle_version": (head or {}).get("version"),
+        "cycle_digest": (head or {}).get("digest"),
     }
 
 
@@ -1421,6 +1559,64 @@ class LayerCoordinator:
             return {"view": {}, "because": "no projection received yet; the layer above sends one "
                                            "when it releases the next boundary"}
         return {"view": dict(view), "because": ""}
+
+    def propose_upward(self, message: str, patch: Mapping[str, Any]) -> dict:
+        """``layer.propose``: offer the layer above an edit of the cycle it walks.
+
+        A proposal, not a write. It is held in this run's own link because there
+        is no channel upward -- every ``child_runs`` driver operation dispatches
+        inside the run being driven -- and the layer above takes it at its own
+        next hold, checks it against the real cycle and either commits it or
+        refuses it.
+
+        Refusals share one shape with three (and more) reasons, for the same
+        reason :meth:`upper_view` does: the top of the stack is a layer whose
+        upper is empty, not a second kind of thing, so a loop written for depth
+        n runs unchanged when it is moved up.
+
+        One proposal is pending at a time. A second before the layer above
+        looked replaces it: that is the author changing its mind, not a queue,
+        and a queue would let a layer spend the boundary it is given on a
+        backlog it wrote itself.
+        """
+        from multivac_rsi.loop_patch import LoopPatchError, ops_text, read_patch
+
+        if not configure_upper_declared(self.settings):
+            return _proposal_refused("not_configured",
+                                     "configure_upper is not declared for this layer")
+        if self.link is None:
+            return _proposal_refused("no_upper", "configure_upper is declared and there is no "
+                                                 "layer above this run")
+        view = self.link.upper_view
+        if view is None:
+            return _proposal_refused("no_view", "no projection received yet; a proposal is written "
+                                                "against the cycle the projection names, so there "
+                                                "is nothing to write against until one arrives")
+        try:
+            read = read_patch(patch)
+        except LoopPatchError as error:
+            return _proposal_refused(error.code or "invalid", error.describe())
+        if read.get("base_version") != view.get("cycle_digest"):
+            return _proposal_refused("conflict", "this proposal was written against "
+                                     f"{read.get('base_version')!r}; the cycle above is at "
+                                     f"{view.get('cycle_digest')!r}. Read the projection again and "
+                                     "write it against what is running now")
+        refusal = proposal_refusal(read.get("ops") or (),
+                                   withheld=view.get("withheld_option_keys") or ())
+        if refusal is not None:
+            return _proposal_refused(*refusal)
+        proposal = {"id": uuid.uuid4().hex[:16], "proposer": f"L{self.level}",
+                    "note": str(message or ""), "patch": read,
+                    "base_version": read.get("base_version"),
+                    "ops": ops_text(read.get("ops") or ())}
+        self.link.hold_proposal(proposal)
+        self.host.trajectory_journal().append(
+            "proposed_to_upper", index=self.index, id=proposal["id"], to=f"L{self.level + 1}",
+            ops=proposal["ops"], base_version=proposal["base_version"], note=proposal["note"],
+            accepted=None, reason="")
+        return {"proposed": True, "id": proposal["id"], "ops": proposal["ops"],
+                "note": "held for the layer above, which commits or refuses it at its next "
+                        "boundary; nothing has changed yet"}
 
     def send_upper_view(self, round_: int) -> bool:
         """Hand the run below a projection of this layer, when it asked to see one.

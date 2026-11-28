@@ -40,7 +40,7 @@ def function(path: Path, owner: str | None, name: str) -> ast.AST:
 
 def test_the_gate_answers_69_operations_each_named_once():
     names = gate_ops.every()
-    assert len(names) == len(set(names)) == 69
+    assert len(names) == len(set(names)) == 70
     for family, operations in gate_ops.FORWARDED.items():
         assert len(operations) == len(set(operations)), family
 

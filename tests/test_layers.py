@@ -3379,3 +3379,320 @@ def test_a_missing_engine_and_a_stalling_driver_do_not_report_one_stop(tmp_path)
     # nowhere and as an unknown everywhere.
     assert absent["stop"] in STOP_OUTCOMES
     assert stop_outcome(absent["stop"]) == stop_outcome(stalling["stop"])
+
+
+# --------------------------------------------------- 6a: configure_upper (up)
+_PROPOSING = {**_SEEING, "configure_upper": True}
+
+
+def _proposal(view, every=2, at="observe->change:layer.activation", merge=None):
+    """A proposal as the layer below writes one: against the projection's digest.
+
+    The digest is the one the projection names, not one computed from the
+    projection's own ``loop`` -- that one is redacted, so its digest is not the
+    cycle's. Which is the whole reason the projection has to carry it.
+    """
+    from multivac_rsi.loop_patch import PATCH_SCHEMA
+    return {"schema_version": PATCH_SCHEMA,
+            "base_version": view["cycle_digest"],
+            "ops": [{"op": "set_options", "at": at,
+                     "merge": merge if merge is not None else {
+                         "activation": {"plugin": "schedule",
+                                        "options": {"first_round": 1, "every": every}}}}]}
+
+
+def test_configure_upper_is_declared_per_layer_and_defaults_off(tmp_path):
+    """The switch, with the same discipline as ``see_upper`` and the write gap.
+
+    Off by default; a non-boolean is refused rather than coerced; and
+    ``configure_upper`` without ``see_upper`` is refused at declaration, because
+    a proposal's ``base_version`` can only come from the projection -- the
+    combination is a configuration that could never produce a valid proposal,
+    and a launch is where that should be said.
+    """
+    from multivac_rsi.loop_operations.layer import (DEFAULT_CONFIGURE_UPPER, LAYER_SETTINGS,
+                                                    check_settings)
+
+    assert DEFAULT_CONFIGURE_UPPER is False
+    assert "configure_upper" in LAYER_SETTINGS
+    assert check_settings({"activation": {"plugin": "schedule"}}, "layer") == {
+        "activation": {"plugin": "schedule"}}, "nothing is added to a declaration that says nothing"
+    with pytest.raises(ValueError) as refused:
+        check_settings({"see_upper": True, "configure_upper": "yes"}, "layer")
+    assert "configure_upper" in str(refused.value)
+    with pytest.raises(ValueError) as alone:
+        check_settings({"configure_upper": True}, "layer")
+    assert "see_upper" in str(alone.value), "the projection is where a base_version comes from"
+
+
+def test_the_projection_names_the_version_and_digest_of_the_cycle_above(tmp_path):
+    """Without them a proposal has no ``base_version``, so none can be written.
+
+    The projection's ``loop`` is redacted -- values withheld, the process
+    newloop replaced whole -- so its digest is deliberately **not** the digest
+    of the cycle the layer above walks. The chain head's own version and digest
+    travel as fields of their own, and the test pins the inequality so a later
+    reading cannot assume the projection may be digested instead.
+    """
+    from multivac_rsi.loop_operations.layer import UPPER_VIEW_FIELDS
+    from multivac_rsi.loop_patch import digest
+    from multivac_rsi.loop_structure import LoopStructureError
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_SEEING, lower_settings=_SEEING)
+    bottom, top = layers
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+
+    head = top.structure_chain.current()
+    assert view["cycle_version"] == head["version"]
+    assert view["cycle_digest"] == head["digest"] == digest(top.executed)
+    # Stronger than "a different digest": the projection's loop cannot be
+    # digested at all. Redaction leaves ``<withheld>`` where option objects
+    # were, so it is no longer a structure -- which is exactly why the digest
+    # has to travel as a field of its own.
+    with pytest.raises(LoopStructureError):
+        digest(view["loop"])
+    assert "cycle_digest" in UPPER_VIEW_FIELDS and "cycle_version" in UPPER_VIEW_FIELDS
+
+
+def test_a_refused_proposal_reads_the_same_at_the_top_and_with_the_switch_off(tmp_path):
+    """§2.5: one shape, three reasons, so a loop written for depth n runs at the top.
+
+    The top of the stack is not a second kind of thing -- it is a layer whose
+    upper is empty -- and a layer that did not declare the switch is not an
+    error either. Both answer in the shape a rejected proposal has, which is
+    what lets the same loop run unchanged wherever it is placed.
+    """
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+
+    at_the_top = top.propose_upward("try", _proposal(view))
+    assert at_the_top["proposed"] is False and at_the_top["code"] == "no_upper"
+
+    _base2, blind = _wired_stack(tmp_path / "off", 2, settings=_SEEING, lower_settings=_SEEING)
+    blind[1].release_lower(1)
+    off = blind[0].propose_upward("try", _proposal(blind[0].upper_view()["view"]))
+    assert off["proposed"] is False and off["code"] == "not_configured"
+
+    rejected = bottom.propose_upward("try", {**_proposal(view), "base_version": "sha256:stale"})
+    assert rejected["proposed"] is False and rejected["code"] == "conflict"
+
+    assert sorted(at_the_top) == sorted(off) == sorted(rejected), "one shape"
+    assert len({at_the_top["reason"], off["reason"], rejected["reason"]}) == 3, "three reasons"
+
+
+def test_a_proposal_the_switch_allows_is_held_for_the_layer_above(tmp_path):
+    """Held in this run's own link, because there is no channel upward.
+
+    Every ``child_runs`` driver operation dispatches inside the run being
+    driven, so a layer cannot call its upper. A proposal waits in the link the
+    upper already drives this run through, and the upper takes it at its own
+    next hold -- which is also why only one is pending at a time: a second
+    proposal before the upper looked is the author changing its mind, not a
+    queue.
+    """
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+
+    held = bottom.propose_upward("tighten the review", _proposal(view, every=2))
+    assert held["proposed"] is True and len(held["id"]) >= 16
+    rows = [fields for event, fields in bottom.host.journal.events if event == "proposed_to_upper"]
+    assert len(rows) == 1 and rows[0]["id"] == held["id"]
+    assert rows[0]["accepted"] is None, "nobody has looked at it yet"
+
+    pending = bottom.host.layer_link.take_proposal()
+    assert pending["id"] == held["id"] and pending["proposer"] == f"L{bottom.level}"
+    assert pending["patch"]["ops"][0]["at"] == "observe->change:layer.activation"
+    assert bottom.host.layer_link.take_proposal() is None, "taken once"
+
+    again = bottom.propose_upward("and again", _proposal(view, every=3))
+    assert again["proposed"] is True
+    assert bottom.host.layer_link.take_proposal()["patch"]["ops"][0]["merge"][
+        "activation"]["options"]["every"] == 3, "the later one replaces the earlier"
+
+
+def test_a_proposal_that_would_edit_the_structure_is_refused_in_the_authors_own_reply(tmp_path):
+    """Clause one of ``check_layer_structure``, asked where the ops are.
+
+    A layer's own cycle takes ``set_options`` at the two activation positions
+    and nothing else, whoever writes it, so every other patch operation is
+    unreachable -- and a proposal carrying one can be refused without the
+    structure, from the ops alone. That is the half of the rule the author's own
+    reply can carry; the other three clauses need the real cycle and are asked
+    where it is.
+    """
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+
+    for ops in ([{"op": "swap_plugin", "at": "change:layer.agent_activation", "plugin": "other"}],
+                [{"op": "remove_op", "at": "observe:layer.await_above",
+                  "vacate": {"nobody": "not needed"}}],
+                [{"op": "set_options", "at": "observe:layer.observe_lower", "merge": {"x": 1}}],
+                [{"op": "replace_structure", "structure": {}}]):
+        refused = bottom.propose_upward("edit", {**_proposal(view), "ops": ops})
+        assert refused["proposed"] is False, ops[0]["op"]
+        assert refused["code"] == "not_allowed", ops[0]["op"]
+        assert bottom.host.layer_link.take_proposal() is None, "a refused proposal is not held"
+
+    # The control arm: the same patch at an allowed position is held, so the
+    # refusal above is the operation and the address, not the proposal.
+    assert bottom.propose_upward("ok", _proposal(view))["proposed"] is True
+
+
+def test_a_proposal_may_not_write_a_value_this_layer_was_not_shown(tmp_path):
+    """``withheld_option_keys`` is the projection's own list of what it hid.
+
+    A key whose value came through as ``<withheld>`` is one the layer below
+    never saw, and writing it would be writing over something it cannot read.
+    The fixture is the reachable case rather than an invented one: an activation
+    plugin the reading process cannot resolve has **all** of its options
+    withheld, which is exactly how an operator-registered policy looks from
+    inside a layer run that does not hold it.
+
+    The control arm is a proposal naming a key the projection did show, so what
+    is refused is the key and not the shape of the proposal.
+    """
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    row = next(op for op in top.executed.at(Position.OBSERVE_TO_CHANGE) if op.plugin == ACTIVATION)
+    unknown = top.executed.with_operations(Position.OBSERVE_TO_CHANGE, [replace(row, options={
+        "activation": {"plugin": "no-such-activation-plugin", "options": {"every": 2}}})])
+    top.executed = unknown
+    top.structure_chain.record(unknown, kind="stack_edit", author="test", round_=1)
+    top.release_lower(2)
+    view = bottom.upper_view()["view"]
+    assert view["withheld_option_keys"] == [
+        "observe->change:layer.activation/activation.options.every"], "the fixture hid one"
+
+    hidden = bottom.propose_upward("write what I cannot read", _proposal(
+        view, merge={"activation": {"plugin": "schedule", "options": {"every": 4}}}))
+    assert hidden["proposed"] is False and hidden["code"] == "withheld"
+    assert "every" in hidden["reason"]
+
+    shown = bottom.propose_upward("write what I can", _proposal(
+        view, at="change:layer.agent_activation", merge={"max_turns_per_activation": 3}))
+    assert shown["proposed"] is True, "a key the projection showed is proposable"
+
+
+def test_a_proposal_whose_activation_cannot_load_is_refused_in_the_authors_own_reply(tmp_path):
+    """The second review round: clause four's own half, asked from the merge.
+
+    ``set_options`` replaces an option's value whole (``loop_patch._apply_one``
+    does ``options[key] = value``), so a merge naming ``activation`` carries a
+    complete selection -- which means it can be loaded right here, without the
+    cycle. A schedule written with ``every: 0``, or a plugin nobody registered,
+    is the author's own mistake and is refused in the author's own round rather
+    than at a boundary it would otherwise have to wait for.
+
+    The key list is the other static half: ``stack.PATCHABLE`` says which
+    options each of the two positions takes, and a merge naming anything else
+    can be refused without the structure too.
+    """
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+
+    zero = bottom.propose_upward("never review me", _proposal(
+        view, merge={"activation": {"plugin": "schedule", "options": {"every": 0}}}))
+    assert zero["proposed"] is False and zero["code"] == "invalid"
+    assert "positive integer" in zero["reason"]
+
+    nobody = bottom.propose_upward("my own policy", _proposal(
+        view, merge={"activation": {"plugin": "no-such-activation-plugin"}}))
+    assert nobody["proposed"] is False and nobody["code"] == "invalid"
+
+    stray = bottom.propose_upward("a key the position does not take", _proposal(
+        view, merge={"note": "hello"}))
+    assert stray["proposed"] is False and stray["code"] == "not_allowed"
+    assert "note" in stray["reason"]
+
+    turns = bottom.propose_upward("a turn count that is not one", _proposal(
+        view, at="change:layer.agent_activation", merge={"max_turns_per_activation": 0}))
+    assert turns["proposed"] is False and turns["code"] == "invalid"
+
+    assert bottom.host.layer_link.take_proposal() is None, "none of them was held"
+    # The control arm, each at its own position: both load, both are held.
+    assert bottom.propose_upward("fine", _proposal(view, every=4))["proposed"] is True
+    assert bottom.propose_upward("also fine", _proposal(
+        view, at="change:layer.agent_activation",
+        merge={"max_turns_per_activation": 3}))["proposed"] is True
+
+
+def test_a_proposal_removes_nothing_because_it_cannot_say_what_would_replace_it(tmp_path):
+    """``set_options`` also removes, and a removal's effect is not in the patch.
+
+    Measured on this head, because the review's reading of it was one step off:
+    removing ``activation`` does not leave the position without a selection. The
+    four clauses accept it -- clause three strips both option sets before
+    comparing (``stack._without_activation_options`` pops ``options`` whole, so
+    a result missing it compares equal), and clause four then asks
+    ``load_activation(options.get("activation"))``, which is ``None``, which
+    **defaults** to the schedule policy at every round. So a removal is a silent
+    reset to a value the proposing layer was never shown and cannot read.
+
+    A proposal therefore sets and does not remove: its effect has to be in the
+    proposal the layer above reads. The key table is asked first, so a removal
+    naming a key the position does not take says that instead.
+    """
+    from multivac_rsi.loop_operations.layer import load_activation
+
+    policy = load_activation(None)
+    assert (policy.first_round, policy.every) == (1, 1), "the default a removal would leave"
+
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    view = bottom.upper_view()["view"]
+
+    gone = bottom.propose_upward("drop the schedule", {**_proposal(view), "ops": [
+        {"op": "set_options", "at": "observe->change:layer.activation",
+         "remove": ["activation"]}]})
+    assert gone["proposed"] is False and gone["code"] == "not_allowed"
+    assert "default" in gone["reason"], gone["reason"]
+
+    stray = bottom.propose_upward("drop a key that is not there", {**_proposal(view), "ops": [
+        {"op": "set_options", "at": "change:layer.agent_activation", "remove": ["activation"]}]})
+    assert stray["proposed"] is False and stray["code"] == "not_allowed"
+    assert "max_turns_per_activation" in stray["reason"], "the table, not the blanket rule"
+
+    both = bottom.propose_upward("remove and set", {**_proposal(view), "ops": [
+        {"op": "set_options", "at": "observe->change:layer.activation",
+         "remove": ["activation"],
+         "merge": {"activation": {"plugin": "schedule", "options": {"every": 2}}}}]})
+    assert both["proposed"] is False, "a removal beside a merge is still a removal"
+    assert bottom.host.layer_link.take_proposal() is None
+    assert bottom.propose_upward("set only", _proposal(view, every=2))["proposed"] is True
+
+
+def test_the_proposal_is_taken_on_a_driver_operation(tmp_path):
+    """``layer_proposal`` is a driver op, so the claim decides who may take it.
+
+    Taking a proposal consumes it, so a run whose driver changed mid-boundary
+    must not be able to take one that the current driver will then never see.
+    ``DRIVER_OPS`` is what makes ``check_driver`` run on it.
+    """
+    from multivac_rsi.child_runs import DRIVER_OPS
+
+    assert "layer_proposal" in DRIVER_OPS
+    _base, layers = _wired_stack(tmp_path, 2, settings=_PROPOSING, lower_settings=_PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    bottom.propose_upward("try", _proposal(bottom.upper_view()["view"]))
+
+    link = bottom.host.layer_link
+    link.open_boundary(2)
+    link.claim("driver-token-at-least-16", "somebody else", child_id=top.lower_id)
+    with pytest.raises(LayerError) as refused:
+        link.check_driver("not-the-driver", "layer_proposal")
+    assert refused.value.code == "not_driver"
+    assert link.take_proposal()["patch"]["ops"], "and the proposal is still there to take"

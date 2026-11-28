@@ -71,6 +71,9 @@ DEFINED: dict[str, tuple[str, str]] = {
     "lease.state": (OBSERVE, "reads a lease's state; PLATFORM names it lease status, a command the CLI does not have"),
     "layer.upper": (OBSERVE, "reads a projection of the layer above this one, as layer status reads the "
                              "run below; see_upper decides whether there is one to read"),
+    "layer.propose": (CHANGE, "offers the layer above an edit of its own activation; it changes "
+                              "nothing by itself -- that layer commits or refuses it -- but it is "
+                              "placed by what it asks for, as a commit is"),
     "layer.commit_patch": (CHANGE, "changes what the layer below runs, as layer commit"),
     "layer.revert": (CHANGE, "changes what the layer below runs back, as layer commit"),
     "lease.exec": (BY_COMMAND, "by its inner command, as PLATFORM's own note says; the rules place the Agent's call"),

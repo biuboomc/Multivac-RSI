@@ -199,6 +199,10 @@ class LayerLink:
         #: None until one arrives, which is what makes "not yet" and "there is
         #: no layer above" two different answers.
         self.upper_view = None
+        #: The one proposal this run has written for the layer above it
+        #: (``configure_upper``), until that layer takes it. One at a time: a
+        #: second is the author changing its mind, not a queue.
+        self._proposal = None
         self.package_root = None
         self.allowed = None
         #: The run's op-definition store (``op_definitions.OpDefStore``); with
@@ -348,6 +352,22 @@ class LayerLink:
         """
         with self._cond:
             self._write_gap = None if gap is None else int(gap)
+
+    def hold_proposal(self, proposal: Mapping) -> None:
+        """Keep the run's proposal for the layer above until that layer takes it."""
+        with self._cond:
+            self._proposal = dict(proposal or {})
+
+    def take_proposal(self) -> dict | None:
+        """The pending proposal, taken: the layer above reads each one once.
+
+        Consumed on read because the answer travels back as a receipt either
+        way; a proposal left in place would be offered again at the next
+        boundary and recorded twice.
+        """
+        with self._cond:
+            held, self._proposal = self._proposal, None
+            return held
 
     def offer_upper_view(self, view: Mapping) -> dict:
         """The layer above hands down a projection of itself.
@@ -856,6 +876,8 @@ class LayerAction:
                 return c.history()
         if op == "status":
             return self._status()
+        if op == "propose":
+            return c.propose_upward(str(payload.get("message") or ""), payload.get("patch") or {})
         if op == "upper":
             # The one operation that reads upward. Answered by the coordinator
             # because the top of the stack has no link to answer from, and the

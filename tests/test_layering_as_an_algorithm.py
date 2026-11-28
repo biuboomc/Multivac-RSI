@@ -130,7 +130,7 @@ def test_a_declaration_refuses_a_layer_setting_nothing_reads():
         declare([])
     assert set(LAYER_SETTINGS) == {"activation", "max_turns_per_activation",
                                    "activation_timeout_s", "lower_object",
-                                   "upper_write_gap", "see_upper"}
+                                   "upper_write_gap", "see_upper", "configure_upper"}
     # Read, and refused rather than clamped when it cannot be: at 0 the bound on
     # how often the layer above may write would exist in the design page and
     # nowhere else.
@@ -140,6 +140,13 @@ def test_a_declaration_refuses_a_layer_setting_nothing_reads():
     # value that is not a bool would turn the switch on by saying no.
     with pytest.raises(ValueError, match="see_upper"):
         declare([{"see_upper": "no"}])
+    # Read twice over: not coerced, for the reason above, and refused without
+    # see_upper, because a proposal is written against the digest of the cycle
+    # above and only that projection carries it.
+    with pytest.raises(ValueError, match="configure_upper"):
+        declare([{"configure_upper": "yes"}])
+    with pytest.raises(ValueError, match="configure_upper needs see_upper"):
+        declare([{"configure_upper": True}])
     # Read, and refused when it says nothing: ``ObjectKind.LOOP`` requires the
     # object of the cycle below, so an empty name is the mechanism that kind
     # exists to replace.

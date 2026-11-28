@@ -57,7 +57,7 @@ _SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})")
 _READ_LIMIT = 262144
 #: Control ops that act on the child's boundary, and so carry the driver token.
 DRIVER_OPS = frozenset({"layer_release", "layer_apply_harness", "layer_apply_loop", "layer_apply_patch",
-                        "layer_heartbeat", "layer_upper_view"})
+                        "layer_heartbeat", "layer_upper_view", "layer_proposal"})
 
 
 #: How far a run's children are followed. A layered run nests one level per
@@ -376,13 +376,19 @@ class ChildControlServer:
                               for row in gateway.monitor_snapshot()],
                     "layer": link.status() if link is not None else None}
         if op in {"layer_release", "layer_apply_harness", "layer_apply_loop", "layer_apply_patch",
-                  "layer_upper_view"}:
+                  "layer_upper_view", "layer_proposal"}:
             link = getattr(self.host, "layer_link", None)
             if link is None:
                 raise ChildRunError("this run is not a layer of a stack", "not_configured")
             # Whoever drives this child now; a run that never claimed is driven
             # tokenless, as before there were drivers.
             link.check_driver(request.get("token"), op)
+            if op == "layer_proposal":
+                # What this run has written for the layer above it
+                # (``configure_upper``), taken once. A driver operation: taking
+                # it consumes it, so a caller who is no longer the driver must
+                # not be able to take one the driver will then never see.
+                return {"proposal": link.take_proposal()}
             if op == "layer_upper_view":
                 # What the layer above may show of itself, built there and
                 # carried on the channel that already brings a harness down.
