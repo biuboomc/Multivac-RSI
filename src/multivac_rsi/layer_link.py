@@ -380,6 +380,15 @@ class LayerLink:
         """
         with self._cond:
             self.upper_view = dict(view or {})
+            for answer in self.upper_view.get("proposal_answers") or ():
+                # The second half of the receipt pair, written where the
+                # proposal was written. One id ties the two.
+                if isinstance(answer, Mapping) and answer.get("id"):
+                    self.host.trajectory_journal().append(
+                        "proposal_answered", id=answer.get("id"),
+                        accepted=bool(answer.get("accepted")), code=answer.get("code") or "",
+                        reason=str(answer.get("reason") or "")[:600],
+                        answered_by=answer.get("answered_by"), round=answer.get("round"))
             self.host.trajectory_journal().append(
                 "layer_upper_view_received", round=(self.boundary or {}).get("round"),
                 fields=sorted(self.upper_view),
@@ -876,6 +885,10 @@ class LayerAction:
                 return c.history()
         if op == "status":
             return self._status()
+        if op == "answer_proposal":
+            return c.answer_proposal(str(payload.get("id") or ""),
+                                     bool(payload.get("accept", False)),
+                                     str(payload.get("message") or ""))
         if op == "propose":
             return c.propose_upward(str(payload.get("message") or ""), payload.get("patch") or {})
         if op == "upper":
@@ -903,6 +916,14 @@ class LayerAction:
         child = c.service.get(c.lower_id)
         view = {"index": c.index, "lower": c.service.public(child), "handled_round": c.handled_round,
                 "lower_version": (c.versions.current() or {}).get("version"), "finished": c.finished}
+        # What the layer below has asked of this one, if anything: carried in
+        # status rather than behind an operation of its own, because an Agent
+        # that reads its status is the one that would answer it.
+        pending = getattr(c, "pending_proposal", None)
+        view["proposal"] = ({"id": pending.get("id"), "proposer": pending.get("proposer"),
+                             "ops": list(pending.get("ops") or ()), "note": pending.get("note"),
+                             "collected_at_round": pending.get("collected_at_round")}
+                            if pending else None)
         act = c.open_activation()
         view["open_activation"] = {k: v for k, v in act.items() if k != "brief"} if act else None
         if child.state == "running":

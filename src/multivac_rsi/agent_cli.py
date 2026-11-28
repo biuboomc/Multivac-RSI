@@ -1095,6 +1095,8 @@ def build_parser() -> argparse.ArgumentParser:
                           ("propose", "offer the layer above you an edit of when it reviews you, where "
                                       "your run declares configure_upper: it commits or refuses it, and "
                                       "nothing changes until it does"),
+                          ("answer_proposal", "accept or refuse what the layer below you proposed; "
+                                               "an acceptance takes effect at your next boundary"),
                           ("history", "base task round scores, your activations and the lower harness versions"),
                           ("trajectory", "a lower layer's Monitor trajectory events"),
                           ("trace", "a lower layer Agent's harness events (reasoning, tool calls, results)"),

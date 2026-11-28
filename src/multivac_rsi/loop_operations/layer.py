@@ -144,7 +144,8 @@ DEFAULT_CONFIGURE_UPPER = False
 #: What a layer below may see of the layer above it. A whitelist of keys, so a
 #: field added later fails the projection's own test until someone names it.
 UPPER_VIEW_FIELDS = ("level", "loop", "harness", "splits", "goal", "evaluation_of_me",
-                     "withheld_option_keys", "cycle_version", "cycle_digest")
+                     "withheld_option_keys", "cycle_version", "cycle_digest",
+                     "proposal_answers")
 
 #: What the projection puts where an option value is not given.
 WITHHELD = "<withheld>"
@@ -861,6 +862,11 @@ def upper_projection(coordinator) -> dict:
         # ``base_version`` is this digest, which is the only reason it travels.
         "cycle_version": (head or {}).get("version"),
         "cycle_digest": (head or {}).get("digest"),
+        # Answers to what this layer below proposed, carried down on the channel
+        # that already brings the projection: the second half of the receipt
+        # pair, so the proposing run records the verdict in its own journal
+        # rather than only this one.
+        "proposal_answers": [dict(answer) for answer in getattr(coordinator, "proposal_answers", ())],
     }
 
 
@@ -1067,6 +1073,11 @@ class LayerCoordinator:
         self.executed = compile_stack(structure, index=index, propagate_up=propagate_up)
         self.lower_run = LowerRun(self)
         self.structure_chain = None
+        #: A proposal from the layer below, collected at a boundary and waiting
+        #: for this layer's Agent to commit or refuse it (``configure_upper``).
+        self.pending_proposal = None
+        #: Answers to proposals, until the next projection carries them down.
+        self.proposal_answers = []
         #: Set by ``layer.await_above`` when the boundary was given up before
         #: the layer above released it: nothing is released or recorded then.
         self.abandoned = False
@@ -1321,6 +1332,13 @@ class LayerCoordinator:
         # layer above's change.
         applied = self._apply_from_above(round_)
         self._record_boundary_provenance(round_, applied)
+        # 4c's order, extended by one writer rather than given a second rule:
+        # what came from above is applied first, what this layer accepted from
+        # below is applied next and returned with a reason if the boundary was
+        # already taken, and only then is a new proposal collected -- against
+        # the cycle as it stands after both.
+        self._apply_from_below(round_, blocked=applied)
+        self.collect_proposal(round_)
         if self._apply_operator_patches(round_):
             # The stack was edited at this boundary: the run that held it was
             # lent to a new layer or taken back from a removed one, and is not
@@ -1560,6 +1578,202 @@ class LayerCoordinator:
                                            "when it releases the next boundary"}
         return {"view": dict(view), "because": ""}
 
+    def _proposal_path(self) -> Path:
+        return Path(self.host.run_dir) / "loop" / "from_below.json"
+
+    def _check_proposal(self, proposal: Mapping[str, Any]):
+        """The three clauses the proposing layer could not ask, and the digest.
+
+        Asked where the cycle is. Returns ``(refusal, structure)``: the refusal
+        is ``(code, reason)`` or None, and the structure is what the proposal
+        would make of the cycle this layer walks **now** -- which is not the
+        cycle its author saw unless the digests agree, and that is the first
+        thing checked.
+        """
+        from multivac_rsi.loop_operations.stack import check_layer_structure
+        from multivac_rsi.loop_patch import LoopPatchError, apply_patch, digest
+
+        if self.structure_chain is None:
+            return ("not_configured", "this layer has no structure chain to write against"), None
+        patch = dict(proposal.get("patch") or {})
+        base = self.executed
+        current = digest(base)
+        if patch.get("base_version") != current:
+            return ("conflict", "this proposal was written against "
+                    f"{patch.get('base_version')!r}; the cycle this layer walks is at {current!r}. "
+                    "Read the projection again and propose against what is running now"), None
+        try:
+            result = apply_patch(base, patch)
+            check_layer_structure(base, result.structure, patch.get("ops") or ())
+        except (LoopPatchError, ValueError, TypeError) as error:
+            reason = error.describe() if isinstance(error, LoopPatchError) else str(error)
+            return (getattr(error, "code", "invalid"), reason), None
+        return None, result.structure
+
+    def _record_answer(self, proposal: Mapping[str, Any], *, accepted: bool, code: str,
+                       reason: str, round_: int, by: str, version: str | None = None) -> None:
+        """One receipt here, and one on its way down: both sides, one id.
+
+        The design page asks for the pair by name. Without this layer's row
+        there is no record of what it was asked for; without the proposing
+        layer's there is none that it asked. The answer travels on the
+        projection channel, which this layer already sends at every release, so
+        no second channel carries it.
+        """
+        self.host.trajectory_journal().append(
+            "configured_from_lower", index=self.index, round=round_,
+            id=proposal.get("id"), proposer=proposal.get("proposer"), accepted=bool(accepted),
+            code=code, reason=scrub(str(reason))[:600], answered_by=by,
+            ops=proposal.get("ops"), version=version)
+        self.proposal_answers.append(
+            {"id": proposal.get("id"), "accepted": bool(accepted), "code": code,
+             "reason": scrub(str(reason))[:600], "round": round_, "answered_by": by})
+
+    def collect_proposal(self, round_: int) -> dict | None:
+        """Take what the run below wrote for this layer, check it, hand it over.
+
+        Taken rather than pushed, because the channel only runs this way: every
+        ``child_runs`` driver operation dispatches inside the run being driven.
+        Checked here because this is the side that has the cycle. Handed to this
+        layer's Agent rather than applied, because what a proposal can reach is
+        when this layer reviews the one below it -- applying it unasked would let
+        the reviewed set the terms of the review.
+        """
+        if self.lower_id is None:
+            return None
+        journal = self.host.trajectory_journal()
+        try:
+            answer = self.service.control(self.lower_id).call("layer_proposal")
+        except ChildRunError as error:
+            journal.append("proposal_unreachable", index=self.index, round=round_, code=error.code)
+            return None
+        proposal = dict((answer or {}).get("proposal") or {})
+        if not proposal.get("id"):
+            return None
+        refusal, _structure = self._check_proposal(proposal)
+        if refusal is not None:
+            # Refused here, by the platform's own rule rather than by this
+            # layer's Agent, so the Agent is not asked about a proposal it could
+            # not accept anyway.
+            self._record_answer(proposal, accepted=False, code=refusal[0], reason=refusal[1],
+                                round_=round_, by="the platform")
+            return None
+        self.pending_proposal = {**proposal, "collected_at_round": int(round_)}
+        journal.append("proposal_from_lower", index=self.index, round=round_, id=proposal["id"],
+                       proposer=proposal.get("proposer"), ops=proposal.get("ops"),
+                       note=str(proposal.get("note") or "")[:600])
+        self.own_updates.append({
+            "source": f"L{self.level - 1} (the layer below you)",
+            "note": "it proposes a change to when you review it: "
+                    + "; ".join(str(text) for text in proposal.get("ops") or ())
+                    + f'. It said: "{str(proposal.get("note") or "")[:200]}". Answer it with '
+                      f"layer answer_proposal --id {proposal['id']} (accept or refuse); "
+                      "nothing changes until you do."})
+        return self.pending_proposal
+
+    def answer_proposal(self, id_: str, accept: bool, message: str = "") -> dict:
+        """``layer.answer_proposal``: this layer's Agent commits or refuses it.
+
+        An acceptance is staged, not applied: the answer is given inside this
+        layer's own lap, and the cycle is installed at a boundary, so it takes
+        effect at the next one -- the same one round of delay a write from above
+        has, for the same reason.
+        """
+        pending = self.pending_proposal
+        if not pending or pending.get("id") != str(id_ or ""):
+            return {"answered": False, "accepted": False, "code": "invalid",
+                    "reason": "no proposal with that id is waiting for this layer"}
+        self.pending_proposal = None
+        round_ = int(pending.get("collected_at_round") or 0)
+        by = f"L{self.level} agent"
+        if not accept:
+            reason = str(message or "refused by the layer above")
+            self._record_answer(pending, accepted=False, code="refused", reason=reason,
+                                round_=round_, by=by)
+            return {"answered": True, "accepted": False, "code": "refused", "reason": reason}
+        refusal, structure = self._check_proposal(pending)
+        if refusal is not None:
+            self._record_answer(pending, accepted=False, code=refusal[0], reason=refusal[1],
+                                round_=round_, by=by)
+            return {"answered": True, "accepted": False, "code": refusal[0], "reason": refusal[1]}
+        from multivac_rsi.loop_patch import atomic_write
+        path = self._proposal_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, json.dumps({"proposal": dict(pending), "loop": structure.to_dict(),
+                                       "approved_by": by, "message": str(message or ""),
+                                       "approved_at_round": round_}, ensure_ascii=False) + "\n")
+        return {"answered": True, "accepted": True, "code": "", "reason": str(message or ""),
+                "effective_round": round_ + 1}
+
+    def _apply_from_below(self, round_: int, *, blocked: bool = False) -> bool:
+        """A proposal this layer's Agent accepted, applied to this layer's cycle.
+
+        ``blocked`` is 4c's boundary rule rather than a second one: what comes
+        from above is applied first, and a proposal that wanted the same
+        boundary is **returned with its reason** so its author can propose it
+        again. Dropped rather than held, for the reason a starved write from
+        above is dropped: holding it would quietly take the next boundary too.
+        """
+        from multivac_rsi.loop_patch import ops_text
+
+        path, chain = self._proposal_path(), self.structure_chain
+        if chain is None or not path.is_file():
+            return False
+        journal = self.host.trajectory_journal()
+        try:
+            staged = json.loads(path.read_text(encoding="utf-8"))
+            proposal = dict(staged.get("proposal") or {})
+        except (OSError, ValueError) as error:
+            journal.append("loop_patch_refused", index=self.index, round=round_, author="layer_below",
+                           kind="lower_proposal", op_index=None, code="invalid",
+                           reason=scrub(str(error))[:600], source="layer_below")
+            path.unlink(missing_ok=True)
+            return False
+        if blocked:
+            self._record_answer(proposal, accepted=False, code="boundary_taken",
+                                reason="the layer above this one wrote the cycle at this boundary, "
+                                       "so what you proposed was not applied; propose it again",
+                                round_=round_, by="the platform")
+            path.unlink(missing_ok=True)
+            return False
+        # Checked again against the base current now: between the acceptance and
+        # this boundary the layer above or an operator may have moved it.
+        refusal, structure = self._check_proposal(proposal)
+        if refusal is not None:
+            journal.append("loop_patch_refused", index=self.index, round=round_,
+                           author="layer_below", kind="lower_proposal", op_index=None,
+                           code=refusal[0], reason=scrub(refusal[1])[:600], source="layer_below")
+            self._record_answer(proposal, accepted=False, code=refusal[0], reason=refusal[1],
+                                round_=round_, by="the platform")
+            path.unlink(missing_ok=True)
+            return False
+        # No ``applied_at_lower_round``: 4c's write gap reads the maximum of that
+        # field to say when the layer **above** may write again, and a layer
+        # must not be able to close its own upper's window by proposing.
+        row = chain.record(structure, kind="lower_proposal",
+                           author=f"L{self.level - 1} via {staged.get('approved_by') or 'this layer'}",
+                           round_=round_, patch=proposal.get("patch"),
+                           note=str(staged.get("message") or proposal.get("note") or ""),
+                           proposer=proposal.get("proposer"),
+                           approved_by=staged.get("approved_by"))
+        self.executed = structure
+        self.runner = self._runner(structure)
+        path.unlink(missing_ok=True)
+        journal.append("loop_structure_patched", index=self.index, round=round_,
+                       version=row["version"], parent=row["parent"], digest=row["digest"],
+                       author=row["author"], source="layer_below",
+                       proposer=proposal.get("proposer"), approved_by=staged.get("approved_by"),
+                       ops=ops_text((proposal.get("patch") or {}).get("ops") or ()))
+        self._record_answer(proposal, accepted=True, code="", reason=str(staged.get("message") or ""),
+                            round_=round_,
+                            by=str(staged.get("approved_by") or f"L{self.level} agent"),
+                            version=row["version"])
+        self.own_updates.append({
+            "source": "the platform",
+            "note": f"the cycle you walk now carries what L{self.level - 1} proposed and you "
+                    f"accepted; its version is {row['version']}."})
+        return True
+
     def propose_upward(self, message: str, patch: Mapping[str, Any]) -> dict:
         """``layer.propose``: offer the layer above an edit of the cycle it walks.
 
@@ -1636,6 +1850,9 @@ class LayerCoordinator:
                                                   round=round_, code=error.code)
             return False
         self.host.trajectory_journal().append("layer_upper_view_sent", index=self.index, round=round_)
+        # Cleared only once they have gone: a send that failed above leaves them
+        # for the next release, and a second send does not repeat them.
+        self.proposal_answers = []
         return True
 
     def release_lower(self, round_: int) -> None:

@@ -47,7 +47,10 @@ LAYER_UPPER = ("describe", "status", "history", "trajectory", "trace", "files", 
                # The one operation that writes **upward**, and it does not
                # write: it offers the layer above an edit of its own activation,
                # which that layer commits or refuses (``configure_upper``).
-               "propose")
+               "propose",
+               # And the answer to one, which the layer above gives: a proposal
+               # from below is applied only when this operation accepts it.
+               "answer_proposal")
 LAYER_BASE = ("describe", "status", "turn_end", "resume")
 OBSERVATION = ("status", "patch")
 #: ``action.list`` is answered by the gate; the others go to the bound task action.

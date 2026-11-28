@@ -220,6 +220,8 @@ class _Control:
             return link.apply_loop(fields["loop"], fields["version"], fields["note"])
         if op == "layer_upper_view":
             return link.offer_upper_view(fields["view"])
+        if op == "layer_proposal":
+            return {"proposal": link.take_proposal()}
         if op == "trace":
             raise ChildRunError("no live trace here", "not_ready")
         raise AssertionError(op)
@@ -3696,3 +3698,196 @@ def test_the_proposal_is_taken_on_a_driver_operation(tmp_path):
         link.check_driver("not-the-driver", "layer_proposal")
     assert refused.value.code == "not_driver"
     assert link.take_proposal()["patch"]["ops"], "and the proposal is still there to take"
+
+
+# ------------------------------------------- 6a: the receiving side (the upper)
+def _proposed(tmp_path, every=3, settings=None, lower_settings=None):
+    """A stack where the layer below has a proposal waiting for the one above."""
+    _base, layers = _wired_stack(tmp_path, 2, settings=settings or _PROPOSING,
+                                 lower_settings=lower_settings or _PROPOSING)
+    bottom, top = layers
+    top.release_lower(1)
+    held = bottom.propose_upward("review me every third round",
+                                 _proposal(bottom.upper_view()["view"], every=every))
+    assert held["proposed"] is True, held
+    return bottom, top, held
+
+
+def _answers(coordinator):
+    return [fields for event, fields in coordinator.host.journal.events
+            if event == "proposal_answered"]
+
+
+def test_a_proposal_is_collected_at_a_boundary_and_handed_to_the_agent_not_applied(tmp_path):
+    """Taken on the driver operation, checked against the real cycle, then held.
+
+    The layer above is the only side that can check the other three clauses --
+    it has the cycle -- and it is also the side that must not apply this by
+    itself: what a proposal can reach is when this layer reviews the one below
+    it, so letting it take effect unasked would let the reviewed set the review.
+    So collection ends with the Agent of this layer holding an answer to give,
+    and the cycle byte-identical.
+    """
+    from multivac_rsi.layer_link import LayerAction
+    from multivac_rsi.loop_patch import digest
+
+    bottom, top, held = _proposed(tmp_path)
+    before = digest(top.executed)
+
+    collected = top.collect_proposal(2)
+    assert collected["id"] == held["id"] and collected["proposer"] == f"L{bottom.level}"
+    assert digest(top.executed) == before, "a proposal is not a write"
+    assert top.pending_proposal["id"] == held["id"]
+
+    status = LayerAction(top).call("status", {})
+    assert status["proposal"]["id"] == held["id"]
+    assert status["proposal"]["ops"], "and what it asks for, in words"
+    rows = [fields for event, fields in top.host.journal.events if event == "proposal_from_lower"]
+    assert len(rows) == 1 and rows[0]["id"] == held["id"]
+    assert any("proposes" in (update.get("note") or "") for update in top.own_updates)
+
+    # Taken once: a second collection at the next boundary finds nothing.
+    assert top.collect_proposal(3) is None
+
+
+def test_the_agent_above_commits_a_proposal_and_it_takes_effect_at_its_next_boundary(tmp_path):
+    """One round of delay, the same one 4b has, and for the same reason.
+
+    The answer is given inside the layer's own lap; the boundary that lap
+    belongs to is already past the point where the cycle is installed, so the
+    proposal is staged on disk and applied at the next one -- and the chain row
+    says who proposed it and who approved it, because "author" alone cannot
+    hold two names.
+    """
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_patch import digest
+    from multivac_rsi.loop_structure import Position
+
+    bottom, top, held = _proposed(tmp_path, every=3)
+    top.collect_proposal(2)
+    before = digest(top.executed)
+
+    answer = top.answer_proposal(held["id"], True, "fine, every third round")
+    assert answer["answered"] is True and answer["accepted"] is True
+    assert digest(top.executed) == before, "staged, not applied"
+    assert top.pending_proposal is None
+
+    assert top._apply_from_below(3) is True
+    row = top.structure_chain.current()
+    assert row["kind"] == "lower_proposal"
+    assert row["proposer"] == f"L{bottom.level}" and row["approved_by"] == f"L{top.level} agent"
+    activation = next(op for op in top.executed.at(Position.OBSERVE_TO_CHANGE)
+                      if op.plugin == ACTIVATION)
+    assert activation.options["activation"]["options"]["every"] == 3
+    assert digest(top.executed) == row["digest"]
+
+    # And the answer reaches the layer that wrote it, on the channel the
+    # projection already uses.
+    top.release_lower(4)
+    answered = _answers(bottom)
+    assert [(entry["id"], entry["accepted"]) for entry in answered] == [(held["id"], True)]
+    assert bottom.upper_view()["view"]["proposal_answers"][0]["id"] == held["id"]
+    top.release_lower(5)
+    assert bottom.upper_view()["view"]["proposal_answers"] == [], "sent once, not every release"
+    assert len(_answers(bottom)) == 1, "and recorded once"
+
+
+def test_the_agent_above_refuses_a_proposal_and_both_sides_have_a_receipt(tmp_path):
+    """A refusal is recorded on both sides, with one id, or nobody can audit it.
+
+    The design page asks for the pair explicitly: without the lower's row there
+    is no record that it proposed anything, and without the upper's there is
+    none of what it was asked for.
+    """
+    bottom, top, held = _proposed(tmp_path)
+    top.collect_proposal(2)
+
+    answer = top.answer_proposal(held["id"], False, "I review you every round on purpose")
+    assert answer["answered"] is True and answer["accepted"] is False
+    assert top._apply_from_below(3) is False, "nothing was staged"
+
+    mine = [fields for event, fields in top.host.journal.events
+            if event == "configured_from_lower"]
+    assert len(mine) == 1
+    assert mine[0]["id"] == held["id"] and mine[0]["accepted"] is False
+    assert mine[0]["proposer"] == f"L{bottom.level}"
+    assert "every round on purpose" in mine[0]["reason"]
+
+    theirs = [fields for event, fields in bottom.host.journal.events
+              if event == "proposed_to_upper"]
+    assert len(theirs) == 1 and theirs[0]["id"] == held["id"]
+
+    top.release_lower(3)
+    assert [(entry["id"], entry["accepted"]) for entry in _answers(bottom)] == [(held["id"], False)]
+
+
+def test_a_proposal_the_upper_cycle_moved_under_is_refused_with_its_reason(tmp_path):
+    """The digest check runs on this side too, against the base current now.
+
+    The proposing layer compares against the digest its projection named, which
+    was true when the projection was built. Between then and this boundary the
+    layer above may have been patched by *its* upper or by an operator, and then
+    the proposal describes a cycle nobody runs.
+    """
+    from dataclasses import replace as dataclass_replace
+
+    from multivac_rsi.loop_operations.stack import ACTIVATION
+    from multivac_rsi.loop_structure import Position
+
+    bottom, top, held = _proposed(tmp_path)
+    row = next(op for op in top.executed.at(Position.OBSERVE_TO_CHANGE) if op.plugin == ACTIVATION)
+    moved = top.executed.with_operations(Position.OBSERVE_TO_CHANGE, [dataclass_replace(
+        row, options={"activation": {"plugin": "schedule",
+                                     "options": {"first_round": 1, "every": 5}}})])
+    top.executed = moved
+    top.structure_chain.record(moved, kind="stack_edit", author="the operator", round_=1)
+
+    assert top.collect_proposal(2) is None, "not handed to the Agent at all"
+    assert top.pending_proposal is None
+    mine = [fields for event, fields in top.host.journal.events if event == "configured_from_lower"]
+    assert len(mine) == 1 and mine[0]["accepted"] is False and mine[0]["code"] == "conflict"
+
+    top.release_lower(3)
+    answered = _answers(bottom)
+    assert len(answered) == 1 and answered[0]["accepted"] is False
+    assert "conflict" in (answered[0].get("code") or "")
+
+
+def test_a_write_from_above_at_the_same_boundary_sends_the_proposal_back(tmp_path):
+    """The boundary conflict rule is 4c's, not a second one written here.
+
+    Two writers can land on one boundary: the layer above this one, and the
+    layer below asking for a change. 4c settled the order -- what comes from
+    above is applied first -- so what comes from below is returned with its
+    reason at that boundary and may be proposed again at the next, which is also
+    what keeps the write gap from starving it.
+    """
+    bottom, top, held = _proposed(tmp_path)
+    top.collect_proposal(2)
+    assert top.answer_proposal(held["id"], True, "yes")["accepted"] is True
+
+    assert top._apply_from_below(3, blocked=True) is False
+    assert top.structure_chain.current()["kind"] != "lower_proposal"
+    mine = [fields for event, fields in top.host.journal.events if event == "configured_from_lower"]
+    assert mine[-1]["accepted"] is False and mine[-1]["code"] == "boundary_taken"
+    # Returned, not held: the next boundary applies nothing by itself.
+    assert top._apply_from_below(4) is False
+
+
+def test_applying_a_proposal_from_below_does_not_move_the_upper_write_window(tmp_path):
+    """``applied_at_lower_round`` belongs to writes from above, and only those.
+
+    4c's bound reads the maximum of that field over the chain to say when the
+    layer above may write again. A row written for a proposal from below carries
+    no such field: if it did, a layer could close its own upper's write window
+    by proposing, which is the opposite of what the bound is for.
+    """
+    from multivac_rsi.loop_patch import last_upper_write_round
+
+    bottom, top, held = _proposed(tmp_path)
+    before = last_upper_write_round(top.structure_chain)
+    top.collect_proposal(2)
+    top.answer_proposal(held["id"], True, "yes")
+    assert top._apply_from_below(3) is True
+    assert last_upper_write_round(top.structure_chain) == before
+    assert "applied_at_lower_round" not in top.structure_chain.current()

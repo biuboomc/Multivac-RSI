@@ -74,6 +74,9 @@ DEFINED: dict[str, tuple[str, str]] = {
     "layer.propose": (CHANGE, "offers the layer above an edit of its own activation; it changes "
                               "nothing by itself -- that layer commits or refuses it -- but it is "
                               "placed by what it asks for, as a commit is"),
+    "layer.answer_proposal": (CHANGE, "accepts or refuses an edit the layer below proposed of this "
+                                      "layer's own activation; an acceptance changes what this run "
+                                      "walks at its next boundary"),
     "layer.commit_patch": (CHANGE, "changes what the layer below runs, as layer commit"),
     "layer.revert": (CHANGE, "changes what the layer below runs back, as layer commit"),
     "lease.exec": (BY_COMMAND, "by its inner command, as PLATFORM's own note says; the rules place the Agent's call"),
