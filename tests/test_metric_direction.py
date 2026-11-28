@@ -20,6 +20,7 @@ from multivac_rsi.iteration_stop import IterationStop
 from multivac_rsi.task_package import load_task_package
 from multivac_rsi.task_setups.configured import (ConfiguredTaskSetup, declared_goal_directions,
                                                   refuse_contradicting_directions)
+from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
 from multivac_rsi_evals_solvers.solver_checker_backend import score_direction
 
 from test_solver_checker_evaluation import _vector_references, bound, plugin
@@ -130,3 +131,32 @@ def test_a_numeric_threshold_reads_as_before():
     stop = IterationStop.from_mapping({"mode": "score", "threshold": 0.3, "min_attempts": 1})
     assert stop.reached(0.2, minimize=True) and not stop.reached(0.2, minimize=False)
     assert stop.target_text() == "a candidate's primary metric reaches 0.3"
+
+
+#: The example configurations the inverted target ran upside down, found by the
+#: scan below on 2026-11-28. Pinned so the scan cannot pass by checking nothing.
+WERE_INVERTED = {"fewshots_p001_kissing_number_11d_configured.json", "fewshots_p003_ramsey_r46_configured.json",
+                 "fewshots_p004_shannon_capacity_c7_configured.json", "fewshots_p005_cap_set_8d_configured.json",
+                 "roadef2026_segment_routing_official_configured.json", "smoke_tasr26_official.json"}
+
+
+def test_every_solver_checker_example_points_its_metrics_the_way_its_package_declares():
+    """The whole tree, through the plugin's own declaration and the package's own goals."""
+    packages, checked, maximised = {}, set(), set()
+    for path in sorted((ROOT / "examples/run_configs").glob("*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        evaluation = config.get("task_setup", {}).get("options", {}).get("evaluation", {})
+        if evaluation.get("plugin") != "solver-checker":
+            continue
+        options = evaluation["options"]
+        declared = SolverCheckerEvaluation.metric_directions(
+            SimpleNamespace(metric=dict(options["metric"]), also=[dict(item) for item in options.get("also", ())]))
+        root = (path.parent / config["package"]).resolve()
+        if root not in packages:
+            packages[root] = load_task_package(root)
+        refuse_contradicting_directions(declared, packages[root], label=path.name)
+        checked.add(path.name)
+        if any(value == "maximize" for name, value in declared.items() if name != "feasible_rate"):
+            maximised.add(path.name)
+    assert WERE_INVERTED <= checked, WERE_INVERTED - checked
+    assert WERE_INVERTED <= maximised, "these point a metric up, which is what the old target got wrong"
