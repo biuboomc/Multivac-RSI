@@ -44,6 +44,7 @@ opened without a purpose, carry none. `Budget.token_accounting()` sums settled
 tokens by purpose (`by_purpose`, `unattributed`, `total`, `partial_settlements`),
 `monitor_result.json` records it as `token_accounting`, and the console's usage
 projection adds `tokens_by_purpose` and `partial_settlements`.
+The Agent's proxy also stamps `client`, a tag naming the connection a request arrived on (12 hex characters; the ledger accepts `[a-z0-9]{4,32}`), on the admitting `reserved` row only; rows carry no format version, so a row written before this field existed, or by any caller other than the proxy, simply has none, and its only readers are the ledger's integrity rule (which refuses the tag on any later state or in any other shape) and the duplicate-dispatch comparison, which leaves it out so that a resend from a new connection is still refused as the same request (409 `request_already_sent`) instead of being read as ledger corruption.
 
 Before either path forwards a Messages request, the proxy removes any
 `thinking` block whose `signature` is the empty string and journals one

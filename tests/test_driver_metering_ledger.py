@@ -421,3 +421,69 @@ def test_a_resend_from_another_connection_is_still_the_same_request(tmp_path):
     reserved = [row for row in budget.ledger if row.data.get('state') == 'reserved']
     assert [row.data['client'] for row in reserved] == ['c0ffee01'], (
         'one admitting row, carrying the connection that admitted it')
+
+
+def test_a_plain_request_through_the_proxy_carries_its_connection_tag(tmp_path):
+    """The proxy's other branch: a request without ``stream`` goes through
+    ``forward_request``, not ``stream_request``, and passes the tag on its own
+    line. The clause above drives only the streaming branch, so this one could
+    lose the tag with every other clause still green.
+    """
+    import re
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import urlsplit
+    from multivac_rsi.agent_driver import AgentDriverSpec, OpenAICompatibleDriver
+    from multivac_rsi.driver_proxy import DriverStreamProxy
+
+    reply = json.dumps({'id': 'msg_1', 'type': 'message', 'role': 'assistant', 'model': 'scripted',
+                        'content': [{'type': 'text', 'text': 'ok'}], 'stop_reason': 'end_turn',
+                        'usage': {'input_tokens': 3, 'output_tokens': 5}}).encode()
+
+    class Upstream(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers['Content-Length']))
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    budget, _ = budget_at(tmp_path)
+    spec = AgentDriverSpec(kind='local_serve', model='scripted',
+                           base_url='http://127.0.0.1:%d/v1' % server.server_port,
+                           api_protocol='messages', output_limit_parameter='max_tokens')
+    driver = OpenAICompatibleDriver(spec, api_key='upstream-test-key', budget=budget,
+                                    request_token_bound=lambda path, raw: 500)
+    payload = json.dumps({'model': 'scripted', 'max_tokens': 16, 'messages': []}).encode()
+    try:
+        with DriverStreamProxy(driver) as proxy:
+            address = urlsplit(proxy.base_url)
+            client = socket.create_connection((address.hostname, address.port), timeout=10)
+            client.sendall(b'POST /v1/messages HTTP/1.1\r\nHost: proxy\r\nAuthorization: Bearer '
+                           + proxy.api_key.encode()
+                           + b'\r\nContent-Type: application/json\r\nContent-Length: '
+                           + str(len(payload)).encode() + b'\r\n\r\n' + payload)
+            seen = b''
+            while True:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                seen += chunk
+            client.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert b'200' in seen.split(b'\r\n', 1)[0], seen[:200]
+    assert b'text/event-stream' not in seen, 'this clause is about the plain branch'
+    reserved = [row for row in budget.ledger if row.data.get('state') == 'reserved']
+    assert len(reserved) == 1, reserved
+    assert re.fullmatch(r'[0-9a-f]{12}', str(reserved[0].data.get('client'))), reserved[0].data
+    others = [row for row in budget.ledger if row.data.get('state') not in (None, 'reserved')]
+    assert others and all('client' not in row.data for row in others), [r.data for r in others]
