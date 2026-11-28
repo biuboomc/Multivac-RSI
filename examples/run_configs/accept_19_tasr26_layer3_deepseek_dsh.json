@@ -28,7 +28,7 @@
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 2592000,
+    "timeout_s": 3812195,
     "session_id": "acc19-tasr26w-top",
     "evidence": {
       "native_trace": "optional",
@@ -99,7 +99,7 @@
               "agent": {
                 "harness": "dsh",
                 "session_id": "acc19-tasr26w-lower",
-                "timeout_s": 2592000,
+                "timeout_s": 3812195,
                 "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
                 "worker": {
                   "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
@@ -131,7 +131,7 @@
                           "ssh_namespace": "{site:cpu_namespace}"
                         }
                       },
-                      "max_evaluator_leases": 20000
+                      "max_evaluator_leases": 23768
                     }
                   },
                   "overrides": {
@@ -147,7 +147,7 @@
                       "min_attempts": 5
                     },
                     "budget": {
-                      "wall_s": 2592000,
+                      "wall_s": 3812195,
                       "gpu_s": 0,
                       "lease_count": 4000,
                       "max_cpu_per_lease": 4
@@ -192,13 +192,13 @@
           "lower_ssh": true,
           "final_review": true,
           "budget": {
-            "wall_s": 2592000,
+            "wall_s": 3812195,
             "gpu_s": 0,
             "lease_count": 4000,
             "max_cpu_per_lease": 4
           },
           "limits": {
-            "timeout_s": 2592000,
+            "timeout_s": 3812195,
             "stop_grace_s": 900
           }
         }
@@ -222,7 +222,7 @@
       },
       "overrides": {
         "budget": {
-          "wall_s": 2592000,
+          "wall_s": 3812195,
           "gpu_s": 0,
           "lease_count": 4000,
           "max_concurrent_leases": 12,

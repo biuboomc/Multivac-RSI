@@ -398,7 +398,7 @@ TASR26_SECONDS_PER_ATTEMPT = 1284
 #: evaluator scope must never be the first bound the run meets. The smoke's is
 #: its ``min_attempts``, because its threshold is met by its first attempt.
 TASR26_ATTEMPTS_PAID_FOR = {
-    "accept_19_tasr26_layer3_deepseek_dsh.json": 2018,
+    "accept_19_tasr26_layer3_deepseek_dsh.json": 2968,
     "smoke_accept_19_tasr26_layer3_deepseek_dsh.json": 6,
 }
 
@@ -452,7 +452,7 @@ def test_the_worst_instance_tasr26_line_can_pay_for_the_evaluations_it_may_make(
             # own package's two-day wall and 200 leases, about 25 attempts -- so that
             # shape is pinned here rather than left for a reader to infer from the
             # absence of a row above. An evaluator ceiling raised for the uncapped
-            # line's 2018 attempts belongs only to the stack: this configuration
+            # line's 2968 attempts belongs only to the stack: this configuration
             # takes the plugin's own default, which covers what its own lease count
             # can pay for.
             own = json.loads((ROOT / "examples/task_packages"
@@ -513,6 +513,14 @@ def test_the_worst_instance_tasr26_line_fits_the_disk_its_attempts_would_fill():
     attempts leave behind, and the measured per-attempt figures above make that
     about 136 GiB and 1.27 million files in one run directory, with each level's
     ``compute_device.jsonl`` reaching roughly a gigabyte on its own.
+
+    On 2026-11-28 the user asked for no wall limit at all ("时长不限"). Every
+    guard here needs a finite number, so the wall became the largest one the
+    declared share allows, and the share itself was not raised: 2968 attempts
+    (``204800 MiB // 69``), a wall of 3,812,195 s (the largest whose
+    ``// 1284`` is 2968, about 44.1 days), 23,768 evaluator leases
+    (``2968 * 8 + 24``), 199.99 GiB and about 1.87 million files. Raising the
+    wall past that is raising the share, which is a decision about the volume.
 
     None of that refuses the run -- the volume had 941 GiB free -- but two of them
     are worth knowing before the run rather than during it: the share of a shared
