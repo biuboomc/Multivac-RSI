@@ -575,3 +575,68 @@ def test_the_configured_setup_gives_the_plugin_the_last_word(tmp_path):
     source = inspect.getsource(configured.ConfiguredTaskSetup.prepare_agent)
     assert "plugin_inventory(self.plugin" in source and "plugin_opening_brief(self.plugin" in source
     assert source.index("plugin_inventory(") < source.index('(rsi / "inventory.json").write_text')
+
+
+
+# ------------------------------------------- 4d: a stack edit does not drop a cycle silently
+def _root_with_a_tree(tmp_path):
+    """The top layer, its chain open, with a stack tree the way a stack host gives it one."""
+    from test_layers import EVERY_THIRD, _stack_of_one
+    coordinator, _base, host, _broker, _ = _stack_of_one(tmp_path, settings=EVERY_THIRD)
+    tree = StackTree([("lower", {}, True)], mode="legacy", root_settings=EVERY_THIRD, max_height=2)
+    coordinator.stack_editor = StackEditor(tree)
+    coordinator.open_structure_chain()
+    return coordinator, host
+
+
+def _patched_by_the_operator(coordinator, host):
+    """An operator's patch of the top layer's own cycle, applied at round 1."""
+    from test_layers import _activation_patch
+    queue_operator_patch(host.run_dir / "loop", _activation_patch(coordinator, every=1))
+    coordinator._apply_operator_patches(1)
+    head = coordinator.structure_chain.current()
+    assert head["kind"] == "patch", head
+    return head["version"]
+
+
+ADDED = [{"event": "layer_added", "round": 2, "label": "L2", "child_id": "l002-new"}]
+
+
+def test_a_stack_edit_says_which_applied_cycle_it_dropped(tmp_path):
+    """``_restack`` recompiles from the declaration, whatever the edit was.
+
+    Nothing ever writes an applied cycle into the declaration -- an operator's
+    patch and a cycle handed down both write ``executed`` only -- so a stack
+    edit recompiled over the cycle in effect and recorded a ``stack_edit`` row
+    that did not mention it. The cycle is still not carried across the edit:
+    the stack's shape (index, depth) is what the edit changed, and the dropped
+    cycle was written against the old one. What changes is that the record says
+    so -- on the chain row, in the journal, and in the Agent's next brief.
+    """
+    from multivac_rsi.loop_patch import digest
+
+    coordinator, host = _root_with_a_tree(tmp_path)
+    applied = _patched_by_the_operator(coordinator, host)
+    row = coordinator._restack(2, "operator", ADDED)
+
+    assert row["kind"] == "stack_edit"
+    assert row["dropped_version"] == applied
+    assert row["digest"] == digest(coordinator.executed)
+    dropped = [fields for event, fields in host.journal.events
+               if event == "layer_applied_cycle_dropped_on_restack"]
+    assert len(dropped) == 1
+    assert dropped[0]["dropped_version"] == applied
+    assert dropped[0]["dropped_author"] == "operator"
+    assert dropped[0]["version"] == row["version"]
+    assert any(applied in update["note"] for update in coordinator.own_updates)
+    coordinator.stack_editor.close()
+
+
+def test_a_stack_edit_with_nothing_applied_says_nothing_was_dropped(tmp_path):
+    """Control arm: the cycle in effect is the one the declaration compiles."""
+    coordinator, host = _root_with_a_tree(tmp_path)
+    row = coordinator._restack(2, "operator", ADDED)
+    assert row["kind"] == "stack_edit" and "dropped_version" not in row
+    assert not [event for event, _ in host.journal.events
+                if event == "layer_applied_cycle_dropped_on_restack"]
+    coordinator.stack_editor.close()

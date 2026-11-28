@@ -1959,6 +1959,21 @@ class LayerCoordinator:
     def _restack(self, round_: int, author: str, done: list) -> dict:
         """Recompile this run's own cycle from the edited tree, and renumber it."""
         from multivac_rsi.loop_operations.stack import compile_stack
+        from multivac_rsi.loop_patch import digest
+        # Which applied cycle this edit drops, asked before the declaration is
+        # rebuilt. ``executed`` is recompiled from the declaration below, and
+        # nothing ever writes an applied cycle into the declaration -- an
+        # operator's patch and a cycle handed down both write ``executed`` only
+        # -- so a cycle in effect that the declaration does not compile is
+        # dropped by every edit. It is not carried across: the edit changes the
+        # stack's shape (index, depth), and the dropped cycle was written
+        # against the old one. It is put on the record instead, which until 4d
+        # it was not.
+        walking = digest(self.executed)
+        head = self.structure_chain.current()
+        declared = digest(compile_stack(self.structure, index=self.index, propagate_up=self.propagate_up))
+        dropped = (head if head is not None and head.get("digest") == walking and walking != declared
+                   else None)
         tree = self.stack_editor.tree
         layers = tree.settings_below_root()
         if self.host_mode == "legacy":
@@ -1977,8 +1992,27 @@ class LayerCoordinator:
         self.executed = compile_stack(self.structure, index=self.index, propagate_up=self.propagate_up)
         self.runner = self._runner(self.executed)
         row = self.structure_chain.record(self.executed, kind="stack_edit", author=author, round_=round_,
-                                          note="; ".join(f"{item['event']} {item['label']}" for item in done))
+                                          note="; ".join(f"{item['event']} {item['label']}" for item in done),
+                                          dropped_version=dropped.get("version") if dropped else None)
         journal = self.host.trajectory_journal()
+        if dropped is not None:
+            journal.append("layer_applied_cycle_dropped_on_restack", index=self.index, round=round_,
+                           version=row["version"], dropped_version=dropped.get("version"),
+                           dropped_author=dropped.get("author"),
+                           dropped_from_above_version=dropped.get("from_above_version"))
+            self.own_updates.append({
+                "source": "the platform",
+                "note": f"the stack edit recompiled your own cycle from the declaration; "
+                        f"the cycle recorded as {dropped.get('version')} "
+                        f"(from {dropped.get('author')}) is no longer in effect."})
+            if self.link is not None and dropped.get("from_above_version"):
+                # The layer above wrote it, so it is told, as for every other
+                # cycle of its that stops being walked.
+                self.link.note_refusal(
+                    round_=round_, step="", operation="",
+                    error_type="AppliedCycleDroppedOnRestack",
+                    text=f"a stack edit recompiled the run below; {dropped.get('version')} "
+                         "is recorded but no longer in effect")
         for item in done:
             journal.append(item["event"], **{key: value for key, value in item.items() if key != "event"},
                            height=tree.height, version=row["version"])
