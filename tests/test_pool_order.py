@@ -250,3 +250,57 @@ def test_the_final_protocol_rescores_its_arms_and_keeps_the_in_order_figure(tmp_
     assert record["repeats"] == [{"repeat": 1, "scores": {"baseline-solver": 1.0, "selected": 3.0}}]
     assert rounds["baseline-solver"][0] == {METRIC["id"]: 1.0, METRIC["id"] + "_in_order": 0.0}
     assert rounds["selected"][0] == {METRIC["id"]: 3.0, METRIC["id"] + "_in_order": 3.0}
+
+
+def _two_repeats(tmp_path):
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+    from multivac_rsi_evals_solvers.solver_checker import SolverCheckerEvaluation
+    dirs = {aid: _write(tmp_path, aid, rows) for aid, rows in (
+        ("fin-1", {name: BASE for name in INSTANCES}),
+        ("fin-2", {"a": BETTER, "b": BETTER, "c": BETTER, "d": WORSE}),
+        ("fin-3", {name: BASE for name in INSTANCES}))}
+    checker = SimpleNamespace(metric=METRIC)
+    checker.final_arm_scores = functools.partial(SolverCheckerEvaluation.final_arm_scores, checker)
+    setup = SimpleNamespace(_plugin=checker, plugin=checker, _ranks_against_pool=lambda: True)
+    rounds = {"baseline-solver": [{METRIC["id"]: 0.0}, {METRIC["id"]: 0.0}],
+              "selected": [{METRIC["id"]: 3.0}, {METRIC["id"]: 3.0}]}
+    return ConfiguredTaskSetup, setup, dirs, rounds
+
+
+def test_a_repeat_that_cannot_be_rescored_leaves_every_row_as_measured(tmp_path):
+    """Two passes: repeat 2's selected arm has no directory, so repeat 1 is not rewritten either."""
+    import copy
+    cls, setup, dirs, rounds = _two_repeats(tmp_path)
+    before = copy.deepcopy(rounds)
+    final = SimpleNamespace(scored_attempts=lambda: tuple({"attempt_id": aid, "evaluation_run_dir": str(path)}
+                                                          for aid, path in dirs.items()))
+    record = cls._rescore_final_arms(setup, final, {
+        1: {"baseline-solver": ("fin-1", None), "selected": ("fin-2", None)},
+        2: {"baseline-solver": ("fin-3", None), "selected": ("fin-4", None)}}, rounds)
+    assert "repeat 2" in record["skipped"] and record["metrics_are"].startswith("in-order")
+    assert rounds == before
+
+
+def test_an_arm_whose_detail_cannot_be_read_falls_back_to_the_measured_figures(tmp_path):
+    import copy
+    cls, setup, dirs, rounds = _two_repeats(tmp_path)
+    (dirs["fin-2"] / "private_instance_results.json").unlink()
+    before = copy.deepcopy(rounds)
+    final = SimpleNamespace(scored_attempts=lambda: tuple({"attempt_id": aid, "evaluation_run_dir": str(path)}
+                                                          for aid, path in dirs.items()))
+    record = cls._rescore_final_arms(setup, final, {
+        1: {"baseline-solver": ("fin-1", None), "selected": ("fin-2", None)}}, rounds)
+    assert "SolverCheckerError" in record["skipped"]
+    assert rounds == before
+
+
+def test_a_numeric_target_the_package_declares_is_refused_too():
+    """Not only an override: the stop the run will actually hold the Agent to."""
+    from multivac_rsi.task_setups.configured import _effective_stop
+    package = SimpleNamespace(task_spec=SimpleNamespace(extra={
+        "iteration_stop": {"mode": "score", "threshold": 3.0, "min_attempts": 1}}))
+    with pytest.raises(ValueError, match="pool-relative"):
+        refuse_a_numeric_target_on_a_pool_score(_Pool(), _effective_stop(package, {}))
+    # An override replaces it, as prepare_package does.
+    refuse_a_numeric_target_on_a_pool_score(_Pool(), _effective_stop(package, {
+        "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 2}}))

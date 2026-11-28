@@ -301,6 +301,24 @@ def plugin_ranks_against_pool(plugin) -> bool:
     return bool(callable(ranks) and ranks() is True)
 
 
+def _effective_stop(package, overrides):
+    """The iteration stop the run will hold the Agent to: the override, else the package's.
+
+    The same order ``prepare_package`` applies: ``overrides.stop`` (either
+    spelling) replaces the package's ``extra.iteration_stop``, which falls back
+    to its run intent's.
+    """
+    raw = overrides.get("iteration_stop") or overrides.get("stop")
+    if raw is not None:
+        return {"stop": raw}
+    from multivac_rsi.iteration_stop import budget_mapping
+    extra = getattr(getattr(package, "task_spec", None), "extra", None) or {}
+    declared = (thaw_json(extra.get("iteration_stop"))
+                or budget_mapping(thaw_json(extra.get("run_intent")) or {}, label="package run intent iteration budget")
+                or thaw_json(getattr(getattr(getattr(package, "host", None), "run_intent", None), "stop", None)))
+    return {"stop": declared} if declared else {}
+
+
 def refuse_a_numeric_target_on_a_pool_score(plugin, overrides) -> None:
     """A numeric ``score`` stop names no fixed achievement when the score is pool-relative.
 
@@ -1140,7 +1158,7 @@ class ConfiguredTaskSetup:
         from multivac_rsi.evaluation_preflight import check_targets, run_targets
         if getattr(self.plugin, "selection_free", False) is True:
             return {"checked": [], "unchecked": [], "skipped": "the plugin scores nothing"}
-        refuse_a_numeric_target_on_a_pool_score(self.plugin, getattr(self, "overrides", None) or {})
+        refuse_a_numeric_target_on_a_pool_score(self.plugin, _effective_stop(package, getattr(self, "overrides", None) or {}))
         declared = getattr(self.plugin, "metric_directions", None)
         if callable(declared):
             refuse_contradicting_directions(
@@ -2469,7 +2487,7 @@ class ConfiguredTaskSetup:
                     # Evaluated once: this label's numbers are the earlier label's receipt.
                     same_candidate_as[label] = str(answer["same_candidate_as"])
             rescore = self._rescore_final_arms(final, measured_as, rounds)
-            if rescore is not None:
+            if rescore is not None and "skipped" not in rescore:
                 metrics = {label: _mean_metrics(rows) for label, rows in rounds.items()}
         finally:
             final.close()
@@ -2501,9 +2519,23 @@ class ConfiguredTaskSetup:
         if not self._ranks_against_pool() or not callable(scorer):
             return None
         primary = str(self.plugin.metric["id"])
-        dirs = {str(item["attempt_id"]): item["evaluation_run_dir"] for item in final.scored_attempts()}
         record = {"rule": "each arm ranked against the other arms of its repeat, order-free",
-                  "metric": primary, "repeats": []}
+                  "metric": primary}
+
+        def skipped(why):
+            # Nothing has been written back: every row, and so ``metrics``, is
+            # still the in-order figure, and the record says so.
+            return {**record, "skipped": why, "metrics_are": "in-order (each arm scored when it ran)"}
+
+        # Two passes, so the rows are rewritten only when every repeat could be
+        # rescored: a half-rewritten result would report one repeat's
+        # order-free number averaged with another's in-order one, or a
+        # ``metric_repeats`` that disagrees with ``metrics``.
+        try:
+            dirs = {str(item["attempt_id"]): item["evaluation_run_dir"] for item in final.scored_attempts()}
+        except Exception as error:  # noqa: BLE001 -- a rescore of measured results, never a reason to lose them
+            return skipped("the final session could not list its evaluations: %s" % error)
+        computed = []
         for index in sorted(measured_as):
             labels = measured_as[index]
             arms = {}
@@ -2513,17 +2545,21 @@ class ConfiguredTaskSetup:
                     # Evaluated once: this label's numbers are the earlier label's receipt.
                     source = labels.get(str(same_as).split(".repeat-")[0], (None, None))[0]
                 if source not in dirs:
-                    return {**record, "skipped": "arm %s has no evaluation directory to read" % label}
+                    return skipped("repeat %d: arm %s has no evaluation directory to read" % (index, label))
                 arms[label] = dirs[source]
             if len(arms) < 2:
-                return None
-            scores = scorer(arms)
+                return skipped("repeat %d has fewer than two arms to rank against each other" % index)
+            try:
+                scores = dict(scorer(arms))
+            except Exception as error:  # noqa: BLE001 -- see above
+                return skipped("repeat %d: %s: %s" % (index, type(error).__name__, error))
+            computed.append((index, scores))
+        for index, scores in computed:
             for label, value in scores.items():
                 row = rounds[label][index - 1]
                 row[primary + "_in_order"] = row.get(primary)
                 row[primary] = value
-            record["repeats"].append({"repeat": index, "scores": dict(scores)})
-        return record
+        return {**record, "repeats": [{"repeat": index, "scores": scores} for index, scores in computed]}
 
     def _final_splits(self, package):
         """The splits the final protocol and its report targets measure, as their targets name them."""
