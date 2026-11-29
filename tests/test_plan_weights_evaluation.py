@@ -69,7 +69,7 @@ def plugin(tmp_path, **changes):
         held_out={"numbers": ["values"]},
         harness=str(harness(tmp_path / "generation_harness", "Pick the largest values first.")),
         adapter_base=str(base_model(tmp_path / "base")), adapter_base_sha256=BASE_SHA,
-        candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8},
+        candidate_service={"image": IMAGE, "python": "/usr/bin/python3.12", "cpu": 2, "mem_gb": 8},
         candidate_transport=dict(CANDIDATE_TRANSPORT))
     options.update(changes)
     return PlanWeightsEvaluation(**options)
@@ -374,7 +374,7 @@ def test_the_candidates_server_loads_a_cache_manager_that_is_in_its_lease(tmp_pa
     import multivac_rsi.serve as serve_module
     from multivac_rsi_evals_solvers import plan_weights_backend as weights_module
 
-    evaluation = plugin(tmp_path, candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8,
+    evaluation = plugin(tmp_path, candidate_service={"image": IMAGE, "python": "/usr/bin/python3.12", "cpu": 2, "mem_gb": 8,
                                                     "environment": {"HF_HUB_OFFLINE": "1"}})
     bound(tmp_path, evaluation)
     scorer, put, launched = evaluation.scorer, [], {}
@@ -444,7 +444,7 @@ def test_the_fingerprint_covers_the_compat_module_every_lease_receives(tmp_path,
 @pytest.mark.parametrize("key", ["PYTHONPATH", "TRITON_CACHE_MANAGER"])
 def test_a_candidate_service_may_not_set_what_the_serving_command_owns(tmp_path, key):
     with pytest.raises(ValueError, match="may not set " + key):
-        plugin(tmp_path, candidate_service={"image": IMAGE, "cpu": 2, "mem_gb": 8,
+        plugin(tmp_path, candidate_service={"image": IMAGE, "python": "/usr/bin/python3.12", "cpu": 2, "mem_gb": 8,
                                             "environment": {key: "/somewhere/else"}})
 
 
@@ -599,9 +599,9 @@ def test_the_base_is_served_from_the_host_frozen_copy_when_the_run_has_one(tmp_p
 
 @pytest.mark.parametrize("changes, message", [
     ({"candidate_source": "agent"}, "candidate_source must be one of"),
-    ({"candidate_service": {"image": "plain:latest"}}, "digest"),
-    ({"candidate_service": {"image": IMAGE, "cpu": 0}}, "candidate_service.cpu must be positive"),
-    ({"candidate_service": {"image": IMAGE, "served_name": "not a name"}}, "served model name"),
+    ({"candidate_service": {"image": "plain:latest", "python": "/usr/bin/python3.12"}}, "digest"),
+    ({"candidate_service": {"image": IMAGE, "python": "/usr/bin/python3.12", "cpu": 0}}, "candidate_service.cpu must be positive"),
+    ({"candidate_service": {"image": IMAGE, "python": "/usr/bin/python3.12", "served_name": "not a name"}}, "served model name"),
     ({"harness": ""}, "harness must name a directory"),
     ({"adapter_base": ""}, "adapter_base must name a directory"),
 ])

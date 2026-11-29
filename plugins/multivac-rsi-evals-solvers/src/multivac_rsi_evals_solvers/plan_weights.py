@@ -44,8 +44,8 @@ from multivac_rsi_evals_solvers.solver_checker import _require
 
 #: What the candidate's own server may be configured with. Its GPU count is
 #: declared, not configurable upward: one card serves one candidate.
-_SERVICE_FIELDS = {"image", "port", "cpu", "mem_gb", "served_name", "serve_timeout_s", "queue_timeout_s",
-                   "execution_timeout_s", "server_args", "environment"}
+_SERVICE_FIELDS = {"image", "python", "port", "cpu", "mem_gb", "served_name", "serve_timeout_s",
+                   "queue_timeout_s", "execution_timeout_s", "server_args", "environment"}
 #: Where candidates may come from (``multivac_rsi.launch_readiness.CANDIDATE_PRODUCERS``).
 CANDIDATE_SOURCES = ("training_service",)
 
@@ -70,7 +70,13 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(label + " must name a directory")
         self.harness_source, self.adapter_base = Path(harness), Path(adapter_base)
-        service = _require(candidate_service, _SERVICE_FIELDS, {"image"}, "candidate_service")
+        from multivac_rsi_evals_harness_support.served_weights import serving_interpreter
+        if isinstance(candidate_service, dict) and "python" not in candidate_service:
+            raise ValueError("candidate_service.python is required: the serving image's absolute interpreter "
+                             "path (for example /usr/bin/python3.12). This plugin cannot inspect the image "
+                             "when a launch is checked, and a vLLM image has no bare python on its PATH")
+        service = _require(candidate_service, _SERVICE_FIELDS, {"image", "python"}, "candidate_service")
+        serving_interpreter(service["python"], "candidate_service.python")
         service = {"port": 8000, "cpu": 8, "mem_gb": 64, "served_name": "plan-candidate",
                    "serve_timeout_s": 7200, "queue_timeout_s": 172800, "execution_timeout_s": 21600,
                    "server_args": (), "environment": {}, **service, "gpu": 1}

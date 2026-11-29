@@ -222,6 +222,7 @@
           "adapter_base_sha256": "{self_base_sha256}",
           "candidate_service": {
             "image": "{site:gpu_vllm_qwen3_5_lora}",
+            "python": "/usr/bin/python3.12",
             "cpu": 8,
             "mem_gb": 64,
             "served_name": "plan-candidate",

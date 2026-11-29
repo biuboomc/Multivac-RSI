@@ -35,6 +35,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import re
 import os
 from pathlib import Path
 import secrets as secret_tokens
@@ -288,12 +289,37 @@ def weights_form(path: Path, *, subject: str = DEFAULT_SUBJECT) -> tuple[str, in
     return "full", None
 
 
+#: An interpreter a serving image states: an absolute path, nothing to resolve.
+_INTERPRETER = re.compile(r"/[A-Za-z0-9_./+-]+")
+
+
+def serving_interpreter(value, subject: str) -> str:
+    """The interpreter that starts a weights server, as the serving image states it.
+
+    ``multivac_rsi.serve.build_vllm_serve_argv`` writes a bare ``python``, and a
+    vLLM serving image has none on its PATH: the server exits at once with
+    "env: 'python': No such file or directory" (pkasmoke07-20261129a's pristine
+    reference, three times). Which interpreter runs is the image's to state, so
+    every weights serve path asks for it here and a bare name is refused.
+    """
+    if not isinstance(value, str) or not _INTERPRETER.fullmatch(value):
+        raise ValueError(subject + " must be the serving image's absolute interpreter path (for example "
+                         "/usr/bin/python3.12): a bare python is not on a vLLM image's PATH")
+    return value
+
+
+def vllm_serve_command(python, weights, **options) -> list[str]:
+    """``build_vllm_serve_argv`` run by the image's own interpreter: the one place both serve paths ask."""
+    from multivac_rsi.serve import build_vllm_serve_argv
+    interpreter = serving_interpreter(python, "the serving interpreter")
+    return [interpreter, *build_vllm_serve_argv(weights, **options)[1:]]
+
+
 def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
                rank: int | None, environment: Mapping[str, str]) -> list[str]:
     """The serving command for these weights: alone, or with an adapter over them."""
     from multivac_rsi.driver_services.contract import environment_argv
     from multivac_rsi.driver_services.vllm import lora_rank
-    from multivac_rsi.serve import build_vllm_serve_argv
 
 
     name = settings.served_model
@@ -316,15 +342,13 @@ def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
         extra = [*extra, "--enable-lora", "--max-lora-rank",
                  str(lora_rank(settings.max_lora_rank))]
     if adapter is None:
-        argv = build_vllm_serve_argv(weights, port=settings.port, module=settings.module, extra=extra)
+        argv = vllm_serve_command(settings.python, weights, port=settings.port, module=settings.module,
+                                  extra=extra)
     else:
-        argv = build_vllm_serve_argv(
-            weights, port=settings.port, module=settings.module, extra=extra, adapter=adapter,
-            adapter_name=name,
+        argv = vllm_serve_command(
+            settings.python, weights, port=settings.port, module=settings.module, extra=extra,
+            adapter=adapter, adapter_name=name,
             max_lora_rank=lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank))
-    # ``build_vllm_serve_argv`` writes a bare ``python``; which interpreter runs
-    # is the image's to state, exactly as the managed service states it.
-    argv[0] = settings.python
     return [*environment_argv({**dict(environment), "PYTHONPATH": TRITON_COMPAT_DIR,
                                "TRITON_CACHE_MANAGER": TRITON_CACHE_MANAGER}), *argv]
 

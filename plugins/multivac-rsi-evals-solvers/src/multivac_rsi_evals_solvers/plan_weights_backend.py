@@ -320,19 +320,21 @@ class PlanWeightsScorer(PlanHarnessScorer):
         The environment prefix ends with the two keys this command owns, so the
         file put into the lease is the cache manager Triton actually loads.
         """
-        from multivac_rsi.serve import build_vllm_serve_argv
+        # The module, not the name: one helper starts every weights server, and
+        # a test watches both serve paths reach it.
+        from multivac_rsi_evals_harness_support import served_weights
         service = self.service
         extra = ["--trust-remote-code", *[str(item) for item in service.get("server_args", ())]]
         if adapter is None:
-            argv = build_vllm_serve_argv(base, port=int(service["port"]),
-                                         extra=(*extra, "--served-model-name", served))
+            argv = served_weights.vllm_serve_command(service["python"], base, port=int(service["port"]),
+                                                     extra=(*extra, "--served-model-name", served))
         else:
             from multivac_rsi.driver_services.vllm import lora_rank
             # The weights stay the base model's: the adapter answers under its
             # own served name and nothing is ever merged into a checkpoint.
-            argv = build_vllm_serve_argv(base, port=int(service["port"]), adapter=adapter, adapter_name=served,
-                                         max_lora_rank=lora_rank(rank),
-                                         extra=(*extra, "--served-model-name", served + "-base"))
+            argv = served_weights.vllm_serve_command(
+                service["python"], base, port=int(service["port"]), adapter=adapter, adapter_name=served,
+                max_lora_rank=lora_rank(rank), extra=(*extra, "--served-model-name", served + "-base"))
         from multivac_rsi.driver_services.contract import environment_argv
         environment = {**dict(service.get("environment") or {}),
                        "PYTHONPATH": TRITON_COMPAT_DIR, "TRITON_CACHE_MANAGER": TRITON_CACHE_MANAGER}
