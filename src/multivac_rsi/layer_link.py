@@ -78,6 +78,18 @@ _POLL_CAP_S = 50.0
 
 #: How much of the lower Agent's own words an idle boundary carries upward.
 IDLE_REASON_CHARS = 2000
+#: The gate reply's after-send hook (``multivac_rsi.agent_gate.AFTER_SEND``),
+#: named here so this module does not import the gate.
+AFTER_SEND = "_after_send"
+#: How long the gate holds an Agent's ``eval.status`` (idle design rev 6.1):
+#: under the eval CLI's 120 s default timeout, with a margin.
+IDLE_LONG_POLL_S = 90.0
+#: How often the base link's clock looks at the idle count.
+IDLE_CLOCK_S = 15.0
+#: The platform's own answer when no layer above acted on an idle report.
+PLATFORM_CONTINUE = ("No layer above changed anything or sent you a message for this report, so this is the "
+                     "platform's: the run does not end because you stopped. Make a new attempt now with an "
+                     "approach different from the ones you have measured, and submit it.")
 
 class LayerError(ChildRunError):
     """A safe public error for layer operations."""
@@ -182,6 +194,13 @@ class LayerLink:
         self.refusals: list[dict] = []
         self.released_round = 0
         self.rounds_source: Callable[[], list] = lambda: round_scores(host.run_dir)
+        #: The base run's "rounds since the designated best" (idle design rev 6
+        #: §4), set by its :class:`BaseLayerAction`; None elsewhere.
+        self.since_best_source: Callable[[], Mapping | None] | None = None
+        #: Called with the released boundary when an idle boundary is released
+        #: from above, so the base action can keep its message until a reply
+        #: has carried it.
+        self.on_idle_release: Callable[[Mapping], None] | None = None
         self.propagations: list[dict] = []
         self.finished: dict | None = None
         self._pending_harness: dict | None = None
@@ -460,6 +479,13 @@ class LayerLink:
             structure = self._structure_view()
         if structure is not None:
             out["structure"] = structure
+        if self.since_best_source is not None:
+            try:
+                since = self.since_best_source()
+            except Exception:  # noqa: BLE001 - a fact the view can do without
+                since = None
+            if since:
+                out["since_best"] = dict(since)
         if self.observation is not None:
             # What a define_channel patch from above is written against.
             view = self.observation.status()
@@ -556,14 +582,37 @@ class LayerLink:
                                               seq=boundary["seq"], kind="idle", released_by="operator_finish")
         return True
 
+    def release_for_progress(self) -> bool:
+        """The Agent submitted while an idle boundary was held: that is what the boundary waited for.
+
+        Released here, as by an operator's finish; the layer above's release
+        that follows is answered as already done, and its message is moot.
+        """
+        with self._cond:
+            boundary = self.boundary
+            if boundary is None or boundary.get("kind") != "idle" or boundary["state"] != "held":
+                return False
+            self.boundary = {**boundary, "state": "released", "released_at": _now(),
+                             "released_by": "progress", "notice": "", "harness": None,
+                             "loop": None, "observation": None}
+            self.released_seq = boundary["seq"]
+            self._cond.notify_all()
+        self.host.trajectory_journal().append("layer_boundary_released", round=boundary["round"],
+                                              seq=boundary["seq"], kind="idle", released_by="progress")
+        return True
+
     # -- the layer above
     def release(self, round_: int, notice: str | None, seq: int | None = None) -> dict:
         with self._cond:
             boundary = self.boundary
             if (seq and boundary is not None and boundary.get("seq") == seq and boundary["state"] == "released"
-                    and boundary.get("released_by") == "operator_finish"):
-                # The operator's finish released it first; nothing is lost by saying so.
-                return {"released": round_, "seq": seq, "already": "operator_finish"}
+                    and boundary.get("released_by") in {"operator_finish", "progress"}):
+                # The operator's finish, or the Agent's own submit, released it
+                # first; nothing is lost by saying so, and a message written for
+                # an Agent that has already moved on is moot.
+                if boundary["released_by"] == "progress" and str(notice or "").strip():
+                    self.host.trajectory_journal().append("idle_message_moot", seq=seq)
+                return {"released": round_, "seq": seq, "already": boundary["released_by"]}
             if (boundary is None or boundary["state"] != "held"
                     or (boundary.get("seq") != seq if seq else boundary["round"] != round_)):
                 raise LayerError("no held boundary for that round", "invalid")
@@ -580,6 +629,10 @@ class LayerLink:
             # The layer has read them and is answering now; what the next
             # boundary carries is what happened after this one.
             self.refusals = []
+            if kind == "idle" and self.on_idle_release is not None:
+                # Kept before anyone waiting on this release wakes: a held
+                # ``eval.status`` answers as soon as it does, with the message.
+                self.on_idle_release(dict(self.boundary))
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_boundary_released", round=round_,
                                               seq=self.released_seq, kind=kind,
@@ -810,14 +863,41 @@ class BaseLayerAction:
     The runner reports each turn end; after a newly completed round it holds
     until the layer above releases the round. A new round cannot start while a
     completed round waits for that review.
+
+    The idle count (``multivac_rsi.idle_boundary``) is fed from three places,
+    because one DSH turn can hold a whole session: every ``eval.*`` gate call
+    (:meth:`after_eval`), the runner's turn ends, and -- when ``clock_s`` is
+    given -- a clock that looks every ``clock_s`` seconds, for an Agent that
+    waits without calling anything. All of them read the broker's in-memory
+    counts (``EvalBroker.idle_marks``), never a backend query.
     """
 
     OPERATIONS = gate_ops.LAYER_BASE
+    MESSAGES_FILE = ("control", "idle_messages.json")
 
-    def __init__(self, link: LayerLink, host):
+    def __init__(self, link: LayerLink, host, *, clock_s: float | None = None,
+                 long_poll_s: float = IDLE_LONG_POLL_S):
         self.link, self.host = link, host
         self._tracker = None
         self._tracker_ready = False
+        #: One lock for opening an idle boundary and for the message file: the
+        #: gate's threads, the clock and the runner all reach them.
+        self._lock = threading.RLock()
+        #: The message file's own lock. The link calls :meth:`_keep_message`
+        #: holding its condition, and ``_idle`` takes that condition holding
+        #: ``_lock``, so the file must not need ``_lock``.
+        self._messages_lock = threading.Lock()
+        self.clock_s, self.long_poll_s = clock_s, long_poll_s
+        self._clock_thread: threading.Thread | None = None
+        self._closed = threading.Event()
+        #: The marks the last ``eval.status`` reply was built on, for the
+        #: unchanged-status long poll (review of rev 6, point 8).
+        self._last_status_marks: dict | None = None
+        #: When an evaluation's state was last refreshed through the backend:
+        #: by the Agent's own status calls, or by the clock (review of rev 6.1, A).
+        self._last_refresh = time.monotonic()
+        link.on_idle_release = self._keep_message
+        link.since_best_source = self._since_best
 
     def _idle_tracker(self):
         """The base run's :class:`~multivac_rsi.idle_boundary.IdleTracker`, or None when its policy has no idle bound."""
@@ -826,16 +906,47 @@ class BaseLayerAction:
         broker = self.host.evaluation_session()
         if broker is None:
             return None
-        self._tracker_ready = True
-        stop = getattr(broker, "iteration_stop", None)
-        bound = stop.idle_bound() if hasattr(stop, "idle_bound") else None
-        if bound is not None:
-            from multivac_rsi.idle_boundary import STATE_FILE, IdleTracker
-            self._tracker = IdleTracker(bound, Path(self.host.run_dir).joinpath(*STATE_FILE))
-            if self._tracker.restored:
-                self.host.trajectory_journal().append("idle_state_restored", **self._tracker.state())
-            self.link.boundary_seq = max(self.link.boundary_seq, int(self._tracker_seq() or 0))
+        with self._lock:
+            if self._tracker_ready:
+                return self._tracker
+            stop = getattr(broker, "iteration_stop", None)
+            bound = stop.idle_bound() if hasattr(stop, "idle_bound") else None
+            if bound is not None:
+                from multivac_rsi.idle_boundary import STATE_FILE, IdleTracker
+                self._tracker = IdleTracker(bound, Path(self.host.run_dir).joinpath(*STATE_FILE))
+                if self._tracker.restored:
+                    self.host.trajectory_journal().append("idle_state_restored", **self._tracker.state())
+                self.link.boundary_seq = max(self.link.boundary_seq, int(self._tracker_seq() or 0))
+            self._tracker_ready = True
+        if self._tracker is not None and self.clock_s and self._clock_thread is None:
+            self._clock_thread = threading.Thread(target=self._clock, name="idle-clock", daemon=True)
+            self._clock_thread.start()
         return self._tracker
+
+    #: How long the clock lets a running evaluation go unrefreshed: the
+    #: broker finalizes one only inside a status read, so an Agent that
+    #: submits and then sleeps would read as running forever.
+    REFRESH_AFTER_S = 300.0
+
+    def _refresh_if_stale(self) -> None:
+        if time.monotonic() - self._last_refresh < self.REFRESH_AFTER_S:
+            return
+        status = self._marks_status()
+        if not status or not ((status.get("submissions") or {}).get("running")):
+            return
+        broker = self.host.evaluation_session()
+        self._last_refresh = time.monotonic()
+        broker.iteration_status()
+
+    def _clock(self) -> None:
+        while not self._closed.wait(self.clock_s):
+            if self.link.finished is not None:
+                return
+            try:
+                self._refresh_if_stale()
+                self._idle(None, counts=False)
+            except Exception as error:  # noqa: BLE001 - the clock keeps looking
+                self.host.trajectory_journal().append("idle_clock_error", error_type=type(error).__name__)
 
     def _tracker_seq(self) -> int:
         try:
@@ -867,15 +978,27 @@ class BaseLayerAction:
                 finished += int(counts.get("finished") or 0)
         return {"active": active, "finished": finished}
 
+    def _marks_status(self) -> dict | None:
+        """The counts the idle rule reads, from the broker's memory when it can say them."""
+        broker = self.host.evaluation_session()
+        if broker is None:
+            return None
+        read = getattr(broker, "idle_marks", None)
+        try:
+            return dict(read() if callable(read) else broker.iteration_status())
+        except Exception:  # noqa: BLE001 - the count waits for a readable status
+            return None
+
+    def _since_best(self) -> dict | None:
+        broker = self.host.evaluation_session()
+        read = getattr(broker, "rounds_since_best", None)
+        return read() if callable(read) else None
+
     def _observe_progress(self) -> None:
         """Feed the idle count a turn that opens a round boundary; its verdict is moot."""
         tracker = self._idle_tracker()
-        broker = self.host.evaluation_session()
-        if tracker is None or broker is None:
-            return
-        try:
-            status = broker.iteration_status()
-        except Exception:  # noqa: BLE001 - the count waits for a readable status
+        status = self._marks_status()
+        if tracker is None or status is None:
             return
         tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker())
 
@@ -884,29 +1007,201 @@ class BaseLayerAction:
         structure = self.link.structure_chain.current() if self.link.structure_chain is not None else None
         return [self.link.profile.version, (structure or {}).get("version")]
 
-    def _idle(self, stated) -> dict | None:
-        """After a turn with no round to review: idle, plateau, or nothing."""
+    def _held(self) -> dict | None:
+        boundary = self.link.boundary
+        return dict(boundary) if boundary and boundary["state"] == "held" else None
+
+    def _idle(self, stated, *, counts: bool = True) -> dict | None:
+        """One observation with no round to review: idle, plateau, or nothing."""
         tracker = self._idle_tracker()
         if tracker is None:
             return None
-        broker = self.host.evaluation_session()
-        try:
-            status = broker.iteration_status()
-        except Exception:  # noqa: BLE001 - the count waits for a readable status
-            return None
-        if status.get("finish_requested") or status.get("selected_attempt_id"):
-            return None
-        verdict = tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker())
-        if verdict["verdict"] == "plateau":
-            self.host.trajectory_journal().append("idle_plateau", **verdict["facts"])
-            return {"hold": False, "end": "plateau", "idle": verdict["facts"]}
-        if verdict["verdict"] == "idle":
-            boundary = self.link.open_idle_boundary(verdict["facts"], stated)
+        with self._lock:
+            if self._held() is not None:
+                # Under review already: the next window starts at its release.
+                return None
+            status = self._marks_status()
+            if status is None or status.get("finish_requested") or status.get("selected_attempt_id"):
+                return None
+            verdict = tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker(), counts=counts)
+            if verdict["verdict"] == "plateau":
+                self.host.trajectory_journal().append("idle_plateau", **verdict["facts"])
+                return {"hold": False, "end": "plateau", "idle": verdict["facts"]}
+            if verdict["verdict"] != "idle":
+                return None
+            facts = dict(verdict["facts"])
+            try:
+                since = self._since_best()
+            except Exception:  # noqa: BLE001 - a fact the report can do without
+                since = None
+            if since:
+                facts.update(since)
+            boundary = self.link.open_idle_boundary(facts, stated)
             if boundary is None:
                 return None
             self._save_seq()
             return {"hold": True, "round": boundary["round"], "seq": boundary["seq"], "kind": "idle"}
-        return None
+
+    # -- the message from above, until one reply has carried it
+    def _messages_path(self) -> Path:
+        return Path(self.host.run_dir).joinpath(*self.MESSAGES_FILE)
+
+    def _read_messages(self) -> dict:
+        try:
+            raw = json.loads(self._messages_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _write_messages(self, messages: Mapping) -> None:
+        path = self._messages_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(messages, indent=2), encoding="utf-8")
+            temporary.replace(path)
+        except OSError:
+            pass
+
+    def _keep_message(self, released: Mapping) -> None:
+        """An idle boundary was released from above: keep what it says until a reply carries it.
+
+        Called by the link holding its condition, so it takes neither ``_lock``
+        nor builds the tracker: an idle boundary exists only once the tracker does.
+        """
+        tracker = self._tracker
+        if tracker is not None:
+            # The next window starts at the release, whatever was handed down;
+            # a changed version is also a hand-down (``hand_down``).
+            if not tracker.hand_down(self._marker()):
+                tracker.restart_window("released")
+        text = base_notice(released)
+        if not text.strip():
+            return
+        with self._messages_lock:
+            messages = self._read_messages()
+            messages[str(released.get("seq"))] = {"text": text, "delivered": False, "at": _now()}
+            self._write_messages(messages)
+
+    def _take_message(self, seq: int | None = None, *, mark: bool = True) -> tuple[str, list] | str | None:
+        """The undelivered messages (all, or boundary ``seq``'s).
+
+        Marked delivered as they are taken; with ``mark=False`` they are only
+        read, and the keys come back for :meth:`_mark_delivered` once the reply
+        carrying them has been written (review of rev 6.1, C).
+        """
+        with self._messages_lock:
+            messages = self._read_messages()
+            keys = sorted((key for key, row in messages.items() if isinstance(row, dict)
+                           and not row.get("delivered") and (seq is None or key == str(seq))), key=int)
+            if not keys:
+                return None
+            text = "\n\n".join(str(messages[key].get("text") or "") for key in keys)
+            if not mark:
+                return text, keys
+            for key in keys:
+                messages[key]["delivered"] = True
+            self._write_messages(messages)
+            return text
+
+    def _mark_delivered(self, keys: list) -> None:
+        with self._messages_lock:
+            messages = self._read_messages()
+            for key in keys:
+                if isinstance(messages.get(key), dict):
+                    messages[key]["delivered"] = True
+            self._write_messages(messages)
+
+    def _has_message(self) -> bool:
+        return any(isinstance(row, dict) and not row.get("delivered") for row in self._read_messages().values())
+
+    # -- the gate's eval calls
+    def before_eval(self, op: str, req: Mapping | None = None) -> None:
+        """Hold an ``eval.status`` a while when nothing can change soon; never any other call.
+
+        Bounded by ``long_poll_s``, under the eval CLI's 120 s timeout: a call
+        held until the layer above answers would time out at the client and
+        its reply would reach no one.
+        """
+        if op != "eval.status" or not self.long_poll_s:
+            return
+        bound = self.long_poll_s
+        client = (req or {}).get("timeout_s")
+        if isinstance(client, (int, float)) and not isinstance(client, bool):
+            # Never past the client's own wait, with a margin to write the reply.
+            bound = min(bound, float(client) - 10.0)
+        if bound <= 0:
+            return
+        try:
+            tracker = self._idle_tracker()
+            if tracker is None or self._has_message():
+                return
+            held = self._held()
+            if held is not None and held.get("kind") == "idle":
+                self.link.wait_release(int(held.get("round") or 0), bound, seq=int(held["seq"]))
+                return
+            if held is not None or self._last_status_marks is None:
+                return
+            deadline = time.monotonic() + bound
+            while time.monotonic() < deadline and not self._closed.is_set():
+                status = self._marks_status()
+                if status is None:
+                    return
+                from multivac_rsi.idle_boundary import progress_marks
+                marks = progress_marks(status, self._agent_jobs())
+                if (marks != self._last_status_marks or marks["accepted"] == 0 or marks["running"]
+                        or marks["jobs_active"] or status.get("finish_requested")
+                        or self._held() is not None or self._has_message()):
+                    return
+                time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
+        except Exception as error:  # noqa: BLE001 - a hold is a courtesy; the call goes on
+            self.host.trajectory_journal().append("idle_long_poll_error", error_type=type(error).__name__)
+
+    def after_eval(self, op: str, reply: dict) -> dict:
+        """Observe the call, close an idle boundary a submit answered, and carry any message from above."""
+        try:
+            tracker = self._idle_tracker()
+            if tracker is None or not isinstance(reply, dict) or not reply.get("ok"):
+                return reply
+            held = self._held()
+            if op == "eval.submit_attempt" and held is not None and held.get("kind") == "idle":
+                status = self._marks_status() or {}
+                from multivac_rsi.idle_boundary import progress_marks
+                if progress_marks(status, self._agent_jobs())["accepted"] > int(
+                        (held.get("idle") or {}).get("accepted_submits") or 0):
+                    self.link.release_for_progress()
+            if op in {"eval.status", "eval.attempt_status"}:
+                # Both refresh the broker's evaluations through the backend.
+                self._last_refresh = time.monotonic()
+            self._idle(None)
+            extra: dict[str, Any] = {}
+            taken = self._take_message(mark=False)
+            if taken:
+                text, keys = taken
+                extra["message_from_layer_above"] = text
+                # Delivered once the reply is written, not when it is built:
+                # a reply to a client that gave up reaches no one.
+                extra[AFTER_SEND] = lambda keys=keys: self._mark_delivered(keys)
+            held = self._held()
+            if held is not None and held.get("kind") == "idle":
+                extra["layer_above"] = {"state": "reviewing", "seq": held["seq"],
+                                        "note": "you had stopped making progress, so the layer above is "
+                                                "reviewing your run; nothing changes until it answers or you "
+                                                "submit a new candidate"}
+            if op == "eval.status":
+                status = self._marks_status()
+                if status is not None:
+                    from multivac_rsi.idle_boundary import progress_marks
+                    self._last_status_marks = progress_marks(status, self._agent_jobs())
+            hook = extra.pop(AFTER_SEND, None)
+            if extra and isinstance(reply.get("result"), dict):
+                reply = {**reply, "result": {**reply["result"], **extra}}
+            elif extra:
+                reply = {**reply, **extra}
+            return {**reply, AFTER_SEND: hook} if hook is not None else reply
+        except Exception as error:  # noqa: BLE001 - the Agent's reply outranks the count
+            self.host.trajectory_journal().append("idle_observe_error", error_type=type(error).__name__)
+            return reply
 
     def _completed(self) -> tuple[int, bool]:
         """Finished evaluations, and whether the stop policy admits no further one."""
@@ -933,7 +1228,7 @@ class BaseLayerAction:
         return {"role": "base", "operations": list(self.OPERATIONS), "index": 0}
 
     def close(self):
-        pass
+        self._closed.set()
 
     def open_ssh_tunnel(self, payload):
         raise LayerError("the base task has no lower layer", "not_configured")
@@ -976,7 +1271,13 @@ class BaseLayerAction:
             tracker = self._idle_tracker()
             if tracker is not None:
                 tracker.hand_down(self._marker())
-            return {"released": True, "round": round_, **named, "notice": base_notice(released)}
+            if seq is not None and released.get("kind") == "idle":
+                # Kept by the release; whichever of a gate reply and this
+                # resume comes first carries it, once.
+                notice = self._take_message(seq) or ""
+            else:
+                notice = base_notice(released)
+            return {"released": True, "round": round_, **named, "notice": notice}
         raise LayerError("unknown layer operation", "invalid")
 
 
@@ -991,14 +1292,25 @@ def base_notice(released: Mapping) -> str:
                      f"{observation.get('note')}\nTheir files appear under observations/<id>/ in your workspace, "
                      "indexed in observations/index.json, once their transforms have run; `multivac-rsi observation "
                      "status` shows each one's state.")
-    if released.get("kind") == "idle" and released.get("released_by") != "operator_finish":
+    idle_release = released.get("kind") == "idle" and released.get("released_by") not in {"operator_finish",
+                                                                                          "progress"}
+    if idle_release:
         idle = released.get("idle") or {}
-        parts.append(f"[platform notice] You submitted nothing for {idle.get('idle_turns')} turns and "
-                     f"{idle.get('idle_seconds')} s, so the layer above was woken to review your run "
-                     f"(report {idle.get('reports')} of {idle.get('reports_allowed')}). After "
-                     f"{idle.get('reports_allowed')} reports with no new submission the run ends as 'plateau' "
-                     "with your best-scored candidate measured. Waiting is not an end state: submit an improving "
-                     "candidate, or select your final one.")
+        if idle.get("on_exhausted") == "end":
+            parts.append(f"[platform notice] You submitted nothing for {idle.get('idle_turns')} turns and "
+                         f"{idle.get('idle_seconds')} s, so the layer above was woken to review your run "
+                         f"(report {idle.get('reports')} of {idle.get('reports_allowed')}). After "
+                         f"{idle.get('reports_allowed')} reports with no new submission the run ends as "
+                         "'plateau' with your best-scored candidate measured. Waiting is not an end state: submit "
+                         "an improving candidate, or select your final one.")
+        else:
+            # Runtime text, not a hashed template: what a release after an idle
+            # report asks of the Agent (idle design rev 6 §2).
+            parts.append(f"[platform notice] You had stopped making progress -- nothing submitted for "
+                         f"{idle.get('idle_seconds')} s with nothing of yours running -- so the layer above "
+                         f"reviewed your run (idle report {idle.get('reports')}). The run does not end because "
+                         "you stopped. After this message, make a new attempt -- submit a new candidate -- "
+                         "before you query status or ask to finish again.")
     if harness:
         parts.append(f"[platform notice] The layer above reviewed your round {released.get('round')} and updated "
                      f"your harness to {harness['version']}. Its note: {harness['note']}\n"
@@ -1008,7 +1320,7 @@ def base_notice(released: Mapping) -> str:
         if skills:
             parts.append("Updated skills: " + ", ".join(skills) + " (read them before relying on them).")
     if released.get("notice"):
-        parts.append(str(released["notice"]))
+        parts.append(("Message from the layer above: " if idle_release else "") + str(released["notice"]))
     return "\n\n".join(parts)
 
 
@@ -1088,6 +1400,8 @@ class LayerAction:
             return c.commit_patch(str(payload.get("message") or ""), payload.get("patch") or {})
         if op == "pass":
             return c.pass_(str(payload.get("message") or ""))
+        if op == "continue":
+            return c.continue_(str(payload.get("message") or ""))
         if op == "revert":
             return c.revert(str(payload.get("version") or ""), str(payload.get("message") or ""))
         if op in {"ssh_grant", "ssh_revoke"}:

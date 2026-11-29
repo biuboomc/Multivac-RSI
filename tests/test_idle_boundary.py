@@ -25,6 +25,9 @@ from multivac_rsi.iteration_stop import IterationStop
 from multivac_rsi.layer_link import AgentProfile, BaseLayerAction, LayerLink
 
 NO_TARGET = {"mode": "score", "threshold": "none", "min_attempts": 1}
+#: The rev 5 behaviour these tests pin is the opt-in ``end`` since rev 6 (the
+#: default escalates and never ends: tests/test_idle_escalate.py).
+NO_TARGET_END = {**NO_TARGET, "idle": {"turns": 5, "seconds": 1800, "boundaries": 2, "on_exhausted": "end"}}
 
 
 class _Journal:
@@ -38,7 +41,7 @@ class _Journal:
 class _StatusBroker:
     """``EvalBroker.iteration_status`` as the formal run's base broker answered it."""
 
-    def __init__(self, completed=10, stop=NO_TARGET):
+    def __init__(self, completed=10, stop=NO_TARGET_END):
         self.completed, self.submitted, self.refused, self.running, self.failed = completed, completed, 0, 0, 0
         self.finish = None
         self.selected = None
@@ -307,7 +310,7 @@ def test_the_layer_above_is_woken_with_the_idle_facts_and_releases_by_number(tmp
         state = upper.call("await", {"timeout": 5})
         assert state["state"] == "activation", "woken, though its activation policy is never"
         brief = coordinator.current["brief"]
-        assert "stopped making progress" in brief and "idle report 1 of 2" in brief
+        assert "stopped trying" in brief and "idle report 1" in brief and "ends as 'plateau'" in brief
         assert "its own words, not a platform finding" in brief and "Round 1443" in brief
         coordinator.pass_("the lower Agent should keep exploring; nothing to change")
         resumed = lower.call("resume", {"round": 1, "seq": held["seq"], "timeout": 5})
@@ -358,7 +361,8 @@ def test_a_session_with_no_layer_above_is_told_once_per_report_and_then_ends(tmp
     status = {"completed_attempts": 10, "submissions": {"submitted": 10, "completed": 10, "running": 0,
                                                         "failed": 0, "refused": 0}, "evaluations": []}
     harness = Turns(tmp_path, [{"prompt": "check eval status"}] * 40)
-    stop = IterationStop.from_mapping({**NO_TARGET, "idle": {"turns": 2, "seconds": 600, "boundaries": 1}})
+    stop = IterationStop.from_mapping({**NO_TARGET, "idle": {"turns": 2, "seconds": 600, "boundaries": 1,
+                                                             "on_exhausted": "end"}})
     report = run_owned_session(harness, prompt="start", workdir=tmp_path, stop=stop,
                                progress_reader=lambda: dict(status), wall_clock=clock, max_turns=40)
     assert report["stop"] == "plateau"
@@ -375,20 +379,21 @@ def test_only_a_no_target_score_policy_gets_the_default_bound():
     named = IterationStop.from_mapping({"mode": "attempts", "max_attempts": 3,
                                         "idle": {"turns": 3, "seconds": 600, "boundaries": 1}})
     assert named.idle_bound() == IdleBound(3, 600, 1)
-    assert named.to_dict()["idle"] == {"turns": 3, "seconds": 600, "boundaries": 1}
+    assert named.to_dict()["idle"] == {"turns": 3, "seconds": 600, "boundaries": 1, "on_exhausted": "escalate"}
     assert "idle" not in IterationStop.from_mapping(NO_TARGET).to_dict(), "no record made before it changes"
     with pytest.raises(ValueError, match="does not read idle"):
         IterationStop.from_mapping({"mode": "agent_decides", "idle": {"turns": 3}})
     with pytest.raises(ValueError, match="positive integer"):
         IterationStop.from_mapping({**NO_TARGET, "idle": {"turns": 0}})
-    with pytest.raises(ValueError, match="reads turns, seconds and boundaries"):
+    with pytest.raises(ValueError, match="reads turns, seconds, boundaries and on_exhausted"):
         IterationStop.from_mapping({**NO_TARGET, "idle": {"minutes": 5}})
 
 
 def test_the_no_target_text_no_longer_tells_the_agent_to_wait():
     text = IterationStop.from_mapping(NO_TARGET).target_text()
-    assert "waiting for an operator is not an end state" in text and "plateau" in text
+    assert "waiting for an operator is not an end state" in text and "does not end because you stopped" in text
     assert "the operator finishes this run" not in text
+    assert "plateau" in IterationStop.from_mapping(NO_TARGET_END).target_text()
 
 
 def _package(stop):

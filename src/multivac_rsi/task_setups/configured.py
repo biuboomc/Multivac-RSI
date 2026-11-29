@@ -362,12 +362,17 @@ def refuse_a_raised_idle_bound(package, overrides) -> None:
             f"{bound.to_dict()}); a run may lower its turns, seconds or boundaries, not remove it. A numeric "
             "target, attempts or wall_time stop carries no default bound: name an idle block "
             "(iteration_stop.idle: turns, seconds, boundaries) to keep one")
+    from multivac_rsi.iteration_stop import ON_EXHAUSTED
     raised = [name for name in ("turns", "seconds", "boundaries") if getattr(chosen, name) > getattr(bound, name)]
+    if ON_EXHAUSTED.index(chosen.on_exhausted) > ON_EXHAUSTED.index(bound.on_exhausted):
+        # ``end`` stops sooner than ``escalate``: a run may not turn a package's
+        # end into an escalation it did not ask for.
+        raised.append("on_exhausted")
     if raised:
         raise ValueError(
             "overrides.stop raises the package's idle bound: " + ", ".join(
-                f"{name} {getattr(chosen, name)} > {getattr(bound, name)}" for name in raised)
-            + "; a run may only tighten it")
+                f"{name} {getattr(chosen, name)!s} > {getattr(bound, name)!s}" for name in raised)
+            + "; a run may only tighten it (on_exhausted: end is tighter than escalate)")
 
 
 def refuse_a_numeric_target_on_a_pool_score(plugin, overrides) -> None:

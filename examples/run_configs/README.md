@@ -234,6 +234,8 @@ R 是声明的常数，不是池的大小。只要 `R ≥ max(nb)`，`max(0, ·)
 再按最终池重算名次，免得「跑到叫停」最后什么也没选出来）。包里的 `iteration_stop` 是
 `agent_decides`（没有任何上限，Agent 自己结束或操作者叫停）；冒烟配置用
 `overrides.iteration_stop` 收紧成 `{attempts, 2, 2}` —— 只许收紧，不许放宽。
+空转上限 `iteration_stop.idle`（`turns`、`seconds`、`boundaries`、`on_exhausted`）：`turns` 数的是**观测次数**（Agent 的每次 gate 调用加每个回合结束），不是回合数 —— 一个 DSH 回合可以装下整个会话。闸口对没有变化的 `eval status` 最多挂起 90 s，空转的 Agent 大约一分半才算一次观测，所以真正起约束的是 `seconds`。`on_exhausted` 默认 `escalate`：空转从不结束运行，每次报告唤醒上层，上层必须下发改动或 `multivac-rsi layer continue -m` 消息，否则报告继续上交，到顶由平台发消息；每次没有新提交的报告把下一次所需的 `seconds` 翻倍，封顶 4 小时。`end` 是旧行为（`boundaries` 次报告后以 `plateau` 结束），需要显式声明，且运行配置只能把包的 `escalate` 收紧为 `end`，不能反过来。
+
 三层都换成 Claude Code + `claude-opus-5-5`：`layered_<任务> --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_<任务>_opus55`。L0 worker 用该任务镜像加 Claude Code 2.1.306 的镜像（`docker/agent-runner/Dockerfile.claude-code`，BASE 为任务镜像），评测仍用原任务镜像。
 
 `fewshots_p001_kissing_number_11d_configured` … `fewshots_p010_mona_lisa_tsp_configured` 是

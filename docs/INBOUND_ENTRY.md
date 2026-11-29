@@ -75,7 +75,8 @@ failing that, the `BudgetSpec` default.
   `budget_ended_selected`; a selection the Agent made when an operator closed
   the research is measured the same way, with stop
   `operator_finished_selected`. When the session's idle bound is spent
-  (stop `plateau`: the Agent stopped submitting and was reported idle as
+  under `on_exhausted: end` (the default, `escalate`, never ends a run
+  from idleness) (stop `plateau`: the Agent stopped submitting and was reported idle as
   many times as its policy allows), finalization hands over the gate's
   measured best the same way, records `plateau_handover_designated`, and
   the run reports `ok: true` with stop `plateau_handover`. The selection

@@ -3646,6 +3646,36 @@ class EvalBroker:
                                      if self._research_stopped else None),
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
+    def idle_marks(self) -> dict[str, object]:
+        """What the idle count reads, from memory: no backend query.
+
+        ``iteration_status`` refreshes every evaluation it lists through the
+        backend, finished ones included, so it is the Agent's read and not one
+        to make every 15 s and at every gate call (review of idle design rev 6).
+        ``running`` here is the not-finalized count, which lags a finished
+        evaluation until the next refresh: that delays an idle report, it never
+        makes one early.
+        """
+        return {"completed_attempts": len(self._history), "submissions": self.submission_counts(),
+                "selected_attempt_id": self.selected_attempt_id,
+                "finish_requested": self.finish_request() is not None, "evaluations": []}
+
+    def rounds_since_best(self) -> dict[str, object] | None:
+        """How many scored attempts have completed since the best one, by the gate's own designation rule.
+
+        A tie with the best is no improvement: the best is the first attempt to
+        reach its score.
+        """
+        best = self.best_scored_attempt()
+        if not best:
+            return None
+        order = [item["attempt_id"] for item in self.scored_attempts()]
+        if best["attempt_id"] not in order:
+            return None
+        return {"rounds_since_best": len(order) - 1 - order.index(best["attempt_id"]),
+                "best_attempt_id": best["attempt_id"], "best_score": best.get("score"),
+                "direction": best.get("direction")}
+
     def submission_counts(self) -> dict[str, int]:
         """What became of every candidate submitted in this session, counted live.
 

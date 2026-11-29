@@ -1066,6 +1066,8 @@ class LayerCoordinator:
         #: facts, read by the activation's brief and the activation policy.
         self.handled_seq = 0
         self._idle: dict | None = None
+        #: The base run's rounds since its best (``since_best`` in its link status).
+        self.lower_since_best: dict | None = None
         self.lower_id: str | None = None
         self.lower_result: dict | None = None
         self.finished = False
@@ -1244,6 +1246,8 @@ class LayerCoordinator:
         rounds = status.get("rounds")
         if isinstance(rounds, list):
             self.rounds = rounds
+        since = status.get("since_best")
+        self.lower_since_best = dict(since) if isinstance(since, Mapping) else None
         cycle = status.get("cycle")
         if isinstance(cycle, str) and cycle:
             self.lower_cycle = cycle
@@ -1344,14 +1348,115 @@ class LayerCoordinator:
         self.abandoned = False
         self._released_round = None
         self._released_seq = None
+        before = len(self.activations)
         try:
             self._lap(round_)
-            if not self.abandoned and self._released_seq != seq:
-                self.release_lower(round_)
+            if not self.abandoned:
+                if self._released_seq != seq:
+                    self.release_lower(round_)
+                message = self._idle_answer(seq, before)
+                self._release_idle(round_, seq, message)
         finally:
             self._idle = None
         self.handled_seq = seq
         self._write_history()
+
+    def _idle_answer(self, seq: int, before: int) -> str | None:
+        """What the run below is told at an idle boundary's release; None under ``end``.
+
+        Answered is a hand-down of a different version, or a ``continue`` with
+        a message. Anything else -- a pass, no decision, an empty message, the
+        same version again -- goes to the layer above, and at the top the
+        platform answers itself. The run below never ends from this path.
+        """
+        facts = (self._idle or {}).get("facts") or {}
+        lower = facts.get("lower") if facts.get("escalated") else facts
+        if (lower or {}).get("on_exhausted", "escalate") == "end":
+            return None
+        if self._lower_moved_on(seq):
+            # The run below submitted while this layer reviewed it: the report
+            # is answered by that, and nothing climbs (review of rev 6.1, E).
+            self.host.trajectory_journal().append("idle_answer_moot", index=self.index, seq=seq)
+            return None
+        mine = [a for a in self.activations[before:] if (a.get("idle") or {}).get("seq") == seq]
+        decision = (mine[-1].get("decision") if mine else None) or {}
+        kind, note = str(decision.get("kind") or "none"), str(decision.get("note") or "")
+        if kind == "continue" and note.strip():
+            return note
+        version = decision.get("version")
+        if kind not in {"pass", "no_decision", "continue", "none"} and version is not None and (
+                not mine or str(version) != str(mine[-1].get("lower_version"))):
+            return note or None
+        self.host.trajectory_journal().append("layer_idle_unanswered", index=self.index, seq=seq,
+                                              decision=kind)
+        above = self._escalate_idle(seq, kind, note)
+        if above is not None:
+            return above
+        self.host.trajectory_journal().append("idle_unanswered_at_top", index=self.index, seq=seq,
+                                              decision=kind)
+        from multivac_rsi.layer_link import PLATFORM_CONTINUE
+        return PLATFORM_CONTINUE
+
+    def _lower_moved_on(self, seq: int) -> bool:
+        """Whether the run below released idle boundary ``seq`` itself, by submitting."""
+        try:
+            boundary = (self.service.control(self.lower_id).call("status").get("layer") or {}).get("boundary") or {}
+        except (ChildRunError, AttributeError):
+            return False
+        return (int(boundary.get("seq") or 0) == seq and boundary.get("state") == "released"
+                and boundary.get("released_by") == "progress")
+
+    def _escalate_idle(self, seq: int, kind: str, note: str) -> str | None:
+        """Hand an unanswered idle report to the layer above; its message, or None when it did not act.
+
+        Opened on this layer's own link, as this run's idle boundary, so the
+        layer above reviews it the way it reviews any idle boundary of the run
+        below it. Only this coordinator's thread waits here; the layer above
+        never waits on it, so the two holds cannot wait on each other.
+        """
+        if self.link is None:
+            return None
+        idle = self._idle or {}
+        facts = {"escalated": True, "from_level": self.level - 1, "unanswered_by": f"L{self.level}",
+                 "decision": kind, "note": scrub(note)[:600], "lower": dict(idle.get("facts") or {})}
+        boundary = self.link.open_idle_boundary(facts, idle.get("agent_stated_reason"))
+        if boundary is None:
+            return None
+        self.host.trajectory_journal().append("layer_idle_escalated", index=self.index, seq=seq,
+                                              upper_seq=boundary["seq"])
+        deadline = time.monotonic() + (getattr(self, "escalation_wait_s", None) or 3 * self.activation_timeout_s)
+        while True:
+            left = max(0.05, min(30.0, deadline - time.monotonic()))
+            released = self.link.wait_release(int(boundary.get("round") or 0), left, seq=int(boundary["seq"]))
+            if released is not None:
+                break
+            if self._stop.is_set() or not self._lower_running():
+                return None
+            if time.monotonic() > deadline:
+                # A layer above that never answers must not hold the run below
+                # for ever: the top's answer is given instead.
+                self.host.trajectory_journal().append("layer_idle_escalation_timed_out", index=self.index,
+                                                      seq=seq, upper_seq=boundary["seq"])
+                return None
+        if released.get("harness"):
+            self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **released["harness"]})
+        message = str(released.get("notice") or "").strip()
+        if message:
+            return message
+        if released.get("harness") or released.get("loop"):
+            return ("The layers above changed how the stack works in answer to your idle report. Make a new "
+                    "attempt now, with a different approach, and submit it.")
+        return None
+
+    def _release_idle(self, round_: int, seq: int, message: str | None) -> None:
+        """Release the run below at an idle boundary, with the message it is to get."""
+        self.send_upper_view(round_)
+        try:
+            self.service.control(self.lower_id).call("layer_release", round=round_, notice=message,
+                                                     seq=seq)
+        except ChildRunError as error:
+            self.host.trajectory_journal().append("layer_release_unreachable", index=self.index,
+                                                  round=round_, seq=seq, code=error.code)
 
     def _boundary(self, round_: int) -> None:
         """One held boundary of the run below: one lap of this layer's cycle.
@@ -1918,15 +2023,11 @@ class LayerCoordinator:
         if idle is not None:
             # An idle boundary carries the round already released: it is named
             # by its own number, and no relay takes it -- the relay's round is a
-            # finished round, not this one.
+            # finished round, not this one. Released by :meth:`_idle_boundary`
+            # once it knows whether this layer answered, with the message the
+            # run below gets (idle design rev 6.1 §5-§6).
             self._released_seq = idle["seq"]
-            self.send_upper_view(round_)
-            try:
-                self.service.control(self.lower_id).call("layer_release", round=round_, notice=None,
-                                                         seq=idle["seq"])
-            except ChildRunError as error:
-                self.host.trajectory_journal().append("layer_release_unreachable", index=self.index,
-                                                      round=round_, seq=idle["seq"], code=error.code)
+            idle["release_round"] = round_
             return
         relay = self.relay
         if relay is not None and round_ == relay.take_round and not relay.drives:
@@ -2317,6 +2418,10 @@ class LayerCoordinator:
                                             if a["kind"] == "round"), None)}
         if self._idle is not None:
             base["idle"] = {"seq": self._idle["seq"], **self._idle["facts"]}
+        if self.lower_since_best is not None:
+            # Idle design rev 6 §4: "N rounds without improvement" as a fact,
+            # by the gate's own designation rule, not left to be worked out.
+            base["rounds_since_best"] = self.lower_since_best.get("rounds_since_best")
         return widen_boundary_view(
             base,
             cost=self._cost(),
@@ -2509,7 +2614,8 @@ class LayerCoordinator:
         selected = decision.get("version")
         if kind == "no_decision":
             outcome, selected, grounds = DecisionOutcome.NO_DECISION, None, ""
-        elif kind == "pass":
+        elif kind in {"pass", "continue"}:
+            # ``continue`` changes nothing either; its message is its grounds.
             outcome, selected, grounds = DecisionOutcome.DECLINED, None, str(decision.get("note") or "")
         else:
             outcome, grounds = DecisionOutcome.SELECTED, str(decision.get("note") or "")
@@ -2650,16 +2756,37 @@ class LayerCoordinator:
             "can reach it.")]
         if act.get("idle"):
             idle = act["idle"]
-            lines[0] = (f"[layer L{self.level}] The run below you has stopped making progress: no accepted "
-                        f"submission, no evaluation or job finishing, for {idle.get('idle_turns')} of its turns "
-                        f"and {idle.get('idle_seconds')} s, with nothing running. It holds before its next turn. "
-                        f"This is your activation {act['id']} (idle report {idle.get('reports')} of "
-                        f"{idle.get('reports_allowed')}).")
-            lines.append(f"After {idle.get('reports_allowed')} such reports with no new submission the run below "
-                         "ends as 'plateau' and its best-scored candidate goes to the final protocol. A harness or "
-                         "loop you hand down now restarts its count but does not clear the reports: only a "
-                         "submission does. Refused submissions so far: "
-                         f"{idle.get('refused_submits')} (a refused one is not progress).")
+            base = idle.get("lower") if idle.get("escalated") else idle
+            base = base if isinstance(base, Mapping) else {}
+            if idle.get("escalated"):
+                lines[0] = (f"[layer L{self.level}] The base task Agent (L{idle.get('from_level')}) has stopped "
+                            f"making progress, and {idle.get('unanswered_by')} did not act on it: its decision was "
+                            f"{idle.get('decision')!r}" + (f" ({idle.get('note')})" if idle.get("note") else "")
+                            + f". The report has come to you. This is your activation {act['id']}.")
+            else:
+                lines[0] = (f"[layer L{self.level}] The run below you has stopped trying: no accepted submission, "
+                            f"no evaluation or job finishing, for {base.get('idle_seconds')} s "
+                            f"({base.get('idle_turns')} observations of it), with nothing running. It is held "
+                            f"until you answer. This is your activation {act['id']} (idle report "
+                            f"{base.get('reports')}).")
+            if base.get("rounds_since_best") is not None:
+                lines.append(f"Scored rounds since its best ({base.get('best_attempt_id')}, score "
+                             f"{base.get('best_score')}, {base.get('direction')}): {base.get('rounds_since_best')}.")
+            if base.get("on_exhausted") == "end":
+                lines.append(f"After {base.get('reports_allowed')} such reports with no new submission the run "
+                             "below ends as 'plateau' and its best-scored candidate goes to the final protocol. A "
+                             "harness or loop you hand down now restarts its count but does not clear the reports: "
+                             "only a submission does.")
+            else:
+                lines.append("The run does not end because it stopped. You must answer: hand down a change of "
+                             "approach (commit, commit_loop, commit_patch or revert), or tell it to continue with "
+                             "`multivac-rsi layer continue -m \"<your message to the lower Agent>\"`. Either is "
+                             "delivered to the lower Agent, which is told to make a new attempt. A pass, or a "
+                             "hand-down of the version it already runs, is no answer: the report then goes to the "
+                             "layer above you, and at the top the platform answers with its own message. Each "
+                             "report without a new submission doubles the wait before the next one, up to 4 h.")
+            lines.append(f"Refused submissions so far: {base.get('refused_submits')} (a refused one is not "
+                         "progress).")
             if act.get("agent_stated_reason"):
                 lines.append("What the lower Agent wrote as its own next step (its own words, not a platform "
                              "finding):\n" + str(act["agent_stated_reason"]))
@@ -3064,6 +3191,24 @@ class LayerCoordinator:
             raise LayerError("pass needs -m with why you are not changing anything", "invalid")
         self._close(act, {"kind": "pass", "note": grounds})
         return {"passed": act["id"]}
+
+    def continue_(self, message: str) -> dict:
+        """Answer an idle report with a message for the lower Agent, changing nothing.
+
+        The user's decision of 2026-11-29: a plateau must not end a run, and
+        someone has to make the Agent keep trying or try another way. This is
+        the "keep trying" answer; a commit is the "another way" one. The
+        message is delivered to the lower Agent on release, and is the grounds
+        of the decision. An empty one is no answer.
+        """
+        act = self._open("round")
+        if not act.get("idle"):
+            raise LayerError("continue answers an idle report; at a round boundary use pass or commit", "policy")
+        text = scrub(str(message or ""))[:4000]
+        if not text.strip():
+            raise LayerError("continue needs -m with the message for the lower Agent", "invalid")
+        self._close(act, {"kind": "continue", "note": text})
+        return {"continued": act["id"]}
 
     # ---- runner
     def await_activation(self, timeout_s: float) -> dict:

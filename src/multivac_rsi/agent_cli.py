@@ -174,7 +174,9 @@ def cmd_eval_lifecycle(args: argparse.Namespace) -> int:
     if getattr(args, "attempt_id", None):
         payload["attempt_id"] = args.attempt_id
     timeout = float(args.timeout)
-    if args.eval_cmd == "wait":
+    if args.eval_cmd in {"wait", "status"}:
+        # ``status`` too: the gate may hold it while nothing can change, and
+        # holds it no longer than this client waits (idle design rev 6.1).
         payload["timeout_s"] = timeout
     op = {"attempt-status": "eval.attempt_status", "wait": "eval.wait", "cancel": "eval.cancel", "status": "eval.status"}[args.eval_cmd]
     return _emit_response(_call(op, payload, timeout_s=timeout + 5), raw=args.raw)
@@ -795,7 +797,7 @@ def cmd_layer(args: argparse.Namespace) -> int:
         payload["path"] = args.path
         if op == "read":
             payload.update(offset=args.offset, limit=args.limit)
-    elif op in {"commit", "commit-loop", "commit-patch", "pass", "revert"}:
+    elif op in {"commit", "commit-loop", "commit-patch", "pass", "continue", "revert"}:
         payload["message"] = args.message
         if op == "revert":
             payload["version"] = args.version
@@ -1108,6 +1110,8 @@ def build_parser() -> argparse.ArgumentParser:
                           ("commit-patch", "give the cycle below a typed edit of its loop structure "
                                            "(multivac_rsi.loop_patch.v1) and end this activation"),
                           ("pass", "end this activation without a change"),
+                          ("continue", "answer an idle report: send the lower Agent a message to keep trying, "
+                                       "changing nothing, and end this activation"),
                           ("revert", "give the lower layer an earlier harness version and end this activation")):
         operation = layer_sub.add_parser(command, help=text)
         if command in {"trajectory", "trace", "files", "read"}:
@@ -1145,8 +1149,10 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument("--base-version", metavar="DIGEST", default=None,
                                    help="the digest of the structure the patch is written against "
                                         "(sets base_version; see `multivac-rsi layer status`)")
-        if command in {"commit", "commit-loop", "commit-patch", "pass", "revert"}:
-            operation.add_argument("-m", "--message", required=True, help="what you decided and why")
+        if command in {"commit", "commit-loop", "commit-patch", "pass", "continue", "revert"}:
+            operation.add_argument("-m", "--message", required=True,
+                                   help=("the message the lower Agent receives" if command == "continue"
+                                         else "what you decided and why"))
         operation.add_argument("--timeout", type=float, default=300)
         operation.set_defaults(func=cmd_layer)
     layer_ssh = layer_sub.add_parser("ssh", help="ssh into a unit of the layer below: ssh <lease> [-- cmd…]")

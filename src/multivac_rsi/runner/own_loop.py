@@ -59,6 +59,13 @@ IDLE_NOTICE = (
     "with no new submission this session ends as 'plateau' and your best-scored candidate is measured. Submit "
     "an improving candidate, or select your final one."
 )
+# The same, under an ``escalate`` bound (the default): the run never ends from
+# idleness, and with no layer above the platform's message is the answer.
+IDLE_CONTINUE_NOTICE = (
+    "[platform notice] You have submitted nothing for {seconds} s with nothing of yours running (idle report "
+    "{report}). This run does not end because you stopped trying. Make a new attempt now, with a different "
+    "approach from the ones you have measured: submit a new candidate before you query status or finish again."
+)
 SCORE_STOP_NOTICE = (
     "[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode score) "
     "keeps research going until {target}{caps}. "
@@ -558,9 +565,11 @@ def run_owned_session(
             if verdict["verdict"] == "idle":
                 facts = verdict["facts"]
                 _record_retry(workdir, "idle_report", session_id, turn, facts["reports"], None)
-                current = IDLE_NOTICE.format(turns=facts["idle_turns"], seconds=facts["idle_seconds"],
-                                             report=facts["reports"], allowed=facts["reports_allowed"]) \
-                    + "\n\n[your own continuation]\n" + current
+                text = (IDLE_NOTICE.format(turns=facts["idle_turns"], seconds=facts["idle_seconds"],
+                                           report=facts["reports"], allowed=facts["reports_allowed"])
+                        if own_idle.bound.ends else
+                        IDLE_CONTINUE_NOTICE.format(seconds=facts["idle_seconds"], report=facts["reports"]))
+                current = text + "\n\n[your own continuation]\n" + current
         if layer_hold is not None:
             notice = layer_hold(stated=current) if hold_takes_reason else layer_hold()
             if isinstance(notice, Mapping) and notice.get("stop"):

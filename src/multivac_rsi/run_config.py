@@ -2980,7 +2980,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
         if link:
             from multivac_rsi.child_runs import ChildControlServer
             if link["purpose"] == "layer":
-                from multivac_rsi.layer_link import AgentProfile, BaseLayerAction, LayerLink
+                from multivac_rsi.layer_link import IDLE_CLOCK_S, AgentProfile, BaseLayerAction, LayerLink
                 # Seeded from wherever this run's profile comes from. The
                 # profile replaces the files it was seeded with and leaves the
                 # rest alone, so one seeded from nothing -- a self-iteration run
@@ -2991,7 +2991,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                 if not getattr(getattr(setup, "plugin", None), "is_layer", False):
                     # The base task run: its rounds are the stack's boundaries.
                     host.layer_link.index = 0
-                    host.bind_layer_action(BaseLayerAction(host.layer_link, host))
+                    host.bind_layer_action(BaseLayerAction(host.layer_link, host, clock_s=IDLE_CLOCK_S))
             child_control = ChildControlServer(host, thaw_json(link),
                                                workdir=config.worker.get("workdir", "/workspace")).start()
         _require_directory(heartbeat, "the startup record was written")

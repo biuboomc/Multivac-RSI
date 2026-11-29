@@ -230,8 +230,15 @@ class AgentGateHandler:
             # A run with no configured loop: the operation exists, there is just nothing here to answer it.
             return _err(ValueError("this run has no configured loop"), typ="LoopSessionError", code="not_configured")
         if op in gate_ops.EVAL:
+            # A base run in a stack observes its Agent here, not only at turn
+            # ends: one DSH turn can hold a whole session (multivac_rsi.idle_boundary).
+            idle = (self._layer_action if self._layer_action is not None and not self._as_host
+                    and callable(getattr(self._layer_action, "after_eval", None)) else None)
             try:
-                return self._op_eval(op, req)
+                if idle is not None:
+                    idle.before_eval(op, req)
+                reply = self._op_eval(op, req)
+                return idle.after_eval(op, reply) if idle is not None else reply
             except LeaseRejected as e:
                 return _err(e, typ="LeaseRejected", code=e.code)
             except PermissionError as e:
@@ -1136,8 +1143,10 @@ class AgentGateServer:
             self._handle_connect_shell(conn, raw)
             return
         resp = self._handler.handle(raw)
+        after = take_after_send(resp)
         self._audit(raw, resp)
-        _send_json(conn, resp)
+        if _send_json(conn, resp) and after is not None:
+            after()
 
     def _handle_ssh_tunnel(self, conn: socket.socket, raw: Mapping[str, Any]) -> None:
         """Relay raw bytes between the agent's ssh client and the unit's sshd.
@@ -1398,12 +1407,26 @@ def _recv_json(conn: socket.socket, max_bytes: int = 16 << 20) -> dict[str, Any]
         return None
 
 
-def _send_json(conn: socket.socket, obj: Mapping[str, Any]) -> None:
+def _send_json(conn: socket.socket, obj: Mapping[str, Any]) -> bool:
+    """Write one reply; False when the client had gone (a reply nobody read)."""
     data = (json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
     try:
         conn.sendall(data)
     except (BrokenPipeError, ConnectionResetError, OSError):
-        pass
+        return False
+    return True
+
+
+#: A reply's private hook, run once the reply has been written to the client:
+#: a message from the layer above is delivered only when a reply carrying it
+#: reached someone (multivac_rsi.layer_link.BaseLayerAction.after_eval).
+AFTER_SEND = "_after_send"
+
+
+def take_after_send(resp: Any) -> Callable[[], None] | None:
+    """Remove and return a reply's :data:`AFTER_SEND` hook, so it never goes on the wire."""
+    hook = resp.pop(AFTER_SEND, None) if isinstance(resp, dict) else None
+    return hook if callable(hook) else None
 
 
 def _token_ok(presented: str, expected: str) -> bool:

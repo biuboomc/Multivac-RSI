@@ -26,9 +26,22 @@ A refused submit (the same-payload gate, a budget) is none of these. It is
 counted, because "the Agent tried to resubmit attempt 3" is exactly what the
 layer above should read, but it does not reset anything.
 
-``turns`` counted turns *and* ``seconds`` of wall time give an idle report, and
-the count starts again; after ``boundaries`` reports with no progress the next
-one is ``plateau`` instead, which ends the session. The state is written to
+``turns`` observations *and* ``seconds`` of wall time give an idle report, and
+the count starts again; ``2 × seconds`` alone gives one too, for an Agent that
+waits without calling anything. An observation is one of the Agent's gate
+calls or a turn end: one DSH turn can hold a whole session, and
+tasr26idlesmoke-20261129n-handdown polled ``eval status`` 150 times inside one
+turn that a turn-end count never saw. A clock observation (the base link's
+timer) moves time on but adds no observation.
+
+What a spent bound does is the bound's ``on_exhausted``. Under ``end``, after
+``boundaries`` reports with no progress the next one is ``plateau`` instead,
+which ends the session. Under ``escalate`` (the default since the user's
+decision of 2026-11-29: a plateau must not end a run) every report is an idle
+report, and each one with no progress since the last doubles the ``seconds``
+the next one needs, up to :data:`BACKOFF_CAP_S` -- whoever answered it, so a
+layer above that only ever says "continue" costs a few activations a day, not
+48. The state is written to
 ``control/idle_state.json`` on every turn, so a revived run carries its count
 on rather than starting the bound over; the window itself restarts at the
 revive, so the time the run was down does not count as idle. The file is the
@@ -38,6 +51,7 @@ reports included, from zero (at most ``boundaries`` more windows).
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -47,6 +61,8 @@ from multivac_rsi import legacy_identifiers
 
 STATE_FILE = ("control", "idle_state.json")
 SCHEMA = "multivac_rsi.idle_state.v1"
+#: The longest window an ``escalate`` bound backs off to.
+BACKOFF_CAP_S = 4 * 3600
 
 
 def _count(mapping: Any, key: str) -> int:
@@ -91,12 +107,18 @@ def progress_marks(status: Mapping[str, Any], jobs: Mapping[str, Any] | None = N
 
 
 class IdleTracker:
-    """One base run's idle count, fed once per Agent turn (:meth:`observe`)."""
+    """One base run's idle count, fed at every observation (:meth:`observe`).
+
+    Three writers share one tracker in a stack -- the gate's calls, the base
+    link's clock and the runner's turn ends -- so every read-modify-write of
+    the count and its file is under :attr:`lock`.
+    """
 
     def __init__(self, bound: IdleBound, path: Path | None = None, *,
                  clock: Callable[[], float] | None = None):
         # Read at each call, not bound here, so the wall clock is the one in force.
         self.bound, self.path, self.clock = bound, path, clock or (lambda: time.time())
+        self.lock = threading.RLock()
         self.marks: dict[str, int] | None = None
         self.marker: Any = None
         self.last_progress_ts: float | None = None
@@ -140,29 +162,40 @@ class IdleTracker:
             # its place in the bound, never this run's turn.
             pass
 
+    def window_s(self) -> int:
+        """The seconds the next report needs: the bound's, doubled per report with no progress under ``escalate``."""
+        if self.bound.ends:
+            return self.bound.seconds
+        return max(self.bound.seconds, min(BACKOFF_CAP_S, self.bound.seconds * 2 ** self.reports))
+
     def facts(self, now: float) -> dict[str, Any]:
         """What an idle report says, for the layer above and the journal."""
         since = self.last_progress_ts if self.last_progress_ts is not None else now
         marks = self.marks or {}
         return {"idle_turns": self.idle_turns, "idle_seconds": round(now - since),
                 "since_ts": since, "last_progress_kind": self.last_progress_kind,
-                "reports": self.reports, "reports_allowed": self.bound.boundaries,
+                "reports": self.reports,
+                "reports_allowed": self.bound.boundaries if self.bound.ends else None,
+                "on_exhausted": self.bound.on_exhausted,
                 "accepted_submits": marks.get("accepted", 0), "refused_submits": marks.get("refused", 0),
                 "bound": self.bound.to_dict()}
 
     def observe(self, status: Mapping[str, Any], *, jobs: Mapping[str, Any] | None = None,
-                marker: Any = None) -> dict[str, Any]:
-        """One turn ended. ``{"verdict": "none" | "idle" | "plateau", ...}``.
+                marker: Any = None, counts: bool = True) -> dict[str, Any]:
+        """One observation. ``{"verdict": "none" | "idle" | "plateau", ...}``.
 
         ``marker`` identifies what was last handed down to this run (its
-        harness and loop versions); a change is a hand-down.
+        harness and loop versions); a change is a hand-down. ``counts`` is
+        False for the clock's own reading, which moves time on and is no
+        observation of the Agent.
         """
-        now = self.clock()
         marks = progress_marks(status, jobs)
-        try:
-            return self._observe(now, marks, marker)
-        finally:
-            self._save()
+        with self.lock:
+            now = self.clock()
+            try:
+                return self._observe(now, marks, marker, counts)
+            finally:
+                self._save()
 
     def hand_down(self, marker: Any) -> bool:
         """The layer above released this run; ``marker`` is what it now runs.
@@ -170,16 +203,25 @@ class IdleTracker:
         A changed marker is a hand-down, and the count restarts at the release
         rather than at the end of the next turn. True when it was one.
         """
-        if marker == self.marker:
-            return False
-        self.marker = marker
-        if self.marks is not None:
-            self.last_progress_ts, self.last_progress_kind = self.clock(), "hand_down"
-            self.idle_turns = 0
-        self._save()
-        return self.marks is not None
+        with self.lock:
+            if marker == self.marker:
+                return False
+            self.marker = marker
+            if self.marks is not None:
+                self.last_progress_ts, self.last_progress_kind = self.clock(), "hand_down"
+                self.idle_turns = 0
+            self._save()
+            return self.marks is not None
 
-    def _observe(self, now: float, marks: dict[str, int], marker: Any) -> dict[str, Any]:
+    def restart_window(self, kind: str) -> None:
+        """A release from above that handed nothing down still starts the next window at the release."""
+        with self.lock:
+            if self.marks is not None:
+                self.last_progress_ts, self.last_progress_kind = self.clock(), kind
+                self.idle_turns = 0
+                self._save()
+
+    def _observe(self, now: float, marks: dict[str, int], marker: Any, counts: bool = True) -> dict[str, Any]:
         previous, self.marks = self.marks, marks
         handed_down = previous is not None and marker != self.marker
         self.marker = marker
@@ -203,11 +245,14 @@ class IdleTracker:
             self.last_progress_ts = now
             self.idle_turns = 0
             return {"verdict": "none"}
-        self.idle_turns += 1
+        if counts:
+            self.idle_turns += 1
         since = self.last_progress_ts if self.last_progress_ts is not None else now
-        if self.idle_turns < self.bound.turns or now - since < self.bound.seconds:
+        window = self.window_s()
+        elapsed = now - since
+        if elapsed < window or (self.idle_turns < self.bound.turns and elapsed < 2 * window):
             return {"verdict": "none"}
-        if self.reports >= self.bound.boundaries:
+        if self.bound.ends and self.reports >= self.bound.boundaries:
             return {"verdict": "plateau", "facts": self.facts(now)}
         self.reports += 1
         facts = self.facts(now)
@@ -216,4 +261,4 @@ class IdleTracker:
         return {"verdict": "idle", "facts": facts}
 
 
-__all__ = ["IdleTracker", "STATE_FILE", "progress_marks"]
+__all__ = ["BACKOFF_CAP_S", "IdleTracker", "STATE_FILE", "progress_marks"]

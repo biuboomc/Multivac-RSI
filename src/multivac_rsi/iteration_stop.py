@@ -172,6 +172,10 @@ def same_budget(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None)
     return normal(left) == normal(right)
 
 
+#: What a spent idle bound does, tightest first: ``end`` stops sooner.
+ON_EXHAUSTED = ("end", "escalate")
+
+
 @dataclass(frozen=True)
 class IdleBound:
     """When a session that has stopped making progress is reported, and when it ends.
@@ -184,32 +188,59 @@ class IdleBound:
     and nothing running make the session *idle*: in a layer stack the layer
     above is woken with that fact (``multivac_rsi.idle_boundary``). After
     ``boundaries`` such reports with no submit or finished evaluation following
-    them, the session ends with stop ``plateau`` and goes through the normal
-    finalization: the gate's best scored attempt, the final protocol, held-out.
-    Nothing is idle before the first accepted submit.
+    them, what happens is ``on_exhausted``:
+
+    * ``escalate`` (the default): the run never ends from idleness. The user's
+      decision of 2026-11-29 was that a plateau must not end a run -- someone
+      has to make the Agent keep trying, or try another way. Every report wakes
+      the layer above, which must hand down a change or a ``continue`` message;
+      a layer that does neither passes the report up, and at the top the
+      platform sends its own message. Each report without progress doubles the
+      ``seconds`` the next one needs, up to four hours.
+    * ``end``: the session ends with stop ``plateau`` and goes through the normal
+      finalization: the gate's best scored attempt, the final protocol,
+      held-out. Opt-in, and tighter than ``escalate``.
+
+    ``turns`` counts *observations* -- the Agent's gate calls and its turn ends
+    -- because one DSH turn can hold a whole session (smoke
+    tasr26idlesmoke-20261129n-handdown polled 150 times inside one turn). At
+    the gate's long poll an idle Agent makes about one a minute and a half, so
+    ``seconds`` is what binds. Nothing is idle before the first accepted submit.
     """
 
     turns: int = 5
     seconds: int = 1800
     boundaries: int = 2
+    on_exhausted: str = "escalate"
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "IdleBound":
         if not isinstance(raw, Mapping):
             raise ValueError("iteration_stop.idle must be an object with turns, seconds and boundaries")
-        unknown = sorted(set(raw) - {"turns", "seconds", "boundaries"})
+        unknown = sorted(set(raw) - {"turns", "seconds", "boundaries", "on_exhausted"})
         if unknown:
-            raise ValueError("iteration_stop.idle reads turns, seconds and boundaries, not " + ", ".join(unknown))
-        values = {}
+            raise ValueError("iteration_stop.idle reads turns, seconds, boundaries and on_exhausted, not "
+                             + ", ".join(unknown))
+        values: dict[str, Any] = {}
         for name in ("turns", "seconds", "boundaries"):
             value = raw.get(name, getattr(cls, name))
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"iteration_stop.idle.{name} must be a positive integer")
             values[name] = value
+        exhausted = raw.get("on_exhausted", cls.on_exhausted)
+        if exhausted not in ON_EXHAUSTED:
+            raise ValueError('iteration_stop.idle.on_exhausted must be "escalate" or "end"')
+        values["on_exhausted"] = exhausted
         return cls(**values)
 
-    def to_dict(self) -> dict[str, int]:
-        return {"turns": self.turns, "seconds": self.seconds, "boundaries": self.boundaries}
+    def to_dict(self) -> dict[str, Any]:
+        return {"turns": self.turns, "seconds": self.seconds, "boundaries": self.boundaries,
+                "on_exhausted": self.on_exhausted}
+
+    @property
+    def ends(self) -> bool:
+        """Whether a spent bound ends the session (``plateau``) rather than escalating."""
+        return self.on_exhausted == "end"
 
 
 #: The idle bound a ``score`` policy with no target gets when it names none.
@@ -327,12 +358,15 @@ class IterationStop:
         """
         if self.threshold is None:
             bound = self.idle_bound() or DEFAULT_IDLE
-            return ("there is no target: research continues while you submit improving candidates, and "
-                    "waiting for an operator is not an end state. A session that submits nothing for "
-                    f"{bound.turns} turns and {bound.seconds // 60} minutes, with no evaluation or job of yours "
-                    "running, is reported to the layer above; after "
-                    f"{bound.boundaries} such reports with no new submission it ends as 'plateau', and your "
-                    "best-scored candidate is measured")
+            start = ("there is no target: research continues while you submit improving candidates, and "
+                     "waiting for an operator is not an end state. A session that submits nothing for "
+                     f"{bound.seconds // 60} minutes, with no evaluation or job of yours running, is reported "
+                     "to the layer above")
+            if bound.ends:
+                return (start + f"; after {bound.boundaries} such reports with no new submission it ends as "
+                        "'plateau', and your best-scored candidate is measured")
+            return (start + ", which will send you a message: a change of approach or a direction to continue. "
+                    "The run does not end because you stopped; after such a message make a new attempt")
         return f"a candidate's primary metric reaches {self.threshold:g}"
 
     def reached(self, score: Any, *, minimize: bool = False) -> bool:
