@@ -112,14 +112,14 @@ ACTIVATION_GROUP = "multivac_rsi.layer_activations"
 #: ``available``, because the lower cycle executes in another process.
 CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
 
-#: The per-layer settings a declaration carries in its boundary operation's
-#: ``options``. A layer's own algorithm settings and nothing else: the stack's
-#: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
 #: How long past one activation of the layer above an escalated idle report waits for it.
 ESCALATION_MARGIN_S = 600.0
 #: What :meth:`LayerCoordinator._escalate_idle` returns when the run below moved on by itself.
 _MOOT = object()
 
+#: The per-layer settings a declaration carries in its boundary operation's
+#: ``options``. A layer's own algorithm settings and nothing else: the stack's
+#: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
                   "lower_object", "upper_write_gap", "see_upper", "configure_upper")
 
@@ -1453,8 +1453,12 @@ class LayerCoordinator:
                 return None
             if time.monotonic() > deadline:
                 # A layer above that never answers must not hold the run below
-                # for ever: the top's answer is given instead.
-                self.link.withdraw_idle(upper_seq)
+                # for ever: the top's answer is given instead -- unless its
+                # release landed between the last wait and this withdraw.
+                if not self.link.withdraw_idle(upper_seq):
+                    released = self.link.wait_release(int(boundary.get("round") or 0), 0, seq=upper_seq)
+                    if released is not None and released.get("released_by") != "withdrawn":
+                        break
                 self.host.trajectory_journal().append("layer_idle_escalation_timed_out", index=self.index,
                                                       seq=seq, upper_seq=upper_seq)
                 return None

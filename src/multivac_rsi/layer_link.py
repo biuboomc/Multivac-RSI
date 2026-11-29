@@ -1047,6 +1047,9 @@ class BaseLayerAction:
             if status is None or status.get("finish_requested") or status.get("selected_attempt_id"):
                 return None
             verdict = tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker(), counts=counts)
+            if verdict["verdict"] != "plateau":
+                # Progress after a plateau starts it over: the next one is journaled again.
+                self._plateau_journaled = False
             if verdict["verdict"] == "plateau":
                 if not self._plateau_journaled:
                     # Once: under ``end`` every clock tick and gate call after
