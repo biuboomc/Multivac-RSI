@@ -70,6 +70,13 @@ class ServedSlots:
     served-harness-evaluation design). This is the same limit, on this run's
     side, at the holder's own number: one per served run, shared by everything
     this run sends there (``driver_transport.configured_model_client``).
+
+    It is not a share of the holder's limit. The holder's own requests are
+    limited by its binding, each served run's by its own slots, each at the
+    full ``max_concurrent_requests``; so the server can see N from the holder
+    plus N from every served run at once (2N with one served lower run). A
+    smoke pre-registers its peak against that, and the ``served_driver_limited``
+    row says it (``counts: this_run``).
     """
 
     def __init__(self, limit, queue_wait_s, journal=None):
@@ -169,6 +176,17 @@ def listed_models(body: bytes) -> list:
         return []
 
 
+class ServedModelMismatch(ValueError):
+    """The served endpoint answers and lists models, and not the one this run was offered.
+
+    Not an outage: a holder may not reload while a run is served
+    (:func:`refuse_reload_while_serving`), so asking again finds the same
+    listing. A ``ValueError`` like every refusal :func:`reach_endpoint` makes,
+    so a launch still stops on it; a harness evaluation records it under its
+    own failure code instead of as a service that is down.
+    """
+
+
 def reach_endpoint(driver, timeout_s: float = 30.0, *, expect_model: str | None = None) -> None:
     """Dial a served endpoint once, so a dead or changed one stops a launch.
 
@@ -215,7 +233,7 @@ def reach_endpoint(driver, timeout_s: float = 30.0, *, expect_model: str | None 
     # off silently, and nothing pins that coupling.
     listed = listed_models(body) if expect_model else []
     if listed and expect_model not in listed:
-        raise ValueError("the model service held for this run by a layer above it answers, but no longer"
+        raise ServedModelMismatch("the model service held for this run by a layer above it answers, but no longer"
                          " lists the model it was offered as (%s): the reading relayed with the offer is"
                          " stale, and nothing below the holder can re-measure it" % expect_model)
 
@@ -258,7 +276,7 @@ def attach_served_driver(host, served: Mapping, spec, *, reach=reach_endpoint):
     host._served_driver = {"served": dict(evidence), "holder": dict(served.get("holder") or {}),
                            "slots": slots}
     host.trajectory_journal().append("served_driver_limited", lease_id=str(evidence.get("lease_id")),
-                                     max_concurrent_requests=slots.limit,
+                                     max_concurrent_requests=slots.limit, counts="this_run",
                                      request_queue_wait_s=slots.queue_wait_s)
     path = host.run_dir / SERVED_RECORD
     with path.open("x", encoding="utf-8") as output:
@@ -321,6 +339,8 @@ def evaluation_driver(host, name, *, reach=reach_endpoint):
         try:
             reach(managed.driver,
                   expect_model=served["served"].get("served_model_name") or managed.driver.model)
+        except ServedModelMismatch:
+            raise
         except ValueError as error:
             raise ManagedDriverUnavailable(str(error)) from None
     else:

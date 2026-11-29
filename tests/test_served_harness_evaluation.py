@@ -36,7 +36,8 @@ from multivac_rsi.driver_services.contract import SERVICE_BINDING
 from multivac_rsi.run_config import RunConfig
 from multivac_rsi_evals_rsibench.rsibench_gpqa_harness import GpqaHarnessScorer
 from multivac_rsi_evals_solvers.plan_harness import PlanHarnessEvaluation
-from multivac_rsi_evals_solvers.plan_harness_backend import PlanHarnessScorer
+from multivac_rsi_evals_solvers.plan_harness_backend import (SERVED_MODEL_MISMATCH, DriverAdmissionRefused,
+                                                             PlanHarnessScorer)
 from test_pka_layer2_clocks import CONFIGS, _lower_as_started, site_patch
 
 SMOKE_08 = CONFIGS / "smoke_08_pka_layer2_qwen27b_dsh.json"
@@ -218,8 +219,10 @@ def test_a_holder_now_serving_another_model_fails_the_evaluation(tmp_path):
     with _holder_endpoint("something-else") as moved:
         host._managed_driver_spec = replace(
             host._managed_driver_spec, driver=replace(host._managed_driver_spec.driver, base_url=moved))
-        with pytest.raises(BackendError, match="no longer lists"):
+        with pytest.raises(BackendError, match="no longer lists") as caught:
             _plan_scorer(host, service)._driver_spec()
+        # Not an outage: the holder may not reload while serving, so asking again finds the same.
+        assert isinstance(caught.value, DriverAdmissionRefused) and caught.value.code == SERVED_MODEL_MISMATCH
 
 
 def test_a_served_transport_without_a_meter_is_still_refused(tmp_path):
@@ -295,6 +298,8 @@ def test_a_served_run_is_held_to_the_holders_own_request_limit(tmp_path):
     slots = host._served_driver["slots"]
     assert slots.limit == declared["max_concurrent_requests"] > 1
     [limited] = [fields for event, fields in host.trajectory_journal().events if event == "served_driver_limited"]
+    # This run's requests only: the holder's own are limited apart, at the same number.
+    assert limited["counts"] == "this_run"
     assert limited["max_concurrent_requests"] == slots.limit and limited["lease_id"] == "lease-holder"
     # Every client this run builds for the served endpoint takes a slot; another endpoint does not.
     assert managed_driver.served_slots(host, bound.driver) is slots

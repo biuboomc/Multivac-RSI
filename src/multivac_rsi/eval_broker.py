@@ -1453,6 +1453,13 @@ class EvalBroker:
             known = seen | set(handles) | set(candidates) | set(retired) | written_off_ids
             if evaluation_root.exists() and any(path.is_dir() and path.name not in known for path in evaluation_root.iterdir()):
                 raise ValueError("evaluation directory has no saved attempt identity")
+            failures = raw.get("reference_failures") or {}
+            stopped = raw.get("research_stopped")
+            if (not isinstance(failures, dict) or any(rid not in references or not isinstance(tally, dict)
+                                                      for rid, tally in failures.items())
+                    or (stopped is not None and (not isinstance(stopped, dict)
+                                                 or stopped.get("stop") != REFERENCE_FAILED_STOP))):
+                raise ValueError("invalid reference failure count")
             # Validate primitive state before changing counters or reattaching a
             # backend. Corruption must never silently become a fresh session.
             self._started_at_wall = float(started)
@@ -1468,13 +1475,6 @@ class EvalBroker:
             self._reference_candidates = references
             self._reference_attempts = reference_attempts
             self._retired_reference_attempts = set(retired)
-            failures = raw.get("reference_failures") or {}
-            stopped = raw.get("research_stopped")
-            if (not isinstance(failures, dict) or any(rid not in references or not isinstance(tally, dict)
-                                                      for rid, tally in failures.items())
-                    or (stopped is not None and (not isinstance(stopped, dict)
-                                                 or stopped.get("stop") != REFERENCE_FAILED_STOP))):
-                raise ValueError("invalid reference failure count")
             self._reference_failures = {rid: dict(tally) for rid, tally in failures.items()}
             self._research_stopped = dict(stopped) if stopped else None
             outcomes = raw.get("submission_outcomes")
@@ -1630,7 +1630,12 @@ class EvalBroker:
                 if retry_failed and status["status"] == "failed":
                     refused = self._count_reference_failure(rid, previous)
                     if refused:
-                        raise EvalBrokerError(*refused)
+                        reason, code, retry_after_s = refused
+                        error = EvalBrokerError(reason, code)
+                        # How long until the spacing admits it (None: it never will);
+                        # what a Host-side retry loop waits on, never the text.
+                        error.retry_after_s = retry_after_s
+                        raise error
                 if not retry_failed or status["status"] not in {"failed", "cancelled"}:
                     response = {**status, "accepted": True, "reference_id": rid}
                     if (status["status"] in {"failed", "cancelled"} and self._research_stopped is not None
@@ -1670,8 +1675,8 @@ class EvalBroker:
             return {"attempt_id": aid, "accepted": True, "reference_id": rid,
                     "status": self.attempt_status({"attempt_id": aid})["status"], "evaluation_handle": handle.agent_projection()}
 
-    def _count_reference_failure(self, reference_id: str, attempt_id: str) -> tuple[str, str] | None:
-        """Count one failed reference evaluation; ``(refusal, code)`` when a retry may not go ahead now.
+    def _count_reference_failure(self, reference_id: str, attempt_id: str) -> tuple[str, str, float | None] | None:
+        """Count one failed reference evaluation; ``(refusal, code, retry_after_s)`` when a retry may not go ahead now.
 
         Called when ``retry_failed`` asks for the reference again, with the
         attempt that failed. The key is the failure's class -- its kind, whether
@@ -1710,13 +1715,13 @@ class EvalBroker:
                                    failures=count, failure=key[0], code=key[2], attempt_id=attempt_id)
             self._persist_state()
         if self._research_stopped is not None and self._research_stopped.get("reference_id") == reference_id:
-            return self._research_stopped_reason(), "budget"
+            return self._research_stopped_reason(), "budget", None
         spacing = REFERENCE_RETRY_SPACING_S[min(count, len(REFERENCE_RETRY_SPACING_S)) - 1]
         if now < failed_at + spacing:
             at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failed_at + spacing))
             return (f"the {reference_id} reference evaluation failed {count} time(s) in a row the same way; "
                     f"wait until {at} ({int(spacing)} s after the last failure) before requesting it again "
-                    f"with retry_failed", "policy")
+                    f"with retry_failed", "policy", failed_at + spacing - now)
         return None
 
     def _research_stopped_reason(self) -> str:

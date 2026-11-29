@@ -90,9 +90,16 @@ class DriverAdmissionRefused(BackendError):
     reference retries were this refusal, reported as retryable infrastructure.
     """
 
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code or DRIVER_ADMISSION_REFUSED
+
 
 #: The failure code a ``DriverAdmissionRefused`` evaluation is recorded under.
 DRIVER_ADMISSION_REFUSED = "driver_admission_refused"
+#: ... and the one when the endpoint a layer above serves lists another model
+#: (``managed_driver.ServedModelMismatch``): just as deterministic, its own class.
+SERVED_MODEL_MISMATCH = "served_model_mismatch"
 
 
 class PlanHarnessError(ValueError):
@@ -308,6 +315,8 @@ class PlanHarnessScorer:
         from multivac_rsi import managed_driver
         try:
             return managed_driver.evaluation_driver(self.host, self.session["service"])
+        except managed_driver.ServedModelMismatch as error:
+            raise DriverAdmissionRefused(str(error), SERVED_MODEL_MISMATCH) from None
         except ValueError as error:
             raise DriverAdmissionRefused(str(error)) from None
         except managed_driver.ManagedDriverUnavailable as error:
@@ -644,7 +653,7 @@ class PlanHarnessAdapter:
             raw = dict(self.scorer(Path(candidate), split=target["split"], run_dir=run_dir))
         except DriverAdmissionRefused as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=False,
-                                           code=DRIVER_ADMISSION_REFUSED) from error
+                                           code=error.code) from error
         except BackendError as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=True) from error
         metrics = raw.get("metrics")

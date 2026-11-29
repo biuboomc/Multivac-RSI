@@ -167,10 +167,12 @@ def test_an_early_retry_is_told_when_and_is_not_counted(tmp_path):
     broker, _, clock = session(tmp_path, backend)
     try:
         broker.submit_reference({"reference_id": "base"})
+        failed_at = clock.now
         for _ in range(10):
             with pytest.raises(EvalBrokerError, match="wait until") as caught:
                 retry(broker)
             assert caught.value.code == "policy"
+            assert caught.value.retry_after_s == pytest.approx(failed_at + REFERENCE_RETRY_SPACING_S[0] - clock.now)
             clock.now += 5
         assert backend.evaluations == 1
         assert broker._reference_failures["base"]["count"] == 1, "refusals for coming early are not failures"
@@ -348,3 +350,64 @@ def test_the_scorer_names_a_missing_binding_a_refusal_at_admission(tmp_path):
     scorer.session = {"service": "configured-driver"}
     with pytest.raises(DriverAdmissionRefused):
         scorer._managed_transport()
+
+
+
+# -- the Host's own baseline retries wait the spacing out --------------------------------------------
+
+def _baseline_setup(broker, clock, wall_s):
+    from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+    setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+    setup.broker, setup.baseline_before_agent = broker, True
+    setup.reference_paths = {"base": broker.workroot / "candidate.txt"}
+    setup.slept = []
+
+    def sleep(seconds):
+        setup.slept.append(seconds)
+        clock.now += seconds
+    setup._sleep = sleep
+    package = SimpleNamespace(host=SimpleNamespace(run_intent=SimpleNamespace(
+        evaluation={"baseline": {"reference_id": "base"}})))
+    host = SimpleNamespace(budget=SimpleNamespace(remaining=lambda: SimpleNamespace(wall_s=wall_s)),
+                           trajectory_journal=lambda: _Rows())
+    return setup, package, host
+
+
+class _Rows:
+    def append(self, *args, **kwargs):
+        pass
+
+
+def test_a_failing_baseline_uses_its_retries_with_the_spacing_waited_out(tmp_path):
+    """Before spacing this loop retried at once; with it, the first retry was refused and the run ended."""
+    from multivac_rsi.task_setups.configured import BASELINE_RETRIES
+    backend = FailingBackend(TRANSIENT)
+    broker, _, clock = session(tmp_path, backend)
+    try:
+        setup, package, host = _baseline_setup(broker, clock, wall_s=86400)
+        with pytest.raises(ValueError, match="did not complete before the Agent started"):
+            setup.before_agent(host, package)
+        assert backend.evaluations == 1 + BASELINE_RETRIES
+        assert setup.slept == [pytest.approx(60.0), pytest.approx(120.0)]
+    finally:
+        broker.close()
+
+
+def test_a_baseline_retry_the_wall_budget_cannot_wait_for_ends_the_run(tmp_path):
+    broker, _, clock = session(tmp_path, FailingBackend(TRANSIENT))
+    try:
+        setup, package, host = _baseline_setup(broker, clock, wall_s=30)
+        with pytest.raises(ValueError, match="wall budget ends before the baseline"):
+            setup.before_agent(host, package)
+        assert setup.slept == []
+    finally:
+        broker.close()
+
+
+def test_a_served_model_mismatch_fails_not_retryable_under_its_own_code(tmp_path):
+    from multivac_rsi_evals_solvers.plan_harness_backend import SERVED_MODEL_MISMATCH, DriverAdmissionRefused
+    with pytest.raises(EvaluationExecutionError) as caught:
+        _adapter(DriverAdmissionRefused("lists another model", SERVED_MODEL_MISMATCH)).score(
+            tmp_path / "c", {"split": "s"}, run_dir=tmp_path)
+    failure = classify_failure(caught.value)
+    assert (failure.kind, failure.retryable, failure.code) == ("infrastructure", False, SERVED_MODEL_MISMATCH)

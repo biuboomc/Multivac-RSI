@@ -173,6 +173,7 @@ import re
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
+import time
 
 from multivac_rsi.config_snapshot import thaw_json
 from multivac_rsi.plugin_reference import needs_package_root
@@ -1844,7 +1845,7 @@ class ConfiguredTaskSetup:
         if reference_id not in self.reference_paths:
             raise ValueError("baseline_before_agent requires a bound baseline reference")
         for attempt in range(1 + BASELINE_RETRIES):
-            status = self.broker.submit_reference({"reference_id": reference_id, "retry_failed": attempt > 0})
+            status = self._request_baseline(host, reference_id, attempt > 0)
             while status["status"] not in {"completed", "failed", "cancelled"}:
                 if host.budget.remaining().wall_s <= 0:
                     raise ValueError("run wall budget ended during the baseline evaluation")
@@ -1854,6 +1855,28 @@ class ConfiguredTaskSetup:
             if status["status"] == "completed":
                 return
         raise ValueError("the configured baseline evaluation did not complete before the Agent started")
+
+    def _request_baseline(self, host, reference_id, retry):
+        """Ask for the baseline; a retry the broker's spacing refuses is waited out, inside the wall budget.
+
+        The broker spaces every retry of a failed reference
+        (``eval_broker.REFERENCE_RETRY_SPACING_S``) and says how long in
+        ``retry_after_s``. This loop retried at once before there was spacing;
+        without the wait its first retry is refused and the run ends before
+        the Agent starts, with retries left.
+        """
+        from multivac_rsi.eval_broker import EvalBrokerError
+        sleep = getattr(self, "_sleep", None) or time.sleep
+        while True:
+            try:
+                return self.broker.submit_reference({"reference_id": reference_id, "retry_failed": retry})
+            except EvalBrokerError as error:
+                wait = getattr(error, "retry_after_s", None)
+                if wait is None:
+                    raise
+                if host.budget.remaining().wall_s <= wait:
+                    raise ValueError("run wall budget ends before the baseline evaluation may be retried") from error
+                sleep(max(0.0, wait))
 
     def node_evidence(self):
         """Completed references a run node can carry; None if the evaluation cannot adopt them."""
