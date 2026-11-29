@@ -512,3 +512,78 @@ def test_a_submit_during_the_review_answers_the_report_and_nothing_climbs(tmp_pa
         assert "layer_idle_unanswered" not in events and "idle_unanswered_at_top" not in events
     finally:
         coordinator.close()
+
+
+# ----------------------------------------------- review of 01fb385b, 1 to 4
+def test_a_submit_while_the_layer_above_is_asked_frees_the_middle_layer(tmp_path, monkeypatch):
+    """1: L1 stops waiting on L2 as soon as L0 moves on, and takes its own question back."""
+    _clock, broker, base, lower, host, coordinator, held = _stack(tmp_path, monkeypatch, upper_link=True)
+    coordinator.l2.silent = True
+    coordinator.escalation_poll_s = 0.05
+    try:
+        coordinator.pass_("nothing to change")
+        deadline = _real_time.monotonic() + 5
+        while (host.layer_link.boundary or {}).get("kind") != "idle" and _real_time.monotonic() < deadline:
+            _real_time.sleep(0.01)
+        broker.submitted = 2
+        lower.after_eval("eval.submit_attempt", {"ok": True, "result": {}})
+        while coordinator.handled_seq != held["seq"] and _real_time.monotonic() < deadline:
+            _real_time.sleep(0.01)
+        assert coordinator.handled_seq == held["seq"], "free before any bound ran out"
+        assert host.layer_link.boundary["released_by"] == "withdrawn"
+        events = [event for event, _ in host.journal.events]
+        assert "idle_answer_moot" in events and "idle_unanswered_at_top" not in events
+    finally:
+        coordinator.l2.stop.set()
+        coordinator.close()
+
+
+def test_the_wait_on_the_layer_above_is_one_activation_and_a_margin(tmp_path, monkeypatch):
+    """1: not 3 x 21600 s; and 2: the question nobody answered is taken back."""
+    import multivac_rsi.loop_operations.layer as layer
+    from multivac_rsi.layer_link import PLATFORM_CONTINUE
+    monkeypatch.setattr(layer, "ESCALATION_MARGIN_S", 0.3)
+    _clock, _broker, base, lower, host, coordinator, held = _stack(tmp_path, monkeypatch, upper_link=True)
+    coordinator.l2.silent = True
+    coordinator.escalation_poll_s = 0.05
+    coordinator.activation_timeout_s = 0.3
+    try:
+        coordinator.pass_("nothing to change")
+        assert PLATFORM_CONTINUE in _released(lower, held)
+        boundary = host.layer_link.boundary
+        assert boundary["kind"] == "idle" and boundary["released_by"] == "withdrawn"
+        assert host.layer_link.release(boundary["round"], "late", seq=boundary["seq"])["already"] == "withdrawn"
+        assert host.layer_link.open_idle_boundary({"next": True}) is not None, "nothing stale left held"
+    finally:
+        coordinator.l2.stop.set()
+        coordinator.close()
+
+
+def test_a_plateau_is_journaled_once(tmp_path, monkeypatch):
+    """3: under end, every clock tick and gate call after it says plateau again."""
+    clock, broker, host, link, action = _base(tmp_path, monkeypatch, broker=_StatusBroker(stop={
+        **NO_TARGET, "idle": {"turns": 1, "seconds": 60, "boundaries": 1, "on_exhausted": "end"}}))
+    clock.now += 200
+    first = action._idle(None)
+    link.release(10, None, seq=first["seq"])
+    for _ in range(5):
+        clock.now += 200
+        assert action._idle(None)["end"] == "plateau"
+    assert [event for event, _ in host.journal.events].count("idle_plateau") == 1
+
+
+def test_a_reference_under_way_is_waiting_not_idle():
+    """4: submission_counts skips references, so idle_marks lists them as under way."""
+    import threading as _threading
+    from types import SimpleNamespace
+    from multivac_rsi.eval_broker import EvalBroker
+    from multivac_rsi.idle_boundary import progress_marks
+    broker = SimpleNamespace(
+        _evaluation_result_lock=_threading.Lock(), _history=[1],
+        _pending_evaluations={"ref-1": {"reference_id": "baseline", "finalized": False},
+                              "att-1": {"finalized": True}},
+        submission_counts=lambda: {"submitted": 1, "completed": 1, "running": 0, "failed": 0, "refused": 0},
+        selected_attempt_id=None, finish_request=lambda: None)
+    assert progress_marks(EvalBroker.idle_marks(broker))["running"] == 1
+    broker._pending_evaluations["ref-1"]["finalized"] = True
+    assert progress_marks(EvalBroker.idle_marks(broker))["running"] == 0

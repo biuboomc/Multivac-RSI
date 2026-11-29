@@ -601,12 +601,34 @@ class LayerLink:
                                               seq=boundary["seq"], kind="idle", released_by="progress")
         return True
 
+    def withdraw_idle(self, seq: int) -> bool:
+        """This run takes back idle boundary ``seq`` it opened and nobody answered.
+
+        Left held, it would block every later boundary of this run
+        (:meth:`open_idle_boundary` returns None while one is held, and
+        :meth:`open_boundary` hands it back instead of the next round). A
+        release from above that comes after is answered as already done.
+        """
+        with self._cond:
+            boundary = self.boundary
+            if (boundary is None or boundary.get("kind") != "idle" or boundary["state"] != "held"
+                    or boundary.get("seq") != seq):
+                return False
+            self.boundary = {**boundary, "state": "released", "released_at": _now(),
+                             "released_by": "withdrawn", "notice": "", "harness": None,
+                             "loop": None, "observation": None}
+            self.released_seq = max(self.released_seq, seq)
+            self._cond.notify_all()
+        self.host.trajectory_journal().append("layer_boundary_released", round=boundary["round"],
+                                              seq=seq, kind="idle", released_by="withdrawn")
+        return True
+
     # -- the layer above
     def release(self, round_: int, notice: str | None, seq: int | None = None) -> dict:
         with self._cond:
             boundary = self.boundary
             if (seq and boundary is not None and boundary.get("seq") == seq and boundary["state"] == "released"
-                    and boundary.get("released_by") in {"operator_finish", "progress"}):
+                    and boundary.get("released_by") in {"operator_finish", "progress", "withdrawn"}):
                 # The operator's finish, or the Agent's own submit, released it
                 # first; nothing is lost by saying so, and a message written for
                 # an Agent that has already moved on is moot.
@@ -896,6 +918,7 @@ class BaseLayerAction:
         #: When an evaluation's state was last refreshed through the backend:
         #: by the Agent's own status calls, or by the clock (review of rev 6.1, A).
         self._last_refresh = time.monotonic()
+        self._plateau_journaled = False
         link.on_idle_release = self._keep_message
         link.since_best_source = self._since_best
 
@@ -1025,7 +1048,11 @@ class BaseLayerAction:
                 return None
             verdict = tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker(), counts=counts)
             if verdict["verdict"] == "plateau":
-                self.host.trajectory_journal().append("idle_plateau", **verdict["facts"])
+                if not self._plateau_journaled:
+                    # Once: under ``end`` every clock tick and gate call after
+                    # it says plateau again until the turn ends the session.
+                    self._plateau_journaled = True
+                    self.host.trajectory_journal().append("idle_plateau", **verdict["facts"])
                 return {"hold": False, "end": "plateau", "idle": verdict["facts"]}
             if verdict["verdict"] != "idle":
                 return None

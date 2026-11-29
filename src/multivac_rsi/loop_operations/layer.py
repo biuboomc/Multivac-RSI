@@ -115,6 +115,11 @@ CARRIED: tuple[str, ...] = ("lower_rounds", "lower_result")
 #: The per-layer settings a declaration carries in its boundary operation's
 #: ``options``. A layer's own algorithm settings and nothing else: the stack's
 #: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
+#: How long past one activation of the layer above an escalated idle report waits for it.
+ESCALATION_MARGIN_S = 600.0
+#: What :meth:`LayerCoordinator._escalate_idle` returns when the run below moved on by itself.
+_MOOT = object()
+
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
                   "lower_object", "upper_write_gap", "see_upper", "configure_upper")
 
@@ -1390,6 +1395,9 @@ class LayerCoordinator:
         self.host.trajectory_journal().append("layer_idle_unanswered", index=self.index, seq=seq,
                                               decision=kind)
         above = self._escalate_idle(seq, kind, note)
+        if above is _MOOT:
+            self.host.trajectory_journal().append("idle_answer_moot", index=self.index, seq=seq)
+            return None
         if above is not None:
             return above
         self.host.trajectory_journal().append("idle_unanswered_at_top", index=self.index, seq=seq,
@@ -1424,19 +1432,31 @@ class LayerCoordinator:
             return None
         self.host.trajectory_journal().append("layer_idle_escalated", index=self.index, seq=seq,
                                               upper_seq=boundary["seq"])
-        deadline = time.monotonic() + (getattr(self, "escalation_wait_s", None) or 3 * self.activation_timeout_s)
+        # One activation of the layer above, and a margin: it answers in one,
+        # or not at all (review of 01fb385b: 3 x 21600 s held the run below
+        # longer than the stall this design is for).
+        deadline = time.monotonic() + (getattr(self, "escalation_wait_s", None)
+                                        or self.activation_timeout_s + ESCALATION_MARGIN_S)
+        upper_seq = int(boundary["seq"])
         while True:
-            left = max(0.05, min(30.0, deadline - time.monotonic()))
-            released = self.link.wait_release(int(boundary.get("round") or 0), left, seq=int(boundary["seq"]))
+            left = max(0.05, min(getattr(self, "escalation_poll_s", 15.0), deadline - time.monotonic()))
+            released = self.link.wait_release(int(boundary.get("round") or 0), left, seq=upper_seq)
             if released is not None:
                 break
+            if self._lower_moved_on(seq):
+                # The run below submitted: nothing to answer, and this thread
+                # must be free for its next round boundary.
+                self.link.withdraw_idle(upper_seq)
+                return _MOOT
             if self._stop.is_set() or not self._lower_running():
+                self.link.withdraw_idle(upper_seq)
                 return None
             if time.monotonic() > deadline:
                 # A layer above that never answers must not hold the run below
                 # for ever: the top's answer is given instead.
+                self.link.withdraw_idle(upper_seq)
                 self.host.trajectory_journal().append("layer_idle_escalation_timed_out", index=self.index,
-                                                      seq=seq, upper_seq=boundary["seq"])
+                                                      seq=seq, upper_seq=upper_seq)
                 return None
         if released.get("harness"):
             self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **released["harness"]})

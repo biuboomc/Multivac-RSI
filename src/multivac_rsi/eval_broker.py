@@ -3656,9 +3656,15 @@ class EvalBroker:
         evaluation until the next refresh: that delays an idle report, it never
         makes one early.
         """
+        # A reference evaluation is not a submission (``submission_counts``
+        # skips it), but an Agent waiting on one is waiting, not idle.
+        with self._evaluation_result_lock:
+            references = [{"attempt_id": aid, "status": "running", "terminal": False}
+                          for aid, entry in self._pending_evaluations.items()
+                          if entry.get("reference_id") and not entry.get("finalized")]
         return {"completed_attempts": len(self._history), "submissions": self.submission_counts(),
                 "selected_attempt_id": self.selected_attempt_id,
-                "finish_requested": self.finish_request() is not None, "evaluations": []}
+                "finish_requested": self.finish_request() is not None, "evaluations": references}
 
     def rounds_since_best(self) -> dict[str, object] | None:
         """How many scored attempts have completed since the best one, by the gate's own designation rule.
