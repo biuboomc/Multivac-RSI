@@ -601,3 +601,15 @@ def test_the_runners_probe_is_not_the_agents_call(tmp_path, monkeypatch):
     probe = gate.handle({"op": "eval.status", "timeout_s": 30.0, PROBE_FIELD: True})
     assert _real_time.monotonic() - started < 1.0 and "message_from_layer_above" not in probe["result"]
     assert "swap the cost model" in gate.handle({"op": "eval.status"})["result"]["message_from_layer_above"]
+
+
+def test_the_probe_mark_on_a_submit_is_ignored(tmp_path, monkeypatch):
+    """Review of b68d5cf1: the Agent shares the gate; a marked submit still answers the idle report."""
+    from multivac_rsi.agent_gate import PROBE_FIELD
+    clock, broker, _host, link, action = _base(tmp_path, monkeypatch)
+    clock.now += 4000
+    action._idle(None)
+    broker.submit_attempt = lambda req, requester=None: (setattr(broker, "submitted", 11), {"accepted": True})[1]
+    assert _gate(action, broker).handle({"op": "eval.submit_attempt", "attempt_id": "att-new",
+                                         PROBE_FIELD: True})["ok"]
+    assert link.boundary["released_by"] == "progress"
