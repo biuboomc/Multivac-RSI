@@ -266,10 +266,19 @@ def test_the_ceilings_rest_on_one_evaluation_at_a_time(name):
 
 
 def test_a_shared_service_is_not_the_default():
-    """The operator asked for an option, so the other stacks must not have it."""
+    """The operator asked for an option, so the other stacks must not have it.
+
+    The universe is every configuration, so the rows that opted in elsewhere
+    are named here too, from the file that pins them: the pKa harness arm (#8,
+    ``test_pka_layer2_clocks.SHARED_DRIVER_ROWS``), which shares since
+    ``pkasmoke08-20261128b`` lost its idle upper card. The carve tables above
+    are OSWorld's and stay that way.
+    """
+    from test_pka_layer2_clocks import SHARED_DRIVER_ROWS
     asking = []
     for path in sorted(CONFIGS.glob("*.json")):
         service = json.loads(path.read_text(encoding="utf-8")).get("driver_service") or {}
         if service.get("shared_with_lower_layers"):
             asking.append(path.name)
-    assert asking == sorted(SHARING), "sharing is opt-in; these are the configurations that opted in"
+    assert asking == sorted(set(SHARING) | SHARED_DRIVER_ROWS), (
+        "sharing is opt-in; these are the configurations that opted in")
