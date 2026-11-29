@@ -30,7 +30,15 @@ against upstream's 28800 s, unchanged here.
 The run budget's `wall_s` is a ceiling (`budget_ceilings`): 518400 s (6 d), raised from
 345600 s on 2026-11-28 under the user's standing decision "排队不计时先用扩大大量的预算解决"
 (queue time does not stop the clock, so meet it with a much larger budget). 30 attempts
-measure about 92 h before any queue time; `tests/test_pka_layer2_clocks.py` pins the number.
+measure about 92 h before any queue time on the harness arm (`pkasmoke08-20261123zb`, about
+2.3 h per attempt). A weights-arm attempt also trains, so for the weights arm 92 h is a floor,
+not an estimate. `tests/test_pka_layer2_clocks.py` pins the number.
+
+`gpu_s` is a ceiling too: 709200 s, raised from 540000 s on 2026-11-29; the user's word,
+verbatim: "调高". A weights lower run holds its serving card for up to its 514800 s wall and
+trains on top of that, and a lease is charged only when it ends, so 540000 would have been
+exceeded at release. 709200 is that serving wall plus the 194400 s the weights arm had for
+training before (540000 - 345600). The same test file pins it.
 
 `docs/AISLE_UPSTREAM_FIDELITY.md` is the honest list: what is faithful, what deviates,
 and why.

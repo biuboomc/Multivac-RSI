@@ -109,12 +109,6 @@
               },
               "agent": {
                 "timeout_s": 456300
-              },
-              "driver_service": {
-                "options": {
-                  "ttl_s": 514800,
-                  "max_concurrent_requests": 8
-                }
               }
             }
           ],
@@ -221,7 +215,8 @@
         "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
       }
-    }
+    },
+    "shared_with_lower_layers": true
   },
   "placement": {
     "charged_group": "{site:cpu_charged_group}",

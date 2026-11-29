@@ -74,8 +74,34 @@ PKA_LAYERED_ROWS = 4
 #:
 #: It takes effect without a second file: these rows pin no ``--max-num-seqs``,
 #: and a vLLM server started without one is not serial.
+#:
+#: On a row that shares one service between its two layers
+#: (:data:`SHARED_DRIVER_ROWS`) this one number covers both. Measured on the
+#: lower run of ``pkasmoke08-20261128b``: 541 Driver requests, at most **3**
+#: in flight at once. The upper Agent adds at most one, and only at a round
+#: boundary, where the lower run is held. 4 of 8.
 SERVICE_CONCURRENCY = 8
 PACKAGE = "aisle_pka_estimation_static"
+#: The rows whose two layers run on ONE Driver service, held by the upper run
+#: (``driver_service.shared_with_lower_layers``): the harness arm, #8.
+#:
+#: ``pkasmoke08-20261128b`` died of two services. The upper one is used only at
+#: round boundaries, so it sent no request from 18:47:52Z to 01:39:40Z (6 h
+#: 51 m) while the lower run worked; the cluster stops a card-holding pod that
+#: serves nothing for about 4 h, its rjob ended ``Stopped`` with no failure,
+#: and the first round boundary found "driver deployment is not running". One
+#: shared service is kept busy by the lower run's own traffic, and the run holds
+#: one card instead of two.
+#:
+#: The weights arm (#7) cannot share: its lower run serves the model it trains,
+#: which the upper service does not serve. Measured: ``--check-only`` on
+#: accept_07 with the key on refuses it, "declared to serve different models,
+#: in base_revision". Its exposure to the same sweep is open and is not settled
+#: here.
+SHARED_DRIVER_ROWS = frozenset({
+    "accept_08_pka_layer2_qwen27b_dsh.json",
+    "smoke_08_pka_layer2_qwen27b_dsh.json",
+})
 #: What a child still has to do once its final protocol has returned: choose
 #: the submission and write the results. Measured at 41 s on
 #: pkasmoke08-20261123zb (SIGTERM 02:07:20Z, lower control/result.json
@@ -129,6 +155,29 @@ def _finalization_calls(lower_options) -> int:
     return len(candidates) * (repeats + len(targets))
 
 
+def _shares_its_driver(raw) -> bool:
+    return (raw.get("driver_service") or {}).get("shared_with_lower_layers") is True
+
+
+def _patches(base_patch):
+    if base_patch is None:
+        return []
+    return list(base_patch) if isinstance(base_patch, list) else [base_patch]
+
+
+def _serving_options(raw, lower) -> dict:
+    """The options of the service that answers the lower Agent.
+
+    With ``driver_service.shared_with_lower_layers`` the lower run holds no
+    service of its own and is answered by the upper one, so the lower run's
+    own ``driver_service`` -- still present in its base configuration -- is
+    inert, and asserting on it would pass or fail on a service that never runs.
+    """
+    if _shares_its_driver(raw):
+        return dict((raw.get("driver_service") or {}).get("options") or {})
+    return dict((lower.get("driver_service") or {}).get("options") or {})
+
+
 def _rows():
     found = []
     for path in sorted(CONFIGS.glob("*.json")):
@@ -154,8 +203,13 @@ def _rows():
             "lower_session_s": float((lower.get("agent") or {})["timeout_s"]),
             "lower_session_lease_s": _session_lease_s(lower.get("agent")),
             "lower_wall_s": float((lower_options.get("overrides") or {})["budget"]["wall_s"]),
-            "lower_driver_ttl_s": float(
-                ((lower.get("driver_service") or {}).get("options") or {})["ttl_s"]),
+            "shared_driver": _shares_its_driver(raw),
+            "lower_base_patch_driver": [
+                "driver_service" in patch for patch in _patches(settings.get("base_patch"))],
+            "lower_subject": ((lower.get("self_iteration") or {}).get("subject")),
+            "lower_driver_ttl_s": float(_serving_options(raw, lower)["ttl_s"]),
+            "upper_gpu_s": float((options.get("overrides") or {})["budget"]["gpu_s"]),
+            "child_gpu_s": float((settings.get("budget") or {})["gpu_s"]),
             "evaluation_execution_s": float(lower_session["execution_timeout_s"]),
             "held_out_wave_s": _held_out_wave_s(lower_session),
             "finalization_calls": _finalization_calls(lower_options),
@@ -163,8 +217,7 @@ def _rows():
                 ((raw.get("driver_service") or {}).get("options") or {})
                 .get("max_concurrent_requests")),
             "lower_service_concurrency": (
-                ((lower.get("driver_service") or {}).get("options") or {})
-                .get("max_concurrent_requests")),
+                _serving_options(raw, lower).get("max_concurrent_requests")),
         })
     return found
 
@@ -332,3 +385,81 @@ def test_the_run_names_the_zero_card_pool_its_lower_run_inherits(name):
     assert placement.get("charged_group") == "{site:cpu_charged_group}", (name, placement)
     assert placement.get("namespace") == "{site:cpu_namespace}", (name, placement)
     assert (placement.get("placement_timeout_s") or {}).get("default", 0) >= 21600, (name, placement)
+
+
+#: The pKa package's ``budget.gpu_s``, a ceiling like its wall. 709200 s,
+#: raised from 540000 s on 2026-11-29; the user's word, verbatim: "调高".
+#: Why: a weights lower run (#7) holds its serving card for up to its 514800 s
+#: wall and trains on top of that, and a lease is charged only when it ends, so
+#: at release 540000 would have been exceeded after the fact. 709200 is that
+#: serving wall plus the 194400 s the weights arm had for training before the
+#: wall was raised (540000 - 345600).
+PACKAGE_GPU_CEILING_S = 709200
+#: What a formal weights row's child has for training on top of its serving card.
+TRAINING_ALLOWANCE_S = 194400
+
+
+def _package_budget():
+    spec = json.loads((ROOT / "examples/task_packages" / PACKAGE / "task_spec.json").read_text())
+    return spec
+
+
+def test_the_package_gpu_ceiling_is_the_recorded_one():
+    spec = _package_budget()
+    assert "gpu_s" in spec["extra"]["budget_ceilings"], "the package gpu_s is no longer a ceiling"
+    assert spec["budget"]["gpu_s"] == PACKAGE_GPU_CEILING_S
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_child_gpu_budget_fits_under_the_package_ceiling(row):
+    """The layer's ``budget`` is written into the child's own budget overrides
+    (``child_runs._bounded_budget``), and the package can only tighten it."""
+    assert row["child_gpu_s"] <= _package_budget()["budget"]["gpu_s"], (
+        "%s: the child is given %.0f card-seconds and its package caps gpu_s at %.0f"
+        % (row["name"], row["child_gpu_s"], _package_budget()["budget"]["gpu_s"]))
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_upper_gpu_budget_holds_its_child_and_its_own_card(row):
+    """The parent is charged the child's usage and its own service for its whole wall."""
+    assert row["upper_gpu_s"] >= row["child_gpu_s"] + row["upper_wall_s"], (
+        "%s: the run has %.0f card-seconds for a child of %.0f and its own card over a %.0f s wall"
+        % (row["name"], row["upper_gpu_s"], row["child_gpu_s"], row["upper_wall_s"]))
+
+
+@pytest.mark.parametrize(
+    "row", [r for r in ROWS if r["name"].startswith("accept_") and r["lower_subject"] == "driver_weights"],
+    ids=lambda r: r["name"])
+def test_a_formal_weights_child_can_serve_its_whole_wall_and_still_train(row):
+    """Formal rows only: the smoke sizes its own shorter training allowance."""
+    assert row["child_gpu_s"] >= row["lower_driver_ttl_s"] + TRAINING_ALLOWANCE_S, (
+        "%s: the child has %.0f card-seconds, its serving card alone may use %.0f, and training "
+        "needs %.0f more" % (row["name"], row["child_gpu_s"], row["lower_driver_ttl_s"],
+                             TRAINING_ALLOWANCE_S))
+
+
+def test_the_formal_weights_row_is_reached():
+    """A negative control: the clause above has a row to bite on."""
+    assert [r["name"] for r in ROWS
+            if r["name"].startswith("accept_") and r["lower_subject"] == "driver_weights"] == [
+        "accept_07_pka_layer2_qwen27b_dsh.json"]
+
+
+@pytest.mark.parametrize("row", ROWS, ids=IDS)
+def test_the_harness_arm_rows_share_one_driver(row):
+    """See :data:`SHARED_DRIVER_ROWS` for the run this is from."""
+    assert row["shared_driver"] is (row["name"] in SHARED_DRIVER_ROWS), (
+        "%s: shared_with_lower_layers is %r" % (row["name"], row["shared_driver"]))
+
+
+@pytest.mark.parametrize("row", [r for r in ROWS if r["shared_driver"]], ids=lambda r: r["name"])
+def test_a_shared_row_says_nothing_about_a_lower_service_that_never_runs(row):
+    """Settings for the lower run's own service would be read as in force."""
+    assert not any(row["lower_base_patch_driver"]), row["name"]
+    assert row["lower_subject"] != "driver_weights", (
+        "%s: a lower run that trains its own weights cannot be served by the upper service"
+        % row["name"])
+
+
+def test_the_shared_rows_are_reached():
+    assert {r["name"] for r in ROWS if r["shared_driver"]} == SHARED_DRIVER_ROWS
