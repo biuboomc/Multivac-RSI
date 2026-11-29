@@ -1457,7 +1457,8 @@ class LayerCoordinator:
                 # release landed between the last wait and this withdraw.
                 if not self.link.withdraw_idle(upper_seq):
                     released = self.link.wait_release(int(boundary.get("round") or 0), 0, seq=upper_seq)
-                    if released is not None and released.get("released_by") != "withdrawn":
+                    if (released is not None and int(released.get("seq") or 0) == upper_seq
+                            and released.get("released_by") != "withdrawn"):
                         break
                 self.host.trajectory_journal().append("layer_idle_escalation_timed_out", index=self.index,
                                                       seq=seq, upper_seq=upper_seq)

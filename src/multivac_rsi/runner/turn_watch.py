@@ -184,7 +184,7 @@ def gate_activity_probe(environ: Mapping[str, str] | None = None) -> Callable[[]
     watch was built is the one asked. A Gate that predates ``gate.activity``
     is asked ``eval.status`` instead, which still tells an evaluation in flight.
     """
-    from multivac_rsi.agent_gate import ACTIVITY_OP, AGENT_GATE_ENV, call_gate, gate_endpoint_from_env
+    from multivac_rsi.agent_gate import ACTIVITY_OP, AGENT_GATE_ENV, PROBE_FIELD, call_gate, gate_endpoint_from_env
     source = os.environ if environ is None else environ
     if not (source.get(AGENT_GATE_ENV) or "").strip():
         return None
@@ -194,7 +194,10 @@ def gate_activity_probe(environ: Mapping[str, str] | None = None) -> Callable[[]
         response = call_gate(endpoint, {"op": ACTIVITY_OP}, timeout_s=GATE_PROBE_TIMEOUT_S)
         if response.get("ok") and isinstance(response.get("result"), Mapping):
             return response["result"]
-        response = call_gate(endpoint, {"op": "eval.status"}, timeout_s=GATE_PROBE_TIMEOUT_S)
+        # Marked as the runner's probe: the gate neither holds it nor counts it
+        # as the Agent's call, and never hands it a message meant for the Agent.
+        response = call_gate(endpoint, {"op": "eval.status", "timeout_s": GATE_PROBE_TIMEOUT_S, PROBE_FIELD: True},
+                             timeout_s=GATE_PROBE_TIMEOUT_S)
         result = response.get("result") if response.get("ok") else None
         evaluations = result.get("evaluations") if isinstance(result, Mapping) else None
         running = [entry for entry in evaluations or () if _in_flight(entry)]

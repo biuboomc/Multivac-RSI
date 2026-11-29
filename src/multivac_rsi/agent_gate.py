@@ -233,6 +233,7 @@ class AgentGateHandler:
             # A base run in a stack observes its Agent here, not only at turn
             # ends: one DSH turn can hold a whole session (multivac_rsi.idle_boundary).
             idle = (self._layer_action if self._layer_action is not None and not self._as_host
+                    and not req.get(PROBE_FIELD)
                     and callable(getattr(self._layer_action, "after_eval", None)) else None)
             try:
                 if idle is not None:
@@ -1415,6 +1416,11 @@ def _send_json(conn: socket.socket, obj: Mapping[str, Any]) -> bool:
     except (BrokenPipeError, ConnectionResetError, OSError):
         return False
     return True
+
+
+#: Set on a request by the runner's turn-watch probe (``runner.turn_watch``):
+#: not the Agent's call, so no idle observation, hold or message delivery.
+PROBE_FIELD = "_runner_probe"
 
 
 #: A reply's private hook, run once the reply has been written to the client:

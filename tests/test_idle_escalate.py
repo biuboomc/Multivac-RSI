@@ -587,3 +587,17 @@ def test_a_reference_under_way_is_waiting_not_idle():
     assert progress_marks(EvalBroker.idle_marks(broker))["running"] == 1
     broker._pending_evaluations["ref-1"]["finalized"] = True
     assert progress_marks(EvalBroker.idle_marks(broker))["running"] == 0
+
+
+def test_the_runners_probe_is_not_the_agents_call(tmp_path, monkeypatch):
+    """Review of 93c57f36: the turn watch fallback must neither be held nor carry off a message."""
+    from multivac_rsi.agent_gate import PROBE_FIELD
+    clock, broker, _host, link, action = _base(tmp_path, monkeypatch, long_poll_s=5.0)
+    clock.now += 4000
+    held = action._idle(None)
+    link.release(10, "swap the cost model", seq=held["seq"])
+    gate = _gate(action, broker)
+    started = _real_time.monotonic()
+    probe = gate.handle({"op": "eval.status", "timeout_s": 30.0, PROBE_FIELD: True})
+    assert _real_time.monotonic() - started < 1.0 and "message_from_layer_above" not in probe["result"]
+    assert "swap the cost model" in gate.handle({"op": "eval.status"})["result"]["message_from_layer_above"]
