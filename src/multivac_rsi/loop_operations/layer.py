@@ -1061,6 +1061,11 @@ class LayerCoordinator:
         self.current: dict | None = None
         self.rounds: list[dict] = []
         self.handled_round = 0
+        #: The last idle boundary of the run below this layer handled
+        #: (``multivac_rsi.idle_boundary``), and the one being handled now: its
+        #: facts, read by the activation's brief and the activation policy.
+        self.handled_seq = 0
+        self._idle: dict | None = None
         self.lower_id: str | None = None
         self.lower_result: dict | None = None
         self.finished = False
@@ -1090,6 +1095,7 @@ class LayerCoordinator:
         #: the layer above released it: nothing is released or recorded then.
         self.abandoned = False
         self._released_round: int | None = None
+        self._released_seq: int | None = None
         #: The driver lease on the run below (``child_runs``, "Owner and
         #: driver"): claimed at the first boundary; and the relay this layer
         #: lends it to, in the ``driver_relay`` fixture mode.
@@ -1225,7 +1231,10 @@ class LayerCoordinator:
                     continue
                 self._observe(status)
                 boundary = status.get("boundary") or {}
-                if boundary.get("state") == "held" and int(boundary.get("round") or 0) > self.handled_round:
+                if (boundary.get("state") == "held" and boundary.get("kind") == "idle"
+                        and int(boundary.get("seq") or 0) > self.handled_seq):
+                    self._idle_boundary(boundary)
+                elif boundary.get("state") == "held" and int(boundary.get("round") or 0) > self.handled_round:
                     self._boundary(int(boundary["round"]))
             except Exception as error:  # noqa: BLE001 - keep following the lower layer
                 self.host.trajectory_journal().append("layer_coordinator_error", index=self.index,
@@ -1314,6 +1323,35 @@ class LayerCoordinator:
         """Start the run below, on the harness version this layer holds now."""
         current = self.versions.current()
         return self.service.start(purpose="layer", harness=self.versions.path(current["version"]))
+
+    def _idle_boundary(self, boundary: Mapping) -> None:
+        """The run below has stopped making progress: wake this layer, then release.
+
+        An idle boundary (``multivac_rsi.idle_boundary``) is reviewed by this
+        layer alone. It is not passed to the layer above as a round -- no
+        attempt finished, so there is no round for it to review -- and the layer
+        above reads it in this layer's next view instead. The activation always
+        opens, whatever the activation policy says about rounds: being woken is
+        the point. Whatever is handed down is installed on the held boundary,
+        as at a round; the release then carries it.
+        """
+        seq, round_ = int(boundary["seq"]), int(boundary.get("round") or 0)
+        self._claim_driver(round_)
+        self._idle = {"seq": seq, "facts": dict(boundary.get("idle") or {}),
+                      "agent_stated_reason": boundary.get("agent_stated_reason")}
+        self.host.trajectory_journal().append("layer_idle_boundary", index=self.index, round=round_, seq=seq,
+                                              idle=self._idle["facts"])
+        self.abandoned = False
+        self._released_round = None
+        self._released_seq = None
+        try:
+            self._lap(round_)
+            if not self.abandoned and self._released_seq != seq:
+                self.release_lower(round_)
+        finally:
+            self._idle = None
+        self.handled_seq = seq
+        self._write_history()
 
     def _boundary(self, round_: int) -> None:
         """One held boundary of the run below: one lap of this layer's cycle.
@@ -1876,6 +1914,20 @@ class LayerCoordinator:
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""
         self._released_round = round_
+        idle = self._idle
+        if idle is not None:
+            # An idle boundary carries the round already released: it is named
+            # by its own number, and no relay takes it -- the relay's round is a
+            # finished round, not this one.
+            self._released_seq = idle["seq"]
+            self.send_upper_view(round_)
+            try:
+                self.service.control(self.lower_id).call("layer_release", round=round_, notice=None,
+                                                         seq=idle["seq"])
+            except ChildRunError as error:
+                self.host.trajectory_journal().append("layer_release_unreachable", index=self.index,
+                                                      round=round_, seq=idle["seq"], code=error.code)
+            return
         relay = self.relay
         if relay is not None and round_ == relay.take_round and not relay.drives:
             # Fixture mode: lend the lease, and the relay's own lap releases.
@@ -2259,11 +2311,14 @@ class LayerCoordinator:
         # view carries the step that names it. Widening is additive: schedule
         # and stalled read round / rounds / last_activation_round and are
         # untouched.
-        return widen_boundary_view(
-            {"layer": self.level, "round": round_, "rounds": list(self.rounds),
+        base = {"layer": self.level, "round": round_, "rounds": list(self.rounds),
              "activations": [a["round"] for a in self.activations if a["kind"] == "round"],
              "last_activation_round": next((a["round"] for a in reversed(self.activations)
-                                            if a["kind"] == "round"), None)},
+                                            if a["kind"] == "round"), None)}
+        if self._idle is not None:
+            base["idle"] = {"seq": self._idle["seq"], **self._idle["facts"]}
+        return widen_boundary_view(
+            base,
             cost=self._cost(),
             last_verdict=next((a.get("decision") for a in reversed(self.activations)
                                if a.get("decision") is not None), None),
@@ -2271,6 +2326,12 @@ class LayerCoordinator:
 
     def consult(self, view: Mapping[str, Any], options: Mapping[str, Any]) -> bool:
         """``layer.activation``: whether the policy activates this layer now."""
+        if view.get("idle"):
+            # The run below stopped making progress and this layer was woken
+            # for it; a schedule written for rounds has nothing to say here.
+            self.host.trajectory_journal().append("layer_activation_forced_by_idle", index=self.index,
+                                                  round=int(view["round"]), seq=view["idle"].get("seq"))
+            return True
         spec = options.get("activation") if "activation" in options else self.settings.get("activation")
         same = json.dumps(spec, sort_keys=True) == json.dumps(
             self.settings.get("activation") or {"plugin": "schedule"}, sort_keys=True) or (
@@ -2343,6 +2404,9 @@ class LayerCoordinator:
                "turns": 0, "answered_turns": 0, "agent_ops": 0,
                "decision": None, "lower_version": current["version"],
                "workdir": str(work) if kind == "round" else None}
+        if self._idle is not None and kind == "round":
+            act["idle"] = {"seq": self._idle["seq"], **self._idle["facts"]}
+            act["agent_stated_reason"] = self._idle.get("agent_stated_reason")
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
         act["harness_updates"] = [update.get("version") for update in updates if update.get("version")]
@@ -2584,6 +2648,21 @@ class LayerCoordinator:
             f"This is your activation {act['id']}." if act["kind"] == "round" else
             f"The run of {whose} has finished. This is your final review; nothing you decide now "
             "can reach it.")]
+        if act.get("idle"):
+            idle = act["idle"]
+            lines[0] = (f"[layer L{self.level}] The run below you has stopped making progress: no accepted "
+                        f"submission, no evaluation or job finishing, for {idle.get('idle_turns')} of its turns "
+                        f"and {idle.get('idle_seconds')} s, with nothing running. It holds before its next turn. "
+                        f"This is your activation {act['id']} (idle report {idle.get('reports')} of "
+                        f"{idle.get('reports_allowed')}).")
+            lines.append(f"After {idle.get('reports_allowed')} such reports with no new submission the run below "
+                         "ends as 'plateau' and its best-scored candidate goes to the final protocol. A harness or "
+                         "loop you hand down now restarts its count but does not clear the reports: only a "
+                         "submission does. Refused submissions so far: "
+                         f"{idle.get('refused_submits')} (a refused one is not progress).")
+            if act.get("agent_stated_reason"):
+                lines.append("What the lower Agent wrote as its own next step (its own words, not a platform "
+                             "finding):\n" + str(act["agent_stated_reason"]))
         lines.append(f"The layer below you is {lower}.")
         if self.stack_editor is not None:
             tree = self.stack_editor.tree

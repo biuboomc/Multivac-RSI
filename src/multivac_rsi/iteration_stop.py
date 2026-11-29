@@ -43,10 +43,11 @@ UNIVERSAL_KEYS = ("mode", "min_attempts")
 #: budget at its default of "until the Agent decides" -- in every case with
 #: nothing said anywhere.
 MODE_KEYS: dict[str, tuple[str, ...]] = {
-    "attempts": ("max_attempts",),
-    "wall_time": ("wall_s",),
+    "attempts": ("max_attempts", "idle"),
+    "wall_time": ("wall_s", "idle"),
     # ``score`` ends research on a metric, and its two caps still bound the run.
-    "score": ("threshold", "max_attempts", "wall_s"),
+    "score": ("threshold", "max_attempts", "wall_s", "idle"),
+    # The Agent may stop when it likes; an idle bound has nothing to end.
     "agent_decides": (),
 }
 
@@ -172,6 +173,52 @@ def same_budget(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None)
 
 
 @dataclass(frozen=True)
+class IdleBound:
+    """When a session that has stopped making progress is reported, and when it ends.
+
+    tasr26-layer3-formal-20261128b's base Agent stopped submitting at 21:43Z and
+    took at least 1432 more turns over 9.7 h waiting for an operator's finish,
+    while both layers above it waited for a round that never came. Under this
+    bound, ``turns`` Agent turns *and* ``seconds`` of wall time with no progress
+    -- no accepted submit, no evaluation or Agent job finishing, no hand-down --
+    and nothing running make the session *idle*: in a layer stack the layer
+    above is woken with that fact (``multivac_rsi.idle_boundary``). After
+    ``boundaries`` such reports with no submit or finished evaluation following
+    them, the session ends with stop ``plateau`` and goes through the normal
+    finalization: the gate's best scored attempt, the final protocol, held-out.
+    Nothing is idle before the first accepted submit.
+    """
+
+    turns: int = 5
+    seconds: int = 1800
+    boundaries: int = 2
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> "IdleBound":
+        if not isinstance(raw, Mapping):
+            raise ValueError("iteration_stop.idle must be an object with turns, seconds and boundaries")
+        unknown = sorted(set(raw) - {"turns", "seconds", "boundaries"})
+        if unknown:
+            raise ValueError("iteration_stop.idle reads turns, seconds and boundaries, not " + ", ".join(unknown))
+        values = {}
+        for name in ("turns", "seconds", "boundaries"):
+            value = raw.get(name, getattr(cls, name))
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"iteration_stop.idle.{name} must be a positive integer")
+            values[name] = value
+        return cls(**values)
+
+    def to_dict(self) -> dict[str, int]:
+        return {"turns": self.turns, "seconds": self.seconds, "boundaries": self.boundaries}
+
+
+#: The idle bound a ``score`` policy with no target gets when it names none.
+#: Only that policy: every other one can end by itself, and gets the rule only
+#: by naming it, so no configured run changes how it ends.
+DEFAULT_IDLE = IdleBound()
+
+
+@dataclass(frozen=True)
 class IterationStop:
     mode: str = "agent_decides"
     max_attempts: int | None = None
@@ -181,6 +228,9 @@ class IterationStop:
     # value (at or below it for a minimized metric); max_attempts and wall_s,
     # when set, still cap the run.
     threshold: float | None = None
+    #: The idle bound this policy names (:class:`IdleBound`); see
+    #: :meth:`idle_bound` for the one it gets when it names none.
+    idle: IdleBound | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> "IterationStop":
@@ -204,16 +254,17 @@ class IterationStop:
         minimum = int(raw.get("min_attempts", 1))
         if minimum < 1:
             raise ValueError("iteration_stop.min_attempts must be positive")
+        idle = None if raw.get("idle") is None else IdleBound.from_mapping(raw["idle"])
         if mode == "attempts":
             maximum = int(raw.get("max_attempts", 0))
             if maximum < minimum:
                 raise ValueError("iteration_stop.max_attempts must be >= min_attempts")
-            return cls(mode=mode, max_attempts=maximum, min_attempts=minimum)
+            return cls(mode=mode, max_attempts=maximum, min_attempts=minimum, idle=idle)
         if mode == "wall_time":
             seconds = int(raw.get("wall_s", 0))
             if seconds < 1:
                 raise ValueError("iteration_stop.wall_s must be positive")
-            return cls(mode=mode, wall_s=seconds, min_attempts=minimum)
+            return cls(mode=mode, wall_s=seconds, min_attempts=minimum, idle=idle)
         if mode == "score":
             threshold = raw.get("threshold")
             # ``"threshold": "none"`` is a score policy with no target: research
@@ -236,7 +287,7 @@ class IterationStop:
                 raise ValueError("iteration_stop.wall_s must be positive")
             return cls(mode=mode, threshold=None if threshold is None else float(threshold), min_attempts=minimum,
                        max_attempts=None if maximum is None else int(maximum),
-                       wall_s=None if seconds is None else int(seconds))
+                       wall_s=None if seconds is None else int(seconds), idle=idle)
         return cls(mode=mode, min_attempts=minimum)
 
     def to_dict(self) -> dict[str, int | float | str | None]:
@@ -251,12 +302,37 @@ class IterationStop:
             # what it writes reads back as the same policy (``from_mapping``)
             # even after a merge patch, which would drop a null.
             out["threshold"] = NO_TARGET if self.threshold is None else self.threshold
+        if self.idle is not None:
+            # Only a bound the policy names: the default one is a property of
+            # the policy (``idle_bound``), and writing it here would change the
+            # record of every no-target run made before it existed.
+            out["idle"] = self.idle.to_dict()
         return out
 
+    def idle_bound(self) -> IdleBound | None:
+        """The idle bound in force: the one named, or :data:`DEFAULT_IDLE` for a no-target ``score`` policy."""
+        if self.idle is not None:
+            return self.idle
+        if self.mode == "score" and self.threshold is None:
+            return DEFAULT_IDLE
+        return None
+
     def target_text(self) -> str:
-        """What keeps research open under a ``score`` policy, in words."""
+        """What keeps research open under a ``score`` policy, in words.
+
+        With no target the old words were "the operator finishes this run",
+        and an Agent at a plateau read them as its instructions: the base
+        Agent of tasr26-layer3-formal-20261128b waited 9.7 h for that finish.
+        Waiting is not an ending under this policy, and the text says what is.
+        """
         if self.threshold is None:
-            return "the operator finishes this run"
+            bound = self.idle_bound() or DEFAULT_IDLE
+            return ("there is no target: research continues while you submit improving candidates, and "
+                    "waiting for an operator is not an end state. A session that submits nothing for "
+                    f"{bound.turns} turns and {bound.seconds // 60} minutes, with no evaluation or job of yours "
+                    "running, is reported to the layer above; after "
+                    f"{bound.boundaries} such reports with no new submission it ends as 'plateau', and your "
+                    "best-scored candidate is measured")
         return f"a candidate's primary metric reaches {self.threshold:g}"
 
     def reached(self, score: Any, *, minimize: bool = False) -> bool:

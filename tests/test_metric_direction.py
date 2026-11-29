@@ -119,7 +119,7 @@ def test_a_none_threshold_holds_research_open_whatever_the_score():
     assert stop.reject_submit(completed_attempts=10_000, elapsed_s=1e9, target_reached=False) is None
     assert stop.to_dict()["threshold"] == "none"
     assert IterationStop.from_mapping(stop.to_dict()) == stop
-    assert stop.target_text() == "the operator finishes this run"
+    assert stop.target_text().startswith("there is no target: research continues") and "plateau" in stop.target_text()
 
 
 def test_an_explicit_null_still_reads_as_no_target():

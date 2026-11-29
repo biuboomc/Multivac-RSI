@@ -212,8 +212,10 @@ _FALLBACKS = ("none", "best_scored")
 #: (``run_control.finish``) on a session that then selected nothing anyway --
 #: the clearest case of all, since a person ended it. The loop deadline is not
 #: listed: declaring ``loop.deadline`` is already its switch.
-HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator_finish")
-DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator_finish")
+#: ``plateau`` is the session's idle bound spent (``multivac_rsi.idle_boundary``):
+#: the Agent stopped making progress, was reported, and did not resume.
+HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator_finish", "plateau")
+DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator_finish", "plateau")
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
@@ -222,6 +224,8 @@ INFRASTRUCTURE_STOP = "infrastructure_failure"
 #: ``runner.own_loop``). Not an operator *stop*: that one skips finalization
 #: altogether and this one exists so it does not have to.
 OPERATOR_FINISH_STOP = "operator_finish"
+#: The session ending an idle bound produces (``multivac_rsi.idle_boundary``).
+PLATEAU_STOP = "plateau"
 
 #: Session endings a selection the Agent already made **outlives**: the clock,
 #: the budget or the operator ran out, and nothing about the run is in doubt.
@@ -317,6 +321,39 @@ def _effective_stop(package, overrides):
                 or budget_mapping(thaw_json(extra.get("run_intent")) or {}, label="package run intent iteration budget")
                 or thaw_json(getattr(getattr(getattr(package, "host", None), "run_intent", None), "stop", None)))
     return {"stop": declared} if declared else {}
+
+
+def refuse_a_raised_idle_bound(package, overrides) -> None:
+    """A run may tighten the package's idle bound, never loosen or remove it.
+
+    ``iteration_stop.idle`` (``multivac_rsi.iteration_stop.IdleBound``) is how
+    long a session that stopped making progress may go on. Where the package
+    sets one -- by naming it, or by being a no-target ``score`` policy, which
+    carries the default -- a run override's own stop must keep every field at
+    or below it, and must keep one. The generic budget-ceiling check does not
+    look inside the stop, so this one does, by name, at the launch check.
+    """
+    from multivac_rsi.iteration_stop import IterationStop
+    raw = (overrides or {}).get("iteration_stop") or (overrides or {}).get("stop")
+    if raw is None:
+        return
+    declared = _effective_stop(package, {}).get("stop")
+    if not isinstance(declared, Mapping):
+        return
+    bound = IterationStop.from_mapping(declared).idle_bound()
+    if bound is None:
+        return
+    chosen = IterationStop.from_mapping(raw).idle_bound()
+    if chosen is None:
+        raise ValueError(
+            "overrides.stop removes the package's idle bound (iteration_stop.idle "
+            f"{bound.to_dict()}); a run may lower its turns, seconds or boundaries, not remove it")
+    raised = [name for name in ("turns", "seconds", "boundaries") if getattr(chosen, name) > getattr(bound, name)]
+    if raised:
+        raise ValueError(
+            "overrides.stop raises the package's idle bound: " + ", ".join(
+                f"{name} {getattr(chosen, name)} > {getattr(bound, name)}" for name in raised)
+            + "; a run may only tighten it")
 
 
 def refuse_a_numeric_target_on_a_pool_score(plugin, overrides) -> None:
@@ -1159,6 +1196,7 @@ class ConfiguredTaskSetup:
         if getattr(self.plugin, "selection_free", False) is True:
             return {"checked": [], "unchecked": [], "skipped": "the plugin scores nothing"}
         refuse_a_numeric_target_on_a_pool_score(self.plugin, _effective_stop(package, getattr(self, "overrides", None) or {}))
+        refuse_a_raised_idle_bound(package, getattr(self, "overrides", None) or {})
         declared = getattr(self.plugin, "metric_directions", None)
         if callable(declared):
             refuse_contradicting_directions(
@@ -2153,6 +2191,21 @@ class ConfiguredTaskSetup:
             agent_stop=report.get("stop"),
             extra={"session_stop": report.get("session_stop") or report.get("stop")})
 
+    def _hand_over_on_plateau(self, host, report):
+        """Hand over the best measured candidate because the session's idle bound was spent.
+
+        The Agent stopped submitting, was reported idle (to the layer above, or
+        to itself with no layer above) as many times as its policy allows, and
+        still did not submit (``multivac_rsi.idle_boundary``). The platform ended
+        research nobody was doing; what the gate measured is reported, journalled
+        ``plateau_handover_*`` under its own trigger.
+        """
+        return self._designate_best_scored(
+            host, events="plateau_handover", trigger=PLATEAU_STOP,
+            agent_stop=report.get("stop"),
+            extra={"session_stop": report.get("session_stop") or report.get("stop"),
+                   "idle": report.get("idle")})
+
     def _hand_over_on_session_time(self, host, report):
         """Hand over the best measured candidate because the session's clock ran out.
 
@@ -2311,6 +2364,12 @@ class ConfiguredTaskSetup:
             operator_finish = (not infrastructure and not deadline and not budget_ended
                                and report.get("stop") == OPERATOR_FINISH_STOP
                                and OPERATOR_FINISH_STOP in self._handover_triggers())
+            # The session's idle bound was spent: the platform ended research
+            # the Agent had stopped doing, as plainly as an operator would.
+            plateau = (not infrastructure and not deadline and not budget_ended and not operator_finish
+                       and report.get("stop") == PLATEAU_STOP
+                       and PLATEAU_STOP in self._handover_triggers())
+            operator_finish = operator_finish or plateau
             # The session's own clock, when the run lets it hand over. The loop
             # deadline goes first: its session is held to the reserve and ends
             # on session_time too, and that ending belongs to the deadline.
@@ -2321,6 +2380,7 @@ class ConfiguredTaskSetup:
             fallback = (self._hand_over_on_infrastructure(host, report) if infrastructure
                         else self._hand_over_on_deadline(host, report) if deadline
                         else self._hand_over_on_budget(host, report) if budget_ended
+                        else self._hand_over_on_plateau(host, report) if plateau
                         else self._hand_over_on_operator_finish(host, report) if operator_finish
                         else self._hand_over_on_session_time(host, report) if session_time
                         else self._fall_back_to_best_scored(host, report))
@@ -2351,6 +2411,8 @@ class ConfiguredTaskSetup:
                                    if deadline else
                                    "a run budget ended the Agent session and no measured "
                                    "candidate could be handed over" if budget_ended else
+                                   "the session made no progress under its idle bound and no "
+                                   "measured candidate could be handed over" if plateau else
                                    "the operator closed this run's research and no measured "
                                    "candidate could be handed over" if operator_finish else
                                    "the Agent session's wall clock ended it and no "
@@ -2358,6 +2420,7 @@ class ConfiguredTaskSetup:
                                    if session_time else
                                    "Agent did not finish and select a completed candidate"),
                         **({"trigger": "session_time"} if session_time else
+                           {"trigger": PLATEAU_STOP} if plateau else
                            {"trigger": OPERATOR_FINISH_STOP} if operator_finish else
                            {"trigger": INFRASTRUCTURE_STOP} if infrastructure else {}),
                         **self.scored_so_far()}

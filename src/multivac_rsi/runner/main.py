@@ -374,13 +374,17 @@ def _layer_hold(sleep=time.sleep):
             except (RuntimeError, OSError):
                 sleep(10)
 
-    def hold():
-        ended = call({"op": "layer.turn_end"})
+    def hold(stated=None):
+        ended = call({"op": "layer.turn_end", **({"stated": stated} if stated else {})})
+        if ended.get("ok") and ended["result"].get("end"):
+            # The base run's idle bound is spent (``multivac_rsi.idle_boundary``).
+            return {"stop": ended["result"]["end"], "idle": ended["result"].get("idle")}
         if not ended.get("ok") or not ended["result"].get("hold"):
             return None
-        round_ = ended["result"]["round"]
+        round_, seq = ended["result"]["round"], ended["result"].get("seq")
         while True:
-            response = call({"op": "layer.resume", "round": round_, "timeout": 45})
+            response = call({"op": "layer.resume", "round": round_, "timeout": 45,
+                             **({"seq": seq} if ended["result"].get("kind") == "idle" and seq else {})})
             if response.get("ok") and response["result"].get("released"):
                 return response["result"].get("notice") or None
             if not response.get("ok"):

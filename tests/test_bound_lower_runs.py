@@ -92,4 +92,4 @@ def test_the_formal_run_binds_a_maximized_official_points_with_no_score_target(t
     stop = IterationStop.from_mapping(options["overrides"]["stop"])
     assert stop.mode == "score" and stop.threshold is None
     assert stop.max_attempts is None and stop.wall_s is None
-    assert stop.target_text() == "the operator finishes this run"
+    assert stop.target_text().startswith("there is no target: research continues") and "plateau" in stop.target_text()

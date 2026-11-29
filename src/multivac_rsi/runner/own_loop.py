@@ -51,6 +51,14 @@ CONTINUATION_NOTICE = (
 # Protocol status only: an upper layer activation ends with a decision.
 # A ``score`` stop policy ends research at the target or a cap, not at the
 # Agent's word; an earlier stop is answered with this notice.
+# Protocol status only: the session has made no progress under its idle bound
+# (``multivac_rsi.idle_boundary``) and no layer above can be woken for it.
+IDLE_NOTICE = (
+    "[platform notice] You have submitted nothing for {turns} turns and {seconds} s with nothing of yours "
+    "running (idle report {report} of {allowed}). Waiting is not an end state: after {allowed} such reports "
+    "with no new submission this session ends as 'plateau' and your best-scored candidate is measured. Submit "
+    "an improving candidate, or select your final one."
+)
 SCORE_STOP_NOTICE = (
     "[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode score) "
     "keeps research going until {target}{caps}. "
@@ -364,6 +372,18 @@ def run_owned_session(
     #: turn gets (``None``: the first rung). See :class:`EmptyTurnBackoff`.
     baseline = None
     empty_wait = None
+    #: With no layer above to wake, the session counts its own idle turns
+    #: (``multivac_rsi.idle_boundary``); in a stack the base run's link does.
+    own_idle = None
+    bound = stop.idle_bound() if layer_hold is None else None
+    if bound is not None:
+        from multivac_rsi.idle_boundary import IdleTracker
+        own_idle = IdleTracker(bound, Path(workdir) / ".rsi" / "idle_state.json", clock=clock)
+    try:
+        import inspect
+        hold_takes_reason = layer_hold is not None and "stated" in inspect.signature(layer_hold).parameters
+    except (TypeError, ValueError):
+        hold_takes_reason = False
     while True:
         reason=time_stop(finish_at)
         if reason:
@@ -520,8 +540,26 @@ def run_owned_session(
             else:
                 empty_wait = None
             baseline = seen
+        if own_idle is not None and not finish_requested:
+            verdict = own_idle.observe(state)
+            if verdict["verdict"] == "plateau":
+                _record_retry(workdir, "idle_plateau", session_id, turn, own_idle.reports, None)
+                return {"stop": "plateau", "turns": turn, "completed_attempts": completed,
+                        "idle": verdict["facts"]}
+            if verdict["verdict"] == "idle":
+                facts = verdict["facts"]
+                _record_retry(workdir, "idle_report", session_id, turn, facts["reports"], None)
+                current = IDLE_NOTICE.format(turns=facts["idle_turns"], seconds=facts["idle_seconds"],
+                                             report=facts["reports"], allowed=facts["reports_allowed"]) \
+                    + "\n\n[your own continuation]\n" + current
         if layer_hold is not None:
-            notice = layer_hold()
+            notice = layer_hold(stated=current) if hold_takes_reason else layer_hold()
+            if isinstance(notice, Mapping) and notice.get("stop"):
+                # The base run's idle bound is spent: the session ends here and
+                # finalization measures the best scored attempt.
+                _record_retry(workdir, "idle_plateau", session_id, turn, 0, None)
+                return {"stop": str(notice["stop"]), "turns": turn, "completed_attempts": completed,
+                        "idle": notice.get("idle")}
             if notice:
                 # What the layers above handed down is new; the next empty turn
                 # starts the ladder again.

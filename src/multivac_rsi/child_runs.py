@@ -395,7 +395,10 @@ class ChildControlServer:
                 return link.offer_upper_view(request.get("view") or {})
             if op == "layer_release":
                 notice = request.get("notice")
-                return link.release(int(request.get("round") or 0), notice if isinstance(notice, str) else None)
+                seq = request.get("seq")
+                return link.release(int(request.get("round") or 0), notice if isinstance(notice, str) else None,
+                                    seq=seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0
+                                    else None)
             if op == "layer_apply_patch":
                 # A typed edit of the loop this run walks (``multivac_rsi.loop_patch``),
                 # checked against the structure it was written for.

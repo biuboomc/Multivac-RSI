@@ -76,6 +76,9 @@ DRIVER_TTL_S = 120.0
 _POLL_CAP_S = 50.0
 
 
+#: How much of the lower Agent's own words an idle boundary carries upward.
+IDLE_REASON_CHARS = 2000
+
 class LayerError(ChildRunError):
     """A safe public error for layer operations."""
 
@@ -168,6 +171,12 @@ class LayerLink:
         self.index = index
         self.declare_cycle(cycle)
         self.boundary: dict | None = None
+        #: Every boundary this run opens gets the next number, a finished round's
+        #: and an idle one's alike (``multivac_rsi.idle_boundary``). ``round``
+        #: keeps meaning attempts finished, so an idle boundary carries the
+        #: round already released, and only ``seq`` tells it from that round.
+        self.boundary_seq = 0
+        self.released_seq = 0
         #: Operation refusals this run's round loop has recorded since the last
         #: release: what the layer above has to read to fix what it wrote.
         self.refusals: list[dict] = []
@@ -486,26 +495,77 @@ class LayerLink:
     # -- this run
     def open_boundary(self, round_: int) -> dict:
         with self._cond:
-            if self.boundary is None or self.boundary["round"] < round_:
-                self.boundary = {"round": round_, "state": "held", "opened_at": _now()}
-                self.host.trajectory_journal().append("layer_boundary_held", round=round_)
+            if self.boundary is None or (self.boundary.get("kind", "round") == "round"
+                                         and self.boundary["round"] < round_) or (
+                    self.boundary.get("kind") == "idle" and self.boundary["state"] != "held"
+                    and round_ > self.released_round):
+                self.boundary_seq += 1
+                self.boundary = {"round": round_, "state": "held", "opened_at": _now(),
+                                 "seq": self.boundary_seq, "kind": "round"}
+                self.host.trajectory_journal().append("layer_boundary_held", round=round_,
+                                                      seq=self.boundary_seq, kind="round")
             return dict(self.boundary)
 
-    def wait_release(self, round_: int, timeout_s: float) -> dict | None:
-        """The release of ``round_``, or None while it is still held."""
+    def open_idle_boundary(self, facts: Mapping, stated: str | None = None) -> dict | None:
+        """Hold at an idle boundary (``multivac_rsi.idle_boundary``); None while another is held.
+
+        It carries the round already released -- no attempt finished -- and the
+        idle facts the layer above is woken to read, with the lower Agent's own
+        last words about what it is doing, labelled as its words.
+        """
+        with self._cond:
+            if self.boundary is not None and self.boundary["state"] == "held":
+                return None
+            self.boundary_seq += 1
+            self.boundary = {"round": self.released_round, "state": "held", "opened_at": _now(),
+                             "seq": self.boundary_seq, "kind": "idle", "idle": dict(facts),
+                             "agent_stated_reason": (scrub(stated)[:IDLE_REASON_CHARS]
+                                                     if isinstance(stated, str) and stated else None)}
+            boundary = dict(self.boundary)
+        self.host.trajectory_journal().append("layer_boundary_held", round=boundary["round"],
+                                              seq=boundary["seq"], kind="idle", idle=dict(facts))
+        return boundary
+
+    def wait_release(self, round_: int, timeout_s: float, seq: int | None = None) -> dict | None:
+        """The release of ``round_`` (or of boundary ``seq``), or None while it is still held."""
         deadline = time.monotonic() + max(0.0, timeout_s)
         with self._cond:
-            while self.released_round < round_:
+            while (self.released_seq < seq) if seq else (self.released_round < round_):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return None
                 self._cond.wait(left)
             return dict(self.boundary or {})
 
-    # -- the layer above
-    def release(self, round_: int, notice: str | None) -> dict:
+    def release_for_finish(self) -> bool:
+        """An operator's finish releases a held idle boundary: research is closing, not waiting.
+
+        The layer above may release the same boundary afterwards; that second
+        release is answered as already done (:meth:`release`), not refused.
+        """
         with self._cond:
-            if self.boundary is None or self.boundary["round"] != round_ or self.boundary["state"] != "held":
+            boundary = self.boundary
+            if boundary is None or boundary.get("kind") != "idle" or boundary["state"] != "held":
+                return False
+            self.boundary = {**boundary, "state": "released", "released_at": _now(),
+                             "released_by": "operator_finish", "notice": "operator finish", "harness": None,
+                             "loop": None, "observation": None}
+            self.released_seq = boundary["seq"]
+            self._cond.notify_all()
+        self.host.trajectory_journal().append("layer_boundary_released", round=boundary["round"],
+                                              seq=boundary["seq"], kind="idle", released_by="operator_finish")
+        return True
+
+    # -- the layer above
+    def release(self, round_: int, notice: str | None, seq: int | None = None) -> dict:
+        with self._cond:
+            boundary = self.boundary
+            if (seq and boundary is not None and boundary.get("seq") == seq and boundary["state"] == "released"
+                    and boundary.get("released_by") == "operator_finish"):
+                # The operator's finish released it first; nothing is lost by saying so.
+                return {"released": round_, "seq": seq, "already": "operator_finish"}
+            if (boundary is None or boundary["state"] != "held"
+                    or (boundary.get("seq") != seq if seq else boundary["round"] != round_)):
                 raise LayerError("no held boundary for that round", "invalid")
             harness, loop = self._pending_harness, self._pending_loop
             observation = self._pending_observation
@@ -513,15 +573,19 @@ class LayerLink:
             self.boundary = {**self.boundary, "state": "released", "released_at": _now(),
                              "notice": scrub(str(notice or ""))[:20000], "harness": harness,
                              "loop": loop, "observation": observation}
-            self.released_round = round_
+            self.released_seq = max(self.released_seq, int(self.boundary.get("seq") or 0))
+            kind = self.boundary.get("kind", "round")
+            if kind == "round":
+                self.released_round = round_
             # The layer has read them and is answering now; what the next
             # boundary carries is what happened after this one.
             self.refusals = []
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_boundary_released", round=round_,
+                                              seq=self.released_seq, kind=kind,
                                               harness_version=(harness or {}).get("version"),
                                               loop_version=(loop or {}).get("version"))
-        return {"released": round_}
+        return {"released": round_, **({"seq": self.released_seq} if kind == "idle" else {})}
 
     def apply_harness(self, path: str, version: str, note: str) -> dict:
         source = Path(path)
@@ -752,6 +816,97 @@ class BaseLayerAction:
 
     def __init__(self, link: LayerLink, host):
         self.link, self.host = link, host
+        self._tracker = None
+        self._tracker_ready = False
+
+    def _idle_tracker(self):
+        """The base run's :class:`~multivac_rsi.idle_boundary.IdleTracker`, or None when its policy has no idle bound."""
+        if self._tracker_ready:
+            return self._tracker
+        broker = self.host.evaluation_session()
+        if broker is None:
+            return None
+        self._tracker_ready = True
+        stop = getattr(broker, "iteration_stop", None)
+        bound = stop.idle_bound() if hasattr(stop, "idle_bound") else None
+        if bound is not None:
+            from multivac_rsi.idle_boundary import STATE_FILE, IdleTracker
+            self._tracker = IdleTracker(bound, Path(self.host.run_dir).joinpath(*STATE_FILE))
+            if self._tracker.restored:
+                self.host.trajectory_journal().append("idle_state_restored", **self._tracker.state())
+            self.link.boundary_seq = max(self.link.boundary_seq, int(self._tracker_seq() or 0))
+        return self._tracker
+
+    def _tracker_seq(self) -> int:
+        try:
+            raw = json.loads(Path(self.host.run_dir, "control", "idle_boundary_seq.json").read_text())
+            return int(raw.get("seq") or 0)
+        except (OSError, ValueError, AttributeError):
+            return 0
+
+    def _save_seq(self) -> None:
+        try:
+            path = Path(self.host.run_dir, "control", "idle_boundary_seq.json")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"seq": self.link.boundary_seq}))
+        except OSError:
+            pass
+
+    def _agent_jobs(self) -> dict:
+        active = finished = 0
+        for name in ("training_action", "inference_action"):
+            getter = getattr(self.host, name, None)
+            action = getter() if callable(getter) else None
+            activity = getattr(action, "activity", None)
+            if callable(activity):
+                try:
+                    counts = activity()
+                except Exception:  # noqa: BLE001 - an unreadable count is not a turn failure
+                    continue
+                active += int(counts.get("active") or 0)
+                finished += int(counts.get("finished") or 0)
+        return {"active": active, "finished": finished}
+
+    def _observe_progress(self) -> None:
+        """Feed the idle count a turn that opens a round boundary; its verdict is moot."""
+        tracker = self._idle_tracker()
+        broker = self.host.evaluation_session()
+        if tracker is None or broker is None:
+            return
+        try:
+            status = broker.iteration_status()
+        except Exception:  # noqa: BLE001 - the count waits for a readable status
+            return
+        tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker())
+
+    def _marker(self) -> list:
+        """What the layer above last handed down to this run: its harness and loop versions."""
+        structure = self.link.structure_chain.current() if self.link.structure_chain is not None else None
+        return [self.link.profile.version, (structure or {}).get("version")]
+
+    def _idle(self, stated) -> dict | None:
+        """After a turn with no round to review: idle, plateau, or nothing."""
+        tracker = self._idle_tracker()
+        if tracker is None:
+            return None
+        broker = self.host.evaluation_session()
+        try:
+            status = broker.iteration_status()
+        except Exception:  # noqa: BLE001 - the count waits for a readable status
+            return None
+        if status.get("finish_requested") or status.get("selected_attempt_id"):
+            return None
+        verdict = tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker())
+        if verdict["verdict"] == "plateau":
+            self.host.trajectory_journal().append("idle_plateau", **verdict["facts"])
+            return {"hold": False, "end": "plateau", "idle": verdict["facts"]}
+        if verdict["verdict"] == "idle":
+            boundary = self.link.open_idle_boundary(verdict["facts"], stated)
+            if boundary is None:
+                return None
+            self._save_seq()
+            return {"hold": True, "round": boundary["round"], "seq": boundary["seq"], "kind": "idle"}
+        return None
 
     def _completed(self) -> tuple[int, bool]:
         """Finished evaluations, and whether the stop policy admits no further one."""
@@ -789,19 +944,39 @@ class BaseLayerAction:
         if op == "status":
             return self.link.status()
         if op == "turn_end":
+            # Before any boundary opens: a revived run's numbering carries on.
+            self._idle_tracker()
             completed, last = self._completed()
             if completed > self.link.released_round and not last:
-                return {"hold": True, "round": self.link.open_boundary(completed)["round"]}
+                # The finished round is progress: the idle count starts from this turn.
+                self._observe_progress()
+                opened = self.link.open_boundary(completed)
+                self._save_seq()
+                return {"hold": True, "round": opened["round"]}
             boundary = self.link.boundary
             if boundary and boundary["state"] == "held":
+                if boundary.get("kind") == "idle":
+                    return {"hold": True, "round": boundary["round"], "seq": boundary["seq"], "kind": "idle"}
                 return {"hold": True, "round": boundary["round"]}
-            return {"hold": False}
+            stated = payload.get("stated") if isinstance(payload, Mapping) else None
+            return self._idle(stated) or {"hold": False}
         if op == "resume":
             round_ = int(payload.get("round") or 0)
-            released = self.link.wait_release(round_, min(float(payload.get("timeout") or 30), _POLL_CAP_S))
+            seq = payload.get("seq")
+            seq = int(seq) if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else None
+            broker = self.host.evaluation_session()
+            finish = getattr(broker, "finish_request", None)
+            if seq is not None and callable(finish) and finish() is not None:
+                self.link.release_for_finish()
+            released = self.link.wait_release(round_, min(float(payload.get("timeout") or 30), _POLL_CAP_S),
+                                              seq=seq)
+            named = {"seq": seq} if seq is not None else {}
             if released is None:
-                return {"released": False, "round": round_}
-            return {"released": True, "round": round_, "notice": base_notice(released)}
+                return {"released": False, "round": round_, **named}
+            tracker = self._idle_tracker()
+            if tracker is not None:
+                tracker.hand_down(self._marker())
+            return {"released": True, "round": round_, **named, "notice": base_notice(released)}
         raise LayerError("unknown layer operation", "invalid")
 
 
@@ -816,6 +991,14 @@ def base_notice(released: Mapping) -> str:
                      f"{observation.get('note')}\nTheir files appear under observations/<id>/ in your workspace, "
                      "indexed in observations/index.json, once their transforms have run; `multivac-rsi observation "
                      "status` shows each one's state.")
+    if released.get("kind") == "idle" and released.get("released_by") != "operator_finish":
+        idle = released.get("idle") or {}
+        parts.append(f"[platform notice] You submitted nothing for {idle.get('idle_turns')} turns and "
+                     f"{idle.get('idle_seconds')} s, so the layer above was woken to review your run "
+                     f"(report {idle.get('reports')} of {idle.get('reports_allowed')}). After "
+                     f"{idle.get('reports_allowed')} reports with no new submission the run ends as 'plateau' "
+                     "with your best-scored candidate measured. Waiting is not an end state: submit an improving "
+                     "candidate, or select your final one.")
     if harness:
         parts.append(f"[platform notice] The layer above reviewed your round {released.get('round')} and updated "
                      f"your harness to {harness['version']}. Its note: {harness['note']}\n"
