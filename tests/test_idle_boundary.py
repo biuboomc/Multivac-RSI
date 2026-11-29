@@ -243,10 +243,26 @@ def test_a_revived_base_run_carries_its_reports_and_numbering_on(tmp_path, monke
     revived_link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "h0")), index=0)
     revived_link.released_round = 10
     revived = BaseLayerAction(revived_link, host)
-    second = _idle_turns(revived, clock, 5)[-1]
+    # The window restarts at the first turn the revived run sees, so it takes one turn more.
+    second = _idle_turns(revived, clock, 6)[-1]
     assert second["kind"] == "idle" and second["seq"] > first["seq"]
     assert revived_link.status()["boundary"]["idle"]["reports"] == 2, "not the bound over again"
     assert "idle_state_restored" in [event for event, _ in host.journal.events]
+
+
+def test_downtime_before_a_revive_is_not_idle_time(tmp_path, monkeypatch):
+    """Review of ce247f2e: the window restarts at a revive; the reports already made stand."""
+    clock, broker, host, link, action = _base(tmp_path, monkeypatch)
+    first = _idle_turns(action, clock, 5)[-1]
+    link.release(10, None, seq=first["seq"])
+    _idle_turns(action, clock, 4)
+    clock.now += 3 * 3600  # the controller was down for three hours
+    revived_link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "h0")), index=0)
+    revived_link.released_round = 10
+    revived = BaseLayerAction(revived_link, host)
+    assert _idle_turns(revived, clock, 1) == [{"hold": False}], "three hours of no controller is not 1800 s idle"
+    assert _idle_turns(revived, clock, 5)[-1]["kind"] == "idle"
+    assert revived_link.status()["boundary"]["idle"]["reports"] == 2
 
 
 def test_a_policy_with_its_own_end_gets_no_idle_rule_unless_it_names_one(tmp_path, monkeypatch):

@@ -257,7 +257,7 @@ def run_owned_session(
     driver_backoff_s: float = 5,
     driver_backoff_cap_s: float = 60,
     sleep: Callable[[float], None] = time.sleep,
-    layer_hold: Callable[[], str | None] | None = None,
+    layer_hold: Callable[..., str | Mapping[str, Any] | None] | None = None,
     after_turn: Callable[[int], None] | None = None,
     empty_turn_backoff: EmptyTurnBackoff | None = None,
 ) -> dict[str, Any]:
@@ -557,7 +557,8 @@ def run_owned_session(
             if isinstance(notice, Mapping) and notice.get("stop"):
                 # The base run's idle bound is spent: the session ends here and
                 # finalization measures the best scored attempt.
-                _record_retry(workdir, "idle_plateau", session_id, turn, 0, None)
+                spent = notice.get("idle") if isinstance(notice.get("idle"), Mapping) else {}
+                _record_retry(workdir, "idle_plateau", session_id, turn, int(spent.get("reports") or 0), None)
                 return {"stop": str(notice["stop"]), "turns": turn, "completed_attempts": completed,
                         "idle": notice.get("idle")}
             if notice:

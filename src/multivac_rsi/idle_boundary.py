@@ -30,7 +30,10 @@ layer above should read, but it does not reset anything.
 the count starts again; after ``boundaries`` reports with no progress the next
 one is ``plateau`` instead, which ends the session. The state is written to
 ``control/idle_state.json`` on every turn, so a revived run carries its count
-on rather than starting the bound over.
+on rather than starting the bound over; the window itself restarts at the
+revive, so the time the run was down does not count as idle. The file is the
+only record of the count: when it is missing, a revived run starts the count,
+reports included, from zero (at most ``boundaries`` more windows).
 """
 from __future__ import annotations
 
@@ -97,6 +100,9 @@ class IdleTracker:
                 self.idle_turns = int(saved.get("idle_turns") or 0)
                 self.reports = int(saved.get("reports") or 0)
                 self.restored = True
+                # The time the run was down is not idle time: the window starts
+                # again at the revive, and the reports already made stand.
+                self.last_progress_ts, self.idle_turns = self.clock(), 0
 
     def state(self) -> dict[str, Any]:
         return {"schema": SCHEMA, "bound": self.bound.to_dict(), "marks": self.marks, "marker": self.marker,
