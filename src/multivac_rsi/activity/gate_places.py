@@ -100,6 +100,7 @@ NO_PLACE: dict[str, str] = {
     "loop.describe": "reads the loop's description", "loop.await": "waits for an activation",
     "loop.turn_end": "a hand-over at the end of a turn",
     "layer.describe": "reads the layer's description", "layer.pass": "a hand-off; PLATFORM's own note: unknown",
+    "layer.continue": "an answer to an idle report: a message for the lower Agent that changes nothing, as layer pass",
     "layer.ssh_grant": "opens a connection; PLATFORM's own note: layer ssh unknown",
     "layer.ssh_revoke": "closes a connection", "layer.ssh_tunnel": "a connection",
     "layer.await": "waits for an activation", "layer.turn_end": "a hand-over at the end of a turn",

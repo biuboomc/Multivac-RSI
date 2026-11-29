@@ -128,7 +128,7 @@ def test_every_operation_has_a_place_or_says_it_has_none_and_nothing_else_is_lis
     assert not (copied & defined) and not (copied & none) and not (defined & none)
     assert copied | defined | none == every, {"missing": sorted(every - (copied | defined | none)),
                                               "extra": sorted((copied | defined | none) - every)}
-    assert (len(copied), len(defined), len(none)) == (25, 22, 24)
+    assert (len(copied), len(defined), len(none)) == (25, 22, 25)
 
 
 def test_the_operations_refused_to_the_agent_are_the_ones_the_gate_refuses():
