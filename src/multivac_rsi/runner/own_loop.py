@@ -150,6 +150,66 @@ def continuation_from_turn(result: Any, workdir: Path) -> AgentContinuation:
     return AgentContinuation("missing", error="Agent did not provide a next action")
 
 
+@dataclass(frozen=True)
+class EmptyTurnBackoff:
+    """How long the session waits after a turn that changed nothing.
+
+    tasr26-layer3-formal-20261128b's base Agent stopped submitting and then took
+    at least 1432 turns over 9.7 h, one every ~20 s, each reading the same
+    status. A turn whose progress reply is the same as the one before it gets a
+    wait before the next prompt: ``first_s``, doubling, at most ``cap_s``. The
+    wait reads progress every ``poll_s`` and ends as soon as anything the Agent
+    would want to read has happened (:func:`progress_fingerprint`), so a
+    finished evaluation is never more than ``poll_s`` late.
+    """
+
+    first_s: float = 30.0
+    cap_s: float = 600.0
+    poll_s: float = 15.0
+
+
+def empty_turn_backoff_for(stop: IterationStop) -> EmptyTurnBackoff | None:
+    """The runner's back-off for ``stop``: on for every policy but the Agent's own.
+
+    Under ``agent_decides`` the Agent may simply stop, so a wait would only
+    delay an ending it chose not to take; every other policy keeps the session
+    open and is where empty turns pile up.
+    """
+    return None if stop.mode == "agent_decides" else EmptyTurnBackoff()
+
+
+def progress_fingerprint(state: Mapping[str, Any]) -> tuple:
+    """What, in one progress reply, the Agent would want to see change.
+
+    Counts and identities only: an evaluation's own status record is left out
+    because it carries fields that move while nothing has happened, and
+    ``feedback_read`` because reading a result is the Agent's act, not news.
+    ``agent_jobs`` is the gate's count of the Agent's own training and
+    inference jobs (``AgentGateHandler._agent_jobs``).
+    """
+    submissions = state.get("submissions") if isinstance(state.get("submissions"), Mapping) else {}
+    jobs = state.get("agent_jobs") if isinstance(state.get("agent_jobs"), Mapping) else {}
+    pending = state.get("evaluations") if isinstance(state.get("evaluations"), list) else []
+    return (state.get("completed_attempts"),
+            tuple(sorted((str(key), submissions[key]) for key in submissions)),
+            tuple(sorted(str(item.get("attempt_id")) for item in pending if isinstance(item, Mapping))),
+            jobs.get("active"), jobs.get("finished"), bool(state.get("finish_requested")),
+            state.get("selected_attempt_id"), state.get("target_attempt_id"))
+
+
+def _record_wait(workdir: Path, session_id: str, turn: int, planned_s: float, waited_s: float, woke: str) -> None:
+    """Append one ``empty_turn_wait`` record; failure to record never alters control flow."""
+    try:
+        trace = Path(workdir) / ".rsi" / "harness_trajectory.jsonl"
+        trace.parent.mkdir(exist_ok=True)
+        with trace.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"event": "empty_turn_wait", "session_id": session_id, "turn": turn,
+                                     "planned_s": round(planned_s), "waited_s": round(waited_s),
+                                     "woke": woke}) + "\n")
+    except OSError:
+        pass
+
+
 def _record_retry(workdir: Path, event: str, session_id: str, turn: int, retry: int, error: Any) -> None:
     """Append an observational record; failure to record never alters control flow."""
     try:
@@ -184,8 +244,13 @@ def run_owned_session(
     sleep: Callable[[float], None] = time.sleep,
     layer_hold: Callable[[], str | None] | None = None,
     after_turn: Callable[[int], None] | None = None,
+    empty_turn_backoff: EmptyTurnBackoff | None = None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
+
+    ``empty_turn_backoff`` (the runner passes :func:`empty_turn_backoff_for`)
+    makes the session wait after a turn whose progress reply did not change; see
+    :class:`EmptyTurnBackoff`. ``None`` continues at once, as before.
 
     ``layer_hold`` (a base task run in a layer stack) is called before each
     continued turn; it returns once the layers above released a finished
@@ -288,6 +353,10 @@ def run_owned_session(
     #: read has seen one. Kept across turns so the top of the loop asks the
     #: same clocks the end of a turn does.
     finish_at = None
+    #: The progress reply a turn is compared with, and the wait the next empty
+    #: turn gets (``None``: the first rung). See :class:`EmptyTurnBackoff`.
+    baseline = None
+    empty_wait = None
     while True:
         reason=time_stop(finish_at)
         if reason:
@@ -416,9 +485,38 @@ def run_owned_session(
             return report
         refusals_retried = continuations_retried = driver_retried = early_stops = 0
         current = decision.prompt
+        if empty_turn_backoff is not None:
+            seen = progress_fingerprint(state)
+            if baseline is not None and seen == baseline:
+                empty_wait = (empty_turn_backoff.first_s if empty_wait is None
+                              else min(empty_turn_backoff.cap_s, empty_wait * 2))
+                waited, woke = 0.0, "elapsed"
+                while waited < empty_wait:
+                    step = min(empty_turn_backoff.poll_s, empty_wait - waited)
+                    sleep(step)
+                    waited += step
+                    if time_stop(finish_at):
+                        woke = "deadline"
+                        break
+                    try:
+                        latest = progress()
+                    except Exception:
+                        continue
+                    if progress_fingerprint(latest) != seen:
+                        woke, seen = "progress", progress_fingerprint(latest)
+                        break
+                _record_wait(workdir, session_id, turn, empty_wait, waited, woke)
+                if woke == "progress":
+                    empty_wait = None
+            else:
+                empty_wait = None
+            baseline = seen
         if layer_hold is not None:
             notice = layer_hold()
             if notice:
+                # What the layers above handed down is new; the next empty turn
+                # starts the ladder again.
+                empty_wait = None
                 current = notice + "\n\n[your own continuation]\n" + current
 
 

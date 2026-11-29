@@ -683,8 +683,8 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
 
             stop = IterationStop.from_mapping(iteration_raw)
             select_loop_mode(inventory, configured_ownership=start_cfg.get("loop_ownership"))
-            from multivac_rsi.runner.own_loop import (LOOP_FINISHED_NOTICE, run_owned_session,
-                                                 run_position_session)
+            from multivac_rsi.runner.own_loop import (LOOP_FINISHED_NOTICE, empty_turn_backoff_for,
+                                                 run_owned_session, run_position_session)
             _trace_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
                                              workdir=workdir, evidence=evidence,
                                              sensitive=sensitive)
@@ -730,6 +730,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
                     layer_hold=_layer_hold(),
                     after_turn=_trace_snapshot,
+                    empty_turn_backoff=empty_turn_backoff_for(stop),
                 )
                 if loop_part is not None:
                     report = {**report, "loop_positions": dict(loop_part)}

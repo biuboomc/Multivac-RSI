@@ -365,7 +365,10 @@ class AgentGateHandler:
         if op == "eval.task_view":
             return _ok(broker.task_view(req))
         if op == "eval.status":
-            return _ok(self._with_handoff_reconciliation(broker.iteration_status(), None))
+            status = broker.iteration_status()
+            if isinstance(status, dict):
+                status = {**status, "agent_jobs": self._agent_jobs()}
+            return _ok(self._with_handoff_reconciliation(status, None))
         if op == "eval.attempt_status":
             identifier = req.get("attempt_id")
             reconciled = self._reconcile_handoff(identifier)
@@ -411,6 +414,28 @@ class AgentGateHandler:
         if op == "eval.request_final":
             return _ok(broker.request_final(req))
         raise ValueError(f"unknown eval op: {op}")
+
+    def _agent_jobs(self) -> dict[str, int]:
+        """The Agent's own training and inference jobs: how many are going, how many ended.
+
+        Part of ``eval.status`` because that is the reply the runner already
+        reads after every turn; an Agent polling its own training job is waiting
+        on something, and the runner's empty-turn wait must wake when it ends
+        (``multivac_rsi.runner.own_loop.EmptyTurnBackoff``).
+        """
+        active = finished = 0
+        for action in (self._training_action, self._inference_action):
+            activity = getattr(action, "activity", None)
+            if not callable(activity):
+                continue
+            try:
+                counts = activity()
+            except Exception as error:  # noqa: BLE001 - a status read must still answer
+                _LOG.error("agent job activity could not be read", exc_info=error)
+                continue
+            active += int(counts.get("active") or 0)
+            finished += int(counts.get("finished") or 0)
+        return {"active": active, "finished": finished}
 
     def _reconcile_handoff(self, attempt_id: str | None) -> dict[str, Any]:
         """What this observation resolved in the artifact handoff registry.

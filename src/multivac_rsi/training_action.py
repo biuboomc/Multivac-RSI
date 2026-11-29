@@ -278,6 +278,13 @@ class TrainingAction:
                     or entry['parent'].to_dict()!=parent['candidate'].to_dict()):raise ValueError('retained model evolution source differs')
         return restored
 
+    def activity(self):
+        """Training jobs still going and ended, as ``OperationJobs.activity`` counts them."""
+        with self._lock:
+            states=[entry['state'] for entry in self._jobs.values()]
+        finished=sum(state in {'completed','failed'} for state in states)
+        return {'active':len(states)-finished,'finished':finished}
+
     def describe(self):
         caps=TaskActionCapabilities('training',operations=frozenset({'submit','status','wait'}))
         available=(self.evaluator is not None and self.evaluator.evaluation_target.get('execution_mode')=='async'

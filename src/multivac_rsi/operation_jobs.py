@@ -78,6 +78,18 @@ class OperationJobs:
             raise ValueError('operation result must be an object without reserved observation fields')
         return freeze_json(output)
 
+    def activity(self):
+        """How many of this service's jobs are still going, and how many have ended.
+
+        Read by the gate for ``eval.status`` (``agent_jobs``), so the runner can
+        tell an Agent that is waiting on its own job from one that has nothing
+        left to wait for (``multivac_rsi.runner.own_loop.EmptyTurnBackoff``).
+        """
+        with self._lock:
+            states=[entry['state'] for entry in self._jobs.values()]
+        finished=sum(state in {'completed','failed'} for state in states)
+        return {'active':len(states)-finished,'finished':finished}
+
     def manifest_identity(self,identifier):
         with self._lock:
             entry=self._jobs.get(identifier)

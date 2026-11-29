@@ -150,6 +150,10 @@ class InferenceAction:
                 raise ValueError('retained inference projection differs')
         elif 'outputs' in state or 'predictions' in state:raise ValueError('failed inference has accepted outputs')
 
+    def activity(self):
+        """Inference jobs still going and ended (``OperationJobs.activity``)."""
+        return self.jobs.activity()
+
     def describe(self):
         from multivac_rsi.config_snapshot import thaw_json
         return {'adapter':self.adapter.capabilities().name,'input_types':sorted(self.adapter.capabilities().input_types),
