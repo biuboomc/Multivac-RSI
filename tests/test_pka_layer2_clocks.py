@@ -88,7 +88,7 @@ PKA_LAYERED_ROWS = 4
 SERVICE_CONCURRENCY = 8
 PACKAGE = "aisle_pka_estimation_static"
 #: The rows whose two layers run on ONE Driver service, held by the upper run
-#: (``driver_service.shared_with_lower_layers``): the harness arm, #8.
+#: (``driver_service.shared_with_lower_layers``): both arms, #7 and #8.
 #:
 #: ``pkasmoke08-20261128b`` died of two services. The upper one is used only at
 #: round boundaries, so it sent no request from 18:47:52Z to 01:39:40Z (6 h
@@ -98,13 +98,19 @@ PACKAGE = "aisle_pka_estimation_static"
 #: shared service is kept busy by the lower run's own traffic, and the run holds
 #: one card instead of two.
 #:
-#: The weights arm (#7) cannot share: its lower run serves the model it trains,
-#: which the upper service does not serve. Measured: ``--check-only`` on
-#: accept_07 with the key on refuses it, "declared to serve different models,
-#: in base_revision". Its exposure to the same sweep is open and is not settled
-#: here.
+#: The weights arm (#7) shares too, from 2026-11-29. Its lower Agent is served
+#: the base for the whole run (one generation, promotion after the final
+#: protocol, and ``reload`` has no production caller), so the upper's base
+#: service is what it would have served itself. Sharing was first refused,
+#: "declared to serve different models, in base_revision": the lower's base
+#: carries the revision its self-iteration declares and the upper declared
+#: none. The upper now declares the same revision
+#: (:data:`SHARED_BASE_REVISION`), pinned against the lower's own declaration.
+#: OSWorld #5, a weights arm, already shares the same way.
 SHARED_DRIVER_ROWS = frozenset({
+    "accept_07_pka_layer2_qwen27b_dsh.json",
     "accept_08_pka_layer2_qwen27b_dsh.json",
+    "smoke_07_pka_layer2_qwen27b_dsh.json",
     "smoke_08_pka_layer2_qwen27b_dsh.json",
 })
 #: What a child still has to do once its final protocol has returned: choose
@@ -223,6 +229,10 @@ def _rows():
             "lower_base_patch_driver": [
                 "driver_service" in patch for patch in _patches(settings.get("base_patch"))],
             "lower_subject": ((lower.get("self_iteration") or {}).get("subject")),
+            "lower_base_revision": ((((lower.get("self_iteration") or {}).get("initial") or {})
+                                     .get("base") or {}).get("revision")),
+            "upper_base_revision": (((raw.get("driver_service") or {}).get("options") or {})
+                                    .get("base_revision")),
             "lower_driver_ttl_s": float(_serving_options(raw, lower)["ttl_s"]),
             "upper_gpu_s": float((options.get("overrides") or {})["budget"]["gpu_s"]),
             "child_gpu_s": float((settings.get("budget") or {})["gpu_s"]),
@@ -458,7 +468,15 @@ def test_the_upper_gpu_budget_holds_its_child_and_its_own_card(row):
     "row", [r for r in ROWS if r["name"].startswith("accept_") and r["lower_subject"] == "driver_weights"],
     ids=lambda r: r["name"])
 def test_a_formal_weights_child_can_serve_its_whole_wall_and_still_train(row):
-    """Formal rows only: the smoke sizes its own shorter training allowance."""
+    """Formal rows only: the smoke sizes its own shorter training allowance.
+
+    On a shared row the serving card is the upper run's and is charged there,
+    so the child's budget has to hold its training only; the 709200 it keeps
+    is the ceiling the user raised it to, and a ceiling only ever refuses.
+    """
+    if row["shared_driver"]:
+        assert row["child_gpu_s"] >= TRAINING_ALLOWANCE_S, row["name"]
+        return
     assert row["child_gpu_s"] >= row["lower_driver_ttl_s"] + TRAINING_ALLOWANCE_S, (
         "%s: the child has %.0f card-seconds, its serving card alone may use %.0f, and training "
         "needs %.0f more" % (row["name"], row["child_gpu_s"], row["lower_driver_ttl_s"],
@@ -473,7 +491,7 @@ def test_the_formal_weights_row_is_reached():
 
 
 @pytest.mark.parametrize("row", ROWS, ids=IDS)
-def test_the_harness_arm_rows_share_one_driver(row):
+def test_the_pka_layered_rows_share_one_driver(row):
     """See :data:`SHARED_DRIVER_ROWS` for the run this is from."""
     assert row["shared_driver"] is (row["name"] in SHARED_DRIVER_ROWS), (
         "%s: shared_with_lower_layers is %r" % (row["name"], row["shared_driver"]))
@@ -483,9 +501,29 @@ def test_the_harness_arm_rows_share_one_driver(row):
 def test_a_shared_row_says_nothing_about_a_lower_service_that_never_runs(row):
     """Settings for the lower run's own service would be read as in force."""
     assert not any(row["lower_base_patch_driver"]), row["name"]
-    assert row["lower_subject"] != "driver_weights", (
-        "%s: a lower run that trains its own weights cannot be served by the upper service"
-        % row["name"])
+
+
+#: The base revision a shared weights row's upper service declares, so that it
+#: compares equal to the base the lower run's self-iteration starts from.
+SHARED_BASE_REVISION = "local-8bcbfaff14b2"
+
+
+@pytest.mark.parametrize(
+    "row", [r for r in ROWS if r["shared_driver"] and r["lower_subject"] == "driver_weights"],
+    ids=lambda r: r["name"])
+def test_a_shared_weights_row_declares_the_base_its_lower_run_starts_from(row):
+    """Without it the check refuses the row ("in base_revision"); with a
+    different one the runtime attach would bind the lower to another base."""
+    assert row["lower_base_revision"] == SHARED_BASE_REVISION, row["name"]
+    assert row["upper_base_revision"] == row["lower_base_revision"], (
+        "%s: the upper service declares base_revision %r and the lower run starts from %r"
+        % (row["name"], row["upper_base_revision"], row["lower_base_revision"]))
+
+
+def test_both_weights_rows_are_reached_by_the_revision_clause():
+    assert sorted(r["name"] for r in ROWS
+                  if r["shared_driver"] and r["lower_subject"] == "driver_weights") == [
+        "accept_07_pka_layer2_qwen27b_dsh.json", "smoke_07_pka_layer2_qwen27b_dsh.json"]
 
 
 def test_the_shared_rows_are_reached():

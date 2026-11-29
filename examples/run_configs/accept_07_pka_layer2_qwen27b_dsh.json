@@ -83,12 +83,6 @@
           "base_config": "{config_dir}/aisle_pka_estimation_self_weights.json",
           "base_patch": [
             {
-              "driver_service": {
-                "options": {
-                  "max_concurrent_requests": 8,
-                  "ttl_s": 514800
-                }
-              },
               "agent": {
                 "timeout_s": 456300
               },
@@ -205,8 +199,10 @@
         "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
         "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
-      }
-    }
+      },
+      "base_revision": "local-8bcbfaff14b2"
+    },
+    "shared_with_lower_layers": true
   },
   "placement": {
     "charged_group": "{site:cpu_charged_group}",

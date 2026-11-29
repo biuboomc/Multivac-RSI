@@ -269,8 +269,8 @@ def test_a_shared_service_is_not_the_default():
     """The operator asked for an option, so the other stacks must not have it.
 
     The universe is every configuration, so the rows that opted in elsewhere
-    are named here too, from the file that pins them: the pKa harness arm (#8,
-    ``test_pka_layer2_clocks.SHARED_DRIVER_ROWS``), which shares since
+    are named here too, from the file that pins them: the pKa layered rows (#7
+    and #8, ``test_pka_layer2_clocks.SHARED_DRIVER_ROWS``), which shares since
     ``pkasmoke08-20261128b`` lost its idle upper card. The carve tables above
     are OSWorld's and stay that way.
     """

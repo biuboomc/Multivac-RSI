@@ -86,12 +86,6 @@
               "agent": {
                 "timeout_s": 100800
               },
-              "driver_service": {
-                "options": {
-                  "ttl_s": 159300,
-                  "max_concurrent_requests": 8
-                }
-              },
               "self_iteration": {
                 "generations": 1
               },
@@ -230,8 +224,10 @@
         "TRITON_CACHE_MANAGER": "multivac_rsi.runtime_adapters.triton_atomic:SameDirectoryFileCacheManager",
         "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache",
         "LD_LIBRARY_PATH": "/usr/local/nvidia/lib64:/usr/local/nvidia/lib:/usr/local/cuda/compat/lib"
-      }
-    }
+      },
+      "base_revision": "local-8bcbfaff14b2"
+    },
+    "shared_with_lower_layers": true
   },
   "placement": {
     "charged_group": "{site:cpu_charged_group}",
