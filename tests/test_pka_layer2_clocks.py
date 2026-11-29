@@ -76,10 +76,15 @@ PKA_LAYERED_ROWS = 4
 #: and a vLLM server started without one is not serial.
 #:
 #: On a row that shares one service between its two layers
-#: (:data:`SHARED_DRIVER_ROWS`) this one number covers both. Measured on the
-#: lower run of ``pkasmoke08-20261128b``: 541 Driver requests, at most **3**
-#: in flight at once. The upper Agent adds at most one, and only at a round
-#: boundary, where the lower run is held. 4 of 8.
+#: (:data:`SHARED_DRIVER_ROWS`) this number bounds the **upper** run's own
+#: requests only. The lower run is served from above
+#: (``managed_driver.attach_served_driver``) and gains no ``service_binding``,
+#: so its requests pass through no service guard and nothing in the platform
+#: bounds how many it has in flight; the vLLM server itself, started without
+#: ``--max-num-seqs``, is what takes them. Measured on the lower run of
+#: ``pkasmoke08-20261128b`` (its evaluated sessions and reference included,
+#: since they use the same bound transport): 541 Driver requests, at most
+#: **3** in flight at once. The upper Agent adds at most one, at a boundary.
 SERVICE_CONCURRENCY = 8
 PACKAGE = "aisle_pka_estimation_static"
 #: The rows whose two layers run on ONE Driver service, held by the upper run
@@ -178,6 +183,17 @@ def _serving_options(raw, lower) -> dict:
     return dict((lower.get("driver_service") or {}).get("options") or {})
 
 
+def _lower_as_started(raw, settings) -> dict:
+    """The lower run as the layer starts it: on a shared row, with the
+    overlay ``child_runs`` applies (``run_config.served_driver_overlay``), the
+    same fragment the check applies."""
+    from multivac_rsi.run_config import served_driver_overlay
+    patches = _patches(settings.get("base_patch"))
+    if _shares_its_driver(raw):
+        patches = patches + served_driver_overlay({"model_source": "served-from-above"})
+    return lower_run_preview(settings.get("base_config"), patches)
+
+
 def _rows():
     found = []
     for path in sorted(CONFIGS.glob("*.json")):
@@ -217,7 +233,10 @@ def _rows():
                 ((raw.get("driver_service") or {}).get("options") or {})
                 .get("max_concurrent_requests")),
             "lower_service_concurrency": (
-                _serving_options(raw, lower).get("max_concurrent_requests")),
+                None if _shares_its_driver(raw) else
+                ((lower.get("driver_service") or {}).get("options") or {})
+                .get("max_concurrent_requests")),
+            "lower_as_started": _lower_as_started(raw, settings),
         })
     return found
 
@@ -245,6 +264,14 @@ def test_both_of_a_rows_services_answer_more_than_one_request_at_a_time(row):
     assert row["upper_service_concurrency"] == SERVICE_CONCURRENCY, (
         "the upper Agent's service still answers %r request(s) at a time: %s"
         % (row["upper_service_concurrency"], row["name"]))
+    if row["shared_driver"]:
+        # No service of its own, so no limit of its own to assert: see
+        # SERVICE_CONCURRENCY for what bounds it instead.
+        lower = row["lower_as_started"]
+        assert lower.get("driver_service") is None and lower.get("served_driver"), (
+            "%s shares its Driver, yet the lower run as started still declares a service of its own"
+            % row["name"])
+        return
     assert row["lower_service_concurrency"] == SERVICE_CONCURRENCY, (
         "the lower Agent's service still answers %r request(s) at a time: %s"
         % (row["lower_service_concurrency"], row["name"]))
