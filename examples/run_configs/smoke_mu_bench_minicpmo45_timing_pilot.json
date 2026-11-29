@@ -304,6 +304,9 @@
     "failure_feedback": "stderr_tail"
   },
   "placement": {
+    "placement_timeout_s": {
+      "default": 21600
+    },
     "charged_group": "{site:cpu_charged_group}",
     "namespace": "{site:cpu_namespace}",
     "ssh_namespace": "{site:cpu_namespace}",
