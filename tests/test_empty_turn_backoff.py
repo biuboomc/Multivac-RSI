@@ -217,3 +217,72 @@ def test_eval_status_carries_the_agents_own_jobs():
     assert result["agent_jobs"] == {"active": 1, "finished": 5}
     alone = AgentGateHandler(None, eval_broker=broker).handle({"op": "eval.status"})["result"]
     assert alone["agent_jobs"] == {"active": 0, "finished": 0}
+
+
+def test_a_long_turn_that_submitted_nothing_was_working_and_gets_no_wait(tmp_path):
+    """Review of 0fd8ec29: a turn writing code before a first submit changes no status count.
+
+    The formal run's idle turns took ~20 s; a working turn takes minutes. Only a
+    short turn that changed nothing is waited after.
+    """
+    world = World(_status())
+    report, harness = _session(tmp_path, world, turns=5, harness=Turns(world, tmp_path, seconds=900.0))
+    assert report["stop"] == "max_turns" and world.sleeps == []
+    assert _waits(tmp_path) == []
+
+
+def test_each_wait_records_how_long_the_turn_before_it_took(tmp_path):
+    world = World(_status())
+    _session(tmp_path, world, turns=3)
+    assert [w["turn_s"] for w in _waits(tmp_path)] == [20, 20]
+
+
+def test_a_job_that_died_with_an_exception_has_ended_and_its_ending_wakes_the_wait(tmp_path):
+    """Review of 0fd8ec29: a job whose failure could not be stored stayed ``running`` forever.
+
+    The stored state stays ``running`` when the failed terminal record itself
+    cannot be written (a full disk); the Agent's view computes ``unresolved``
+    from the dead future. The count must agree with that view.
+    """
+    import threading
+    from multivac_rsi.operation_jobs import OperationJobs
+    jobs = OperationJobs(kind="inference", run_dir=tmp_path / "inference", journal=_Journal())
+    persist = jobs._persist
+
+    def full_disk(entry):
+        if entry.get("state") == "failed":
+            raise OSError(28, "No space left on device")
+        persist(entry)
+
+    jobs._persist = full_disk
+    release = threading.Event()
+
+    def execute():
+        release.wait(10)
+        raise RuntimeError("the inference worker went away")
+
+    jobs.submit("job-1", "c" * 64, execute)
+    assert jobs.activity() == {"active": 1, "finished": 0}
+    release.set()
+    for _ in range(200):
+        if jobs.activity()["finished"]:
+            break
+        threading.Event().wait(0.05)
+    assert jobs._project(jobs._jobs["job-1"])["state"] == "unresolved", "the Agent's own view of it"
+    assert jobs.activity() == {"active": 0, "finished": 1}, "not active for the rest of the run"
+    jobs.close()
+
+
+def test_training_counts_its_jobs_the_way_operation_jobs_do():
+    """One rule for both job kinds: the training service has the same dead-future state."""
+    import inspect
+    from multivac_rsi.operation_jobs import job_activity
+    from multivac_rsi.training_action import TrainingAction
+    assert "job_activity(" in inspect.getsource(TrainingAction.activity)
+    from concurrent.futures import Future
+    dead = Future()
+    dead.set_exception(RuntimeError("x"))
+    live = Future()
+    entries = [{"state": "running", "future": dead}, {"state": "running", "future": live},
+               {"state": "completed"}, {"state": "failed"}, {"state": "queued"}]
+    assert job_activity(entries) == {"active": 2, "finished": 3}

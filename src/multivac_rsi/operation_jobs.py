@@ -24,6 +24,22 @@ def operation_submit_schema():
                 'description':'Stable identity for these exact inputs. Use letters, digits, underscore, dot or hyphen, starting with a letter or digit. Never put request JSON here.'}}}
 
 
+def job_activity(entries):
+    """``{"active", "finished"}`` over job entries, as the Agent's own view reads them.
+
+    A ``running`` entry whose future has ended with an exception is the view's
+    ``unresolved`` (its failure could not be stored): it has ended, and a count
+    that kept it active would hold an idle session open for the rest of the run.
+    """
+    finished=0
+    for entry in entries:
+        future=entry.get('future')
+        if entry.get('state') in {'completed','failed'}:finished+=1
+        elif entry.get('state')=='running' and future is not None and future.done() and future.exception() is not None:
+            finished+=1
+    return {'active':len(entries)-finished,'finished':finished}
+
+
 class OperationJobs:
     def __init__(self,*,kind,run_dir,journal,max_parallel=1,evidence=None,restore_directory=False):
         if type(restore_directory) is not bool:raise ValueError('operation directory restoration must be boolean')
@@ -86,9 +102,8 @@ class OperationJobs:
         left to wait for (``multivac_rsi.runner.own_loop.EmptyTurnBackoff``).
         """
         with self._lock:
-            states=[entry['state'] for entry in self._jobs.values()]
-        finished=sum(state in {'completed','failed'} for state in states)
-        return {'active':len(states)-finished,'finished':finished}
+            entries=list(self._jobs.values())
+        return job_activity(entries)
 
     def manifest_identity(self,identifier):
         with self._lock:

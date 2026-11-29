@@ -161,11 +161,16 @@ class EmptyTurnBackoff:
     wait reads progress every ``poll_s`` and ends as soon as anything the Agent
     would want to read has happened (:func:`progress_fingerprint`), so a
     finished evaluation is never more than ``poll_s`` late.
+
+    Only a turn shorter than ``short_turn_s`` is waited after: the formal run's
+    idle turns took ~20 s, while a turn that writes code or prepares data before
+    a first submit takes minutes and changes no status count either.
     """
 
     first_s: float = 30.0
     cap_s: float = 600.0
     poll_s: float = 15.0
+    short_turn_s: float = 120.0
 
 
 def empty_turn_backoff_for(stop: IterationStop) -> EmptyTurnBackoff | None:
@@ -197,7 +202,8 @@ def progress_fingerprint(state: Mapping[str, Any]) -> tuple:
             state.get("selected_attempt_id"), state.get("target_attempt_id"))
 
 
-def _record_wait(workdir: Path, session_id: str, turn: int, planned_s: float, waited_s: float, woke: str) -> None:
+def _record_wait(workdir: Path, session_id: str, turn: int, planned_s: float, waited_s: float, woke: str,
+                 turn_s: float | None = None) -> None:
     """Append one ``empty_turn_wait`` record; failure to record never alters control flow."""
     try:
         trace = Path(workdir) / ".rsi" / "harness_trajectory.jsonl"
@@ -205,7 +211,8 @@ def _record_wait(workdir: Path, session_id: str, turn: int, planned_s: float, wa
         with trace.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"event": "empty_turn_wait", "session_id": session_id, "turn": turn,
                                      "planned_s": round(planned_s), "waited_s": round(waited_s),
-                                     "woke": woke}) + "\n")
+                                     "woke": woke, "turn_s": None if turn_s is None else round(turn_s)})
+                         + "\n")
     except OSError:
         pass
 
@@ -368,7 +375,9 @@ def run_owned_session(
             report: dict[str, Any] = {"stop": "max_turns", "turns": turn}
             report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
             return report
+        turn_started = clock()
         result = harness.run_turn(current, session_id=session_id)
+        turn_s = clock() - turn_started
         turn += 1
         if after_turn is not None:
             after_turn(turn)
@@ -487,7 +496,7 @@ def run_owned_session(
         current = decision.prompt
         if empty_turn_backoff is not None:
             seen = progress_fingerprint(state)
-            if baseline is not None and seen == baseline:
+            if baseline is not None and seen == baseline and turn_s < empty_turn_backoff.short_turn_s:
                 empty_wait = (empty_turn_backoff.first_s if empty_wait is None
                               else min(empty_turn_backoff.cap_s, empty_wait * 2))
                 waited, woke = 0.0, "elapsed"
@@ -505,7 +514,7 @@ def run_owned_session(
                     if progress_fingerprint(latest) != seen:
                         woke, seen = "progress", progress_fingerprint(latest)
                         break
-                _record_wait(workdir, session_id, turn, empty_wait, waited, woke)
+                _record_wait(workdir, session_id, turn, empty_wait, waited, woke, turn_s)
                 if woke == "progress":
                     empty_wait = None
             else:

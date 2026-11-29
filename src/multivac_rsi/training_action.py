@@ -280,10 +280,10 @@ class TrainingAction:
 
     def activity(self):
         """Training jobs still going and ended, as ``OperationJobs.activity`` counts them."""
+        from multivac_rsi.operation_jobs import job_activity
         with self._lock:
-            states=[entry['state'] for entry in self._jobs.values()]
-        finished=sum(state in {'completed','failed'} for state in states)
-        return {'active':len(states)-finished,'finished':finished}
+            entries=list(self._jobs.values())
+        return job_activity(entries)
 
     def describe(self):
         caps=TaskActionCapabilities('training',operations=frozenset({'submit','status','wait'}))
