@@ -44,6 +44,11 @@ def module(name):
 
 
 @pytest.fixture
+def runner_module():
+    return module("runner")
+
+
+@pytest.fixture
 def bridge():
     return module("candidate_bridge")
 
@@ -1667,17 +1672,23 @@ def test_a_failed_evaluation_carries_its_logs_out_of_the_lease(tmp_path):
     (run_dir / "episodes" / "family_coordination_04").mkdir(parents=True)
     (run_dir / "episodes" / "meeting_03_quote_not_vote").mkdir(parents=True)
     work = runner.lease_work_so_far(run_dir, secrets)
-    assert "episodes:tool_free" in work and "1180.4" in work
-    assert "episodes finished: 2" in work and "meeting_03_quote_not_vote" in work
+    assert "episodes:tool_free=1180.4" in work, work
+    # The count, and not the names: a mu-Bench case id is sixty characters,
+    # and four of them took more of this record than the answer in it.
+    assert "episodes finished: 2" in work
+    assert "meeting_03_quote_not_vote" not in work
     assert "no spans and no episodes" in runner.lease_work_so_far(empty, secrets)
 
     # And the one fact about an evaluation that its own failure used to take
     # with it: whether the mount mask was there at all. Scrubbed like the
     # logs, because ``mask_refusal`` is unshare's own stderr -- text from
     # outside this module, which is what arrived with the third item.
-    (run_dir / "isolation.json").write_text(
-        '{"cover": "evaluation_dir", "require_mask": false, "mask_available": false,'
-        ' "mask_refusal": "unshare: mount /proc failed, token %s"}' % secret,
+    # Written with the producer the evaluation writes it with, not by hand:
+    # the hand-written version of this record had neither ``masked_paths`` nor
+    # ``namespaces`` in it, and was a third of the length of a real one.
+    (run_dir / "isolation.json").write_text(json.dumps(runner.isolation_record(
+        "evaluation_dir", lease_harness(mask_refusal=
+                                        "unshare: mount /proc failed, token %s" % secret))),
         encoding="utf-8")
     carried = runner.lease_work_so_far(run_dir, secrets)
     assert "isolation.json" in carried and '"mask_available": false' in carried
@@ -1688,7 +1699,7 @@ def test_a_failed_evaluation_carries_its_logs_out_of_the_lease(tmp_path):
     # characters of the evaluator's output and drops the rest (measured on
     # mupilot-20261126h, where the kept text starts mid-word). This record is
     # what ends the failure message, so it has to fit inside that tail.
-    assert len(carried) <= 1000, len(carried)
+    assert len(carried) <= runner.RECORD_LIMIT == 500, len(carried)
 
 
 def test_the_values_to_scrub_come_from_the_environment_and_not_a_list(tmp_path):
@@ -1804,7 +1815,13 @@ def test_the_lease_writes_down_which_isolation_it_had():
     assert len(written) == 1, [ast.unparse(node.args[0]) for node in ast.walk(evaluate)
                                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                                and node.func.id == "write"]
-    keys = {ast.unparse(key).strip("'") for key in written[0].args[1].keys}
+    # Written through the one producer, so the file and the failure message
+    # cannot name different fields.
+    assert "isolation_record(" in ast.unparse(written[0].args[1]), ast.unparse(written[0])
+    producer = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "isolation_record")
+    returned = next(node.value for node in ast.walk(producer) if isinstance(node, ast.Return))
+    keys = {ast.unparse(key).strip("'") for key in returned.keys}
     assert keys == {"cover", "masked_paths", "require_mask", "mask_available",
                     "mask_refusal", "namespaces", "unshare"}, sorted(keys)
     # Before the cases, not after: a round that dies in the first one still
@@ -1882,6 +1899,230 @@ def test_the_run_root_marker_is_the_platforms_own_name():
     source = (PACKAGE / "adapters/runner.py").read_text(encoding="utf-8")
     assert "owner.json" not in source.replace("``run_takeover.OWNER_FILE``", "")
     assert "from multivac_rsi.run_takeover import OWNER_FILE" in source
+
+
+def lease_harness(**overrides):
+    """The harness fields ``isolation_record`` reads, shaped as a lease's are.
+
+    Two masked paths, not a dozen: ``isolation_roots`` returns the outermost
+    covers, and in a lease (no run tree above this evaluation) those are this
+    evaluation's own directory and the scratch tree beside it. Read off
+    ``mupilot-20261126j``, whose paths were ``/job/evaluation/output/...``.
+    """
+    return {"mask_paths": ["/job/evaluation/output", "/job/evaluation/mu-work-a1b2c3d4"],
+            "require_mask": False, "mask_available": False,
+            "mask_refusal": "unshare: unshare failed: Operation not permitted",
+            "namespaces": ["user", "mount", "pid", "net"],
+            "unshare": ["unshare", "--map-root-user", "--mount", "--pid", "--fork",
+                        "--mount-proc", "--net"], **overrides}
+
+
+def test_the_fields_that_answer_are_fields_of_the_record(tmp_path):
+    """``ISOLATION_ANSWER`` is read off the record one producer writes.
+
+    The record has two readers that must not drift apart: the file an
+    evaluation writes before its first case, and the failure message that
+    carries the answer out of a lease. This is the comparator -- renaming a
+    field in ``isolation_record`` breaks here rather than quietly leaving the
+    answer empty, which is how this package has already lost a measurement.
+    """
+    runner = module("runner")
+    record = runner.isolation_record("evaluation_dir", lease_harness())
+    assert set(runner.ISOLATION_ANSWER) <= set(record), set(runner.ISOLATION_ANSWER) - set(record)
+    # And why the two that matter cannot be taken off the front of the file:
+    # they are written after a list of absolute paths, so where they start
+    # depends on how long that list is in the shape that failed.
+    keys = list(record)
+    assert keys.index("masked_paths") < keys.index("mask_available") < keys.index("mask_refusal")
+
+
+def test_both_halves_of_the_failure_fit_in_what_the_platform_keeps(tmp_path):
+    """Measured on the real shape, and it corrects what was pre-registered.
+
+    The pre-registration said ``masked_paths`` alone would be longer than the
+    record's budget. On a real lease it is 62 characters -- two paths -- and
+    the answer did survive the copy. What does not fit is the pair: with five
+    phases, four sixty-character case ids and the kernel's own sentence, this
+    record measured **943** characters, and ``lease_failure_causes``'s 400 in
+    front of it makes 1343 of the 1000 ``evaluation_runtime.score`` keeps. The
+    half that is cut is then the one that names why the cases failed -- the
+    thing pilot j came back without. So the record takes a bound of its own,
+    spends it on the fields that answer rather than on case ids, and is cut
+    from the front, because the end is what survives.
+    """
+    runner = module("runner")
+    run = tmp_path / "output"
+    (run / "episodes").mkdir(parents=True)
+    for name in ("hospitality_02_allergy_ownership__g-large__a-clean__c-strong",
+                 "housing_location_04_guarantor_not_tenant__g-large__a-clean__c-strong",
+                 "it_support_02_reset_privacy__g-large__a-clean__c-strong",
+                 "knowledge_qa_03_expert_counterexample__g-large__a-clean__c-strong",
+                 "meeting_03_quote_not_vote__g-large__a-clean__c-strong"):
+        (run / "episodes" / name).mkdir()
+    (run / "phases.jsonl").write_text("".join(
+        json.dumps({"phase": phase, "begin": 1.0, "end": 2.0, "seconds": seconds}) + "\n"
+        for phase, seconds in (("copy_upstream", 61.2), ("apply_overlay", 3.4),
+                               ("stage_candidate", 0.9), ("episodes:tool_free", 1180.4),
+                               ("episodes:tool_augmented", 44.1))), encoding="utf-8")
+    (run / "isolation.json").write_text(json.dumps(runner.isolation_record(
+        "evaluation_dir", lease_harness(mask_refusal="unshare: unshare failed: Operation not "
+                                        "permitted; token sekrit0000; the deployment would "
+                                        "have to grant CLONE_NEWUSER|CLONE_NEWNS"))),
+        encoding="utf-8")
+    record = runner.lease_work_so_far(run, {"gateway_key": "sekrit0000"})
+    # Both halves fit, and this one keeps its own bound.
+    assert len(record) <= runner.RECORD_LIMIT, len(record)
+    assert len(record) + 400 <= 1000, len(record)
+    # What the bound is spent on: the answer, whole.
+    assert '"mask_available": false' in record, record
+    assert '"cover": "evaluation_dir"' in record, record
+    # The kernel's whole sentence, which is the half that says what the
+    # deployment would have to grant.
+    assert "Operation not permitted" in record and "CLONE_NEWUSER|CLONE_NEWNS" in record, record
+    # And not on these.
+    assert "meeting_03_quote_not_vote" not in record, record
+    assert "--map-root-user" not in record, record
+    assert "episodes finished: 5" in record, record
+    # ``mask_refusal`` is unshare's own stderr: text from outside this module.
+    assert "sekrit0000" not in record and "<redacted:gateway_key>" in record, record
+    # The answer is last, because the platform keeps the end.
+    assert record.index("isolation.json") > record.index("phases.jsonl"), record
+
+
+def test_a_secret_across_a_cut_leaves_no_fragment_in_the_record(tmp_path):
+    """Found by review on 2026-11-29, and it was a leak, not a style point.
+
+    ``ISOLATION_LIMIT`` and ``PHASES_TAIL`` each cut their own part. A cut
+    taken before the scrub leaves whatever part of a secret falls on its own
+    side with nothing left to match -- measured here, before the fix, as
+    thirteen characters of a 43-character token standing in the record with no
+    marker beside them. The token is placed across the cut rather than near
+    it, from the record's own measured offsets.
+    """
+    runner = module("runner")
+    token = "Tk" + "9x" * 20 + "z"
+    assert len(token) == 43 and json.dumps(token)[1:-1] == token, token
+    run = tmp_path / "output"
+    run.mkdir()
+    # Where ``mask_refusal``'s text starts, measured on the record itself.
+    empty = runner.isolation_record("evaluation_dir", lease_harness(mask_refusal=""))
+    head = json.dumps({key: empty[key] for key in runner.ISOLATION_ANSWER}, ensure_ascii=False)
+    start = head.index('"mask_refusal": "') + len('"mask_refusal": "')
+    inside = 30  # of the token's 43 characters; 13 fall beyond the cut
+    refusal = "x" * (runner.ISOLATION_LIMIT - start - inside) + token + " and then more"
+    (run / "isolation.json").write_text(json.dumps(runner.isolation_record(
+        "evaluation_dir", lease_harness(mask_refusal=refusal))), encoding="utf-8")
+    # The same hazard at the other cut, which keeps a tail rather than a head.
+    (run / "phases.jsonl").write_text("".join(
+        json.dumps({"phase": "episodes:%s" % name, "seconds": 1.0}) + "\n"
+        for name in ("tool_free", "p" * 40 + token, "tool_augmented")), encoding="utf-8")
+    record = runner.lease_work_so_far(run, {"gateway_key": token})
+    for n in range(8, len(token) + 1):
+        assert token[:n] not in record, ("head of %d characters survived" % n, record)
+        assert token[-n:] not in record, ("tail of %d characters survived" % n, record)
+    assert "<redacted:gateway_key>" in record, record
+    # The part is still a record a reader can load: the kernel's sentence is
+    # cut on its own field, and a marker the cut landed inside is dropped
+    # rather than left as "<redacted:" at the end of that sentence.
+    answer = json.loads(record.split("--- isolation.json ---\n", 1)[1])
+    assert answer["mask_available"] is False, answer
+    assert "<" not in answer["mask_refusal"].split(">")[-1], answer["mask_refusal"]
+    assert len(answer["mask_refusal"]) <= runner.REFUSAL_CHARS, answer["mask_refusal"]
+
+
+def isolation_part(runner, tmp_path, refusal, secrets=None):
+    """The isolation part of a record whose only interesting field is the refusal."""
+    run = tmp_path / "output"
+    run.mkdir(parents=True)
+    (run / "isolation.json").write_text(json.dumps(runner.isolation_record(
+        "evaluation_dir", lease_harness(mask_refusal=refusal))), encoding="utf-8")
+    record = runner.lease_work_so_far(run, secrets or {})
+    return json.loads(record.split("--- isolation.json ---\n", 1)[1])
+
+
+@pytest.mark.parametrize("refusal", [
+    "unshare: rlimit < required; Operation not permitted",
+    "mount failed: <proc> busy, uid<1000 denied",
+    "unshare: cannot apply <mount> over </job/evaluation>",
+])
+def test_a_bare_angle_bracket_in_the_kernels_sentence_is_text(runner_module, tmp_path, refusal):
+    """Found by review on 2026-11-29: the strip ate text that was never a marker.
+
+    ``mask_refusal`` is unshare's own stderr -- free text, which may hold a
+    ``<`` for a comparison, a path or a placeholder. The first version of the
+    half-marker strip dropped everything after the last unclosed ``<``
+    whatever it was and whether or not anything had been cut, so the first two
+    sentences here came out as ``"unshare: rlimit "`` and ``"mount failed:
+    <proc> busy, uid"``.
+    """
+    assert len(refusal) <= runner_module.REFUSAL_CHARS, refusal
+    assert isolation_part(runner_module, tmp_path, refusal)["mask_refusal"] == refusal
+
+
+def test_a_sentence_that_escapes_longer_than_itself_still_parses(runner_module, tmp_path):
+    """The backstop cuts characters, so the field gives way instead of the JSON.
+
+    140 quotes escape to 280 characters, which with the fixed fields passes
+    ISOLATION_LIMIT; the refusal is shortened on its own field until the
+    record fits, measured at 70 characters kept and a part of 282.
+    """
+    for name, refusal in (("quotes", '"' * runner_module.REFUSAL_CHARS),
+                          ("backslashes", "\\" * runner_module.REFUSAL_CHARS)):
+        # Named, not spelled with the character itself: a directory called
+        # ``"`` is what the first version of this test tried to create.
+        answer = isolation_part(runner_module, tmp_path / name, refusal)
+        assert answer["mask_available"] is False, (name, answer)
+        assert 0 < len(answer["mask_refusal"]) < runner_module.REFUSAL_CHARS, (name, answer)
+        assert set(answer["mask_refusal"]) == {refusal[0]}, (name, answer)
+
+
+def test_a_record_that_was_never_written_says_so(tmp_path):
+    """It is written before the first case, so its absence is a fact."""
+    runner = module("runner")
+    run = tmp_path / "output"
+    (run / "episodes").mkdir(parents=True)
+    (run / "phases.jsonl").write_text(
+        json.dumps({"phase": "copy_upstream", "seconds": 61.2}) + "\n", encoding="utf-8")
+    record = runner.lease_work_so_far(run, {})
+    assert "not written (this evaluation failed before its first case)" in record, record
+    # A lease that wrote nothing at all is a different fact and keeps its own words.
+    nothing = tmp_path / "nothing"
+    nothing.mkdir()
+    assert "no spans and no episodes" in runner.lease_work_so_far(nothing, {}), "empty"
+    assert "isolation.json" not in runner.lease_work_so_far(nothing, {}), "empty"
+
+
+def test_the_spans_that_travel_are_the_names_and_their_seconds(tmp_path):
+    """A span line with real timestamps is ~100 characters; the pairs all fit."""
+    runner = module("runner")
+    run = tmp_path / "output"
+    run.mkdir()
+    (run / "phases.jsonl").write_text("".join(
+        json.dumps({"phase": phase, "begin": 1764300000.5 + n, "end": 1764301000.5 + n,
+                    "seconds": seconds}) + "\n"
+        for n, (phase, seconds) in enumerate(
+            (("copy_upstream", 61.2), ("apply_overlay", 3.4), ("stage_candidate", 0.9),
+             ("episodes:tool_free", 1180.4), ("episodes:tool_augmented", 44.1)))),
+        encoding="utf-8")
+    record = runner.lease_work_so_far(run, {})
+    for phase, seconds in (("copy_upstream", 61.2), ("apply_overlay", 3.4),
+                           ("stage_candidate", 0.9), ("episodes:tool_free", 1180.4),
+                           ("episodes:tool_augmented", 44.1)):
+        assert "%s=%s" % (phase, seconds) in record, (phase, record)
+    # The timestamps are not what the budget is spent on.
+    assert "1764300000.5" not in record, record
+
+
+def test_a_record_that_is_not_json_says_so_rather_than_nothing(tmp_path):
+    """A half-written record is a fact about the lease, not an exception in the reader."""
+    runner = module("runner")
+    run = tmp_path / "output"
+    run.mkdir()
+    (run / "isolation.json").write_text('{"cover": "evaluation_dir", "masked_pa',
+                                        encoding="utf-8")
+    record = runner.lease_work_so_far(run, {})
+    assert "not readable as a record" in record, record
+    assert "evaluation_dir" in record, record
 
 
 def test_a_failed_lease_names_why_its_cases_failed(tmp_path):

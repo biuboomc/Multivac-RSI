@@ -89,7 +89,42 @@ def secret_values(env, **minted):
     return out
 
 
-def lease_work_so_far(run_dir, secrets, limit=300):
+def isolation_record(cover, harness):
+    """What this evaluation says about its own cover, written by one producer.
+
+    One producer, because this record has two readers that must not drift
+    apart: the file an evaluation writes before its first case, and
+    ``lease_work_so_far``, which carries the fields that answer "was the cover
+    applied" out of a failed lease. ``ISOLATION_ANSWER`` names those fields,
+    and a test asserts they are keys of what this returns -- so renaming one
+    here breaks the test rather than silently emptying the answer.
+    """
+    return {"cover": cover,
+            "masked_paths": harness["mask_paths"],
+            "require_mask": harness["require_mask"],
+            "mask_available": harness["mask_available"],
+            "mask_refusal": harness["mask_refusal"],
+            "namespaces": harness["namespaces"],
+            "unshare": harness["unshare"]}
+
+
+#: The fields of ``isolation.json`` that answer "was this evaluation's cover
+#: applied, and if not what did the kernel say". Everything else in the record
+#: is longer and says less.
+ISOLATION_ANSWER = ("cover", "require_mask", "mask_available", "namespaces", "mask_refusal")
+#: Per-part bounds, and the whole record's. ``lease_failure_causes`` keeps 400
+#: and this keeps 500, so both fit inside the last 1000 characters
+#: ``evaluation_runtime.score`` keeps and neither is cut by the other.
+PHASES_TAIL = 120
+#: The kernel's own sentence, cut on its own field so the part stays parseable.
+REFUSAL_CHARS = 140
+#: What a scrubbed value leaves behind, and the only thing a cut may strip.
+MARKER_PREFIX = "<redacted:"
+ISOLATION_LIMIT = 300
+RECORD_LIMIT = 500
+
+
+def lease_work_so_far(run_dir, secrets):
     """The spans and the episodes this evaluation finished before it failed.
 
     The same loss as the logs, and the measurement this configuration exists
@@ -113,24 +148,136 @@ def lease_work_so_far(run_dir, secrets, limit=300):
     has to fit inside that tail. The logs go in front of it, where being cut
     costs the least.
     """
+    def scrub(text):
+        """Both forms of every secret replaced: the value, and its escaped form.
+
+        The escaped form matters because this record goes through
+        ``json.dumps``, and a value holding a quote or a backslash no longer
+        matches itself once it is inside a JSON string.
+        """
+        for name, value in secrets.items():
+            marker = MARKER_PREFIX + name + ">"
+            for form in (value, json.dumps(value)[1:-1]):
+                if form:
+                    text = text.replace(form, marker)
+        return text
+
+    def whole_markers(text, cut):
+        """``cut`` without a redaction marker the cut left half of, and nothing else.
+
+        Half a marker carries no secret -- the value was replaced before the
+        cut -- but ``"<redacted:"`` at the end of the kernel's sentence reads
+        like part of it, and this field is meant to be read.
+
+        The first version of this dropped everything after the last unclosed
+        ``"<"``, whatever it was, and the review of 2026-11-29 ran two real
+        shapes through it: ``"unshare: rlimit < required; Operation not
+        permitted"`` came out as ``"unshare: rlimit "`` and ``"mount failed:
+        <proc> busy, uid<1000 denied"`` as ``"mount failed: <proc> busy,
+        uid"``. unshare's own stderr is free text and may hold any of that. So
+        this strips only where a marker can have been broken: the text was
+        actually shortened, and what is left dangling is a prefix of
+        ``MARKER_PREFIX`` or begins with it.
+        """
+        if len(cut) == len(text):
+            return cut
+        head, bracket, rest = cut.rpartition("<")
+        if bracket and ">" not in rest:
+            dangling = "<" + rest
+            if MARKER_PREFIX.startswith(dangling) or dangling.startswith(MARKER_PREFIX):
+                return head
+        return cut
+
+    def kept(text, limit, tail=False):
+        """``text`` scrubbed and then cut -- in that order, which is the point.
+
+        A cut taken before the scrub leaves whatever part of a secret falls on
+        its own side with nothing left to match. Measured on this function's
+        own shape by the review of 2026-11-29: a 43-character token placed
+        across ``ISOLATION_LIMIT`` kept thirteen characters standing with no
+        marker beside them. So every cut here takes already-scrubbed text, and
+        the worst a cut can now do is break a ``<redacted:...>`` marker in
+        half. The escaped form is replaced as well, because by this point the
+        text has been through ``json.dumps`` and a value with a quote or a
+        backslash in it no longer matches itself.
+        """
+        text = scrub(text)
+        return text[-limit:] if tail else text[:limit]
+
     parts = []
-    isolation = Path(run_dir) / "isolation.json"
-    if isolation.is_file():
-        parts.append("--- isolation.json ---\n"
-                     + isolation.read_text(encoding="utf-8", errors="replace")[:limit])
     phases = Path(run_dir) / "phases.jsonl"
     if phases.is_file():
         text = phases.read_text(encoding="utf-8", errors="replace")
-        parts.append("--- phases.jsonl (last %d chars) ---\n%s" % (limit, text[-limit:]))
+        # The pairs rather than the lines: a span line carrying real epoch
+        # timestamps is about a hundred characters, so a tail this size held
+        # one of them, while the names and their seconds -- which are the
+        # measurement -- all fit.
+        spans = []
+        for line in text.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and "phase" in row:
+                spans.append("%s=%s" % (row["phase"], row.get("seconds")))
+        parts.append("--- phases.jsonl ---\n"
+                     + kept(" ".join(spans) if spans else text, PHASES_TAIL, tail=True))
     episodes = Path(run_dir) / "episodes"
     if episodes.is_dir():
         finished = sorted(entry.name for entry in episodes.iterdir())
-        parts.append("--- episodes finished: %d ---\n%s"
-                     % (len(finished), "\n".join(finished[:4])))
+        # The count, and not the names: a mu-Bench case id is sixty characters
+        # and four of them would take the budget the answer below needs.
+        parts.append("--- episodes finished: %d ---" % len(finished))
+    # Last, and by field rather than by byte. ``isolation_record`` writes
+    # ``masked_paths`` in front of the fields that answer whether the cover was
+    # applied, so where the answer starts depends on a list this module does
+    # not bound. The measured reason for the bound, though, is the pair: with
+    # five spans, four case ids and the kernel's own sentence this record came
+    # to 943 characters, and ``lease_failure_causes``'s 400 in front of it made
+    # 1343 of the 1000 ``evaluation_runtime.score`` keeps -- so the half that
+    # named why the cases failed was the half cut off, which is exactly what
+    # pilot j came back without.
+    isolation = Path(run_dir) / "isolation.json"
+    if isolation.is_file():
+        text = isolation.read_text(encoding="utf-8", errors="replace")
+        try:
+            record = json.loads(text)
+        except ValueError:
+            record = None
+        if isinstance(record, dict):
+            answer = {key: record[key] for key in ISOLATION_ANSWER if key in record}
+            refusal = answer.get("mask_refusal")
+            if isinstance(refusal, str):
+                # Cut on the field, not on the record: cutting the record left
+                # the kernel's sentence readable but the record no longer
+                # parseable, and whoever reads a failed lease should be able to
+                # load this part rather than eyeball it. Scrubbed first, for
+                # the reason ``kept`` gives.
+                scrubbed = scrub(refusal)
+                answer["mask_refusal"] = whole_markers(scrubbed, scrubbed[:REFUSAL_CHARS])
+            text = json.dumps(answer, ensure_ascii=False)
+            # The backstop below cuts characters, which would cut the JSON. A
+            # sentence that escapes to more than its own length (quotes,
+            # backslashes) is shortened on its own field until the record fits,
+            # so what arrives still parses.
+            while len(text) > ISOLATION_LIMIT and answer.get("mask_refusal"):
+                shorter = answer["mask_refusal"][:len(answer["mask_refusal"]) // 2]
+                answer["mask_refusal"] = whole_markers(answer["mask_refusal"], shorter)
+                text = json.dumps(answer, ensure_ascii=False)
+            answer = text
+        else:
+            answer = "not readable as a record: " + text
+        parts.append("--- isolation.json ---\n" + kept(answer, ISOLATION_LIMIT))
+    elif parts:
+        # Written before the first case, so once anything else was written its
+        # absence is a fact about this evaluation rather than a silence.
+        parts.append("--- isolation.json ---\nnot written (this evaluation failed "
+                     "before its first case)")
     report = "\n".join(parts) or "(no spans and no episodes were written)"
-    for name, value in secrets.items():
-        report = report.replace(value, "<redacted:%s>" % name)
-    return report
+    # Every part above is already scrubbed, so this last cut cannot uncover a
+    # secret either. It keeps the end, because the end is what the platform
+    # keeps and the answer is there.
+    return report[-RECORD_LIMIT:]
 
 
 def lease_failure_causes(run_dir, secrets, limit=400):
@@ -915,13 +1062,7 @@ def evaluate(candidate, target, run_dir):
     # measured with the run tree readable, and nothing in the old record said
     # which of the two it had been.
     write(run_dir / "isolation.json",
-          {"cover": "run_root" if recognized is not None else "evaluation_dir",
-           "masked_paths": harness["mask_paths"],
-           "require_mask": harness["require_mask"],
-           "mask_available": harness["mask_available"],
-           "mask_refusal": harness["mask_refusal"],
-           "namespaces": harness["namespaces"],
-           "unshare": harness["unshare"]})
+          isolation_record("run_root" if recognized is not None else "evaluation_dir", harness))
     private.mkdir(mode=0o700)
     native_key, gateway_key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     try:
