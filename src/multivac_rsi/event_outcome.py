@@ -55,7 +55,10 @@ UNDER_WAY = ("pending", "queued", "running", "starting")
 #: attempt and the final protocol measures it. It is classed with the stops
 #: because a person ended the session, not a limit and not the Agent.
 STOPS_BY_OPERATOR = ("controller_stop", "operator_stop", "controller_signal", "operator_finish")
-STOPS_AT_LIMIT = ("max_turns", "session_time", "wall_time", "budget_exhausted", "process_timeout")
+#: ``plateau`` is the session's idle bound spent (``multivac_rsi.idle_boundary``): a limit the
+#: platform applies, after which finalization hands over and measures the gate's best, as for
+#: ``operator_finish``. Recorded ``ok: false`` because the Agent selected nothing; never a failure.
+STOPS_AT_LIMIT = ("max_turns", "session_time", "wall_time", "budget_exhausted", "process_timeout", "plateau")
 #: Endings of the session's own: recorded with ``ok: true``; a ``false`` beside one is unexplained, so failed.
 STOPS_OF_ITS_OWN = ("selected", "agent", "attempts", "score", "loop_finished", "lower_finished")
 STOPS_SKIPPED = ("not_applicable",)

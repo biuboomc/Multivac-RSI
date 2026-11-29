@@ -261,7 +261,7 @@ pi 没有错块，但它被判未知的也最多（约三分之一）；codex �
 | `failed` | 尝试了，但因为错误没做成，原因在系统或这次操作本身 | failed（Gate 拒绝 Host 专用操作时是 refused，后接 Gate 的原话） | 异常、非零退出、上游 5xx、拒答、各类 `*_error` 停止 |
 | `none` | 要的东西还不存在，或者本来就不会有 | not yet | `no eval result in this session`；没配置的部分（错误码 `not_configured`，例如单层运行里的 `layer.describe`、没有配置循环时的 `loop.describe`） |
 | `waiting` | 事情在进行，调用在它完成之前返回了 | waiting | `eval.wait` 超时返回（`observation_timed_out`）、`last_result` 的 status 是 pending |
-| `stopped` | 有意结束：操作者停止，或者到了预先设定的上限 | stopped (operator) / stopped (limit) | `controller_stop`、`operator_stop`、`controller_signal`；`max_turns`、`session_time`、`wall_time`、`budget_exhausted`、`process_timeout` |
+| `stopped` | 有意结束：操作者停止，或者到了预先设定的上限 | stopped (operator) / stopped (limit) | `controller_stop`、`operator_stop`、`controller_signal`；`max_turns`、`session_time`、`wall_time`、`budget_exhausted`、`process_timeout`、`plateau`（空转上限用尽，见 `multivac_rsi.idle_boundary`） |
 | `skipped` | 可选的步骤没有做，或者没有东西可做 | not kept (optional) | `mode: optional` 的证据从未产生（没有写过保留回执） |
 
 **边界（值守和外部读者按这一条读）：**

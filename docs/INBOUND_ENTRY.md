@@ -74,7 +74,12 @@ failing that, the `BudgetSpec` default.
   Agent made before the budget ran out is measured as it stands, with stop
   `budget_ended_selected`; a selection the Agent made when an operator closed
   the research is measured the same way, with stop
-  `operator_finished_selected`. Both are in
+  `operator_finished_selected`. When the session's idle bound is spent
+  (stop `plateau`: the Agent stopped submitting and was reported idle as
+  many times as its policy allows), finalization hands over the gate's
+  measured best the same way, records `plateau_handover_designated`, and
+  the run reports `ok: true` with stop `plateau_handover`. The selection
+  endings above are in
   `task_setups.configured.SELECTION_OUTLIVES_STOPS`, with the session's wall
   clock and (by their own conditions) the loop's wall deadline and evaluator
   infrastructure. An ending outside that set measures nothing even with a

@@ -11,6 +11,9 @@ from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
 from multivac_rsi.runner.trace_evidence import _decode
 
 SCHEMA='multivac_rsi.run_resume.v2'
+#: Session endings that were meant: the Agent's own, a stop policy's, or the idle bound's
+#: (``plateau``). A native continuation resumes only an Agent that failed, never one of these.
+DELIBERATE_ENDINGS = frozenset({'agent', 'attempts', 'wall_time', 'score', 'plateau'})
 
 
 @dataclass(frozen=True)
@@ -92,7 +95,7 @@ class RunResume:
             raise ValueError('predecessor worker binding differs')
         if (outcome.get('terminal') is not True or outcome.get('phase')!='runtime_entered'
             or outcome.get('worker_ready') is not True or report.get('session_id')!=session
-            or report.get('ok') is not False or report.get('stop') in {'agent','attempts','wall_time','score'}):
+            or report.get('ok') is not False or report.get('stop') in DELIBERATE_ENDINGS):
             raise ValueError('predecessor episode is not a terminal failed Agent')
         pid=outcome.get('controller_pid')
         if type(pid) is not int or pid<=0:raise ValueError('invalid predecessor controller identity')
@@ -172,7 +175,7 @@ class RunResume:
             raise ValueError('retained run lacks recorded workspace binding')
         terminal=config.run_dir/'agent_process/report.json'
         report=json.loads(terminal.read_text(encoding='utf-8'))
-        if report.get('ok') is not False or report.get('stop') in {'agent','attempts','wall_time','score'}:
+        if report.get('ok') is not False or report.get('stop') in DELIBERATE_ENDINGS:
             raise ValueError('native continuation requires a failed predecessor Agent')
         # A terminal Agent does not imply the Host has drained its evaluators.
         launcher=config.run_dir/'launcher_receipt.json'

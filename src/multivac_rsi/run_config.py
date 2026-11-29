@@ -2630,7 +2630,8 @@ def _finalized_report(report, finalization):
     """The run report once finalization has answered: its verdict and its stop.
 
     A failed finalization fails the run. A measured hand-over the run was
-    configured for (the loop deadline, a run budget, the session's wall clock)
+    configured for (the loop deadline, a run budget, the session's wall clock,
+    the session's idle bound)
     is the run's configured ending, so it is ok with that ending's own stop and
     the session's stop kept as ``agent_stop``; so is a budget that ended the
     session after the Agent had selected, once that selection was measured, and
@@ -2658,7 +2659,26 @@ def _finalized_report(report, finalization):
     if _session_handover_completed(report, finalization):
         from multivac_rsi.task_setups.configured import SESSION_HANDOVER_STOP
         return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": SESSION_HANDOVER_STOP}
+    if _plateau_handover_completed(report, finalization):
+        from multivac_rsi.task_setups.configured import PLATEAU_HANDOVER_STOP
+        return {**report, "ok": True, "agent_stop": report.get("stop"), "stop": PLATEAU_HANDOVER_STOP}
     return report
+
+
+def _plateau_handover_completed(report, finalization):
+    """Whether the session's idle bound ended it and the hand-over was measured.
+
+    The Agent stopped submitting and the idle bound was spent (``plateau``,
+    ``multivac_rsi.idle_boundary``); finalization designated the gate's best
+    scored attempt and the fixed final protocol measured it. That is the
+    configured ending of a run with no target, so the run is ok with its own
+    stop ``plateau_handover`` and the session's ``plateau`` kept as
+    ``agent_stop``. A hand-over with nothing measured keeps its failed verdict.
+    """
+    from multivac_rsi.task_setups.configured import PLATEAU_STOP
+    fallback = finalization.get("fallback")
+    return (finalization.get("ok") is True and isinstance(fallback, Mapping)
+            and fallback.get("trigger") == PLATEAU_STOP and report.get("stop") == PLATEAU_STOP)
 
 
 def _session_handover_completed(report, finalization):

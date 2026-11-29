@@ -71,7 +71,7 @@ OBSERVATION_FILE = "observation.json"
 #: Trajectory events this reader keeps, by attempt.
 #: The Host's hand-over designations, one per trigger (``ConfiguredTaskSetup``).
 HANDOVER_EVENTS = ("budget_handover_designated", "deadline_handover_designated",
-                   "operator_handover_designated",
+                   "operator_handover_designated", "plateau_handover_designated",
                    "session_handover_designated", "unselected_fallback_designated")
 TRAJECTORY_EVENTS = ("designated_candidate", "task_fixed_final_protocol", "request_final", "last_result",
                      *HANDOVER_EVENTS)

@@ -231,7 +231,7 @@
         "handover_triggers": [
           "session_time",
           "infrastructure_failure",
-          "operator_finish"
+          "operator_finish", "plateau"
         ],
         "unselected_fallback": "best_scored"
       }

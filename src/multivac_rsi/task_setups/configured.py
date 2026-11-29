@@ -252,6 +252,9 @@ PLATEAU_STOP = "plateau"
 #: ``process_timeout``. They are limits like the two above and the same argument
 #: may well hold for them, but no run has been measured ending that way with a
 #: selection in hand, and widening an allow-set is not a thing to do unmeasured.
+#: ``plateau`` is not in it either, and cannot need to be: the idle count stops
+#: once anything is selected (``BaseLayerAction._idle``), so no plateau ends a
+#: session with a selection in hand.
 SELECTION_OUTLIVES_STOPS = frozenset({OPERATOR_FINISH_STOP, "session_time"})
 #: The one ending under which a clock in another field is read as the ending.
 #: ``runner.main`` moves the session's own stop into ``session_stop`` and writes
@@ -278,6 +281,9 @@ from multivac_rsi.monitoring.runtime import (  # noqa: E402 -- beside the other 
 #: The run's stop when a session-time hand-over was measured: distinct from
 #: ``selected`` (the Agent chose) and from ``loop_wall_deadline``.
 SESSION_HANDOVER_STOP = "session_handover"
+#: The run's stop when a plateau hand-over was measured (``run_config._plateau_handover_completed``):
+#: ok, with the session's own ``plateau`` kept as ``agent_stop``.
+PLATEAU_HANDOVER_STOP = "plateau_handover"
 _FRAMEWORK = "framework:"
 BASELINE_RETRIES = 2
 

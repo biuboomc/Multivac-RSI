@@ -209,9 +209,12 @@ def test_handover_triggers_is_a_declared_list(tmp_path):
     # Every ending that is not the Agent's own choice hands over by default: the
     # two platform-imposed ones (test_infrastructure_ending) and the operator's
     # finish request (test_operator_finish), which exists precisely so that an
-    # operator who ends the research still gets the result.
+    # operator who ends the research still gets the result -- and the idle
+    # bound's plateau (test_idle_boundary), which ends research the Agent had
+    # stopped doing and must still measure what it found.
     assert configured.DEFAULT_HANDOVER_TRIGGERS == ("session_time", "infrastructure_failure",
-                                                    "operator_finish")
+                                                    "operator_finish", "plateau")
+    configured._check_finalization({"handover_triggers": ["plateau"]})
 
 
 # ------------------------------------------------------- the run's labels

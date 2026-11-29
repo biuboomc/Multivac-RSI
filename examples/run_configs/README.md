@@ -229,7 +229,7 @@ R 是声明的常数，不是池的大小。只要 `R ≥ max(nb)`，`max(0, ·)
 所以被压平的只会是已经差过 R 份的解，碰不到决定晋级的顶部。
 冒烟配置只有 2 次尝试、池最多 3 份解，R=5 够用且让分数小到一眼能核。
 
-正式配置声明 `overrides.handover_triggers` 三项与 `unselected_fallback: best_scored`
+正式配置声明 `overrides.handover_triggers` 四项（含空转上限的 `plateau`）与 `unselected_fallback: best_scored`
 （都与默认值相同，写出来是因为这个运行靠人结束：无论会话怎么结束，闸口当时最好的尝试都要被交出，
 再按最终池重算名次，免得「跑到叫停」最后什么也没选出来）。包里的 `iteration_stop` 是
 `agent_decides`（没有任何上限，Agent 自己结束或操作者叫停）；冒烟配置用

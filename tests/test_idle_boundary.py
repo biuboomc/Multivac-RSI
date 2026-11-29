@@ -423,3 +423,92 @@ def test_a_plateau_hands_over_the_gates_best_and_measures_it(tmp_path, final_ses
 
 
 from test_operator_finish import final_session  # noqa: E402,F401 - the fixture the ending test uses
+
+
+# --------------------------------------- every reader that branches on the stop
+# A plateau is a normal ending with a result: the platform ended research the
+# Agent had stopped doing, handed over the gate's best and measured it. The
+# session report says ``ok: false, stop: plateau`` (the Agent selected nothing,
+# exactly as under ``operator_finish``); every reader below must read that as
+# an ending at a limit, and the run as ok once the hand-over was measured.
+def test_a_plateau_session_end_reads_as_stopped_at_a_limit_not_as_a_failure():
+    from multivac_rsi import event_outcome
+    outcome = event_outcome.classify("agent_session_end", {"ok": False, "stop_reason": "plateau"})
+    assert outcome == event_outcome.STOPPED
+    assert event_outcome.word({"outcome": outcome, "stop_reason": "plateau"}) == "stopped (limit)"
+
+
+def test_a_measured_plateau_hand_over_is_the_runs_ok_ending():
+    from multivac_rsi.run_config import _finalized_report
+    from multivac_rsi.task_setups.configured import PLATEAU_HANDOVER_STOP
+    report = {"ok": False, "stop": "plateau", "turns": 30, "completed_attempts": 10}
+    measured = {"ok": True, "selected_attempt_id": "att-3", "selected_by": "host_fallback",
+                "fallback": {"trigger": "plateau", "agent_stop": "plateau"}}
+    ended = _finalized_report(report, measured)
+    assert ended["ok"] is True and ended["stop"] == PLATEAU_HANDOVER_STOP == "plateau_handover"
+    assert ended["agent_stop"] == "plateau"
+    failed = _finalized_report(report, {"ok": False, "reason": "no measured candidate", "trigger": "plateau"})
+    assert failed["ok"] is False and failed["stop"] == "task_finalization_failed"
+    other = _finalized_report({"ok": False, "stop": "operator_finish"}, measured)
+    assert other["stop"] == "operator_finish", "only a plateau's own hand-over"
+
+
+def test_the_run_result_reads_the_plateau_designation():
+    from multivac_rsi import run_result
+    assert "plateau_handover_designated" in run_result.HANDOVER_EVENTS
+
+
+def test_a_plateau_session_is_not_resumed_as_a_failed_agent():
+    """A native continuation picks up an Agent that failed; a plateau ended on purpose."""
+    from multivac_rsi import run_resume
+    assert "plateau" in run_resume.DELIBERATE_ENDINGS
+    assert {"agent", "attempts", "wall_time", "score"} <= run_resume.DELIBERATE_ENDINGS
+    import inspect
+    assert inspect.getsource(run_resume).count("DELIBERATE_ENDINGS") >= 3, "both refusals read it"
+
+
+def test_a_plateau_with_a_selection_is_unreachable_so_it_is_not_in_the_outlives_set(tmp_path, monkeypatch):
+    """``SELECTION_OUTLIVES_STOPS`` stays narrow: the idle count stops once anything is selected."""
+    from multivac_rsi.task_setups.configured import SELECTION_OUTLIVES_STOPS
+    assert "plateau" not in SELECTION_OUTLIVES_STOPS
+    clock, broker, _host, _link, action = _base(tmp_path, monkeypatch)
+    broker.selected = "att-3"
+    assert _idle_turns(action, clock, 30) == [{"hold": False}] * 30
+
+
+def test_every_example_whose_base_session_has_an_idle_bound_hands_over_on_plateau(tmp_path):
+    """A pinned ``handover_triggers`` without ``plateau`` would end such a run ``ok: false``."""
+    import json
+    from test_bound_lower_runs import _bound, bound_lower_runs
+    root = Path(__file__).resolve().parents[1] / "examples" / "run_configs"
+
+    def triggers(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "handover_triggers":
+                    yield value
+                yield from triggers(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from triggers(value)
+
+    checked = []
+    for path in sorted(root.glob("*.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        if not list(triggers(config)):
+            continue
+        try:
+            lowers = bound_lower_runs(_bound(tmp_path / path.stem, path.stem))
+        except Exception:  # noqa: BLE001 - not a layered config; its own stop is read below
+            lowers = [(0, config)]
+        for _depth, lower in lowers:
+            overrides = (lower.get("task_setup") or {}).get("options", {}).get("overrides") or {}
+            raw = overrides.get("iteration_stop") or overrides.get("stop")
+            if raw is None or IterationStop.from_mapping(raw).idle_bound() is None:
+                continue
+            pinned = overrides.get("handover_triggers")
+            if pinned is None:
+                pinned = next(triggers(lower), None)
+            checked.append(path.stem)
+            assert pinned is None or "plateau" in pinned, (path.stem, pinned)
+    assert "accept_19_tasr26_layer3_deepseek_dsh" in checked, checked

@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from multivac_rsi.iteration_stop import IdleBound
+from multivac_rsi import legacy_identifiers
 
 STATE_FILE = ("control", "idle_state.json")
 SCHEMA = "multivac_rsi.idle_state.v1"
@@ -92,7 +93,7 @@ class IdleTracker:
                 saved = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 saved = None
-            if isinstance(saved, dict) and saved.get("schema") == SCHEMA:
+            if isinstance(saved, dict) and legacy_identifiers.current(saved.get("schema")) == SCHEMA:
                 self.marks = saved.get("marks")
                 self.marker = saved.get("marker")
                 self.last_progress_ts = saved.get("last_progress_ts")
