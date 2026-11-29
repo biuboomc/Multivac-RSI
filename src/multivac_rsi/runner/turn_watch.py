@@ -159,6 +159,24 @@ def progressed(before: Mapping[int, tuple[int, int]], after: Mapping[int, tuple[
 GATE_PROBE_TIMEOUT_S = 30.0
 
 
+#: Statuses that end an evaluation, for a reply that does not say ``terminal``.
+_ENDED = frozenset({"completed", "failed", "cancelled", "rejected"})
+
+
+def _in_flight(entry: object) -> bool:
+    """Whether one ``eval.status`` evaluation is still going.
+
+    The broker says so itself (``terminal``); a reply without it is read by
+    status, where a rejected receipt is over too -- it was counted in flight
+    for the rest of the session before.
+    """
+    if not isinstance(entry, Mapping):
+        return False
+    if "terminal" in entry:
+        return entry.get("terminal") is False
+    return str(entry.get("status") or "").lower() not in _ENDED
+
+
 def gate_activity_probe(environ: Mapping[str, str] | None = None) -> Callable[[], Mapping] | None:
     """Read the Agent's activity from its Gate; None when the turn has no Gate.
 
@@ -179,9 +197,7 @@ def gate_activity_probe(environ: Mapping[str, str] | None = None) -> Callable[[]
         response = call_gate(endpoint, {"op": "eval.status"}, timeout_s=GATE_PROBE_TIMEOUT_S)
         result = response.get("result") if response.get("ok") else None
         evaluations = result.get("evaluations") if isinstance(result, Mapping) else None
-        running = [entry for entry in evaluations or ()
-                   if isinstance(entry, Mapping)
-                   and entry.get("status") not in {"completed", "failed", "cancelled"}]
+        running = [entry for entry in evaluations or () if _in_flight(entry)]
         return {"evaluations_in_flight": len(running)}
 
     return probe

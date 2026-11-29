@@ -421,3 +421,26 @@ def test_the_gate_counts_open_agent_calls_and_in_flight_evaluations(fake_backend
     finally:
         release.set()
         gate.stop()
+
+
+def test_the_fallback_counts_only_evaluations_still_going(short_dir):
+    """A rejected evaluation is over: on the broker it is terminal, and was "in flight" here for ever.
+
+    Review of 0a50dd94: the fallback treated every status but completed,
+    failed and cancelled as in flight, so one rejected receipt kept a turn
+    "progressing" for the rest of the session.
+    """
+    def answers(op):
+        if op == "gate.activity":
+            return {"ok": False, "error": {"type": "ValueError", "message": "unknown op: gate.activity"}}
+        return {"ok": True, "result": {"completed_attempts": 1, "evaluations": [
+            {"attempt_id": "att-1", "status": "rejected", "terminal": True},
+            {"attempt_id": "att-2", "status": "running", "terminal": False},
+            {"attempt_id": "att-3", "status": "queued"}]}}
+
+    gate = _FakeGate(short_dir / "g.sock", answers)
+    try:
+        said = gate_activity_probe({"RSI_AGENT_GATE": str(gate.path)})()
+        assert said == {"evaluations_in_flight": 2}, "running and queued; not the rejected one"
+    finally:
+        gate.close()
