@@ -437,6 +437,15 @@ def run_owned_session(
         if isinstance(state.get("finish_deadline_at"), (int, float)) and not isinstance(
                 state.get("finish_deadline_at"), bool):
             finish_at = float(state["finish_deadline_at"])
+        # The platform ended research: one reference failed the same way at
+        # the broker's cap (``eval_broker.REFERENCE_FAILED_STOP``). Before the
+        # turn's own status, because a failing turn is not why this ends.
+        stopped = state.get("research_stopped")
+        if isinstance(stopped, Mapping) and stopped.get("stop") == "reference_failed_repeatedly":
+            return {"stop": "reference_failed_repeatedly", "turns": turn, "completed_attempts": completed,
+                    "infrastructure_failure": {"stage": "evaluation", "kind": stopped.get("failure"),
+                                               "reference_id": stopped.get("reference_id"),
+                                               "failures": stopped.get("failures")}}
         if getattr(result, "status", None) != "ok":
             # A turn the deadline ended (turn_deadline) is the deadline's stop.
             reason = time_stop(finish_at)

@@ -219,6 +219,11 @@ DEFAULT_HANDOVER_TRIGGERS = ("session_time", "infrastructure_failure", "operator
 #: The run stop the controller gives an infrastructure ending
 #: (``run_config.INFRASTRUCTURE_FAILURE_STOP``).
 INFRASTRUCTURE_STOP = "infrastructure_failure"
+#: Session stops that end through the ``infrastructure_failure`` trigger: the
+#: controller's own abort, and one reference failing the same way at the
+#: broker's cap (``eval_broker.REFERENCE_FAILED_STOP``), which ends the
+#: session normally rather than aborting the run.
+INFRASTRUCTURE_STOPS = (INFRASTRUCTURE_STOP, "reference_failed_repeatedly")
 #: The session ending an operator's finish request produces when the Agent did
 #: not choose in the grace it was given (``multivac_rsi.run_facts.OPERATOR_FINISH``,
 #: ``runner.own_loop``). Not an operator *stop*: that one skips finalization
@@ -2179,7 +2184,7 @@ class ConfiguredTaskSetup:
         """
         return self._designate_best_scored(
             host, events="infrastructure_handover", trigger=INFRASTRUCTURE_STOP,
-            agent_stop=report.get("agent_stop"),
+            agent_stop=report.get("agent_stop") or report.get("stop"),
             extra={"infrastructure_failure": report.get("infrastructure_failure")})
 
     def _hand_over_on_operator_finish(self, host, report):
@@ -2360,7 +2365,7 @@ class ConfiguredTaskSetup:
             # Evaluator infrastructure ended the run, when the run lets it hand
             # over. Before the others: the controller reports this stop only
             # for that abort, and no clock or budget ended this run.
-            infrastructure = (report.get("stop") == INFRASTRUCTURE_STOP
+            infrastructure = (report.get("stop") in INFRASTRUCTURE_STOPS
                               and INFRASTRUCTURE_STOP in self._handover_triggers())
             deadline = None if infrastructure else deadline
             budget_ended = not infrastructure and not deadline and report.get("stop") in BUDGET_STOPS

@@ -122,6 +122,28 @@ def _unmeasured_probe_row(path: str | None, digest: str, infrastructure: Mapping
             "outcomes": outcome_classes.summarize({"candidate": outcome_classes.ERROR})}
 
 
+#: Consecutive failures of one reference with the same *deterministic* failure
+#: (not retryable: refused before any lease, such as
+#: ``driver_admission_refused``) after which ``retry_failed`` is refused and the
+#: session ends (:data:`REFERENCE_FAILED_STOP`). pkasmoke08-20261129c's lower
+#: Agent asked 595 times, once a minute for 14 h, for a reference refused that
+#: way every time. fix-aa's bound (``loop_host.UNMEASURED_LAPS_CAP``) counts the
+#: laps of a configured loop; a free Agent session has no laps, and a reference
+#: evaluation is not a candidate lap, so nothing counted these. Every reference
+#: retry passes here. A retryable failure never ends the session by count: it
+#: is only spaced (:data:`REFERENCE_RETRY_SPACING_S`), and the session's own
+#: clock bounds it.
+REFERENCE_FAILURE_CAP = 5
+#: The least time between retries of one reference failing the same way, after
+#: the 1st, 2nd, 3rd, 4th failure, then the last value from there on. An
+#: earlier ``retry_failed`` is refused with when it may come, and not counted.
+REFERENCE_RETRY_SPACING_S = (60.0, 120.0, 240.0, 480.0, 900.0)
+#: The session's stop, and the refusal's name, when that cap is reached. The
+#: session's own loop ends on it (``runner.own_loop``) and finalization hands
+#: over through the run's ``infrastructure_failure`` trigger.
+REFERENCE_FAILED_STOP = "reference_failed_repeatedly"
+
+
 def _retry_reference_hint(reference_id: str, status: str) -> str:
     return (f"the {reference_id} reference evaluation {status}; request it again with retry_failed "
             f"(multivac-rsi eval submit-reference {reference_id} --retry-failed)")
@@ -493,6 +515,13 @@ class EvalBroker:
     _reference_candidates: dict[str, tuple[Path, str]] = field(default_factory=dict, repr=False)
     _reference_attempts: dict[str, str] = field(default_factory=dict, repr=False)
     _retired_reference_attempts: set[str] = field(default_factory=set, repr=False)
+    #: Per reference: the last failure's signature, how many in a row, and the
+    #: attempt counted last (:meth:`_count_reference_failure`).
+    _reference_failures: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    #: Set once :data:`REFERENCE_FAILURE_CAP` is reached; never unset.
+    _research_stopped: dict[str, Any] | None = field(default=None, repr=False)
+    #: The wall clock the retry spacing reads; a test sets its own.
+    _clock: Callable[[], float] = field(default=time.time, repr=False)
     #: Declared improvement objects as ``(ObjectDeclaration, root)`` pairs, and
     #: the ledger their versions are recorded in. Empty leaves every object
     #: unversioned, which is what every run did before.
@@ -1254,6 +1283,8 @@ class EvalBroker:
                 for aid, entry in self._pending_evaluations.items() if not entry.get("reference_id")
                 and not any(record.attempt_id == aid for record in self._history)},
             "submission_outcomes": dict(self._submission_outcomes),
+            "reference_failures": {rid: dict(tally) for rid, tally in sorted(self._reference_failures.items())},
+            "research_stopped": dict(self._research_stopped) if self._research_stopped else None,
             "retired_reference_attempts": sorted(self._retired_reference_attempts | {
                 aid for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
                 and self._reference_attempts.get(entry["reference_id"]) != aid}),
@@ -1437,6 +1468,15 @@ class EvalBroker:
             self._reference_candidates = references
             self._reference_attempts = reference_attempts
             self._retired_reference_attempts = set(retired)
+            failures = raw.get("reference_failures") or {}
+            stopped = raw.get("research_stopped")
+            if (not isinstance(failures, dict) or any(rid not in references or not isinstance(tally, dict)
+                                                      for rid, tally in failures.items())
+                    or (stopped is not None and (not isinstance(stopped, dict)
+                                                 or stopped.get("stop") != REFERENCE_FAILED_STOP))):
+                raise ValueError("invalid reference failure count")
+            self._reference_failures = {rid: dict(tally) for rid, tally in failures.items()}
+            self._research_stopped = dict(stopped) if stopped else None
             outcomes = raw.get("submission_outcomes")
             self._submission_outcomes = {
                 aid: cause for aid, cause in outcomes.items()
@@ -1584,9 +1624,19 @@ class EvalBroker:
             previous = self._reference_attempts.get(rid)
             if previous:
                 status = self.attempt_status({"attempt_id": previous})
+                if status["status"] == "completed":
+                    # A success resets the reference's failure count.
+                    self._reference_failures.pop(rid, None)
+                if retry_failed and status["status"] == "failed":
+                    refused = self._count_reference_failure(rid, previous)
+                    if refused:
+                        raise EvalBrokerError(*refused)
                 if not retry_failed or status["status"] not in {"failed", "cancelled"}:
                     response = {**status, "accepted": True, "reference_id": rid}
-                    if status["status"] in {"failed", "cancelled"}:
+                    if (status["status"] in {"failed", "cancelled"} and self._research_stopped is not None
+                            and self._research_stopped.get("reference_id") == rid):
+                        response["next_step"] = self._research_stopped_reason()
+                    elif status["status"] in {"failed", "cancelled"}:
                         response["next_step"] = _retry_reference_hint(rid, status["status"])
                     elif status["status"] == "rejected":
                         # ``retry_failed`` lands here on purpose: a rejected
@@ -1619,6 +1669,62 @@ class EvalBroker:
                                    attempt_id=aid, evaluation_handle=handle.id, candidate_sha256=digest)
             return {"attempt_id": aid, "accepted": True, "reference_id": rid,
                     "status": self.attempt_status({"attempt_id": aid})["status"], "evaluation_handle": handle.agent_projection()}
+
+    def _count_reference_failure(self, reference_id: str, attempt_id: str) -> tuple[str, str] | None:
+        """Count one failed reference evaluation; ``(refusal, code)`` when a retry may not go ahead now.
+
+        Called when ``retry_failed`` asks for the reference again, with the
+        attempt that failed. The key is the failure's class -- its kind, whether
+        it is retryable, and the adapter's code -- never its text, which carries
+        ids and times. The same key as the failure counted before it is one
+        more in a row; another key starts again at one. The same attempt asked
+        about again counts once, so a retry refused for coming early is not
+        counted. The count is part of the saved state.
+
+        A deterministic failure (not retryable) at :data:`REFERENCE_FAILURE_CAP`
+        in a row ends the session. Every failure, deterministic or not, spaces
+        the next retry by :data:`REFERENCE_RETRY_SPACING_S`.
+        """
+        entry = self._pending_evaluations.get(attempt_id) or {}
+        failure = getattr(entry.get("last_status"), "failure", None)
+        ended_at = getattr(entry.get("last_status"), "ended_at", None)
+        key = [getattr(failure, "kind", None), getattr(failure, "retryable", None), getattr(failure, "code", None)]
+        tally = self._reference_failures.get(reference_id) or {}
+        now = self._clock()
+        if tally.get("attempt_id") == attempt_id:
+            count, failed_at = int(tally.get("count") or 1), float(tally.get("failed_at") or now)
+        else:
+            count = int(tally.get("count") or 0) + 1 if tally.get("key") == key else 1
+            # Spaced from when the evaluation failed, not from when the retry
+            # is asked: an Agent that waited the spacing out is not refused.
+            failed_at = float(ended_at) if isinstance(ended_at, (int, float)) and ended_at <= now else now
+            self._reference_failures[reference_id] = {"key": key, "count": count, "attempt_id": attempt_id,
+                                                      "failed_at": failed_at}
+            self._persist_state()
+        deterministic = key[1] is False
+        if deterministic and count >= REFERENCE_FAILURE_CAP and self._research_stopped is None:
+            self._research_stopped = {"stop": REFERENCE_FAILED_STOP, "reference_id": reference_id,
+                                      "failures": count, "failure": key[0], "code": key[2],
+                                      "attempt_id": attempt_id}
+            self.monitor.note_gate(REFERENCE_FAILED_STOP, ok=False, reference_id=reference_id,
+                                   failures=count, failure=key[0], code=key[2], attempt_id=attempt_id)
+            self._persist_state()
+        if self._research_stopped is not None and self._research_stopped.get("reference_id") == reference_id:
+            return self._research_stopped_reason(), "budget"
+        spacing = REFERENCE_RETRY_SPACING_S[min(count, len(REFERENCE_RETRY_SPACING_S)) - 1]
+        if now < failed_at + spacing:
+            at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(failed_at + spacing))
+            return (f"the {reference_id} reference evaluation failed {count} time(s) in a row the same way; "
+                    f"wait until {at} ({int(spacing)} s after the last failure) before requesting it again "
+                    f"with retry_failed", "policy")
+        return None
+
+    def _research_stopped_reason(self) -> str:
+        stopped = self._research_stopped or {}
+        return (f"{REFERENCE_FAILED_STOP}: the {stopped.get('reference_id')} reference evaluation failed "
+                f"{stopped.get('failures')} times in a row with the same failure, so it is not requested "
+                f"again and this session ends at the end of this turn; the failure is the evaluator's "
+                f"and is retained by the Host for the operator")
 
     def adopt_reference(self, reference_id: str, evidence: Path) -> Path:
         """Take over a completed reference evaluation retained at a run node.
@@ -3527,6 +3633,12 @@ class EvalBroker:
                 # Agent's business.
                 "finish_requested": self.finish_request() is not None,
                 "finish_deadline_at": self.finish_deadline_at(),
+                # The platform ended research (:data:`REFERENCE_FAILED_STOP`):
+                # the session's own loop ends on it. Names and counts only --
+                # the evaluator's text is the Host's.
+                "research_stopped": ({key: self._research_stopped.get(key)
+                                      for key in ("stop", "reference_id", "failures", "failure", "code")}
+                                     if self._research_stopped else None),
                 'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
 
     def submission_counts(self) -> dict[str, int]:

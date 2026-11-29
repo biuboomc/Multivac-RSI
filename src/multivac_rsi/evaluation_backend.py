@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import threading
+import re
 import time
 import uuid
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureWaitTimeout
@@ -53,16 +54,25 @@ class EvaluationFailure:
     ``detail`` is Host-side identity of an infrastructure failure (the lease,
     its scheduler handle and node) for run reports and ``backend_state.json``;
     it is not part of the Agent's projection and not of equality.
+
+    ``code`` is an adapter's own name for the failure's class, from a code set
+    (``driver_admission_refused``), never text: what the broker keys repeated
+    reference failures on (``eval_broker.REFERENCE_FAILURE_CAP``). Host-side
+    like ``detail``, and not part of equality either.
     """
     kind: str
     retryable: bool = False
     detail: Mapping[str, object] | None = field(default=None, compare=False)
+    code: str | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if type(self.kind) is not str or self.kind not in {"infrastructure", "candidate", "evaluator", "provider", "unknown"}:
             raise ValueError("invalid evaluation failure kind")
         if type(self.retryable) is not bool:
             raise ValueError("evaluation failure retryable must be boolean")
+        if self.code is not None and (type(self.code) is not str
+                                      or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.code)):
+            raise ValueError("evaluation failure code must be a code-set identifier")
 
     def agent_projection(self) -> dict[str, object]:
         return {"kind": self.kind, "retryable": self.retryable}
@@ -70,9 +80,9 @@ class EvaluationFailure:
 
 class EvaluationExecutionError(EvaluationBackendError):
     """An adapter declares failure semantics while retaining private details."""
-    def __init__(self, message: str, *, kind: str, retryable: bool = False):
+    def __init__(self, message: str, *, kind: str, retryable: bool = False, code: str | None = None):
         super().__init__(message)
-        self.failure = EvaluationFailure(kind, retryable)
+        self.failure = EvaluationFailure(kind, retryable, code=code)
 
 
 def infrastructure_cause(error: BaseException):
@@ -104,7 +114,7 @@ def classify_failure(error: BaseException) -> EvaluationFailure:
         cause = infrastructure_cause(error) if declared.kind == "infrastructure" else None
         if cause is not None and callable(getattr(cause, "detail", None)):
             return EvaluationFailure(declared.kind, declared.retryable and getattr(cause, "retryable", True) is not False,
-                                     detail=_failure_detail(cause))
+                                     detail=_failure_detail(cause), code=declared.code)
         return declared
     cause = infrastructure_cause(error)
     if cause is not None:
@@ -414,6 +424,9 @@ class ThreadedEvaluationBackend:
             # Only on a failure that has one, so every other document is
             # byte-for-byte what it was: which lease, job and node it was.
             document["infrastructure"] = thaw_json(status.failure.detail)
+        if status.failure is not None and status.failure.code:
+            # The same rule: only a failure that names its class carries it.
+            document["failure_code"] = status.failure.code
         document["sha256"] = _digest(document)
         path = status.handle.run_dir / "backend_state.json"
         temporary = path.with_suffix(".tmp")

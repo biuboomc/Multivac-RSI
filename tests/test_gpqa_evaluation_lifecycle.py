@@ -1,11 +1,12 @@
 """GPQA plugin contract checks; fake inference is not reproduction evidence."""
 import json
+import time
 from pathlib import Path
 from dataclasses import replace
 
 import pytest
 
-from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.eval_broker import REFERENCE_RETRY_SPACING_S, EvalBroker
 from multivac_rsi.evaluation_runtime import default_evaluation_registry, evaluation_backend_from_config
 from multivac_rsi.run_intent import from_mapping
 from multivac_rsi_evals_rsibench.rsibench_gpqa_evaluation import register_gpqa_evaluation
@@ -119,6 +120,9 @@ def test_agent_requests_frozen_reference_before_five_trained_attempts(tmp_path, 
             unchanged = broker.submit_reference({"reference_id":"pristine_model"})
             assert unchanged["attempt_id"] == ack["attempt_id"] and "--retry-failed" in unchanged["next_step"]
             previous = ack["attempt_id"]
+            early = gate.handle({"op":"eval.submit_reference", "reference_id":"pristine_model", "retry_failed":True})
+            assert early["ok"] is False and "wait until" in json.dumps(early)
+            broker._clock = lambda: time.time() + REFERENCE_RETRY_SPACING_S[0]
             ack = gate.handle({"op":"eval.submit_reference", "reference_id":"pristine_model", "retry_failed":True})["result"]
             assert ack["attempt_id"] != previous
             status = broker.wait_attempt({"attempt_id":ack["attempt_id"], "timeout_s":5})

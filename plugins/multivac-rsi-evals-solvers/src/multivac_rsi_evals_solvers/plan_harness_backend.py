@@ -83,8 +83,16 @@ class DriverAdmissionRefused(BackendError):
     """The run's managed Driver cannot be used at all, refused before any lease is taken.
 
     A configuration refusal (no binding and nothing served; an unmetered
-    transport), not a service that is down.
+    transport), not a service that is down: asking again changes nothing, so
+    the evaluation fails not retryable, under ``DRIVER_ADMISSION_REFUSED``,
+    and the broker stops a reference that keeps failing this way
+    (``eval_broker.REFERENCE_FAILURE_CAP``). pkasmoke08-20261129c's 595
+    reference retries were this refusal, reported as retryable infrastructure.
     """
+
+
+#: The failure code a ``DriverAdmissionRefused`` evaluation is recorded under.
+DRIVER_ADMISSION_REFUSED = "driver_admission_refused"
 
 
 class PlanHarnessError(ValueError):
@@ -634,6 +642,9 @@ class PlanHarnessAdapter:
             raise PlanHarnessError(self.DIFFERS)
         try:
             raw = dict(self.scorer(Path(candidate), split=target["split"], run_dir=run_dir))
+        except DriverAdmissionRefused as error:
+            raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=False,
+                                           code=DRIVER_ADMISSION_REFUSED) from error
         except BackendError as error:
             raise EvaluationExecutionError(str(error), kind="infrastructure", retryable=True) from error
         metrics = raw.get("metrics")

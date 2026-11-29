@@ -79,6 +79,9 @@ STOPS_FAILED = (
     "driver_service_unavailable", "driver_request_already_sent", "driver_upstream_failed", "turn_inactive",
     "turn_error", "continuation_missing", "continuation_invalid", "driver_unavailable",
     "harness_not_installed",
+    # eval_broker.REFERENCE_FAILED_STOP: one reference failed the same way at the cap; the
+    # evaluator went wrong, and finalization hands over through ``infrastructure_failure``
+    "reference_failed_repeatedly",
 )
 STOP_OUTCOMES: dict[str, str] = {
     **{stop: STOPPED for stop in STOPS_BY_OPERATOR + STOPS_AT_LIMIT},

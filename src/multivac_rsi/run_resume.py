@@ -11,9 +11,11 @@ from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
 from multivac_rsi.runner.trace_evidence import _decode
 
 SCHEMA='multivac_rsi.run_resume.v2'
-#: Session endings that were meant: the Agent's own, a stop policy's, or the idle bound's
-#: (``plateau``). A native continuation resumes only an Agent that failed, never one of these.
-DELIBERATE_ENDINGS = frozenset({'agent', 'attempts', 'wall_time', 'score', 'plateau'})
+#: Session endings that were meant: the Agent's own, a stop policy's, the idle bound's
+#: (``plateau``), or the broker's reference-failure cap (``reference_failed_repeatedly``, whose count
+#: is in the saved state, so a continuation would only be refused again). A native continuation
+#: resumes only an Agent that failed, never one of these.
+DELIBERATE_ENDINGS = frozenset({'agent', 'attempts', 'wall_time', 'score', 'plateau', 'reference_failed_repeatedly'})
 
 
 @dataclass(frozen=True)
