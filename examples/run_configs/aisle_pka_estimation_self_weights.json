@@ -326,6 +326,10 @@
         }
       },
       "overrides": {
+        "agent_requestable": [
+          "worker",
+          "train"
+        ],
         "evaluation": {
           "feedback": "per_task"
         },
