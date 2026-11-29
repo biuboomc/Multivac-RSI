@@ -144,7 +144,13 @@
                     "stop": {
                       "mode": "score",
                       "threshold": "none",
-                      "min_attempts": 1
+                      "min_attempts": 1,
+                      "idle": {
+                        "turns": 5,
+                        "seconds": 1800,
+                        "boundaries": 2,
+                        "on_exhausted": "escalate"
+                      }
                     },
                     "budget": {
                       "wall_s": 3812195,
