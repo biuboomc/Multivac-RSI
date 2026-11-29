@@ -60,7 +60,7 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 ## 那么哪些该再搬进任务包
 
-评测已经搬出平台：`plugins/` 下 8 个发行包、71 个文件、21116 行（不含 `__init__.py`）。
+评测已经搬出平台：`plugins/` 下 8 个发行包、71 个文件、21184 行（不含 `__init__.py`）。
 剩下的问题是其中哪些还可以再往下搬一层，搬进单个任务包。这不能一刀切：一个 `package:` 引用**只能指向它自己的任务包内部**
 （这是故意的，见上面的约束），所以被多个任务共用的插件搬进任何一个包，
 要么其余的包看不见它，要么每个包各存一份。
@@ -92,27 +92,28 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以再搬进它的任务包 | 40 | **10035** |
-| 多个评测或 benchmark 共用，留在插件发行包里 | 26 | 9999 |
-| 没有评测入口能到，但任务包自带的评测代码 import 它 | 2 | 691 |
+| 只属于一个 benchmark，可以再搬进它的任务包 | 40 | **10028** |
+| 多个评测或 benchmark 共用，留在插件发行包里 | 27 | 10599 |
+| 没有评测入口能到，但任务包自带的评测代码 import 它 | 1 | 166 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
-| 合计（不含 1 行的 `__init__.py`） | **71** | **21116** |
+| 合计（不含 1 行的 `__init__.py`） | **71** | **21184** |
 
-**可以再搬的 40 个文件 10035 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
+**可以再搬的 40 个文件 10028 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
-其中 GPU 评测是 26 个文件 4351 行：`aar-sycophancy-native`（11 个文件 2163 行，要判分端点加一次
+其中 GPU 评测是 26 个文件 4344 行：`aar-sycophancy-native`（11 个文件 2163 行，要判分端点加一次
 reviewed train）、`godel-solver`（6 个 1167 行）、`posttrain-aime-official`（7 个 682 行）、
-`rsibench-gpqa-harness`（2 个 339 行）；其余 14 个文件 5684 行是框架适配器，分在 13 个
+`rsibench-gpqa-harness`（2 个 332 行）；其余 14 个文件 5684 行是框架适配器，分在 13 个
 benchmark 名下（`lm-eval` 一个名下两个文件），各自只被一个评测目标选，
 它们留在 `multivac-rsi-evals-frameworks` 里更合适，"可以搬"只是计数规则的结论。
 唯一能在纯 CPU 上跑出结果的 `solver_checker`，恰恰在共用那一桶里，不该搬。
 
 **顺带量出来的两个文件**：`godel_reference_replay`（113 行）和 `rsibench_gpqa_projection`
 （271 行）——`src/`、`plugins/` 和 `examples/` 里没有任何东西提到它们，只有各自的测试。记在这里，没有删。
-那一桶现在有两个：`served_weights`（525 行，OSWorld 与 WildClaw 的任务包各自 import 它）
-和 `leased_command`（166 行，mu-Bench 的任务包 import 它）——没有评测入口到得了它们，
-是任务包自带的评测代码直接 import 的。
+那一桶现在只剩 `leased_command`（166 行，mu-Bench 的任务包 import 它）——没有评测入口到得了它，
+是任务包自带的评测代码直接 import 的。`served_weights`（549 行，OSWorld 与 WildClaw 的任务包各自
+import 它）原来也在这一桶；`plan_weights_backend` 起候选服务改走它的同一个解释器 helper 之后，
+`checked-plan-weights` 到得了它，它就进了共用那一桶。
 还有 `godel_solver`（7 行）是另一回事：没有评测 import 或投递它，但 `godel_gpqa_drop`
 用 `score_backend` 直接按名字选它——只看可达性会把它当成死代码。
 这一类正是为什么脚本要自己对账：它一度只覆盖了 35 个文件里的 34 个，而没有任何提示。
