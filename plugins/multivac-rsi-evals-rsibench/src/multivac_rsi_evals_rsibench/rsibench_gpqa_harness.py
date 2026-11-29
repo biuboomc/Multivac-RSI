@@ -63,27 +63,16 @@ class GpqaHarnessScorer:
         self.baseline_reference: Path | None = None
         self.runtime_fingerprint_options = self.protocol
 
-    def _endpoint(self):
-        from multivac_rsi.compute.lease import LeaseState
-        binding = getattr(self.host, "_driver_service_bindings", {}).get(self.service)
-        if binding is None:
-            raise ValueError("harness evaluation requires the bound managed Driver service")
-        live = self.host.gateway._live.get(binding.lease_id)
-        if live is None or live.rec.state not in {LeaseState.READY, LeaseState.RUNNING}:
-            raise RuntimeError("managed Driver service is not running")
-        return binding.base_url, binding.model
-
     def _managed_transport(self):
-        """The run's managed Driver as the Agent reaches it: bound spec and metered transport."""
-        self._endpoint()
-        managed = getattr(self.host, "_managed_driver_spec", None)
-        transport = dict(getattr(managed, "driver_transport", None) or {})
-        if managed is None or transport.get("service_binding") != self.service:
-            raise ValueError("harness evaluation on the managed Driver needs the run's metered Driver transport; "
-                             "evaluated sessions are never sent to the service unmetered")
-        if not transport.get("advertise_host"):
-            raise ValueError("the managed Driver transport has no advertise_host for evaluation workers")
-        return managed.driver, transport
+        """The run's managed Driver as the Agent reaches it: held here, or served from above.
+
+        The same platform accessor the plan-harness plugin asks
+        (:func:`multivac_rsi.managed_driver.evaluation_driver`); a configuration
+        refusal stays a ``ValueError`` and an unreachable service a
+        ``RuntimeError``, as they were here.
+        """
+        from multivac_rsi import managed_driver
+        return managed_driver.evaluation_driver(self.host, self.service)
 
     @contextmanager
     def _session_driver(self):
@@ -118,6 +107,10 @@ class GpqaHarnessScorer:
                        {SCOPE_ENV: proxy.scope_id}, proxy.api_key)
             finally:
                 proxy.close()
+        if "driver" not in protocol:
+            # The plan-harness scorer's check, for the same reason: a Driver that
+            # went away mid-evaluation fails it, before anything is scored.
+            self._managed_transport()
 
     def __call__(self, path: Path, profile: EvalProfile, *, baseline: bool = False, provenance=None,
                  run_dir: Path | None = None) -> dict[str, str]:

@@ -100,12 +100,19 @@ def configured_model_client(host,driver_spec,transport,*,opener=None,purpose=Non
         guard=DriverServiceGuard(host,config['service_binding'],driver_spec,
             require_process_identity=config.get('service_identity','lease')=='process')
         with guard.request():pass  # Refuse stale deployment before proxy/worker allocation.
+    served=None
+    if guard is None:
+        # A run served from above holds no binding; its limit is the one
+        # ``attach_served_driver`` set, for the endpoint it was served only.
+        from multivac_rsi.managed_driver import served_slots
+        served=served_slots(host,driver_spec)
     bound=selected_bound_entry(config['bounds_plugin']).load()(driver=driver_spec,**dict(config.get('options',{})))
     active=True
     @contextmanager
     def request_scope(*,bounded=False):
         if not active:raise RuntimeError('configured model client context is closed')
-        with guard.request(bounded=bounded) if guard is not None else nullcontext():
+        with (guard.request(bounded=bounded) if guard is not None
+              else served.request(bounded=bounded) if served is not None else nullcontext()):
             yield
     try:
         caps=bound.capabilities()

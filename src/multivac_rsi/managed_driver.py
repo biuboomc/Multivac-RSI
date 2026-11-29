@@ -1,7 +1,10 @@
 """Trusted deployment plugins bind services; research and task policy stay intact."""
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import replace
 import json
+import threading
+import time
 
 from multivac_rsi.driver_service import DriverServiceGuard
 
@@ -45,9 +48,81 @@ def shared_driver_offer(declared: Mapping, spec, service, *, holder_run_dir) -> 
     transport = dict(spec.driver_transport)
     return served_driver_block(
         normalized_served_options(declared),
-        endpoint={"base_url": spec.driver.base_url, "bounds_options": dict(transport.get("options") or {})},
+        endpoint={"base_url": spec.driver.base_url, "bounds_options": dict(transport.get("options") or {}),
+                  # The holder's own limit on its requests to this service, so
+                  # the run below is held to the same number on its side
+                  # (:class:`ServedSlots`) instead of to none at all.
+                  "max_concurrent_requests": getattr(service, "max_concurrent_requests", None),
+                  "request_queue_wait_s": getattr(service, "request_queue_wait_s", None)},
         served=served_reading(service),
         holder={"run_dir": str(holder_run_dir)})
+
+
+class ServedSlots:
+    """The limit on a served run's requests in flight to the service a layer above holds.
+
+    A run that holds its service is limited by its binding
+    (``DriverServiceGuard.request``: ``max_concurrent_requests``, and the
+    bounded wait that ends in a 429 with Retry-After). A served run has no
+    binding -- the lease is the holder's -- and nothing else limited it: its
+    Agent and every evaluated session (``session.concurrency`` each) went to the
+    holder's server unbounded, beside the holder's own Agent (review of the
+    served-harness-evaluation design). This is the same limit, on this run's
+    side, at the holder's own number: one per served run, shared by everything
+    this run sends there (``driver_transport.configured_model_client``).
+    """
+
+    def __init__(self, limit, queue_wait_s, journal=None):
+        if type(limit) is not int or limit < 1:
+            raise ValueError("a served run's request limit must be a positive integer")
+        self.limit, self.queue_wait_s, self._journal = limit, float(queue_wait_s), journal
+        self._slots = threading.Condition()
+        self.in_flight = 0
+        self.peak = 0
+
+    @contextmanager
+    def request(self, *, bounded=False):
+        """Hold one slot for one request; ``bounded`` waits at most the queue wait, as the guard's does."""
+        from multivac_rsi.driver_service import DriverServiceBusy
+        with self._slots:
+            deadline = time.monotonic() + self.queue_wait_s if bounded else None
+            while self.in_flight >= self.limit:
+                if deadline is None:
+                    self._slots.wait()
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise DriverServiceBusy(
+                        "every slot this run may use on the service a layer above holds is taken (%d at once)"
+                        " and waiting longer than %.1fs would outlast the client" % (self.limit, self.queue_wait_s),
+                        retry_after_s=self.queue_wait_s)
+                self._slots.wait(remaining)
+            self.in_flight += 1
+            peaked = self.in_flight > self.peak
+            self.peak = max(self.peak, self.in_flight)
+        if peaked and self._journal is not None:
+            # A new high, so the peak a smoke pre-registers can be read off the
+            # journal: at most ``limit`` rows a run.
+            self._journal.append("served_driver_peak", in_flight=self.peak, limit=self.limit)
+        try:
+            yield
+        finally:
+            with self._slots:
+                self.in_flight -= 1
+                self._slots.notify_all()
+
+
+def served_slots(host, driver):
+    """The served run's limit when ``driver`` is the endpoint it was served, else None.
+
+    Only from what :func:`attach_served_driver` set: a transport's shape says
+    nothing about whether a run was served.
+    """
+    served = getattr(host, "_served_driver", None)
+    managed = getattr(host, "_managed_driver_spec", None)
+    if not served or managed is None or driver.normalized_base_url != managed.driver.normalized_base_url:
+        return None
+    return served.get("slots")
 
 
 class InheritedService:
@@ -171,6 +246,20 @@ def attach_served_driver(host, served: Mapping, spec, *, reach=reach_endpoint):
     # the endpoint having moved and not the two naming one model differently.
     reach(driver, expect_model=evidence.get("served_model_name") or driver.model)
     host._managed_driver_spec = bound_spec
+    # What ``evaluation_driver`` asks: this run was served, and by what. Not a
+    # binding -- the lease is the holder's -- so nothing keyed by a service name.
+    # Set here and nowhere else: whether a run is served is decided from this
+    # evidence, never from the shape of its transport.
+    from multivac_rsi.driver_service import DEFAULT_QUEUE_WAIT_S
+    limit = endpoint.get("max_concurrent_requests")
+    wait = endpoint.get("request_queue_wait_s")
+    slots = ServedSlots(int(limit) if limit else 1, float(wait) if wait else DEFAULT_QUEUE_WAIT_S,
+                        journal=host.trajectory_journal())
+    host._served_driver = {"served": dict(evidence), "holder": dict(served.get("holder") or {}),
+                           "slots": slots}
+    host.trajectory_journal().append("served_driver_limited", lease_id=str(evidence.get("lease_id")),
+                                     max_concurrent_requests=slots.limit,
+                                     request_queue_wait_s=slots.queue_wait_s)
     path = host.run_dir / SERVED_RECORD
     with path.open("x", encoding="utf-8") as output:
         json.dump({"schema_version": SERVED_RECORD_SCHEMA, "driver": driver.to_dict(),
@@ -178,6 +267,83 @@ def attach_served_driver(host, served: Mapping, spec, *, reach=reach_endpoint):
                    "holder": dict(served.get("holder") or {})}, output, indent=2)
         output.write("\n")
     return bound_spec, InheritedService(evidence)
+
+
+class ManagedDriverUnavailable(RuntimeError):
+    """The run's managed Driver exists but cannot be reached now: infrastructure, not configuration."""
+
+
+#: Evaluated sessions are metered exactly as the Agent is, or not sent at all.
+UNMETERED = ("harness evaluation on the managed Driver needs the run's metered Driver transport; "
+             "evaluated sessions are never sent to the service unmetered")
+
+
+def evaluation_driver(host, name, *, reach=reach_endpoint):
+    """The Driver a harness evaluation's sessions call, and the transport that meters them.
+
+    The run's managed Driver as its Agent reaches it, in one of two shapes:
+
+    * **held** -- this run bound the service (``_driver_service_bindings[name]``)
+      and its lease must still be running in this run's gateway; the transport
+      names that binding, so every request passes the service guard.
+    * **served** -- a layer above holds it and this run was attached to it
+      (:func:`attach_served_driver`). There is no binding and no lease here, so
+      liveness is the one request a served run can make (:func:`reach_endpoint`,
+      the same the attach made) and the transport is the run's own budgeted
+      proxy with no ``service_binding``: the sessions are charged to this run's
+      budget, as its Agent's requests are. pkasmoke08-20261129c refused all of
+      them, 595 times, because only the first shape was known here.
+
+    Both harness-evaluation plugins ask this one function, so the two cannot
+    drift. A configuration refusal is a ``ValueError``; a service that exists
+    and does not answer is :class:`ManagedDriverUnavailable`.
+    """
+    from multivac_rsi.compute.lease import LeaseState
+    from multivac_rsi.driver_services.contract import SERVICE_BINDING
+    from multivac_rsi.driver_transport import validate_transport
+    managed = getattr(host, "_managed_driver_spec", None)
+    transport = dict(getattr(managed, "driver_transport", None) or {})
+    binding = (getattr(host, "_driver_service_bindings", None) or {}).get(name)
+    served = getattr(host, "_served_driver", None)
+    if binding is not None:
+        live = host.gateway._live.get(binding.lease_id)
+        if live is None or live.rec.state not in {LeaseState.READY, LeaseState.RUNNING}:
+            raise ManagedDriverUnavailable("managed Driver service is not running")
+        if managed is None or transport.get("service_binding") != name:
+            raise ValueError(UNMETERED)
+    elif served is not None and name == SERVICE_BINDING and managed is not None:
+        try:
+            transport = validate_transport(transport)
+        except ValueError:
+            raise ValueError(UNMETERED) from None
+        if not transport or transport.get("service_binding"):
+            raise ValueError(UNMETERED)
+        try:
+            reach(managed.driver,
+                  expect_model=served["served"].get("served_model_name") or managed.driver.model)
+        except ValueError as error:
+            raise ManagedDriverUnavailable(str(error)) from None
+    else:
+        raise ValueError("harness evaluation requires the bound managed Driver service, or one a layer "
+                         "above serves this run (" + str(name) + ")")
+    if not transport.get("advertise_host"):
+        raise ValueError("the managed Driver transport has no advertise_host for evaluation workers")
+    return managed.driver, transport
+
+
+def evaluation_driver_source(host, name) -> dict:
+    """What an evaluation's receipt says served its sessions: this run's bound lease, or the holder's.
+
+    A served run observes no process identity (it holds no lease), so it says
+    which lease served it rather than leaving the field empty.
+    """
+    binding = (getattr(host, "_driver_service_bindings", None) or {}).get(name)
+    if binding is not None:
+        return {"service": name, "bound_lease": str(binding.lease_id)}
+    served = getattr(host, "_served_driver", None) or {}
+    evidence = served.get("served") or {}
+    return {"service": name, "served_by": str(evidence.get("lease_id")),
+            "served_model_name": evidence.get("served_model_name"), "weight_dir": evidence.get("weight_dir")}
 
 
 def release_shared_service(host, service) -> None:

@@ -434,6 +434,10 @@ class PlanWeightsScorer(PlanHarnessScorer):
                                    "and no candidate authorizer is bound")
         return self.candidate_authorizer(provenance, candidate)
 
+    def _drives_the_managed_service(self):
+        """Never: the candidate's own server drives these sessions, on a lease this plugin holds."""
+        return False
+
     def _driver_spec(self):
         """The candidate's own server, metered by the candidate transport's bound."""
         endpoint = self._endpoint_now

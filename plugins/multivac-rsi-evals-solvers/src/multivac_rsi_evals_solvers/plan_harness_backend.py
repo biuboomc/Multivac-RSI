@@ -79,6 +79,14 @@ _SOURCES = ("multivac_rsi_evals_solvers/plan_harness_backend.py", "multivac_rsi_
 WORKER_PACKAGES = ("multivac_rsi_evals_harness_support",)
 
 
+class DriverAdmissionRefused(BackendError):
+    """The run's managed Driver cannot be used at all, refused before any lease is taken.
+
+    A configuration refusal (no binding and nothing served; an unmetered
+    transport), not a service that is down.
+    """
+
+
 class PlanHarnessError(ValueError):
     pass
 
@@ -281,27 +289,21 @@ class PlanHarnessScorer:
 
     # -- the generation's Driver, as GPQA's harness evaluation reaches it ------------
 
-    def _endpoint(self):
-        from multivac_rsi.compute.lease import LeaseState
-        binding = getattr(self.host, "_driver_service_bindings", {}).get(self.session["service"])
-        if binding is None:
-            raise BackendError("harness evaluation requires the bound managed Driver service")
-        live = self.host.gateway._live.get(binding.lease_id)
-        if live is None or live.rec.state not in {LeaseState.READY, LeaseState.RUNNING}:
-            raise BackendError("managed Driver service is not running")
-        return binding.base_url, binding.model
-
     def _managed_transport(self):
-        """The run's managed Driver as the Agent reaches it: bound spec and metered transport."""
-        self._endpoint()
-        managed = getattr(self.host, "_managed_driver_spec", None)
-        transport = dict(getattr(managed, "driver_transport", None) or {})
-        if managed is None or transport.get("service_binding") != self.session["service"]:
-            raise BackendError("harness evaluation on the managed Driver needs the run's metered Driver transport; "
-                               "evaluated sessions are never sent to the service unmetered")
-        if not transport.get("advertise_host"):
-            raise BackendError("the managed Driver transport has no advertise_host for evaluation workers")
-        return managed.driver, transport
+        """The run's managed Driver as the Agent reaches it: held here, or served from above.
+
+        :func:`multivac_rsi.managed_driver.evaluation_driver` decides, for both
+        harness-evaluation plugins; this one only names the failure in its own
+        error type, so an evaluation that cannot reach its Driver fails as a
+        backend error either way.
+        """
+        from multivac_rsi import managed_driver
+        try:
+            return managed_driver.evaluation_driver(self.host, self.session["service"])
+        except ValueError as error:
+            raise DriverAdmissionRefused(str(error)) from None
+        except managed_driver.ManagedDriverUnavailable as error:
+            raise BackendError(str(error)) from None
 
     def _driver_spec(self):
         """The model the evaluated sessions call, and the transport that meters it.
@@ -314,9 +316,18 @@ class PlanHarnessScorer:
         """
         from multivac_rsi.agent_driver import AgentDriverSpec
         session = self.session
-        if "driver" not in session:
+        if self._drives_the_managed_service():
             return self._managed_transport()
         return AgentDriverSpec(**session["driver"]), session["driver_transport"]
+
+    def _drives_the_managed_service(self):
+        """Whether the sessions are driven by the run's managed Driver (held or served).
+
+        One answer for :meth:`_driver_spec` and for the check after the
+        sessions, so the two cannot disagree. A sibling whose sessions drive a
+        server of its own overrides it.
+        """
+        return "driver" not in self.session
 
     @contextmanager
     def _session_driver(self):
@@ -348,6 +359,18 @@ class PlanHarnessScorer:
                         **image}, {SCOPE_ENV: proxy.scope_id}, proxy.api_key)
             finally:
                 proxy.close()
+        if self._drives_the_managed_service():
+            # Still there once the sessions are over, or what they wrote is not
+            # a measurement: a session whose Driver went away mid-evaluation
+            # ends without a plan and would be scored at the penalty, quietly
+            # lowering the candidate. Asked here, before any checker runs, so a
+            # Driver that is gone fails the evaluation as infrastructure --
+            # retryable, whatever the reason: leases were taken by now, so this
+            # is no refusal at admission.
+            try:
+                self._managed_transport()
+            except DriverAdmissionRefused as error:
+                raise BackendError(str(error)) from None
 
     def _record_egress(self, compute, lease, run_dir):
         """Keep the sessions' egress report, journal it, and refuse the evaluation when configured to."""
@@ -404,6 +427,11 @@ class PlanHarnessScorer:
                    "sessions_reached_model": sum(reached_model(r) for r in rows),
                    "plans_extracted": len(plans), "plans_sha256": plans, "metrics": metrics,
                    "session_tokens": tokens, "session_deadline_s": session_deadline(self.session, split)}
+        if "driver" not in self.session:
+            # Which lease served the sessions: this run's own, or the holder's
+            # when a layer above served it (no process identity to record then).
+            from multivac_rsi.managed_driver import evaluation_driver_source
+            summary["driver_service"] = evaluation_driver_source(self.host, self.session["service"])
         (run_dir / self.SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                                             encoding="utf-8")
         if rows and not summary["sessions_reached_model"]:
