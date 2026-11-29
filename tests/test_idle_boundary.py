@@ -401,6 +401,10 @@ def test_a_run_may_tighten_the_packages_idle_bound_but_not_raise_or_remove_it():
         refuse_a_raised_idle_bound(package, {"stop": {**NO_TARGET, "idle": {"seconds": 3600}}})
     with pytest.raises(ValueError, match="removes the package's idle bound"):
         refuse_a_raised_idle_bound(package, {"stop": {"mode": "attempts", "max_attempts": 30}})
+    with pytest.raises(ValueError, match="name an idle block"):
+        refuse_a_raised_idle_bound(package, {"stop": {"mode": "score", "threshold": 0.9}})
+    refuse_a_raised_idle_bound(package, {"stop": {"mode": "score", "threshold": 0.9,
+                                                  "idle": {"turns": 5, "seconds": 1800, "boundaries": 2}}})
     refuse_a_raised_idle_bound(_package({"mode": "attempts", "max_attempts": 30}),
                                {"stop": {"mode": "attempts", "max_attempts": 10}})
 

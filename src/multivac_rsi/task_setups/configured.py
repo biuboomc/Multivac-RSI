@@ -347,7 +347,9 @@ def refuse_a_raised_idle_bound(package, overrides) -> None:
     if chosen is None:
         raise ValueError(
             "overrides.stop removes the package's idle bound (iteration_stop.idle "
-            f"{bound.to_dict()}); a run may lower its turns, seconds or boundaries, not remove it")
+            f"{bound.to_dict()}); a run may lower its turns, seconds or boundaries, not remove it. A numeric "
+            "target, attempts or wall_time stop carries no default bound: name an idle block "
+            "(iteration_stop.idle: turns, seconds, boundaries) to keep one")
     raised = [name for name in ("turns", "seconds", "boundaries") if getattr(chosen, name) > getattr(bound, name)]
     if raised:
         raise ValueError(
