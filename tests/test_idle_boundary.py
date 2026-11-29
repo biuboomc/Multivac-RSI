@@ -52,7 +52,11 @@ class _StatusBroker:
                 "selected_attempt_id": self.selected, "iteration_stop": self.iteration_stop.to_dict(),
                 "target_attempt_id": None, "finish_requested": self.finish is not None,
                 "finish_deadline_at": None,
-                "evaluations": [{"attempt_id": "att-run", "state": "running"}] if self.running else []}
+                # As EvalBroker lists them: every evaluation it started, the
+                # finished ones included (tests/test_idle_real_broker.py).
+                "evaluations": [{"attempt_id": "att-%d" % n, "status": "completed", "terminal": True}
+                                for n in range(self.completed)]
+                               + [{"attempt_id": "att-run", "status": "running", "terminal": False}] * self.running}
 
     def finish_request(self):
         return self.finish

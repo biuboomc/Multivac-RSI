@@ -54,6 +54,23 @@ def _count(mapping: Any, key: str) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+#: The statuses of an evaluation still going (``EvalBroker.attempt_status``).
+UNDER_WAY = ("pending", "queued", "running", "starting")
+
+
+def _under_way(evaluations: list) -> int:
+    """How many of ``eval.status``'s evaluations are still going.
+
+    Not the length of the list: the broker keeps a finished evaluation in it
+    (``EvalBroker._pending_evaluations``, ``finalized``), so on main ecd7b99a a
+    session that had submitted once was "running" for the rest of its life and
+    never idle (tasr26idlesmoke-20261129m ended with ``running: 12`` while
+    ``submissions.running`` was 0).
+    """
+    return sum(1 for item in evaluations if isinstance(item, Mapping)
+               and (item.get("terminal") is False or str(item.get("status") or "").lower() in UNDER_WAY))
+
+
 def progress_marks(status: Mapping[str, Any], jobs: Mapping[str, Any] | None = None) -> dict[str, int]:
     """The counts the tracker compares, read from an ``eval.status`` reply.
 
@@ -68,7 +85,7 @@ def progress_marks(status: Mapping[str, Any], jobs: Mapping[str, Any] | None = N
             "refused": refused,
             "finished": _count(submissions, "completed") + _count(submissions, "failed")
                         or _count(status, "completed_attempts"),
-            "running": max(_count(submissions, "running"), len(pending)),
+            "running": max(_count(submissions, "running"), _under_way(pending)),
             "jobs_active": _count(jobs, "active"),
             "jobs_finished": _count(jobs, "finished")}
 
