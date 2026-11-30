@@ -280,9 +280,9 @@ _PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI
 
 
 @pytest.mark.parametrize("url, check", [
-    ("data:image/gif;base64,R0lGODlhAQABAAAAACw=", "media type"),
+    ("data:image/gif;base64,R0lGODlhAQABAAAAACw=", "media type image/gif is not"),
     ("data:image/jpeg;base64," + _PNG, "signature does not match"),
-    ("data:image/png;base64,QUFBQUFBQUE=", "signature is not a png or jpeg"),
+    ("data:image/png;base64,QUFBQUFBQUE=", "signature is not a png, jpeg or webp"),
     ("data:image/png;base64,iVBORw0KGgo", "encoding"),
 ])
 def test_an_image_refusal_names_the_failed_check_and_never_the_content(url, check):
@@ -313,3 +313,58 @@ def test_a_remote_image_url_keeps_the_general_refusal():
         {"type": "image_url", "image_url": {"url": "https://example.org/a.png"}}]}])
     with pytest.raises(ValueError, match=r"^only text or bounded inline image input is covered$"):
         bound.bound_request("/chat/completions", payload)
+
+
+
+def _webp_data_url(size=(64, 40)):
+    """A real WebP, encoded the way DSH's read_image re-encodes a PNG it reads."""
+    import base64
+    import io
+    from PIL import Image
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (200, 30, 30)).save(buffer, format="WEBP", quality=80)
+    return "data:image/webp;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def test_a_webp_image_is_admitted_and_charged_like_any_inline_image():
+    """pkasmoke07-20261129b: DSH's read_image sent every spectrum PNG as image/webp
+    (69 of 69 attachments in the 16 evaluated sessions), and this bound refused all
+    16 requests, so no unit of any candidate evaluation was measured. The served
+    model takes WebP; the managed Driver's reviewed bound always admitted it."""
+    bound = create(driver=driver(image_input=True), max_output_tokens=65536, image_tokens_per_image=1500)
+    url = _webp_data_url()
+    payload = request(messages=[{"role": "user", "content": [
+        {"type": "text", "text": "read the spectrum"},
+        {"type": "image_url", "image_url": {"url": url}}]}], max_tokens=128)
+    encoded = len(url.split(",", 1)[1])
+    assert bound.bound_request("/chat/completions", payload) == len(payload) - encoded + 1500 + 1024 + 32 + 128
+
+
+def test_a_webp_that_is_not_a_webp_is_refused_by_its_signature():
+    bound = create(driver=driver(image_input=True), max_output_tokens=65536, image_tokens_per_image=1500)
+    payload = request(messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/webp;base64," + _PNG}}]}])
+    with pytest.raises(ValueError, match="signature does not match its declared media type"):
+        bound.bound_request("/chat/completions", payload)
+
+
+@pytest.mark.parametrize("media_type, shown", [
+    ("image/gif", "image/gif"), ("image/svg+xml", "image/svg+xml"), ("image/bmp", "image/bmp")])
+def test_a_refused_media_type_is_named_in_the_refusal(media_type, shown):
+    """The 16 refusals of that run said "not png or jpeg" and nothing else, so the
+    run's own records could not say what had been sent."""
+    bound = create(driver=driver(), max_output_tokens=65536)
+    payload = request(stream=False, messages=[{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:%s;base64,QUFBQQ==" % media_type}}]}])
+    with pytest.raises(ValueError) as refused:
+        bound.bound_request("/chat/completions", payload)
+    assert ("media type %s is not png, jpeg or webp" % shown) in str(refused.value)
+
+
+def test_a_messages_block_names_its_media_type_only_when_it_is_one():
+    from multivac_rsi.declared_driver_bounds import _inline_image
+    with pytest.raises(ValueError, match="media type image/tiff is not"):
+        _inline_image("image/tiff", "QUFBQQ==", [])
+    with pytest.raises(ValueError) as refused:
+        _inline_image("not a type; " + "x" * 200, "QUFBQQ==", [])
+    assert "media type unrecognized is not" in str(refused.value) and "xxxx" not in str(refused.value)

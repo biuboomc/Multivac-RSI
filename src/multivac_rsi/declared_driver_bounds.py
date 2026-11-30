@@ -10,7 +10,7 @@ that multiply or add generation outside the request text (``n``, server-side
 tools, remote URLs, provider file ids, stored state) are refused rather than
 estimated.
 
-Images. Every protocol may carry bounded inline PNG/JPEG images (<= 10 MiB
+Images. Every protocol may carry bounded inline PNG/JPEG/WebP images (<= 10 MiB
 decoded each, signature must match the declared type): chat ``image_url``
 parts, Messages ``image`` blocks with a base64 source (also inside a
 ``tool_result``), Responses ``input_image`` parts with a data URL (also in a
@@ -109,8 +109,14 @@ _RESPONSES_ITEMS = frozenset({"message", "function_call", "function_call_output"
 #: already holds, so it adds request bytes and no provider-side work.
 _CLIENT_EXECUTION = "client"
 _RESPONSES_PARTS = frozenset({"input_text", "output_text", "refusal", "summary_text", "reasoning_text"})
-_INLINE_IMAGE_URL = re.compile(r"data:(image/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})\Z")
-_IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg"})
+_INLINE_IMAGE_URL = re.compile(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})\Z")
+#: WebP since 2026-11-30: DSH's ``read_image`` sends every image it reads as
+#: WebP (pkasmoke07-20261129b: 69 of 69 attachments), and every served model
+#: this bound fronts takes it -- the managed Driver's reviewed bound always did.
+_IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+#: What a refusal may say a request claimed: a media type's own shape, never
+#: anything longer or of another shape (that would be request content).
+_MEDIA_TYPE_SHAPE = re.compile(r"image/[A-Za-z0-9.+-]{1,40}\Z")
 # Base64 expands bytes by roughly 4/3. Keep one image sufficiently below the
 # proxy's 16 MiB request-frame limit for its JSON envelope and visual prompt.
 # This is a transport/safety bound, the same for every protocol.
@@ -140,8 +146,18 @@ def _image_refused(check):
     return ValueError(IMAGE_REFUSAL + ": image " + check)
 
 
+def _media_type_refused(claimed):
+    """A media type outside the admitted set, named when it has a media type's shape.
+
+    The run that first met one recorded only "not png or jpeg", 16 times, and
+    its records could not say what had been sent.
+    """
+    shown = claimed if isinstance(claimed, str) and _MEDIA_TYPE_SHAPE.match(claimed) else "unrecognized"
+    return _image_refused("media type %s is not png, jpeg or webp" % shown)
+
+
 def _inline_image(media_type, encoded, found):
-    """Check one self-contained PNG/JPEG and record its encoded length.
+    """Check one self-contained PNG/JPEG/WebP and record its encoded length.
 
     A remote URL or a provider file id would make the provider fetch an
     unreviewed resource the bound never saw, so only inline base64 is
@@ -151,7 +167,7 @@ def _inline_image(media_type, encoded, found):
     from multivac_rsi.observation import ObservationError, sniff_image_bytes
 
     if media_type not in _IMAGE_MEDIA_TYPES:
-        raise _image_refused("media type is not png or jpeg")
+        raise _media_type_refused(media_type)
     if not isinstance(encoded, str) or not encoded or len(encoded) % 4:
         raise _image_refused("encoding is not padded base64")
     try:
@@ -165,7 +181,7 @@ def _inline_image(media_type, encoded, found):
     try:
         sniffed = sniff_image_bytes(decoded)["media_type"]
     except ObservationError:
-        raise _image_refused("signature is not a png or jpeg signature") from None
+        raise _image_refused("signature is not a png, jpeg or webp signature") from None
     if sniffed != media_type:
         raise _image_refused("signature does not match its declared media type")
     found.append(len(encoded))
@@ -183,7 +199,7 @@ def _data_url_image(url, found):
     if match is None:
         claimed = _DATA_IMAGE_URL.match(url)
         if claimed is not None and claimed.group(1) not in _IMAGE_MEDIA_TYPES:
-            raise _image_refused("media type is not png or jpeg")
+            raise _media_type_refused(claimed.group(1))
         if claimed is not None:
             raise _image_refused("encoding is not padded base64")
         return False

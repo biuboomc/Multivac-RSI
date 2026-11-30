@@ -1,6 +1,6 @@
 """Image input end to end: driver declaration, per-image bound cost, adapter switches.
 
-The declared driver bound admits bounded inline PNG/JPEG images on all three
+The declared driver bound admits bounded inline PNG/JPEG/WebP images on all three
 protocols and charges each one a declared per-image token ceiling instead of
 its encoded bytes, once per request that carries it. A driver declares that
 its model takes images; adapters with an image tool switch it on from that

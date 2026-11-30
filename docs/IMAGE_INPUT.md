@@ -19,9 +19,19 @@ A driver that declares `image_input` without a bound that declares
 
 ## What the bound admits
 
-Inline base64 PNG or JPEG only, at most 10 MiB decoded per image, and the image's
-own signature must agree with its declared media type. Remote URLs and provider
-file ids are refused: the provider would fetch something the bound never saw.
+Inline base64 PNG, JPEG or WebP only, at most 10 MiB decoded per image, and the
+image's own signature must agree with its declared media type. Remote URLs and
+provider file ids are refused: the provider would fetch something the bound
+never saw. A refusal names the check that failed and, for a media type outside
+the three, the type the request claimed (`media type image/gif is not png, jpeg
+or webp`) -- never any of the image's content.
+
+WebP is admitted since 2026-11-30. DSH's `read_image` sends every image it reads
+as WebP, re-encoding the PNG it was given, and the pKa smoke
+`pkasmoke07-20261129b` lost all 16 evaluated sessions to the PNG/JPEG-only set
+while the managed Driver's reviewed bound (`vllm-reviewed-context`), which #8
+used, admitted it all along. The per-image charge does not depend on the
+format, so the metering is unchanged.
 
 | Protocol | Admitted shape | Also inside |
 |---|---|---|
