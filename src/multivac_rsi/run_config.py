@@ -718,6 +718,27 @@ class RunConfig:
                     "runtime": generation["runtime"]}}}}
         return {"agent": {"harness_profile": str(harness)}}
 
+    def _refuse_idle_accounting_without_the_relay(self, package) -> None:
+        """An idle bound counts the Agent's Gate calls; on ``direct`` the Gate cannot tell them from the runner's.
+
+        The worker relay stamps the runner's own reads (``gate_relay``), and the
+        Gate trusts the stamp because only the relay holds the token. On
+        ``tool_gate_transport: direct`` the tools hold it, so either could be
+        either, and the idle record would count the runner's reads as the
+        Agent's observations (Q8 A).
+        """
+        if self.transport != "compute_worker" or (self.worker or {}).get("tool_gate_transport", "unix_relay") != "direct":
+            return
+        from multivac_rsi.iteration_stop import IterationStop
+        from multivac_rsi.task_setups.configured import _effective_stop
+        overrides = (thaw_json(self.task_setup_options) or {}).get("overrides") or {}
+        stop = _effective_stop(package, overrides).get("stop")
+        if isinstance(stop, Mapping) and IterationStop.from_mapping(stop).idle_bound() is not None:
+            raise ValueError(
+                "this run has an idle bound (iteration_stop.idle), and idle accounting needs the worker Gate "
+                "relay: on agent.worker.tool_gate_transport \"direct\" the Gate cannot tell the runner's reads "
+                "from the Agent's calls; use \"unix_relay\" (the default)")
+
     def check(self, *, as_lower_run: bool = False):
         from multivac_rsi.compute.backends import available
         from multivac_rsi.task_package import load_task_package
@@ -740,6 +761,7 @@ class RunConfig:
         # No session runs without a finite inactivity bound shorter than its wall.
         from multivac_rsi.agent_process import check_session_deadline_fits, check_session_waits
         check_session_waits(spec)
+        self._refuse_idle_accounting_without_the_relay(package)
         # The session deadline leaves its turn grace and the report inside the
         # session lease, and the final reserve inside the run wall.
         overrides = (thaw_json(self.task_setup_options) or {}).get("overrides") or {}

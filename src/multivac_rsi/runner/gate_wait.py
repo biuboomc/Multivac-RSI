@@ -93,7 +93,12 @@ class RunnerGate:
         if self._endpoint is not None:
             return self._endpoint
         from multivac_rsi.agent_gate import gate_endpoint_from_env
-        return gate_endpoint_from_env() if self._environ is None else gate_endpoint_from_env(self._environ)
+        from multivac_rsi.gate_relay import runner_endpoint_for
+        agent = gate_endpoint_from_env() if self._environ is None else gate_endpoint_from_env(self._environ)
+        # Through the worker relay's runner socket where there is one: the
+        # relay stamps these calls the runner's, so the Gate neither holds
+        # them nor counts them as the Agent's (gate_relay, Q8 A).
+        return runner_endpoint_for(agent) or agent
 
     def left(self) -> float | None:
         return seconds_left(self._environ, self._clock)

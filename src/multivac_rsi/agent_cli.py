@@ -51,7 +51,24 @@ def _emit_response(resp: Mapping[str, Any], *, raw: bool = False) -> int:
         return EXIT_ERROR
     if not raw:
         _print_json(resp.get("result"))
+    _acknowledge_layer_messages(resp)
     return EXIT_OK
+
+
+def _acknowledge_layer_messages(resp: Mapping[str, Any]) -> None:
+    """Tell the Gate the layer messages on this reply were printed (``layer.ack``).
+
+    Only this marks them delivered; a reply that never reached the screen
+    leaves them pending, and they come again on the next reply.
+    """
+    result = resp.get("result")
+    ids = (result.get("layer_message_ids") if isinstance(result, Mapping) else None) or resp.get("layer_message_ids")
+    if not isinstance(ids, list) or not ids:
+        return
+    try:
+        _call("layer.ack", {"ids": ids}, timeout_s=15.0)
+    except Exception:  # noqa: BLE001 - unacknowledged stays pending, by design
+        pass
 
 
 def _call(op: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 120.0) -> dict[str, Any]:

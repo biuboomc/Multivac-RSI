@@ -1345,6 +1345,7 @@ def _run_agent_cpu_worker(
     session_grace_s: int | None = None,
     session_inactivity_timeout_s: int = 0,
     inactivity_required: bool = True,
+    on_session_deadline: Callable[[float], None] | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -1476,7 +1477,12 @@ def _run_agent_cpu_worker(
             if type(inherited) in (int, float) and inherited > 0:
                 used += inherited
             session_s = max(1, int(timeout_s - used)) + grace
-            merged["RSI_SESSION_DEADLINE_AT"] = repr(time.time() + session_s - grace)
+            deadline_at = time.time() + session_s - grace
+            merged["RSI_SESSION_DEADLINE_AT"] = repr(deadline_at)
+            if on_session_deadline is not None:
+                # The same value, stored by the Gate: past it the Agent's
+                # eval and layer calls are answered ``session_over`` (Q8 C).
+                on_session_deadline(deadline_at)
             # Resolved before the session, because the snapshots are pulled
             # while it runs and they land beside the end-of-session copy.
             evid = Path(evidence_dir) if evidence_dir is not None else None

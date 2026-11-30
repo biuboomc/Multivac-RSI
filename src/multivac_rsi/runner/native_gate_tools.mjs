@@ -85,7 +85,12 @@ export function apply(ctx, config) {
           if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value)))
             throw new Error('Invalid platform object argument: '+key);
         }
-        return gateRequest(endpoint, {...args, op: operation.op}, exec.signal);
+        const value = await gateRequest(endpoint, {...args, op: operation.op}, exec.signal);
+        // Layer messages count as delivered only on this acknowledgement.
+        const ids = value?.result?.layer_message_ids ?? value?.layer_message_ids;
+        if (Array.isArray(ids) && ids.length)
+          await gateRequest(endpoint, {op: 'layer.ack', ids}, undefined, 15000).catch(() => null);
+        return value;
       },
     });
   }

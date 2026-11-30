@@ -62,6 +62,14 @@ AGENT_GATE_LISTEN_ENV = "RSI_AGENT_GATE_LISTEN"
 #: (:meth:`AgentGateServer.activity`). Not an Agent call: never counted, never
 #: audited.
 ACTIVITY_OP = "gate.activity"
+#: The Agent's acknowledgement that it printed a reply carrying layer
+#: messages (``layer_message_ids``): only this marks them delivered.
+LAYER_ACK_OP = "layer.ack"
+#: ``requester`` value the worker relay stamps on the runner's own calls.
+RUNNER_REQUESTER = "runner"
+#: Error code of an Agent call past the session's deadline
+#: (``runner.gate_wait.SESSION_OVER`` reads the same).
+SESSION_OVER = "session_over"
 
 
 def _jsonable(obj: Any) -> Any:
@@ -204,6 +212,22 @@ class AgentGateHandler:
     def handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         return self._dispatch(req)
 
+    def layer_ack(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        """Mark the layer messages the Agent printed delivered (``layer.ack``)."""
+        if req.get("requester") == RUNNER_REQUESTER:
+            return _err(PermissionError("layer.ack is the Agent's"), typ="PermissionError")
+        ids = req.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(key, (str, int)) and not isinstance(key, bool)
+                                                for key in ids):
+            return _err(ValueError("layer.ack takes ids: a list of message ids"), typ="ValueError")
+        ack = getattr(self._layer_action, "ack_messages", None)
+        if not callable(ack):
+            return _ok({"delivered": []})
+        try:
+            return _ok({"delivered": ack([str(key) for key in ids])})
+        except Exception as error:  # noqa: BLE001 - an ack that fails leaves them pending
+            return _err(error)
+
     def _dispatch(self, req: Mapping[str, Any]) -> dict[str, Any]:
         op = str(req.get("op") or "").strip()
         if not op:
@@ -232,7 +256,12 @@ class AgentGateHandler:
         if op in gate_ops.EVAL:
             # A base run in a stack observes its Agent here, not only at turn
             # ends: one DSH turn can hold a whole session (multivac_rsi.idle_boundary).
+            # Never the runner's reads (stamped by the worker relay, Q8 A): they
+            # are not the Agent's, so no hold, no observation, no message. The
+            # probe flag is honoured on a host-local unix Gate alone, where no
+            # relay stamps; the relay strips it.
             idle = (self._layer_action if self._layer_action is not None and not self._as_host
+                    and req.get("requester") != RUNNER_REQUESTER
                     and not (op == "eval.status" and req.get(PROBE_FIELD))
                     and callable(getattr(self._layer_action, "after_eval", None)) else None)
             try:
@@ -775,6 +804,25 @@ class AgentGateServer:
         self._calls_open = 0
         self._last_call_at: float | None = None
         self._trajectory = None
+        #: The session's deadline (epoch seconds) as the Host gave it to the
+        #: runner, stored and never recomputed; None until a session starts.
+        self._session_deadline_at: float | None = None
+
+    def set_session_deadline(self, deadline_at: float | None) -> None:
+        """Past this, the Agent's ``eval.*`` and ``layer.*`` calls are answered ``session_over``.
+
+        The value is the runner's own ``RSI_SESSION_DEADLINE_AT``, so one clock
+        ends both. A tool still running after the turn's processes were stopped
+        -- a setsid'd one the stop could not reach -- gets nothing more from
+        the Gate. The runner's own calls are exempt: it reads its progress
+        once past the deadline to write its report.
+        """
+        self._session_deadline_at = None if deadline_at is None else float(deadline_at)
+
+    def _session_over(self, op: str) -> bool:
+        at = self._session_deadline_at
+        return (at is not None and (op.startswith("eval.") or op.startswith("layer."))
+                and op != LAYER_ACK_OP and time.time() >= at)
 
     def set_eval_broker(self, broker: Any | None) -> None:
         self._eval_broker = broker
@@ -845,7 +893,7 @@ class AgentGateServer:
             # requester class so closing audits can distinguish model-issued
             # typed operations from Host-side evaluator activity without
             # recording secrets or request payloads.
-            "requester": "agent",
+            "requester": RUNNER_REQUESTER if req.get("requester") == RUNNER_REQUESTER else "agent",
             "ok": bool(resp.get("ok")) if isinstance(resp, Mapping) else None,
             "id": str(req["id"]) if req.get("id") else None,
             "role": str(req["role"]) if req.get("role") else None,
@@ -1082,10 +1130,32 @@ class AgentGateServer:
                 _err(PermissionError("agent gate token rejected"), typ="PermissionError"),
             )
             return
+        # Who called: the worker relay stamps the runner's calls, and only it
+        # holds the token, so the stamp counts on a token connection alone.
+        # A unix connection's ``requester`` is the caller's own claim.
+        stamped = raw.pop("requester", None)
+        if tcp and stamped == RUNNER_REQUESTER:
+            raw["requester"] = RUNNER_REQUESTER
         op = str(raw.get("op") or "")
         if op == ACTIVITY_OP:
             # The runner's own question about the Agent's calls; it is not one.
             _send_json(conn, _ok(self.activity()))
+            return
+        if op == LAYER_ACK_OP:
+            # Not an observation: no open call, no last call (Q8 A).
+            resp = self._handler.layer_ack(raw)
+            self._audit(raw, resp)
+            _send_json(conn, resp)
+            return
+        if raw.get("requester") == RUNNER_REQUESTER:
+            # The runner's read: not an Agent call, so not activity either.
+            self._serve_call(conn, raw, op)
+            return
+        if self._session_over(op):
+            resp = _err(RuntimeError("the session's deadline has passed; the platform is ending it"),
+                        typ="SessionOver", code=SESSION_OVER)
+            self._audit(raw, resp)
+            _send_json(conn, resp)
             return
         with self._activity_lock:
             self._calls_open += 1
@@ -1558,6 +1628,9 @@ def gate_path_from_env(env: Mapping[str, str] | None = None) -> Path:
 __all__ = [
     "ACTIVITY_OP",
     "AGENT_GATE_ENV",
+    "LAYER_ACK_OP",
+    "RUNNER_REQUESTER",
+    "SESSION_OVER",
     "AgentGateHandler",
     "AgentGateServer",
     "AGENT_GATE_LISTEN_ENV",

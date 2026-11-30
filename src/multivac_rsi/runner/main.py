@@ -277,6 +277,15 @@ def _at_rest_hooks(harness, *, session_id: str, workdir, evidence, sensitive):
     return hook
 
 
+#: ``runner.identity.runner_identity`` measured at startup; on every session report.
+_RUNNER_IDENTITY: dict | None = None
+
+
+def _forget_runner_identity():
+    global _RUNNER_IDENTITY
+    _RUNNER_IDENTITY = None
+
+
 def _with_snapshot_counts(report, hook, *, live=None, harness=None):
     """Put the periodic snapshot's own counts on the session report.
 
@@ -287,6 +296,8 @@ def _with_snapshot_counts(report, hook, *, live=None, harness=None):
     travel the same way, for the same reason.
     """
     report = dict(report)
+    if _RUNNER_IDENTITY is not None:
+        report.setdefault("runner_identity", dict(_RUNNER_IDENTITY))
     stats = getattr(hook, "snapshot_stats", None)
     if isinstance(stats, dict) and stats.get("requested"):
         report["trace_snapshots"] = dict(stats)
@@ -547,12 +558,23 @@ def main(argv: list[str] | None = None) -> int:
                              stop="evidence_configuration_error", error="evidence configuration is invalid")
     sensitive = credential_values(os.environ)  # Before the relay removes the upstream token.
     with ExitStack() as resources:
+        transport = os.environ.get("RSI_AGENT_TOOL_GATE_TRANSPORT", "direct")
         try:
-            resources.enter_context(worker_tool_gate_transport(os.environ.get("RSI_AGENT_TOOL_GATE_TRANSPORT", "direct")))
+            resources.enter_context(worker_tool_gate_transport(transport))
         except (ValueError, RuntimeError, OSError):
             return _startup_exit(workdir, session_id=args.session_id, harness=args.harness,
                                  stop="gate_transport_error", error="worker tool Gate transport could not initialize",
                                  error_kind="infrastructure")
+        # Whether the Gate can tell this runner's calls from the Agent's
+        # (runner.identity); measured once the token is out of the env.
+        global _RUNNER_IDENTITY
+        try:
+            from multivac_rsi.runner.identity import runner_identity
+            _RUNNER_IDENTITY = runner_identity(transport)
+        except Exception as error:  # noqa: BLE001 - unmeasured is not protected
+            _RUNNER_IDENTITY = {"runner_identity": "unmeasured", "error_type": type(error).__name__}
+        # This session's measurement only: cleared when the session's resources close.
+        resources.callback(_forget_runner_identity)
         return _run_harness(args, workdir, evidence=evidence, sensitive=sensitive)
 
 

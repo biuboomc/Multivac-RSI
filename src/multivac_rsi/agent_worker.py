@@ -90,6 +90,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             lease_role=lease_role, session_grace_s=spec.session_grace_s,
             session_inactivity_timeout_s=spec.session_inactivity_s or 0,
             inactivity_required=spec.inactivity_timeout_s is not None,
+            on_session_deadline=host._agent_gate.set_session_deadline,
             # A worker lost between the task setup and the session is replaced
             # once, and only when these two say the run can take a fresh lease
             # (agent_cpu._ReadyOnce).

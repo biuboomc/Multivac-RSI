@@ -1142,6 +1142,17 @@ class BaseLayerAction:
                     messages[key]["delivered"] = True
             self._write_messages(messages)
 
+    def ack_messages(self, ids: list) -> list:
+        """The Agent printed these messages (``layer.ack``): mark them delivered."""
+        with self._messages_lock:
+            messages = self._read_messages()
+            known = [key for key in ids if isinstance(messages.get(key), dict)
+                     and not messages[key].get("delivered")]
+        if known:
+            self._mark_delivered(known)
+            self.host.trajectory_journal().append("layer_message_acknowledged", ids=known)
+        return known
+
     def _has_message(self) -> bool:
         return any(isinstance(row, dict) and not row.get("delivered") for row in self._read_messages().values())
 
@@ -1209,9 +1220,11 @@ class BaseLayerAction:
             if taken:
                 text, keys = taken
                 extra["message_from_layer_above"] = text
-                # Delivered once the reply is written, not when it is built:
-                # a reply to a client that gave up reaches no one.
-                extra[AFTER_SEND] = lambda keys=keys: self._mark_delivered(keys)
+                # Delivered when the Agent says it printed them (``layer.ack``
+                # with these ids), not when the reply is written: the relay
+                # takes a reply whose client already gave up (Q8 A). Until
+                # then they ride on the next reply too.
+                extra["layer_message_ids"] = list(keys)
             held = self._held()
             if held is not None and held.get("kind") == "idle":
                 extra["layer_above"] = {"state": "reviewing", "seq": held["seq"],

@@ -38,7 +38,11 @@ def _base(tmp_path, monkeypatch, *, broker=None, long_poll_s=0.0):
 
 
 class _Gate:
-    """The gate as its server drives it: a reply's after-send hook runs once the reply is written."""
+    """The gate as the Agent's CLI drives it: a reply it printed is acknowledged (``layer.ack``).
+
+    ``written=False`` is a reply that never reached the screen -- the client
+    gave up -- so nothing acknowledges its messages (Q8 A).
+    """
 
     def __init__(self, action, broker):
         self.handler = AgentGateHandler(None, eval_broker=broker, layer_action=action)
@@ -49,6 +53,10 @@ class _Gate:
         hook = take_after_send(reply)
         if written and hook is not None:
             hook()
+        result = reply.get("result") if isinstance(reply, dict) else None
+        ids = result.get("layer_message_ids") if isinstance(result, dict) else None
+        if written and ids:
+            assert self.handler.layer_ack({"op": "layer.ack", "ids": ids})["ok"]
         return reply
 
 
@@ -465,7 +473,7 @@ def test_the_cli_says_how_long_it_waits_and_the_gate_holds_no_longer(tmp_path, m
 
 
 def test_a_reply_nobody_read_does_not_deliver_the_message(tmp_path, monkeypatch):
-    """C: delivered once a reply carrying it was written, not when it was built."""
+    """C: delivered once the Agent acknowledged printing it, not when the reply was built (Q8 A)."""
     clock, broker, _host, link, action = _base(tmp_path, monkeypatch)
     clock.now += 4000
     held = action._idle(None)
