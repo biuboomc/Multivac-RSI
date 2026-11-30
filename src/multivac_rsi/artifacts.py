@@ -279,34 +279,57 @@ def is_sealed_artifact(path: str | Path) -> bool:
     return target.exists() and not target.is_symlink() and marker.is_file() and not marker.is_symlink()
 
 
+def _is_sealed_readonly_tree(path: Path) -> bool:
+    """Return True when ``path`` has a host seal marker and every regular file is read-only."""
+    target = Path(path)
+    if not is_sealed_artifact(target):
+        return False
+    for item in chain((target,), target.rglob("*") if target.is_dir() else ()):
+        st = item.lstat()
+        mode = st.st_mode
+        if stat.S_ISLNK(mode) or getattr(item, "is_junction", lambda: False)():
+            return False
+        if stat.S_ISREG(mode):
+            if (stat.S_IMODE(mode) & 0o222) != 0:
+                return False
+        elif not stat.S_ISDIR(mode):
+            return False
+    return True
+
+
 def _seal_snapshot(path: Path) -> None:
-    """Seal files read-only (& 0o555) while keeping dirs owner-rwx (0o700)."""
+    """Seal files read-only (& 0o555) while keeping dirs owner-rwx and preserving group/other r-x."""
     for item in chain((path,), path.rglob("*")):
         if item.is_symlink():
             continue
         if item.is_file():
             os.chmod(item, stat.S_IMODE(item.stat().st_mode) & 0o555)
         elif item.is_dir():
-            os.chmod(item, 0o700)
+            os.chmod(item, (stat.S_IMODE(item.stat().st_mode) & 0o555) | stat.S_IRWXU)
 
 
 def _check_scoped_no_links(src: Path, source_root: Path) -> None:
     """Verify strict ``source_root`` containment and zero symlinks/junctions."""
-    root_res = Path(source_root).resolve()
-    src_res = src.resolve()
-    if not src_res.is_relative_to(root_res):
+    source_root = Path(source_root)
+    root_res = source_root.resolve()
+    if src.is_relative_to(source_root):
+        base = source_root
+    elif src.is_relative_to(root_res):
+        base = root_res
+    else:
         raise ValueError("artifact source escapes its scope")
+    rel = src.relative_to(base)
+    if ".." in rel.parts:
+        raise ValueError("artifact source escapes its scope")
+    cur = base
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
+            raise ValueError("artifact cannot contain links or special files")
     if src.is_symlink() or getattr(src, "is_junction", lambda: False)():
         raise ValueError("artifact cannot contain links or special files")
-    checks = [(root_res, src_res)]
-    if src.is_relative_to(source_root):
-        checks.append((Path(source_root), src))
-    for base, target in checks:
-        cur = base
-        for part in target.relative_to(base).parts:
-            cur = cur / part
-            if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
-                raise ValueError("artifact cannot contain links or special files")
+    if not src.resolve().is_relative_to(root_res):
+        raise ValueError("artifact source escapes its scope")
     _reject_links(src)
 
 
@@ -423,37 +446,39 @@ def _discard_partial(path: Path) -> None:
     elif path.exists() or path.is_symlink():path.unlink()
 
 
-def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> None:
+def _share_snapshot(store: ObjectStore, snapshot: Path, sha256: str) -> bool:
     """Replace a private snapshot with links to its shared payload when possible.
 
     The private copy is replaced only by a complete linked copy, so a payload
-    collected meanwhile leaves the snapshot as it was.
+    collected meanwhile leaves the snapshot as it was. Returns True only when
+    ``snapshot`` was linked to the sealed store payload.
     """
     with store.lock():
         payload = store.lookup(sha256)
         if payload is None:
             payload = store.adopt(snapshot, sha256)
             if payload is None:
-                return  # adopt recorded why; this caller keeps its own copy.
+                return False  # adopt recorded why; this caller keeps its own copy.
             if not snapshot.exists():
                 # The snapshot itself became the payload; link it back.
                 link_or_copy_tree(payload, snapshot)
-                return
+                return True
         linked = snapshot.with_name(snapshot.name + ".link-" + uuid.uuid4().hex)
         try:
             link_or_copy_tree(payload, linked)
         except OSError as error:
             store.record_refusal(snapshot, sha256, "link_payload", error)
             _discard_partial(linked)
-            return
+            return False
     if not snapshot.is_dir():
         os.replace(linked, snapshot)
-        return
+        return True
     aside = snapshot.with_name(snapshot.name + ".old-" + uuid.uuid4().hex)
     _allow_rename(snapshot)
     os.rename(snapshot, aside)
     os.rename(linked, snapshot)
     _discard_snapshot(aside)
+    return True
 
 
 def share_private_copy(path: str | Path) -> str:
@@ -491,9 +516,10 @@ class ArtifactStore:
         self._index: dict[str, Path] = {}
         self.object_store = _OBJECT_STORE if object_store == "configured" else object_store
 
-    def _share(self, snapshot: Path, sha256: str) -> None:
+    def _share(self, snapshot: Path, sha256: str) -> bool:
         if self.object_store is not None:
-            _share_snapshot(self.object_store, snapshot, sha256)
+            return _share_snapshot(self.object_store, snapshot, sha256)
+        return False
 
     def is_sealed(self, path: str | Path) -> bool:
         """Return True when ``path`` is a host-sealed snapshot."""
@@ -501,7 +527,8 @@ class ArtifactStore:
 
     def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None,
                  max_bytes: int | None = None, exclude: tuple[str, ...] = (),
-                 share: bool = True, seal: bool = False, move: bool = False) -> ArtifactRef:
+                 share: bool = True, seal: bool = False, move: bool = False,
+                 link_sealed: bool = False) -> ArtifactRef:
         """Snapshot ``src``; ``exclude`` names paths the snapshot leaves out.
 
         Exclusion happens on the detached copy before it is hashed, so the
@@ -516,6 +543,8 @@ class ArtifactStore:
         label = Path(name or src.name)
         if label.is_absolute() or '..' in label.parts or label.name in {'','.','..'}:
             raise ValueError("artifact name must stay inside its storage directory")
+        if seal and label.parts[0] == SEALED_MARKER:
+            raise ValueError("artifact name cannot be the reserved seal marker")
         if not src.exists():
             raise FileNotFoundError(src)
         _reject_links(src)
@@ -557,7 +586,14 @@ class ArtifactStore:
                             pass
             if not moved:
                 if source_root is not None and os.name == 'posix':
-                    if budget is None and not exclude and not share and seal and is_sealed_artifact(src):
+                    if (
+                        link_sealed
+                        and budget is None
+                        and not exclude
+                        and not share
+                        and seal
+                        and _is_sealed_readonly_tree(src)
+                    ):
                         _check_scoped_no_links(src, Path(source_root))
                         link_or_copy_tree(src, dst)
                     elif budget is None:
@@ -574,10 +610,9 @@ class ArtifactStore:
                 _prune_snapshot(dst, exclude)
             # Hash the detached snapshot, never re-open the Agent's live tree.
             sha, size = _hash_path(dst)
-            if share:
-                self._share(dst, sha)
+            shared_ok = self._share(dst, sha) if share else False
             if seal:
-                if not (share and self.object_store is not None):
+                if not shared_ok:
                     _seal_snapshot(dst)
                 (dst_dir / SEALED_MARKER).write_text(sha + "\n", encoding="utf-8")
         except Exception:

@@ -2785,6 +2785,7 @@ class EvalBroker:
                 if is_sealed_artifact(path):
                     freeze_meta['share'] = False
                     freeze_meta['seal'] = True
+                    freeze_meta['link_sealed'] = True
                 frozen = self.artifact_adapter.freeze(path, metadata=freeze_meta)
                 candidate_ref=dict(frozen)
                 captured=candidate_ref.get('artifact')

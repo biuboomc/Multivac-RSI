@@ -17,7 +17,10 @@ from multivac_rsi import weight_sets
 from multivac_rsi.adapters import ArtifactStoreAdapter
 from multivac_rsi.artifacts import (
     SEALED_MARKER,
+    SHARE_REFUSAL_RECORD,
     ArtifactStore,
+    ObjectStore,
+    _check_scoped_no_links,
     is_sealed_artifact,
     object_store_scope,
 )
@@ -110,11 +113,16 @@ def _assert_sealed_tree(path: Path) -> None:
     marker = path.parent / SEALED_MARKER
     assert marker.is_file() and not marker.is_symlink()
     assert is_sealed_artifact(path)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+    root_mode = stat.S_IMODE(path.stat().st_mode)
+    assert (root_mode & 0o700) == 0o700 and (root_mode & 0o022) == 0, (
+        f"expected owner rwx and no group/other write on {path}, got {oct(root_mode)}"
+    )
     for item in path.rglob("*"):
         mode = stat.S_IMODE(item.stat().st_mode)
         if item.is_dir():
-            assert mode == 0o700, f"expected 0o700 on dir {item}, got {oct(mode)}"
+            assert (mode & 0o700) == 0o700 and (mode & 0o022) == 0, (
+                f"expected owner rwx and no group/other write on dir {item}, got {oct(mode)}"
+            )
         elif item.is_file():
             assert (mode & 0o222) == 0, f"expected no write bits on {item}, got {oct(mode)}"
             assert (mode & 0o555) == mode, f"expected <= 0o555 on {item}, got {oct(mode)}"
@@ -414,6 +422,136 @@ def _setup_run_config_with_training(
     return config
 
 
+def _run_finalize_case(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    name: str,
+    objects_dir: Path,
+    base_dir: Path,
+    select_reference: bool = False,
+    finalize_ok: bool = True,
+    steps: int = 7,
+):
+    sub_tmp = tmp_path / name
+    config = _setup_run_config_with_training(sub_tmp, objects_dir=objects_dir)
+    cfg = {
+        "adapter": "python_method",
+        "algorithm": "custom-research",
+        "entrypoint": "run.py",
+        "python": sys.executable,
+        "lease": {"image": "cpu-label", "gpu": 0, "cpu": 1, "mem_gb": 1, "timeout_s": 30},
+        "output_subdir": "final_model",
+        "required_output_files": ["config.json"],
+        "nonempty_output_globs": ["*.safetensors"],
+    }
+
+    class Setup(DefaultTaskSetup):
+        evaluation_binding = "worker_ready"
+
+        def bind_worker(self, host, package, compute, lease):
+            bundle = host.workspace / "methods/one"
+            bundle.mkdir(parents=True, exist_ok=True)
+            (bundle / "run.py").write_text(METHOD, encoding="utf-8")
+            (bundle / "aux.txt").write_text("1", encoding="utf-8")
+            model_ref = host.artifacts.add_path(base_dir)
+            adapter = training_adapter_from_config(cfg)
+            action = TrainingAction(
+                adapter=adapter,
+                service=host.agent_context().train,
+                artifacts=host.artifacts,
+                model=model_ref,
+                policy=TrainingRecipePolicy({"steps": 1}, ("/steps",)),
+                workroot=host.workspace,
+                data_roots=("methods",),
+                run_dir=host.run_dir / "control/training",
+                journal=host.trajectory_journal(),
+                startup_authority={"fixture": "method"},
+            )
+            host.bind_training_action(action)
+            broker = EvalBroker.open_from_package(
+                _external_package(_make_evaluator(sub_tmp)),
+                workroot=host.workspace,
+                run_dir=host.run_dir / "heval",
+                journal=host.trajectory_journal(),
+            )
+            broker.bind_reference("ref0", base_dir)
+            host.bind_eval_session(broker=broker)
+            action.bind_evaluator(broker)
+            self._broker = broker
+            self._action = action
+
+        def selected_candidate(self):
+            return self._broker.selected_payload_path() if self._broker.selected_attempt_id else None
+
+        def finalize(self, host, package, report):
+            if not finalize_ok:
+                return {"ok": False}
+            if select_reference:
+                return {
+                    "ok": True,
+                    "selected_attempt_id": self._broker.selected_attempt_id,
+                    "selected_reference_id": "ref0",
+                }
+            return {"ok": True, "selected_attempt_id": self._broker.selected_attempt_id}
+
+    class Entry:
+        name = "opt2_setup"
+
+        def load(self):
+            return Setup
+
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.task_setups": [Entry()]},
+    )
+    config = replace(config, task_setup="opt2_setup")
+
+    captured = {}
+
+    def launch(host, spec, worker, *, stage_dir, on_ready, continuation=None, finalize_context=None):
+        compute = host.host_compute()
+        lease = compute.request(LeaseSpec(Role.AGENT, worker["image"], 60, gpu=0, cpu=1, mem_gb=1))
+        compute.wait(lease, "READY", 1)
+        try:
+            on_ready(compute, lease)
+            action = host.training_action()
+            broker = host.evaluation_session()
+            for ridx, st in enumerate((1, steps), start=1):
+                req = host.workspace / f"req_{ridx}.json"
+                req.write_text(json.dumps({"data_path": "methods/one", "changes": {"/steps": st}}))
+                jid = f"job{ridx}"
+                action.submit({"path": req.name, "request_id": jid})
+                assert action.call("wait", {"job_id": jid, "timeout_s": 60})["state"] == "completed"
+                aid = f"eval-{ridx}"
+                action.evaluate(
+                    {
+                        "job_id": jid,
+                        "attempt_id": aid,
+                        "rationale": f"r{ridx}",
+                        "changed_surface": "weights",
+                    }
+                )
+                assert broker.wait_attempt({"attempt_id": aid, "timeout_s": 30})["status"] == "completed"
+            captured["loser_sha"] = action.candidate_for_job("job1").artifacts[0].sha256
+            captured["winner_sha"] = action.candidate_for_job("job2").artifacts[0].sha256
+            captured["winner_art"] = host.artifacts.resolve(action.candidate_for_job("job2").artifacts[0])
+            if select_reference:
+                ref_sub = broker.submit_reference({"reference_id": "ref0"})
+                assert broker.wait_attempt({"attempt_id": ref_sub["attempt_id"], "timeout_s": 30})["status"] == "completed"
+                broker.request_final({"reference_id": "ref0"})
+            else:
+                broker.request_final({"attempt_id": "eval-2"})
+            captured["winner_frozen"] = broker.selected_payload_path()
+            return {"ok": True, "stop": "agent"}
+        finally:
+            compute.release(lease)
+
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
+    report = run_from_config(config)
+    return config, report, captured
+
+
 def test_promote_on_finalize_adopts_winner_only_and_deduplicates_across_runs(tmp_path: Path, monkeypatch):
     objects_dir = tmp_path / "objects"
     base_dir = tmp_path / "base"
@@ -425,124 +563,16 @@ def test_promote_on_finalize_adopts_winner_only_and_deduplicates_across_runs(tmp
     base_sha = base_ref.sha256
 
     def _run_one(name: str, *, select_reference: bool = False, finalize_ok: bool = True, steps: int = 7):
-        sub_tmp = tmp_path / name
-        config = _setup_run_config_with_training(sub_tmp, objects_dir=objects_dir)
-        cfg = {
-            "adapter": "python_method",
-            "algorithm": "custom-research",
-            "entrypoint": "run.py",
-            "python": sys.executable,
-            "lease": {"image": "cpu-label", "gpu": 0, "cpu": 1, "mem_gb": 1, "timeout_s": 30},
-            "output_subdir": "final_model",
-            "required_output_files": ["config.json"],
-            "nonempty_output_globs": ["*.safetensors"],
-        }
-
-        class Setup(DefaultTaskSetup):
-            evaluation_binding = "worker_ready"
-
-            def bind_worker(self, host, package, compute, lease):
-                bundle = host.workspace / "methods/one"
-                bundle.mkdir(parents=True, exist_ok=True)
-                (bundle / "run.py").write_text(METHOD, encoding="utf-8")
-                (bundle / "aux.txt").write_text("1", encoding="utf-8")
-                model_ref = host.artifacts.add_path(base_dir)
-                adapter = training_adapter_from_config(cfg)
-                action = TrainingAction(
-                    adapter=adapter,
-                    service=host.agent_context().train,
-                    artifacts=host.artifacts,
-                    model=model_ref,
-                    policy=TrainingRecipePolicy({"steps": 1}, ("/steps",)),
-                    workroot=host.workspace,
-                    data_roots=("methods",),
-                    run_dir=host.run_dir / "control/training",
-                    journal=host.trajectory_journal(),
-                    startup_authority={"fixture": "method"},
-                )
-                host.bind_training_action(action)
-                broker = EvalBroker.open_from_package(
-                    _external_package(_make_evaluator(sub_tmp)),
-                    workroot=host.workspace,
-                    run_dir=host.run_dir / "heval",
-                    journal=host.trajectory_journal(),
-                )
-                broker.bind_reference("ref0", base_dir)
-                host.bind_eval_session(broker=broker)
-                action.bind_evaluator(broker)
-                self._broker = broker
-                self._action = action
-
-            def selected_candidate(self):
-                return self._broker.selected_payload_path() if self._broker.selected_attempt_id else None
-
-            def finalize(self, host, package, report):
-                if not finalize_ok:
-                    return {"ok": False}
-                if select_reference:
-                    return {
-                        "ok": True,
-                        "selected_attempt_id": self._broker.selected_attempt_id,
-                        "selected_reference_id": "ref0",
-                    }
-                return {"ok": True, "selected_attempt_id": self._broker.selected_attempt_id}
-
-        class Entry:
-            name = "opt2_setup"
-
-            def load(self):
-                return Setup
-
-        monkeypatch.setattr(
-            "multivac_rsi.plugin_reference.metadata.entry_points",
-            lambda: {"multivac_rsi.task_setups": [Entry()]},
+        return _run_finalize_case(
+            tmp_path,
+            monkeypatch,
+            name=name,
+            objects_dir=objects_dir,
+            base_dir=base_dir,
+            select_reference=select_reference,
+            finalize_ok=finalize_ok,
+            steps=steps,
         )
-        config = replace(config, task_setup="opt2_setup")
-
-        captured = {}
-
-        def launch(host, spec, worker, *, stage_dir, on_ready, continuation=None, finalize_context=None):
-            compute = host.host_compute()
-            lease = compute.request(LeaseSpec(Role.AGENT, worker["image"], 60, gpu=0, cpu=1, mem_gb=1))
-            compute.wait(lease, "READY", 1)
-            try:
-                on_ready(compute, lease)
-                action = host.training_action()
-                broker = host.evaluation_session()
-                # Train an earlier losing candidate (steps=1) and a winning candidate (steps=steps)
-                for ridx, st in enumerate((1, steps), start=1):
-                    req = host.workspace / f"req_{ridx}.json"
-                    req.write_text(json.dumps({"data_path": "methods/one", "changes": {"/steps": st}}))
-                    jid = f"job{ridx}"
-                    action.submit({"path": req.name, "request_id": jid})
-                    assert action.call("wait", {"job_id": jid, "timeout_s": 60})["state"] == "completed"
-                    aid = f"eval-{ridx}"
-                    action.evaluate(
-                        {
-                            "job_id": jid,
-                            "attempt_id": aid,
-                            "rationale": f"r{ridx}",
-                            "changed_surface": "weights",
-                        }
-                    )
-                    assert broker.wait_attempt({"attempt_id": aid, "timeout_s": 30})["status"] == "completed"
-                captured["loser_sha"] = action.candidate_for_job("job1").artifacts[0].sha256
-                captured["winner_sha"] = action.candidate_for_job("job2").artifacts[0].sha256
-                captured["winner_art"] = host.artifacts.resolve(action.candidate_for_job("job2").artifacts[0])
-                if select_reference:
-                    ref_sub = broker.submit_reference({"reference_id": "ref0"})
-                    assert broker.wait_attempt({"attempt_id": ref_sub["attempt_id"], "timeout_s": 30})["status"] == "completed"
-                    broker.request_final({"reference_id": "ref0"})
-                else:
-                    broker.request_final({"attempt_id": "eval-2"})
-                captured["winner_frozen"] = broker.selected_payload_path()
-                return {"ok": True, "stop": "agent"}
-            finally:
-                compute.release(lease)
-
-        monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
-        report = run_from_config(config)
-        return config, report, captured
 
     # 1) Reference kept or finalize ok=False -> trained candidate NOT adopted
     _, _, cap_fail = _run_one("run_fail", select_reference=False, finalize_ok=False, steps=5)
@@ -580,6 +610,34 @@ def test_promote_on_finalize_adopts_winner_only_and_deduplicates_across_runs(tmp
     assert cap1["loser_sha"] not in stored_final
     assert cap_fail["winner_sha"] not in stored_final
     assert cap_ref["winner_sha"] not in stored_final
+
+
+def test_promote_on_finalize_oserror_does_not_fail_finalized_run(tmp_path: Path, monkeypatch):
+    from multivac_rsi import artifacts as artifacts_mod
+
+    objects_dir = tmp_path / "objects"
+    base_dir = tmp_path / "base"
+    base_dir.mkdir()
+    (base_dir / "config.json").write_text("{}", encoding="utf-8")
+    (base_dir / "model.safetensors").write_bytes(b"initial")
+
+    def failing_share(_path):
+        raise OSError(errno.EIO, "transient shared store error")
+
+    monkeypatch.setattr(artifacts_mod, "share_private_copy", failing_share)
+    _, report, cap = _run_finalize_case(
+        tmp_path,
+        monkeypatch,
+        name="run_promote_oserror",
+        objects_dir=objects_dir,
+        base_dir=base_dir,
+        select_reference=False,
+        finalize_ok=True,
+        steps=7,
+    )
+    assert report["ok"] is True
+    assert report["task_finalization"]["ok"] is True
+    assert not (objects_dir / "objects" / cap["winner_sha"]).exists()
 
 
 def test_gateway_get_move_fast_path_and_exdev_fallback(tmp_path: Path, monkeypatch):
@@ -635,3 +693,208 @@ def test_gateway_get_move_fast_path_and_exdev_fallback(tmp_path: Path, monkeypat
             host.gateway.release(lid)
     finally:
         host.close()
+
+
+def test_seal_snapshot_preserves_group_other_rx_and_strips_write(tmp_path: Path):
+    src = tmp_path / "src_modes"
+    rx_dir = src / "rx_dir"
+    open_dir = src / "open_dir"
+    rx_dir.mkdir(parents=True)
+    open_dir.mkdir(parents=True)
+    f_plain = src / "weights.bin"
+    f_exec = rx_dir / "tool.sh"
+    f_world = open_dir / "config.json"
+    f_plain.write_bytes(b"abc")
+    f_exec.write_text("#!/bin/sh\n", encoding="utf-8")
+    f_world.write_text("{}", encoding="utf-8")
+
+    os.chmod(src, 0o755)
+    os.chmod(rx_dir, 0o755)
+    os.chmod(open_dir, 0o777)
+    os.chmod(f_plain, 0o644)
+    os.chmod(f_exec, 0o755)
+    os.chmod(f_world, 0o666)
+
+    store = ArtifactStore(tmp_path / "artifacts", object_store=None)
+    ref = store.add_path(src, share=False, seal=True)
+    sealed = store.resolve(ref)
+    _assert_sealed_tree(sealed)
+    assert stat.S_IMODE(sealed.stat().st_mode) == 0o755
+    assert stat.S_IMODE((sealed / "rx_dir").stat().st_mode) == 0o755
+    assert stat.S_IMODE((sealed / "open_dir").stat().st_mode) == 0o755
+    for fpath in (sealed / "weights.bin", sealed / "rx_dir" / "tool.sh", sealed / "open_dir" / "config.json"):
+        assert (stat.S_IMODE(fpath.stat().st_mode) & 0o222) == 0
+
+
+def test_planted_sealed_marker_in_workspace_is_never_hardlinked(tmp_path: Path):
+    # 1) Direct ArtifactStore.add_path(..., source_root=..., share=False, seal=True) without link_sealed
+    ws = tmp_path / "workspace"
+    ws_cand = ws / "planted_ro"
+    ws_cand.mkdir(parents=True)
+    (ws / SEALED_MARKER).write_text("forged-sha\n", encoding="utf-8")
+    ro_file = ws_cand / "model.safetensors"
+    ro_file.write_bytes(b"ro-payload")
+    os.chmod(ro_file, 0o444)
+
+    store = ArtifactStore(tmp_path / "store", object_store=None)
+    ref_ro = store.add_path(ws_cand, source_root=ws, share=False, seal=True)
+    stored_ro = store.resolve(ref_ro)
+    assert (stored_ro / "model.safetensors").stat().st_ino != ro_file.stat().st_ino
+    os.chmod(ro_file, 0o644)
+    ro_file.write_bytes(b"mutated-ro")
+    assert (stored_ro / "model.safetensors").read_bytes() == b"ro-payload"
+
+    # 2) Even if link_sealed=True is passed, writable files beside .sealed are NOT hardlinked
+    ws_wr = ws / "planted_rw"
+    ws_wr.mkdir(parents=True)
+    rw_file = ws_wr / "model.safetensors"
+    rw_file.write_bytes(b"rw-payload")
+    os.chmod(rw_file, 0o644)
+    ref_rw = store.add_path(ws_wr, source_root=ws, share=False, seal=True, link_sealed=True)
+    stored_rw = store.resolve(ref_rw)
+    assert (stored_rw / "model.safetensors").stat().st_ino != rw_file.stat().st_ino
+    rw_file.write_bytes(b"mutated-rw")
+    assert (stored_rw / "model.safetensors").read_bytes() == b"rw-payload"
+
+    # 3) EvalBroker mutable workspace submit with planted .sealed + 0o444 file is NOT hardlinked
+    objects_dir = tmp_path / "objects"
+    eval_dir = tmp_path / "eval"
+    eval_dir.mkdir()
+    with object_store_scope(objects_dir):
+        host, _model, _bundle, _cfg = _make_method_host(tmp_path / "host", objects_dir=objects_dir, share_base=True)
+        try:
+            broker = EvalBroker.open_from_package(
+                _external_package(_make_evaluator(eval_dir)),
+                workroot=host.workspace,
+                run_dir=host.run_dir / "heval",
+                journal=host.trajectory_journal(),
+            )
+            (host.workspace / SEALED_MARKER).write_text("agent-forged\n", encoding="utf-8")
+            cand_dir = host.workspace / "forged_ws_cand"
+            cand_dir.mkdir(parents=True)
+            (cand_dir / "config.json").write_text("{}", encoding="utf-8")
+            (cand_dir / "model.safetensors").write_text("0.77", encoding="utf-8")
+            os.chmod(cand_dir / "model.safetensors", 0o444)
+            ws_ino = (cand_dir / "model.safetensors").stat().st_ino
+
+            broker.submit_attempt(
+                {
+                    "kind": "final_model",
+                    "path": "forged_ws_cand",
+                    "attempt_id": "agent-forged-seal",
+                    "rationale": "planted seal marker",
+                    "changed_surface": "weights",
+                    "async": True,
+                },
+                requester=Requester.AGENT,
+            )
+            assert broker.wait_attempt({"attempt_id": "agent-forged-seal", "timeout_s": 30})["status"] == "completed"
+            frozen_path = Path(broker._history[-1].candidate_ref["frozen_path"])
+            assert (frozen_path / "model.safetensors").stat().st_ino != ws_ino
+            os.chmod(cand_dir / "model.safetensors", 0o644)
+            (cand_dir / "model.safetensors").write_bytes(b"mutated-after-submit")
+            assert (frozen_path / "model.safetensors").read_text() == "0.77"
+        finally:
+            host.close()
+
+
+def test_scoped_no_links_rejects_symlinked_prefix_and_scope_escape(tmp_path: Path):
+    real_root = tmp_path / "real_root"
+    real_root.mkdir()
+    outside = tmp_path / "outside"
+    outside_cand = outside / "cand"
+    outside_cand.mkdir(parents=True)
+    (outside / SEALED_MARKER).write_text("abc\n", encoding="utf-8")
+    (outside_cand / "model.safetensors").write_bytes(b"outside")
+    os.chmod(outside_cand / "model.safetensors", 0o444)
+
+    # Symlink prefix inside source_root pointing outside
+    (real_root / "link_prefix").symlink_to(outside, target_is_directory=True)
+    store = ArtifactStore(tmp_path / "store", object_store=None)
+    with pytest.raises(ValueError):
+        store.add_path(
+            real_root / "link_prefix" / "cand",
+            source_root=real_root,
+            share=False,
+            seal=True,
+            link_sealed=True,
+        )
+
+    # Symlink prefix inside source_root pointing to another subdir INSIDE source_root
+    inner_target = real_root / "inner_target"
+    inner_cand = inner_target / "cand"
+    inner_cand.mkdir(parents=True)
+    (inner_target / SEALED_MARKER).write_text("def\n", encoding="utf-8")
+    (inner_cand / "model.safetensors").write_bytes(b"inner")
+    os.chmod(inner_cand / "model.safetensors", 0o444)
+    (real_root / "inner_link").symlink_to(inner_target, target_is_directory=True)
+    with pytest.raises(ValueError, match="links or special files"):
+        store.add_path(
+            real_root / "inner_link" / "cand",
+            source_root=real_root,
+            share=False,
+            seal=True,
+            link_sealed=True,
+        )
+
+    # External symlink prefix entering real_root (not lexically relative to real_root)
+    ext_link = tmp_path / "ext_root_link"
+    ext_link.symlink_to(real_root, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes its scope"):
+        _check_scoped_no_links(ext_link / "inner_target" / "cand", real_root)
+    with pytest.raises(ValueError, match="escapes its scope"):
+        store.add_path(
+            ext_link / "inner_target" / "cand",
+            source_root=real_root,
+            share=False,
+            seal=True,
+            link_sealed=True,
+        )
+
+
+def test_share_refusal_on_seal_still_seals_private_copy(tmp_path: Path, monkeypatch):
+    from multivac_rsi import artifacts as artifacts_mod
+
+    obj_root = tmp_path / "objects"
+    obj_store = ObjectStore(obj_root)
+    art_store = ArtifactStore(tmp_path / "artifacts", object_store=obj_store)
+
+    src = tmp_path / "writable_src"
+    sub = src / "sub"
+    sub.mkdir(parents=True)
+    (src / "a.bin").write_bytes(b"hello")
+    (sub / "b.bin").write_bytes(b"world")
+    os.chmod(src, 0o755)
+    os.chmod(sub, 0o777)
+    os.chmod(src / "a.bin", 0o644)
+    os.chmod(sub / "b.bin", 0o666)
+
+    orig_rename = os.rename
+
+    def exdev_on_staging(s, d, *args, **kwargs):
+        if Path(d).parent.parent == obj_root / "staging":
+            raise OSError(errno.EXDEV, "cross-device link")
+        return orig_rename(s, d, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts_mod.os, "rename", exdev_on_staging)
+    ref = art_store.add_path(src, share=True, seal=True)
+    dst = art_store.resolve(ref)
+    assert (obj_root / SHARE_REFUSAL_RECORD).is_file()
+    _assert_sealed_tree(dst)
+    assert stat.S_IMODE((dst / "sub").stat().st_mode) == 0o755
+
+
+def test_seal_rejects_reserved_seal_marker_name(tmp_path: Path):
+    src = tmp_path / "payload"
+    src.mkdir()
+    (src / "file.txt").write_text("ok", encoding="utf-8")
+    store = ArtifactStore(tmp_path / "artifacts", object_store=None)
+
+    with pytest.raises(ValueError, match="reserved seal marker"):
+        store.add_path(src, name=SEALED_MARKER, share=False, seal=True)
+    with pytest.raises(ValueError, match="reserved seal marker"):
+        store.add_path(src, name=f"{SEALED_MARKER}/nested", share=False, seal=True)
+
+    # Non-sealed artifacts are unaffected
+    ref = store.add_path(src, name=SEALED_MARKER, share=False, seal=False)
+    assert store.resolve(ref).is_dir()

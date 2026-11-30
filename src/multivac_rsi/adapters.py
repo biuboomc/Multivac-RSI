@@ -264,7 +264,8 @@ class ArtifactStoreAdapter:
         return self._store.add_path(candidate, name=name)
 
     def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None,
-               share: bool | None = None, seal: bool | None = None) -> object:
+               share: bool | None = None, seal: bool | None = None,
+               link_sealed: bool | None = None) -> object:
         """Snapshot ``candidate`` into the store.
 
         ``metadata["snapshot_excludes"]`` (popped, like ``source_root``) names
@@ -277,8 +278,10 @@ class ArtifactStoreAdapter:
         exclude = tuple(metadata.pop("snapshot_excludes", None) or ())
         meta_share = metadata.pop("share", True)
         meta_seal = metadata.pop("seal", False)
+        meta_link_sealed = metadata.pop("link_sealed", False)
         use_share = bool(meta_share if share is None else share)
         use_seal = bool(meta_seal if seal is None else seal)
+        use_link_sealed = bool(meta_link_sealed if link_sealed is None else link_sealed)
         if exclude and not isinstance(candidate, ArtifactRef):
             from multivac_rsi.artifacts import snapshot_droppings
             dropped = snapshot_droppings(Path(candidate), exclude)
@@ -286,7 +289,7 @@ class ArtifactStoreAdapter:
                 metadata["snapshot_dropped"] = dropped
         if source_root is not None:
             ref = self._store.add_path(candidate, source_root=Path(source_root), exclude=exclude,
-                                       share=use_share, seal=use_seal)
+                                       share=use_share, seal=use_seal, link_sealed=use_link_sealed)
         elif exclude and not isinstance(candidate, ArtifactRef):
             ref = self._store.add_path(candidate, exclude=exclude, share=use_share, seal=use_seal)
         elif not isinstance(candidate, ArtifactRef) and (not use_share or use_seal):

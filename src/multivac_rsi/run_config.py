@@ -3695,7 +3695,10 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 sel_path = selected() if callable(selected) else None
                 if sel_path is not None and Path(sel_path).exists():
                     from multivac_rsi.artifacts import share_private_copy
-                    share_private_copy(sel_path)
+                    try:
+                        share_private_copy(sel_path)
+                    except OSError:
+                        pass
         if config.self_iteration:
             from multivac_rsi import self_iteration
             selected = getattr(setup, "selected_candidate", None)

@@ -50,18 +50,16 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     manifest=config.package/'manifest.json';raw=json.loads(manifest.read_text())
     raw['evaluation_config']['targets'][0].update(candidate_kind='final_model',execution_mode='async')
     manifest.write_text(json.dumps(raw))
-    # This fixture's stub candidates are separate copies, not hard links, so one
-    # training round leaves three weight sets on disk -- the training output, the
-    # Broker's adopted copy and the frozen copy -- where a real run leaves those
-    # three paths sharing one inode, hence one set (accept05-osworld-1125h:
-    # nlink 4 on the adapter). Declare a ceiling that fits, so this test
-    # exercises resume rather than the weight retention budget.
-    # The ``released`` case wants the opposite: a ceiling this fixture's
-    # three-copies-a-round really reaches, so that a terminal training job's
-    # output is gone by the time the run is resumed. Five admits two rounds
-    # (three sets, then six against a room of four) and gives up the middle
-    # generation at the third, which is neither the current best nor the
-    # newest -- the shape a thirty-round weights run is in at every resume.
+    # With sealed run-local training outputs and intra-run hardlink dedup, one
+    # training round leaves the training output, Broker's adopted copy, and the
+    # frozen copy sharing one inode, hence one weight set on disk per round.
+    # For normal cases, declare a ceiling of 8 so this test exercises resume
+    # rather than the weight retention budget.
+    # The ``released`` case wants the opposite: ``max_concurrent_weight_sets=3``
+    # (one set per round, admitting two rounds and evicting the middle
+    # generation before the third, which is neither the current best nor the
+    # newest -- the shape a thirty-round weights run is in at every resume) so
+    # that a terminal training job's output is gone by the time the run is resumed.
     budget_path=config.package/raw['task_spec'];budget_body=json.loads(budget_path.read_text())
     budget_body['budget']={**budget_body['budget'],'max_concurrent_weight_sets':3 if case=='released' else 8}
     budget_path.write_text(json.dumps(budget_body))
