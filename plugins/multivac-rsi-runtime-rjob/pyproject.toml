@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-runtime-rjob"
+version = "0.1.0"
+description = "PJLab rjob / rlaunch compute backend, specialized rjob devices, deployment hooks, and staging mocks for multivac_rsi."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.backends"]
+rjob = "multivac_rsi_runtime_rjob.rjob_rlaunch:RjobRlaunchBackend"
+rjob-container = "multivac_rsi_runtime_rjob.rjob_container:RjobContainerBackend"
+rjob-gpu-render = "multivac_rsi_runtime_rjob.rjob_gpu_render:RjobGpuRenderBackend"
+mock-rjob = "multivac_rsi_runtime_rjob.mock_pjlab:MockRjobBackend"
+mock-sandbox = "multivac_rsi_runtime_rjob.mock_pjlab:MockOpenSandboxBackend"
+
+[project.entry-points."multivac_rsi.backend_deployments"]
+rjob = "multivac_rsi_runtime_rjob.deployment:RJOB_DEPLOYMENT_HOOK"
+
+[tool.setuptools.packages.find]
+where = ["src"]

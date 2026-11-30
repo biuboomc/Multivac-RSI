@@ -16,7 +16,7 @@ hands it here, and this module is the whole of what the code is given:
 
 It writes ``/job/out/outputs-N.json`` and nothing else is read back. The
 checker, the data, the splits and the held-out set are on the evaluator's own
-compute and are never put here; the rjob backend gives an ``env`` lease a fresh
+compute and are never put here; remote scheduler backends give an ``env`` lease a fresh
 RSI child directory of its own and keeps it from becoming the directory later
 research leases remount.
 
@@ -42,7 +42,7 @@ from multivac_rsi.op_definitions import SCRIPT_MAX_CPU
 JOB = "/job"
 #: How much a script's outputs file may hold.
 OUTPUT_BYTES_CAP = 1_000_000
-#: How long a lease may take to become usable (rjob provisioning included).
+#: How long a lease may take to become usable (remote provisioning included).
 READY_TIMEOUT_S = 1800
 #: How long the lease is kept for each evaluation a script may ask for: the
 #: lease is held while the run measures them between phase 1 and phase 2, and

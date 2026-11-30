@@ -13,7 +13,7 @@ Honesty rules
   ``supports("lifecycle") is False``.
 * If the caller requests a medium the available backends cannot honour,
   raise ``MediumUnsupportedError`` — never silently swap Docker → local
-  (or rjob → local) unless ``allow_fallback=True`` is opted in.
+  (or remote scheduler → local) unless ``allow_fallback=True`` is opted in.
 * Cross-medium handoffs are adapter-defined message / artifact references
   on the step; same-medium consecutive steps may be marked fused.
 
@@ -32,42 +32,26 @@ from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 
 class ExecutionMedium(str, enum.Enum):
-    """Physical medium families the compiler understands.
+    """Core physical medium families built into the compiler.
 
-    Values align with ``Capabilities.name`` where a backend exists; ``HUMAN``
-    is a control-plane pause, not a ``ComputeBackend``.
+    Values align with ``Capabilities.name`` where a built-in backend exists;
+    ``HUMAN`` is a control-plane pause, not a ``ComputeBackend``. Third-party
+    and plugin backends are resolved dynamically via deployment hooks or their
+    ``Capabilities.name``.
     """
 
     LOCAL = "local-process"
     DOCKER = "docker-sibling"
-    SLURM = "apptainer-slurm"
-    RJOB = "rjob-rlaunch"
-    K8S = "k8s"
-    HARBOR = "harbor-cloud"
-    TRAINING_API = "training-api"
-    MOCK_RJOB = "mock-rjob"
-    MOCK_SANDBOX = "mock-sandbox"
     HUMAN = "human"
     HOST = "host"  # agent-visible workplace FS (persist), not a lease backend
 
 
-# Short aliases callers may pass as preferred_medium.
+# Short aliases for core media; plugin deployment hooks extend this dynamically.
 _MEDIUM_ALIASES: dict[str, str] = {
     "local": ExecutionMedium.LOCAL.value,
     "local-process": ExecutionMedium.LOCAL.value,
     "docker": ExecutionMedium.DOCKER.value,
     "docker-sibling": ExecutionMedium.DOCKER.value,
-    "slurm": ExecutionMedium.SLURM.value,
-    "apptainer-slurm": ExecutionMedium.SLURM.value,
-    "rjob": ExecutionMedium.RJOB.value,
-    "rjob-rlaunch": ExecutionMedium.RJOB.value,
-    "k8s": ExecutionMedium.K8S.value,
-    "kubernetes": ExecutionMedium.K8S.value,
-    "harbor": ExecutionMedium.HARBOR.value,
-    "harbor-cloud": ExecutionMedium.HARBOR.value,
-    "training-api": ExecutionMedium.TRAINING_API.value,
-    "mock-rjob": ExecutionMedium.MOCK_RJOB.value,
-    "mock-sandbox": ExecutionMedium.MOCK_SANDBOX.value,
     "human": ExecutionMedium.HUMAN.value,
     "host": ExecutionMedium.HOST.value,
 }
@@ -114,7 +98,7 @@ class LogicalCycleIntent:
     Parameters
     ----------
     preferred_medium:
-        Backend family name or short alias (``local``, ``docker``, ``rjob``,
+        Backend family name or short alias (``local``, ``docker``, or registered deployment alias,
         …).  When set, that medium must be available and operational unless
         ``allow_fallback`` is passed to ``compile_cycle_plan``.
     network / image / gpu:
@@ -168,11 +152,16 @@ class ExecutionPlan:
 
 
 def normalize_medium(name: str) -> str:
-    """Map aliases (``docker``, ``rjob``, …) onto canonical ``Capabilities.name``."""
+    """Map aliases (``local``, ``docker``, or registered deployment hook aliases) onto canonical ``Capabilities.name``."""
+    from multivac_rsi.compute.deployment_hooks import deployment_medium_aliases
+
     key = name.strip().lower()
-    if key not in _MEDIUM_ALIASES:
-        raise MediumUnsupportedError(name, "unknown medium alias")
-    return _MEDIUM_ALIASES[key]
+    if key in _MEDIUM_ALIASES:
+        return _MEDIUM_ALIASES[key]
+    hook_aliases = deployment_medium_aliases()
+    if key in hook_aliases:
+        return hook_aliases[key]
+    raise MediumUnsupportedError(name, "unknown medium alias")
 
 
 def backend_supports(backend: object, feature: str) -> bool:
@@ -254,10 +243,18 @@ def _pick_backend(
     preferred = intent.preferred_medium
 
     def resolve_canonical(name: str) -> str:
+        from multivac_rsi.compute.deployment_hooks import deployment_medium_aliases
+
         if name in indexed:
             return name
-        if name in _MEDIUM_ALIASES:
-            return _MEDIUM_ALIASES[name]
+        key = name.strip().lower()
+        if key in indexed:
+            return key
+        if key in _MEDIUM_ALIASES:
+            return _MEDIUM_ALIASES[key]
+        hook_aliases = deployment_medium_aliases()
+        if key in hook_aliases:
+            return hook_aliases[key]
         # Accept raw ExecutionMedium values even if not aliased twice.
         values = {m.value for m in ExecutionMedium}
         if name in values:
@@ -396,7 +393,11 @@ def compile_cycle_plan(
 
     observe_medium = medium
     if intent.observe_medium is not None:
-        observe_medium = normalize_medium(intent.observe_medium)
+        observe_medium = (
+            intent.observe_medium
+            if intent.observe_medium in indexed
+            else normalize_medium(intent.observe_medium)
+        )
         if observe_medium != medium:
             # Cross-medium observe requires the other medium to be operational too.
             other = indexed.get(observe_medium)

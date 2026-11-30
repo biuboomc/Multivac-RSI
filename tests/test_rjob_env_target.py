@@ -7,7 +7,7 @@ research compute sees. ``heval`` was already carved out the same way.
 """
 from dataclasses import replace
 
-from multivac_rsi.compute.backends.rjob_rlaunch import RSI_MOUNT_DST
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RSI_MOUNT_DST
 from multivac_rsi.compute.lease import Role, new_lease_id
 from tests.test_rjob_rlaunch import _req, backend, identity  # noqa: F401
 

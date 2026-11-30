@@ -18,7 +18,7 @@ from pathlib import Path
 import sys
 
 from multivac_rsi.compute.backend import BackendState, NetworkMode, Policy, ResolvedLease
-from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi_runtime_rjob.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 stage = Path("$STAGE")

@@ -42,7 +42,7 @@ def test_builtin_backends_are_immutable_and_exact():
     assert ENTRY_POINT_GROUP == "multivac_rsi.backends"
     builtins = builtin_backends()
     assert isinstance(builtins, frozenset)
-    assert builtins == frozenset({"local", "docker", "rjob", "mock-rjob", "mock-sandbox"})
+    assert builtins == frozenset({"local", "docker"})
 
 
 def test_entry_point_discovery_is_dynamic_and_metadata_only(tmp_path, monkeypatch):
@@ -201,7 +201,7 @@ def test_entry_point_rejects_empty_or_whitespace_name(monkeypatch, bad_name):
         available()
 
 
-@pytest.mark.parametrize("builtin_name", ["local", "docker", "rjob", "mock-rjob", "mock-sandbox"])
+@pytest.mark.parametrize("builtin_name", ["local", "docker"])
 def test_entry_point_cannot_shadow_builtin(monkeypatch, builtin_name):
     monkeypatch.setattr(
         "multivac_rsi.plugin_reference.metadata.entry_points",

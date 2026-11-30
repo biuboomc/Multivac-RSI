@@ -14,7 +14,7 @@ import time
 import pytest
 
 from multivac_rsi.compute.backend import BackendError, BackendObservationError
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.detached_exec import INACTIVITY_ENV
 from multivac_rsi.compute.execution import ExecutionRequest
 from multivac_rsi.compute.lease import ExecResult

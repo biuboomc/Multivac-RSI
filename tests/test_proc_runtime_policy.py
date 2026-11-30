@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from multivac_rsi.compute import process_boundary
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
 
 

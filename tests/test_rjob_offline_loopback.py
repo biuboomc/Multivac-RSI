@@ -3,7 +3,7 @@ from types import ModuleType
 
 import pytest
 
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport
 

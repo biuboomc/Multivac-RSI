@@ -46,9 +46,9 @@ def main() -> int:
     sys.path.insert(0, str(root / "src"))
 
     from multivac_rsi.agent_gate import AGENT_GATE_ENV
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.host import Host
-    from multivac_rsi.site_profile import load_site, rjob_options
+    from multivac_rsi.site_profile import backend_site_options, load_site
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.spec import (
         BudgetSpec,
         ComputeMode,
@@ -58,7 +58,7 @@ def main() -> int:
     )
 
     site = load_site(args.site)
-    rjob = rjob_options(site)
+    rjob = backend_site_options("rjob", site)
     image = rjob["image"]
     out: Path = args.out
     if out.exists():

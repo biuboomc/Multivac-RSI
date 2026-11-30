@@ -33,8 +33,10 @@ k8s Pod、某个沙箱服务，还是一次根本没有容器的训练 API 调�
   `plugins.compute` 仍保留用于显式指定或通过 `plugin_reference` 加载任务包自带后端。
 
 平台自己带的后端在 `src/multivac_rsi/compute/backends/__init__.py` 的 `_BUILTINS`
-（`builtin_backends()`）里，按名字是 `local`、`docker`、`rjob`、`mock-rjob`、
-`mock-sandbox`；扩展 entry point 与 `plugins.compute` 均不能覆盖这些内置后端名。
+（`builtin_backends()`）里，按名字是 `local`、`docker`；`rjob`、`rjob-container`、
+`rjob-gpu-render`、`mock-rjob`、`mock-sandbox` 等调度器后端由独立插件发行包
+（如 `plugins/multivac-rsi-runtime-rjob/`）经 entry point 提供；扩展 entry point 与
+`plugins.compute` 均不能覆盖这些内置后端名。
 `pyproject.toml` 在 `multivac_rsi.backends` 里什么也不声明——这个组纯粹是扩展点，
 给平台不带的后端用。
 
@@ -153,12 +155,13 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 
 两个数字不一样，这件事本身要写清楚，否则读 `pyproject.toml` 的人会以为那就是全部。
 
-**代码按组名读取的 entry point 组：12 个。** 怎么数的：在 `src/` 里找出每一个被
+**代码按组名读取的 entry point 组：13 个。** 怎么数的：在 `src/` 里找出每一个被
 当成 entry point 组名用的 `"multivac_rsi.*"` 字面量，逐处回看它的用法。
 
 | 组名 | 代码里读它的地方 | `pyproject.toml` 声明的条数 |
 | --- | --- | --- |
 | `multivac_rsi.backends` | `compute/backends/__init__.py`（`ENTRY_POINT_GROUP`，自动发现）、`run_config.py` | 0 |
+| `multivac_rsi.backend_deployments` | `compute/deployment_hooks.py`（`ENTRY_POINT_GROUP`，调度器部署/放置钩子） | 0 |
 | `multivac_rsi.devices` | `compute/devices.py`（`ENTRY_POINT_GROUP`，动态扩展设备规格） | 0 |
 | `multivac_rsi.adapters` | `adapters.py`、`run_config.py`、`evaluation_execution.py` | 0 |
 | `multivac_rsi.task_setups` | `run_config.py` | 2 |
@@ -176,7 +179,7 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 `driver_services`。装出来的 `src/multivac_rsi.egg-info/entry_points.txt` 里就是这 6 个
 段名（外加 `console_scripts`）。
 
-差的 6 个——`multivac_rsi.backends`、`multivac_rsi.devices`、`multivac_rsi.adapters`、
+差的 7 个——`multivac_rsi.backends`、`multivac_rsi.backend_deployments`、`multivac_rsi.devices`、`multivac_rsi.adapters`、
 `multivac_rsi.evaluation_adapters`、`multivac_rsi.harness_engines`、`multivac_rsi.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
 
 **评测插件不是平台的。** `multivac_rsi.task_evaluations` 里平台只发 `layer`（选择角色，不打分）；

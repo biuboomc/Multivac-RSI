@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from multivac_rsi.compute.backends.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RSI_MOUNT_DST, RjobRlaunchBackend
 from rjob_site import RJOB_SITE, rjob_site
 from multivac_rsi.compute.lease import LeaseRejected, LeaseSpec, Requester, Role
 from multivac_rsi.generation import PLATFORM_MOUNT_ROOT, GenerationRegistry

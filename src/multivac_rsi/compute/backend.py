@@ -2,8 +2,8 @@
 
 This is the **only** module a new hardware or environment-scheduling adapter
 needs to satisfy. Nothing above it (gateway, client, services, loop) knows
-whether the lease is a Docker sibling container, an Apptainer job under
-Slurm, an rjob/rlaunch pod, a k8s Pod, a Harbor/E2B/Modal sandbox, or a
+whether the lease is a Docker sibling container, a batch scheduler job,
+a container pod, a Harbor/E2B/Modal sandbox, or a
 training-API call with no container at all.
 
 Contract summary
@@ -163,7 +163,7 @@ class Capabilities:
     read_write_mounts: bool = False
     env_injection: bool = True
     #: ``exec``'s environment reaches the unit without passing through a
-    #: command line or a daemon's own log. The rjob transport exports it
+    #: command line or a daemon's own log. An SSH transport exports it
     #: over the channel's stdin; a docker backend writes ``-e NAME=value``
     #: into the argv it runs, where any process listing shows it. A caller
     #: delivering a secret through ``env`` must refuse a backend that does

@@ -585,7 +585,7 @@ def build_executor(engine_id: str | None = None):
 class ConnectCliExecutor:
     """Scaffold / smoke Host-side lease→connect path (NOT product main).
 
-    Flow (gate-mediated; no keys / no rjob / no sandboxctl on the agent surface)::
+    Flow (gate-mediated; no keys or scheduler CLIs on the agent surface)::
 
         multivac-rsi lease request → wait → connect [-- argv] → release
 
@@ -597,7 +597,7 @@ class ConnectCliExecutor:
 
     MARKER_REL = Path(".rsi") / "connect_marker.txt"
     LAST_CONNECT_REL = Path(".rsi") / "last_connect.json"
-    # Relative to unit workdir (local: unit dir; mock-rjob: /job staging).
+    # Relative to unit workdir (local: unit dir; staging mock: /job staging).
     UNIT_MARKER = "rsi_connect_marker.txt"
 
     def __init__(

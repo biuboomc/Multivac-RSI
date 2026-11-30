@@ -1,9 +1,8 @@
 """Backend adapters (the compatibility layer's concrete side).
 
-``LocalProcessBackend``, ``DockerSiblingBackend``, the PJLab mocks
-(``MockRjobBackend``, ``MockOpenSandboxBackend``), and the real
-``RjobRlaunchBackend`` (``rjob_rlaunch``) are functional. Only implemented
-backends are registered; other schedulers are added as real adapters.
+Built-in backends are ``LocalProcessBackend`` (``local``) and
+``DockerSiblingBackend`` (``docker``). Additional scheduler and runtime
+backends are provided by plugin distributions and discovered automatically.
 
 Register new adapters with ``register("name", factory)`` or the
 ``multivac_rsi.backends`` entry-point group (auto-discovered by name).
@@ -17,17 +16,12 @@ from typing import Any, Callable
 from multivac_rsi.compute.backend import ComputeBackend
 from multivac_rsi.compute.backends.docker import DockerSiblingBackend
 from multivac_rsi.compute.backends.local import LocalProcessBackend
-from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 
 ENTRY_POINT_GROUP = "multivac_rsi.backends"
 
 _BUILTINS: MappingProxyType[str, Callable[..., ComputeBackend]] = MappingProxyType({
     "local": LocalProcessBackend,
     "docker": DockerSiblingBackend,
-    "rjob": RjobRlaunchBackend,
-    "mock-rjob": MockRjobBackend,
-    "mock-sandbox": MockOpenSandboxBackend,
 })
 
 _REGISTRY: dict[str, Callable[..., ComputeBackend]] = dict(_BUILTINS)
@@ -83,9 +77,6 @@ __all__ = [
     "DockerSiblingBackend",
     "ENTRY_POINT_GROUP",
     "LocalProcessBackend",
-    "MockOpenSandboxBackend",
-    "MockRjobBackend",
-    "RjobRlaunchBackend",
     "available",
     "builtin_backends",
     "get_backend",

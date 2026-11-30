@@ -14,7 +14,7 @@ from ``control/run_config.json``) and prints each outcome. It touches only the
 records in that run directory, and only those that name that run; it refuses
 while the run's controller still owns the directory; and it reports a release
 only where the backend confirms the unit is gone. A backend that cannot stop a
-unit another process started -- every production backend today, the rjob one
+unit another process started -- remote scheduler backends
 included -- releases nothing, and each lease is printed as not released, with
 its handle, rather than claimed.
 """

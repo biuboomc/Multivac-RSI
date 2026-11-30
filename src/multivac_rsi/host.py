@@ -933,7 +933,7 @@ class Host:
         ``environment`` is for values that may not appear in a command line --
         a server's API key, above all. It goes to the worker through
         ``Compute.exec``, whose backend contract carries an environment mapping
-        of its own; the rjob backend exports it over the channel's stdin
+        of its own; remote SSH backends export it over the channel's stdin
         precisely so that keys stay out of process arguments. The command line,
         by contrast, is recorded verbatim in the session ledger and is visible
         in ``ps`` inside the worker, so a key passed as an argument -- or as an
@@ -1110,7 +1110,7 @@ class Host:
         next_generation: str,
         initiator: str | None = "platform",
     ) -> LeaseReceipt:
-        """Platform-checked stop of previous deploy (adapter destroy → rjob stop).
+        """Platform-checked stop of previous deploy (adapter destroy → backend stop).
 
         ``initiator`` must be ``next_generation`` or ``"platform"`` (default).
         """

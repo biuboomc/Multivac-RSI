@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from multivac_rsi.compute.backend import BackendState, ComputeBackend, Mount, NetworkMode, Policy, ResolvedLease
 from multivac_rsi.compute.backends.local import LocalProcessBackend
-from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi_runtime_rjob.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
 
 from fakes import FakeGpuBackend

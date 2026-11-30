@@ -254,7 +254,7 @@ def test_require_offline_boundary_blocks_cli_forbidden_env_and_rejects_invalid(m
 def test_credential_env_names_propagates_rjob_to_gateway_client_and_godel_lease(tmp_path):
     from multivac_rsi.artifacts import ArtifactStore
     from multivac_rsi.budget import Budget, Ledger
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.compute.client import ComputeClient
     from multivac_rsi.compute.gateway import PolicyGateway
     from multivac_rsi.compute.lease import Requester

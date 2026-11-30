@@ -36,10 +36,10 @@ import time
 import traceback
 
 from multivac_rsi.candidate import Candidate, CandidateKind
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.host import Host
 from multivac_rsi.inference_runtime import inference_adapter_from_config
-from multivac_rsi.site_profile import bind_values, load_site, rjob_options
+from multivac_rsi.site_profile import backend_site_options, bind_values, load_site
 from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                           dev_open_role_table)
 from multivac_rsi.training_runtime import training_adapter_from_config
@@ -130,7 +130,7 @@ def main():
                           max_concurrent_gpus=max(args.train_gpu, 1)),
         roles=dev_open_role_table(train_gpu=args.train_gpu), isolation_label="dev-open")
 
-    options = rjob_options(site)
+    options = backend_site_options("rjob", site)
     if args.charged_group:
         options["charged_group"] = args.charged_group
     # The ssh user is built from ssh_namespace, not from the submit

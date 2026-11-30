@@ -130,7 +130,7 @@ def test_a_job_that_ran_is_not_waited_for_as_if_it_were_booting(identity, tmp_pa
 
 
 def test_the_bound_on_a_unit_that_ran_is_the_stated_one():
-    from multivac_rsi.compute.backends.rjob_rlaunch import RAN_WAIT_S
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RAN_WAIT_S
     assert RAN_WAIT_S == 60.0 and gateway_module.OBSERVE_LOCK_WAIT_S == 30.0
 
 

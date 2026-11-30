@@ -1,6 +1,6 @@
 """Adapter-held SSH SessionChannel (keys never enter the agent workspace).
 
-Real PJLab / rjob interactive workers attach like::
+Remote SSH-backed interactive workers attach like::
 
     multivac-rsi connect <lease_id>   # gate → Session → SshSessionChannel.run
 

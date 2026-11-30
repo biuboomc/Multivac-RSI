@@ -31,7 +31,7 @@ def _local(tmp_path: Path) -> LocalProcessBackend:
 
 def test_normalize_medium_aliases():
     assert normalize_medium("docker") == ExecutionMedium.DOCKER.value
-    assert normalize_medium("rjob") == ExecutionMedium.RJOB.value
+    assert normalize_medium("rjob") == "rjob-rlaunch"
     assert normalize_medium("local") == ExecutionMedium.LOCAL.value
     with pytest.raises(MediumUnsupportedError):
         normalize_medium("quantum-cluster")
@@ -98,7 +98,7 @@ def test_refuse_rjob_when_backend_cannot_run(tmp_path: Path):
             [declared_only("rjob-rlaunch"), _local(tmp_path)],
         )
     err = ei.value
-    assert err.requested == ExecutionMedium.RJOB.value
+    assert err.requested == "rjob-rlaunch"
     assert "lifecycle" in err.reason
     # Must not have silently chosen local.
     assert "local-process" not in str(err).split("unsupported:")[0]
@@ -161,7 +161,7 @@ def test_human_confirm_step(tmp_path: Path):
 
 def test_refuse_declared_only_slurm_and_k8s(tmp_path: Path):
     for medium, backend in (
-        ("slurm", declared_only("apptainer-slurm")),
+        ("apptainer-slurm", declared_only("apptainer-slurm")),
         ("k8s", declared_only("k8s")),
     ):
         with pytest.raises(MediumUnsupportedError) as ei:

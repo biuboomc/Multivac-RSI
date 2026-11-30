@@ -17,8 +17,8 @@ from conftest import make_task
 from fakes import FakeGpuBackend
 from multivac_rsi.budget import LedgerKind
 from multivac_rsi.compute.backend import BackendError
-from multivac_rsi.compute.backends import rjob_rlaunch
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob import rjob_rlaunch
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.lease import ExecResult, LeaseSpec, LeaseState, Role
 from multivac_rsi.compute.transport import CmdResult
 from multivac_rsi.host import Host

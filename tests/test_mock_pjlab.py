@@ -15,7 +15,7 @@ from multivac_rsi.compute.backend import (
     ResolvedLease,
 )
 from multivac_rsi.compute.backends import available, get_backend
-from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi_runtime_rjob.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
 from backend_doubles import declared_only
 from multivac_rsi.compute.lease import LeaseId, LeaseSpec, Requester, Role, new_lease_id
 from multivac_rsi.plan_compile import (
@@ -264,7 +264,7 @@ def test_declared_only_refuses_mock_selectable(tmp_path: Path):
         [MockRjobBackend(tmp_path / "rjob")],
     )
     assert plan.backend_id == "mock-rjob"
-    assert plan.medium == ExecutionMedium.MOCK_RJOB.value
+    assert plan.medium == "mock-rjob"
 
     plan2 = compile_cycle_plan(
         LogicalCycleIntent(preferred_medium="mock-sandbox"),

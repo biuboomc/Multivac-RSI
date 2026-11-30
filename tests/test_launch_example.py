@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from multivac_rsi.site_profile import RJOB_FIELDS
+from multivac_rsi_runtime_rjob.deployment import RJOB_FIELDS
 
 ROOT = Path(__file__).resolve().parents[1]
 FIVE_TASKS = ("rsibench_gpqa", "godel_gpqa_drop", "posttrain_aime2025", "ai4ai_dpo", "aar_sycophancy")

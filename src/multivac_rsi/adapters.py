@@ -1,7 +1,7 @@
 """Stable extension contracts for external RSI users.
 
 These protocols deliberately contain no benchmark or vendor assumptions.  A
-user adapter can wrap rjob, Slurm, Kubernetes, a robot, a simulator, a local
+user adapter can wrap a cluster scheduler, a container runtime, a robot, a simulator, a local
 filesystem, Inspect AI, VLMEvalKit, or a private serving stack without
 changing the RSI kernel.
 """

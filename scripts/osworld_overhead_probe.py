@@ -171,9 +171,9 @@ def main() -> int:
     # with no GPFS base and no charged group. The configuration's own options
     # still win, since that is where this run says which quota group and which
     # image the device uses.
-    from multivac_rsi.site_profile import rjob_options
+    from multivac_rsi.site_profile import backend_site_options
 
-    device = {**device, "options": {**rjob_options(site), **dict(device["options"])}}
+    device = {**device, "options": {**backend_site_options("rjob", site), **dict(device["options"])}}
     resolver = _compute_resolver((config.get('plugins') or {}).get('compute') or ())
     backend = evaluation.create_container_backend(resolver, device)
     receipt["device_name"] = backend.capabilities().name

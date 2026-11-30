@@ -17,7 +17,7 @@ from multivac_rsi.compute.backend import (
     ResolvedLease,
 )
 from multivac_rsi.compute.backends import available, get_backend
-from multivac_rsi.compute.backends.rjob_rlaunch import (
+from multivac_rsi_runtime_rjob.rjob_rlaunch import (
     RSI_MOUNT_DST,
     RjobRlaunchBackend,
 )
@@ -624,7 +624,7 @@ def test_a_failed_artifact_stream_names_the_exit_code_and_the_reason():
     cause had to be recovered from compute_device.jsonl afterwards.
     """
     from multivac_rsi.compute.backend import BackendError
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 
     result = ExecResult(exit_code=255, stdout="", stderr="ssh: connect to host ... broken pipe",
                         duration_s=0.4)
@@ -637,7 +637,7 @@ def test_a_failed_artifact_stream_names_the_exit_code_and_the_reason():
 
 def test_an_artifact_stream_refused_by_the_boundary_keeps_its_own_type():
     """The reason tail must not swallow the cases that have a specific type."""
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.compute.lease import LeaseRejected
 
     refused = ExecResult(exit_code=1, stdout="", stderr="permission denied", duration_s=0.1)

@@ -127,7 +127,7 @@ class LeaseNotReady(RuntimeError):
     nothing ran. Until this existed ``PolicyGateway.wait`` raised a bare
     ``RuntimeError``, and an evaluator that let it escape had its evaluation
     recorded as ``failure: {kind: unknown, retryable: false}`` --
-    v02cpu-flashrsi-20261114c lost a one-hour run to one rjob submission the
+    v02cpu-flashrsi-20261114c lost a one-hour run to one unit submission the
     scheduler's admission webhook timed out on.
 
     ``reason`` is the backend's private text (Host-side diagnostics only);

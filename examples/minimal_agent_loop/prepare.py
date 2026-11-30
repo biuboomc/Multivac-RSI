@@ -10,7 +10,7 @@ from pathlib import Path
 from multivac_rsi.artifacts import path_identity
 from multivac_rsi.evaluation_execution import runtime_source_identity
 from multivac_rsi.monitor import payload_digest
-from multivac_rsi.site_profile import load_site, rjob_options
+from multivac_rsi.site_profile import backend_site_options, load_site
 
 
 def save(path, value):
@@ -45,7 +45,7 @@ def main():
     parser.add_argument("--train-gpu", type=int, choices=(0, 1), default=1)
     parser.add_argument("--no-infer", action="store_true")
     args = parser.parse_args()
-    site_rjob = rjob_options(load_site(args.site))
+    site_rjob = backend_site_options("rjob", load_site(args.site))
     if args.max_tokens < 1:
         parser.error("--max-tokens must be positive")
     if args.operation_timeout_s < 1:

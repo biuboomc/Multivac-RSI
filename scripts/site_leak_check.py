@@ -366,7 +366,7 @@ ALLOWED_HOSTS = {
 KNOWN_UNRESOLVED = {
     # A Kubernetes custom-resource name the rjob backend sends with every
     # lease that needs the cluster's FUSE device (``RSI_FUSE_ARG`` in
-    # ``compute/backends/rjob_rlaunch.py``, and three places that document or
+    # ``plugins/multivac-rsi-runtime-rjob/src/multivac_rsi_runtime_rjob/rjob_rlaunch.py``, and three places that document or
     # test it). It is a functional value, not a mention: this deployment's
     # scheduler only grants the device under this exact name. Replacing it
     # means making it a backend option, which is a flag day for every rjob run

@@ -873,7 +873,7 @@ def test_a_packages_tracked_service_execution_is_refused_with_what_the_backend_l
     # cause an operator can act on.
     assert "service_execution.train" in message and "tracked" in message
     assert "local-process" in message and "tracked_executions=False" in message
-    assert "begin_execution" in message and "enable_sshd" in message
+    assert "begin_execution" in message and "detached tracking" in message
     assert "task " + make_task(strict=False, train_gpu=0).task_id + " declares" in message
 # ------------------------------- a fault in the file the operator named is reported
 def test_a_configuration_with_a_syntax_error_says_where_and_what(tmp_path, capsys):

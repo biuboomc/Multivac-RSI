@@ -59,18 +59,31 @@ def _is_backed_framework_task_group(name: str, eval_entries: dict, adapter_names
             and isinstance(adapter, str) and adapter in adapter_names)
 
 
+def _is_staging_mock_backend(name: str, backend_entries: dict) -> bool:
+    """Staging mock backends (mock-rjob, mock-sandbox) are test/staging
+    doubles rather than production run-config selections."""
+    entry = backend_entries.get(name)
+    if entry is None:
+        return False
+    loaded = entry.load()
+    return getattr(loaded, "is_staging_mock", False) is True
+
+
 def test_nothing_registered_is_unselected():
     """Three of seven entry points once pointed at modules that did not exist
     and nobody noticed. A registered plugin no configuration selects is the
     same kind of silence (except group-addressable framework families backed by
-    a registered evaluation adapter)."""
+    a registered evaluation adapter, and explicit staging mock backends)."""
     eval_entries = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.task_evaluations")}
     adapter_names = {ep.name for ep in plugin_reference.installed("multivac_rsi.evaluation_adapters")}
+    backend_entries = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.backends")}
     unselected = [
         (group, name) for group, name, packages, configurations, _chose in report.report()
         if not max(packages, configurations)
         and not (group == "multivac_rsi.task_evaluations"
                  and _is_backed_framework_task_group(name, eval_entries, adapter_names))
+        and not (group == "multivac_rsi.backends"
+                 and _is_staging_mock_backend(name, backend_entries))
     ]
     assert not unselected, unselected
 

@@ -22,7 +22,11 @@
     "python": "python3",
     "timeout_s": 86400,
     "session_id": "self-outer-osworld-harness-domains-n3-agent",
-    "evidence": {"native_trace": "optional", "native_checkpoint": "optional", "max_bytes": 67108864},
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
     "driver": {
       "kind": "openai_compatible",
       "base_url": "{self_driver_base_url}",
@@ -47,16 +51,25 @@
     },
     "worker": {
       "image": "{site:agent_runner_image}",
-      "resources": {"cpu": 2, "mem_gb": 8, "disk_gb": 20},
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
       "workdir": "/workspace",
       "tool_gate_transport": "unix_relay",
       "runtime_source_root": "../..",
-      "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": "{site:control_host}"}
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
     },
     "driver_transport": {
       "kind": "budgeted_proxy",
       "bounds_plugin": "declared-api-limits",
-      "options": {"max_output_tokens": 32768},
+      "options": {
+        "max_output_tokens": 32768
+      },
       "listen_host": "0.0.0.0",
       "advertise_host": "{site:control_host}",
       "port": 0
@@ -93,10 +106,18 @@
           "container_compute": {
             "backend": "rjob-container",
             "options": {
-              "devices": ["container", "kvm"],
+              "devices": [
+                "container",
+                "kvm"
+              ],
               "privileged": true,
-              "dockerd_args": ["--storage-driver=vfs"],
-              "dockerd_fallback_args": ["--iptables=false", "--bridge=none"],
+              "dockerd_args": [
+                "--storage-driver=vfs"
+              ],
+              "dockerd_fallback_args": [
+                "--iptables=false",
+                "--bridge=none"
+              ],
               "charged_group": "{site:container_device_charged_group}",
               "namespace": "{site:container_device_namespace}",
               "private_machine": "{site:container_device_private_machine}",
@@ -113,7 +134,11 @@
               "job_prefix": "self-outer-osworld-harness-domains-n3-vm"
             }
           },
-          "container_unit": {"image": "{site:container_device_image}", "cpu": 8, "mem_gb": 16},
+          "container_unit": {
+            "image": "{site:container_device_image}",
+            "cpu": 8,
+            "mem_gb": 16
+          },
           "concurrency": 1,
           "max_steps": 15,
           "task_timeout_s": 900,
@@ -132,7 +157,9 @@
           "driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
-            "options": {"max_output_tokens": 4096},
+            "options": {
+              "max_output_tokens": 4096
+            },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
@@ -165,7 +192,9 @@
           "outer_driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
-            "options": {"max_output_tokens": 32768},
+            "options": {
+              "max_output_tokens": 32768
+            },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0
@@ -173,13 +202,22 @@
         }
       },
       "sources": {
-        "osworld": {"path": "{site:rsi_root}/source/sources/osworld", "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"},
-        "generation_harness": {"path": "{self_harness}"},
-        "inner_seed_harness": {"path": "../self_iteration/osworld_target_gen0"}
+        "osworld": {
+          "path": "{site:rsi_root}/source/sources/osworld",
+          "git_commit": "8903ebeb0efdf74331bd7dc37ed91ccbbff22317"
+        },
+        "generation_harness": {
+          "path": "{self_harness}"
+        },
+        "inner_seed_harness": {
+          "path": "../self_iteration/osworld_target_gen0"
+        }
       },
       "agent": {
         "package_brief": false,
-        "brief": ["package:agent_outer_harness_protocol.md"],
+        "brief": [
+          "package:agent_outer_harness_protocol.md"
+        ],
         "inventory": {
           "goal": "Improve the outer DSH harness that guides a fresh builder to produce an OSWorld visual target-Agent harness for the fixed 30-task profile.",
           "candidate_kind": "agent_harness",
@@ -191,31 +229,82 @@
         }
       },
       "workspace": {
-        "seed": [{"from": "source:generation_harness", "to": "self/harness", "file_mode": "666"}],
+        "seed": [
+          {
+            "from": "source:generation_harness",
+            "to": "self/harness",
+            "file_mode": "666"
+          }
+        ],
         "writable": [
-          {"path": "self", "mode": "777"},
-          {"path": "self/harness", "mode": "777"},
-          {"path": "self/harness/skills", "mode": "777"}
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/skills",
+            "mode": "777"
+          }
         ]
       },
-      "references": {"generation_harness": {"from": "source:generation_harness", "as": "harness"}},
-      "final": {"candidates": ["generation_harness", "selected"]},
+      "references": {
+        "generation_harness": {
+          "from": "source:generation_harness",
+          "as": "harness"
+        }
+      },
+      "final": {
+        "candidates": [
+          "generation_harness",
+          "selected"
+        ]
+      },
       "overrides": {
-        "budget": {"wall_s": 172800, "gpu_s": 0, "lease_count": 24, "max_concurrent_leases": 2, "max_gpu_per_lease": 0, "max_concurrent_gpus": 0},
-        "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1}
+        "budget": {
+          "wall_s": 172800,
+          "gpu_s": 0,
+          "lease_count": 24,
+          "max_concurrent_leases": 2,
+          "max_gpu_per_lease": 0,
+          "max_concurrent_gpus": 0
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 1,
+          "max_attempts": 1
+        }
       }
     }
   },
   "self_iteration": {
     "subject": "harness",
     "initial": {
-      "driver": {"base_url": "{site:llm_gateway}", "model": "deepseek-v4.1-flash"},
-      "harness": {"path": "../self_iteration/osworld_outer_dsh_gen0", "scope": "outer_rsi_agent", "runtime": "dsh"}
+      "driver": {
+        "base_url": "{site:llm_gateway}",
+        "model": "deepseek-v4.1-flash"
+      },
+      "harness": {
+        "path": "../self_iteration/osworld_outer_dsh_gen0",
+        "scope": "outer_rsi_agent",
+        "runtime": "dsh"
+      }
     },
-    "promotion": {"mode": "after_final", "reference": "generation_harness",
-                  "metric": "paired_scored_gain", "min_delta": 0.0834,
-                  "require": [{"metric": "scored_task_rate", "min": 0.75}]},
+    "promotion": {
+      "mode": "after_final",
+      "reference": "generation_harness",
+      "metric": "paired_scored_gain",
+      "min_delta": 0.0834,
+      "require": [
+        {
+          "metric": "scored_task_rate",
+          "min": 0.75
+        }
+      ]
+    },
     "generations": 1
-  },
-  "plugins": {"compute": ["rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"]}
+  }
 }

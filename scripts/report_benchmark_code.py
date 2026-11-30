@@ -28,16 +28,42 @@ from pathlib import Path
 
 import multivac_rsi  # noqa: F401 -- puts this tree's plugin distributions on sys.path
 from multivac_rsi.plugin_reference import installed
-from multivac_rsi.plugin_trees import import_roots
+from multivac_rsi.plugin_trees import _package_roots, plugin_trees
+from multivac_rsi.snapshot_metadata import parse_tables
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
-#: Where modules are imported from: the core's ``src`` and each plugin distribution's roots.
-SOURCES = (SOURCE, *import_roots(ROOT))
-PLUGIN_SOURCES = SOURCES[1:]
 GROUP = "multivac_rsi.task_evaluations"
 #: Evaluation adapters a plugin registers for an evaluation group to drive.
 ADAPTER_GROUP = "multivac_rsi.evaluation_adapters"
+
+
+def _evaluation_plugin_sources(root: Path) -> list[Path]:
+    """Import roots of evaluation plugin distributions (excluding runtime/backend-only plugins)."""
+    roots: list[Path] = []
+    for plugin in plugin_trees(root):
+        pyproject = plugin / "pyproject.toml"
+        tables = parse_tables(pyproject.read_text(encoding="utf-8"))
+        ep_groups = {
+            path[2]
+            for path in tables
+            if len(path) == 3 and path[:2] == ("project", "entry-points")
+        }
+        # Support-only packages declare no entry points; evaluation packages declare
+        # task_evaluations or evaluation_adapters. Runtime/backend-only distributions
+        # declare only non-evaluation entry points and are skipped here.
+        if ep_groups and not (ep_groups & {GROUP, ADAPTER_GROUP}):
+            continue
+        for rel in _package_roots(pyproject):
+            candidate = plugin / rel
+            if candidate.is_dir():
+                roots.append(candidate)
+    return roots
+
+
+#: Where modules are imported from: the core's ``src`` and evaluation plugin distributions' roots.
+SOURCES = (SOURCE, *_evaluation_plugin_sources(ROOT))
+PLUGIN_SOURCES = SOURCES[1:]
 
 
 def _selection_report():

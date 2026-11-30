@@ -1,4 +1,4 @@
-"""Command transport for control-plane CLIs (rjob, etc.).
+"""Command transport for control-plane CLIs.
 
 Adapters that shell out to cluster tools must not assume they run on the agent
 box. Transport keeps that boundary explicit:
@@ -54,7 +54,7 @@ def _merge_env(extra: Mapping[str, str] | None) -> dict[str, str]:
 
 @dataclass
 class LocalTransport:
-    """Run commands on this host (expected: PJLab control plane with rjob)."""
+    """Run commands on this host (control plane)."""
 
     def run(
         self,
@@ -100,7 +100,7 @@ class SshTransport:
     """Run a command on a remote control plane via SSH (BatchMode).
 
     The identity file stays on the *caller* host; it is never copied into an
-    agent workspace. Prefer running the real rjob adapter *on* control-host with
+    agent workspace. Prefer running remote scheduler adapters *on* control-host with
     ``LocalTransport`` when possible so worker SSH also originates there.
     """
 

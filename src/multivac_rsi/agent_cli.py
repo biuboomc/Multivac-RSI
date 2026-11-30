@@ -1,8 +1,7 @@
 """Unified platform CLI (design A): ``multivac-rsi lease …`` / ``python -m multivac_rsi.agent_cli``.
 
 The model / harness talks *only* to this CLI. Host maps requests to backends
-(mock-rjob / mock-sandbox / local / later real). Never exposes ``rjob`` or
-``sandboxctl``.
+(plugin scheduler / sandbox / local / container). Never exposes backend CLIs directly.
 
 Requires ``RSI_AGENT_GATE``: a Unix socket path, or ``tcp://host:port``.
 TCP also requires ``RSI_AGENT_GATE_TOKEN``. Neither address nor token is baked into an image.
@@ -923,7 +922,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="multivac-rsi",
         description=(
             "Unified RSI platform CLI (design A). Talks to Host agent gate via "
-            f"{AGENT_GATE_ENV}. Never calls rjob/sandboxctl directly."
+            f"{AGENT_GATE_ENV}. Never calls backend scheduler CLIs directly."
         ),
     )
     p.add_argument("--raw", action="store_true", help="print full {ok,result|error} envelope")

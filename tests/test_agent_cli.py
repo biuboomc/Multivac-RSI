@@ -15,7 +15,7 @@ from fakes import TEST_RUNNER_IMAGE, TEST_RUNNER_DIGEST
 from multivac_rsi.agent_cli import main as cli_main
 from multivac_rsi.agent_gate import AGENT_GATE_ENV, call_gate
 from multivac_rsi.compute.backends.local import LocalProcessBackend
-from multivac_rsi.compute.backends.mock_pjlab import MockRjobBackend
+from multivac_rsi_runtime_rjob.mock_pjlab import MockRjobBackend
 from multivac_rsi.host import Host
 from multivac_rsi.targets import TargetDescriptor, TargetMode, TargetScope
 
@@ -269,7 +269,7 @@ def test_request_wait_entry_connect_release(gated_host, tmp_path, capsys):
 
 def test_mock_rjob_connect_entry(tmp_path):
     from multivac_rsi.agent_gate import call_gate
-    from multivac_rsi.compute.backends.mock_pjlab import MockRjobBackend
+    from multivac_rsi_runtime_rjob.mock_pjlab import MockRjobBackend
     from multivac_rsi.host import Host
 
     task = make_task(strict=False, train_gpu=0)

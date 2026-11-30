@@ -149,7 +149,7 @@ def main() -> int:
 
     from multivac_rsi.compute.lease import Role
     from multivac_rsi.host import Host
-    from multivac_rsi.site_profile import bind_values, load_site, rjob_options
+    from multivac_rsi.site_profile import backend_site_options, bind_values, load_site
     from multivac_rsi.spec import (BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec,
                               dev_open_role_table)
 
@@ -208,7 +208,7 @@ def main() -> int:
         "tasks": [item["task_id"] for item in targets],
         "env_image": settings.env_image,
     }
-    device = {**device, "options": {**rjob_options(site), **dict(device["options"])}}
+    device = {**device, "options": {**backend_site_options("rjob", site), **dict(device["options"])}}
     resolver = _compute_resolver((config.get("plugins") or {}).get("compute") or ())
     backend = evaluation.create_container_backend(resolver, device)
     receipt["device_name"] = backend.capabilities().name

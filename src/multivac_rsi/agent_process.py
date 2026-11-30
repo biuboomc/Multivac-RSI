@@ -270,7 +270,9 @@ def _longest_limit_that_fits(cap: int, session_grace_s) -> int:
     return low
 
 
-def check_unit_outlives_session(spec: AgentProcessSpec, compute_options) -> None:
+def check_unit_outlives_session(
+    spec: AgentProcessSpec, compute_options, *, backend: str | None = None
+) -> None:
     """Refuse a session lease its unit's placeholder cannot carry (E.3).
 
     A unit's main process is ``sleep min(lifetime + LIFETIME_MARGIN_S,
@@ -284,7 +286,20 @@ def check_unit_outlives_session(spec: AgentProcessSpec, compute_options) -> None
     """
     from multivac_rsi.agent_cpu import default_session_grace_s
     from multivac_rsi.compute.placeholder import LIFETIME_MARGIN_S
-    cap = (compute_options or {}).get("placeholder_max_s")
+
+    cap = None
+    opts = compute_options or {}
+    if isinstance(backend, str) and backend:
+        from multivac_rsi.compute.deployment_hooks import deployment_hook_for
+
+        hook = deployment_hook_for(backend)
+        fn = getattr(hook, "unit_lifetime_cap_s", None) if hook is not None else None
+        if callable(fn):
+            cap = fn(opts)
+        else:
+            cap = opts.get("placeholder_max_s")
+    else:
+        cap = opts.get("placeholder_max_s")
     if cap is None:
         return
     cap = int(cap)

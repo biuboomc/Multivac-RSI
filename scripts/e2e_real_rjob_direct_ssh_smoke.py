@@ -41,14 +41,14 @@ def main() -> int:
     from multivac_rsi.agent_cli import ssh_setup
     from multivac_rsi.agent_gate import AGENT_GATE_ENV, call_gate
     from multivac_rsi.budget import LedgerKind
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.compute.lease import Role
     from multivac_rsi.host import Host
-    from multivac_rsi.site_profile import load_site, rjob_options
+    from multivac_rsi.site_profile import backend_site_options, load_site
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
     site = load_site(args.site)
-    rjob = rjob_options(site)
+    rjob = backend_site_options("rjob", site)
     if "direct_ssh_port" not in rjob:
         raise SystemExit("site profile has no rjob_direct_ssh_port")
     image = args.image or rjob["image"]

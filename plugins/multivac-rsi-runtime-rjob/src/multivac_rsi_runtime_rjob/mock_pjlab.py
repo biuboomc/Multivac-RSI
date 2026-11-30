@@ -111,6 +111,8 @@ def _free_loopback_port() -> int:
 class MockRjobBackend:
     """Local mock of PJLab rjob/rlaunch: full lifecycle, isolated staging only."""
 
+    is_staging_mock = True
+
     def __init__(
         self,
         root: str | Path | None = None,
@@ -457,6 +459,8 @@ class _SandboxRecord:
 
 class MockOpenSandboxBackend:
     """Local mock of Brainbox/OpenSandbox: Environment + Sandbox reconcile, no CLI."""
+
+    is_staging_mock = True
 
     def __init__(
         self,

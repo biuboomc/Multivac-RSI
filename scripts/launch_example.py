@@ -72,7 +72,8 @@ from multivac_rsi.agent_driver import COULD_NOT_BILL  # noqa: E402
 from multivac_rsi.json_patch import (apply_json_patch, apply_set_overrides,  # noqa: E402
                                      expand_strings, parse_set_override)
 from multivac_rsi.launch_readiness import item_statuses  # noqa: E402
-from multivac_rsi.site_profile import bind_values, load_site, rjob_options  # noqa: E402
+from multivac_rsi.compute.deployment_hooks import deployment_hook_for  # noqa: E402
+from multivac_rsi.site_profile import backend_site_options, bind_values, load_site  # noqa: E402
 from multivac_rsi.snapshot_metadata import differences as metadata_differences  # noqa: E402
 from multivac_rsi.snapshot_metadata import generated_files as metadata_files  # noqa: E402
 from multivac_rsi.snapshot_metadata import write as write_metadata  # noqa: E402
@@ -506,42 +507,43 @@ def verify_snapshot(target: Path, commit: str) -> None:
         f"  chmod -R u+w {target} && mv {target} {target}.edited")
 
 
-def _bind_rjob(section: dict, site: dict) -> None:
-    from multivac_rsi.placement import carded_fallback, device_defaults
+def _bind_site_section(section: dict, site: dict) -> None:
+    backend = section.get("backend")
+    if not isinstance(backend, str) or not backend:
+        return
+    hook = deployment_hook_for(backend)
+    if hook is None:
+        return
+    bind = getattr(hook, "bind_site_section", None)
+    if callable(bind):
+        bind(section, site)
+        return
     options = section.setdefault("options", {})
-    site_options = rjob_options(site)
+    site_options = backend_site_options(backend, site)
     for name, value in site_options.items():
         options.setdefault(name, value)
-    # A 0-card pool field the unit took from the run's placement does not
-    # carry its carded leases: they fall back to what this unit had without it.
-    section["options"] = carded_fallback(options, {**device_defaults(), **site_options})
 
 
-#: Backends that reach the cluster through the site's rjob access path. A
-#: device built on it (``rjob-container``, ``rjob-gpu-render``) shares the gateway, user and GPFS
-#: bases and states its own pool, image and namespace, which take precedence.
-RJOB_SITE_BACKENDS = ("rjob", "rjob-container", "rjob-gpu-render")
-
-
-#: Each rjob section's placeholder cap as the last ``derive_launch`` bound it,
-#: and where it came from: ``run config`` (the section stated it), ``site`` (the
-#: profile filled it in), or ``none`` (the lease's lifetime alone bounds the
-#: sleep); plus every ``base_patch`` item that sets one over its lower run's
-#: compute. The launch summary prints it as ``unit_caps`` (E.3).
+#: Each deployment-hooked compute section's placeholder cap as the last ``derive_launch``
+#: bound it, and where it came from: ``run config`` (the section stated it), ``site``
+#: (the profile filled it in), or ``none`` (the lease's lifetime alone bounds the sleep);
+#: plus every ``base_patch`` item that sets one over its lower run's compute.
+#: The launch summary prints it as ``unit_caps`` (E.3).
 LAST_UNIT_CAPS: list[dict] = []
 
 
-def _rjob_sections(value, path=""):
-    """``(path, options)`` of every rjob compute section under ``value``."""
+def _hooked_sections(value, path=""):
+    """``(path, options)`` of every deployment-hooked compute section under ``value``."""
     if isinstance(value, dict):
-        if value.get("backend") in RJOB_SITE_BACKENDS:
+        backend = value.get("backend")
+        if isinstance(backend, str) and deployment_hook_for(backend) is not None:
             options = value.get("options")
             yield path or "/", options if isinstance(options, dict) else {}
         for key, item in value.items():
-            yield from _rjob_sections(item, f"{path}/{key}")
+            yield from _hooked_sections(item, f"{path}/{key}")
     elif isinstance(value, list):
         for index, item in enumerate(value):
-            yield from _rjob_sections(item, f"{path}[{index}]")
+            yield from _hooked_sections(item, f"{path}[{index}]")
 
 
 def _patched_caps(value, path=""):
@@ -564,12 +566,13 @@ def _patched_caps(value, path=""):
 
 
 def _walk_compute(value, site):
-    """Bind every rjob section: the run compute, any task-setup evaluator or container
-    compute, and an inline lower run's. Each only fills what it left unsaid, so this
-    runs after the run's placement has been applied (``multivac_rsi.placement``)."""
+    """Bind every deployment-hooked section: the run compute, any task-setup evaluator or
+    container compute, and an inline lower run's. Each only fills what it left unsaid, so
+    this runs after the run's placement has been applied (``multivac_rsi.placement``)."""
     if isinstance(value, dict):
-        if value.get("backend") in RJOB_SITE_BACKENDS:
-            _bind_rjob(value, site)
+        backend = value.get("backend")
+        if isinstance(backend, str) and deployment_hook_for(backend) is not None:
+            _bind_site_section(value, site)
         for item in value.values():
             _walk_compute(item, site)
     elif isinstance(value, list):
@@ -747,13 +750,13 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
     # placement (inherited by a lower run too), then the site profile.
     from multivac_rsi.placement import apply_placement
     config = apply_placement(config)
-    stated = {path for path, options in _rjob_sections(config) if options.get("placeholder_max_s") is not None}
+    stated = {path for path, options in _hooked_sections(config) if options.get("placeholder_max_s") is not None}
     _walk_compute(config, site)
     LAST_UNIT_CAPS[:] = [
         {"section": path, "placeholder_max_s": options.get("placeholder_max_s"),
          "source": ("run config" if path in stated else "site" if options.get("placeholder_max_s") is not None
                     else "none")}
-        for path, options in _rjob_sections(config)] + _patched_caps(config)
+        for path, options in _hooked_sections(config)] + _patched_caps(config)
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")

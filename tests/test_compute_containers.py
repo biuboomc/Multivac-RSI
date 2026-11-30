@@ -23,7 +23,7 @@ from multivac_rsi.plugin_reference import resolve
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport, _req
 
-REFERENCE = "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
+REFERENCE = "rjob-container = multivac_rsi_runtime_rjob.rjob_container:RjobContainerBackend"
 
 
 def _ops(results=None):
@@ -219,7 +219,7 @@ def test_a_registry_credential_reaches_the_unit_only_on_stdin_and_is_fenced(iden
 
 
 def test_every_daemon_endpoint_lives_in_one_fenced_root_outside_research_writes(identity, tmp_path):
-    from multivac_rsi.compute.backends import rjob_container
+    from multivac_rsi_runtime_rjob import rjob_container
 
     backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")
     assert list(backend._containers.docker_bin) == ["docker", "--config", "/var/lib/rsi-docker/client",
@@ -278,7 +278,7 @@ def test_staging_retries_a_dead_transport_but_not_a_unit_failure(identity, tmp_p
     """A transport that dies mid-stream is retried; the unit's own failure is reported at once."""
     import tarfile
 
-    from multivac_rsi.compute.backends import rjob_container
+    from multivac_rsi_runtime_rjob import rjob_container
 
     monkeypatch.setattr(rjob_container, "STAGING_BACKOFF_S", (0.0,))
     backend, _ = _device(identity, tmp_path, daemon_root="/var/lib/rsi-docker")

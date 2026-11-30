@@ -116,11 +116,6 @@
     },
     "harness_profile": "{config_dir}/../multilayer/layer/harness"
   },
-  "plugins": {
-    "compute": [
-      "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
-    ]
-  },
   "task_setup": {
     "plugin": "configured",
     "options": {

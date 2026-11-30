@@ -6,7 +6,7 @@ Replaces "give the agent ssh". The agent gets a ``Session`` object whose
 * every command is ledgered before execution ([23] trajectories);
 * the role's ``command_denylist`` is enforced here (ssh/scp/curl/... out);
 * the raw ``SessionChannel`` (which may hold an ssh key, a docker exec
-  socket, a k8s exec stream, ...) is never exposed;
+  socket, a remote exec stream, ...) is never exposed;
 * activity timestamps feed the gateway's idle-GPU auto-release.
 """
 

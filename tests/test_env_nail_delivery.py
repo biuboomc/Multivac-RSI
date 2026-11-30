@@ -25,9 +25,9 @@ from multivac_rsi.compute.gateway import PolicyGateway
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.runner.cli_glue import CliHarnessGlue
 from multivac_rsi.runner.engines import CodexHarness
+from multivac_rsi_runtime_rjob import rjob_style_exec_export
 from multivac_rsi.agent_runner_gate import (
     assert_committed_wheel_tip_semantics,
-    rjob_style_exec_export,
     wheel_contains_dump_helper,
 )
 from multivac_rsi.runner.main import (

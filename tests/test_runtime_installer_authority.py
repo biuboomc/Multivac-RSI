@@ -4,7 +4,7 @@ from multivac_rsi.agent_gate import AgentGateHandler
 from multivac_rsi.compute.client import ComputeClient
 from multivac_rsi.compute.gateway import PolicyGateway
 from multivac_rsi.compute.lease import Requester, LeaseRejected
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
 from multivac_rsi.compute.backend import BackendError
 from test_rjob_rlaunch import FakeTransport

@@ -369,10 +369,5 @@
       "min_delta": 0.0
     },
     "generations": 1
-  },
-  "plugins": {
-    "compute": [
-      "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
-    ]
   }
 }

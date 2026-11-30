@@ -5,7 +5,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from multivac_rsi.compute.backend import BackendError
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend, _NO_SERVICE_ACCOUNT_SUBMIT
 from rjob_site import rjob_site
 from multivac_rsi.compute.lease import ExecResult
 from test_rjob_rlaunch import FakeTransport

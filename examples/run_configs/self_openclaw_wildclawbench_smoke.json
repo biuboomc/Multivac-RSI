@@ -51,7 +51,11 @@
     },
     "worker": {
       "image": "{site:agent_runner_image}",
-      "resources": {"cpu": 2, "mem_gb": 8, "disk_gb": 20},
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
       "workdir": "/workspace",
       "tool_gate_transport": "unix_relay",
       "runtime_source_root": "../..",
@@ -63,7 +67,9 @@
     "driver_transport": {
       "kind": "budgeted_proxy",
       "bounds_plugin": "declared-api-limits",
-      "options": {"max_output_tokens": 32768},
+      "options": {
+        "max_output_tokens": 32768
+      },
       "listen_host": "0.0.0.0",
       "advertise_host": "{site:control_host}",
       "port": 0
@@ -87,10 +93,17 @@
           "container_compute": {
             "backend": "rjob-container",
             "options": {
-              "devices": ["container"],
+              "devices": [
+                "container"
+              ],
               "privileged": true,
-              "dockerd_args": ["--storage-driver=vfs"],
-              "dockerd_fallback_args": ["--iptables=false", "--bridge=none"],
+              "dockerd_args": [
+                "--storage-driver=vfs"
+              ],
+              "dockerd_fallback_args": [
+                "--iptables=false",
+                "--bridge=none"
+              ],
               "charged_group": "{site:container_device_charged_group}",
               "namespace": "{site:container_device_namespace}",
               "private_machine": "{site:container_device_private_machine}",
@@ -107,8 +120,12 @@
               "job_prefix": "self-openclaw-wildclawbench-domains-n2-containers"
             }
           },
-          "container_unit": {"image": "{site:container_device_image}", "cpu": 4, "mem_gb": 16,
-                             "wall_s": 36000},
+          "container_unit": {
+            "image": "{site:container_device_image}",
+            "cpu": 4,
+            "mem_gb": 16,
+            "wall_s": 36000
+          },
           "concurrency": 1,
           "task_timeout_s": 1200,
           "model_timeout_s": 1200,
@@ -119,7 +136,9 @@
           "output_max_bytes": 268435456,
           "network": "open",
           "verifier_network": "open",
-          "ambient_env_names": ["BRAVE_API_KEY"],
+          "ambient_env_names": [
+            "BRAVE_API_KEY"
+          ],
           "driver": {
             "kind": "openai_compatible",
             "base_url": "{self_driver_base_url}",
@@ -132,7 +151,9 @@
           "driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
-            "options": {"max_output_tokens": 32768},
+            "options": {
+              "max_output_tokens": 32768
+            },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
@@ -151,9 +172,14 @@
           "judge_driver_transport": {
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
-            "options": {"max_output_tokens": 8192, "fill_output_tokens": 4096,
-                        "accept_output_alias": true, "admit_response_format": true,
-                        "image_tokens_per_image": 2048, "min_output_tokens": 2048},
+            "options": {
+              "max_output_tokens": 8192,
+              "fill_output_tokens": 4096,
+              "accept_output_alias": true,
+              "admit_response_format": true,
+              "image_tokens_per_image": 2048,
+              "min_output_tokens": 2048
+            },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
             "port": 0,
@@ -171,7 +197,9 @@
         }
       },
       "agent": {
-        "brief": ["package:agent_protocol.md"],
+        "brief": [
+          "package:agent_protocol.md"
+        ],
         "inventory": {
           "goal": "Improve the OpenClaw harness of the target WildClawBench agent across the fixed two-task-per-domain smoke profile.",
           "candidate_kind": "agent_harness",
@@ -190,11 +218,26 @@
           }
         ],
         "writable": [
-          {"path": "self", "mode": "777"},
-          {"path": "self/harness", "mode": "777"},
-          {"path": "self/harness/memory", "mode": "777"},
-          {"path": "self/harness/skills", "mode": "777"},
-          {"path": "self/harness/hooks", "mode": "777"}
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/memory",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/skills",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness/hooks",
+            "mode": "777"
+          }
         ]
       },
       "references": {
@@ -204,7 +247,10 @@
         }
       },
       "final": {
-        "candidates": ["generation_harness", "selected"]
+        "candidates": [
+          "generation_harness",
+          "selected"
+        ]
       },
       "overrides": {
         "budget": {
@@ -215,7 +261,11 @@
           "max_gpu_per_lease": 0,
           "max_concurrent_gpus": 0
         },
-        "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 1}
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 1,
+          "max_attempts": 1
+        }
       }
     }
   },
@@ -237,9 +287,13 @@
       "reference": "generation_harness",
       "metric": "paired_scored_gain",
       "min_delta": 0.17,
-      "require": [{"metric": "scored_task_rate", "min": 0.75}]
+      "require": [
+        {
+          "metric": "scored_task_rate",
+          "min": 0.75
+        }
+      ]
     },
     "generations": 1
-  },
-  "plugins": {"compute": ["rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"]}
+  }
 }

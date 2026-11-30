@@ -23,14 +23,15 @@ from test_rjob_rlaunch import CmdResult, FakeTransport, _req
 
 from multivac_rsi.budget import LedgerKind
 from multivac_rsi.compute.backend import BackendState
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.gateway import (DEFAULT_PLACEMENT_TIMEOUT_S, GPU_ROLE_PLACEMENT_TIMEOUT_S, GPU_ROLES,
                                     PLACEMENT_TIMEOUT_STOP)
 from multivac_rsi.compute.lease import LeaseSpec, LeaseState, PlacementTimeout, Role
 from multivac_rsi.compute.resolver import ComputeBackendResolver
 from multivac_rsi.evaluation_backend import classify_failure
 from multivac_rsi.host import Host
-from multivac_rsi.placement import apply_placement, parse_placement, parse_placement_timeout, unit_options
+from multivac_rsi.placement import apply_placement, parse_placement_timeout
+from multivac_rsi_runtime_rjob.deployment import parse_placement, unit_options
 
 IMAGE = "registry.example/test@sha256:" + "a" * 64
 REASON = "0/1936 nodes are available: insufficient quota for charged group"
@@ -205,8 +206,8 @@ def test_the_resolver_hands_the_bound_to_the_gateway_not_the_backend(tmp_path):
 
 
 def test_the_site_profile_names_it():
-    from multivac_rsi.site_profile import OPTIONAL_RJOB_FIELDS
-    assert OPTIONAL_RJOB_FIELDS["placement_timeout_s"] == "site_placement_timeout_s"
+    from multivac_rsi.site_profile import OPTIONAL_SITE_FIELDS
+    assert OPTIONAL_SITE_FIELDS["placement_timeout_s"] == "site_placement_timeout_s"
 
 
 def test_an_evaluation_that_hit_it_is_infrastructure_and_not_retried():

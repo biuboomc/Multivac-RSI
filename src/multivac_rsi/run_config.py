@@ -194,7 +194,7 @@ class RunConfig:
     #: it: the task package's declaration decides alone.
     observation: Mapping = field(default_factory=dict)
     #: The run's ``placement`` section (``multivac_rsi.placement``) as it applied:
-    #: every rjob-backed unit -- run compute, evaluator and container compute,
+    #: every scheduler-backed unit -- run compute, evaluator and container compute,
     #: an inline lower run's -- already carries it in its options; this is the
     #: record, and what a lower run named by path inherits.
     placement: Mapping = field(default_factory=dict)
@@ -260,7 +260,7 @@ class RunConfig:
             renamed = legacy_identifiers.schema_predates_rename(raw.get("schema_version"))
             raise ValueError("unsupported run configuration schema" + (": " + renamed if renamed else ""))
         # One placement for every unit the run leases (unit > run > site default):
-        # each rjob-backed compute specification inherits what it leaves unsaid.
+        # each deployment-hooked compute specification inherits what it leaves unsaid.
         from multivac_rsi.placement import apply_placement
         raw = apply_placement(raw)
         placement = raw.get("placement", {})
@@ -765,7 +765,7 @@ class RunConfig:
         if self.transport != "compute_worker":
             return
         from multivac_rsi.agent_process import check_unit_outlives_session
-        check_unit_outlives_session(spec, thaw_json(self.backend_options) or {})
+        check_unit_outlives_session(spec, thaw_json(self.backend_options) or {}, backend=getattr(self, "backend", None))
 
     def _refuse_idle_accounting_without_the_relay(self, package) -> None:
         """An idle bound counts the Agent's Gate calls; on ``direct`` the Gate cannot tell them from the runner's.
@@ -2485,23 +2485,21 @@ def _startup_node(host, package, setup, config, fork, stage, lease):
 def pty_device_refusal(harness, backend, options) -> str | None:
     """Why this harness cannot open a terminal on this Compute backend, or None.
 
-    OpenCode and Pi drive their CLI through a terminal. On rjob the worker's
-    process boundary denies /dev/ptmx unless compute.options
-    .pseudo_terminal_devices grants it, and the denial surfaces only at the
-    first turn, as pty.openpty's 'out of pty devices'
-    (v02ocpi-layered-pi-20261114a, whose lower run's config never set it).
+    Delegates backend-specific run option validation (such as PTY device
+    requirements for terminal-driven harnesses) to the registered deployment
+    hook for ``backend``, if any.
     """
-    if backend != "rjob" or not isinstance(harness, str):
+    if not isinstance(backend, str) or not backend or not isinstance(harness, str):
         return None
-    from multivac_rsi.harness_engine import harness_engines
-    engine = harness_engines().get(harness)
-    if engine is None or not engine.needs_pty:
+    from multivac_rsi.compute.deployment_hooks import deployment_hook_for
+
+    hook = deployment_hook_for(backend)
+    if hook is None:
         return None
-    if isinstance(options, Mapping) and options.get("pseudo_terminal_devices") is True:
+    validate = getattr(hook, "validate_run_options", None)
+    if not callable(validate):
         return None
-    return ("agent.harness %r drives its CLI through a terminal: on rjob set "
-            "compute.options.pseudo_terminal_devices to true, or its first turn fails with "
-            "'out of pty devices'" % harness)
+    return validate(harness=harness, backend=backend, options=options)
 
 
 #: How many configurations deep a layer stack may be followed while checking

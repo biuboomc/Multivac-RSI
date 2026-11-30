@@ -1025,4 +1025,4 @@ def test_a_run_level_tracked_override_is_refused_at_startup_and_names_the_run_co
     assert "task_setup.options.overrides.service_execution" in message
     assert "run configuration" in message
     assert "local-process" in message and "tracked_executions=False" in message
-    assert "begin_execution" in message and "enable_sshd" in message
+    assert "begin_execution" in message and "detached tracking" in message

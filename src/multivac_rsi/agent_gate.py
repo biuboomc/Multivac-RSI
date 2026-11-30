@@ -6,7 +6,7 @@ Host-side peer of that CLI.
 
 * Socket path defaults to ``<run_dir>/agent.gate.sock``.
 * One JSON object request → one JSON object response per connection.
-* Backed by ``ComputeClient`` / ``PolicyGateway`` — never exposes ``rjob`` /
+* Backed by ``ComputeClient`` / ``PolicyGateway`` — never exposes scheduler CLIs /
   ``sandboxctl`` / backend handles / secrets.
 * ``RSI_AGENT_GATE`` env (socket path) is policy-injected into work-unit env
   when the gate is running so in-unit agents can find the socket.
@@ -533,7 +533,7 @@ class AgentGateHandler:
             if not matches_configured_image(image, role_images[role.value]):
                 raise LeaseRejected(f"lease image must match configured {role.value} image", "policy")
         # Image transport/registry requirements belong to the selected backend.
-        # No shared gate branch assumes that every nonlocal backend is rjob.
+        # No shared gate branch assumes any specific nonlocal scheduler backend.
         timeout_s = int(req.get("timeout_s", 300))
         spec = LeaseSpec(
             role=role,

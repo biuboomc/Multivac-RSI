@@ -206,7 +206,7 @@ class SshTunnel:
 #:
 #: The distinction exists one layer down and is thrown away here:
 #: ``BackendState.PENDING`` is documented as the scheduler's queue and
-#: ``STARTING`` as image pull and container create, and the rjob backend maps
+#: ``STARTING`` as image pull and container create, and remote scheduler backends map
 #: both. Splitting them -- bounding the boot and letting the queue run against
 #: the run's own wall -- is the fix; this constant is what stands in until then.
 DEFAULT_PROVISIONING_TIMEOUT_S = 3600.0
@@ -982,7 +982,7 @@ class PolicyGateway:
     def _scheduler_reason(self, live: _Live) -> str | None:
         """The scheduler's own last word on why the unit is not placed, when the backend has one.
 
-        Optional (``scheduler_reason``; the rjob device reads ``rjob events``).
+        Optional (``scheduler_reason``; scheduler devices read cluster events).
         Never raises: it only labels the record.
         """
         reason_of = getattr(self.backend, "scheduler_reason", None) if live.handle else None
@@ -1338,7 +1338,7 @@ class PolicyGateway:
         nothing else, so a run that may only have been waiting for a busy pool
         is indistinguishable from one whose image would never boot.
 
-        A backend that reports neither -- rjob maps an unrecognised state to
+        A backend that reports neither -- some backends map an unrecognised state to
         PENDING -- is credited as queue, which is the generous side.
         """
         now = time.monotonic()
@@ -1694,7 +1694,7 @@ class PolicyGateway:
         not be silent either: the ledger says once that the holdings of this
         run are no longer being recorded.
 
-        A backend with ``unit_namespace`` (rjob) also gets the namespace the
+        A backend with ``unit_namespace`` also gets the namespace the
         unit runs in recorded, which is what lets
         :func:`multivac_rsi.run_takeover.reclaim_open_leases_detailed` stop that
         job by its recorded name from another process. A record without it
@@ -2405,7 +2405,7 @@ class PolicyGateway:
         Allowed only when ``initiator`` is the next generation or ``platform``,
         and the platform has marked ``next_generation`` served *and* the harness
         is already attached to that generation. Performs adapter ``destroy``
-        (rjob stop by default).
+        (stopping the unit by default).
         """
         who = initiator if initiator is not None else (
             "platform" if requester is Requester.HOST else None
@@ -2427,7 +2427,7 @@ class PolicyGateway:
                 "previous generation cannot stop the next generation deploy lease",
                 "policy",
             )
-        # Platform performs the stop as HOST (adapter destroy → rjob stop).
+        # Platform performs the stop as HOST (adapter destroy → backend stop).
         return self.release(previous_lid, requester=Requester.HOST)
 
     # ----------------------------------------------- bound Driver services

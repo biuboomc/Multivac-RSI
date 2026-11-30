@@ -6,10 +6,11 @@ from pathlib import Path
 import time
 
 from multivac_rsi.compute.backend import BackendState, BackendObservationError, Policy, ResolvedLease, NetworkMode
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.lease import LeaseSpec, Role, Requester, new_lease_id
 from multivac_rsi.protected_runtime import build_protected_runtime
-from multivac_rsi.site_profile import load_site, rjob_options
+from multivac_rsi.site_profile import load_site
+from multivac_rsi_runtime_rjob.deployment import rjob_options
 
 
 def main():

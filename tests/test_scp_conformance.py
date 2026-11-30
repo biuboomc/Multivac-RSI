@@ -18,8 +18,8 @@ from multivac_rsi.compute import scp_profile as profile
 from multivac_rsi.compute.backend import NetworkMode, Policy, ResolvedLease, TransferCancelled, TransferControl
 from multivac_rsi.compute.backends.docker import DockerSiblingBackend
 from multivac_rsi.compute.backends.local import LocalProcessBackend
-from multivac_rsi.compute.backends.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.mock_pjlab import MockOpenSandboxBackend, MockRjobBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.device_runtime import RuntimeBackend
 from multivac_rsi.compute.execution import ExecutionHandle, ExecutionObservation
 from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
@@ -95,7 +95,7 @@ class _ShellChannel:
 
 
 def _rjob_unit(backend, channel, monkeypatch):
-    from multivac_rsi.compute.backends.rjob_rlaunch import _Job
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import _Job
     backend._jobs["h1"] = _Job("job-1", "lease-1", time.time(), backend._default_image, 0)
     monkeypatch.setattr(backend, "_host_channel", lambda job: channel)
     return "h1"

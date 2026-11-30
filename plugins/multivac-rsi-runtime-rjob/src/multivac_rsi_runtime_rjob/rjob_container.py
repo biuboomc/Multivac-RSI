@@ -55,7 +55,7 @@ import time
 from typing import Mapping, Sequence
 
 from multivac_rsi.compute.backend import BackendError, Capabilities, Handle
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.containers import CONTAINER_DEVICE, NestedContainerOps, container_capabilities
 from multivac_rsi.compute.devices import validate_devices
 from multivac_rsi.compute.lease import ExecResult
@@ -136,7 +136,7 @@ def _data_mounts(directories: Sequence[str], host_base, uri_base) -> list[str]:
         return []
     if not host_base or not uri_base:
         raise ValueError("host_data_dirs needs the site's gpfs_host_base and gpfs_uri_base")
-    from multivac_rsi.compute.backends.rjob_rlaunch import _gpfs_uri
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import _gpfs_uri
     uri = _gpfs_uri("gpfs_uri_base", str(uri_base))
     base = Path(str(host_base)).resolve()
     mounts = []

@@ -1109,7 +1109,7 @@ def reclaim_open_leases(run_dir, backend) -> list[str]:
       looks the handle up in that process's own table and answers ``gone`` for
       anything it has never seen, which would make a successor announce a
       release that never happened) -- unless it can ``adopt_recorded_unit``
-      (rjob), which takes the record's job name and namespace as written; a
+      (e.g. a remote scheduler), which takes the record's unit name and namespace as written; a
       record without a namespace is then reported, not stopped;
     * there is no handle yet, because the predecessor died while submitting;
     * ``destroy`` failed, or did not confirm the unit stopped.
@@ -1143,7 +1143,7 @@ def reclaim_open_leases_detailed(run_dir, backend, *, run_id: str | None = None)
             inspect.append({"lease_id": lease_id, "reason": entry.get("state") or "no_handle"})
             continue
         if not reclaims:
-            # A backend that can take on a recorded unit by name (rjob) is
+            # A backend that can take on a recorded unit by name is
             # handed this record's own handle and namespace, verbatim.
             adopt = getattr(backend, "adopt_recorded_unit", None)
             if not callable(adopt):

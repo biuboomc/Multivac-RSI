@@ -135,7 +135,7 @@ def test_the_bound_reaches_the_target_through_the_confinement_wrapper(monkeypatc
     """
     from rjob_site import rjob_site
     from multivac_rsi.compute.backend import ExecResult
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from multivac_rsi.compute.ssh_channel import ConfinedSshChannel, SshSessionChannel, SshTarget
 
     inner = SshSessionChannel(SshTarget(host="h", user="root"))
@@ -161,7 +161,7 @@ def test_rjob_declares_the_capability_only_with_a_session_channel():
     """Without sshd there is no channel whose bytes could be observed, so the
     capability must follow enable_sshd rather than being asserted flatly."""
     from rjob_site import rjob_site
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     with_sshd = RjobRlaunchBackend(**rjob_site(enable_sshd=True))
     without = RjobRlaunchBackend(**rjob_site(enable_sshd=False))
     assert with_sshd.capabilities().exec_inactivity_bound is True
@@ -172,7 +172,7 @@ def test_rjob_refuses_a_bound_it_has_no_channel_for():
     """A backend that declared False must raise rather than drop the deadline."""
     from rjob_site import rjob_site
     from multivac_rsi.compute.backend import BackendError
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     backend = RjobRlaunchBackend(**rjob_site(enable_sshd=False))
     with pytest.raises(BackendError, match="session channel"):
         backend.exec("rjob-nonexistent", ["true"], {}, 10, inactivity_timeout_s=30)

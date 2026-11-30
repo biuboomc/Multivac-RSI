@@ -25,10 +25,10 @@ import tarfile
 import time
 import traceback
 
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.host import Host
-from multivac_rsi.site_profile import bind_values, load_site, rjob_options
+from multivac_rsi.site_profile import backend_site_options, bind_values, load_site
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.spec import BudgetSpec, ComputeMode, FeedbackGranularity, TaskSpec, dev_open_role_table
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +49,7 @@ chosen = json.loads(bind_values(json.dumps({
     "ssh_namespace": "{site:cpu_namespace}", "image": "{site:agent_runner_image}",
     "extra_submit_args": ["--negative-tags={site:rjob_avoid_nodes}"]}), site))
 image = chosen.pop("image")
-backend = RjobRlaunchBackend(**{**rjob_options(site), **chosen, "image": image}, rsi_host_root=site["runs_root"],
+backend = RjobRlaunchBackend(**{**backend_site_options("rjob", site), **chosen, "image": image}, rsi_host_root=site["runs_root"],
                              automount_service_account_token=False, control_python="/usr/bin/python3",
                              workspace_mode=0o777, ready_timeout_s=1800, job_prefix="dsh-image-probe",
                              max_gpu_per_lease=0)

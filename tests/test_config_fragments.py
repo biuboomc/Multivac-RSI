@@ -195,7 +195,7 @@ def test_only_the_named_fragments_write_a_placement_field_as_a_compute_option():
     list says which of the files it names are right and nothing about the file
     added tomorrow.
     """
-    from multivac_rsi.placement import OPTION_FIELDS
+    from multivac_rsi_runtime_rjob.deployment import OPTION_FIELDS
 
     found = {}
     for fragment in fragments():

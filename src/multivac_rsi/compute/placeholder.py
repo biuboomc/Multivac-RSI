@@ -1,6 +1,6 @@
 """The finite placeholder that keeps a leased unit alive between commands.
 
-A unit (an rjob job, a sibling container, a Brainbox sandbox) runs nothing of
+A unit (a remote scheduler job, a sibling container, a Brainbox sandbox) runs nothing of
 its own: the platform execs into it. Something has to keep its main process
 alive in the meantime. That placeholder is always finite and ends by itself:
 
@@ -9,7 +9,7 @@ alive in the meantime. That placeholder is always finite and ends by itself:
 where ``lifetime`` is the lease's own maximum lifetime, which the backend
 knows (``LeaseSpec.timeout_s``; a Brainbox sandbox's lifecycle).
 ``placeholder_max_s`` is an optional backend option -- a site profile sets it
-under the same name, and ``site_profile.rjob_options`` passes it to the rjob
+under the same name, and ``site_profile.backend_site_options`` passes it to the
 backend -- for a deployment that wants placeholders shorter still. With
 neither a lifetime nor a cap there is nothing finite to sleep for, and the
 placeholder is refused rather than left to run forever.
@@ -21,8 +21,8 @@ that may still be collecting. With it, the gateway's deadline normally ends
 the lease first and the placeholder is the backstop for a controller that is
 no longer there to end it.
 
-When the placeholder ends the unit exits 0. Nothing restarts it: rjob jobs are
-submitted with ``--auto-restart=false`` and sibling containers carry no
+When the placeholder ends the unit exits 0. Nothing restarts it: scheduler jobs are
+submitted without auto-restart and sibling containers carry no
 restart policy. The gateway records a unit that exits on its own while its
 lease is held as the lease expiring (``TIMEOUT``), not as an infrastructure
 failure, for backends that declare ``Capabilities.bounded_placeholder``.

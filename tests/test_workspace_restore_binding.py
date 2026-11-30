@@ -8,7 +8,7 @@ from conftest import make_task
 from fakes import FakeGpuBackend, TEST_RUNNER_IMAGE
 from multivac_rsi.agent_cpu import agent_cpu_lease_spec
 from multivac_rsi.compute.backend import BackendError, BackendState
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from rjob_site import rjob_site
 from multivac_rsi.compute.client import ComputeClient
 from multivac_rsi.compute.lease import LeaseState,Requester,Role,LeaseRejected

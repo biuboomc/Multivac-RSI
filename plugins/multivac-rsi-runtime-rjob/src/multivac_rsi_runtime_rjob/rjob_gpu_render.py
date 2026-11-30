@@ -47,8 +47,8 @@ import time
 from typing import Mapping, Sequence
 
 from multivac_rsi.compute.backend import BackendError, BackendState, Capabilities, Handle
-from multivac_rsi.compute.backends.rjob_container import _data_mounts
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_container import _data_mounts
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.devices import validate_devices
 
 MODEL_ID = "rjob-gpu-render"

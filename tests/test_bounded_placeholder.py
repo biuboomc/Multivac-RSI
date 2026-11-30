@@ -21,12 +21,12 @@ from test_rjob_rlaunch import FakeTransport, _req
 
 from multivac_rsi.budget import LedgerKind
 from multivac_rsi.compute.backend import BackendState
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.lease import ExecResult, LeaseSpec, LeaseState, Role
 from multivac_rsi.compute.placeholder import LIFETIME_MARGIN_S, PlaceholderBound
 from multivac_rsi.host import Host
 from multivac_rsi.sandboxes.brainbox import environment_spec
-from multivac_rsi.site_profile import OPTIONAL_RJOB_FIELDS, rjob_options
+from multivac_rsi.site_profile import OPTIONAL_SITE_FIELDS, backend_site_options
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,11 +104,11 @@ def test_the_shell_form_execs_a_finite_sleep():
 
 
 def test_the_cap_is_a_site_profile_field_mapped_to_the_backend_option():
-    assert OPTIONAL_RJOB_FIELDS["placeholder_max_s"] == "placeholder_max_s"
+    assert OPTIONAL_SITE_FIELDS["placeholder_max_s"] == "placeholder_max_s"
     site = {"rjob_charged_group": "g", "rjob_image": "i", "rjob_ssh_gateway": "s", "rjob_ssh_namespace": "n",
             "rjob_ssh_cluster_user": "u", "rjob_gpfs_host_base": "/h", "rjob_gpfs_uri_base": "gpfs://x",
             "placeholder_max_s": 3600}
-    assert rjob_options(site)["placeholder_max_s"] == 3600
+    assert backend_site_options("rjob", site)["placeholder_max_s"] == 3600
 
 
 def test_a_brainbox_template_sleeps_no_longer_than_its_lifecycle():

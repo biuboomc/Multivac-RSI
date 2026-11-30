@@ -56,9 +56,9 @@ class ServiceExecutionPolicy:
         The refusal names what is missing. An operator reading it has to know
         which of the two reasons applies -- the backend does not declare the
         capability, or it declares it and does not implement the four calls --
-        because the first is usually one option away (the rjob backend
-        declares ``tracked_executions`` only when it is built with
-        ``enable_sshd`` true) and the second is not configuration at all.
+        because the first is usually one backend option away (e.g. an SSH-backed
+        scheduler backend declares ``tracked_executions`` only when SSH
+        execution is enabled) and the second is not configuration at all.
         """
         if self.mode!='tracked':return
         caps=backend.capabilities()
@@ -68,7 +68,7 @@ class ServiceExecutionPolicy:
             raise ValueError('configured tracked execution requires backend original command identities: backend '
                 +str(getattr(caps,'name','?'))+' declares tracked_executions='+repr(caps.tracked_executions)
                 +(' and does not implement '+', '.join(missing) if missing else '')
-                +' (the rjob backend declares the capability only when it is built with enable_sshd true)')
+                +' (the backend may require SSH execution or detached tracking to be enabled)')
     def execute(self,compute,lease,argv,timeout_s,env=None,*,request_id='service-command'):
         if self.mode=='sync':return compute.exec(lease,argv,timeout_s=timeout_s,env=env)
         self.preflight(compute)

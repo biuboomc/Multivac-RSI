@@ -83,7 +83,7 @@ from multivac_rsi.compute.backend import (
 from multivac_rsi.compute.lease import ExecResult, Role, Usage, LeaseRejected
 from multivac_rsi.compute.placeholder import PlaceholderBound
 from multivac_rsi.compute.ssh_channel import SshSessionChannel, SshTarget, ConfinedSshChannel
-from multivac_rsi.compute import detached_exec
+from multivac_rsi.compute import detached_exec, process_boundary, runtime_install
 from multivac_rsi.compute.execution import ExecutionHandle, ExecutionObservation, ExecutionRequest
 from multivac_rsi.compute.ssh_channel import _transport_environment
 from multivac_rsi.compute.direct_ssh import (
@@ -452,7 +452,7 @@ class RjobRlaunchBackend:
                for path in self._worker_python_by_image.values()
                for root in self._process_boundary_policy['writable_roots']):
             raise ValueError('worker_python_by_image must be outside research writable roots')
-        self._process_boundary_source = Path(__file__).parents[1].joinpath('process_boundary.py').read_text(encoding='utf-8')
+        self._process_boundary_source = Path(process_boundary.__file__).read_text(encoding='utf-8')
         self._charged_group = _required_option("charged_group", charged_group)
         # Empty means "emit no flag and set no variable", the same escape
         # private_machine has. A namespace with whitespace in it would be
@@ -503,7 +503,7 @@ class RjobRlaunchBackend:
         # with the values taken: a carded lease that would fall back to one of
         # them takes the unit's value without the run's placement instead, and
         # is refused when that value is unknown -- never moved into the run's pool.
-        from multivac_rsi.placement import CARDED
+        from multivac_rsi_runtime_rjob.deployment import CARDED
         taken = placement_zero_card_only or {}
         fallback = placement_carded_fallback or {}
         for name, mapping in (("placement_zero_card_only", taken), ("placement_carded_fallback", fallback)):
@@ -1254,7 +1254,7 @@ class RjobRlaunchBackend:
                 raise BackendError('platform runtime was already installed for this lease')
             channel = self._channel_for(job)
             raw = channel.inner if isinstance(channel,ConfinedSshChannel) else channel
-            code = Path(__file__).parents[1].joinpath('runtime_install.py').read_text(encoding='utf-8')
+            code = Path(runtime_install.__file__).read_text(encoding='utf-8')
             try:
                 result = raw.run([job.boundary_python or 'python3','-I','-S','-c',code,archive,digest,destination,
                     json.dumps(self._process_boundary_policy['writable_roots']),
@@ -1293,7 +1293,7 @@ class RjobRlaunchBackend:
         0-card work is never silent.
         """
         if gpu > 0 and self._zero_card_only:
-            from multivac_rsi.placement import CARDED
+            from multivac_rsi_runtime_rjob.deployment import CARDED
             raise BackendError(
                 f"a {gpu}-card lease would fall back to the run placement's 0-card "
                 + ", ".join(self._zero_card_only) + " and no value without it is known; name the carded side ("

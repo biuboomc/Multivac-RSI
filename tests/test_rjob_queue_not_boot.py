@@ -26,7 +26,7 @@ import pytest
 from conftest import make_task
 from fakes import FakeGpuBackend
 from multivac_rsi.compute.backend import BackendState
-from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.gateway import (DEFAULT_PLACEMENT_TIMEOUT_S,
                                           GPU_ROLE_PLACEMENT_TIMEOUT_S)
 from multivac_rsi.compute.lease import LeaseSpec, Role
@@ -163,7 +163,7 @@ def test_the_refresh_path_reports_the_queue(monkeypatch):
     backend what state the lease is in while the scheduler holds it Inqueue,
     which is the question the gateway's two bounds are drawn on.
     """
-    from multivac_rsi.compute.backends import rjob_rlaunch
+    from multivac_rsi_runtime_rjob import rjob_rlaunch
 
     rjob = backend()
     job = rjob_rlaunch._Job.__new__(rjob_rlaunch._Job)

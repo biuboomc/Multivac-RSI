@@ -704,7 +704,7 @@ def _rewrite_to_overlay(document, roots, overlay: Path) -> list[str]:
     """Move every value under the original run to the same place under the overlay.
 
     These are what a configuration writes as ``{run_dir}/...`` -- the lease
-    mount roots and transfer roots of the rjob backend, for the run's own
+    mount roots and transfer roots of the compute backend, for the run's own
     compute and the evaluator's -- expanded to the original run when it was
     launched. ``{run_dir}`` means the run directory of the launch, and the
     launch is now the overlay. Left alone, #12's third finalize bound its lease

@@ -241,15 +241,6 @@ def assert_image_tip_semantics(image: str, **kwargs: Any) -> dict[str, Any]:
     return probe_image_tip_semantics(image, **kwargs)
 
 
-def rjob_style_exec_export(env: dict[str, str]) -> str:
-    """Mirror ``RjobRlaunchBackend.exec`` export prefix (testable without SSH)."""
-    import shlex
-
-    return " ".join(
-        f"{shlex.quote(str(k))}={shlex.quote(str(v))}" for k, v in env.items()
-    )
-
-
 def wheel_contains_dump_helper(wheel: Path | None = None) -> bool:
     """Fast zip membership check (no install) for docs/CI smoke."""
     whl = wheel or locate_committed_wheel()
@@ -267,6 +258,5 @@ __all__ = [
     "assert_image_tip_semantics",
     "locate_committed_wheel",
     "probe_image_tip_semantics",
-    "rjob_style_exec_export",
     "wheel_contains_dump_helper",
 ]

@@ -14,7 +14,7 @@ from conftest import make_task
 from multivac_rsi.compute import scp_profile
 from multivac_rsi.compute.backend import BackendError, BackendState, Handle
 from multivac_rsi.compute.backends.local import LocalProcessBackend
-from multivac_rsi.compute.backends.rjob_gpu_render import (EGL_PROBE, RENDER_ENV, RjobGpuRenderBackend,
+from multivac_rsi_runtime_rjob.rjob_gpu_render import (EGL_PROBE, RENDER_ENV, RjobGpuRenderBackend,
                                                      parse_power_sample)
 from multivac_rsi.compute.devices import DeviceRequirementError, validate_devices
 from multivac_rsi.compute.lease import ExecResult, Role
@@ -25,7 +25,7 @@ from multivac_rsi.plugin_reference import resolve
 from rjob_site import rjob_site
 from test_rjob_rlaunch import FakeTransport, _req
 
-REFERENCE = "rjob-gpu-render = multivac_rsi.compute.backends.rjob_gpu_render:RjobGpuRenderBackend"
+REFERENCE = "rjob-gpu-render = multivac_rsi_runtime_rjob.rjob_gpu_render:RjobGpuRenderBackend"
 
 
 @pytest.fixture
@@ -184,8 +184,8 @@ def test_host_data_dirs_are_mounted_at_their_host_paths(identity, tmp_path):
 
 def test_every_command_carries_the_render_environment(identity, tmp_path, monkeypatch):
     """ssh sessions do not inherit the pod environment, so the device adds it to each command."""
-    from multivac_rsi.compute.backends import rjob_rlaunch
-    from multivac_rsi.compute.backends.rjob_gpu_render import with_render_env
+    from multivac_rsi_runtime_rjob import rjob_rlaunch
+    from multivac_rsi_runtime_rjob.rjob_gpu_render import with_render_env
     backend, _ = _device(identity, tmp_path)
     seen = {}
     monkeypatch.setattr(rjob_rlaunch.RjobRlaunchBackend, "run_trusted",

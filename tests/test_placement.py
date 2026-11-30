@@ -9,8 +9,9 @@ import pytest
 
 from multivac_rsi.child_runs import merge_overlay
 from multivac_rsi.compute.backend import BackendError
-from multivac_rsi.placement import (CARDED_FALLBACK, ZERO_CARD_ONLY, apply_placement, carded_fallback,
-                               device_defaults, lower_patch, parse_placement)
+from multivac_rsi.placement import apply_placement, lower_patch
+from multivac_rsi_runtime_rjob.deployment import (CARDED_FALLBACK, ZERO_CARD_ONLY, carded_fallback,
+                                                  device_defaults, parse_placement)
 from multivac_rsi.run_config import RunConfig
 from test_launch_example import ROOT, launcher, site
 from test_run_config import setup_config
@@ -245,7 +246,7 @@ def find_unit(value, name):
 
 def quota_target(options, gpu, tmp_path):
     """Where the rjob device itself would bill a lease of ``gpu`` cards for this unit."""
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from rjob_site import rjob_site
     keep = {key: value for key, value in options.items()
             if key in ("charged_group", "namespace", "ssh_namespace", "private_machine", "gpu_charged_group",
@@ -278,7 +279,7 @@ def test_a_run_level_cpu_pool_keeps_ai4ais_gpu_unit_on_its_gpu_pool(tmp_path):
 
 
 def device(tmp_path, options, transport=None):
-    from multivac_rsi.compute.backends.rjob_rlaunch import RjobRlaunchBackend
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
     from rjob_site import rjob_site
     keep = {key: value for key, value in options.items()
             if key in ("charged_group", "namespace", "ssh_namespace", "private_machine", "gpu_charged_group",

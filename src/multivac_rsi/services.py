@@ -197,7 +197,7 @@ class TrainService:
         failure out replaced the real cause with it.
 
         Measured 2026-11-23: a 45-second cut of the controller connection
-        during a sync training command ended as ``BackendError: rjob handle
+        during a sync training command ended as ``BackendError: unit handle
         ... does not exist`` raised from here, out of ``run_plan``, with no
         ``TrainResult`` produced at all and nothing in the receipt naming the
         connection. What a caller needs is the command result it already has;

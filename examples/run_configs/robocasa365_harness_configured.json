@@ -7,7 +7,9 @@
     "backend": "rjob",
     "options": {
       "automount_service_account_token": false,
-      "extra_submit_args": ["--negative-tags={site:rjob_avoid_nodes}"],
+      "extra_submit_args": [
+        "--negative-tags={site:rjob_avoid_nodes}"
+      ],
       "control_python": "/usr/bin/python3",
       "workspace_mode": 511,
       "proc_runtime_writes": true,
@@ -23,7 +25,11 @@
     "python": "python3",
     "timeout_s": 72000,
     "session_id": "robocasa365-harness-agent",
-    "evidence": {"native_trace": "required", "native_checkpoint": "optional", "max_bytes": 67108864},
+    "evidence": {
+      "native_trace": "required",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
     "driver": {
       "kind": "openai_compatible",
       "base_url": "{site:llm_gateway}",
@@ -48,16 +54,25 @@
     },
     "worker": {
       "image": "{site:agent_runner_image}",
-      "resources": {"cpu": 2, "mem_gb": 8, "disk_gb": 20},
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
       "workdir": "/workspace",
       "tool_gate_transport": "unix_relay",
       "runtime_source_root": "../..",
-      "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": "{site:control_host}"}
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
     },
     "driver_transport": {
       "kind": "budgeted_proxy",
       "bounds_plugin": "declared-api-limits",
-      "options": {"max_output_tokens": 32768},
+      "options": {
+        "max_output_tokens": 32768
+      },
       "listen_host": "0.0.0.0",
       "advertise_host": "{site:control_host}",
       "port": 0
@@ -103,18 +118,25 @@
           "batch_window_ms": 20,
           "gpu_sample_s": 1.0,
           "object_split": "target",
-          "obj_registries": ["objaverse", "lightwheel"],
+          "obj_registries": [
+            "objaverse",
+            "lightwheel"
+          ],
           "render_compute": {
             "backend": "rjob-gpu-render",
             "options": {
-              "devices": ["egl"],
+              "devices": [
+                "egl"
+              ],
               "charged_group": "{site:gpu_pool_charged_group}",
               "namespace": "{site:gpu_namespace}",
               "gpu_charged_group": "{site:gpu_pool_charged_group}",
               "gpu_namespace": "{site:gpu_namespace}",
               "gpu_ssh_namespace": "{site:gpu_ssh_namespace}",
               "image": "{site:robocasa_env_image}",
-              "extra_submit_args": ["--negative-tags={site:rjob_avoid_nodes}"],
+              "extra_submit_args": [
+                "--negative-tags={site:rjob_avoid_nodes}"
+              ],
               "automount_service_account_token": false,
               "enforce_network_policy": true,
               "control_python": "/usr/bin/python3",
@@ -128,14 +150,23 @@
               "job_prefix": "robocasa365-render"
             }
           },
-          "render_unit": {"image": "{site:robocasa_env_image}", "cpu": 48, "mem_gb": 192, "wall_s": 10800}
+          "render_unit": {
+            "image": "{site:robocasa_env_image}",
+            "cpu": 48,
+            "mem_gb": 192,
+            "wall_s": 10800
+          }
         }
       },
       "sources": {
-        "robocasa365": {"path": "{site:rsi_root}/source/sources/robocasa365"}
+        "robocasa365": {
+          "path": "{site:rsi_root}/source/sources/robocasa365"
+        }
       },
       "agent": {
-        "brief": ["package:agent_protocol.md"],
+        "brief": [
+          "package:agent_protocol.md"
+        ],
         "inventory": {
           "goal": "Improve the policy harness around frozen smolvla_robocasa on RoboCasa365 Atomic-Seen tasks.",
           "candidate_kind": "agent_harness",
@@ -145,22 +176,63 @@
         }
       },
       "workspace": {
-        "seed": [{"from": "package:baseline/harness", "to": "self/harness", "mode": "777", "file_mode": "666"}],
-        "writable": [{"path": "self", "mode": "777"}, {"path": "self/harness", "mode": "777"}]
+        "seed": [
+          {
+            "from": "package:baseline/harness",
+            "to": "self/harness",
+            "mode": "777",
+            "file_mode": "666"
+          }
+        ],
+        "writable": [
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          }
+        ]
       },
-      "references": {"generation_harness": {"from": "package:baseline/harness", "as": "harness"}},
+      "references": {
+        "generation_harness": {
+          "from": "package:baseline/harness",
+          "as": "harness"
+        }
+      },
       "final": {
-        "candidates": ["generation_harness", "selected"],
-        "target": {"split": "test"},
-        "report_targets": {"validation": {"split": "validation"}},
-        "report": {"scope": "policy-harness improvement on 12 held-out Atomic-Seen tasks in held-out target kitchens; smolvla frozen"}
+        "candidates": [
+          "generation_harness",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report_targets": {
+          "validation": {
+            "split": "validation"
+          }
+        },
+        "report": {
+          "scope": "policy-harness improvement on 12 held-out Atomic-Seen tasks in held-out target kitchens; smolvla frozen"
+        }
       },
       "overrides": {
-        "budget": {"wall_s": 86400, "gpu_s": 172800, "lease_count": 64, "max_concurrent_leases": 2,
-                   "max_gpu_per_lease": 1, "max_concurrent_gpus": 1},
-        "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 4}
+        "budget": {
+          "wall_s": 86400,
+          "gpu_s": 172800,
+          "lease_count": 64,
+          "max_concurrent_leases": 2,
+          "max_gpu_per_lease": 1,
+          "max_concurrent_gpus": 1
+        },
+        "stop": {
+          "mode": "attempts",
+          "min_attempts": 1,
+          "max_attempts": 4
+        }
       }
     }
-  },
-  "plugins": {"compute": ["rjob-gpu-render = multivac_rsi.compute.backends.rjob_gpu_render:RjobGpuRenderBackend"]}
+  }
 }

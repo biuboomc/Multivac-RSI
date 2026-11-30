@@ -22,11 +22,6 @@
       "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
     }
   },
-  "plugins": {
-    "compute": [
-      "rjob-container = multivac_rsi.compute.backends.rjob_container:RjobContainerBackend"
-    ]
-  },
   "agent": {
     "transport": "compute_worker",
     "harness": "dsh",

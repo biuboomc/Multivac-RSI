@@ -251,7 +251,7 @@ def split_inactivity(env: Mapping[str, str]) -> tuple[dict[str, str], int]:
 
 
 def command_script(env: Mapping[str, str], argv: Sequence[str]) -> str:
-    """The stdin script that exports ``env`` and execs ``argv`` (as rjob ``exec`` does)."""
+    """The stdin script that exports ``env`` and execs ``argv`` (for SSH ``exec`` channels)."""
     export = " ".join(f"{shlex.quote(str(k))}={shlex.quote(str(v))}" for k, v in env.items())
     return "export " + export + "\nexec " + " ".join(shlex.quote(a) for a in argv) + "\n"
 
