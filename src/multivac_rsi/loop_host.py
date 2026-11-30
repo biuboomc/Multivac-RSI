@@ -1,4 +1,3 @@
-from . import legacy_identifiers
 """The configured loop on a platform run's main path.
 
 ``run_config`` has carried a ``loop`` since e435b39d and ``multivac_rsi.loop_runner``
@@ -90,6 +89,8 @@ below is what an Agent step gets when no session is passed.
 """
 
 from __future__ import annotations
+
+from . import legacy_identifiers
 
 import hashlib
 import json
