@@ -6,6 +6,8 @@ This module never supplies follow-up research instructions or scores a baseline.
 from __future__ import annotations
 
 import argparse
+import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import inspect
 import json
@@ -22,6 +24,8 @@ from multivac_rsi.agent_process import AgentProcessSpec, run_agent_process
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.controller_stop import request_stop
 from multivac_rsi import legacy_identifiers
+
+_ACTIVE_DEVICE_SCOPE_CONFIG: ContextVar[int | None] = ContextVar("_ACTIVE_DEVICE_SCOPE_CONFIG", default=None)
 
 #: ``loop.rounds`` asking for the stop policy's count rather than a fixed one.
 LOOP_UNTIL_STOP = "until_stop"
@@ -888,9 +892,21 @@ class RunConfig:
         entries = _selected_entries("multivac_rsi.devices", self.device_plugins, self.package)
         return tuple(load_device_spec_entry(entry.name, entry) for entry in entries)
 
-    def check(self, *, as_lower_run: bool = False):
+    @contextlib.contextmanager
+    def _device_scope(self):
+        if _ACTIVE_DEVICE_SCOPE_CONFIG.get() == id(self):
+            yield
+            return
         from multivac_rsi.compute.devices import scoped_device_specs
         with scoped_device_specs(self._resolve_device_specs()):
+            token = _ACTIVE_DEVICE_SCOPE_CONFIG.set(id(self))
+            try:
+                yield
+            finally:
+                _ACTIVE_DEVICE_SCOPE_CONFIG.reset(token)
+
+    def check(self, *, as_lower_run: bool = False):
+        with self._device_scope():
             return self._check_in_scope(as_lower_run=as_lower_run)
 
     def _check_in_scope(self, *, as_lower_run: bool = False):
@@ -1378,9 +1394,8 @@ class RunConfig:
         reaches the same judgement about the run below it that the top reached
         about it. It is not for callers to set either.
         """
-        from multivac_rsi.compute.devices import scoped_device_specs
-        with scoped_device_specs(self._resolve_device_specs()):
-            package = self._check_in_scope(as_lower_run=lower_depth > 0)
+        with self._device_scope():
+            package = self.check(as_lower_run=lower_depth > 0)
             factories = self._launch_factories()
             setup = self._checked_task_setup(factories)
             capability = self.evaluation_capability_preflight(package, factories, setup=setup)
@@ -2351,7 +2366,6 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     finalize_only=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from multivac_rsi.artifacts import object_store_scope
-    from multivac_rsi.compute.devices import scoped_device_specs
     with object_store_scope(config.artifact_object_store):
         if config.self_iteration and config.self_iteration["section"].get("generations", 1) > 1:
             if resume is not None:
@@ -2363,9 +2377,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                 raise ValueError("a generation chain is not resumed; continue it from " + where +
                                  ", as a new run with --parent-run <run_id>/generations/gen<k>")
             return _run_owned_chain(config, adapter_registry=adapter_registry)
-        with scoped_device_specs(config._resolve_device_specs()):
+        with config._device_scope():
             return _run_from_config(config, adapter_registry=adapter_registry, resume=resume,
-                                    finalize_only=finalize_only, _device_scope_active=True)
+                                    finalize_only=finalize_only)
 
 
 def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
@@ -3006,19 +3020,21 @@ def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall
 
 
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
-                     finalize_only=None, _device_scope_active: bool = False):
-    if not _device_scope_active:
-        from multivac_rsi.compute.devices import scoped_device_specs
-        with scoped_device_specs(config._resolve_device_specs()):
-            return _run_from_config(
-                config, adapter_registry=adapter_registry, resume=resume,
-                finalize_only=finalize_only, _device_scope_active=True,
-            )
+                     finalize_only=None):
+    with config._device_scope():
+        return _run_from_config_in_scope(
+            config, adapter_registry=adapter_registry, resume=resume,
+            finalize_only=finalize_only,
+        )
+
+
+def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resume=None,
+                              finalize_only=None):
     from multivac_rsi.compute.resolver import ComputeBackendResolver
     from multivac_rsi.evaluation_runtime import default_evaluation_registry
     from multivac_rsi.host import Host
     from multivac_rsi.task_setup import DefaultTaskSetup, validate_setup,validate_research_bindings
-    package = config._check_in_scope()
+    package = config.check()
     _declare_run_secrets(config)
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
