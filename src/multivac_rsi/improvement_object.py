@@ -934,7 +934,7 @@ class VersionLedger:
         self.versions_log = self.root / "versions.jsonl"
         self.results_log = self.root / "results.jsonl"
         self.decisions_log = self.root / "decisions.jsonl"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     # ---- reading
     def _rows(self, path: Path) -> list[dict[str, Any]]:
@@ -953,15 +953,17 @@ class VersionLedger:
         return out
 
     def versions(self, object_id: str | None = None) -> list[ObjectVersion]:
-        rows = [ObjectVersion.from_dict(r) for r in self._rows(self.versions_log)]
+        with self._lock:
+            rows = [ObjectVersion.from_dict(r) for r in self._rows(self.versions_log)]
         if object_id is None:
             return rows
         return [v for v in rows if v.object_id == object_id]
 
     def get(self, version_id: str) -> ObjectVersion:
-        for version in self.versions():
-            if version.version_id == version_id:
-                return version
+        with self._lock:
+            for version in self.versions():
+                if version.version_id == version_id:
+                    return version
         raise ImprovementObjectError(f"unknown version {version_id!r}")
 
     def latest(self, object_id: str) -> ObjectVersion | None:
@@ -991,7 +993,9 @@ class VersionLedger:
 
     def results(self, version_id: str, *, billed_only: bool = False) -> list[VersionResult]:
         out: list[VersionResult] = []
-        for row in self._rows(self.results_log):
+        with self._lock:
+            rows = self._rows(self.results_log)
+        for row in rows:
             if str(row.get("version_id")) != version_id:
                 continue
             if billed_only and not bool(row.get("billed", True)):
@@ -1007,7 +1011,9 @@ class VersionLedger:
     def decisions(self, object_id: str | None = None, *, made_only: bool = False) -> list[Decision]:
         """Every decision record, oldest first; ``made_only`` drops the stalls."""
         out: list[Decision] = []
-        for row in self._rows(self.decisions_log):
+        with self._lock:
+            rows = self._rows(self.decisions_log)
+        for row in rows:
             try:
                 decision = Decision.from_dict(row)
             except (ImprovementObjectError, KeyError, ValueError):
@@ -1101,10 +1107,12 @@ class VersionLedger:
 
     def commit_boundary(self, declaration: ObjectDeclaration, root: str | Path, *,
                         produced_by: str, author: str = "", note: str = "",
-                        missing_ok: bool = False) -> ObjectVersion:
+                        missing_ok: bool = False, parent: str | None = None,
+                        reverts: str | None = None) -> ObjectVersion:
         """Scan and record in one call, for use at the round boundary."""
         return self.add(declaration, declaration.scan(root, missing_ok=missing_ok),
-                        produced_by=produced_by, author=author, note=note)
+                        produced_by=produced_by, author=author, note=note,
+                        parent=parent, reverts=reverts)
 
 
 __all__ = [

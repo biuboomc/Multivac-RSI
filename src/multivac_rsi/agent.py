@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 from typing import Mapping, Protocol
 
 from multivac_rsi.archive import ArchiveClient
@@ -66,7 +67,7 @@ class _MeteredLLM:
             raise ValueError('driver request budget belongs to a different Agent context')
         self._request_metered = owner is budget
         self._request_owner = owner
-        self._last_reply: dict | None = None
+        self._last_reply_local = threading.local()
         # A driver that resends a transient failure records each retry here, so
         # a 502 it recovered from is still in the run's ledger.
         observe = getattr(inner, 'observe_retries', None)
@@ -77,11 +78,11 @@ class _MeteredLLM:
     def complete(self, prompt: str, *, system: str | None = None, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
         if getattr(self._inner, 'request_budget_owner', None) is not self._request_owner:
             raise ValueError('driver request budget changed during the Agent context')
-        self._last_reply = None
+        self._last_reply_local.value = None
         try:
             out = self._inner.complete(prompt, system=system, max_tokens=max_tokens)
         except Exception as exc:  # noqa: BLE001 - record, then preserve caller semantics
-            self._last_reply = self._inner_reply()
+            self._last_reply_local.value = self._inner_reply()
             if isinstance(exc, TokenBudgetRejected):
                 self._budget.note_rejected('llm', 'driver request budget exhausted', exc.code)
                 raise
@@ -94,7 +95,8 @@ class _MeteredLLM:
                 data=failure.to_dict(),
             )
             raise
-        facts = self._last_reply = self._inner_reply()
+        facts = self._inner_reply()
+        self._last_reply_local.value = facts
         # When the driver owns the request budget, its settled row already
         # carries the provider's usage and these same facts. Otherwise the
         # provider's own counts are charged when the reply reported them, and
@@ -128,7 +130,8 @@ class _MeteredLLM:
         empty answer from, so the refusal says what happened rather than
         guessing at a reasoning allowance.
         """
-        return dict(self._last_reply) if self._last_reply is not None else None
+        reply = getattr(self._last_reply_local, "value", None)
+        return dict(reply) if reply is not None else None
 
     def session(self, name: str) -> "_MeteredLLM":
         """A second handle on this same budget, whose charges say ``name``.

@@ -114,7 +114,8 @@ class SessionPositions:
     def __init__(self, *, workroot: Path | str | None, journal: Any = None,
                  timeout_s: float = DEFAULT_TIMEOUT_S, max_turns: int = DEFAULT_MAX_TURNS,
                  required_fields: tuple[str, ...] = (),
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 opening_sent: bool = False) -> None:
         if not timeout_s or float(timeout_s) <= 0:
             raise ValueError("session position timeout must be positive")
         if int(max_turns) < 1:
@@ -130,6 +131,7 @@ class SessionPositions:
         self._finished: dict[str, Any] | None = None
         self._session_gone = False
         self.history: list[dict[str, Any]] = []
+        self.opening_sent = bool(opening_sent)
 
     # ------------------------------------------------------------ recording
     def _record(self, event: str, **fields: Any) -> None:
@@ -228,7 +230,8 @@ class SessionPositions:
     def call(self, op: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         if op == "describe":
             return {"mode": "session_positions", "result_file": POSITION_RESULT_REL,
-                    "max_turns": self.max_turns, "finished": self.finished}
+                    "max_turns": self.max_turns, "finished": self.finished,
+                    "opening_sent": self.opening_sent}
         if op == "await":
             return self.await_activation(float(payload.get("timeout") or 30))
         if op == "turn_end":
@@ -245,10 +248,12 @@ class SessionPositions:
                         act["taken"] = True
                         self._record("loop_position_taken", step=act["step"],
                                      position=act["position"], performer=SESSION_ANSWERER)
+                    was_sent = self.opening_sent
+                    self.opening_sent = True
                     return {"state": "activation", "activation": act["id"], "step": act["step"],
                             "position": act["position"], "operation": act["operation"],
                             "prompt": act["prompt"], "max_turns": act["max_turns"],
-                            "turns": act["turns"]}
+                            "turns": act["turns"], "opening_sent": was_sent}
                 if self._finished is not None:
                     return {"state": "finished", **self._finished}
                 left = deadline - self.clock()
@@ -368,8 +373,10 @@ class SessionPositions:
 class MixedLoop:
     """The configured loop in a thread beside the Agent session."""
 
-    def __init__(self, host: Any, config: Any, *, setup: Any, structure: LoopStructure) -> None:
+    def __init__(self, host: Any, config: Any, *, setup: Any, structure: LoopStructure,
+                 opening_sent: bool = False, resume: bool = False) -> None:
         self.host, self.config, self.setup, self.structure = host, config, setup, structure
+        self.resume = bool(resume)
         broker = host.evaluation_session()
         required = tuple(getattr(getattr(getattr(broker, "monitor", None), "rules", None),
                                  "required_submission_fields", ()) or ())
@@ -377,7 +384,8 @@ class MixedLoop:
         self.session = SessionPositions(
             workroot=getattr(broker, "workroot", None), journal=host.trajectory_journal(),
             timeout_s=options.get("timeout_s", DEFAULT_TIMEOUT_S),
-            max_turns=options.get("max_turns", DEFAULT_MAX_TURNS), required_fields=required)
+            max_turns=options.get("max_turns", DEFAULT_MAX_TURNS), required_fields=required,
+            opening_sent=opening_sent)
         self.report: dict[str, Any] | None = None
         self.error: BaseException | None = None
         self.thread = threading.Thread(target=self._run, name="multivac-rsi-mixed-loop", daemon=True)
@@ -394,7 +402,8 @@ class MixedLoop:
         from multivac_rsi.loop_host import run_configured_loop
         try:
             self.report = run_configured_loop(self.host, self.config, setup=self.setup,
-                                              structure=self.structure, session=self.session)
+                                              structure=self.structure, session=self.session,
+                                              resume=self.resume)
         except BaseException as error:  # noqa: BLE001 -- re-raised on the main thread
             self.error = error
             self.session.finish(error=type(error).__name__)

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -57,6 +58,12 @@ def digest(text: str) -> str:
 #: anti-cheat rule compares a submission against **every earlier submission of
 #: the run**, so a within-lap check cannot see what it refuses.
 STAGED_DIGESTS = "staged_digests"
+_STATE_LOCK = threading.RLock()
+
+
+def state_lock() -> threading.RLock:
+    """Shared lock protecting RMW updates to ``services['state']``."""
+    return _STATE_LOCK
 
 
 def already_staged(call: Mapping[str, Any]) -> tuple[str, ...]:
@@ -73,7 +80,8 @@ def already_staged(call: Mapping[str, Any]) -> tuple[str, ...]:
     state = call.get("state")
     if not isinstance(state, dict):
         return ()
-    return tuple(state.get(STAGED_DIGESTS) or ())
+    with _STATE_LOCK:
+        return tuple(state.get(STAGED_DIGESTS) or ())
 
 
 def remember_staged(call: Mapping[str, Any], mark: str) -> bool:
@@ -88,11 +96,31 @@ def remember_staged(call: Mapping[str, Any], mark: str) -> bool:
     state = call.get("state")
     if not isinstance(state, dict):
         return True
-    seen = list(state.get(STAGED_DIGESTS) or ())
-    fresh = mark not in seen
-    seen.append(mark)
-    state[STAGED_DIGESTS] = seen
-    return fresh
+    with _STATE_LOCK:
+        seen = list(state.get(STAGED_DIGESTS) or ())
+        fresh = mark not in seen
+        seen.append(mark)
+        state[STAGED_DIGESTS] = seen
+        return fresh
+
+
+def commit_staged_version(call: Mapping[str, Any], declaration, root: str | Path, *,
+                          author: str = "", note: str = "",
+                          parent: str | None = None):
+    """Commit a staged version to ``call['ledger']`` with explicit parent."""
+    ledger = call.get("ledger")
+    if ledger is None:
+        return None
+    if parent is None:
+        base_versions = call.get("base_versions")
+        if isinstance(base_versions, Mapping):
+            parent = base_versions.get(declaration.object_id)
+        if parent is None:
+            latest = ledger.latest(declaration.object_id)
+            parent = latest.version_id if latest is not None else None
+    return ledger.commit_boundary(
+        declaration, root, produced_by=str(call.get("step") or ""),
+        author=author, note=note, parent=parent)
 
 
 def last_reply(model) -> dict | None:
@@ -314,7 +342,11 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
     workspace-relative name to hand to ``evaluate``.
     """
     workspace = Path(call["workspace"])
+    branch = call.get("branch")
+    if branch is not None and not isinstance(branch, bool):
+        name = f"branch-{int(branch)}/{name}"
     staged = workspace / name
+    staged.parent.mkdir(parents=True, exist_ok=True)
     if staged.exists():
         shutil.rmtree(staged) if staged.is_dir() else staged.unlink()
     if source.is_dir():
@@ -332,6 +364,6 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
 
 
 __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
-           "declaration_of", "digest", "full_target_text", "last_reply", "mutable_part",
-           "part_path", "read_target", "remember_staged", "require_text",
-           "stage_candidate", "target_inside"]
+           "commit_staged_version", "declaration_of", "digest", "full_target_text",
+           "last_reply", "mutable_part", "part_path", "read_target", "remember_staged",
+           "require_text", "stage_candidate", "state_lock", "target_inside"]

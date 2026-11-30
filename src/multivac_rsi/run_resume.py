@@ -11,6 +11,7 @@ from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
 from multivac_rsi.runner.trace_evidence import _decode
 
 SCHEMA='multivac_rsi.run_resume.v2'
+CONFIGURED_LOOP_MODE='configured_loop'
 #: Session endings that were meant: the Agent's own, a stop policy's, the idle bound's
 #: (``plateau``), or the broker's reference-failure cap (``reference_failed_repeatedly``, whose count
 #: is in the saved state, so a continuation would only be refused again). A native continuation
@@ -20,9 +21,9 @@ DELIBERATE_ENDINGS = frozenset({'agent', 'attempts', 'wall_time', 'score', 'plat
 
 @dataclass(frozen=True)
 class RunResume:
-    checkpoint: Path
-    workspace: Path
-    runtime_source_root: Path
+    checkpoint: Path | None
+    workspace: Path | None
+    runtime_source_root: Path | None
     retry_preexecution: bool = False
     predecessor_episode: Path | None = None
     research_recovery: str = 'terminal'
@@ -34,11 +35,15 @@ class RunResume:
     @classmethod
     def load(cls,path):
         path=Path(path).resolve();raw=json.loads(path.read_text(encoding='utf-8'))
-        required={'schema_version','mode','checkpoint','workspace','runtime_source_root'}
-        if not isinstance(raw,dict) or not required<=set(raw) or set(raw)-required-{'retry_preexecution','predecessor_episode','research_recovery'}:
+        if not isinstance(raw,dict) or raw.get('schema_version')!=SCHEMA:
             raise ValueError('invalid run resume manifest')
-        if raw['schema_version']!=SCHEMA or raw['mode']!='native_checkpoint_new_worker':
+        mode=raw.get('mode')
+        if mode not in {'native_checkpoint_new_worker',CONFIGURED_LOOP_MODE}:
             raise ValueError('resume must explicitly select native checkpoint with a recreated worker')
+        optional={'checkpoint','workspace','runtime_source_root','retry_preexecution','predecessor_episode','research_recovery'}
+        required={'schema_version','mode'} if mode==CONFIGURED_LOOP_MODE else {'schema_version','mode','checkpoint','workspace','runtime_source_root'}
+        if not required<=set(raw) or set(raw)-required-optional:
+            raise ValueError('invalid run resume manifest')
         def resolve(key):
             value=raw[key]
             if not isinstance(value,str) or not value.strip():raise ValueError('resume paths are required')
@@ -50,8 +55,10 @@ class RunResume:
         retry=raw.get('retry_preexecution',False)
         if type(retry) is not bool:raise ValueError('retry_preexecution must be boolean')
         predecessor=resolve('predecessor_episode') if 'predecessor_episode' in raw else None
-        return cls(resolve('checkpoint'),resolve('workspace'),resolve('runtime_source_root'),retry,predecessor,
-            raw.get('research_recovery','terminal'))
+        ckpt=resolve('checkpoint') if raw.get('checkpoint') is not None else None
+        ws=resolve('workspace') if raw.get('workspace') is not None else None
+        rt=resolve('runtime_source_root') if raw.get('runtime_source_root') is not None else None
+        return cls(ckpt,ws,rt,retry,predecessor,raw.get('research_recovery','terminal'))
 
     @staticmethod
     def _records(path, verified, max_bytes):
@@ -149,13 +156,53 @@ class RunResume:
             'successor_archive_sha256':verified['archive_sha256']}
 
     def validate(self,config):
-        if self.checkpoint.is_symlink() or self.runtime_source_root.is_symlink():raise ValueError('resume input cannot be a symlink')
-        if config.transport!='compute_worker':raise ValueError('checkpoint continuation currently requires compute_worker')
+        if (self.checkpoint is not None and self.checkpoint.is_symlink()) or (
+                self.runtime_source_root is not None and self.runtime_source_root.is_symlink()):
+            raise ValueError('resume input cannot be a symlink')
         if (config.run_dir/'control/storage_release.json').exists():
             raise ValueError('run storage was released; it can no longer be resumed')
         saved=config.run_dir/'control/run_config.json'
         if saved.is_symlink() or not saved.is_file() or json.loads(saved.read_text(encoding='utf-8'))!=config.to_dict():
             raise ValueError('resume configuration differs from the frozen run')
+        loop_structure=config.loop_structure()
+        mixed_mode=config.loop_hosts_agent_positions()
+        pure_configured=(not loop_structure.is_agent_driven) and (not mixed_mode)
+        terminal=config.run_dir/'agent_process/report.json'
+        if pure_configured and not terminal.is_file():
+            loop_dir=config.run_dir/'loop'
+            ckpt_file=loop_dir/'checkpoint.json'
+            summary_file=loop_dir/'summary.json'
+            if not (ckpt_file.is_file() or summary_file.is_file()):
+                raise ValueError(
+                    'a run with a configured loop structure without loop/checkpoint.json or '
+                    'loop/summary.json is not resumable; start a new run')
+            workspace_binding=None
+            if self.workspace is not None:
+                if self.workspace.is_symlink() or not self.workspace.is_dir() or self.workspace.resolve().parent!=config.run_dir.resolve():
+                    raise ValueError('retained workspace must be a direct run child')
+                marker=config.run_dir/'rsi_mount.json'
+                if marker.is_file():
+                    expected=json.loads(marker.read_text(encoding='utf-8')).get('host_root')
+                else:
+                    ready_path=config.run_dir/'control/agent_lease_ready.json'
+                    expected=json.loads(ready_path.read_text(encoding='utf-8')).get('workspace',{}).get('host_root') if ready_path.is_file() else None
+                if expected is not None and (not isinstance(expected,str) or Path(expected).resolve()!=self.workspace.resolve()):
+                    raise ValueError('retained workspace differs from recorded execution binding')
+                workspace_binding={'source':'recorded_execution_binding','host_root':str(self.workspace.resolve())}
+            launcher=config.run_dir/'launcher_receipt.json'
+            if launcher.is_file():
+                pid=json.loads(launcher.read_text()).get('controller_pid')
+                if type(pid) is not int or pid<=0:raise ValueError('invalid predecessor controller identity')
+                proc=Path('/proc')/str(pid)/'cmdline'
+                if proc.is_file() and str(config.run_dir).encode() in proc.read_bytes():
+                    raise ValueError('predecessor controller is still active')
+            target=ckpt_file if ckpt_file.is_file() else summary_file
+            loop_sha=hashlib.sha256(target.read_bytes()).hexdigest()
+            return {'mode':CONFIGURED_LOOP_MODE,'worker_continuation':False,
+                    'loop_checkpoint_sha256':loop_sha,'workspace_binding':workspace_binding}
+        if self.checkpoint is None or self.workspace is None or self.runtime_source_root is None:
+            raise ValueError('resume paths are required')
+        if config.transport!='compute_worker':raise ValueError('checkpoint continuation currently requires compute_worker')
         spec=AgentProcessSpec.from_mapping(dict(config.agent))
         if spec.harness!='dsh':raise ValueError('this native checkpoint format requires its DSH adapter')
         verified=validate_native_checkpoint(self.checkpoint,session_id=spec.session_id,max_bytes=spec.evidence.max_bytes)
@@ -209,6 +256,26 @@ class RunResume:
             'workspace_binding':workspace_binding or {'source':'recorded_execution_binding','host_root':str(self.workspace.resolve()),'native_workdir':verified['cwd']}}
 
     def claim(self,config,verified):
+        if verified.get('worker_continuation') is False:
+            loop_sha=verified['loop_checkpoint_sha256']
+            folder=config.run_dir/'control/resumes'/loop_sha
+            folder.parent.mkdir(parents=True,exist_ok=True)
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                if not self.retry_preexecution:
+                    raise ValueError('this loop checkpoint has already been claimed for resume') from None
+                retries=sorted(path for path in folder.glob('retry-[0-9][0-9][0-9][0-9]') if path.is_dir())
+                folder=folder/('retry-'+str(len(retries)+1).zfill(4))
+                folder.mkdir(mode=0o700)
+            document={'schema_version':SCHEMA,'mode':CONFIGURED_LOOP_MODE,
+                'loop_checkpoint_sha256':loop_sha,'research_recovery':self.research_recovery}
+            if self.workspace is not None:
+                document['workspace']=str(self.workspace)
+            if verified.get('workspace_binding') is not None:
+                document['workspace_binding']=verified['workspace_binding']
+            (folder/'request.json').write_text(json.dumps(document,indent=2)+'\n',encoding='utf-8')
+            return folder
         folder=config.run_dir/'control/resumes'/verified['checkpoint_sha256']
         folder.parent.mkdir(parents=True,exist_ok=True)
         try:

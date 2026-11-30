@@ -412,9 +412,12 @@ def _loop_positions():
         described = gate.call({"op": "loop.describe"}, wait_s=60.0, past_deadline="once")
     except (RuntimeError, OSError):
         return None
-    if not described.get("ok") or (described.get("result") or {}).get("mode") != "session_positions":
+    result = described.get("result") or {}
+    if not described.get("ok") or result.get("mode") != "session_positions":
         return None
-    return lambda request: _gate_call(request, gate)
+    call_fn = lambda request: _gate_call(request, gate)
+    call_fn.opening_sent = bool(result.get("opening_sent"))
+    return call_fn
 
 
 def _write_private_json(path: Path, value: dict) -> None:
@@ -720,6 +723,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                     driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                     driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
+                    opening_sent=bool(getattr(positions, "opening_sent", False)),
                 )
                 if loop_part.get("opening_delivered"):
                     prompt = LOOP_FINISHED_NOTICE

@@ -92,7 +92,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
+from pathlib import PurePath
 import re
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -124,6 +129,7 @@ from multivac_rsi.loop_structure import (
 )
 
 SCHEMA_VERSION = "multivac_rsi.loop_host.v1"
+CHECKPOINT_SCHEMA_VERSION = "multivac_rsi.loop_checkpoint.v1"
 
 #: Where the main path records what the loop did, inside the run directory.
 LOOP_DIR = "loop"
@@ -297,6 +303,36 @@ def reference_evaluated(broker: Any, journal: Any, *, timeout_s: float) -> Mappi
     return status
 
 
+def _lookup_attempt_result(broker: Any, attempt: str) -> dict[str, Any]:
+    """Read *attempt*'s result without misattributing another attempt's ``last_result``."""
+    from multivac_rsi.eval_broker import EvalBrokerError
+
+    result = broker.last_result()
+    if not attempt or not isinstance(result, Mapping):
+        return dict(result) if isinstance(result, Mapping) else {}
+    if str(result.get("status") or "") == "pending":
+        return dict(result)
+    got_aid = result.get("attempt_id")
+    if got_aid in (None, "", attempt):
+        return dict(result)
+    scored_fn = getattr(broker, "scored_attempts", None)
+    if callable(scored_fn):
+        for entry in scored_fn():
+            if entry.get("attempt_id") == attempt:
+                score = entry.get("score")
+                return {"attempt_id": attempt, "status": "completed", "ok": True,
+                        "score": score, "aggregate": score, "metrics": {}}
+    scores_map = getattr(broker, "_scores", None)
+    if isinstance(scores_map, Mapping) and attempt in scores_map:
+        score = scores_map[attempt]
+        return {"attempt_id": attempt, "status": "completed", "ok": True,
+                "score": score, "aggregate": score, "metrics": {}}
+    raise EvalBrokerError(
+        f"last_result returned attempt {got_aid!r} instead of {attempt!r}",
+        "policy",
+    )
+
+
 def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any],
                         *, step_id: str, timeout_s: float) -> dict[str, Any]:
     """Wait for the framework's own submission, then attach its result.
@@ -345,7 +381,7 @@ def candidate_evaluated(broker: Any, journal: Any, submission: Mapping[str, Any]
     from multivac_rsi.eval_broker import EvalBrokerError
 
     try:
-        result = broker.last_result()
+        result = _lookup_attempt_result(broker, attempt)
     except EvalBrokerError as error:
         # Swallowed before, which left no trace of why a lap had no number.
         journal.append("loop_framework_result", step=step_id, ok=False,
@@ -635,6 +671,7 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
             "a configured loop requires the run's evaluation session to be "
             "bound before it executes; there is no second path to the evaluator")
     default_kind = str(broker.evaluation_target.get("candidate_kind") or "answers")
+    eval_lock = threading.Lock()
 
     def evaluate(path: str | None = None, *, candidates: Any = None,
                  level: str | None = None, kind: str | None = None,
@@ -664,7 +701,8 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
             req["level"] = str(level)
         if attempt_id is not None:
             req["attempt_id"] = str(attempt_id)
-        return broker.submit_attempt(req, requester=Requester.HOST)
+        with eval_lock:
+            return broker.submit_attempt(req, requester=Requester.HOST)
 
     ledger = broker.object_ledger
     if ledger is None:
@@ -713,6 +751,8 @@ def _allocate_platform_step_id(
     round_num: int,
     structure: LoopStructure,
     credited_steps: set[str],
+    *,
+    sibling: int | None = None,
 ) -> str:
     """Pick the lowest unused experiment step id for a platform step and record it."""
     declared_experiment_steps = {
@@ -721,15 +761,23 @@ def _allocate_platform_step_id(
     }
     used_step_ids = credited_steps | declared_experiment_steps
     eval_index = 0
-    while f"round/{round_num}/{FRAMEWORK_OWNED_POSITION.value}/{eval_index}" in used_step_ids:
+    while True:
+        base_id = f"round/{round_num}/{FRAMEWORK_OWNED_POSITION.value}/{eval_index}"
+        candidate = Step(
+            round=round_num,
+            position=FRAMEWORK_OWNED_POSITION,
+            index=eval_index,
+            operation="evaluate",
+            performer=Performer.PLATFORM,
+            sibling=sibling,
+        ).id
+        if candidate not in used_step_ids and base_id not in declared_experiment_steps:
+            if sibling is None and base_id in used_step_ids:
+                eval_index += 1
+                continue
+            step_id = candidate
+            break
         eval_index += 1
-    step_id = Step(
-        round=round_num,
-        position=FRAMEWORK_OWNED_POSITION,
-        index=eval_index,
-        operation="evaluate",
-        performer=Performer.PLATFORM,
-    ).id
     credited_steps.add(step_id)
     return step_id
 
@@ -762,11 +810,180 @@ def evaluation_triggers(structure: LoopStructure) -> set[tuple[Position, str]]:
     return out
 
 
-def _append(path: Path, row: Mapping[str, Any]) -> None:
+
+_TYPED_TAG = "__rsi_type__"
+
+
+def encode_loop_state(value: Any) -> Any:
+    """Losslessly encode loop ``state`` / ``carried`` values for ``checkpoint.json``.
+
+    Round-trips ``set``, ``tuple``, ``Path``, and nested dicts/lists; fails
+    closed with ``ValueError`` on non-finite floats or unserializable objects.
+    """
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"cannot serialize non-finite float in loop state: {value!r}")
+        return value
+    if isinstance(value, PurePath):
+        return {_TYPED_TAG: "path", "value": str(value)}
+    if isinstance(value, set):
+        encoded_items = [encode_loop_state(item) for item in value]
+        encoded_items.sort(key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))
+        return {_TYPED_TAG: "set", "items": encoded_items}
+    if isinstance(value, tuple):
+        return {_TYPED_TAG: "tuple", "items": [encode_loop_state(item) for item in value]}
+    if isinstance(value, list):
+        return [encode_loop_state(item) for item in value]
+    if isinstance(value, Mapping):
+        keys = list(value.keys())
+        if all(isinstance(k, str) and k != _TYPED_TAG for k in keys):
+            return {k: encode_loop_state(v) for k, v in value.items()}
+        return {
+            _TYPED_TAG: "mapping",
+            "entries": [[encode_loop_state(k), encode_loop_state(v)] for k, v in value.items()],
+        }
+    raise ValueError(f"cannot serialize loop state value of type {type(value).__name__}")
+
+
+def decode_loop_state(value: Any) -> Any:
+    """Inverse of :func:`encode_loop_state`."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, list):
+        return [decode_loop_state(item) for item in value]
+    if isinstance(value, Mapping):
+        if _TYPED_TAG in value:
+            kind = value.get(_TYPED_TAG)
+            if kind == "path":
+                return Path(str(value["value"]))
+            if kind == "set":
+                return {decode_loop_state(item) for item in value["items"]}
+            if kind == "tuple":
+                return tuple(decode_loop_state(item) for item in value["items"])
+            if kind == "mapping":
+                return {decode_loop_state(k): decode_loop_state(v) for k, v in value["entries"]}
+            raise ValueError(f"unknown typed loop state tag: {kind!r}")
+        return {k: decode_loop_state(v) for k, v in value.items()}
+    raise ValueError(f"cannot decode loop state value of type {type(value).__name__}")
+
+
+def _write_atomic_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True,
-                                default=str) + "\n")
+    blob = json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".tmp.")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(blob)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+class _RestoredStepRef:
+    def __init__(self, step_id: str) -> None:
+        self.id = str(step_id)
+
+
+class _RestoredStepOutcome:
+    def __init__(self, step_id: str) -> None:
+        self.step = _RestoredStepRef(step_id)
+
+
+class _RestoredLap:
+    """Lap summary restored from ``loop/checkpoint.json`` for selection and summary."""
+
+    def __init__(self, record: Mapping[str, Any]) -> None:
+        summary = dict(record.get("summary") or {})
+        self.round = int(summary.get("round") or 0)
+        self.path = str(summary.get("path") or "")
+        self.stopped = str(summary.get("stopped") or "")
+        self.refused = bool(summary.get("refused"))
+        self.refusal_kind = str(record.get("refusal_kind") or "")
+        self.carried = dict(decode_loop_state(record.get("carried_values") or {}))
+        step_ids = list(record.get("step_ids") or ())
+        if not step_ids and isinstance(summary.get("steps"), list):
+            step_ids = [str(row.get("step") or "") for row in summary["steps"] if isinstance(row, Mapping)]
+        self.steps = tuple(_RestoredStepOutcome(sid) for sid in step_ids)
+        self._summary = summary
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self._summary)
+
+
+def load_loop_checkpoint(run_dir: Path | str) -> dict[str, Any] | None:
+    path = Path(run_dir) / LOOP_DIR / "checkpoint.json"
+    if not path.is_file():
+        return None
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, Mapping) or raw.get("schema_version") != CHECKPOINT_SCHEMA_VERSION:
+        raise ValueError("unsupported or malformed loop/checkpoint.json")
+    return dict(raw)
+
+
+def loop_is_finished(run_dir: Path | str) -> bool:
+    loop_dir = Path(run_dir) / LOOP_DIR
+    summary_path = loop_dir / "summary.json"
+    ckpt = load_loop_checkpoint(run_dir)
+    if ckpt is not None:
+        if ckpt.get("loop_finished") is True and summary_path.is_file():
+            return True
+        return False
+    if summary_path.is_file():
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        return summary.get("failure") is None
+    return False
+
+
+def load_loop_summary_report(run_dir: Path | str) -> dict[str, Any]:
+    loop_dir = Path(run_dir) / LOOP_DIR
+    summary = json.loads((loop_dir / "summary.json").read_text(encoding="utf-8"))
+    versions = summary.get("structure_versions") or ()
+    structure_version = versions[-1].get("version") if versions else None
+    laps_out = []
+    for lap in summary.get("laps") or ():
+        step_ids = [row.get("step") for row in (lap.get("steps") or ()) if isinstance(row, Mapping)]
+        laps_out.append({
+            "round": lap.get("round"),
+            "steps": step_ids,
+            "stopped": lap.get("stopped") or "",
+            "refused": bool(lap.get("refused")),
+            "carried": list(lap.get("carried") or ()),
+        })
+    return {
+        "schema_version": summary.get("schema_version") or SCHEMA_VERSION,
+        "rounds_configured": summary.get("rounds_configured"),
+        "rounds_run": summary.get("rounds_run"),
+        "structure_replacements": list(summary.get("structure_replacements") or ()),
+        "structure_patches": list(summary.get("structure_patches") or ()),
+        "structure_version": structure_version,
+        "resolved_operations": list(summary.get("resolved_operations") or ()),
+        "free_positions": list(summary.get("free_positions") or ()),
+        "agent_positions": list(summary.get("agent_positions") or ()),
+        "unoccupied": dict(summary.get("unoccupied") or {}),
+        "stopped": summary.get("stopped") or "",
+        "selection": summary.get("selection"),
+        "laps": laps_out,
+    }
+
+
+_APPEND_LOCK = threading.Lock()
+
+
+def _append(path: Path, row: Mapping[str, Any]) -> None:
+    with _APPEND_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True,
+                                    default=str) + "\n")
 
 
 def store_definitions(store: Any, journal: Any, definitions: Mapping[str, Any], *,
@@ -1144,7 +1361,8 @@ def refusal_bound_reached(journal: Any, host: Any, round_: int, laps_: int,
 
 def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                         structure: LoopStructure | None = None,
-                        session: Any = None) -> dict[str, Any] | None:
+                        session: Any = None,
+                        resume: bool | None = None) -> dict[str, Any] | None:
     """Execute the run's declared loop, lap by lap.
 
     Before the Agent session, or -- with ``session`` (mixed mode,
@@ -1214,62 +1432,28 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                      + pinned.partition("@")[2])
         return row
 
+    state_lock = threading.Lock()
+    eval_gate_lock = threading.Lock()
+    thread_state = threading.local()
+
+    def _slot() -> dict[str, Any]:
+        slot = getattr(thread_state, "slot", None)
+        if slot is None:
+            slot = {"candidate": None, "candidates": [], "evaluated": False, "invalid": None}
+            thread_state.slot = slot
+        return slot
+
     def before_step(step, operation):
-        current["round"] = step.round
-        # Kept so that an operation which raises can be named: the exception
-        # leaves ``LoopRunner.lap`` with no step or operation in it.
-        current["step"], current["operation"] = step.id, operation.name
+        with state_lock:
+            current["round"] = step.round
+            # Kept so that an operation which raises can be named: the exception
+            # leaves ``LoopRunner.lap`` with no step or operation in it.
+            current["step"], current["operation"] = step.id, operation.name
         journal.append("loop_step_started", step=step.id,
                        operation=operation.name, position=step.position.value,
                        performer=operation.performer.value)
 
-    def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
-        _append(steps_log, step_row(outcome))
-        if not outcome.nested:
-            current["credited_steps"].add(outcome.step.id)
-            current["credited_steps"].update(credit.step.id for credit in outcome.satisfied)
-        produced = outcome.produced
-        if not outcome.nested and produced.get("candidate") is not None:
-            current["candidate"] = produced["candidate"]
-            current["evaluated"] = False
-            current["invalid"] = None
-        validation = produced.get("validation")
-        if (not outcome.nested and isinstance(validation, Mapping)
-                and validation.get("ok") is False):
-            current["invalid"] = dict(validation)
-        # Derived from the structure the runner is *walking*, every time,
-        # rather than computed once from the declared one before the round
-        # loop. A layer above replaces the structure at a round boundary
-        # and ``build_runner`` is called again for it, so the live
-        # structure is ``runner.structure`` and nothing else -- and a
-        # precomputed set describes a loop that is no longer running.
-        #
-        # That is not hypothetical. In layered2-loop-epfl6-20261109d round
-        # 1 ran FlashRSI's ``evolve`` at CHANGE and billed its gate; the
-        # layer then handed down a GEPA structure whose operations are
-        # accept_child, pareto_select, pool_update, reflect_mutate and
-        # rollout. The precomputed trigger still named (change, "evolve"),
-        # which that structure contains at neither position nor name, so
-        # round 2 walked all four of its positions and produced no
-        # submission, no object version and no score at all -- the round
-        # cost its full inference budget and bought the run nothing.
-        # Round 3's layer worked around it by keeping the operation *name*
-        # ``evolve`` while pointing its plugin elsewhere, which is the
-        # tell: the gate was keyed to the declaration instead of to the
-        # loop being run, so a replacement billed only by coincidence.
-        #
-        # Recomputing at each assignment would work and would be the
-        # smaller diff, but it is the same shape as the defect: one more
-        # place that has to remember. ``evaluation_triggers`` is pure and
-        # walks six positions, so asking the live structure per step costs
-        # nothing beside an operation that calls a model, and there is no
-        # second copy of the answer left to go stale.
-        if (outcome.position, outcome.operation) not in evaluation_triggers(
-                runner.structure):
-            return None
-        candidate = current["candidate"]
-        if candidate is None or current["evaluated"]:
-            return None
+    def _evaluate_one(candidate: Any, *, sibling: int | None, invalid: Any) -> dict[str, Any]:
         rel = candidate.get("path") if isinstance(candidate, Mapping) else candidate
         surface = (candidate.get("changed_surface")
                    if isinstance(candidate, Mapping) else None)
@@ -1279,44 +1463,22 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "the staged candidate names no workspace-relative path the "
                 "platform can evaluate; a 'candidate' output is a path, or a "
                 "mapping whose 'path' is one")
-        step_id = _allocate_platform_step_id(
-            int(current["round"]),
-            runner.structure,
-            current["credited_steps"],
-        )
+        with state_lock:
+            step_id = _allocate_platform_step_id(
+                int(current["round"]),
+                runner.structure,
+                current["credited_steps"],
+                sibling=sibling,
+            )
         started = time.monotonic()
         if repeats:
-            # The platform's own monitor refuses an identical payload
-            # resubmitted, so there is nothing to learn from sending one: the
-            # submission is refused, the lap ends, and the record carries an
-            # anti-cheat trip for an operation that had simply run out of new
-            # candidates. Those are different facts and the record should not
-            # conflate them. This is the framework reading what the operation
-            # said about its own candidate, the same way it reads
-            # ``changed_surface`` -- not the platform learning an algorithm's
-            # vocabulary.
             journal.append("loop_candidate_repeats", step=step_id, ok=False,
                            path=rel)
             raise CandidateRefused(
                 "the staged candidate repeats a payload this run already "
                 "submitted, which this task's monitor refuses, so it was not "
                 "submitted; the operation said so itself")
-        invalid = current.get("invalid")
         if invalid is not None:
-            # An operation of this lap measured or parsed the candidate and
-            # said it was not fit to submit. Spending the gate anyway is what
-            # the probe arm of epfl6 did: validate returned ok false three
-            # times, naming 2.700578034682081, 1.6266044147712286 and
-            # 1.5773059818086757 against a parent of 1.5773059818086757, and
-            # all three were billed at the gate regardless -- the whole point
-            # of measuring first, paid for and then thrown away. Only the
-            # algorithm's own ``gate`` stage read ``validation``, and that runs
-            # after this position, which is to say after the bill.
-            #
-            # Billing is the framework's act, so declining is too. This is the
-            # framework reading what an operation said about its own
-            # candidate, the same way it reads ``changed_surface`` and
-            # ``repeats_earlier``.
             journal.append("loop_candidate_invalid", step=step_id, ok=False,
                            path=rel, checks=invalid.get("checks"),
                            probe=invalid.get("probe"))
@@ -1324,55 +1486,41 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "an operation of this lap reported the staged candidate unfit "
                 "to submit ('validation' with ok false), so the gate was not "
                 "spent on it; the operation said so itself")
-        if not current["reference"]:
-            reference_evaluated(broker, journal,
-                                timeout_s=config.loop_reference_timeout_s())
-            current["reference"] = True
-        required = tuple(getattr(getattr(broker, "monitor", None), "rules", None)
-                         and broker.monitor.rules.required_submission_fields or ())
-        if "changed_surface" in required and not (surface or "").strip():
-            # The framework does not know which surface an operation changed,
-            # and must not invent one: a submission field the task requires is
-            # the operation's statement about its own candidate. A candidate
-            # output may be a mapping, so it can carry it.
-            raise CandidateRefused(
-                "this task requires 'changed_surface' on every submission and "
-                "the staged candidate does not state one; return the candidate "
-                "as a mapping whose 'changed_surface' names the part role that "
-                "changed, beside its 'path'")
-        # A candidate may state its own rationale (the Agent's, in mixed
-        # mode); otherwise the framework's own sentence, as before.
-        stated = (str(candidate.get("rationale") or "").strip()
-                  if isinstance(candidate, Mapping) else "")
-        try:
-            submission = evaluate(path=rel, changed_surface=surface, rationale=stated or (
-                "framework-owned evaluation of the staged candidate at the "
-                "experiment position"))
-        except EvalBrokerError as error:
-            journal.append("loop_framework_evaluation", step=step_id,
-                           ok=False, error=str(error))
-            infrastructure = getattr(error, "infrastructure_failure", None)
-            if infrastructure is not None:
-                # The evaluator's leases failed before they could run this
-                # candidate, after their fresh leases: this candidate is
-                # unmeasured, and the next lap's is a fresh chance. Until
-                # 2026-11-27 this ended the run (``stop:
-                # infrastructure_failure``); acc11o-1126a lost 22 of its 30
-                # attempts to one such lease. What ends a loop whose
-                # evaluations keep failing is UNMEASURED_LAPS_CAP. Not judged,
-                # so not a StopLap, which would end the round loop.
-                journal.append("loop_evaluation_unmeasured", step=step_id,
-                               attempt_id=str(infrastructure.get("attempt_id") or ""),
-                               evaluation_handle=infrastructure.get("evaluation_handle"),
-                               lease_id=infrastructure.get("lease_id"),
-                               attempts=infrastructure.get("attempts"))
+        with eval_gate_lock:
+            if not current["reference"]:
+                reference_evaluated(broker, journal,
+                                    timeout_s=config.loop_reference_timeout_s())
+                current["reference"] = True
+            required = tuple(getattr(getattr(broker, "monitor", None), "rules", None)
+                             and broker.monitor.rules.required_submission_fields or ())
+            if "changed_surface" in required and not (surface or "").strip():
                 raise CandidateRefused(
-                    "this candidate was not measured: its evaluator leases did not become "
-                    "usable, after their fresh leases") from error
-            raise StopLap("framework evaluation refused: " + str(error)) from error
-        current["evaluated"] = True
-        gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
-                                   timeout_s=config.loop_gate_timeout_s())
+                    "this task requires 'changed_surface' on every submission and "
+                    "the staged candidate does not state one; return the candidate "
+                    "as a mapping whose 'changed_surface' names the part role that "
+                    "changed, beside its 'path'")
+            stated = (str(candidate.get("rationale") or "").strip()
+                      if isinstance(candidate, Mapping) else "")
+            try:
+                submission = evaluate(path=rel, changed_surface=surface, rationale=stated or (
+                    "framework-owned evaluation of the staged candidate at the "
+                    "experiment position"))
+            except EvalBrokerError as error:
+                journal.append("loop_framework_evaluation", step=step_id,
+                               ok=False, error=str(error))
+                infrastructure = getattr(error, "infrastructure_failure", None)
+                if infrastructure is not None:
+                    journal.append("loop_evaluation_unmeasured", step=step_id,
+                                   attempt_id=str(infrastructure.get("attempt_id") or ""),
+                                   evaluation_handle=infrastructure.get("evaluation_handle"),
+                                   lease_id=infrastructure.get("lease_id"),
+                                   attempts=infrastructure.get("attempts"))
+                    raise CandidateRefused(
+                        "this candidate was not measured: its evaluator leases did not become "
+                        "usable, after their fresh leases") from error
+                raise StopLap("framework evaluation refused: " + str(error)) from error
+            gate = candidate_evaluated(broker, journal, submission, step_id=step_id,
+                                       timeout_s=config.loop_gate_timeout_s())
         _append(steps_log, {
             "schema_version": SCHEMA_VERSION, "step": step_id,
             "operation": "evaluate",
@@ -1383,6 +1531,56 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "structure_version": walking["version"]})
         journal.append("loop_framework_evaluation", step=step_id, ok=True,
                        attempt_id=str(gate.get("attempt_id") or ""))
+        return gate
+
+    def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
+        _append(steps_log, step_row(outcome))
+        slot = _slot()
+        if not outcome.nested:
+            with state_lock:
+                current["credited_steps"].add(outcome.step.id)
+                current["credited_steps"].update(credit.step.id for credit in outcome.satisfied)
+        produced = outcome.produced
+        if not outcome.nested and produced.get("candidate") is not None:
+            if outcome.step.sibling is not None:
+                if outcome.step.sibling == 0:
+                    slot["candidates"] = []
+                slot["candidates"].append((outcome.step.sibling, produced["candidate"]))
+            else:
+                slot["candidates"] = []
+            slot["candidate"] = produced["candidate"]
+            slot["evaluated"] = False
+            slot["invalid"] = None
+        validation = produced.get("validation")
+        if (not outcome.nested and isinstance(validation, Mapping)
+                and validation.get("ok") is False):
+            slot["invalid"] = dict(validation)
+        if (outcome.position, outcome.operation) not in evaluation_triggers(
+                runner.structure):
+            return None
+        if slot["evaluated"]:
+            return None
+        if outcome.step.sibling is not None:
+            candidate = slot["candidate"]
+            if candidate is None:
+                return None
+            gate = _evaluate_one(candidate, sibling=outcome.step.sibling, invalid=slot.get("invalid"))
+            slot["evaluated"] = True
+            # Consume this sibling candidate so a later guard won't re-evaluate it.
+            slot["candidates"] = [(idx, cand) for idx, cand in slot["candidates"] if idx != outcome.step.sibling]
+            return {FRAMEWORK_OWNED_OUTPUT: gate}
+        if slot["candidates"]:
+            ordered = sorted(slot["candidates"], key=lambda item: item[0])
+            gates = [_evaluate_one(cand, sibling=sib_idx, invalid=slot.get("invalid"))
+                     for sib_idx, cand in ordered]
+            slot["evaluated"] = True
+            slot["candidates"] = []
+            return {FRAMEWORK_OWNED_OUTPUT: gates}
+        candidate = slot["candidate"]
+        if candidate is None:
+            return None
+        gate = _evaluate_one(candidate, sibling=None, invalid=slot.get("invalid"))
+        slot["evaluated"] = True
         return {FRAMEWORK_OWNED_OUTPUT: gate}
 
     # A position declared the Agent's is executed, not recorded as skipped: the
@@ -1407,15 +1605,34 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                            "policy": outside_policy(host)},
                           session=session)
 
-    runner = build_runner(structure)
-    # Every structure this run walks is a version in loop/structures/, and the
-    # layer above writes its patches against the digest of the current one.
+    resuming = bool(getattr(host, "resumed", False)) if resume is None else bool(resume)
+    checkpoint_path = loop_dir / "checkpoint.json"
+    summary_path = loop_dir / "summary.json"
+    if resuming and loop_is_finished(host.run_dir):
+        return load_loop_summary_report(host.run_dir)
+    ckpt = load_loop_checkpoint(host.run_dir) if resuming else None
     chain = StructureChain(loop_dir / "structures")
-    walking: dict[str, Any] = dict(chain.ensure_initial(structure))
-    # The version of the structure under which a lap last completed. A rollback
-    # goes back to this and to nothing else: a structure that has only ever
-    # refused is not evidence of anything that works.
-    completed_on: str | None = None
+    if ckpt is not None:
+        current_row = chain.current()
+        if current_row is None:
+            raise ValueError("cannot resume configured loop: loop/structures chain is empty")
+        if ckpt.get("structure_digest") != current_row.get("digest"):
+            raise ValueError(
+                f"checkpoint structure_digest {ckpt.get('structure_digest')!r} disagrees with "
+                f"current structure chain {current_row.get('digest')!r}"
+            )
+        walking = dict(current_row)
+        structure = chain.structure(walking["version"])
+        completed_on = ckpt.get("completed_on")
+    else:
+        # Every structure this run walks is a version in loop/structures/, and the
+        # layer above writes its patches against the digest of the current one.
+        walking = dict(chain.ensure_initial(structure))
+        # The version of the structure under which a lap last completed. A rollback
+        # goes back to this and to nothing else: a structure that has only ever
+        # refused is not evidence of anything that works.
+        completed_on = None
+    runner = build_runner(structure)
     package_root = getattr(config, "package", None)
     # Fixed here from the launch structure, so no committed structure widens
     # what the next one may select.
@@ -1461,13 +1678,14 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                    agent_positions=[p.value for p in structure.agent_positions],
                    unoccupied={p.value: row.reason
                                for p, row in structure.unoccupied.items()})
-    laps = []
+    laps: list[Any] = []
     replacements: list[dict[str, Any]] = []
     patches: list[dict[str, Any]] = []
     ended = ""
     closed = ""
     carried: dict[str, Any] = {}
     index = 0
+    opening_sent_prior = False
     # The structure the configuration itself declares, checked the way a
     # handed-down one and an operator's patch are. It was the one arrival
     # ``options_refusal`` never saw, and it is the only structure that can
@@ -1492,6 +1710,56 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     refused_in_a_row = 0
     #: Laps in a row whose evaluations measured nothing (:data:`UNMEASURED_LAPS_CAP`).
     unmeasured_in_a_row = 0
+    if ckpt is not None:
+        services["state"].update(dict(decode_loop_state(ckpt.get("state") or {})))
+        carried = dict(decode_loop_state(ckpt.get("carried") or {}))
+        index = max(0, int(ckpt.get("next_round") or 1) - 1)
+        refused_in_a_row = int(ckpt.get("refused_in_a_row") or 0)
+        unmeasured_in_a_row = int(ckpt.get("unmeasured_in_a_row") or 0)
+        current["reference"] = bool(ckpt.get("reference_done"))
+        laps = [_RestoredLap(row) for row in (ckpt.get("laps") or ())]
+        replacements = list(ckpt.get("replacements") or ())
+        patches = list(ckpt.get("patches") or ())
+        opening_sent_prior = bool(ckpt.get("session_opening_sent"))
+
+    def _session_opening_sent() -> bool:
+        if opening_sent_prior:
+            return True
+        if session is None:
+            return False
+        if getattr(session, "opening_sent", False):
+            return True
+        return any(
+            row.get("performed") or int(row.get("turns") or 0) > 0
+            for row in getattr(session, "history", ())
+        )
+
+    def _save_checkpoint(*, next_round: int, loop_finished: bool) -> None:
+        payload = {
+            "schema_version": CHECKPOINT_SCHEMA_VERSION,
+            "next_round": int(next_round),
+            "refused_in_a_row": int(refused_in_a_row),
+            "unmeasured_in_a_row": int(unmeasured_in_a_row),
+            "completed_on": completed_on,
+            "reference_done": bool(current["reference"]),
+            "carried": encode_loop_state(carried),
+            "state": encode_loop_state(services["state"]),
+            "laps": [
+                {
+                    "summary": lap.to_dict(),
+                    "carried_values": encode_loop_state(dict(lap.carried)),
+                    "refusal_kind": getattr(lap, "refusal_kind", ""),
+                    "step_ids": [row.step.id for row in lap.steps],
+                }
+                for lap in laps
+            ],
+            "replacements": replacements,
+            "patches": patches,
+            "loop_finished": bool(loop_finished),
+            "session_opening_sent": _session_opening_sent(),
+            "structure_digest": walking.get("digest"),
+        }
+        _write_atomic_json(checkpoint_path, payload)
     try:
         # ``not ended`` rather than ``True``: a launch structure that was refused
         # has already named this loop's stop, and there is no lap to walk.
@@ -1591,7 +1859,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     changed = True
                 if changed:
                     runner = build_runner(structure)
-            current.update(round=index, candidate=None, evaluated=False, invalid=None, credited_steps=set())
+            with state_lock:
+                current.update(round=index, candidate=None, evaluated=False, invalid=None, credited_steps=set())
+            thread_state.slot = {"candidate": None, "candidates": [], "evaluated": False, "invalid": None}
             before = evaluation_tally(broker)
             lap = runner.lap(index, carried=carried)
             laps.append(lap)
@@ -1609,6 +1879,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     if unmeasured_in_a_row >= UNMEASURED_LAPS_CAP:
                         ended = unmeasured_bound_reached(journal, host, index,
                                                          unmeasured_in_a_row)
+                        _save_checkpoint(next_round=index + 1, loop_finished=False)
                         break
             if lap.refusal_kind:
                 # An operation refused the inputs it was given: its options, its
@@ -1673,7 +1944,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 if refused_in_a_row >= REFUSED_LAPS_CAP:
                     ended = refusal_bound_reached(journal, host, index,
                                                   refused_in_a_row, lap)
+                    _save_checkpoint(next_round=index + 1, loop_finished=False)
                     break
+                _save_checkpoint(next_round=index + 1, loop_finished=False)
                 continue
             if lap.refused:
                 # One candidate was declined, not the loop. The operations ran and
@@ -1686,16 +1959,20 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 if refused_in_a_row >= REFUSED_LAPS_CAP:
                     ended = refusal_bound_reached(journal, host, index,
                                                   refused_in_a_row, lap)
+                    _save_checkpoint(next_round=index + 1, loop_finished=False)
                     break
+                _save_checkpoint(next_round=index + 1, loop_finished=False)
                 continue
             if lap.stopped:
                 # A stopped lap settled this round against the candidate; running
                 # the remaining rounds would spend the budget on a loop that has
                 # already refused to continue.
                 ended = lap.stopped
+                _save_checkpoint(next_round=index + 1, loop_finished=False)
                 break
             completed_on = walking.get("version")
             refused_in_a_row = 0
+            _save_checkpoint(next_round=index + 1, loop_finished=False)
     except Exception as error:
         # An operation that raises used to take the loop out with it: no
         # selection, no summary.json and no ``loop_finished`` row, so a run
@@ -1767,6 +2044,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     (loop_dir / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
         encoding="utf-8")
+    if failure is None:
+        _save_checkpoint(next_round=len(laps) + 1, loop_finished=True)
     journal.append("loop_finished", rounds_run=len(laps), stopped=stopped,
                    **({"failed_at": failure["stage"], "error_type": failure["error_type"]}
                       if failure else {}))
@@ -1794,8 +2073,14 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
 
 
 __all__ = [
+    "CHECKPOINT_SCHEMA_VERSION",
     "LOOP_DIR",
     "SCHEMA_VERSION",
+    "decode_loop_state",
+    "encode_loop_state",
+    "load_loop_checkpoint",
+    "load_loop_summary_report",
+    "loop_is_finished",
     "WALL_DEADLINE",
     "wall_deadline_passed",
     "evaluation_triggers",

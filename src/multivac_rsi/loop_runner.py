@@ -96,8 +96,8 @@ What this runner still does not do
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
-
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -165,6 +165,40 @@ class ProcessCycle:
 
     def finish(self, record: Mapping[str, Any]) -> None:
         raise NotImplementedError
+
+
+class _BaseParentLedger:
+    """Proxy wrapping ``VersionLedger`` during ``fanout > 1`` so concurrent
+    siblings default ``parent`` to the pre-fanout version rather than chaining."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self._base_parents: dict[str, str] = {}
+        versions_fn = getattr(inner, "versions", None)
+        if callable(versions_fn):
+            for ver in versions_fn():
+                self._base_parents[ver.object_id] = ver.version_id
+
+    def add(self, declaration, manifest, *, produced_by: str, author: str = "",
+            note: str = "", parent: str | None = None, reverts: str | None = None):
+        if parent is None:
+            parent = self._base_parents.get(declaration.object_id)
+        return self._inner.add(
+            declaration, manifest, produced_by=produced_by, author=author,
+            note=note, parent=parent, reverts=reverts)
+
+    def commit_boundary(self, declaration, root, *, produced_by: str,
+                        author: str = "", note: str = "",
+                        missing_ok: bool = False, parent: str | None = None,
+                        reverts: str | None = None):
+        if parent is None:
+            parent = self._base_parents.get(declaration.object_id)
+        return self._inner.commit_boundary(
+            declaration, root, produced_by=produced_by, author=author,
+            note=note, missing_ok=missing_ok, parent=parent, reverts=reverts)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 class StopLap(Exception):
@@ -380,13 +414,17 @@ class OperationCall:
             raise LoopRunError(
                 "run services may not take the platform's own call keys: "
                 + ", ".join(clash))
-        return {"step": self.step.id,
-                "position": self.step.position.value,
-                "round": int(self.step.round),
-                "options": dict(self.operation.options),
-                "inputs": dict(self.inputs),
-                "run_dir": self.run_dir,
-                **dict(self.services)}
+        out = {"step": self.step.id,
+               "position": self.step.position.value,
+               "round": int(self.step.round),
+               "options": dict(self.operation.options),
+               "inputs": dict(self.inputs),
+               "run_dir": self.run_dir,
+               **dict(self.services)}
+        if self.step.sibling is not None:
+            out.setdefault("branch", self.step.sibling)
+            out.setdefault("fanout", int(self.operation.fanout))
+        return out
 
 
 @dataclass(frozen=True)
@@ -624,10 +662,9 @@ class LoopRunner:
         refusal_kind = ""
         for step in self.structure.steps(int(round_), path=path):
             operation = self.structure.operation_at(step.position, step.index)
+            fanout = int(operation.fanout)
             try:
-                if self.before_step is not None:
-                    self.before_step(step, operation)
-                outcome = self.perform(step, operation, pool)
+                outcomes = self.perform_branches(step, operation, pool)
             except StopLap as stop:
                 stopped = stop.reason
                 refused = isinstance(stop, CandidateRefused)
@@ -643,12 +680,28 @@ class LoopRunner:
                 refused = True
                 refusal_kind = type(error).__name__
                 break
-            rows.append(outcome)
-            pool.update(outcome.outputs)
+            rows.extend(outcomes)
+            if fanout == 1:
+                pool.update(outcomes[0].outputs)
+            else:
+                for out_name in operation.outputs:
+                    if all(out_name in outcome.outputs for outcome in outcomes):
+                        pool[out_name] = [outcome.outputs[out_name] for outcome in outcomes]
             if self.after_step is None:
                 continue
             try:
-                added = self.after_step(outcome)
+                if fanout == 1:
+                    added = self.after_step(outcomes[0])
+                    if added:
+                        pool.update(dict(added))
+                else:
+                    added_list = [self.after_step(outcome) for outcome in outcomes]
+                    keys = list(dict.fromkeys(
+                        key for row in added_list if row for key in row
+                    ))
+                    for key in keys:
+                        vals = [row[key] for row in added_list if row and key in row]
+                        pool[key] = vals if len(vals) > 1 else vals[0]
             except StopLap as stop:
                 stopped = stop.reason
                 refused = isinstance(stop, CandidateRefused)
@@ -660,8 +713,6 @@ class LoopRunner:
                 refused = True
                 refusal_kind = type(error).__name__
                 break
-            if added:
-                pool.update(dict(added))
         return LapOutcome(round=int(round_), path=path, steps=tuple(rows),
                           carried=dict(pool), stopped=stopped, refused=refused,
                           refusal_kind=refusal_kind)
@@ -682,17 +733,70 @@ class LoopRunner:
         raise StopLap(reason)
 
     # --------------------------------------------------------------- one step
-    def perform(self, step: Step, operation: Operation,
-                pool: Mapping[str, Any]) -> OperationOutcome:
-        if int(operation.fanout) != 1:
+    def _validate_fanout(self, step: Step, operation: Operation) -> None:
+        if int(operation.fanout) == 1:
+            return
+        if operation.performer is not Performer.PLUGIN:
             raise LoopRunError(
                 f"{step.id} ({operation.name!r}) asks for fanout "
-                f"{int(operation.fanout)}; Step.id has no coordinate for the "
-                "n-th sibling of a fanned-out operation, so every sibling "
-                "would record the same produced_by")
+                f"{int(operation.fanout)} with performer {operation.performer.value}; "
+                "fanout > 1 is supported only for plugin/declared/inline-newloop operations"
+            )
+        if operation.placement.value != "inline":
+            raise LoopRunError(
+                f"{step.id} ({operation.name!r}) asks for fanout "
+                f"{int(operation.fanout)} with placement {operation.placement.value}; "
+                "fanout > 1 is not supported on placement=process operations"
+            )
+
+    def perform_branches(self, step: Step, operation: Operation,
+                         pool: Mapping[str, Any]) -> tuple[OperationOutcome, ...]:
+        fanout = int(operation.fanout)
+        if fanout == 1:
+            if self.before_step is not None:
+                self.before_step(step, operation)
+            return (self.perform(step, operation, pool),)
+        self._validate_fanout(step, operation)
+        inputs = self.hand_over(step, operation, pool)
+        services = dict(self.services)
+        if "ledger" in services and services["ledger"] is not None:
+            ledger_proxy = _BaseParentLedger(services["ledger"])
+            services["ledger"] = ledger_proxy
+            services.setdefault("base_versions", dict(ledger_proxy._base_parents))
+        siblings = [
+            Step(round=step.round, position=step.position, index=step.index,
+                 operation=step.operation, performer=step.performer,
+                 path=step.path, sibling=k)
+            for k in range(fanout)
+        ]
+        if self.before_step is not None:
+            for sibling_step in siblings:
+                self.before_step(sibling_step, operation)
+
+        def run_branch(sibling_step: Step) -> OperationOutcome:
+            return self._perform_single(sibling_step, operation, dict(inputs), services=services)
+
+        outcomes: list[OperationOutcome | None] = [None] * fanout
+        errors: list[BaseException | None] = [None] * fanout
+        with ThreadPoolExecutor(max_workers=fanout) as executor:
+            futures = [executor.submit(run_branch, sibling_step) for sibling_step in siblings]
+            for k, fut in enumerate(futures):
+                try:
+                    outcomes[k] = fut.result()
+                except BaseException as exc:  # noqa: BLE001 - drain all futures before raising
+                    errors[k] = exc
+        for err in errors:
+            if err is not None:
+                raise err
+        return tuple(out for out in outcomes if out is not None)
+
+    def _perform_single(self, step: Step, operation: Operation,
+                        inputs: Mapping[str, Any],
+                        *, services: Mapping[str, Any] | None = None) -> OperationOutcome:
+        call_services = self.services if services is None else services
         cycle = None
         if operation.placement.value != "inline":
-            cycle = (self.services.get(PROCESS_CYCLES) or {}).get(operation.name)
+            cycle = (call_services.get(PROCESS_CYCLES) or {}).get(operation.name)
             if operation.newloop is None or cycle is None:
                 raise LoopRunError(
                     f"{step.id} ({operation.name!r}) asks to run "
@@ -700,15 +804,14 @@ class LoopRunner:
                     f"under that name in {PROCESS_CYCLES!r}; only inline runs without one, and "
                     "walking another process's cycle here would execute its lap in the wrong "
                     "process")
-        inputs = self.hand_over(step, operation, pool)
         started = time.monotonic()
         if cycle is not None:
             returned = cycle.lap(OperationCall(step=step, operation=operation, inputs=inputs,
                                                run_dir=self.run_dir,
-                                               services=self.services).to_mapping())
+                                               services=call_services).to_mapping())
             return self.finish(step, operation, inputs, returned, started)
         if operation.newloop is not None:
-            return self.perform_newloop(step, operation, inputs, started)
+            return self.perform_newloop(step, operation, inputs, started, services=call_services)
         if operation.performer is Performer.AGENT and self.session is not None:
             return self.perform_in_session(step, operation, inputs, started)
         if operation.performer is not Performer.PLUGIN:
@@ -722,8 +825,19 @@ class LoopRunner:
                 f"which was not resolved in {self.group}") from None
         returned = operator(OperationCall(step=step, operation=operation,
                                           inputs=inputs, run_dir=self.run_dir,
-                                          services=self.services).to_mapping())
+                                          services=call_services).to_mapping())
         return self.finish(step, operation, inputs, returned, started)
+
+    def perform(self, step: Step, operation: Operation,
+                pool: Mapping[str, Any]) -> OperationOutcome:
+        self._validate_fanout(step, operation)
+        if int(operation.fanout) != 1:
+            raise LoopRunError(
+                f"{step.id} ({operation.name!r}) asks for fanout {int(operation.fanout)}; "
+                "call lap() or perform_branches() to execute fanned-out branches"
+            )
+        inputs = self.hand_over(step, operation, pool)
+        return self._perform_single(step, operation, inputs)
 
     def hand_over(self, step: Step, operation: Operation,
                   pool: Mapping[str, Any]) -> dict[str, Any]:
@@ -797,7 +911,7 @@ class LoopRunner:
             at = (step if position is step.position
                   else Step(round=step.round, position=position, index=0,
                             operation=operation.name, performer=operation.performer,
-                            path=step.path))
+                            path=step.path, sibling=step.sibling))
             rows.append(PositionCredit(step=at, position=position,
                                        operation=operation.name,
                                        outputs=tuple(names),
@@ -806,7 +920,8 @@ class LoopRunner:
 
     # ------------------------------------------------------------ recursion
     def perform_newloop(self, step: Step, operation: Operation,
-                        inputs: Mapping[str, Any], started: float) -> OperationOutcome:
+                        inputs: Mapping[str, Any], started: float,
+                        *, services: Mapping[str, Any] | None = None) -> OperationOutcome:
         """A ``newloop`` is another whole cycle, so it is another lap.
 
         Its ``path`` is this step's id, which is what makes a nested step
@@ -815,7 +930,7 @@ class LoopRunner:
         outputs are checked against the inner lap exactly as a plugin's are.
         """
         nested = LoopRunner(operation.newloop, package_root=self.package_root,
-                            run_dir=self.run_dir, services=self.services,
+                            run_dir=self.run_dir, services=(self.services if services is None else services),
                             operations=self.operations, group=self.group,
                             before_step=self.before_step, after_step=self.after_step,
                             outside_desk=self.outside_desk,

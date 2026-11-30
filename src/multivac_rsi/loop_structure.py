@@ -501,6 +501,10 @@ def _covers(raw: Any, name: Any) -> dict[str, tuple[str, ...]]:
     return out
 
 
+#: Upper bound on ``Operation.fanout`` to prevent runaway thread creation.
+MAX_FANOUT = 32
+
+
 @dataclass(frozen=True)
 class Operation:
     """One operation at one position.
@@ -568,8 +572,13 @@ class Operation:
             covers[position] = accounted
         object.__setattr__(self, "covers",
                            {p: covers[p] for p in CYCLE_ORDER if p in covers})
-        if int(self.fanout) < 1:
-            raise LoopStructureError(f"operation {self.name!r} fanout must be at least 1")
+        if isinstance(self.fanout, bool) or not isinstance(self.fanout, int):
+            raise LoopStructureError(f"operation {self.name!r} fanout must be an integer")
+        if self.fanout < 1 or self.fanout > MAX_FANOUT:
+            raise LoopStructureError(
+                f"operation {self.name!r} fanout must be between 1 and {MAX_FANOUT}, "
+                f"got {self.fanout}"
+            )
         if self.placement is Placement.PROCESS and self.newloop is None:
             raise LoopStructureError(
                 f"operation {self.name!r} asks for placement process, which only a newloop "
@@ -643,7 +652,7 @@ class Operation:
                    inputs=tuple(raw.get("inputs") or ()),
                    outputs=tuple(raw.get("outputs") or ()),
                    covers=_covers(raw.get("covers") or {}, raw.get("name")),
-                   fanout=int(raw.get("fanout") or 1),
+                   fanout=(1 if raw.get("fanout") is None else raw.get("fanout")),
                    placement=Placement(str(raw.get("placement") or "inline")),
                    declared_by=str(raw.get("declared_by") or "platform"),
                    options=dict(raw.get("options") or {}))
@@ -717,20 +726,33 @@ class Step:
     operation: str = ""
     performer: Performer = Performer.AGENT
     path: str = ""
+    sibling: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "position", Position(self.position))
         object.__setattr__(self, "performer", Performer(self.performer))
+        if self.sibling is not None:
+            if isinstance(self.sibling, bool) or not isinstance(self.sibling, int) or self.sibling < 0:
+                raise LoopStructureError(
+                    f"step sibling must be a non-negative integer, got {self.sibling!r}"
+                )
+            object.__setattr__(self, "sibling", int(self.sibling))
 
     @property
     def id(self) -> str:
         head = f"{self.path}/" if self.path else ""
-        return f"{head}round/{int(self.round)}/{self.position.value}/{int(self.index)}"
+        base = f"{head}round/{int(self.round)}/{self.position.value}/{int(self.index)}"
+        if self.sibling is not None:
+            return f"{base}/branch/{int(self.sibling)}"
+        return base
 
     def to_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "round": int(self.round), "position": self.position.value,
-                "index": int(self.index), "operation": self.operation,
-                "performer": self.performer.value, "path": self.path}
+        out = {"id": self.id, "round": int(self.round), "position": self.position.value,
+               "index": int(self.index), "operation": self.operation,
+               "performer": self.performer.value, "path": self.path}
+        if self.sibling is not None:
+            out["sibling"] = int(self.sibling)
+        return out
 
 
 @dataclass(frozen=True)
@@ -1584,6 +1606,7 @@ __all__ = [
     "LEGACY_VIEW_KEYS",
     "LoopStructure",
     "LoopStructureError",
+    "MAX_FANOUT",
     "Operation",
     "Performer",
     "Placement",

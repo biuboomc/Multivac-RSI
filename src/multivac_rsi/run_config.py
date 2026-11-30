@@ -2908,9 +2908,12 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
     loop_structure = config.loop_structure(package=package)
     mixed_mode = config.loop_hosts_agent_positions()
     if resume is not None and (mixed_mode or not loop_structure.is_agent_driven):
-        # The loop's laps have billed and recorded; replaying them against a
-        # restored session would double every one of them.
-        raise ValueError("a run with a configured loop structure is not resumable; start a new run")
+        loop_dir = config.run_dir / "loop"
+        if not ((loop_dir / "checkpoint.json").is_file() or (loop_dir / "summary.json").is_file()):
+            raise ValueError(
+                "a run with a configured loop structure without loop/checkpoint.json or "
+                "loop/summary.json is not resumable; start a new run"
+            )
     if finalize_only is not None and resume is not None:
         # Two different claims about what is on disk; neither can stand in for
         # the other, so this is refused rather than resolved.
@@ -3186,12 +3189,21 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
             stage = Path(setup.prepare_agent(host, package))
             episode=None
         else:
-            episode=resume.claim(config,restored)
-            stage=Path(setup.restore_agent(host,package))
-            host.trajectory_journal().append('run_continuation_requested',session_id=restored['binding']['session_id'],
-                mode='native_checkpoint_new_worker',checkpoint_sha256=restored['checkpoint_sha256'],
-                input_seq=restored['input_seq'],prompt_sha256=restored['prompt_sha256'],
-                research_recovery=resume.research_recovery)
+            episode = resume.claim(config, restored)
+            if restored.get("worker_continuation", True):
+                stage = Path(setup.restore_agent(host, package))
+                host.trajectory_journal().append('run_continuation_requested', session_id=restored['binding']['session_id'],
+                    mode='native_checkpoint_new_worker', checkpoint_sha256=restored['checkpoint_sha256'],
+                    input_seq=restored['input_seq'], prompt_sha256=restored['prompt_sha256'],
+                    research_recovery=resume.research_recovery)
+            else:
+                if (host.run_dir / "agent_stage/.rsi/opening_brief.md").is_file() or getattr(setup, "evaluation_binding", None) == "startup":
+                    stage = Path(setup.restore_agent(host, package))
+                else:
+                    stage = Path(setup.prepare_agent(host, package))
+                host.trajectory_journal().append('run_continuation_requested', mode='configured_loop',
+                    loop_checkpoint_sha256=restored.get('loop_checkpoint_sha256'),
+                    research_recovery=resume.research_recovery)
         if not stage.is_dir():
             raise ValueError("task setup must provide an Agent staging directory")
         _require_directory(heartbeat, "the Agent session and its worker lease started")
@@ -3248,17 +3260,25 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                 from multivac_rsi.inference_launch import bind_configured_inference
                 bind_configured_inference(host,thaw_json(config.inference),registry)
             if mixed_mode:
-                # The laps run beside the Agent session, which performs their
-                # Agent steps (multivac_rsi.loop_session).
-                from multivac_rsi.loop_session import MixedLoop
-                mixed["loop"] = MixedLoop(host, config, setup=setup, structure=loop_structure).start()
+                from multivac_rsi.loop_host import load_loop_checkpoint, load_loop_summary_report, loop_is_finished
+                if resume is not None and loop_is_finished(config.run_dir):
+                    loop_report["report"] = load_loop_summary_report(config.run_dir)
+                else:
+                    from multivac_rsi.loop_session import MixedLoop
+                    ckpt = load_loop_checkpoint(config.run_dir) if resume is not None else None
+                    opening_sent = bool(ckpt.get("session_opening_sent")) if ckpt else False
+                    mixed["loop"] = MixedLoop(
+                        host, config, setup=setup, structure=loop_structure,
+                        opening_sent=opening_sent, resume=resume is not None,
+                    ).start()
             elif not loop_structure.is_agent_driven:
                 # The declared laps execute on the platform's runner, through
                 # the run's registered resources; the Agent session that
                 # follows keeps every free position (multivac_rsi.loop_host).
                 from multivac_rsi.loop_host import run_configured_loop
                 loop_report["report"] = run_configured_loop(host, config, setup=setup,
-                                                            structure=loop_structure)
+                                                            structure=loop_structure,
+                                                            resume=resume is not None)
             try:
                 report = run_agent_process(host, spec)
             finally:
@@ -3300,7 +3320,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                         install_harness(config.harness_profile, Path(compute.host_mount_path(lease)), spec.harness)
                     setup.bind_worker(host, package, compute, lease)
                 else:
-                    if Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
+                    if resume.workspace is not None and Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
                         raise ValueError('restored Compute workspace differs')
                     setup.restore_worker(host,package,compute,lease)
                 bind_derived = getattr(setup, "bind_derived_observation", None)
@@ -3336,12 +3356,17 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     stream.write("\n")
                 os.replace(temporary, marker)
                 if mixed_mode:
-                    # Evaluation is bound and the lease is held: the laps start
-                    # now, beside the Agent session that is about to start and
-                    # that performs their Agent steps (multivac_rsi.loop_session).
-                    from multivac_rsi.loop_session import MixedLoop
-                    mixed["loop"] = MixedLoop(host, config, setup=setup,
-                                              structure=loop_structure).start()
+                    from multivac_rsi.loop_host import load_loop_checkpoint, load_loop_summary_report, loop_is_finished
+                    if resume is not None and loop_is_finished(config.run_dir):
+                        loop_report["report"] = load_loop_summary_report(config.run_dir)
+                    else:
+                        from multivac_rsi.loop_session import MixedLoop
+                        ckpt = load_loop_checkpoint(config.run_dir) if resume is not None else None
+                        opening_sent = bool(ckpt.get("session_opening_sent")) if ckpt else False
+                        mixed["loop"] = MixedLoop(
+                            host, config, setup=setup, structure=loop_structure,
+                            opening_sent=opening_sent, resume=resume is not None,
+                        ).start()
                 elif not loop_structure.is_agent_driven:
                     # Evaluation is bound and the lease is held: the declared
                     # laps run now, before the Agent session starts, so the
@@ -3350,7 +3375,8 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     from multivac_rsi.loop_host import run_configured_loop
                     try:
                         loop_report["report"] = run_configured_loop(host, config, setup=setup,
-                                                                    structure=loop_structure)
+                                                                    structure=loop_structure,
+                                                                    resume=resume is not None)
                     except Exception as error:
                         # The worker is in its task setup, but what failed is
                         # the loop: name it so (agent_cpu.SESSION_FAILURE_STOPS).
@@ -3475,9 +3501,14 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                                                    on_ready=on_ready, finalize_context=_finalize_context,
                                                    **replacement)
                 else:
-                    host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
-                    report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
-                        continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+                    if resume.workspace is not None:
+                        host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
+                    if restored.get("worker_continuation", True):
+                        report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
+                            continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+                    else:
+                        report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
+                            finalize_context=_finalize_context,**replacement)
             finally:
                 if mixed["loop"] is not None:
                     mixed["loop"].session.session_ended()

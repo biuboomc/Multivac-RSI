@@ -227,10 +227,31 @@ def test_the_committed_table_positions_config_is_now_rejected_or_ordered_right()
 
 
 # ------------------------------------------------- what the runner will not do
-def test_fanout_above_one_is_refused_rather_than_quietly_run_once():
-    structure = LoopStructure(operations={Position.CHANGE: (op("mutate", fanout=8),)})
-    with pytest.raises(LoopRunError, match="no coordinate for the n-th sibling"):
-        runner(structure, {"mutate": record()}).lap(1)
+def test_fanout_above_one_is_refused_for_non_plugin_and_runs_branches_for_plugin():
+    from multivac_rsi.loop_structure import newloop_operation, Placement
+
+    structure = LoopStructure(operations={Position.CHANGE: (op("mutate", outputs=("candidate",), fanout=3),)})
+    lap = runner(structure, {"mutate": lambda call: {"candidate": call["step"]}}).lap(1)
+    assert [s.step.id for s in lap.steps] == [
+        "round/1/change/0/branch/0",
+        "round/1/change/0/branch/1",
+        "round/1/change/0/branch/2",
+    ]
+    assert lap.carried["candidate"] == [
+        "round/1/change/0/branch/0",
+        "round/1/change/0/branch/1",
+        "round/1/change/0/branch/2",
+    ]
+
+    agent_s = LoopStructure(operations={Position.CHANGE: (Operation(name="a", performer=Performer.AGENT, fanout=2),)})
+    with pytest.raises(LoopRunError, match="fanout"):
+        runner(agent_s, {}).lap(1)
+
+    proc_s = LoopStructure(operations={
+        Position.CHANGE: (newloop_operation("p", LoopStructure.empty(), outputs=("x",),
+                                            fanout=2, placement=Placement.PROCESS),)})
+    with pytest.raises(LoopRunError, match="fanout"):
+        runner(proc_s, {}).lap(1)
 
 
 def test_the_other_run_location_is_refused_rather_than_run_inline():

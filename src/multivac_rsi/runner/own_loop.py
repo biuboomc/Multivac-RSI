@@ -833,6 +833,7 @@ def run_position_session(
     after_turn: Callable[[int], None] | None = None,
     wall_clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    opening_sent: bool = False,
 ) -> dict[str, Any]:
     """Mixed mode: perform the configured loop's Agent positions, then return.
 
@@ -847,7 +848,7 @@ def run_position_session(
     """
     clock = wall_clock or time.time
     turns = activations = 0
-    opening: str | None = prompt
+    opening: str | None = None if opening_sent else prompt
     while True:
         if session_deadline_at is not None and clock() >= session_deadline_at:
             return {"stop": "session_time", "turns": turns, "activations": activations,
@@ -867,6 +868,8 @@ def run_position_session(
             continue
         activations += 1
         activation = state.get("activation")
+        if state.get("opening_sent"):
+            opening = None
         current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
         opening = None
         _position_result(workdir)  # a stale file from an earlier position is not this one's answer
