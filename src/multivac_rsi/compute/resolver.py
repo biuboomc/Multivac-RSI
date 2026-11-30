@@ -16,9 +16,9 @@ class ComputeBackendResolver:
     Physical workspace and isolation capabilities are negotiated separately.
     """
     def __init__(self, factories=None):
-        from multivac_rsi.compute.backends import available
+        from multivac_rsi.compute.backends import builtin_backends
         selected = dict(factories or {})
-        if set(selected) & set(available()):
+        if set(selected) & set(builtin_backends()):
             raise ValueError("selected Compute factories cannot shadow builtin backends")
         if any(not isinstance(name, str) or not name or not callable(factory)
                for name, factory in selected.items()):

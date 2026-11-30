@@ -27,12 +27,22 @@ k8s Pod、某个沙箱服务，还是一次根本没有容器的训练 API 调�
 接入方式有两条，两条都是设备注册：
 
 * 进程内注册：`multivac_rsi.compute.backends.register("name", factory)`；
-* entry point 组 `multivac_rsi.backends`，运行配置用 `compute_plugins` 选它
-  （`src/multivac_rsi/run_config.py`）。
+* entry point 组 `multivac_rsi.backends`：由 `src/multivac_rsi/compute/backends/__init__.py`
+  （`ENTRY_POINT_GROUP`）动态自动发现（`available()` / `get_backend()`），运行配置可直接
+  在 `compute.backend` 按名字使用已安装的扩展后端，无需再在 `plugins.compute` 重复声明；
+  `plugins.compute` 仍保留用于显式指定或通过 `plugin_reference` 加载任务包自带后端。
 
-平台自己带的后端在 `src/multivac_rsi/compute/backends/__init__.py` 的注册表里，按名字是
-`local`、`docker`、`rjob`、`mock-rjob`、`mock-sandbox`。`pyproject.toml` 在
-`multivac_rsi.backends` 里什么也不声明——这个组纯粹是扩展点，给平台不带的后端用。
+平台自己带的后端在 `src/multivac_rsi/compute/backends/__init__.py` 的 `_BUILTINS`
+（`builtin_backends()`）里，按名字是 `local`、`docker`、`rjob`、`mock-rjob`、
+`mock-sandbox`；扩展 entry point 与 `plugins.compute` 均不能覆盖这些内置后端名。
+`pyproject.toml` 在 `multivac_rsi.backends` 里什么也不声明——这个组纯粹是扩展点，
+给平台不带的后端用。
+
+单元或宿主机的命名设备能力词表（`src/multivac_rsi/compute/devices.py`）同样支持扩展：
+内置设备 `kvm`、`container`、`egl` 定义在 `BUILTIN_DEVICE_SPECS`，额外设备规格（`DeviceSpec`）
+可通过 `register_device_spec()` 进程内注册，或通过纯扩展 entry point 组 `multivac_rsi.devices`
+动态发现（`pyproject.toml` 同样不声明它）；无本机设备节点且无自定义 `detector` 的远程设备在
+`detect_host_devices()` 中默认按未检出处理（fail-closed）。
 
 ### 今天只有一个设备类
 
@@ -143,12 +153,13 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 
 两个数字不一样，这件事本身要写清楚，否则读 `pyproject.toml` 的人会以为那就是全部。
 
-**代码按组名读取的 entry point 组：11 个。** 怎么数的：在 `src/` 里找出每一个被
+**代码按组名读取的 entry point 组：12 个。** 怎么数的：在 `src/` 里找出每一个被
 当成 entry point 组名用的 `"multivac_rsi.*"` 字面量，逐处回看它的用法。
 
 | 组名 | 代码里读它的地方 | `pyproject.toml` 声明的条数 |
 | --- | --- | --- |
-| `multivac_rsi.backends` | `run_config.py` | 0 |
+| `multivac_rsi.backends` | `compute/backends/__init__.py`（`ENTRY_POINT_GROUP`，自动发现）、`run_config.py` | 0 |
+| `multivac_rsi.devices` | `compute/devices.py`（`ENTRY_POINT_GROUP`，动态扩展设备规格） | 0 |
 | `multivac_rsi.adapters` | `adapters.py`、`run_config.py`、`evaluation_execution.py` | 0 |
 | `multivac_rsi.task_setups` | `run_config.py` | 2 |
 | `multivac_rsi.task_evaluations` | `task_evaluation.py` 的 `ENTRY_POINT_GROUP` | 1（`layer`；评测都在 `plugins/` 下各自的发行包里） |
@@ -165,8 +176,8 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 `driver_services`。装出来的 `src/multivac_rsi.egg-info/entry_points.txt` 里就是这 6 个
 段名（外加 `console_scripts`）。
 
-差的 5 个——`multivac_rsi.backends`、`multivac_rsi.adapters`、`multivac_rsi.evaluation_adapters`、
-`multivac_rsi.harness_engines`、`multivac_rsi.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+差的 6 个——`multivac_rsi.backends`、`multivac_rsi.devices`、`multivac_rsi.adapters`、
+`multivac_rsi.evaluation_adapters`、`multivac_rsi.harness_engines`、`multivac_rsi.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
 
 **评测插件不是平台的。** `multivac_rsi.task_evaluations` 里平台只发 `layer`（选择角色，不打分）；
 GPQA、AIME、Harbor、AAR、ai4ai、求解器和框架适配器都是 `plugins/<dist>/` 下各自带

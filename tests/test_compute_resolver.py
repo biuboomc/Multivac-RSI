@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from multivac_rsi.compute.backends import available
+from multivac_rsi.compute.backends import _REGISTRY, available, builtin_backends
 from multivac_rsi.compute.backends.local import LocalProcessBackend
 from multivac_rsi.compute.resolver import ComputeBackendResolver
 from multivac_rsi.run_config import RunConfig, run_from_config
@@ -59,7 +59,8 @@ def test_task_evaluator_receives_same_explicit_compute_factory_selection(tmp_pat
     assert roots == [str(tmp_path/'run')+'/driver-units',str(tmp_path/'run')+'/eval-units']
     # Task factory arguments are checked before creating the compute backend.
     assert loads == ['user-task','user-cluster']
-    assert 'user-cluster' not in available()
+    assert 'user-cluster' not in builtin_backends()
+    assert 'user-cluster' not in _REGISTRY
 
 
 @pytest.mark.parametrize('spec',[{'backend':'not-selected'},{'backend':'local','options':[]},

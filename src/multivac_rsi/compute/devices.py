@@ -7,7 +7,7 @@ daemon that the ``compute.container.*`` device capabilities drive; ``egl``
 means a unit can render off-screen on its GPU through EGL (``rjob-gpu-render``).
 
 * A backend declares what it offers in ``Capabilities.devices``.  Backends
-  running on this machine (``local``, ``docker``) detect ``/dev/kvm``; a
+  running on this machine (``local``, ``docker``) detect local host devices; a
   remote scheduler's backend declares it from its configuration, because only
   the deployment knows what its pools expose.
 * A task role requires devices with ``RolePolicySpec.devices``.  The gateway
@@ -16,19 +16,188 @@ means a unit can render off-screen on its GPU through EGL (``rjob-gpu-render``).
   the same way through ``Capabilities.unsupported``.
 * A Host-side evaluator that needs a device on the control host itself checks
   it with :func:`require_devices` against :func:`detect_host_devices`.
+* Additional device specifications can be registered programmatically via
+  :func:`register_device_spec` or discovered dynamically from the
+  ``multivac_rsi.devices`` entry-point group.
 """
 from __future__ import annotations
 
 import os
+import re
 import stat
-from typing import Iterable
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
 
-#: The vocabulary.  A new name is a platform change, so a typo is an error.
-KNOWN_DEVICES = {
-    "kvm": "hardware virtualization (/dev/kvm) usable inside the unit",
-    "container": "a container daemon inside the unit, driven by compute.container.* capabilities",
-    "egl": "a GPU usable for headless OpenGL through EGL inside the unit (off-screen rendering)",
-}
+ENTRY_POINT_GROUP = "multivac_rsi.devices"
+_MAX_DEVICE_NAME_LEN = 64
+_DEVICE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:[.:/][a-z0-9][a-z0-9_-]*)*$")
+
+
+@dataclass(frozen=True)
+class DeviceSpec:
+    """Specification for a named device capability a unit or host can offer."""
+
+    name: str
+    description: str
+    category: str = "generic"
+    host_device_node: str | None = None
+    detector: Callable[[], bool] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name or len(self.name) > _MAX_DEVICE_NAME_LEN:
+            raise ValueError(f"invalid device name {self.name!r}")
+        if not _DEVICE_NAME_RE.fullmatch(self.name):
+            raise ValueError(f"invalid device name {self.name!r}")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError("device description must be a non-empty string")
+        object.__setattr__(self, "description", self.description.strip())
+        if not isinstance(self.category, str) or not self.category.strip():
+            raise ValueError("device category must be a non-empty string")
+        object.__setattr__(self, "category", self.category.strip())
+        if self.host_device_node is not None:
+            if not isinstance(self.host_device_node, str):
+                raise ValueError("host_device_node must be a string")
+            if (
+                not self.host_device_node.startswith("/dev/")
+                or self.host_device_node == "/dev/"
+                or ".." in Path(self.host_device_node).parts
+                or any(ch.isspace() for ch in self.host_device_node)
+            ):
+                raise ValueError(
+                    f"invalid host_device_node {self.host_device_node!r}: must start with '/dev/' without '..'"
+                )
+        if self.detector is not None and not callable(self.detector):
+            raise TypeError("device detector must be callable")
+
+
+BUILTIN_DEVICE_SPECS: MappingProxyType[str, DeviceSpec] = MappingProxyType({
+    "kvm": DeviceSpec(
+        name="kvm",
+        description="hardware virtualization (/dev/kvm) usable inside the unit",
+        category="virtualization",
+        host_device_node="/dev/kvm",
+    ),
+    "container": DeviceSpec(
+        name="container",
+        description="a container daemon inside the unit, driven by compute.container.* capabilities",
+        category="container",
+    ),
+    "egl": DeviceSpec(
+        name="egl",
+        description="a GPU usable for headless OpenGL through EGL inside the unit (off-screen rendering)",
+        category="graphics",
+    ),
+})
+
+_REGISTERED_SPECS: dict[str, DeviceSpec] = {}
+
+
+def register_device_spec(spec: DeviceSpec, *, replace: bool = False) -> DeviceSpec:
+    """Register a non-builtin :class:`DeviceSpec` for the current process."""
+    if not isinstance(spec, DeviceSpec):
+        raise TypeError("spec must be a DeviceSpec")
+    if spec.name in BUILTIN_DEVICE_SPECS:
+        raise ValueError(f"cannot override built-in device {spec.name!r}")
+    if spec.name in _REGISTERED_SPECS and not replace:
+        raise ValueError(f"device {spec.name!r} is already registered")
+    _REGISTERED_SPECS[spec.name] = spec
+    return spec
+
+
+def unregister_device_spec(name: str) -> None:
+    """Remove a programmatically registered :class:`DeviceSpec`."""
+    if name in BUILTIN_DEVICE_SPECS:
+        raise ValueError(f"cannot unregister built-in device {name!r}")
+    if name not in _REGISTERED_SPECS:
+        raise KeyError(f"unknown registered device {name!r}")
+    del _REGISTERED_SPECS[name]
+
+
+def _discovered_device_specs() -> dict[str, DeviceSpec]:
+    """Dynamically load and validate device specs from ``multivac_rsi.devices``."""
+    from multivac_rsi.plugin_reference import installed
+
+    discovered: dict[str, DeviceSpec] = {}
+    for entry in sorted(installed(ENTRY_POINT_GROUP), key=lambda item: str(getattr(item, "name", ""))):
+        raw_name = getattr(entry, "name", None)
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError(f"{ENTRY_POINT_GROUP} registers a device with no name")
+        name = raw_name.strip()
+        if name in BUILTIN_DEVICE_SPECS:
+            raise ValueError(f"{ENTRY_POINT_GROUP} registers {name!r}, which shadows a built-in device")
+        if name in discovered:
+            raise ValueError(f"{ENTRY_POINT_GROUP} registers device {name!r} twice")
+        if name in _REGISTERED_SPECS:
+            raise ValueError(f"{ENTRY_POINT_GROUP} registers {name!r}, which collides with a registered device")
+        loaded = entry.load()
+        if isinstance(loaded, DeviceSpec):
+            spec = loaded
+        elif callable(loaded):
+            spec = loaded()
+            if not isinstance(spec, DeviceSpec):
+                raise TypeError(
+                    f"{ENTRY_POINT_GROUP}:{name} factory must return a DeviceSpec, got {type(spec).__name__}"
+                )
+        else:
+            raise TypeError(
+                f"{ENTRY_POINT_GROUP}:{name} must load a DeviceSpec or zero-arg factory, got {type(loaded).__name__}"
+            )
+        if spec.name != name:
+            raise ValueError(f"{ENTRY_POINT_GROUP}:{name} loaded DeviceSpec with mismatched name {spec.name!r}")
+        discovered[name] = spec
+    return discovered
+
+
+def known_device_specs() -> MappingProxyType[str, DeviceSpec]:
+    """Return a read-only snapshot of all built-in, registered, and discovered device specs."""
+    merged = dict(BUILTIN_DEVICE_SPECS)
+    merged.update(_REGISTERED_SPECS)
+    merged.update(_discovered_device_specs())
+    return MappingProxyType(merged)
+
+
+def get_device_spec(name: str) -> DeviceSpec:
+    """Return the :class:`DeviceSpec` for ``name`` or raise ``KeyError``."""
+    specs = known_device_specs()
+    try:
+        return specs[name]
+    except KeyError:
+        raise KeyError(f"unknown device {name!r}; known: {', '.join(sorted(specs))}") from None
+
+
+class _KnownDevicesView(Mapping[str, str]):
+    """Read-only live mapping of known device names to descriptions."""
+
+    def _descriptions(self) -> dict[str, str]:
+        return {name: spec.description for name, spec in known_device_specs().items()}
+
+    def __getitem__(self, name: str) -> str:
+        return self._descriptions()[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._descriptions())
+
+    def __len__(self) -> int:
+        return len(self._descriptions())
+
+    def __contains__(self, name: object) -> bool:
+        if not isinstance(name, str):
+            return False
+        return name in known_device_specs()
+
+    def __repr__(self) -> str:
+        return repr(self._descriptions())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Mapping):
+            return self._descriptions() == dict(other)
+        return NotImplemented
+
+
+#: Live read-only vocabulary of known device names to descriptions.
+KNOWN_DEVICES: Mapping[str, str] = _KnownDevicesView()
 
 
 class DeviceRequirementError(ValueError):
@@ -40,10 +209,11 @@ def validate_devices(values: Iterable[str]) -> tuple[str, ...]:
     if isinstance(values, str):
         raise ValueError("devices must be a list of device names, not one string")
     names = tuple(values)
+    specs = known_device_specs()
     unknown = sorted({name if isinstance(name, str) else repr(name)
-                      for name in names if not isinstance(name, str) or name not in KNOWN_DEVICES})
+                      for name in names if not isinstance(name, str) or name not in specs})
     if unknown:
-        raise ValueError("unknown device " + ", ".join(unknown) + "; known: " + ", ".join(sorted(KNOWN_DEVICES)))
+        raise ValueError("unknown device " + ", ".join(unknown) + "; known: " + ", ".join(sorted(specs)))
     if len(set(names)) != len(names):
         raise ValueError("devices must not repeat a name")
     return tuple(sorted(names))
@@ -58,19 +228,53 @@ def kvm_available(path: str = "/dev/kvm") -> bool:
     return stat.S_ISCHR(mode) and os.access(path, os.R_OK | os.W_OK)
 
 
+def _host_device_node_available(path: str) -> bool:
+    """``path`` is a character or block device this process may open read-write."""
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return False
+    return (stat.S_ISCHR(mode) or stat.S_ISBLK(mode)) and os.access(path, os.R_OK | os.W_OK)
+
+
 def detect_host_devices(*, kvm_path: str = "/dev/kvm") -> frozenset[str]:
     """Devices this machine offers to a process (or sibling container) it starts."""
-    return frozenset({"kvm"} if kvm_available(kvm_path) else ())
+    detected: set[str] = set()
+    for spec in known_device_specs().values():
+        if spec.name == "kvm":
+            if kvm_available(kvm_path):
+                detected.add("kvm")
+        elif spec.detector is not None:
+            if spec.detector():
+                detected.add(spec.name)
+        elif spec.host_device_node is not None:
+            if _host_device_node_available(spec.host_device_node):
+                detected.add(spec.name)
+    return frozenset(detected)
 
 
 def require_devices(required: Iterable[str], offered: Iterable[str], *, where: str) -> None:
     """Refuse, naming each missing device and where it was looked for."""
+    specs = known_device_specs()
     missing = sorted(set(validate_devices(required)) - set(offered))
     if missing:
         raise DeviceRequirementError(
             f"{where} does not offer device {', '.join(missing)} "
-            f"({'; '.join(KNOWN_DEVICES[name] for name in missing)}); offered: {sorted(offered) or 'none'}")
+            f"({'; '.join(specs[name].description for name in missing)}); offered: {sorted(offered) or 'none'}")
 
 
-__all__ = ["KNOWN_DEVICES", "DeviceRequirementError", "detect_host_devices", "kvm_available",
-           "require_devices", "validate_devices"]
+__all__ = [
+    "BUILTIN_DEVICE_SPECS",
+    "DeviceRequirementError",
+    "DeviceSpec",
+    "ENTRY_POINT_GROUP",
+    "KNOWN_DEVICES",
+    "detect_host_devices",
+    "get_device_spec",
+    "known_device_specs",
+    "kvm_available",
+    "register_device_spec",
+    "require_devices",
+    "unregister_device_spec",
+    "validate_devices",
+]

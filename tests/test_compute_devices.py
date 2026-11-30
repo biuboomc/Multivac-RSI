@@ -143,3 +143,273 @@ def test_osworld_requires_kvm_of_its_container_device_not_of_the_control_host(mo
     plugin.configure_compute(device(("container", "kvm")))
     with pytest.raises(AttributeError):
         plugin.prepare(object())  # past the device check: the context is what is missing now
+
+
+class _DeviceEntry:
+    def __init__(self, name: str, value):
+        self.name = name
+        self.value = value
+
+    def load(self):
+        return self.value
+
+
+def test_device_spec_validation_admits_namespaced_and_rejects_unsafe():
+    from multivac_rsi.compute.devices import DeviceSpec
+
+    for valid_name in ("lab:spectrometer", "robot:franka-arm", "accel.npu", "site/gpu_0"):
+        spec = DeviceSpec(name=valid_name, description="valid device")
+        assert spec.name == valid_name
+        assert spec.category == "generic"
+
+    for bad_name in ("", "   ", "KVM", "Lab:Spec", "kvm;rm -rf /", "a..b", "/dev/kvm", "a" * 65):
+        with pytest.raises(ValueError):
+            DeviceSpec(name=bad_name, description="bad")
+
+    for bad_desc in ("", "   "):
+        with pytest.raises(ValueError):
+            DeviceSpec(name="lab:spec", description=bad_desc)
+
+    for bad_cat in ("", "   "):
+        with pytest.raises(ValueError):
+            DeviceSpec(name="lab:spec", description="ok", category=bad_cat)
+
+    for bad_node in ("/etc/passwd", "/dev/", "/dev/../etc/passwd", "dev/kvm"):
+        with pytest.raises(ValueError):
+            DeviceSpec(name="lab:spec", description="ok", host_device_node=bad_node)
+
+    ok_node = DeviceSpec(name="lab:usb", description="usb sensor", host_device_node="/dev/ttyUSB0")
+    assert ok_node.host_device_node == "/dev/ttyUSB0"
+
+    with pytest.raises(TypeError):
+        DeviceSpec(name="lab:spec", description="ok", detector="not_callable")
+
+
+def test_register_and_unregister_device_spec_and_builtin_protection():
+    from multivac_rsi.compute.devices import (
+        BUILTIN_DEVICE_SPECS,
+        KNOWN_DEVICES,
+        DeviceSpec,
+        get_device_spec,
+        known_device_specs,
+        register_device_spec,
+        unregister_device_spec,
+    )
+
+    assert set(BUILTIN_DEVICE_SPECS) == {"kvm", "container", "egl"}
+    with pytest.raises(TypeError):
+        register_device_spec("not-a-spec")
+    with pytest.raises(ValueError):
+        register_device_spec(DeviceSpec(name="kvm", description="override"), replace=True)
+    with pytest.raises(ValueError):
+        unregister_device_spec("kvm")
+    with pytest.raises(KeyError):
+        unregister_device_spec("lab:missing")
+
+    spec = DeviceSpec(name="lab:spectrometer", description="UV-Vis spectrometer", category="instrument")
+    register_device_spec(spec)
+    try:
+        assert get_device_spec("lab:spectrometer") == spec
+        assert "lab:spectrometer" in known_device_specs()
+        assert KNOWN_DEVICES["lab:spectrometer"] == "UV-Vis spectrometer"
+        assert validate_devices(["lab:spectrometer", "kvm"]) == ("kvm", "lab:spectrometer")
+
+        with pytest.raises(ValueError):
+            register_device_spec(spec)
+        updated = DeviceSpec(name="lab:spectrometer", description="Updated spectrometer", category="instrument")
+        register_device_spec(updated, replace=True)
+        assert KNOWN_DEVICES["lab:spectrometer"] == "Updated spectrometer"
+    finally:
+        unregister_device_spec("lab:spectrometer")
+
+    assert "lab:spectrometer" not in KNOWN_DEVICES
+    with pytest.raises(KeyError):
+        get_device_spec("lab:spectrometer")
+
+
+def test_known_devices_is_live_readonly_mapping_view():
+    from collections.abc import Mapping
+
+    from multivac_rsi.compute.devices import KNOWN_DEVICES, DeviceSpec, register_device_spec, unregister_device_spec
+
+    assert isinstance(KNOWN_DEVICES, Mapping)
+    assert not isinstance(KNOWN_DEVICES, dict)
+    base_len = len(KNOWN_DEVICES)
+    with pytest.raises(TypeError):
+        KNOWN_DEVICES["lab:new"] = "nope"
+
+    spec = DeviceSpec(name="accel.npu", description="NPU accelerator", category="accelerator")
+    register_device_spec(spec)
+    try:
+        assert len(KNOWN_DEVICES) == base_len + 1
+        assert "accel.npu" in KNOWN_DEVICES
+        assert "accel.npu" in list(KNOWN_DEVICES)
+        assert "accel.npu" in repr(KNOWN_DEVICES)
+        assert KNOWN_DEVICES == {**{k: KNOWN_DEVICES[k] for k in ("kvm", "container", "egl")}, "accel.npu": "NPU accelerator"}
+    finally:
+        unregister_device_spec("accel.npu")
+    assert len(KNOWN_DEVICES) == base_len
+
+
+def test_device_entry_point_discovery_and_fail_closed_validation(monkeypatch):
+    from multivac_rsi.compute.devices import (
+        ENTRY_POINT_GROUP,
+        KNOWN_DEVICES,
+        DeviceSpec,
+        get_device_spec,
+        known_device_specs,
+        register_device_spec,
+        unregister_device_spec,
+    )
+
+    assert ENTRY_POINT_GROUP == "multivac_rsi.devices"
+    robot_spec = DeviceSpec(name="robot:franka-arm", description="Franka Emika Panda arm", category="robotics")
+    lab_spec = DeviceSpec(name="lab:spectrometer", description="Remote spectrometer", category="instrument")
+
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {
+            "multivac_rsi.devices": [
+                _DeviceEntry("robot:franka-arm", robot_spec),
+                _DeviceEntry("lab:spectrometer", lambda: lab_spec),
+            ]
+        },
+    )
+    specs = known_device_specs()
+    assert specs["robot:franka-arm"] == robot_spec
+    assert get_device_spec("lab:spectrometer") == lab_spec
+    assert KNOWN_DEVICES["robot:franka-arm"] == "Franka Emika Panda arm"
+
+    # Empty name fails closed.
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("  ", robot_spec)]},
+    )
+    with pytest.raises(ValueError):
+        known_device_specs()
+
+    # Builtin shadow fails closed.
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("kvm", DeviceSpec(name="kvm", description="fake"))]},
+    )
+    with pytest.raises(ValueError):
+        known_device_specs()
+
+    # Duplicate EP name fails closed.
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("robot:franka-arm", robot_spec), _DeviceEntry("robot:franka-arm", robot_spec)]},
+    )
+    with pytest.raises(ValueError):
+        known_device_specs()
+
+    # Name mismatch fails closed.
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("robot:other", robot_spec)]},
+    )
+    with pytest.raises(ValueError):
+        known_device_specs()
+
+    # Bad type from EP or factory fails closed.
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("robot:franka-arm", "wrong")]},
+    )
+    with pytest.raises(TypeError):
+        known_device_specs()
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("robot:franka-arm", lambda: "wrong")]},
+    )
+    with pytest.raises(TypeError):
+        known_device_specs()
+
+    # Collision with programmatic registration fails closed.
+    register_device_spec(robot_spec)
+    try:
+        monkeypatch.setattr(
+            "multivac_rsi.plugin_reference.metadata.entry_points",
+            lambda: {"multivac_rsi.devices": [_DeviceEntry("robot:franka-arm", robot_spec)]},
+        )
+        with pytest.raises(ValueError):
+            known_device_specs()
+    finally:
+        unregister_device_spec("robot:franka-arm")
+
+
+def test_end_to_end_gateway_admission_and_refusal_for_extensible_devices(tmp_path, monkeypatch):
+    from multivac_rsi.compute.devices import DeviceSpec
+
+    lab_spec = DeviceSpec(name="lab:spectrometer", description="Remote spectrometer", category="instrument")
+    robot_spec = DeviceSpec(name="robot:franka-arm", description="Franka arm", category="robotics")
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {
+            "multivac_rsi.devices": [
+                _DeviceEntry("lab:spectrometer", lab_spec),
+                _DeviceEntry("robot:franka-arm", robot_spec),
+            ]
+        },
+    )
+
+    spec_policy = RolePolicySpec(devices=("lab:spectrometer",))
+    assert spec_policy.devices == ("lab:spectrometer",)
+    lease = ResolvedLease(
+        "lease-000000000002",
+        LeaseSpec(Role.WORKER, "img", 60),
+        Policy(network=NetworkMode.OPEN, devices=("robot:franka-arm",)),
+        Requester.HOST,
+        "t",
+        "r",
+    )
+    assert Capabilities(name="plain").unsupported(lease) == ["needs device robot:franka-arm, backend offers none"]
+    assert Capabilities(name="arm-host", devices=frozenset({"robot:franka-arm"})).unsupported(lease) == []
+
+    # LocalProcessBackend never claims remote physical devices -> Host.create refuses.
+    task = make_task(strict=False, train_gpu=0)
+    roles = dict(task.roles)
+    roles[Role.WORKER] = replace(roles[Role.WORKER], devices=("lab:spectrometer",))
+    with pytest.raises(DeviceRequirementError, match="local-process.*role worker.*device lab:spectrometer"):
+        Host.create(replace(task, roles=roles), LocalProcessBackend(tmp_path / "units"), tmp_path / "run-refuse")
+
+    # A backend declaring lab:spectrometer is admitted by the gateway.
+    class LabBackend(LocalProcessBackend):
+        def capabilities(self):
+            return replace(super().capabilities(), name="lab-backend", devices=frozenset({"lab:spectrometer"}))
+
+    host = Host.create(replace(task, roles=roles), LabBackend(tmp_path / "lab-units"), tmp_path / "run-admit")
+    try:
+        assert host.gateway._caps.devices == frozenset({"lab:spectrometer"})
+    finally:
+        host.close()
+
+
+def test_detect_host_devices_fail_closed_for_remote_and_honors_custom_detector(tmp_path, monkeypatch):
+    from multivac_rsi.compute.devices import DeviceSpec
+
+    regular = tmp_path / "fake_dev"
+    regular.write_text("")
+    remote_spec = DeviceSpec(name="lab:spectrometer", description="Remote spectrometer")
+    node_spec = DeviceSpec(name="lab:missing-node", description="Missing node", host_device_node="/dev/does_not_exist_xyz")
+    detected_true = DeviceSpec(name="accel.npu", description="NPU", detector=lambda: True)
+    detected_false = DeviceSpec(name="robot:franka-arm", description="Arm", detector=lambda: False)
+
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {
+            "multivac_rsi.devices": [
+                _DeviceEntry("lab:spectrometer", remote_spec),
+                _DeviceEntry("lab:missing-node", node_spec),
+                _DeviceEntry("accel.npu", detected_true),
+                _DeviceEntry("robot:franka-arm", detected_false),
+            ]
+        },
+    )
+    monkeypatch.setattr("multivac_rsi.compute.devices.kvm_available", lambda path="/dev/kvm": False)
+    found = detect_host_devices(kvm_path=str(regular))
+    assert found == frozenset({"accel.npu"})
+    assert "lab:spectrometer" not in found
+    assert "lab:missing-node" not in found
+    assert "robot:franka-arm" not in found

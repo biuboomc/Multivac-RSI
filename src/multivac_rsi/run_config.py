@@ -747,7 +747,7 @@ class RunConfig:
                 "from the Agent's calls; use \"unix_relay\" (the default)")
 
     def check(self, *, as_lower_run: bool = False):
-        from multivac_rsi.compute.backends import available
+        from multivac_rsi.compute.backends import available, builtin_backends
         from multivac_rsi.task_package import load_task_package
         package = load_task_package(self.package)
         spec=AgentProcessSpec.from_mapping(thaw_json(self.agent))
@@ -866,7 +866,7 @@ class RunConfig:
                 raise ValueError('managed Driver requires local_serve and explicit budgeted transport')
         # A selection may carry where its code is, so compare resolved names.
         selected = {entry.name for entry in backends}
-        if selected & set(available()):
+        if selected & set(builtin_backends()):
             raise ValueError("compute plugins cannot shadow built-in backend names")
         if self.backend not in set(available()) | selected:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
