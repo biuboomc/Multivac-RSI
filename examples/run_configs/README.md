@@ -337,3 +337,26 @@ harness 客户端在 300 s 静默后放弃它;之后它才拿到槽,把首块写
 建它的时候同样把上下两个服务的 `max_concurrent_requests` 设成 8,
 并把它加进 `tests/test_pka_layer2_clocks.py` 的那条守卫
 (`PKA_LAYERED_ROWS` 会随之变,它正是用来提醒这件事的)。
+
+## TASR26 三层正式运行 c（#19，`accept_19_tasr26_layer3_deepseek_dsh.json`，2026-11-30）
+
+这一行按用户的决定运行：不设评测次数上限、不设分数终点，跑到用户停止为止；墙钟是磁盘份额
+允许的 3,812,195 s（44.1 天，约 2,968 次尝试，`max_evaluator_leases` 23,768）。下面几处数值
+看起来反常，都是有意的，改之前先读这里：
+
+- **L0 的 `stop.min_attempts` 是 23,769，不是笔误。** 它比 `max_evaluator_leases` 多一；每次尝试
+  至少用一个评测租约，所以这个下限达不到，broker 因此拒绝 Agent 的 select。没有它，L0 的
+  Agent（自己决定，或按上层提交的 harness）在第一次尝试后就能 select，结束 L0，整个栈随之结束。
+  操作员的 finish 会撤下这个下限（至少一次尝试后），session_time、墙钟和 deadline 的交接不看它，
+  所以它只挡住 Agent 主动选定这一条结束路径。诚实的写法应是一个「没有选定终点」的停止模式；
+  在它存在之前，不要把这里改回 1。
+- **上层（顶层 `agent.env`，L1 重新加载同一配置所以也继承）`RSI_DRIVER_STALL_ACTIVATIONS` 是 0（关闭）。**
+  上层以 `driver_unavailable` 结束时，它的关闭会对仍在会话中的 L0 发 SIGTERM，L0 以
+  `controller_signal` 结束、跳过 finalize，最佳尝试只被列出、从未被测。关闭之后上层不会因
+  驱动失败而结束。
+- **各层驱动重试 100 次，间隔 min(900, 30·k) s。** 连续失败要累积约 76,950 s（21.4 h，只算等待）
+  L0 才以 `driver_upstream_failed` 结束，那条结束会经 `unselected_fallback: best_scored` 交接、
+  有最终评测和 held-out 数。
+- **L0 的 `final_reserve_s` 14,400** = 10,800 s 排空在途评测 + 3,600 s 最终协议（实测最长 1,308 s）。
+- 下层墙钟不需要手写：`ChildRunService._bounded_budget` 让每个子运行的 `wall_s` 比上层剩余少
+  min(1800, 剩余/4)，所以 L0 先于 L1、L1 先于 L2 结束（E3 实测 12,600 → 10,744 → 8,900）。
