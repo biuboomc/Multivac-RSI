@@ -10,6 +10,7 @@ unchanged on any backend.
 
 from __future__ import annotations
 
+import inspect
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,22 @@ class ArtifactClient:
 
     def read_json(self, ref: ArtifactRef):
         return json.loads(self._s.read_text(ref))
+
+
+def _compute_get_sealed(compute, lease, path):
+    """Pull a training output as a sealed run-local snapshot when supported."""
+    get_fn = compute.get
+    try:
+        params = inspect.signature(get_fn).parameters.values()
+    except (TypeError, ValueError):
+        params = ()
+    accepts_sealed = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params) or (
+        any(p.name == "share" and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY) for p in params)
+        and any(p.name == "seal" and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY) for p in params)
+    )
+    if accepts_sealed:
+        return get_fn(lease, path, share=False, seal=True)
+    return get_fn(lease, path)
 
 
 @dataclass(frozen=True)
@@ -235,7 +252,7 @@ class TrainService:
     def _collect_plan_output(self,plan,lease,result,parent):
         if not result.ok:return None
         output_path=plan.output_artifact_path
-        try:output=self._compute.get(lease,output_path)
+        try:output=_compute_get_sealed(self._compute,lease,output_path)
         except FileNotFoundError:return None
         path=self._artifacts.resolve(output)
         if plan.output_type=='directory':
@@ -323,7 +340,7 @@ class TrainService:
             res = self._execution.execute(self._compute,lid,argv,timeout_s=timeout_s)
             if res.ok:
                 try:
-                    out = self._compute.get(lid, subst["out"])
+                    out = _compute_get_sealed(self._compute, lid, subst["out"])
                     cand = Candidate.new(CandidateKind.WEIGHTS, [out], parent_ids=(parent.id,) if parent else (),
                                          base_ref=base_ref, description=f"trained from {base_ref}",
                                          meta={"config": dict(config) if config else None, "data": data.sha256 if data else None,

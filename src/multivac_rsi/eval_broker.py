@@ -2779,8 +2779,13 @@ class EvalBroker:
 
             candidate_ref = None
             if binding is not None:
-                frozen=self.artifact_adapter.freeze(path,metadata={'attempt_id':aid,'kind':kind,
-                    'changed_surface':changed,'source_root':str(path.parent),'provenance':thaw_json(binding.provenance)})
+                from multivac_rsi.artifacts import is_sealed_artifact
+                freeze_meta = {'attempt_id': aid, 'kind': kind, 'changed_surface': changed,
+                               'source_root': str(path.parent), 'provenance': thaw_json(binding.provenance)}
+                if is_sealed_artifact(path):
+                    freeze_meta['share'] = False
+                    freeze_meta['seal'] = True
+                frozen = self.artifact_adapter.freeze(path, metadata=freeze_meta)
                 candidate_ref=dict(frozen)
                 captured=candidate_ref.get('artifact')
                 if not isinstance(captured,Mapping) or (captured.get('sha256'),captured.get('size_bytes'),captured.get('is_dir'))!=(binding.artifact.sha256,binding.artifact.size_bytes,binding.artifact.is_dir):

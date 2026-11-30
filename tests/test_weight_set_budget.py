@@ -1189,6 +1189,7 @@ def test_a_tampered_candidate_named_in_the_ledger_is_not_reported_as_given_up(me
     action = _action(host, model, cfg)
     _real_rounds(host, action, 1)
     kept = action.candidate_for_job("r1").artifacts[0]
+    os.chmod(host.artifacts.resolve(kept) / "model.safetensors", 0o644)
     (host.artifacts.resolve(kept) / "model.safetensors").write_text("tampered", encoding="utf-8")
     with (host.run_dir / EVICTION_RECORD).open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({"schema_version": "multivac_rsi.weight_eviction.v1",
@@ -1217,6 +1218,7 @@ def test_a_released_id_does_not_excuse_an_output_whose_bytes_differ(method_task)
     kept = action.candidate_for_job("r2").artifacts[0]
     inside = host.artifacts.resolve(kept)
     # On disk, named in the ledger, and not what the seal says it is.
+    os.chmod(inside / "model.safetensors", 0o644)
     (inside / "model.safetensors").write_text("tampered", encoding="utf-8")
     with (host.run_dir / EVICTION_RECORD).open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({"schema_version": "multivac_rsi.weight_eviction.v1",

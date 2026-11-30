@@ -1,5 +1,6 @@
 """Owned artifact handoff through the ordinary Broker; controlled CPU fixtures."""
 import json
+import os
 from pathlib import Path
 import sys
 import pytest
@@ -55,7 +56,7 @@ def test_only_trusted_handoff_projects_training_source_into_execution(connected)
     candidate=action.candidate_for_job('owned')
     import shutil
     shutil.copytree(host.artifacts.resolve(candidate.artifacts[0]),host.workspace/'copy')
-    (host.workspace/'copy/model.safetensors').write_text('0.5')
+    os.chmod(host.workspace/'copy/model.safetensors',0o644);(host.workspace/'copy/model.safetensors').write_text('0.5')
     broker.submit_attempt({'kind':'final_model','path':'copy','attempt_id':'direct',
         'rationale':'test forged metadata','changed_surface':'training_data',
         'artifact_source':captured[-1]['artifact_source'],'async':True},requester=Requester.AGENT)
@@ -124,7 +125,7 @@ def test_tampered_owned_source_rejected_before_evaluation(connected):
     candidate=action._jobs['first']['candidate']
     path=host.artifacts.resolve(candidate.artifacts[0])
     binding=CandidateArtifactBinding(candidate.artifacts[0],{'source':'test-owned'},path)
-    (path/'model.safetensors').write_bytes(b'tampered')
+    os.chmod(path/'model.safetensors',0o644);(path/'model.safetensors').write_bytes(b'tampered')
     with pytest.raises(EvalBrokerError,match='artifact identity'):
         broker.submit_artifact({'kind':'final_model','attempt_id':'tampered','async':True},binding)
     assert not broker._pending_evaluations
@@ -138,7 +139,7 @@ def test_bound_source_mutation_during_freeze_cannot_gain_a_score(connected,monke
     binding=CandidateArtifactBinding(ref,{'source':'owned'},source)
     freeze=broker.artifact_adapter.freeze
     def mutate(path,**kwargs):
-        (Path(path)/'model.safetensors').write_bytes(b'changed while freezing')
+        os.chmod(Path(path)/'model.safetensors',0o644);(Path(path)/'model.safetensors').write_bytes(b'changed while freezing')
         return freeze(path,**kwargs)
     monkeypatch.setattr(broker.artifact_adapter,'freeze',mutate)
     with pytest.raises(EvalBrokerError,match='changed while freezing'):

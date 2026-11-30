@@ -3688,6 +3688,14 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             if not isinstance(finalization, Mapping) or not isinstance(finalization.get("ok"), bool):
                 raise TypeError("task finalization must return a report with boolean ok")
             report = _finalized_report(report, finalization)
+            if (config.artifact_object_store is not None and finalization.get("ok") is True
+                    and finalization.get("selected_reference_id") is None
+                    and getattr(getattr(setup, "broker", None), "selected_reference_id", None) is None):
+                selected = getattr(setup, "selected_candidate", None)
+                sel_path = selected() if callable(selected) else None
+                if sel_path is not None and Path(sel_path).exists():
+                    from multivac_rsi.artifacts import share_private_copy
+                    share_private_copy(sel_path)
         if config.self_iteration:
             from multivac_rsi import self_iteration
             selected = getattr(setup, "selected_candidate", None)

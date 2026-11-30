@@ -269,6 +269,47 @@ def link_or_copy_tree(source: str | Path, destination: str | Path) -> Path:
     return destination
 
 
+SEALED_MARKER = ".sealed"
+
+
+def is_sealed_artifact(path: str | Path) -> bool:
+    """Return True when ``path`` sits in a host-sealed artifact directory."""
+    target = Path(path)
+    marker = target.parent / SEALED_MARKER
+    return target.exists() and not target.is_symlink() and marker.is_file() and not marker.is_symlink()
+
+
+def _seal_snapshot(path: Path) -> None:
+    """Seal files read-only (& 0o555) while keeping dirs owner-rwx (0o700)."""
+    for item in chain((path,), path.rglob("*")):
+        if item.is_symlink():
+            continue
+        if item.is_file():
+            os.chmod(item, stat.S_IMODE(item.stat().st_mode) & 0o555)
+        elif item.is_dir():
+            os.chmod(item, 0o700)
+
+
+def _check_scoped_no_links(src: Path, source_root: Path) -> None:
+    """Verify strict ``source_root`` containment and zero symlinks/junctions."""
+    root_res = Path(source_root).resolve()
+    src_res = src.resolve()
+    if not src_res.is_relative_to(root_res):
+        raise ValueError("artifact source escapes its scope")
+    if src.is_symlink() or getattr(src, "is_junction", lambda: False)():
+        raise ValueError("artifact cannot contain links or special files")
+    checks = [(root_res, src_res)]
+    if src.is_relative_to(source_root):
+        checks.append((Path(source_root), src))
+    for base, target in checks:
+        cur = base
+        for part in target.relative_to(base).parts:
+            cur = cur / part
+            if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
+                raise ValueError("artifact cannot contain links or special files")
+    _reject_links(src)
+
+
 #: One line per snapshot that stayed private, in the store it could not reach:
 #: :meth:`ObjectStore.record_refusal`.
 SHARE_REFUSAL_RECORD = "share_refusals.jsonl"
@@ -454,8 +495,13 @@ class ArtifactStore:
         if self.object_store is not None:
             _share_snapshot(self.object_store, snapshot, sha256)
 
+    def is_sealed(self, path: str | Path) -> bool:
+        """Return True when ``path`` is a host-sealed snapshot."""
+        return is_sealed_artifact(path)
+
     def add_path(self, src: str | Path, name: str | None = None, *, source_root: Path | None = None,
-                 max_bytes: int | None = None, exclude: tuple[str, ...] = ()) -> ArtifactRef:
+                 max_bytes: int | None = None, exclude: tuple[str, ...] = (),
+                 share: bool = True, seal: bool = False, move: bool = False) -> ArtifactRef:
         """Snapshot ``src``; ``exclude`` names paths the snapshot leaves out.
 
         Exclusion happens on the detached copy before it is hashed, so the
@@ -478,7 +524,7 @@ class ArtifactStore:
         dst_dir.mkdir(parents=True)
         dst = dst_dir / label
         dst.parent.mkdir(parents=True,exist_ok=True)
-        if self.object_store is not None and source_root is None and budget is None and not exclude:
+        if share and self.object_store is not None and source_root is None and budget is None and not exclude:
             # Host-configured source: identify it in place and reuse a sealed payload.
             sha, size = _hash_path(src)
             with self.object_store.lock():
@@ -491,24 +537,49 @@ class ArtifactStore:
                         _discard_partial(dst)
                         payload = None
             if payload is not None:
+                if seal:
+                    (dst_dir / SEALED_MARKER).write_text(sha + "\n", encoding="utf-8")
                 ref = ArtifactRef(id=art_id, sha256=sha, size_bytes=size, name=name or src.name, is_dir=dst.is_dir())
                 self._index[art_id] = dst
                 return ref
         try:
-            if source_root is not None and os.name == 'posix':
-                if budget is None:_copy_scoped(src,dst,Path(source_root).resolve())
-                else:_copy_scoped(src,dst,Path(source_root).resolve(),budget)
-            elif budget is not None:
-                _copy_bounded_path(src,dst,budget)
-            elif src.is_dir():
-                shutil.copytree(src,dst,symlinks=True)
-            else:
-                shutil.copy2(src,dst,follow_symlinks=False)
+            moved = False
+            if move and source_root is None and budget is None and not exclude:
+                restore = _allow_rename(src)
+                try:
+                    os.rename(src, dst)
+                    moved = True
+                except OSError:
+                    if restore is not None:
+                        try:
+                            os.chmod(src, restore)
+                        except OSError:
+                            pass
+            if not moved:
+                if source_root is not None and os.name == 'posix':
+                    if budget is None and not exclude and not share and seal and is_sealed_artifact(src):
+                        _check_scoped_no_links(src, Path(source_root))
+                        link_or_copy_tree(src, dst)
+                    elif budget is None:
+                        _copy_scoped(src,dst,Path(source_root).resolve())
+                    else:
+                        _copy_scoped(src,dst,Path(source_root).resolve(),budget)
+                elif budget is not None:
+                    _copy_bounded_path(src,dst,budget)
+                elif src.is_dir():
+                    shutil.copytree(src,dst,symlinks=True)
+                else:
+                    shutil.copy2(src,dst,follow_symlinks=False)
             if exclude and dst.is_dir():
                 _prune_snapshot(dst, exclude)
             # Hash the detached snapshot, never re-open the Agent's live tree.
             sha, size = _hash_path(dst)
-            self._share(dst, sha)
+            if share:
+                self._share(dst, sha)
+            if seal:
+                if not (share and self.object_store is not None):
+                    _seal_snapshot(dst)
+                (dst_dir / SEALED_MARKER).write_text(sha + "\n", encoding="utf-8")
         except Exception:
             if dst_dir.resolve().parent!=self.root.resolve():
                 raise ValueError('artifact temporary cleanup target changed outside its store')
@@ -550,7 +621,7 @@ class ArtifactStore:
                 p=self.root/ref.id/label
                 if not p.exists():raise KeyError(f'unknown artifact {ref.id}')
             else:
-                cand = list((self.root / ref.id).iterdir()) if (self.root / ref.id).exists() else []
+                cand = [c for c in (self.root / ref.id).iterdir() if c.name != SEALED_MARKER] if (self.root / ref.id).exists() else []
                 if len(cand) != 1:raise KeyError(f"unknown artifact {ref.id}")
                 p = cand[0]
             self._index[ref.id] = p

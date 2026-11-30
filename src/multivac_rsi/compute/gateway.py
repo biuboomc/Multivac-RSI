@@ -31,7 +31,7 @@ from multivac_rsi.compute.service_scope import CURRENT_SERVICE_ACCESS,ServiceOwn
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Mapping
 
-from multivac_rsi.artifacts import ArtifactStore
+from multivac_rsi.artifacts import ArtifactStore, remove_tree
 from multivac_rsi.budget import Budget, LedgerKind
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi.compute.backend import (
@@ -1984,7 +1984,8 @@ class PolicyGateway:
                                             resend=lambda: self.backend.copy_in(h, str(host_path), dst),
                                             resend_if=self._not_dispatched)
 
-    def get(self, lid: LeaseId, src: str, requester: Requester = Requester.HOST) -> ArtifactRef:
+    def get(self, lid: LeaseId, src: str, requester: Requester = Requester.HOST, *,
+            share: bool = True, seal: bool = False) -> ArtifactRef:
         live = self._live_of(lid)
         self._authorize(live, requester, op="get")
         with live.lock:
@@ -2012,8 +2013,11 @@ class PolicyGateway:
             for item in chain((items[0],), items[0].rglob("*")):
                 if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
                     raise LeaseRejected("downloaded artifacts must not contain filesystem links", "authz")
-            ref = self.artifacts.add_path(items[0])
-            shutil.rmtree(tmp, ignore_errors=True)
+            ref = self.artifacts.add_path(items[0], share=share, seal=seal, move=True)
+            try:
+                remove_tree(tmp)
+            except Exception:
+                shutil.rmtree(tmp, ignore_errors=True)
             return ref
 
     def logs(

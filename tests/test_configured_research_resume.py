@@ -63,7 +63,7 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     # generation at the third, which is neither the current best nor the
     # newest -- the shape a thirty-round weights run is in at every resume.
     budget_path=config.package/raw['task_spec'];budget_body=json.loads(budget_path.read_text())
-    budget_body['budget']={**budget_body['budget'],'max_concurrent_weight_sets':5 if case=='released' else 8}
+    budget_body['budget']={**budget_body['budget'],'max_concurrent_weight_sets':3 if case=='released' else 8}
     budget_path.write_text(json.dumps(budget_body))
     state={'launches':0,'trained':None,'deadline':None}
     class Backend(LocalProcessBackend):
@@ -278,7 +278,7 @@ class LLM:
     elif case=='broker_input_tamper':
         body=json.loads((config.run_dir/'heval/broker_state.json').read_text())
         retained_candidate=Path(body['history'][0]['candidate_ref']['frozen_path'])
-        (retained_candidate/'model.safetensors').write_bytes(b'tampered scoring source')
+        os.chmod(retained_candidate/'model.safetensors',0o644);(retained_candidate/'model.safetensors').write_bytes(b'tampered scoring source')
     else:(model/'model.safetensors').unlink()
     frozen_config=(config.run_dir/'control/run_config.json').read_bytes()
     if case in {'unsupported_tracked','tracked_training','tracked_inference'}:resume=replace(resume,research_recovery='tracked')

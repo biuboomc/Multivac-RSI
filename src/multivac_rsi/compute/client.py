@@ -146,8 +146,10 @@ class ComputeClient:
     def logs(self, lease: LeaseId, since: float | None = None) -> Iterator[str]:
         return self._gw.logs(lease, since, requester=self._requester)
 
-    def get(self, lease: LeaseId, src: str) -> ArtifactRef:
+    def get(self, lease: LeaseId, src: str, *, share: bool = True, seal: bool = False) -> ArtifactRef:
         """Pull a file/dir out of the unit into the artifact store; returns a hashed ref."""
+        if not share or seal:
+            return self._gw.get(lease, src, requester=self._requester, share=share, seal=seal)
         return self._gw.get(lease, src, requester=self._requester)
 
     # ---- interactive worker -----------------------------------------------

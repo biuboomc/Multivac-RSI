@@ -263,7 +263,8 @@ class ArtifactStoreAdapter:
             return candidate
         return self._store.add_path(candidate, name=name)
 
-    def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None) -> object:
+    def freeze(self, candidate: object, *, metadata: Mapping[str, object] | None = None,
+               share: bool | None = None, seal: bool | None = None) -> object:
         """Snapshot ``candidate`` into the store.
 
         ``metadata["snapshot_excludes"]`` (popped, like ``source_root``) names
@@ -274,15 +275,22 @@ class ArtifactStoreAdapter:
         metadata = dict(metadata or {})
         source_root = metadata.pop("source_root", None)
         exclude = tuple(metadata.pop("snapshot_excludes", None) or ())
+        meta_share = metadata.pop("share", True)
+        meta_seal = metadata.pop("seal", False)
+        use_share = bool(meta_share if share is None else share)
+        use_seal = bool(meta_seal if seal is None else seal)
         if exclude and not isinstance(candidate, ArtifactRef):
             from multivac_rsi.artifacts import snapshot_droppings
             dropped = snapshot_droppings(Path(candidate), exclude)
             if dropped:
                 metadata["snapshot_dropped"] = dropped
         if source_root is not None:
-            ref = self._store.add_path(candidate, source_root=Path(source_root), exclude=exclude)
+            ref = self._store.add_path(candidate, source_root=Path(source_root), exclude=exclude,
+                                       share=use_share, seal=use_seal)
         elif exclude and not isinstance(candidate, ArtifactRef):
-            ref = self._store.add_path(candidate, exclude=exclude)
+            ref = self._store.add_path(candidate, exclude=exclude, share=use_share, seal=use_seal)
+        elif not isinstance(candidate, ArtifactRef) and (not use_share or use_seal):
+            ref = self._store.add_path(candidate, share=use_share, seal=use_seal)
         else:
             ref = self._ref(candidate)
         return {"artifact": json.loads(json.dumps(ref.__dict__)), "metadata": metadata}
@@ -306,7 +314,8 @@ class ArtifactStoreAdapter:
         if destination is None:
             return source
         dest = Path(destination)
-        if getattr(self._store, "object_store", None) is not None and not dest.exists():
+        is_sealed = callable(getattr(self._store, "is_sealed", None)) and self._store.is_sealed(source)
+        if (getattr(self._store, "object_store", None) is not None or is_sealed) and not dest.exists():
             from multivac_rsi.artifacts import link_or_copy_tree
 
             return link_or_copy_tree(source, dest)
