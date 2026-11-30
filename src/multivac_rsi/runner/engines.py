@@ -656,7 +656,7 @@ class DshHarness(CliHarnessGlue):
                 kwargs['patches']=(*kwargs.get('patches',()),str(self._native_restore_patch))
             except (OSError,ValueError):
                 return HarnessTurnResult(messages=(),status='error',error='native restoration checkpoint is invalid or changed')
-        from multivac_rsi.runner.turn_deadline import ERROR_KIND as DEADLINE_KIND, TurnDeadline, raise_at_deadline
+        from multivac_rsi.runner.turn_deadline import ERROR_KIND as DEADLINE_KIND, ProcessStop, TurnDeadline, raise_at_deadline
         try:
             if self._sdk_context is None:
                 self._sdk_options = kwargs
@@ -685,15 +685,26 @@ class DshHarness(CliHarnessGlue):
             notify = {"on_notification": live.on_notification} if notifies else {}
             # The SDK turn has no wall bound of its own; it ends at the session
             # deadline so the runner still exports and reports (turn_deadline).
+            # An engine that swallows the alarm while it waits on a process is
+            # ended by stopping its processes (turn_deadline.ProcessStop).
+            stopper = ProcessStop()
             try:
-                with raise_at_deadline():
+                with stopper, raise_at_deadline():
                     result = self._sdk.run(prompt, session_id=session_id, **notify)
             except TurnDeadline as error:
                 live.abandon(at_deadline=True)
                 return HarnessTurnResult(messages=(), status="error", error=str(error), error_kind=DEADLINE_KIND)
-            except BaseException:
+            except BaseException as error:
+                if stopper.fired:
+                    live.abandon(at_deadline=True)
+                    return HarnessTurnResult(messages=(), status="error", error_kind=DEADLINE_KIND,
+                        error=f"turn was still running at the session deadline; its processes were stopped ({type(error).__name__})")
                 live.abandon()
                 raise
+            if stopper.fired:
+                live.abandon(at_deadline=True)
+                return HarnessTurnResult(messages=(), status="error", error_kind=DEADLINE_KIND,
+                    error="turn was still running at the session deadline; its processes were stopped")
             events = getattr(result, "events", ()) or ()
             live.finish(events)
             text = getattr(result, "final_response", None) or ""

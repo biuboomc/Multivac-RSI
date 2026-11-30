@@ -24,14 +24,26 @@ import threading
 import time
 from contextlib import contextmanager
 
+#: Seconds after the session deadline at which a turn's processes are stopped.
+STOP_ENV = "RSI_TURN_DEADLINE_STOP_S"
+DEFAULT_STOP_S = 60.0
+#: Seconds between SIGTERM and SIGKILL.
+KILL_WAIT_S = 10.0
+
 DEADLINE_ENV = "RSI_SESSION_DEADLINE_AT"
 
 #: ``error_kind`` of a turn that the session deadline ended.
 ERROR_KIND = "session_deadline"
 
 
-class TurnDeadline(Exception):
-    """A turn was still running at the session (or budget) deadline."""
+class TurnDeadline(BaseException):
+    """A turn was still running at the session (or budget) deadline.
+
+    A BaseException, so an ``except Exception`` in the engine or in a callback
+    it runs (``dsh_live_events`` counts callback errors that way) cannot turn
+    the deadline into a retry. Its one handler is the DSH turn in
+    ``runner.engines``, which names it.
+    """
 
 
 #: The Host's runtime configuration, whose ``run_deadline_at`` is the session's
@@ -109,3 +121,87 @@ def raise_at_deadline(environ=None, clock=time.time, repeat_s: float = 5.0):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def stop_after_s(environ=None) -> float:
+    """``RSI_TURN_DEADLINE_STOP_S`` (default 60): how long past the deadline a turn's processes live."""
+    value = _finite((environ if environ is not None else os.environ).get(STOP_ENV))
+    return DEFAULT_STOP_S if value is None or value < 0 else value
+
+
+class ProcessStop:
+    """Stop every process this one started once the deadline is ``stop_after_s`` behind.
+
+    The alarm ends a turn only when the main thread gets back to Python and
+    nothing on the way swallows it; an engine that waits on a process with a
+    catch-all handler, or blocks in C, outlives it. So a thread stops the
+    turn's processes instead: every descendant of the runner -- the engine's
+    runtime started in an earlier turn included -- gets SIGTERM, and those
+    still alive ``KILL_WAIT_S`` later get SIGKILL. The engine's wait then
+    returns and the turn ends ``session_deadline`` (``fired``). A process that
+    left the tree (setsid and re-parented) is not reached here; past the
+    deadline the Gate answers its calls ``session_over``.
+    """
+
+    def __init__(self, environ=None, *, clock=time.time, interval_s: float = 1.0, root: int | None = None):
+        self._environ = environ
+        self._clock = clock
+        self._interval = interval_s
+        self._root = os.getpid() if root is None else root
+        self._done = threading.Event()
+        self._thread = None
+        self.fired = False
+        self.stopped: tuple[int, ...] = ()
+
+    def __enter__(self):
+        left = seconds_left(self._environ, self._clock)
+        if left is not None:
+            self._stop_at = self._clock() + left + stop_after_s(self._environ)
+            self._thread = threading.Thread(target=self._watch, name="turn-deadline-stop", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._done.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        return False
+
+    def _watch(self):
+        while not self._done.wait(max(0.0, min(self._interval, self._stop_at - self._clock()))):
+            if self._clock() >= self._stop_at:
+                self._stop()
+                return
+
+    def _stop(self):
+        from multivac_rsi.runner.turn_watch import descendants
+        targets = sorted(descendants(self._root))
+        if not targets:
+            return
+        self.fired = True
+        self.stopped = tuple(targets)
+        self._signal(targets, signal.SIGTERM)
+        until = time.monotonic() + KILL_WAIT_S
+        while time.monotonic() < until and not self._done.is_set():
+            alive = [pid for pid in targets if _alive(pid)]
+            if not alive:
+                return
+            time.sleep(0.1)
+        self._signal([pid for pid in targets if _alive(pid)], signal.SIGKILL)
+
+    @staticmethod
+    def _signal(pids, signum):
+        for pid in pids:
+            try:
+                os.kill(pid, signum)
+            except OSError:
+                pass
+
+
+def _alive(pid: int) -> bool:
+    """``pid`` exists and is not a zombie."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as handle:
+            return handle.read().rsplit(")", 1)[-1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False

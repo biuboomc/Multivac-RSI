@@ -201,6 +201,56 @@ def check_session_waits(spec: AgentProcessSpec) -> int | None:
     return quiet
 
 
+#: Seconds the runner takes, after its last turn has ended, to read its
+#: progress once more, export the trace and write the report. Each read past
+#: the deadline is one attempt of at most ``gate_wait.AFTER_SESSION_WAIT_S``
+#: (30 s); the rest is file work. Counted generously: it is checked against
+#: the session's grace, whose floor is 900 s.
+RUNNER_REPORT_GRACE_S = 300
+
+
+def check_session_deadline_fits(spec: AgentProcessSpec, *, wall_s=None, final_reserve_s=None,
+                                agent_env=None) -> None:
+    """Refuse a launch whose session deadline leaves too little after it (Q8 C).
+
+    Two inequalities, one per lease, each with its own refusal:
+
+    * the session lease: the deadline, then the turn's grace (its processes are
+      stopped ``RSI_TURN_DEADLINE_STOP_S`` after it and killed
+      ``KILL_WAIT_S`` later), then the runner's report, all before the
+      session's exec limit (the session's limit plus its grace);
+    * the run: the deadline, then the final reserve, within the run wall. The
+      session's deadline is the earlier of its own limit and the run's budget
+      deadline, which is the wall less the reserve as applied -- at most half
+      the wall (``bind_agent_runtime_authority``) -- so this refuses a reserve
+      the run would not keep.
+    """
+    from multivac_rsi.agent_cpu import default_session_grace_s
+    from multivac_rsi.runner.turn_deadline import KILL_WAIT_S, STOP_ENV, stop_after_s
+    timeout = int(spec.timeout_s)
+    grace = spec.session_grace_s if spec.session_grace_s is not None else default_session_grace_s(timeout)
+    stop_s = stop_after_s({STOP_ENV: (agent_env or {}).get(STOP_ENV)} if (agent_env or {}).get(STOP_ENV) is not None else {})
+    after = timeout + stop_s + KILL_WAIT_S + RUNNER_REPORT_GRACE_S
+    limit = timeout + grace
+    if after > limit:
+        raise ValueError(
+            f"session deadline + turn grace + report grace exceeds the session lease's exec limit "
+            f"({int(after)} s > {int(limit)} s): the session deadline is at {timeout} s, a running turn is "
+            f"stopped {stop_s:g} + {KILL_WAIT_S:g} s after it, the runner reports in {RUNNER_REPORT_GRACE_S} s, "
+            f"and the exec limit is the session's {timeout} s plus its {grace} s grace; raise "
+            f"agent.session_grace_s or lower {STOP_ENV}")
+    if isinstance(wall_s, (int, float)) and not isinstance(wall_s, bool) and wall_s > 0:
+        reserve = float(final_reserve_s) if isinstance(final_reserve_s, (int, float)) and not isinstance(final_reserve_s, bool) else 0.0
+        applied = min(reserve, float(wall_s) / 2.0)
+        deadline = min(float(timeout), float(wall_s) - applied)
+        if deadline + reserve > wall_s:
+            raise ValueError(
+                f"session deadline + final reserve exceeds the run wall ({int(deadline + reserve)} s > {int(wall_s)} s): "
+                f"the session ends by {int(deadline)} s (its {timeout} s limit, or the wall less the reserve as "
+                f"applied, at most half the wall), and final_reserve_s is {reserve:g} s; lower "
+                f"task_setup.options.overrides.final_reserve_s to at most half of wall_s")
+
+
 def bind_agent_runtime_authority(host, environment):
     """Inject frozen run ownership/stop; workspace inventory cannot change them."""
     authority = host.authority.to_dict() if getattr(host, "authority", None) is not None else {}

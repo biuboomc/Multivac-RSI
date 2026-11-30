@@ -738,8 +738,17 @@ class RunConfig:
             print(json.dumps({"warning": "agent_env_for_another_harness", "harness": spec.harness,
                               "ignored": ignored}, ensure_ascii=False), file=sys.stderr)
         # No session runs without a finite inactivity bound shorter than its wall.
-        from multivac_rsi.agent_process import check_session_waits
+        from multivac_rsi.agent_process import check_session_deadline_fits, check_session_waits
         check_session_waits(spec)
+        # The session deadline leaves its turn grace and the report inside the
+        # session lease, and the final reserve inside the run wall.
+        overrides = (thaw_json(self.task_setup_options) or {}).get("overrides") or {}
+        package_extra = getattr(package.task_spec, "extra", None) or {}
+        wall = (overrides.get("budget") or {}).get("wall_s", package.task_spec.budget.wall_s)
+        check_session_deadline_fits(
+            spec, wall_s=wall,
+            final_reserve_s=overrides.get("final_reserve_s", package_extra.get("final_reserve_s")),
+            agent_env=thaw_json(self.agent).get("env") or {})
         if self.self_iteration:
             # The generation's Driver drives the Agent: a served model through
             # the managed service, or the external endpoint itself.
