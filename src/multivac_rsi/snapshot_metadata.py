@@ -72,7 +72,7 @@ Only what ``pyproject.toml`` declares is written, and all of it:
   the way setuptools writes it. That is a statement in the file rather than an
   absence.
 * A group the code reads but ``pyproject.toml`` never declares gets no section
-  -- ``multivac_rsi.adapters``, ``multivac_rsi.backends``,
+  -- ``multivac_rsi.adapters``, ``multivac_rsi.agent_profiles``, ``multivac_rsi.backends``,
   ``multivac_rsi.backend_deployments``, ``multivac_rsi.devices``,
   ``multivac_rsi.evaluation_adapters``, ``multivac_rsi.harness_engines`` and
   ``multivac_rsi.layer_activations`` are

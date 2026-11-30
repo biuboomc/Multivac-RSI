@@ -82,9 +82,10 @@ def test_the_generated_entry_points_carry_every_declared_group_and_no_other():
                       if len(path) == 3 and path[:2] == ("project", "entry-points"))
     assert len(declared) == 6
     assert headers == sorted(declared + [snapshot_metadata.SCRIPTS_GROUP])
-    for undeclared in ("multivac_rsi.adapters", "multivac_rsi.backend_deployments",
-                       "multivac_rsi.backends", "multivac_rsi.devices",
-                       "multivac_rsi.harness_engines", "multivac_rsi.layer_activations"):
+    for undeclared in ("multivac_rsi.adapters", "multivac_rsi.agent_profiles",
+                       "multivac_rsi.backend_deployments", "multivac_rsi.backends",
+                       "multivac_rsi.devices", "multivac_rsi.harness_engines",
+                       "multivac_rsi.layer_activations"):
         assert undeclared not in headers
     # The role extras travel with the registration, brackets and all.
     assert "layer = multivac_rsi.task_evaluations.layer:LayerEvaluation [selection]" in text
