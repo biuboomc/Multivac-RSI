@@ -3865,6 +3865,26 @@ def _infrastructure_ending(host, setup, package, infrastructure, *, failure_stag
     try:
         if not hands_over(ending):
             return report
+        # The Agent session has ended: refuse new submissions on the gate and
+        # settle any in-flight evaluations before handover finalization selects
+        # from what was measured.
+        stop_unstarted = getattr(host, "stop_unstarted_research", None)
+        if callable(stop_unstarted):
+            try:
+                stop_unstarted()
+            except Exception as error:  # noqa: BLE001 - drain failure must not block handover
+                try:
+                    host.trajectory_journal().append(
+                        "unstarted_research_stop_failed",
+                        error_type=type(error).__name__,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        if callable(count):
+            try:
+                report["completed_attempts"] = int(count())
+            except Exception:  # noqa: BLE001 - reporting must not mask the failure
+                pass
         if monitor_observer is not None:
             monitor_observer.phase = 'finalizing'
         from multivac_rsi.compute.gateway import final_protocol
