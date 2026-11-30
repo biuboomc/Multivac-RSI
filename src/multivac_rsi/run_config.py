@@ -1401,6 +1401,18 @@ class RunConfig:
             capability = self.evaluation_capability_preflight(package, factories, setup=setup)
             if findings is not None and capability is not None:
                 findings["evaluation_capabilities"] = capability
+            plugin = getattr(setup, "_plugin", None) if setup is not None else None
+            notes_fn = getattr(plugin, "preflight_notes", None) if plugin is not None else None
+            if callable(notes_fn):
+                notes = notes_fn()
+                if notes is not None:
+                    if not isinstance(notes, Mapping):
+                        raise TypeError(
+                            f"evaluation plugin {type(plugin).__name__}.preflight_notes() must return a Mapping or None, "
+                            f"got {type(notes).__name__}"
+                        )
+                    if findings is not None and notes:
+                        findings["evaluation_notes"] = dict(notes)
             readiness = self.launch_readiness(package, factories, setup=setup)
             if findings is not None:
                 findings["launch_readiness"] = readiness
@@ -1646,6 +1658,7 @@ class RunConfig:
             else:
                 from multivac_rsi.child_runs import apply_overlays
                 config = load_resolved_lower(apply_overlays(lower, offer))[0]
+        lower_findings: dict[str, object] = {}
         try:
             # Whether the layer can find the harness it edits was asked only
             # when the layer bound its lower run, ten minutes into a launch. A
@@ -1660,7 +1673,7 @@ class RunConfig:
             if (len(settings.get("layers") or []) == 1 and not _is_layered(lower)
                     and config.self_iteration):
                 lower_agent_harness(config)
-            config.check_plugins(lower_depth=lower_depth + 1, served_from_above=serves)
+            config.check_plugins(lower_findings, lower_depth=lower_depth + 1, served_from_above=serves)
         except Exception as error:
             # One prefix for every refusal, the wording ``_check_layer_lower_runs``
             # already uses, so a reader never has to work out which layer a
@@ -1668,6 +1681,10 @@ class RunConfig:
             # nothing that catches one loses it.
             raise ValueError("the layer's lower run: " + str(error)) from None
         receipt["lower"]["checked"] = "check_plugins"
+        if "evaluation_notes" in lower_findings:
+            receipt["lower"]["evaluation_notes"] = lower_findings["evaluation_notes"]
+        if "layers" in lower_findings:
+            receipt["lower"]["layers"] = lower_findings["layers"]
 
     def _checked_task_setup(self, factories):
         """The configured task setup, built for the static check, or None.
@@ -4715,6 +4732,8 @@ def main(argv=None):
             # leaving nothing for that test to find.
             if "layers" in findings:
                 report["layers"] = findings["layers"]
+            if "evaluation_notes" in findings:
+                report["evaluation_notes"] = findings["evaluation_notes"]
         else:
             _install_stop_signals()
             from multivac_rsi.run_takeover import OwnershipLost as _OwnershipLost

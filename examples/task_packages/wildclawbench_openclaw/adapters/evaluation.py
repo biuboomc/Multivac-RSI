@@ -241,6 +241,14 @@ def container_device_config(container_compute, container_unit, *, cpu: float, me
     )
 
 
+def container_unit_facts(container_compute, container_unit, unit: Mapping[str, object]) -> dict[str, object]:
+    """Return secret-free effective ``container_unit`` metadata including timeout provenance."""
+    _, source = _unit_pool.resolve_ready_timeout(
+        container_compute, container_unit, defaults={"ready_timeout_s": 3600}, subject=_SUBJECT,
+    )
+    return _unit_pool.container_unit_metadata(unit, ready_timeout_source=source)
+
+
 TASK_OVERHEAD_S = 120
 LEASE_SETUP_S = 1800
 LEASE_WALL_MARGIN_S = 3600
@@ -488,11 +496,13 @@ class WildClawBenchAdapter:
     name = ADAPTER
 
     def __init__(self, scorer: WildClawBenchScorer, *, fingerprint: str, split: str,
-                 baseline_receipt_path: Path | None = None):
+                 baseline_receipt_path: Path | None = None,
+                 container_unit_facts: Mapping[str, object] | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.split = split
         self.baseline_receipt_path = baseline_receipt_path
+        self.container_unit_facts = dict(container_unit_facts) if container_unit_facts is not None else None
         self._receipt = None
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
@@ -563,6 +573,7 @@ class WildClawBenchAdapter:
                 "purpose": "reference" if reference else "candidate",
                 "split": self.split,
                 **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
+                **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
                 "outcomes": task_outcomes(results),
             },
         )
@@ -585,7 +596,8 @@ class WildClawBenchAdapter:
 
 
 def register_wildclawbench_evaluation(registry, *, scorer: WildClawBenchScorer, fingerprint: str, split: str,
-                                      baseline_receipt_path: Path) -> str:
+                                      baseline_receipt_path: Path,
+                                      container_unit_facts: Mapping[str, object] | None = None) -> str:
     """Register the package-local adapter and its asynchronous backend."""
     from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
@@ -603,7 +615,8 @@ def register_wildclawbench_evaluation(registry, *, scorer: WildClawBenchScorer, 
         if any(metric.get("id") not in allowed_metrics for metric in target.get("metrics", ())):
             raise ValueError("unsupported WildClaw metric")
         return WildClawBenchAdapter(scorer, fingerprint=fingerprint, split=split,
-                                    baseline_receipt_path=baseline_receipt_path)
+                                    baseline_receipt_path=baseline_receipt_path,
+                                    container_unit_facts=container_unit_facts)
 
     def backend(target):
         adapter(target)
@@ -664,6 +677,7 @@ class WildClawBenchEvaluation:
             egress=egress)
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               cpu=cpu, mem_gb=mem_gb)
+        self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
         self.concurrency = concurrency_option(concurrency)
         assert_round_fits_its_units(self.container_unit, self.concurrency)
         self.resolver = None
@@ -688,6 +702,9 @@ class WildClawBenchEvaluation:
 
     def configure_compute(self, resolver):
         self.resolver = resolver
+
+    def preflight_notes(self) -> dict[str, object]:
+        return {"container_unit": dict(self.container_unit_facts)}
 
     def prepare(self, context):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
@@ -794,7 +811,8 @@ class WildClawBenchEvaluation:
                                           judge_driver_transport=self.judge_driver_transport,
                                           judge_driver=self.judge_driver, concurrency=self.concurrency)
         register_wildclawbench_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
-                                          baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json")
+                                          baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json",
+                                          container_unit_facts=self.container_unit_facts)
 
     def reference_bound(self, reference_id, path):
         if reference_id != "generation_harness":

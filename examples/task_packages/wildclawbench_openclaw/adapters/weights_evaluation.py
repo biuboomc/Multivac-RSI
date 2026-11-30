@@ -37,6 +37,7 @@ from .evaluation import (
     bind_container_host,
     concurrency_option,
     container_device_config,
+    container_unit_facts,
     container_leases,
     create_container_backend,
     evaluate_in_parallel,
@@ -291,12 +292,14 @@ class WildClawBenchWeightsAdapter:
 
     def __init__(self, scorer: WildClawBenchWeightsScorer, *, fingerprint: str,
                  splits: Sequence[str], gate_split: str,
-                 baseline_receipt_path: Path | None = None):
+                 baseline_receipt_path: Path | None = None,
+                 container_unit_facts: Mapping[str, object] | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.splits = tuple(splits)
         self.gate_split = gate_split
         self.baseline_receipt_path = baseline_receipt_path
+        self.container_unit_facts = dict(container_unit_facts) if container_unit_facts is not None else None
         self._receipt = None
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
@@ -377,6 +380,7 @@ class WildClawBenchWeightsAdapter:
                 "served": {key: facts[key] for key in ("form", "adapter_rank", "served_model", "gpu")
                            if key in facts},
                 "fixed_harness_sha256": facts.get("fixed_harness_sha256"),
+                **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
                 "outcomes": task_outcomes(results),
             },
         )
@@ -400,7 +404,8 @@ class WildClawBenchWeightsAdapter:
 
 def register_wildclawbench_weights_evaluation(registry, *, scorer: WildClawBenchWeightsScorer,
                                               fingerprint: str, splits: Sequence[str], gate_split: str,
-                                              baseline_receipt_path: Path) -> str:
+                                              baseline_receipt_path: Path,
+                                              container_unit_facts: Mapping[str, object] | None = None) -> str:
     from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
 
     allowed_metrics = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
@@ -419,7 +424,8 @@ def register_wildclawbench_weights_evaluation(registry, *, scorer: WildClawBench
             raise ValueError("unsupported WildClaw metric")
         return WildClawBenchWeightsAdapter(scorer, fingerprint=fingerprint, splits=splits,
                                            gate_split=gate_split,
-                                           baseline_receipt_path=baseline_receipt_path)
+                                           baseline_receipt_path=baseline_receipt_path,
+                                           container_unit_facts=container_unit_facts)
 
     def backend(target):
         adapter(target)
@@ -489,6 +495,7 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
         self.task_sets = TaskSets.load(task_profiles, gate=split)
         self.container_compute, self.container_unit = container_device_config(
             container_compute, container_unit, cpu=cpu, mem_gb=mem_gb)
+        self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
         self.concurrency = concurrency_option(concurrency)
         assert_round_fits_its_units(self.container_unit, self.concurrency)
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
@@ -521,6 +528,9 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
     @staticmethod
     def evaluation_fields():
         return evaluation_fields()
+
+    def preflight_notes(self) -> dict[str, object]:
+        return {"container_unit": dict(self.container_unit_facts)}
 
     def prepare(self, context):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
@@ -639,7 +649,8 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
         register_wildclawbench_weights_evaluation(
             registry, scorer=self.scorer, fingerprint=self.fingerprint,
             splits=self.task_sets.splits, gate_split=self.task_sets.gate,
-            baseline_receipt_path=host.run_dir / "heval" / "baseline_receipt.json")
+            baseline_receipt_path=host.run_dir / "heval" / "baseline_receipt.json",
+            container_unit_facts=self.container_unit_facts)
 
 
 def _harness_digest(path: Path) -> str:

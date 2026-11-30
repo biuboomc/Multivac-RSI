@@ -26,6 +26,7 @@ from .evaluation import (
     _safe_source_pin,
     bind_container_host,
     container_device_config,
+    container_unit_facts,
     create_container_backend,
     evaluator_fingerprint as inner_fingerprint,
     pin_runner_images,
@@ -328,9 +329,11 @@ class OsWorldOuterHarnessAdapter:
     name = ADAPTER
 
     def __init__(self, scorer: OsWorldOuterHarnessScorer, *, fingerprint: str, split: str,
-                 baseline_receipt_path: Path | None = None):
+                 baseline_receipt_path: Path | None = None,
+                 container_unit_facts: Mapping[str, object] | None = None):
         self.scorer, self.fingerprint, self.split = scorer, fingerprint, split
         self.baseline_receipt_path, self._receipt = baseline_receipt_path, None
+        self.container_unit_facts = dict(container_unit_facts) if container_unit_facts is not None else None
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -406,6 +409,7 @@ class OsWorldOuterHarnessAdapter:
                     **({"builder_deadline": "outer_session_timeout_s"} if outcome.builder_deadline else {}),
                     "outcomes": (task_outcomes(outcome.results) if outcome.results else
                                  {"classes": {"outer_harness_build": "scored"}, "scored_mean": 0.0}),
+                    **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
                     "builder": {"status": outcome.builder_manifest.get("status"),
                                 "turn_status": outcome.builder_manifest.get("turn_status"),
                                 "generated_file_count": len(generated.get("files", ())) if isinstance(generated, Mapping) else 0,
@@ -430,7 +434,8 @@ class OsWorldOuterHarnessAdapter:
 
 
 def register_osworld_outer_evaluation(registry, *, scorer: OsWorldOuterHarnessScorer, fingerprint: str, split: str,
-                                      baseline_receipt_path: Path) -> str:
+                                      baseline_receipt_path: Path,
+                                      container_unit_facts: Mapping[str, object] | None = None) -> str:
     from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
     allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate", "agent_error_rate"}
 
@@ -442,7 +447,8 @@ def register_osworld_outer_evaluation(registry, *, scorer: OsWorldOuterHarnessSc
         if any(metric.get("id") not in allowed for metric in target.get("metrics", ())):
             raise ValueError("unsupported outer OSWorld metric")
         return OsWorldOuterHarnessAdapter(scorer, fingerprint=fingerprint, split=split,
-                                          baseline_receipt_path=baseline_receipt_path)
+                                          baseline_receipt_path=baseline_receipt_path,
+                                          container_unit_facts=container_unit_facts)
 
     def backend(target):
         adapter(target)
@@ -516,6 +522,7 @@ class OsWorldOuterHarnessEvaluation:
         self.concurrency = concurrency
         self.container_compute, self.container_unit = container_device_config(
             container_compute, container_unit, settings=self.target_settings)
+        self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
         self.resolver = None
         self.container_backend = None
         self.container_host = None
@@ -534,6 +541,9 @@ class OsWorldOuterHarnessEvaluation:
 
     def configure_compute(self, resolver):
         self.resolver = resolver
+
+    def preflight_notes(self) -> dict[str, object]:
+        return {"container_unit": dict(self.container_unit_facts)}
 
     @staticmethod
     def required_gpu_leases():
@@ -616,7 +626,8 @@ class OsWorldOuterHarnessEvaluation:
             forbidden_agent_root=workspace, container_host=self.container_host,
             container_unit=self.container_unit, concurrency=self.concurrency)
         register_osworld_outer_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint, split=self.split,
-            baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
+            baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json",
+            container_unit_facts=self.container_unit_facts)
 
     def reference_bound(self, reference_id, path):
         if reference_id != "generation_harness" or self.scorer is None:

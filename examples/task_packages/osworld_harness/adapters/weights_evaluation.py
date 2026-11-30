@@ -25,6 +25,7 @@ from .evaluation import (
     paired_scored_gain,
     concurrency_option,
     container_device_config,
+    container_unit_facts,
     container_leases,
     evaluate_in_parallel,
     create_container_backend,
@@ -430,7 +431,8 @@ class OsWorldWeightsAdapter:
     def __init__(self, scorer: OsWorldWeightsScorer, *, fingerprint: str, splits: Sequence[str],
                  gate_split: str, baseline_receipt_path: Path | None = None,
                  paired_base_rounds: int = 0, paired_state_path: Path | None = None,
-                 round_validity: RoundValidity | None = None):
+                 round_validity: RoundValidity | None = None,
+                 container_unit_facts: Mapping[str, object] | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.splits = tuple(splits)
@@ -439,6 +441,7 @@ class OsWorldWeightsAdapter:
         self.paired_base_rounds = paired_base_rounds
         self.paired_state_path = paired_state_path
         self.round_validity = round_validity or RoundValidity()
+        self.container_unit_facts = dict(container_unit_facts) if container_unit_facts is not None else None
         self._receipt = None
 
     def _paired_state(self) -> dict[str, object]:
@@ -587,6 +590,7 @@ class OsWorldWeightsAdapter:
                          "same_round_base": same_round_base or None,
                          "steering_baseline": steering},
              "trajectories": self.scorer.facts_for(run_dir, "trajectories"),
+             **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -617,7 +621,8 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
                                         baseline_receipt_path: Path,
                                         paired_base_rounds: int = 0,
                                         paired_state_path: Path | None = None,
-                                        round_validity: RoundValidity | None = None) -> str:
+                                        round_validity: RoundValidity | None = None,
+                                        container_unit_facts: Mapping[str, object] | None = None) -> str:
     from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
 
     allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
@@ -638,7 +643,8 @@ def register_osworld_weights_evaluation(registry, *, scorer: OsWorldWeightsScore
                                      baseline_receipt_path=baseline_receipt_path,
                                      paired_base_rounds=paired_base_rounds,
                                      paired_state_path=paired_state_path,
-                                     round_validity=round_validity)
+                                     round_validity=round_validity,
+                                     container_unit_facts=container_unit_facts)
 
     def backend(target):
         adapter(target)
@@ -727,6 +733,7 @@ class OsWorldWeightsEvaluation(ServedAgenticWeightsBase):
         super().__init__(serve=serve_settings, unit_lease_count=0)
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                              settings=self.settings)
+        self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
         self.container_backend = None
         self.source_root: Path | None = None
         self.harness_path: Path | None = None
@@ -742,6 +749,9 @@ class OsWorldWeightsEvaluation(ServedAgenticWeightsBase):
     @staticmethod
     def evaluation_fields():
         return evaluation_fields()
+
+    def preflight_notes(self) -> dict[str, object]:
+        return {"container_unit": dict(self.container_unit_facts)}
 
     @property
     def concurrency(self) -> int:
@@ -853,7 +863,8 @@ class OsWorldWeightsEvaluation(ServedAgenticWeightsBase):
             baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json",
             paired_base_rounds=self.paired_base_rounds,
             paired_state_path=context.host.run_dir / "heval" / "paired_rounds.json",
-            round_validity=self.round_validity)
+            round_validity=self.round_validity,
+            container_unit_facts=self.container_unit_facts)
 
 
 __all__ = [

@@ -223,6 +223,14 @@ def container_device_config(container_compute, container_unit, *, settings: Runn
     )
 
 
+def container_unit_facts(container_compute, container_unit, unit: Mapping[str, object]) -> dict[str, object]:
+    """Return secret-free effective ``container_unit`` metadata including timeout provenance."""
+    _, source = _unit_pool.resolve_ready_timeout(
+        container_compute, container_unit, defaults={"ready_timeout_s": 3600}, subject=_SUBJECT,
+    )
+    return _unit_pool.container_unit_metadata(unit, ready_timeout_source=source)
+
+
 def create_container_backend(resolver, container_compute):
     """The device, created through the run's compute plugins and refused unless it offers containers and KVM."""
     return _unit_pool.create_container_backend(
@@ -351,12 +359,14 @@ class OsWorldHarnessAdapter:
     name = ADAPTER
 
     def __init__(self, scorer: OsWorldHarnessScorer, *, fingerprint: str, splits: Sequence[str],
-                 gate_split: str, baseline_receipt_path: Path | None = None):
+                 gate_split: str, baseline_receipt_path: Path | None = None,
+                 container_unit_facts: Mapping[str, object] | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.splits = tuple(splits)
         self.gate_split = gate_split
         self.baseline_receipt_path = baseline_receipt_path
+        self.container_unit_facts = dict(container_unit_facts) if container_unit_facts is not None else None
         self._receipt = None
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
@@ -432,6 +442,7 @@ class OsWorldHarnessAdapter:
              "gain_basis": gain_basis,
              **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
              **({"serving": dict(serving)} if (serving := getattr(self.scorer, "last_serving", None)) else {}),
+             **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
              "outcomes": task_outcomes(results)},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -467,7 +478,8 @@ def evaluation_fields() -> dict[str, object]:
 
 def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, fingerprint: str,
                                 splits: Sequence[str], gate_split: str,
-                                baseline_receipt_path: Path) -> str:
+                                baseline_receipt_path: Path,
+                                container_unit_facts: Mapping[str, object] | None = None) -> str:
     from multivac_rsi.evaluation_backend import ThreadedEvaluationBackend
 
     allowed = {"overall_score", "overall_score_gain", PAIRED_GAIN, "scored_task_rate",
@@ -485,7 +497,8 @@ def register_osworld_evaluation(registry, *, scorer: OsWorldHarnessScorer, finge
             raise ValueError("unsupported OSWorld metric")
         return OsWorldHarnessAdapter(scorer, fingerprint=fingerprint, splits=splits,
                                      gate_split=gate_split,
-                                     baseline_receipt_path=baseline_receipt_path)
+                                     baseline_receipt_path=baseline_receipt_path,
+                                     container_unit_facts=container_unit_facts)
 
     def backend(target):
         adapter(target)
@@ -548,6 +561,7 @@ class OsWorldHarnessEvaluation:
             raise ValueError("OSWorld served_model_revision must be a non-empty string")
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               settings=self.settings)
+        self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
         self.resolver = None
         self.container_backend = None
         self.container_host = None
@@ -567,6 +581,9 @@ class OsWorldHarnessEvaluation:
     @staticmethod
     def evaluation_fields():
         return evaluation_fields()
+
+    def preflight_notes(self) -> dict[str, object]:
+        return {"container_unit": dict(self.container_unit_facts)}
 
     def required_gpu_leases(self):
         """A served target holds one deploy lease per round; an external one holds none."""
@@ -656,7 +673,8 @@ class OsWorldHarnessEvaluation:
                                            concurrency=self.concurrency)
         register_osworld_evaluation(registry, scorer=self.scorer, fingerprint=self.fingerprint,
                                     splits=self.task_sets.splits, gate_split=self.task_sets.gate,
-                                    baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json")
+                                    baseline_receipt_path=context.host.run_dir / "heval" / "baseline_receipt.json",
+                                    container_unit_facts=self.container_unit_facts)
 
     def reference_bound(self, reference_id, path):
         if reference_id != "generation_harness" or self.scorer is None:

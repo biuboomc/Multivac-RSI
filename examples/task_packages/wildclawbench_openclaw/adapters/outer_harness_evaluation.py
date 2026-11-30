@@ -31,6 +31,7 @@ from .evaluation import (
     checked_reference_receipt,
     concurrency_option,
     container_device_config,
+    container_unit_facts,
     paired_reference_round,
     checked_paired_scored_gain,
     create_container_backend,
@@ -438,11 +439,13 @@ class WildClawBenchOuterHarnessAdapter:
     name = ADAPTER
 
     def __init__(self, scorer: WildClawBenchOuterHarnessScorer, *, fingerprint: str, split: str,
-                 baseline_receipt_path: Path | None = None):
+                 baseline_receipt_path: Path | None = None,
+                 container_unit_facts: Mapping[str, object] | None = None):
         self.scorer = scorer
         self.fingerprint = fingerprint
         self.split = split
         self.baseline_receipt_path = baseline_receipt_path
+        self.container_unit_facts = dict(container_unit_facts) if container_unit_facts is not None else None
         self._receipt = None
 
     def prepare(self, target: Mapping[str, object], *, run_dir: Path) -> Path:
@@ -530,6 +533,7 @@ class WildClawBenchOuterHarnessAdapter:
             **({"builder_deadline": "outer_session_timeout_s"} if outcome.builder_deadline else {}),
             "outcomes": (task_outcomes(outcome.results) if outcome.results else
                          {"classes": {"outer_harness_build": "scored"}, "scored_mean": 0.0}),
+            **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
             # Only a structural manifest crosses into the receipt. Never put
             # the downstream DSH response, scoped key, or target text here.
             "builder": {
@@ -574,6 +578,7 @@ def register_wildclawbench_outer_harness_evaluation(
     fingerprint: str,
     split: str,
     baseline_receipt_path: Path,
+    container_unit_facts: Mapping[str, object] | None = None,
 ) -> str:
     from multivac_rsi.evaluation_backend import EvaluationCapabilities, ThreadedEvaluationBackend
 
@@ -592,7 +597,8 @@ def register_wildclawbench_outer_harness_evaluation(
         if any(metric.get("id") not in allowed_metrics for metric in target.get("metrics", ())):
             raise ValueError("unsupported outer WildClaw metric")
         return WildClawBenchOuterHarnessAdapter(
-            scorer, fingerprint=fingerprint, split=split, baseline_receipt_path=baseline_receipt_path
+            scorer, fingerprint=fingerprint, split=split, baseline_receipt_path=baseline_receipt_path,
+            container_unit_facts=container_unit_facts,
         )
 
     def backend(target):
@@ -734,6 +740,7 @@ class WildClawBenchOuterHarnessEvaluation:
             raise ValueError("the outer builder reaches its driver over tcp")
         self.container_compute, self.container_unit = container_device_config(container_compute, container_unit,
                                                                               cpu=cpu, mem_gb=mem_gb)
+        self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
         #: How many target task units a round runs at once, on the inner
         #: scorer this plugin builds; part of the protocol, so the fingerprint
         #: carries it.
@@ -775,6 +782,9 @@ class WildClawBenchOuterHarnessEvaluation:
 
     def configure_compute(self, resolver):
         self.resolver = resolver
+
+    def preflight_notes(self) -> dict[str, object]:
+        return {"container_unit": dict(self.container_unit_facts)}
 
     def prepare(self, context):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
@@ -952,6 +962,7 @@ class WildClawBenchOuterHarnessEvaluation:
             fingerprint=self.fingerprint,
             split=self.split,
             baseline_receipt_path=context.host.run_dir / "heval/baseline_receipt.json",
+            container_unit_facts=self.container_unit_facts,
         )
 
     def reference_bound(self, reference_id, path):

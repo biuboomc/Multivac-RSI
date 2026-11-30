@@ -10,6 +10,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+import math
 from pathlib import PurePosixPath
 from typing import Callable, Mapping, Sequence
 
@@ -22,6 +23,69 @@ DEFAULT_UNIT_CONFIG: dict[str, object] = {
     "max_leases": 64,
 }
 DEFAULT_LEASE_WALL_MARGIN_S = 3600
+
+
+def _validate_positive_number(value: object, *, label: str) -> int | float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise ValueError(f"{label} must be positive")
+    return value
+
+
+def resolve_ready_timeout(
+    container_compute: Mapping[str, object] | None,
+    container_unit: Mapping[str, object] | None,
+    *,
+    defaults: Mapping[str, object] | None = None,
+    subject: str = "evaluation",
+) -> tuple[int | float, str]:
+    """Resolve ``ready_timeout_s`` and its source across the 4-tier precedence."""
+    if isinstance(container_unit, Mapping) and "ready_timeout_s" in container_unit:
+        return (
+            _validate_positive_number(
+                container_unit["ready_timeout_s"],
+                label=f"{subject} container_unit.ready_timeout_s",
+            ),
+            "container_unit",
+        )
+    options = container_compute.get("options") if isinstance(container_compute, Mapping) else None
+    if isinstance(options, Mapping) and "ready_timeout_s" in options:
+        return (
+            _validate_positive_number(
+                options["ready_timeout_s"],
+                label=f"{subject} container_compute.options.ready_timeout_s",
+            ),
+            "container_compute.options",
+        )
+    if isinstance(defaults, Mapping) and "ready_timeout_s" in defaults:
+        return (
+            _validate_positive_number(
+                defaults["ready_timeout_s"],
+                label=f"{subject} container_unit.ready_timeout_s",
+            ),
+            "defaults",
+        )
+    return DEFAULT_UNIT_CONFIG["ready_timeout_s"], "unit_pool.default"
+
+
+def container_unit_metadata(
+    unit: Mapping[str, object],
+    *,
+    ready_timeout_source: str,
+) -> dict[str, object]:
+    """Return a secret-free summary of effective ``container_unit`` settings."""
+    return {
+        "ready_timeout_s": unit["ready_timeout_s"],
+        "ready_timeout_source": str(ready_timeout_source),
+        "wall_s": unit["wall_s"],
+        "cpu": unit["cpu"],
+        "mem_gb": unit["mem_gb"],
+        "max_leases": unit["max_leases"],
+    }
 
 
 def container_device_config(
@@ -47,11 +111,17 @@ def container_device_config(
         raise ValueError(
             f"{subject} container_unit takes image, cpu, mem_gb, wall_s, ready_timeout_s, max_leases"
         )
-    merged = {**DEFAULT_UNIT_CONFIG, **(dict(defaults) if defaults is not None else {}), **unit}
+    ready_timeout_s, _ = resolve_ready_timeout(
+        container_compute, unit, defaults=defaults, subject=subject,
+    )
+    merged = {
+        **DEFAULT_UNIT_CONFIG,
+        **(dict(defaults) if defaults is not None else {}),
+        **unit,
+        "ready_timeout_s": ready_timeout_s,
+    }
     for name in ("cpu", "mem_gb", "wall_s", "ready_timeout_s", "max_leases"):
-        val = merged[name]
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
-            raise ValueError(f"{subject} container_unit.{name} must be positive")
+        _validate_positive_number(merged[name], label=f"{subject} container_unit.{name}")
     if (min_cpu is not None and merged["cpu"] < min_cpu) or (
         min_mem_gb is not None and merged["mem_gb"] < min_mem_gb
     ):
@@ -333,7 +403,9 @@ __all__ = [
     "container_device_config",
     "container_lease",
     "container_leases",
+    "container_unit_metadata",
     "create_container_backend",
     "evaluate_in_parallel",
     "lease_wall_requirement",
+    "resolve_ready_timeout",
 ]
