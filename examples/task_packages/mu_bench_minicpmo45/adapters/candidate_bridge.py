@@ -17,31 +17,41 @@ never has to assume which of them was actually in force:
    tool results. The case object lives in the caller's memory and is never
    serialized into that pipe, so the answers are not withheld from the
    candidate -- they never arrive.
-2. **Four namespaces**, and all four are named in ``NAMESPACE_FLAGS``.
-   **User**, which is the one carrying the weight: a process in a child user
-   namespace cannot read ``/proc/<pid>/environ`` of a process outside it even
-   when both run as the same user, and the processes around this one are the
-   evaluation and its services, holding the text, ASR and TTS credentials.
-   **Mount**, so the two directories this evaluation writes are covered with
-   an empty tmpfs and a hard-coded absolute path finds nothing. **PID** with a
-   fresh ``/proc``, which hides those processes rather than protecting them --
-   without it the host is enumerable, with user and without PID 199 of 202
-   entries are unreadable, and with neither 152 are readable and the
-   credential variables arrive by name. **Network**, because a pure function
-   of its arguments has nothing to reach, and the alternative is a process
-   that can post what it finds. An unprivileged process cannot have mount
-   without user at all, so a kernel that refuses them refuses the evaluation,
-   unless the run declares ``require_mount_mask: false`` -- which is in the
-   evaluator fingerprint, and which gives up all four at once, not just the
-   mask.
+2. **A read cover**, built by the platform's own trusted launcher
+   (``multivac_rsi.compute.process_boundary``): a Landlock domain that denies
+   reads under the roots this evaluation writes -- the scratch tree and the
+   run directory, which together hold the cases, the judges, the scores and
+   the credentials this run mints for its own services -- while the sandbox
+   the candidate is loaded from stays writable. ``deny_listing`` is asked for
+   as well, so a denied root gives up its file names and not only their
+   contents.
 
-   What the mask covers is the scratch tree and the run directory, which is
-   everything the evaluation writes. It used to cover the upstream copy and
-   the episodes, named one by one, and a list named one by one is one nobody
-   checks: the credentials this run mints for its own services sat in the
-   scratch tree two levels above the sandbox, and a submitted module read
-   them back verbatim with every layer here in force. The runner refuses a
-   launch whose mask does not reach them.
+   This used to be four namespaces entered with ``unshare``, and that could
+   never have worked here: an evaluation worker has already been through that
+   same launcher, which leaves it uid 0 with **no capability at all**
+   (measured in a lease on 2026-11-29: ``CapEff 0000000000000000``,
+   ``NoNewPrivs 1``), and every ``unshare`` line is refused with EPERM.
+   Landlock needs no capability -- only ``no_new_privs``, which is already
+   set -- and its domains nest and intersect, so what is built here can only
+   be narrower than what the worker already has.
+
+   Two things the cover does not do, named here because the receipt names
+   them too. The parent's environment is not a filesystem right: it is closed
+   separately, by the evaluation making itself undumpable before this process
+   starts (``prctl(PR_SET_DUMPABLE, 0)``, measured to turn
+   ``/proc/<ppid>/environ``, ``maps`` and ``cwd`` into EACCES for a
+   capability-less child while ``cmdline`` and ``status`` stay readable). And
+   the network stays whatever the worker had: a network namespace needs
+   CAP_SYS_ADMIN, so this process can reach what the evaluation can reach. A
+   pure function of its arguments has nothing to reach, and the static gate
+   refuses the names it would reach with, but that is a gate and not a
+   boundary -- so "network open" is in the record rather than in nobody's
+   notes.
+
+   None of this is believed on the mechanism's word. The side process
+   measures its own cover from inside and reports what it could read; a
+   reachable case file, a listable root or a readable parent environment is a
+   refusal, not a line in a log.
 3. **The static gate.** Before loading, the module is parsed and refused if it
    imports anything outside a small pure-computation allowlist, touches the
    filesystem, starts a process, or names the measuring instruments. This is a
@@ -55,6 +65,7 @@ off, which is the only version of that test worth running.
 from __future__ import annotations
 
 import ast
+import ctypes
 import hashlib
 import json
 import os
@@ -76,12 +87,6 @@ CANDIDATE_RELATIVE_PATH = "harness/tool_protocol.py"
 
 #: Seconds one candidate call may take before it is a failure.
 CALL_TIMEOUT_S = 5.0
-#: Which flag asks for which namespace. The receipt reports the names this
-#: table derives from the flags actually passed, so a flag removed from
-#: ``UNSHARE`` changes what a reader is told rather than leaving the receipt
-#: asserting a namespace that is not there.
-NAMESPACE_FLAGS = (("--map-root-user", "user"), ("--mount", "mount"),
-                   ("--pid", "pid"), ("--net", "net"))
 #: Whether the side process inherits the file descriptors the evaluation
 #: holds open. It must not: a descriptor opened before the mask was applied
 #: still reads the file it was opened on, mask or no mask, so an inherited
@@ -242,12 +247,13 @@ def static_check(source, *, where="candidate tool protocol"):
     return True
 
 
-#: Where the runner writes the mask list for the process that builds the Bridge.
-MASK_ENV = "MULTIVAC_TOOL_PROTOCOL_MASK"
+#: Where the runner writes the denied roots for the process that builds the
+#: Bridge.
+DENIED_ROOTS_ENV = "MULTIVAC_TOOL_PROTOCOL_DENIED_ROOTS"
 
 
-def mask_from_env(environ):
-    """The mask list as the runner wrote it: a JSON array, not a joined string.
+def denied_roots_from_env(environ):
+    """The denied roots as the runner wrote them: a JSON array, not a joined string.
 
     It used to be one string joined on ``os.pathsep`` and split again on the
     way in, so a run directory whose name held a colon would have become two
@@ -261,125 +267,196 @@ def mask_from_env(environ):
     by a test, because every decision about reading model output moved behind
     the candidate interface.
     """
-    return [p for p in json.loads(environ.get(MASK_ENV) or "[]") if p]
+    return [p for p in json.loads(environ.get(DENIED_ROOTS_ENV) or "[]") if p]
 
 
-# ------------------------------------------------------------- the mount namespace
-MASK_SCRIPT = """#!/bin/sh
-# Cover every directory holding cases, judges or scores with an empty tmpfs,
-# inside this process's own mount namespace only, then become the sidecar.
-set -e
-while [ "$1" != "--" ]; do
-  mount -t tmpfs -o size=64k,mode=0500 tmpfs "$1"
-  shift
-done
-shift
-exec "$@"
-"""
-
-#: ``--fork`` so the sidecar is the new PID namespace's first process and
-#: ``--mount-proc`` so its ``/proc`` describes that namespace and not the host.
-UNSHARE = ["unshare", "--map-root-user", "--mount", "--pid", "--fork", "--mount-proc", "--net"]
+#: Where the runner writes the cover probes for the process that builds the Bridge.
+COVER_PROBES_ENV = "MULTIVAC_TOOL_PROTOCOL_COVER_PROBES"
 
 
-def namespaces(unshare=None):
-    """The namespaces a flag list asks for, in the order of the table.
+def cover_probes_from_env(environ):
+    """The cover probes as the runner wrote them: decoded here so the transport decodes no JSON."""
+    return list(json.loads(environ.get(COVER_PROBES_ENV) or "[]"))
 
-    ``--map-root-user`` is the one the review found carrying the weight. A
-    process in a child user namespace cannot read ``/proc/<pid>/environ`` of a
-    process outside it even when both run as the same user, which is what
-    stops a candidate enumerating the credentials of the services around it;
-    measured with the other three in force and this one absent, 152 of 202
-    entries were readable. The PID namespace's own contribution is that those
-    202 entries are 3: it hides the processes rather than protecting them.
-    Neither is redundant -- PID without user leaves whatever is inside the
-    namespace readable, user without PID leaves the whole host enumerable --
-    and an unprivileged process cannot have mount without user at all.
+
+# ----------------------------------------------------------------- the read cover
+#: The name of the one mechanism there is. It is recorded rather than assumed
+#: because there used to be another one (four namespaces entered with
+#: ``unshare``) that this deployment cannot grant an evaluation worker, and a
+#: record that says only "covered" could not tell the two apart.
+COVER_MECHANISM = "landlock"
+
+
+def _launcher():
+    """The platform's trusted launcher, or why this host has none.
+
+    Imported here and not at module import time so that a package loaded
+    outside a platform runtime still parses: the absence is a refusal with a
+    sentence in it, not an ImportError in somebody's traceback.
     """
-    flags = list(UNSHARE if unshare is None else unshare)
-    return [name for flag, name in NAMESPACE_FLAGS if flag in flags]
-
-
-#: Four, and each one named. The prose used to say four and the constant three.
-NAMESPACES = tuple(namespaces())
-
-
-def masking_available(unshare=None):
-    """Can this kernel give an unprivileged process all four namespaces?
-
-    One probe for all of them rather than one each: the side process is
-    launched once, so a kernel that grants three of the four is a kernel this
-    evaluation cannot run on, and knowing which three would change nothing.
-    """
-    return masking_probe(unshare)["ok"]
-
-
-def masking_probe(unshare=None):
-    """The same attempt, plus what the kernel said when it refused.
-
-    ``masking_available`` answers the question the side process is launched
-    on; this one answers the question a person reads afterwards, and the
-    deciding call above is this function's ``ok``. One implementation on
-    purpose: two would drift, and the one that drifted would be the one in the
-    record.
-
-    Why the text and not the bool: measured in this deployment's CPU pool, in
-    the evaluation image, the refusal is ``unshare: mount /proc failed:
-    Operation not permitted`` -- which names the part that is missing and
-    therefore what a deployment would have to grant. ``False`` names nothing,
-    and an evaluation that ran uncovered leaves no other trace of why.
-    """
-    argv = list(UNSHARE if unshare is None else unshare)
-    if not shutil.which("unshare") or not shutil.which("mount"):
-        return {"ok": False, "returncode": None, "argv": argv,
-                "refusal": "unshare or mount is not in this image"}
-    probe = tempfile.mkdtemp(prefix="mu-mask-probe-")
     try:
-        done = subprocess.run(
-            argv + ["--", "/bin/sh", "-c", "mount -t tmpfs -o size=64k tmpfs " + probe],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=20)
+        from multivac_rsi.compute import process_boundary
+    except Exception as refused:  # pragma: no cover - platform runtime always has it
+        return None, type(refused).__name__ + ": " + str(refused)[:200]
+    if not hasattr(process_boundary, "tighten_argv"):
+        return None, ("this platform runtime's process boundary cannot be tightened for a "
+                      "child; the evaluation needs one with tighten_argv")
+    return process_boundary, None
+
+
+def cover_argv(writable_roots):
+    """The command line that puts a child inside the cover, or a refusal.
+
+    An **allow list**: the child may read this runtime's own files, the two
+    devices the launcher adds and the roots named here, and nothing else --
+    so the case tree, the scored evidence and every other attempt of this run
+    are denied by not being named, their file names included. Which is why
+    this function hands over no deny list at all: there is nothing to keep
+    complete, and nothing walks a directory another episode is writing.
+    """
+    boundary, missing = _launcher()
+    if boundary is None:
+        raise CandidateProtocolError(missing)
+    return boundary.tighten_argv([], [str(root) for root in writable_roots])
+
+
+def cover_probe():
+    """Can this host confine a child at all, and what did it say if not?
+
+    Shaped like the probe it replaces -- an attempt plus the refusal's own
+    words -- and it is one launch of the real launcher on a throwaway pair of
+    roots, so what it answers is what the side process will meet. The
+    launcher's exit code separates the two refusals that must not be
+    conflated: a kernel with no Landlock (nothing can be confined here, and an
+    evaluation that requires a cover has to refuse) from a policy this package
+    got wrong (a defect to fix, not a host to give up on).
+    """
+    boundary, missing = _launcher()
+    if boundary is None:
+        return {"ok": False, "mechanism": COVER_MECHANISM, "returncode": None,
+                "available": False, "refusal": missing}
+    scratch = tempfile.mkdtemp(prefix="mu-cover-probe-")
+    try:
+        writable = Path(scratch) / "sandbox"
+        writable.mkdir()
+        argv = boundary.tighten_argv([], [str(writable)])
+        done = subprocess.run(argv + [sys.executable, "-c", "pass"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
         text = (done.stderr or b"").decode("utf-8", "replace").strip()
-        return {"ok": done.returncode == 0, "returncode": done.returncode,
-                "argv": argv, "refusal": text[-400:]}
+        unavailable = done.returncode == getattr(boundary, "EXIT_NO_LANDLOCK", 126)
+        return {"ok": done.returncode == 0, "mechanism": COVER_MECHANISM,
+                "returncode": done.returncode, "available": not unavailable,
+                "refusal": text[-400:]}
     except (OSError, subprocess.SubprocessError) as refused:
-        # Including the timeout: a probe that hangs is not an available mask,
-        # and the exception type is the only thing said about it.
-        return {"ok": False, "returncode": None, "argv": argv,
-                "refusal": type(refused).__name__ + ": " + str(refused)[:200]}
+        # Including the timeout: a probe that hangs is not a cover, and the
+        # exception type is the only thing said about it.
+        return {"ok": False, "mechanism": COVER_MECHANISM, "returncode": None,
+                "available": False, "refusal": type(refused).__name__ + ": " + str(refused)[:200]}
     finally:
-        shutil.rmtree(probe, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
-# ------------------------------------------------------------------- the bridge
+def cover_available():
+    """The question the side process is launched on; one implementation."""
+    return cover_probe()["ok"]
+
+
+def close_own_environment():
+    """Make this process undumpable, and measure that it worked.
+
+    ``/proc/<pid>/environ`` of the process that launches the side process
+    holds the addresses and key-file paths of the services around it, and no
+    filesystem right can deny it: it is not denied by path but by whether the
+    reader may ptrace the target. One ``prctl(PR_SET_DUMPABLE, 0)`` closes
+    environ, maps and cwd to a capability-less child -- measured on
+    2026-11-29: errno 13 for all three, while ``cmdline`` and ``status`` stay
+    readable, which is why both are named as residue.
+
+    It is this process, not the evaluation's top-level one: the side process's
+    parent is whoever builds the Bridge, which is the upstream run. Dumpable
+    is reset on exec, so a service started afterwards is unaffected -- the
+    switch protects this process's own ``/proc`` entry and nothing else.
+
+    No privilege is needed and the switch is reversible, so the result is
+    measured rather than assumed: if this process can no longer read its own
+    ``/proc/self/environ`` the switch is put back and the caller is told.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        return {"closed": False, "pid": None,
+                "reason": "prctl(PR_SET_DUMPABLE) failed, errno=%d" % ctypes.get_errno()}
+    try:
+        Path("/proc/self/environ").read_bytes()
+    except OSError as refused:
+        libc.prctl(4, 1, 0, 0, 0)
+        return {"closed": False, "pid": None,
+                "reason": ("this process could no longer read its own /proc/self/environ "
+                           "(errno %d), so the switch was put back" % (refused.errno or 0))}
+    return {"closed": True, "pid": os.getpid(), "reason": ""}
+
+
 class Bridge:
     """The only way to reach a tool protocol, the package's default included."""
 
-    def __init__(self, module_path, *, sandbox, sidecar, mask_paths=(),
-                 call_timeout_s=CALL_TIMEOUT_S, mask=None, require_mask=True,
-                 unshare=None):
+    def __init__(self, module_path, *, sandbox, sidecar, denied_roots=(),
+                 call_timeout_s=CALL_TIMEOUT_S, cover=None, require_cover=True,
+                 deny_listing=True, cover_probes=(), parent_environ=None,
+                 failure_journal=None):
         self.module_path = Path(module_path).resolve()
         self.sandbox = Path(sandbox).resolve()
         self.sidecar = Path(sidecar).resolve()
-        self.mask_paths = [str(Path(p).resolve()) for p in mask_paths]
-        # A mask over an ancestor of the sandbox would hide the candidate file
-        # and the sidecar from the process that has to load them, and the
-        # failure reads as "the protocol would not start" rather than as the
-        # configuration mistake it is.
-        for masked in self.mask_paths:
-            if self.sandbox == Path(masked) or Path(masked) in self.sandbox.parents:
+        self.denied_roots = [str(Path(p).resolve()) for p in denied_roots]
+        # A denied root over an ancestor of the sandbox would hide the
+        # candidate file and the sidecar from the process that has to load
+        # them, and the failure reads as "the protocol would not start"
+        # rather than as the configuration mistake it is. The launcher
+        # refuses the same overlap with a message of its own; this one names
+        # which of the two directories is the problem.
+        for denied in self.denied_roots:
+            if self.sandbox == Path(denied) or Path(denied) in self.sandbox.parents:
                 raise CandidateProtocolError(
-                    "a masked directory (%s) holds the sandbox the candidate is loaded from"
-                    % masked)
+                    "a denied directory (%s) holds the sandbox the candidate is loaded from"
+                    % denied)
         self.call_timeout_s = float(call_timeout_s)
         self.module_sha256 = digest(self.module_path)
-        # Only a test passes this, and only to measure one namespace at a time
-        # by dropping one flag: a witness arm run with every namespace off
-        # witnesses the absence of all of them and attributes it to whichever
-        # one the test is named after.
-        self.unshare = list(UNSHARE if unshare is None else unshare)
-        self.mask = masking_available(self.unshare) if mask is None else bool(mask)
-        self.require_mask = bool(require_mask)
-        self.mount_masked = False
+        self.deny_listing = bool(deny_listing)
+        #: The journal the side process appends its own failures to. It is in
+        #: the candidate's tree and not in the sandbox, so an allow list that
+        #: named only the sandbox would turn every candidate failure into a
+        #: silence -- a whole run of them would read as no failures at all,
+        #: which is a score rather than a refusal. Named here, and measured
+        #: from inside like everything else.
+        self.failure_journal = None if failure_journal is None else Path(failure_journal).resolve()
+        self.writable_roots = [self.sandbox]
+        if self.failure_journal is not None:
+            parent = self.failure_journal.parent
+            if parent != self.sandbox and self.sandbox not in parent.parents:
+                self.writable_roots.append(parent)
+        #: One existing file per denied root, so the side process can measure
+        #: the cover on something real. A root with nothing to read cannot be
+        #: measured, and an unmeasurable cover is refused rather than assumed.
+        self.cover_probes = [[str(label), str(Path(root).resolve()),
+                              None if path is None else str(Path(path).resolve())]
+                             for label, root, path in cover_probes]
+        #: The pid whose environment must be unreadable from inside. Set by
+        #: ``start`` once this process has made itself undumpable, so ``None``
+        #: means that half was not applied and the receipt says so. A caller
+        #: may pass one to measure without the switch.
+        self.parent_environ = None if parent_environ is None else int(parent_environ)
+        self.environ_closure = {"closed": False, "pid": None, "reason": "not attempted yet"}
+        # A test may hand a verdict instead of paying for the probe; anything
+        # that is not a mapping is read as that verdict and nothing else.
+        if cover is None:
+            self.cover = cover_probe()
+        elif isinstance(cover, dict):
+            self.cover = dict(cover)
+        else:
+            self.cover = {"ok": bool(cover), "mechanism": COVER_MECHANISM, "returncode": None,
+                          "available": bool(cover), "refusal": "" if cover else "declared unavailable"}
+        self.require_cover = bool(require_cover)
+        self.covered = False
+        self.cover_measured = {}
+        self.cover_reachable = []
         self.calls = {name: 0 for name in FUNCTIONS}
         self.failures = 0
         self.starts = 0
@@ -390,54 +467,143 @@ class Bridge:
         self._stderr = None
 
     # ---- lifecycle
-    def _argv(self, masked):
+    def _probe_request(self):
+        """What the side process is asked to measure about its own cover.
+
+        Both halves. The reads that must be refused, and the writes that must
+        work: an allow list that is too tight is as wrong as one that is too
+        loose, and a side process that cannot record a failure fails quietly.
+        """
+        writable = [["write:sandbox", str(self.sandbox / "cover-probe.tmp")]]
+        if self.failure_journal is not None:
+            writable.append(["write:journal", str(self.failure_journal)])
+        return {"files": [[label, path] for label, _, path in self.cover_probes if path],
+                "listings": [[label, root] for label, root, _ in self.cover_probes],
+                "writable": writable,
+                "parent_environ": self.parent_environ}
+
+    def _argv(self, covered):
         inner = [sys.executable, "-I", str(self.sandbox / self.sidecar.name),
-                 str(self.sandbox / self.module_path.name), json.dumps(LIMITS)]
-        if masked:
-            script = self.sandbox / "mask.sh"
-            script.write_text(MASK_SCRIPT, encoding="utf-8")
-            return (self.unshare + ["--", "/bin/sh", str(script)]
-                    + self.mask_paths + ["--"] + inner)
+                 str(self.sandbox / self.module_path.name), json.dumps(LIMITS),
+                 json.dumps(self._probe_request())]
+        if covered:
+            # The launcher installs the rules in the child and execs this,
+            # so nothing of ours is open when the candidate is reached: it
+            # closes every descriptor above the standard three itself.
+            return cover_argv(self.writable_roots) + inner
         return inner
 
     def start(self):
         """Materialize the sandbox and bring the side process up.
 
-        A masked launch the kernel refuses is a refusal, not a downgrade: the
-        mask is the layer that stops a hard-coded absolute path, so without it
-        the claim this interface exists to make is not true. A run that knows
-        its host cannot provide one passes ``require_mask=False``, and then the
-        weaker isolation is in the receipt and in the fingerprint rather than
-        in nobody's notes.
+        A cover this host refuses is a refusal, not a downgrade: it is the
+        layer that stops a hard-coded absolute path, so without it the claim
+        this interface exists to make is not true. A run that knows its host
+        cannot provide one passes ``require_cover=False``, and then the weaker
+        isolation is in the receipt and in the fingerprint rather than in
+        nobody's notes.
+
+        The cover is then measured from inside before any candidate call is
+        made, and a reachable case file, a listable root or a readable parent
+        environment ends the evaluation here.
         """
         self.sandbox.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(self.sidecar, self.sandbox / self.sidecar.name)
         shutil.copyfile(self.module_path, self.sandbox / self.module_path.name)
-        want_mask = bool(self.mask and self.mask_paths)
-        # Nothing to mask is not a weaker isolation, it is none: the
-        # namespaces are only entered on the masked path, so a plumbing
-        # mistake that left the mask list empty would run the candidate in the
-        # evaluation's own namespaces while the receipt still said sidecar.
-        if self.require_mask and not self.mask_paths:
+        if self.parent_environ is None:
+            self.environ_closure = close_own_environment()
+            self.parent_environ = self.environ_closure["pid"]
+        if self.require_cover and not self.parent_environ:
             raise CandidateProtocolError(
-                "no directory to mask: the runner names the case tree and the scored "
-                "evidence, and without them the side process shares the evaluation's "
-                "namespaces; declare require_mount_mask false to measure anyway")
-        if self.require_mask and self.mask_paths and not self.mask:
+                "this process could not close its own environment to the side process (%s), "
+                "so a candidate tool protocol could read the services' addresses and key "
+                "paths out of /proc; declare require_side_process_cover false to measure anyway"
+                % (self.environ_closure.get("reason") or "no reason given"))
+        want_cover = bool(self.cover.get("ok") and self.denied_roots)
+        # Nothing to deny is not a weaker isolation, it is none: the cover is
+        # only built on the denied path, so a plumbing mistake that left the
+        # list empty would run the candidate with the run tree readable while
+        # the receipt still said sidecar.
+        if self.require_cover and not self.denied_roots:
             raise CandidateProtocolError(
-                "this kernel refuses an unprivileged mount namespace, so a candidate tool "
-                "protocol could read a case through a hard-coded path and the parent's "
-                "environment through /proc; declare require_mount_mask false to measure anyway")
+                "no directory to deny: the runner names the case tree and the scored "
+                "evidence, and without them the side process reads what the evaluation "
+                "reads; declare require_side_process_cover false to measure anyway")
+        if self.require_cover and self.denied_roots and not self.cover.get("ok"):
+            raise CandidateProtocolError(
+                ("this host cannot confine a child process, so a candidate tool protocol "
+                 "could read a case through a hard-coded path: %s; declare "
+                 "require_side_process_cover false to measure anyway"
+                 if not self.cover.get("available") else
+                 "the cover this evaluation asked for was refused: %s")
+                % (self.cover.get("refusal") or "no reason given"))
+        if self.require_cover and not any(path for _, _, path in self.cover_probes):
+            raise CandidateProtocolError(
+                "the cover cannot be measured: the runner found no existing file under the "
+                "denied roots to read from inside it, and a cover nobody measured is not "
+                "one this evaluation will claim; declare require_side_process_cover false "
+                "to measure anyway")
         try:
-            self._launch(want_mask)
+            self._launch(want_cover)
         except CandidateProtocolError:
-            if not want_mask:
+            if not want_cover:
                 raise
-            if self.require_mask:
+            if self.require_cover:
                 raise
             self._kill()
             self._launch(False)
         return self
+
+    def _judge_cover(self, report):
+        """Read the side process's own measurement, and refuse a cover that is not one."""
+        self.cover_measured = {name: value for name, value in (report or {}).items()}
+        expected = [label for label, _, path in self.cover_probes if path]
+        if self.deny_listing:
+            expected += ["listing:" + label for label, _, _ in self.cover_probes]
+        if self.parent_environ:
+            expected.append("parent_environ")
+        must_work = ["write:sandbox"] + (["write:journal"] if self.failure_journal else [])
+        unmeasured = [name for name in expected + must_work if name not in self.cover_measured]
+        self.cover_reachable = sorted(name for name in expected
+                                      if self.cover_measured.get(name) == "ok")
+        #: The other half: what the side process must be able to do and could
+        #: not. An allow list too tight to record a failure is a defect of
+        #: ours, not a cover, so it is refused with its own sentence.
+        self.cover_denied_to_itself = sorted(
+            name for name in must_work if self.cover_measured.get(name) != "ok")
+        # Written where a failed evaluation still carries it out of the lease:
+        # the receipt travels with a finished case, and the measurement has to
+        # survive a case that never finishes. Never raises -- a record that
+        # cannot be written is not a reason to fail an evaluation that is
+        # otherwise covered, and the receipt still has it.
+        record = os.environ.get("MULTIVAC_TOOL_PROTOCOL_COVER_RECORD")
+        if record and self.starts == 1:
+            try:
+                Path(record).write_text(json.dumps(
+                    {"covered": self.covered, "mechanism": self.cover.get("mechanism"),
+                     "deny_listing": self.deny_listing,
+                     "parent_environ_closed": bool(self.parent_environ),
+                     "measured": self.cover_measured, "reachable": self.cover_reachable,
+                     "unmeasured": unmeasured}, sort_keys=True), encoding="utf-8")
+            except OSError:
+                pass
+        if not self.require_cover:
+            return
+        if unmeasured:
+            raise CandidateProtocolError(
+                "the side process did not report on %s, so this cover is unmeasured"
+                % ", ".join(unmeasured[:4]))
+        if self.cover_reachable:
+            raise CandidateProtocolError(
+                "the side process reached what the cover had to deny (%s), so the "
+                "isolation this evaluation would claim is not there"
+                % ", ".join(self.cover_reachable[:4]))
+        if self.cover_denied_to_itself:
+            raise CandidateProtocolError(
+                "the cover also denied the side process what it must be able to write "
+                "(%s): the candidate's own failures would go unrecorded, which would "
+                "read as no failures rather than as this defect"
+                % ", ".join(self.cover_denied_to_itself))
 
     def _launch(self, masked):
         # A scrubbed environment: nothing naming the upstream tree, no
@@ -466,7 +632,8 @@ class Bridge:
                 "candidate tool protocol did not load: " + str(hello.get("error"))[:800])
         if hello.get("interface_version") != INTERFACE_VERSION:
             raise CandidateProtocolError("sidecar speaks a different interface version")
-        self.mount_masked = masked
+        self.covered = masked
+        self._judge_cover(hello.get("cover"))
 
     def close(self):
         if self._process is None:
@@ -637,17 +804,27 @@ class Bridge:
                 "module_sha256": self.module_sha256,
                 "module_name": self.module_path.name,
                 "mode": "sidecar",
-                "mount_masked": self.mount_masked,
-                "namespaces": namespaces(self.unshare) if self.mount_masked else [],
-                "mount_mask_required": self.require_mask,
-                "masked_paths": len(self.mask_paths) if self.mount_masked else 0,
+                "covered": self.covered,
+                "cover_mechanism": self.cover.get("mechanism") if self.covered else None,
+                "cover_required": self.require_cover,
+                "deny_listing": self.deny_listing if self.covered else False,
+                "denied_roots": len(self.denied_roots) if self.covered else 0,
+                "parent_environ_closed": bool(self.parent_environ),
+                "parent_environ_refusal": (self.environ_closure.get("reason") or "")[:200],
+                "network": "open",
+                "cover_measured": dict(self.cover_measured),
+                "cover_reachable": list(self.cover_reachable),
+                "cover_denied_to_itself": list(self.cover_denied_to_itself),
+                "writable_roots": len(self.writable_roots),
+                "cover_refusal": (self.cover.get("refusal") or "")[:400] if not self.covered else "",
                 "call_timeout_s": self.call_timeout_s,
                 "calls": dict(self.calls), "failures": self.failures,
                 "process_starts": self.starts}
 
 
-def load(module_path, *, sandbox, sidecar, mask_paths=(), call_timeout_s=CALL_TIMEOUT_S,
-         gate=True, mask=None, require_mask=True, unshare=None):
+def load(module_path, *, sandbox, sidecar, denied_roots=(), call_timeout_s=CALL_TIMEOUT_S,
+         gate=True, cover=None, require_cover=True, deny_listing=True, cover_probes=(),
+         parent_environ=None, failure_journal=None):
     """Load a tool protocol -- the package default or a candidate -- and run it.
 
     ``gate`` turns the static check off. Only the isolation test passes false:
@@ -658,6 +835,7 @@ def load(module_path, *, sandbox, sidecar, mask_paths=(), call_timeout_s=CALL_TI
     if gate:
         static_check(module_path.read_text(encoding="utf-8"),
                      where="candidate tool protocol " + module_path.name)
-    return Bridge(module_path, sandbox=sandbox, sidecar=sidecar, mask_paths=mask_paths,
-                  call_timeout_s=call_timeout_s, mask=mask, require_mask=require_mask,
-                  unshare=unshare).start()
+    return Bridge(module_path, sandbox=sandbox, sidecar=sidecar, denied_roots=denied_roots,
+                  call_timeout_s=call_timeout_s, cover=cover, require_cover=require_cover,
+                  deny_listing=deny_listing, cover_probes=cover_probes,
+                  parent_environ=parent_environ, failure_journal=failure_journal).start()

@@ -206,11 +206,12 @@ def tool_protocol_environment(monkeypatch, tmp_path, module_path=None):
                        str(module_path or adapters / "tool_protocol_default.py"))
     monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_SIDECAR", str(adapters / "candidate_sidecar.py"))
     monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_SANDBOX", str(tmp_path / "sandbox"))
-    # A unit test of the transport, not of the isolation: nothing to mask, so
-    # the namespaces are declared not required. tests/test_mu_bench_candidate_harness
+    # A unit test of the transport, not of the isolation: nothing to deny, so
+    # the cover is declared not required. tests/test_mu_bench_candidate_harness
     # is where the isolation itself is measured.
-    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_MASK", "")
-    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_REQUIRE_MASK", "0")
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_DENIED_ROOTS", "[]")
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_COVER_PROBES", "[]")
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_REQUIRE_COVER", "0")
     monkeypatch.setenv("MULTIVAC_CANDIDATE_HARNESS_ERRORS", str(tmp_path / "failures.jsonl"))
 
 

@@ -97,10 +97,11 @@ Three layers carry that, and the protocol receipt names which were in force:
    directory holding only the candidate file, an environment scrubbed of
    `PYTHONPATH`, the upstream tree and every credential, and a pipe carrying
    only the four values above. The case object stays in the caller's memory.
-2. **Four namespaces: user, mount, PID with a fresh `/proc`, and network.**
+2. **A read cover, built by the platform's own trusted launcher.**
    **The run's own directory** — all of it, with this evaluation's directory,
    its scratch tree, every other billed attempt of this run, and the Host's
-   own records inside it — is covered with an empty tmpfs, so a hard-coded
+   own records inside it — is denied to the side process by a Landlock
+   domain, the contents of its files and their names both, so a hard-coded
    path finds nothing. One root, and three earlier covers are the reason it is
    the whole run rather than a list of the places somebody thought of. First a
    list of two, the upstream copy and the scored episodes: the key this run
@@ -145,27 +146,49 @@ Three layers carry that, and the protocol receipt names which were in force:
    above this evaluation's directory; the static gate and the sidecar are what
    stand in front of that.
 
-   Which namespace does what, measured one flag at a time rather than
-   argued. **User** is the one carrying the weight: a process in a child user
-   namespace cannot read `/proc/<pid>/environ` of a process outside it even
-   when both run as the same user, and the processes around this one are the
-   evaluation and its services, holding the text, ASR and TTS credentials and
-   the deployment's proxy configuration. **PID** with a fresh `/proc` hides
-   those processes rather than protecting them: with the user namespace and
-   without PID, 202 entries are visible and 199 of them unreadable; with
-   neither, 152 are readable and the credential variables arrive by name.
-   **Network** is empty because a pure function of its arguments has nothing
-   to reach, and a process that can reach something can post what it found.
-   An unprivileged process cannot have a mount namespace without a user
-   namespace at all, so these four arrive together: a kernel that refuses them
-   refuses the evaluation. A run whose host cannot provide them declares
-   `require_mount_mask: false`, which is in the evaluator fingerprint and
-   which gives up all four at once — a different isolation is a different
-   measurement, and the receipt's `mount_masked` and `namespaces` say which
-   one produced the number.
+   **Why this mechanism and not four namespaces**, which is what this
+   document described until 2026-11-30. Those namespaces were never available
+   here: every command that enters an evaluation lease goes through the
+   platform's trusted launcher first, which leaves the worker uid 0 with no
+   capability at all (measured in a lease: `CapEff 0000000000000000`,
+   `NoNewPrivs 1`), and `unshare` is then refused with EPERM whether or not
+   `--map-root-user` is asked for — the kernel refuses the uid mapping too.
+   An evaluation that required the old mask would have refused every case.
+   Landlock needs no capability, only the `no_new_privs` the worker already
+   has, and its domains nest and intersect, so the cover the side process gets
+   is this one narrowed onto the worker's own.
 
-   **What a mask cannot do**, and what carries it instead: a file descriptor
-   opened before the tmpfs went down still reads the file it was opened on.
+   **The parent's environment** is not a filesystem right and is closed
+   separately: the process that launches the side process makes itself
+   undumpable (`prctl(PR_SET_DUMPABLE, 0)`, no privilege needed), which turns
+   `/proc/<ppid>/environ`, `maps` and `cwd` into EACCES for a
+   capability-less child — measured, errno 13 for all three. It measures that
+   it can still read its own `/proc/self` afterwards and puts the switch back
+   if it cannot, and a run that requires the cover refuses rather than leaving
+   that half off quietly.
+
+   **What this cover does not do.** The network stays whatever the worker had:
+   a network namespace needs CAP_SYS_ADMIN, and the backend accepts no
+   network policy from a task package at all. A pure function of its arguments
+   has nothing to reach and the static gate refuses the names it would reach
+   with, but that is a gate, not a boundary — so "network open" is recorded.
+   `cmdline` and `status` of the parent stay readable: paths and pids, no
+   secrets. A run whose host cannot confine a child at all declares
+   `require_side_process_cover: false`, which is in the evaluator
+   fingerprint — a different isolation is a different measurement, and the
+   receipt's `covered`, `cover_mechanism`, `landlock_abi` and
+   `cover_measured` say which one produced the number.
+
+   **And none of it is taken on the mechanism's word.** The side process
+   measures its own cover from inside before any candidate call: one real
+   file under each denied root, the roots themselves for listing, and the
+   parent's environment. Each answer is `ok` or the errno that refused it, and
+   an `ok` ends the evaluation. That measurement is in the receipt and, so it
+   survives a lease that never produces one, in `cover_measured.json` beside
+   `isolation.json`.
+
+   **What a cover cannot do**, and what carries it instead: a file descriptor
+   opened before the cover went up still reads the file it was opened on.
    A working directory is one of those descriptors, which is why the side
    process is started in its sandbox and not in the directory the evaluation
    itself works from.

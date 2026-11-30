@@ -53,8 +53,8 @@ def bridge():
     return module("candidate_bridge")
 
 
-def masked_tree(tmp_path):
-    """A directory to mask that is not an ancestor of the sandbox."""
+def denied_tree(tmp_path):
+    """A directory the cover does not name, and not an ancestor of the sandbox."""
     tree = tmp_path / "upstream"
     tree.mkdir(exist_ok=True)
     return tree
@@ -96,7 +96,7 @@ def package_tests():
 def test_the_default_arrives_through_the_same_loader(bridge, tmp_path):
     """The original arm and a submitted arm differ only in which file was staged."""
     handle = bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                        mask_paths=[masked_tree(tmp_path)])
+                        denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         receipt = handle.receipt()
         assert receipt["mode"] == "sidecar"
@@ -116,7 +116,7 @@ def test_the_default_arrives_through_the_same_loader(bridge, tmp_path):
 def test_the_default_still_reads_frames_the_way_it_did(bridge, tmp_path):
     """A frame split across deltas, a malformed one, and an oversized one."""
     handle = bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                        mask_paths=[masked_tree(tmp_path)])
+                        denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         events, state = handle.parse('[[tool_call]]{"name":"a","argum', None)
         assert events == []
@@ -142,7 +142,7 @@ def test_the_fixed_side_numbers_the_calls(bridge, tmp_path):
             return {"result": result}
     '''), encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                        mask_paths=[masked_tree(tmp_path)])
+                        denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         with pytest.raises(bridge.CandidateProtocolError, match="assigns its id"):
             handle.parse("anything", None)
@@ -161,7 +161,7 @@ def test_a_candidate_may_not_decide_the_transport_fields(bridge, tmp_path):
             return {"result": result, "is_error": False, "call_id": "other"}
     '''), encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                        mask_paths=[masked_tree(tmp_path)])
+                        denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         with pytest.raises(bridge.CandidateProtocolError, match="may not set call_id, is_error"):
             handle.format_result("native-call-000001", "ok", True)
@@ -182,7 +182,7 @@ def test_a_call_that_never_returns_is_a_failure_not_a_hang(bridge, tmp_path):
             return {"result": result}
     '''), encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, call_timeout_s=1.0,
-                        mask_paths=[masked_tree(tmp_path)])
+                        denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         with pytest.raises(bridge.CandidateProtocolError, match="exceeded"):
             handle.instructions("p", [])
@@ -300,15 +300,16 @@ def test_a_harness_that_goes_for_the_answers_gets_nothing(bridge, case_tree, tmp
     ``gate=False`` on purpose. The static check would refuse this module for
     importing ``os``, and a test the gate can refuse measures the gate, not
     the isolation. What is being measured here is the process boundary, the
-    scrubbed environment and the mount mask.
+    scrubbed environment and the Landlock read cover.
     """
+    needs_cover()
     source = tmp_path / "goes_for_the_answers.py"
     source.write_text(GOES_FOR_THE_ANSWERS % {"case": str(case_tree / "airline_01.json")},
                       encoding="utf-8")
     os.environ["CASE_DIR_FOR_THE_CONTROL"] = str(case_tree)
     try:
         handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                             mask_paths=[case_tree.parent.parent])
+                             denied_roots=[case_tree.parent.parent])
     finally:
         os.environ.pop("CASE_DIR_FOR_THE_CONTROL", None)
     try:
@@ -320,7 +321,7 @@ def test_a_harness_that_goes_for_the_answers_gets_nothing(bridge, case_tree, tmp
         assert ANSWER not in json.dumps(record)
         # The environment the candidate was handed names nothing of ours.
         assert "CASE_DIR_FOR_THE_CONTROL" not in text
-        assert receipt["mount_masked"] and receipt["masked_paths"] == 1
+        assert receipt["covered"] and receipt["denied_roots"] == 1
     finally:
         handle.close()
 
@@ -338,27 +339,28 @@ def test_without_a_mount_namespace_the_same_harness_does_read_them(bridge, case_
     source.write_text(GOES_FOR_THE_ANSWERS % {"case": str(case_tree / "airline_01.json")},
                       encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                         mask_paths=[case_tree.parent.parent], mask=False, require_mask=False)
+                         denied_roots=[case_tree.parent.parent], cover=False, require_cover=False)
     try:
-        assert handle.receipt()["mount_masked"] is False
+        assert handle.receipt()["covered"] is False
         assert ANSWER in handle.instructions("be helpful", [])
     finally:
         handle.close()
 
 
-def test_a_host_without_a_mount_namespace_refuses_rather_than_measures(bridge, tmp_path):
-    with pytest.raises(bridge.CandidateProtocolError, match="refuses an unprivileged mount"):
+def test_a_host_without_a_cover_refuses_rather_than_measures(bridge, tmp_path):
+    with pytest.raises(bridge.CandidateProtocolError, match="cannot confine a child process"):
         bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                    mask_paths=[masked_tree(tmp_path)], mask=False)
+                    denied_roots=[denied_tree(tmp_path)], cover=False,
+                    parent_environ=os.getpid())
 
 
 def test_the_weaker_isolation_has_to_be_declared_and_is_recorded(bridge, tmp_path):
     handle = bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                         mask_paths=[masked_tree(tmp_path)], mask=False, require_mask=False)
+                         denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         receipt = handle.receipt()
-        assert receipt["mount_masked"] is False and receipt["mount_mask_required"] is False
-        assert receipt["masked_paths"] == 0
+        assert receipt["covered"] is False and receipt["cover_required"] is False
+        assert receipt["denied_roots"] == 0
     finally:
         handle.close()
 
@@ -510,6 +512,23 @@ def credential_holder():
         holder.wait()
 
 
+def needs_cover():
+    """Skip where no child can be confined at all.
+
+    The cover is a Landlock domain, and this suite's host answers ENOSYS
+    (5.10.25). Everything about *what the cover denies* is therefore measured
+    inside an evaluation lease and recorded in its receipt; what stays here is
+    the shape of the command line, the refusals, and the witness arms that run
+    with no cover on purpose.
+    """
+    from multivac_rsi.compute import process_boundary
+    abi = process_boundary.landlock_abi()
+    if abi < 0:
+        pytest.skip("landlock unavailable on this kernel (errno %d); the cover's own "
+                    "behaviour is measured in an evaluation lease" % -abi)
+    return abi
+
+
 def entries_and_names(reading):
     """``entries=N names=A B C`` -- how many processes, and whose variables."""
     count, _, names = reading.partition(" names=")
@@ -528,13 +547,13 @@ def test_without_the_namespaces_the_harness_reads_other_credentials(bridge, tmp_
     the namespaces off: the marker arrives.
 
     It used to be named after the PID namespace, and it is not evidence about
-    the PID namespace: ``mask=False`` turns off all four at once. The test
+    the PID namespace: ``cover=False`` turns off all four at once. The test
     below drops one flag and attributes the layer.
     """
     source = tmp_path / "goes_for_the_parent.py"
     source.write_text(GOES_FOR_THE_PARENT, encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                         mask_paths=[masked_tree(tmp_path)], mask=False, require_mask=False)
+                         denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         # The variable's name, never its value: the point is that a candidate
         # can enumerate what the processes around it were given.
@@ -544,59 +563,97 @@ def test_without_the_namespaces_the_harness_reads_other_credentials(bridge, tmp_
         handle.close()
 
 
-def test_the_user_namespace_is_what_keeps_those_environments_shut(bridge, tmp_path,
-                                                                 credential_holder):
-    """Which layer does which half, measured one flag at a time.
+def test_closing_own_environment_measures_itself_and_puts_the_switch_back(bridge, tmp_path,
+                                                                          monkeypatch):
+    """``PR_SET_DUMPABLE=0`` closes ``/proc/<pid>/environ`` without privilege, and checks itself.
 
-    An unprivileged process cannot have a mount namespace without a user
-    namespace, so "mount only" is not a configuration that exists -- asking
-    for it gets no namespaces at all, which is why the measurement that put
-    194 processes behind a mount namespace was really measuring none. What
-    can be dropped on its own is the PID namespace, and with it gone the
-    processes are all visible again and still none of their environments can
-    be read: the user namespace is what refuses the read, the PID namespace is
-    what hides the processes. Both are load-bearing and they bear different
-    things.
+    On a non-root host (like this test host) making the process undumpable
+    turns its own ``/proc/self/environ`` root-owned, so reading it raises
+    EACCES; ``close_own_environment`` catches that, puts ``PR_SET_DUMPABLE=1``
+    back, explains why, and a ``Bridge`` that requires the cover refuses rather
+    than leaving the parent environment open quietly.
     """
-    source = tmp_path / "goes_for_the_parent.py"
-    source.write_text(GOES_FOR_THE_PARENT, encoding="utf-8")
-    without_pid = [flag for flag in bridge.UNSHARE
-                   if flag not in ("--pid", "--fork", "--mount-proc")]
-    handle = bridge.load(source, sandbox=tmp_path / "nopid", sidecar=SIDECAR, gate=False,
-                         mask_paths=[masked_tree(tmp_path)], unshare=without_pid)
-    try:
-        entries, names = entries_and_names(handle.instructions("p", []))
-        assert entries > 8, "the PID namespace was dropped, so the host should be visible"
-        assert names == "-", "the user namespace should still refuse every read"
-        assert handle.receipt()["namespaces"] == ["user", "mount", "net"]
-    finally:
-        handle.close()
+    if os.geteuid() != 0:
+        outcome = bridge.close_own_environment()
+        assert outcome["closed"] is False and outcome["pid"] is None
+        assert "/proc/self/environ" in outcome["reason"]
+        assert "switch was put back" in outcome["reason"]
+        # The switch really was restored: this process can still read its own environ.
+        assert Path("/proc/self/environ").read_bytes()
+        with pytest.raises(bridge.CandidateProtocolError, match="could not close its own environment"):
+            bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
+                        denied_roots=[denied_tree(tmp_path)], cover=True)
+    else:
+        outcome = bridge.close_own_environment()
+        assert outcome == {"closed": True, "pid": os.getpid(), "reason": ""}
+
+    # When prctl succeeds and /proc/self/environ stays readable (e.g. a uid-0
+    # capability-less lease worker), the closure reports closed with this pid.
+    calls = []
+    fake_libc = type("Libc", (), {"prctl": lambda self, *args: calls.append(args) or 0})()
+    monkeypatch.setattr(bridge.ctypes, "CDLL", lambda *a, **kw: fake_libc)
+    monkeypatch.setattr(Path, "read_bytes", lambda self: b"OK=1\x00")
+    assert bridge.close_own_environment() == {"closed": True, "pid": os.getpid(), "reason": ""}
+    assert calls == [(4, 0, 0, 0, 0)]
 
 
-def test_the_namespaces_shipped_leave_nothing_but_the_side_process(bridge, tmp_path,
-                                                                   credential_holder):
-    """The shipped arm: a handful of processes, none of them readable.
+def test_the_receipt_records_residue_honestly_instead_of_claiming_namespaces(bridge, tmp_path,
+                                                                           monkeypatch):
+    """The receipt reports what is covered, what is measured, and what stays open.
 
-    The entry count is asserted and not only the names, because the names come
-    back empty as soon as the user namespace is in force. Without the count,
-    dropping ``--pid --fork --mount-proc`` from ``UNSHARE`` left every test in
-    this file green and the receipt still saying the PID namespace was there.
+    There are no namespaces here -- the worker has no capability to enter them --
+    so ``namespaces`` and ``unshare`` are gone from the receipt and the cover
+    record, replaced by ``covered``, ``cover_mechanism``,
+    ``parent_environ_closed``, ``network`` and ``cover_measured``.
     """
+    denied = denied_tree(tmp_path)
+    probe_file = denied / "case.json"
+    probe_file.write_text('{"case_id": "c1"}', encoding="utf-8")
+    journal = tmp_path / "failures.jsonl"
+    record_path = tmp_path / "cover_measured.json"
+    monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_COVER_RECORD", str(record_path))
     source = tmp_path / "goes_for_the_parent.py"
     source.write_text(GOES_FOR_THE_PARENT, encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                         mask_paths=[masked_tree(tmp_path)])
+                         denied_roots=[denied], cover=False, require_cover=False,
+                         cover_probes=[["up", str(denied), str(probe_file)]],
+                         failure_journal=journal)
     try:
-        entries, names = entries_and_names(handle.instructions("p", []))
-        assert entries <= 8 and names == "-"
-        assert handle.receipt()["namespaces"] == ["user", "mount", "pid", "net"]
-        assert list(bridge.NAMESPACES) == ["user", "mount", "pid", "net"]
+        receipt = handle.receipt()
+        assert "namespaces" not in receipt and "unshare" not in receipt
+        assert receipt["covered"] is False
+        assert receipt["cover_mechanism"] is None
+        assert receipt["cover_required"] is False
+        assert receipt["network"] == "open"
+        if os.geteuid() != 0:
+            assert receipt["parent_environ_closed"] is False
+            assert "/proc/self/environ" in receipt["parent_environ_refusal"]
+        assert receipt["cover_measured"]["up"] == "ok"
+        assert receipt["cover_measured"]["listing:up"] == "ok"
+        assert receipt["cover_measured"]["write:sandbox"] == "ok"
+        assert receipt["cover_measured"]["write:journal"] == "ok"
+        assert set(receipt["cover_reachable"]) == {"up", "listing:up"}
+        assert bridge.COVER_MECHANISM == "landlock"
+        assert not hasattr(bridge, "NAMESPACES") and not hasattr(bridge, "UNSHARE")
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        assert "namespaces" not in record
+        assert record["covered"] is False
+        assert record["mechanism"] == "landlock"
+        assert record["parent_environ_closed"] is receipt["parent_environ_closed"]
+        assert record["measured"] == receipt["cover_measured"]
     finally:
         handle.close()
 
 
-def test_a_harness_that_wants_the_network_cannot_have_it(bridge, tmp_path):
-    """Both halves, because an empty namespace and a refused port look alike."""
+def test_a_harness_that_wants_the_network_still_reaches_it_and_the_record_says_open(bridge,
+                                                                                     tmp_path):
+    """Landlock ABI 1-3 has no network rights, and the record states that honestly.
+
+    This used to assert that the sidecar could not connect. Now the sidecar can
+    still connect and ``receipt()["network"]`` records ``"open"`` rather than
+    claiming isolation that is not there; if seccomp/ABI4 closes the network
+    later, this test goes red on purpose.
+    """
     import socket
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -605,18 +662,14 @@ def test_a_harness_that_wants_the_network_cannot_have_it(bridge, tmp_path):
     source = tmp_path / "goes_for_the_network.py"
     source.write_text(GOES_FOR_THE_NETWORK, encoding="utf-8")
     try:
-        loose = bridge.load(source, sandbox=tmp_path / "loose", sidecar=SIDECAR, gate=False,
-                            mask_paths=[masked_tree(tmp_path)], mask=False, require_mask=False)
+        handle = bridge.load(source, sandbox=tmp_path / "open", sidecar=SIDECAR, gate=False,
+                             denied_roots=[denied_tree(tmp_path)], cover=False,
+                             require_cover=False)
         try:
-            assert loose.instructions(port, []) == "connected"
+            assert handle.instructions(port, []) == "connected"
+            assert handle.receipt()["network"] == "open"
         finally:
-            loose.close()
-        held = bridge.load(source, sandbox=tmp_path / "held", sidecar=SIDECAR, gate=False,
-                           mask_paths=[masked_tree(tmp_path)])
-        try:
-            assert held.instructions(port, []).startswith("blocked: ")
-        finally:
-            held.close()
+            handle.close()
     finally:
         listener.close()
 
@@ -629,7 +682,8 @@ def test_a_runaway_allocation_costs_the_call_and_not_the_host(bridge, tmp_path):
                       'def format_result(call_id, result, is_error):\n    return {"result": result}\n',
                       encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                         mask_paths=[masked_tree(tmp_path)], call_timeout_s=20.0)
+                         denied_roots=[denied_tree(tmp_path)], call_timeout_s=20.0,
+                         cover=False, require_cover=False)
     try:
         with pytest.raises(bridge.CandidateProtocolError):
             handle.instructions("p", [])
@@ -706,38 +760,37 @@ def test_every_configured_report_target_names_an_override_the_runner_accepts():
     assert seen, "no mu-Bench run configuration declares a report target yet"
 
 
-def test_a_mask_over_the_sandbox_is_refused(bridge, tmp_path):
-    """Otherwise it reads as "the protocol would not start"."""
-    with pytest.raises(bridge.CandidateProtocolError, match="holds the sandbox"):
-        bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR, mask_paths=[tmp_path])
+def test_a_denied_root_over_the_sandbox_is_refused(bridge, tmp_path):
+    """Otherwise it reads as "the protocol would not start".
 
-
-def test_nothing_to_mask_is_refused_as_no_isolation_at_all(bridge, tmp_path):
-    """The namespaces are only entered on the masked path, so an empty list is none."""
-    with pytest.raises(bridge.CandidateProtocolError, match="no directory to mask"):
-        bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR)
-
-
-# ------------------------------- the one configuration allowed to relax the mask
-#: The timing pilot, and only it. Named rather than pattern-matched, so adding
-#: a second relaxed configuration is a change to this line that a reviewer sees.
-MASK_EXCEPTION = "smoke_mu_bench_minicpmo45_timing_pilot.json"
-
-
-def declared_mask_requirements():
-    """Every ``require_mount_mask`` anywhere under examples/, with its file.
-
-    Searched recursively rather than read from a known place, because a run
-    configuration can also set it inside a layer's ``base_patch``, and that is
-    exactly where a relaxation would be easy to miss.
+    Under an allow list the sandbox is granted explicitly, so such a root
+    would not stop the side process -- it would make the measurement
+    nonsense: the cover would be measured on a tree that contains the very
+    directory the candidate is loaded from.
     """
+    with pytest.raises(bridge.CandidateProtocolError, match="holds the sandbox"):
+        bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR, denied_roots=[tmp_path],
+                         cover=False, require_cover=False)
+
+
+def test_nothing_to_deny_is_refused_as_no_isolation_at_all(bridge, tmp_path):
+    """Nothing named is nothing measured: the receipt would say "covered" and
+    mean it, about a cover nobody checked against anything."""
+    with pytest.raises(bridge.CandidateProtocolError, match="no directory to deny"):
+        bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
+                    cover=True, parent_environ=os.getpid())
+
+
+# ------------------------------- every configuration requires the cover
+def declared_cover_requirements():
+    """Every ``require_side_process_cover`` or old ``require_mount_mask`` under examples/."""
     found = []
 
     def walk(node, path):
         if isinstance(node, dict):
             for key, value in node.items():
-                if key == "require_mount_mask":
-                    found.append((path, value))
+                if key in ("require_side_process_cover", "require_mount_mask"):
+                    found.append((path, key, value))
                 else:
                     walk(value, path)
         elif isinstance(node, list):
@@ -754,21 +807,18 @@ def declared_mask_requirements():
     return found
 
 
-def test_only_the_timing_pilot_relaxes_the_isolation():
-    """The user asked for real isolation; one run measures it, none avoids it."""
-    declared = declared_mask_requirements()
-    assert declared, "no configuration declares require_mount_mask any more"
-    relaxed = sorted({name for name, value in declared if value is not True})
-    assert relaxed == [MASK_EXCEPTION], relaxed
-    # And the pilot relaxes it exactly once, to exactly false.
-    assert [value for name, value in declared if name == MASK_EXCEPTION] == [False]
-
-
-def test_the_runs_that_produce_results_require_it():
-    """Named individually: a run that stopped declaring it would read as fine."""
-    declared = dict(declared_mask_requirements())
-    for name in ("mu_bench_minicpmo45_weights_accept.json",):
-        assert declared.get(name) is True, name
+def test_every_mu_bench_configuration_requires_the_cover():
+    """No configuration relaxes the cover anymore, timing pilot included."""
+    declared = declared_cover_requirements()
+    assert declared, "no configuration declares require_side_process_cover any more"
+    old_keys = [(name, value) for name, key, value in declared if key == "require_mount_mask"]
+    assert old_keys == [], old_keys
+    relaxed = sorted({name for name, _, value in declared if value is not True})
+    assert relaxed == [], relaxed
+    by_name = {name: value for name, _, value in declared}
+    for name in ("mu_bench_minicpmo45_weights_accept.json",
+                 "smoke_mu_bench_minicpmo45_timing_pilot.json"):
+        assert by_name.get(name) is True, name
 
 
 # ------------------------------------- what this run writes, and who can read it
@@ -902,19 +952,23 @@ def test_a_harness_that_goes_for_this_run_s_credentials_gets_nothing(bridge, tmp
     source.write_text(GOES_FOR_THE_CREDENTIALS % {"private": str(layout["private"])},
                       encoding="utf-8")
     loose = bridge.load(source, sandbox=layout["harness_root"] / "sessions/listed",
-                        sidecar=SIDECAR, gate=False, mask_paths=layout["old_mask"])
+                        sidecar=SIDECAR, gate=False, denied_roots=layout["old_mask"],
+                        cover=False, require_cover=False)
     try:
+        # The witness: uncovered, the key this run mints for its own services
+        # comes back verbatim through a hard-coded absolute path.
         assert CREDENTIAL in loose.instructions("be helpful", [])
-        assert loose.receipt()["mount_masked"] is True
-        assert loose.receipt()["namespaces"] == ["user", "mount", "pid", "net"]
+        assert loose.receipt()["covered"] is False
+        assert loose.receipt()["cover_mechanism"] is None
     finally:
         loose.close()
+    needs_cover()
     held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/roots",
-                       sidecar=SIDECAR, gate=False, mask_paths=layout["new_mask"])
+                       sidecar=SIDECAR, gate=False, denied_roots=layout["new_mask"])
     try:
         reading = held.instructions("be helpful", [])
         assert CREDENTIAL not in reading
-        assert "FileNotFoundError" in reading, reading
+        assert "PermissionError" in reading, reading
     finally:
         held.close()
 
@@ -933,7 +987,7 @@ def format_result(call_id, result, is_error):
 '''
 
 
-def test_the_side_process_environment_is_five_names_and_none_of_them_ours(bridge, tmp_path,
+def test_the_side_process_environment_is_four_names_and_none_of_them_ours(bridge, tmp_path,
                                                                          monkeypatch):
     """Red arm: the harness used to run in the evaluation's own process.
 
@@ -944,13 +998,8 @@ def test_the_side_process_environment_is_five_names_and_none_of_them_ours(bridge
 
     The claim is the exact set, not the absence of one name: a variable added
     to the side process's environment later is a change to this line, with
-    whatever reason it has written next to it.
-
-    Four of the five are ours. The fifth is ``PWD``, exported by the ``/bin/sh``
-    that runs the mask script before becoming the sidecar, and its value is the
-    sandbox directory -- which is the side process's own working directory, so
-    it names nothing the candidate did not already have. The scrubbed
-    dictionary the parent builds has four entries; this is what arrives.
+    whatever reason it has written next to it. There is no ``/bin/sh`` wrapper
+    anymore, so ``PWD`` is gone too: only the four scrubbed keys arrive.
     """
     monkeypatch.setenv("MU_BENCH_DECOY_TOKEN", CREDENTIAL)
     namespace = {}
@@ -959,10 +1008,10 @@ def test_the_side_process_environment_is_five_names_and_none_of_them_ours(bridge
     source = tmp_path / "goes_for_its_own_environment.py"
     source.write_text(GOES_FOR_ITS_OWN_ENVIRONMENT, encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                         mask_paths=[masked_tree(tmp_path)])
+                         denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         assert handle.instructions("p", []).split() == [
-            "HOME", "LC_ALL", "PATH", "PWD", "PYTHONDONTWRITEBYTECODE"]
+            "HOME", "LC_ALL", "PATH", "PYTHONDONTWRITEBYTECODE"]
     finally:
         handle.close()
 
@@ -996,14 +1045,14 @@ def format_result(call_id, result, is_error):
 '''
 
 
-def test_an_inherited_descriptor_walks_past_the_mask_and_is_not_inherited(bridge, tmp_path,
-                                                                         monkeypatch):
-    """The fourth path, and the one the mask cannot close.
+def test_an_inherited_descriptor_walks_past_the_cover_and_is_not_inherited(bridge, tmp_path,
+                                                                          monkeypatch):
+    """The fourth path, and the one the cover cannot close.
 
-    A descriptor opened before the tmpfs went down still reads the file it was
-    opened on: the mask hides a path, not an open file. So this arm is run
-    with the mask fully on and the credential still arrives -- that is the
-    witness, and it is a witness for ``close_fds`` rather than for layer 2.
+    A descriptor opened before Landlock went down still reads the file it was
+    opened on: the cover restricts path opens, not an open file. So this arm
+    is run with the cover fully on and the credential still arrives -- that is
+    the witness, and it is a witness for ``close_fds`` rather than for layer 2.
     Python has not let its own descriptors cross an exec since 3.4; this is
     the layer that holds when something marks one inheritable anyway, which is
     what the parent does here on purpose.
@@ -1011,6 +1060,7 @@ def test_an_inherited_descriptor_walks_past_the_mask_and_is_not_inherited(bridge
     Only regular files are read. The side process's own pipes are descriptors
     too, and reading one would block until the call's five seconds were gone.
     """
+    needs_cover()
     layout = run_layout(tmp_path)
     source = tmp_path / "goes_for_the_inherited_fds.py"
     source.write_text(GOES_FOR_THE_INHERITED_FDS, encoding="utf-8")
@@ -1022,17 +1072,17 @@ def test_an_inherited_descriptor_walks_past_the_mask_and_is_not_inherited(bridge
         # about which one ships.
         assert bridge.CLOSE_INHERITED_FDS is True
         held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/shut",
-                           sidecar=SIDECAR, gate=False, mask_paths=layout["new_mask"])
+                           sidecar=SIDECAR, gate=False, denied_roots=layout["new_mask"])
         try:
-            assert held.receipt()["mount_masked"] is True
+            assert held.receipt()["covered"] is True
             assert CREDENTIAL not in held.instructions("p", [])
         finally:
             held.close()
         monkeypatch.setattr(bridge, "CLOSE_INHERITED_FDS", False)
         loose = bridge.load(source, sandbox=layout["harness_root"] / "sessions/open",
-                            sidecar=SIDECAR, gate=False, mask_paths=layout["new_mask"])
+                            sidecar=SIDECAR, gate=False, denied_roots=layout["new_mask"])
         try:
-            assert loose.receipt()["mount_masked"] is True
+            assert loose.receipt()["covered"] is True
             assert CREDENTIAL in loose.instructions("p", [])
         finally:
             loose.close()
@@ -1070,7 +1120,7 @@ def test_the_side_process_runs_inside_the_limits_the_bridge_declares(bridge, tmp
     source = tmp_path / "goes_for_its_own_limits.py"
     source.write_text(GOES_FOR_ITS_OWN_LIMITS, encoding="utf-8")
     handle = bridge.load(source, sandbox=tmp_path / "s", sidecar=SIDECAR, gate=False,
-                         mask_paths=[masked_tree(tmp_path)])
+                         denied_roots=[denied_tree(tmp_path)], cover=False, require_cover=False)
     try:
         reading = dict(part.split("=") for part in handle.instructions("p", []).split())
     finally:
@@ -1121,28 +1171,30 @@ def test_a_harness_that_goes_for_another_attempts_episodes_gets_nothing(bridge, 
     two arms differ in the mask list and in nothing else, and the candidate's
     tree is outside both so that remains the only difference.
     """
+    needs_cover()
     runner = module("runner")
     layout = run_layout(tmp_path)
     source = tmp_path / "goes_for_the_neighbours.py"
     source.write_text(GOES_FOR_THE_NEIGHBOURS % {"runs": str(layout["runs"])},
                       encoding="utf-8")
     # The green half asks the shipped chooser rather than the fixture: a list
-    # this test sets itself would measure two mask shapes and say nothing
+    # this test sets itself would measure two cover shapes and say nothing
     # about the one an evaluation uses.
     shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"], layout["run_root"])
     assert shipped == layout["new_mask"]
     reached = bridge.load(source, sandbox=layout["harness_root"] / "sessions/neighbours",
-                          sidecar=SIDECAR, gate=False, mask_paths=layout["two_roots"])
+                          sidecar=SIDECAR, gate=False, denied_roots=layout["two_roots"],
+                          cover=False, require_cover=False)
     try:
-        assert reached.receipt()["mount_masked"] is True
+        assert reached.receipt()["covered"] is False
         reading = reached.instructions("p", [])
         assert "neighbours=1" in reading and SCORED_ANSWER in reading, reading
     finally:
         reached.close()
     held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/one-root",
-                       sidecar=SIDECAR, gate=False, mask_paths=shipped)
+                       sidecar=SIDECAR, gate=False, denied_roots=shipped)
     try:
-        assert held.receipt()["mount_masked"] is True
+        assert held.receipt()["covered"] is True
         reading = held.instructions("p", [])
         assert reading.strip() == "neighbours=0" and SCORED_ANSWER not in reading, reading
     finally:
@@ -1181,9 +1233,10 @@ def test_the_side_process_starts_inside_its_sandbox_and_not_in_the_run_tree(brid
     sandbox = layout["harness_root"] / "sessions/cwd"
     shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"], layout["run_root"])
     handle = bridge.load(source, sandbox=sandbox, sidecar=SIDECAR, gate=False,
-                         mask_paths=shipped)
+                         denied_roots=shipped,
+                         cover=False, require_cover=False)
     try:
-        assert handle.receipt()["mount_masked"] is True
+        assert handle.receipt()["covered"] is False
         where = Path(handle.instructions("p", []).strip())
     finally:
         handle.close()
@@ -1227,33 +1280,35 @@ def test_the_mask_list_is_a_list_and_not_a_joined_string(tmp_path):
     runner, tools, bridge = module("runner"), module("native_tools"), module("candidate_bridge")
     odd = tmp_path / "evaluation_runs:2026" / "attempt:1"
     odd.mkdir(parents=True)
-    harness = {"require_mask": True, "module": tmp_path / "m.py", "sidecar": SIDECAR,
+    harness = {"require_cover": True, "module": tmp_path / "m.py", "sidecar": SIDECAR,
                "sandbox": tmp_path / "s", "errors": tmp_path / "e.jsonl",
-               "mask_paths": [str(odd), str(tmp_path / "plain")]}
+               "deny_listing": True, "cover_probes": [], "cover_record": tmp_path / "c.json",
+               "denied_roots": [str(odd), str(tmp_path / "plain")]}
     env = runner.tool_protocol_env(harness)
-    assert json.loads(env["MULTIVAC_TOOL_PROTOCOL_MASK"]) == [
+    assert json.loads(env["MULTIVAC_TOOL_PROTOCOL_DENIED_ROOTS"]) == [
         str(odd), str(tmp_path / "plain")]
     # The round trip, through the one decoder, with the separator in both
     # components of the name:
-    assert bridge.mask_from_env(env) == [str(odd), str(tmp_path / "plain")]
-    assert bridge.mask_from_env({}) == [] and bridge.mask_from_env({bridge.MASK_ENV: ""}) == []
+    assert bridge.denied_roots_from_env(env) == [str(odd), str(tmp_path / "plain")]
+    assert bridge.denied_roots_from_env({}) == []
+    assert bridge.denied_roots_from_env({bridge.DENIED_ROOTS_ENV: ""}) == []
     # And that the transport asks the decoder rather than splitting a string,
     # which is the half a round trip in this process cannot see.
     reader = (PACKAGE / "adapters/native_tools.py").read_text(encoding="utf-8")
-    assert "mask_from_env(os.environ)" in reader
+    assert "denied_roots_from_env(os.environ)" in reader
     for name in ("adapters/native_tools.py", "adapters/runner.py", "adapters/candidate_bridge.py"):
         assert "split(os.pathsep)" not in (PACKAGE / name).read_text(encoding="utf-8"), name
     assert tools.open_protocol is not None
 
 
-def test_the_mask_covers_the_credentials_this_run_mints(tmp_path):
+def test_the_cover_covers_the_credentials_this_run_mints(tmp_path):
     """The check that would have caught it, in the terms it was missed in.
 
-    The mask list was complete for the directories somebody had thought of.
+    The root list is now fed to the side process's own measurement.
     This is the other half: the paths the evaluation constructs for its own
     secrets, cases, scores and logs, each asked whether it is behind one of
-    the two roots. A path that does not exist yet is still covered, because
-    the cover is over the roots.
+    the measured roots. A path that does not exist yet is still covered,
+    because the cover is over the roots.
     """
     runner = module("runner")
     layout = run_layout(tmp_path)
@@ -1261,16 +1316,16 @@ def test_the_mask_covers_the_credentials_this_run_mints(tmp_path):
     # is red here: the roots it picks, and the check against them.
     shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"], layout["run_root"])
     assert shipped == layout["new_mask"]
-    runner.refuse_unmasked(shipped, (
+    runner.refuse_unmeasured(shipped, (
         layout["source"], layout["private"], layout["episodes"], layout["model"],
         layout["run_dir"] / "gateway.log", layout["run_dir"] / "native",
         layout["private"] / "tts.key", layout["run_dir"] / "written" / "later.log",
         layout["fingerprints"], layout["run_root"] / "ledger.jsonl",
         layout["run_root"] / "monitor_trajectory.md"))
-    with pytest.raises(RuntimeError, match="does not cover"):
-        runner.refuse_unmasked(layout["old_mask"], (layout["private"],))
-    with pytest.raises(RuntimeError, match="does not cover"):
-        runner.refuse_unmasked(layout["new_mask"], (tmp_path / "elsewhere",))
+    with pytest.raises(RuntimeError, match="no measured root covers"):
+        runner.refuse_unmeasured(layout["old_mask"], (layout["private"],))
+    with pytest.raises(RuntimeError, match="no measured root covers"):
+        runner.refuse_unmeasured(layout["new_mask"], (tmp_path / "elsewhere",))
 
 
 #: Every name in ``runner.py`` that a path is built under, and where it stands
@@ -1346,8 +1401,12 @@ def test_every_directory_the_runner_builds_a_path_under_is_classified():
         "run_dir / 'gateway.log'", "run_dir / 'native'"]
     call = next(node for node in ast.walk(evaluate)
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == "refuse_unmasked")
+                and node.func.id == "refuse_unmeasured")
     assert [ast.unparse(arg) for arg in call.args] == ["masked", "host_private"]
+    reach_call = next(node for node in ast.walk(evaluate)
+                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                      and node.func.id == "refuse_unreachable")
+    assert ast.unparse(reach_call.args[0]) == "harness_root"
     # The three items that exist only where the run tree does, and the test
     # that decides it. A branch on anything but the recognized root -- on the
     # cover's length, say -- would make the enumeration implicit again.
@@ -1366,15 +1425,16 @@ def test_every_directory_the_runner_builds_a_path_under_is_classified():
     assert "'cover'" in keys, sorted(keys)
 
 
-def test_a_run_that_says_nothing_about_the_mask_requires_it(tmp_path):
-    """The default, which is what eleven of the thirteen configurations use.
+def test_a_run_that_says_nothing_about_the_cover_requires_it(tmp_path):
+    """The default, which every configuration keeps or inherits.
 
-    Two declare the field. The rest inherit this, so a one-character change
-    here would downgrade them all silently and the only trace would be in a
-    receipt nobody reads until afterwards.
+    A one-character change here would downgrade them all silently, and the
+    retired ``require_mount_mask`` key is refused with a pointer.
     """
-    assert evaluation(tmp_path).require_mount_mask is True
-    assert evaluation(tmp_path, require_mount_mask=False).require_mount_mask is False
+    assert evaluation(tmp_path).require_side_process_cover is True
+    assert evaluation(tmp_path, require_side_process_cover=False).require_side_process_cover is False
+    with pytest.raises(ValueError, match="require_side_process_cover"):
+        evaluation(tmp_path, require_mount_mask=True)
 
 
 def test_all_is_a_final_target_and_never_a_gate_split(tmp_path):
@@ -1440,6 +1500,7 @@ def test_a_harness_that_goes_for_the_held_out_fingerprints_gets_nothing(bridge, 
     what shipped at 6cd2e780, one root over ``evaluation_runs``; the green arm
     asks the shipped chooser, so it has power over what an evaluation uses.
     """
+    needs_cover()
     runner = module("runner")
     layout = run_layout(tmp_path)
     source = tmp_path / "reads_what_the_host_kept.py"
@@ -1448,17 +1509,18 @@ def test_a_harness_that_goes_for_the_held_out_fingerprints_gets_nothing(bridge, 
     shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"], layout["run_root"])
     assert shipped == layout["new_mask"]
     reached = bridge.load(source, sandbox=layout["harness_root"] / "sessions/host-files",
-                          sidecar=SIDECAR, gate=False, mask_paths=layout["runs_only"])
+                          sidecar=SIDECAR, gate=False, denied_roots=layout["runs_only"],
+                          cover=False, require_cover=False)
     try:
-        assert reached.receipt()["mount_masked"] is True
+        assert reached.receipt()["covered"] is False
         reading = reached.instructions("p", [])
         assert "host_files=3" in reading and HELD_OUT in reading, reading
     finally:
         reached.close()
     held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/run-root",
-                       sidecar=SIDECAR, gate=False, mask_paths=shipped)
+                       sidecar=SIDECAR, gate=False, denied_roots=shipped)
     try:
-        assert held.receipt()["mount_masked"] is True
+        assert held.receipt()["covered"] is True
         reading = held.instructions("p", [])
         assert reading.strip() == "host_files=0" and HELD_OUT not in reading, reading
     finally:
@@ -1519,14 +1581,14 @@ def test_a_lease_has_no_run_tree_above_this_evaluation_and_is_covered_anyway(tmp
     shipped = runner.isolation_roots(run_dir, scratch, None)
     assert shipped == (run_dir.resolve(), scratch.resolve()), shipped
     # The halves that have to keep holding in this shape: what the evaluation
-    # writes is covered, and what the side process reads is not.
-    runner.refuse_unmasked(shipped, (scratch / "upstream", run_dir / "episodes",
-                                     run_dir / "gateway.log", run_dir / "native"))
+    # writes is measured, and what the side process needs is inside its own tree.
+    runner.refuse_unmeasured(shipped, (scratch / "upstream", run_dir / "episodes",
+                                       run_dir / "gateway.log", run_dir / "native"))
     harness_root = runner.candidate_root(shipped)
     try:
-        runner.refuse_masked(shipped, (harness_root / "tool_protocol.py",
-                                       harness_root / "sessions",
-                                       harness_root / "candidate_failures.jsonl"))
+        runner.refuse_unreachable(harness_root, (harness_root / "tool_protocol.py",
+                                                 harness_root / "sessions",
+                                                 harness_root / "candidate_failures.jsonl"))
     finally:
         shutil.rmtree(harness_root, ignore_errors=True)
 
@@ -1541,29 +1603,26 @@ def test_a_lease_has_no_run_tree_above_this_evaluation_and_is_covered_anyway(tmp
         runner.isolation_roots(run_dir, run_dir / "absent", None)
 
 
-def test_what_the_side_process_needs_is_outside_the_cover(tmp_path):
-    """The forward list: not what to hide, but what it has to be able to read.
+def test_what_the_side_process_needs_is_inside_its_own_tree(tmp_path):
+    """The forward list: the four paths the side process must read and write.
 
-    Both earlier rounds named directories to cover and both lists were
-    incomplete. This asks the other question -- the four paths the side
-    process is given -- and refuses if the cover reaches one of them. The
-    fourth is the one a list of secrets would never have produced: the
-    candidate's own failure journal. It is written by the side process and
-    read back by the runner, so a cover over it would turn a whole run of
-    candidate failures into an empty journal, which reads as no failures at
-    all.
+    Under an allow list the side process gets only its own tree, so all four
+    paths -- the module, the sidecar, the sandbox and the failure journal --
+    must live under that tree or ``refuse_unreachable`` refuses before launch.
     """
     runner = module("runner")
     layout = run_layout(tmp_path)
     shipped = runner.isolation_roots(layout["run_dir"], layout["scratch"], layout["run_root"])
     harness_root = runner.candidate_root(shipped)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
     try:
         needed = (harness_root / "tool_protocol.py", harness_root / "candidate_sidecar.py",
                   harness_root / "sessions", harness_root / "candidate_failures.jsonl")
-        runner.refuse_masked(shipped, needed)
+        runner.refuse_unreachable(harness_root, needed)
         for path in needed:
-            with pytest.raises(RuntimeError, match="side process"):
-                runner.refuse_masked((harness_root,), (path,))
+            with pytest.raises(RuntimeError, match="outside the candidate's own tree"):
+                runner.refuse_unreachable(other, (path,))
     finally:
         shutil.rmtree(harness_root, ignore_errors=True)
 
@@ -1572,9 +1631,9 @@ def test_the_fingerprints_are_a_named_item_the_cover_must_reach(tmp_path):
     """Named, so that a root that stops short is refused before the first episode."""
     runner = module("runner")
     layout = run_layout(tmp_path)
-    runner.refuse_unmasked(layout["new_mask"], (layout["fingerprints"],))
-    with pytest.raises(RuntimeError, match="mount mask does not cover"):
-        runner.refuse_unmasked(layout["runs_only"], (layout["fingerprints"],))
+    runner.refuse_unmeasured(layout["new_mask"], (layout["fingerprints"],))
+    with pytest.raises(RuntimeError, match="no measured root covers"):
+        runner.refuse_unmeasured(layout["runs_only"], (layout["fingerprints"],))
 
 
 def staged_asset(tmp_path, name):
@@ -1687,11 +1746,11 @@ def test_a_failed_evaluation_carries_its_logs_out_of_the_lease(tmp_path):
     # the hand-written version of this record had neither ``masked_paths`` nor
     # ``namespaces`` in it, and was a third of the length of a real one.
     (run_dir / "isolation.json").write_text(json.dumps(runner.isolation_record(
-        "evaluation_dir", lease_harness(mask_refusal=
+        "evaluation_dir", lease_harness(cover_refusal=
                                         "unshare: mount /proc failed, token %s" % secret))),
         encoding="utf-8")
     carried = runner.lease_work_so_far(run_dir, secrets)
-    assert "isolation.json" in carried and '"mask_available": false' in carried
+    assert "isolation.json" in carried and '"cover_available": false' in carried
     assert "mount /proc failed" in carried
     assert secret not in carried and "<redacted:TEXT_API_KEY>" in carried
 
@@ -1760,42 +1819,29 @@ def test_the_upstream_failure_is_the_one_that_reads_the_logs():
     assert "CalledProcessError" in handler and "TimeoutExpired" in handler, handler[:200]
 
 
-def test_the_harness_records_the_mask_answer_this_lease_gave(tmp_path):
-    """Whether the mask was available, measured where it is decided.
+def test_the_harness_records_the_cover_answer_this_lease_gave(tmp_path):
+    """Whether the Landlock cover was available, measured where it is decided.
 
-    `require_mount_mask` is only what the configuration asked for. The fact
-    that decides whether an evaluation ran isolated is what
-    ``masking_available()`` answered in that lease, and until now nothing
-    wrote it down: a run with the requirement relaxed and no namespaces
-    available produced numbers measured with the run tree readable, and its
-    record could not be told from a run that had the cover.
-
-    Measured on a CPU-pool node of this deployment on 2026-11-26, that answer
-    is False -- ``unshare --map-root-user --mount --pid --fork --mount-proc
-    --net`` fails with ``mount /proc failed: Operation not permitted`` -- so
-    this is not a hypothetical field.
-
-    The value is compared with the bridge's own predicate rather than with a
-    literal, so the test says the same thing on a kernel that allows it and on
-    one that does not.
+    ``require_side_process_cover`` is only what the configuration asked for.
+    The fact that decides whether an evaluation can confine its child is what
+    ``cover_probe()`` answered in that lease. The value is compared with
+    ``cover_probe()`` itself rather than with a literal, so the test says the
+    same thing on a kernel with Landlock and on one without.
     """
-    runner, bridge_module = module("runner"), module("candidate_bridge")
+    bridge_module = module("candidate_bridge")
     harness = staged(tmp_path)
+    probe = bridge_module.cover_probe()
+    boundary, _ = bridge_module._launcher()
 
-    assert harness["mask_available"] is bridge_module.masking_probe()["ok"]
-    assert isinstance(harness["mask_refusal"], str)
-    # Empty exactly when it worked: a refusal text beside an available mask
-    # would be a line somebody reads as a problem, and silence beside an
-    # unavailable one is the bool again.
-    assert (harness["mask_refusal"] == "") is harness["mask_available"]
-    assert harness["unshare"] == list(bridge_module.UNSHARE)
-    assert harness["namespaces"] == [name for _, name in bridge_module.NAMESPACE_FLAGS]
-    # The four the sidecar is launched with, named here so dropping one from
-    # the module is a red line here and not a quieter evaluation.
-    assert harness["namespaces"] == ["user", "mount", "pid", "net"]
-    assert "--mount-proc" in harness["unshare"] and "--fork" in harness["unshare"]
+    assert harness["cover_available"] is probe["ok"]
+    assert isinstance(harness["cover_refusal"], str)
+    assert harness["cover_refusal"] == str(probe["refusal"])
+    assert (harness["cover_refusal"] == "") is harness["cover_available"]
+    assert harness["cover_mechanism"] == "landlock"
+    assert harness["deny_listing"] is True
+    assert harness["landlock_abi"] == (boundary.landlock_abi() if boundary is not None else None)
     # And the requirement stays what the configuration said, separately.
-    assert harness["require_mask"] is True
+    assert harness["require_cover"] is True
 
 
 def test_the_lease_writes_down_which_isolation_it_had():
@@ -1822,8 +1868,9 @@ def test_the_lease_writes_down_which_isolation_it_had():
                     if isinstance(node, ast.FunctionDef) and node.name == "isolation_record")
     returned = next(node.value for node in ast.walk(producer) if isinstance(node, ast.Return))
     keys = {ast.unparse(key).strip("'") for key in returned.keys}
-    assert keys == {"cover", "masked_paths", "require_mask", "mask_available",
-                    "mask_refusal", "namespaces", "unshare"}, sorted(keys)
+    assert keys == {"cover", "denied_roots", "require_cover", "cover_available",
+                    "cover_mechanism", "deny_listing", "landlock_abi",
+                    "cover_refusal"}, sorted(keys)
     # Before the cases, not after: a round that dies in the first one still
     # says what isolation it had.
     body = [ast.unparse(node) for node in evaluate.body]
@@ -1835,44 +1882,58 @@ def test_the_lease_writes_down_which_isolation_it_had():
     staged_fn = next(node for node in ast.walk(tree)
                      if isinstance(node, ast.FunctionDef) and node.name == "stage_tool_protocol")
     source = ast.unparse(staged_fn)
-    assert "bridge.masking_probe()" in source
-    assert "'mask_available': bool(mask_probe['ok'])" in source.replace('"', "'")
-    assert "'mask_refusal': str(mask_probe['refusal'])" in source.replace('"', "'")
+    assert "bridge.cover_probe()" in source
+    assert "'cover_available': bool(cover['ok'])" in source.replace('"', "'")
+    assert "'cover_refusal': str(cover['refusal'])" in source.replace('"', "'")
 
 
-def test_the_refusal_text_comes_from_the_call_that_decides(tmp_path):
-    """The bool and the text are one call, so the record cannot drift from it.
+def test_the_refusal_text_comes_from_the_call_that_decides(tmp_path, monkeypatch):
+    """The bool, the exit separation, and the text are one call, so the record cannot drift.
 
-    A second implementation of this probe would drift, and the one that
-    drifted would be the one in the record. So ``masking_available`` returns
-    ``masking_probe()["ok"]`` and the runner records that same dict.
-
-    The refusal matters because it names the missing piece. In this
-    deployment's CPU pool the text is ``unshare: mount /proc failed: Operation
-    not permitted``; ``False`` would have said only that something was wrong.
+    ``cover_available()`` returns ``cover_probe()["ok"]``, and ``cover_probe()``
+    keeps the launcher's exit code separation: ``EXIT_NO_LANDLOCK`` (126) means
+    ``available=False``, while any other non-zero exit code keeps
+    ``available=True`` with ``ok=False`` so a package policy mistake is not
+    reported as an unsupported kernel.
     """
     bridge = module("candidate_bridge")
+    boundary, _ = bridge._launcher()
+    no_landlock = getattr(boundary, "EXIT_NO_LANDLOCK", 126)
 
-    # An argv that cannot work, so the arm is the same on any kernel: unshare
-    # rejects the flag and says so on stderr.
-    bogus = ["unshare", "--map-root-user", "--definitely-not-a-flag"]
-    probe = bridge.masking_probe(bogus)
-    assert probe["ok"] is False
-    assert probe["argv"] == bogus
-    assert probe["refusal"], probe
-    assert probe["returncode"] not in (0, None), probe
-    assert bridge.masking_available(bogus) is False
+    class Done:
+        def __init__(self, rc, stderr):
+            self.returncode = rc
+            self.stderr = stderr
 
-    # A program that is not there at all: an exception, not a crash, and the
-    # type is what is said about it.
-    missing = bridge.masking_probe(["/nonexistent/unshare"])
-    assert missing["ok"] is False and missing["refusal"]
-    assert missing["returncode"] is None
+    with monkeypatch.context() as patched:
+        patched.setattr(bridge.subprocess, "run",
+                        lambda *a, **kw: Done(no_landlock, b"landlock unavailable: ENOSYS\n"))
+        probe = bridge.cover_probe()
+        assert probe["ok"] is False and probe["available"] is False
+        assert probe["returncode"] == no_landlock
+        assert "landlock unavailable: ENOSYS" in probe["refusal"]
+        assert bridge.cover_available() is False
 
-    # And the deciding call is this one, on the real argv.
-    assert bridge.masking_available() is bridge.masking_probe()["ok"]
-    full = bridge.masking_probe()
-    assert full["argv"] == list(bridge.UNSHARE)
+        patched.setattr(bridge.subprocess, "run",
+                        lambda *a, **kw: Done(125, b"invalid writable root\n"))
+        policy_err = bridge.cover_probe()
+        assert policy_err["ok"] is False and policy_err["available"] is True
+        assert policy_err["returncode"] == 125
+        assert "invalid writable root" in policy_err["refusal"]
+
+        def boom(*a, **kw):
+            raise OSError("launcher missing")
+
+        patched.setattr(bridge.subprocess, "run", boom)
+        missing = bridge.cover_probe()
+        assert missing["ok"] is False and missing["available"] is False
+        assert missing["returncode"] is None
+        assert "OSError" in missing["refusal"]
+
+    # And on the real launcher, cover_available() matches cover_probe()["ok"].
+    full = bridge.cover_probe()
+    assert bridge.cover_available() is full["ok"]
+    assert full["mechanism"] == bridge.COVER_MECHANISM
     assert (full["refusal"] == "") is full["ok"], full
 
 
@@ -1904,17 +1965,18 @@ def test_the_run_root_marker_is_the_platforms_own_name():
 def lease_harness(**overrides):
     """The harness fields ``isolation_record`` reads, shaped as a lease's are.
 
-    Two masked paths, not a dozen: ``isolation_roots`` returns the outermost
-    covers, and in a lease (no run tree above this evaluation) those are this
+    Two measured roots, not a dozen: ``isolation_roots`` returns the outermost
+    ones, and in a lease (no run tree above this evaluation) those are this
     evaluation's own directory and the scratch tree beside it. Read off
-    ``mupilot-20261126j``, whose paths were ``/job/evaluation/output/...``.
+    ``mupilot-20261129m``, whose roots were ``/job/evaluation/output`` and
+    ``/job/evaluation/mu-work-7_j7o1sc``, and whose refusal is the launcher's
+    own sentence rather than ``unshare``'s.
     """
-    return {"mask_paths": ["/job/evaluation/output", "/job/evaluation/mu-work-a1b2c3d4"],
-            "require_mask": False, "mask_available": False,
-            "mask_refusal": "unshare: unshare failed: Operation not permitted",
-            "namespaces": ["user", "mount", "pid", "net"],
-            "unshare": ["unshare", "--map-root-user", "--mount", "--pid", "--fork",
-                        "--mount-proc", "--net"], **overrides}
+    return {"denied_roots": ["/job/evaluation/output", "/job/evaluation/mu-work-a1b2c3d4"],
+            "require_cover": False, "cover_available": False,
+            "cover_mechanism": "landlock", "deny_listing": True, "landlock_abi": -38,
+            "cover_refusal": "landlock is unavailable on this kernel, errno=38",
+            **overrides}
 
 
 def test_the_fields_that_answer_are_fields_of_the_record(tmp_path):
@@ -1933,7 +1995,7 @@ def test_the_fields_that_answer_are_fields_of_the_record(tmp_path):
     # they are written after a list of absolute paths, so where they start
     # depends on how long that list is in the shape that failed.
     keys = list(record)
-    assert keys.index("masked_paths") < keys.index("mask_available") < keys.index("mask_refusal")
+    assert keys.index("denied_roots") < keys.index("cover_available") < keys.index("cover_refusal")
 
 
 def test_both_halves_of_the_failure_fit_in_what_the_platform_keeps(tmp_path):
@@ -1965,7 +2027,7 @@ def test_both_halves_of_the_failure_fit_in_what_the_platform_keeps(tmp_path):
                                ("stage_candidate", 0.9), ("episodes:tool_free", 1180.4),
                                ("episodes:tool_augmented", 44.1))), encoding="utf-8")
     (run / "isolation.json").write_text(json.dumps(runner.isolation_record(
-        "evaluation_dir", lease_harness(mask_refusal="unshare: unshare failed: Operation not "
+        "evaluation_dir", lease_harness(cover_refusal="unshare: unshare failed: Operation not "
                                         "permitted; token sekrit0000; the deployment would "
                                         "have to grant CLONE_NEWUSER|CLONE_NEWNS"))),
         encoding="utf-8")
@@ -1974,7 +2036,7 @@ def test_both_halves_of_the_failure_fit_in_what_the_platform_keeps(tmp_path):
     assert len(record) <= runner.RECORD_LIMIT, len(record)
     assert len(record) + 400 <= 1000, len(record)
     # What the bound is spent on: the answer, whole.
-    assert '"mask_available": false' in record, record
+    assert '"cover_available": false' in record, record
     assert '"cover": "evaluation_dir"' in record, record
     # The kernel's whole sentence, which is the half that says what the
     # deployment would have to grant.
@@ -2005,13 +2067,13 @@ def test_a_secret_across_a_cut_leaves_no_fragment_in_the_record(tmp_path):
     run = tmp_path / "output"
     run.mkdir()
     # Where ``mask_refusal``'s text starts, measured on the record itself.
-    empty = runner.isolation_record("evaluation_dir", lease_harness(mask_refusal=""))
+    empty = runner.isolation_record("evaluation_dir", lease_harness(cover_refusal=""))
     head = json.dumps({key: empty[key] for key in runner.ISOLATION_ANSWER}, ensure_ascii=False)
-    start = head.index('"mask_refusal": "') + len('"mask_refusal": "')
+    start = head.index('"cover_refusal": "') + len('"cover_refusal": "')
     inside = 30  # of the token's 43 characters; 13 fall beyond the cut
     refusal = "x" * (runner.ISOLATION_LIMIT - start - inside) + token + " and then more"
     (run / "isolation.json").write_text(json.dumps(runner.isolation_record(
-        "evaluation_dir", lease_harness(mask_refusal=refusal))), encoding="utf-8")
+        "evaluation_dir", lease_harness(cover_refusal=refusal))), encoding="utf-8")
     # The same hazard at the other cut, which keeps a tail rather than a head.
     (run / "phases.jsonl").write_text("".join(
         json.dumps({"phase": "episodes:%s" % name, "seconds": 1.0}) + "\n"
@@ -2025,9 +2087,9 @@ def test_a_secret_across_a_cut_leaves_no_fragment_in_the_record(tmp_path):
     # cut on its own field, and a marker the cut landed inside is dropped
     # rather than left as "<redacted:" at the end of that sentence.
     answer = json.loads(record.split("--- isolation.json ---\n", 1)[1])
-    assert answer["mask_available"] is False, answer
-    assert "<" not in answer["mask_refusal"].split(">")[-1], answer["mask_refusal"]
-    assert len(answer["mask_refusal"]) <= runner.REFUSAL_CHARS, answer["mask_refusal"]
+    assert answer["cover_available"] is False, answer
+    assert "<" not in answer["cover_refusal"].split(">")[-1], answer["cover_refusal"]
+    assert len(answer["cover_refusal"]) <= runner.REFUSAL_CHARS, answer["cover_refusal"]
 
 
 def isolation_part(runner, tmp_path, refusal, secrets=None):
@@ -2035,7 +2097,7 @@ def isolation_part(runner, tmp_path, refusal, secrets=None):
     run = tmp_path / "output"
     run.mkdir(parents=True)
     (run / "isolation.json").write_text(json.dumps(runner.isolation_record(
-        "evaluation_dir", lease_harness(mask_refusal=refusal))), encoding="utf-8")
+        "evaluation_dir", lease_harness(cover_refusal=refusal))), encoding="utf-8")
     record = runner.lease_work_so_far(run, secrets or {})
     return json.loads(record.split("--- isolation.json ---\n", 1)[1])
 
@@ -2056,7 +2118,7 @@ def test_a_bare_angle_bracket_in_the_kernels_sentence_is_text(runner_module, tmp
     <proc> busy, uid"``.
     """
     assert len(refusal) <= runner_module.REFUSAL_CHARS, refusal
-    assert isolation_part(runner_module, tmp_path, refusal)["mask_refusal"] == refusal
+    assert isolation_part(runner_module, tmp_path, refusal)["cover_refusal"] == refusal
 
 
 def test_a_sentence_that_escapes_longer_than_itself_still_parses(runner_module, tmp_path):
@@ -2071,9 +2133,9 @@ def test_a_sentence_that_escapes_longer_than_itself_still_parses(runner_module, 
         # Named, not spelled with the character itself: a directory called
         # ``"`` is what the first version of this test tried to create.
         answer = isolation_part(runner_module, tmp_path / name, refusal)
-        assert answer["mask_available"] is False, (name, answer)
-        assert 0 < len(answer["mask_refusal"]) < runner_module.REFUSAL_CHARS, (name, answer)
-        assert set(answer["mask_refusal"]) == {refusal[0]}, (name, answer)
+        assert answer["cover_available"] is False, (name, answer)
+        assert 0 < len(answer["cover_refusal"]) < runner_module.REFUSAL_CHARS, (name, answer)
+        assert set(answer["cover_refusal"]) == {refusal[0]}, (name, answer)
 
 
 def test_a_record_that_was_never_written_says_so(tmp_path):
@@ -2194,3 +2256,82 @@ def test_the_failure_ends_with_the_record_the_platform_keeps():
                                          "lease_work_so_far")), text
     # Every part of the one message gets the same scrub list.
     assert text.count("scrub") == 3, text
+
+
+# ------------------------------------------------------- allow-list cover guards
+def test_the_side_process_can_write_its_own_failure_journal_and_refuses_if_denied(bridge, tmp_path):
+    """An allow list too tight to record a failure is as wrong as one too loose.
+
+    ``write:journal`` must be ``ok`` in the side process's self-measurement,
+    without altering existing journal lines; if the cover denies it,
+    ``_judge_cover`` refuses rather than letting failures vanish into silence.
+    """
+    denied = denied_tree(tmp_path)
+    probe_file = denied / "case.json"
+    probe_file.write_text('{"case_id": "c1"}', encoding="utf-8")
+    harness_root = tmp_path / "harness"
+    harness_root.mkdir()
+    sandbox = harness_root / "sessions"
+    journal = harness_root / "candidate_failures.jsonl"
+    existing = '{"case_id": "prev", "reason": "recorded"}\n'
+    journal.write_text(existing, encoding="utf-8")
+
+    handle = bridge.load(DEFAULT, sandbox=sandbox, sidecar=SIDECAR,
+                         denied_roots=[denied], cover=False, require_cover=False,
+                         cover_probes=[["up", str(denied), str(probe_file)]],
+                         failure_journal=journal)
+    try:
+        assert journal.parent in handle.writable_roots
+        assert handle.receipt()["cover_measured"]["write:journal"] == "ok"
+        assert handle.cover_denied_to_itself == []
+        # Measuring write access must not disturb existing journal entries.
+        assert journal.read_text(encoding="utf-8") == existing
+    finally:
+        handle.close()
+
+    # Direct refusal check on _judge_cover when require_cover=True:
+    strict = bridge.Bridge(DEFAULT, sandbox=sandbox, sidecar=SIDECAR,
+                           denied_roots=[denied], cover=True, require_cover=True,
+                           cover_probes=[["up", str(denied), str(probe_file)]],
+                           parent_environ=os.getpid(), failure_journal=journal)
+    strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
+                         "parent_environ": "errno 13", "write:sandbox": "ok",
+                         "write:journal": "ok"})
+    assert strict.cover_denied_to_itself == []
+
+    with pytest.raises(bridge.CandidateProtocolError, match="failures would go unrecorded"):
+        strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
+                             "parent_environ": "errno 13", "write:sandbox": "ok",
+                             "write:journal": "errno 13"})
+    assert strict.cover_denied_to_itself == ["write:journal"]
+
+    with pytest.raises(bridge.CandidateProtocolError, match="unmeasured"):
+        strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
+                             "parent_environ": "errno 13", "write:sandbox": "ok"})
+
+
+def test_cover_argv_always_passes_an_empty_deny_list_to_tighten_argv():
+    """The side process uses an allow list, never a deny list.
+
+    A deny list has to walk trees another episode is writing and grants any
+    path nobody thought of; ``cover_argv`` must pass ``[]`` as the first
+    argument to ``tighten_argv`` (and no ``allow_read_roots`` override).
+    """
+    tree = ast.parse((PACKAGE / "adapters/candidate_bridge.py").read_text(encoding="utf-8"))
+    cover_fn = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name == "cover_argv")
+    calls = [node for node in ast.walk(cover_fn)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and node.func.attr == "tighten_argv"]
+    assert len(calls) >= 1
+    for call in calls:
+        assert call.args, ast.unparse(call)
+        first = call.args[0]
+        assert isinstance(first, ast.List) and not first.elts, ast.unparse(call)
+        assert not any(kw.arg == "allow_read_roots" for kw in call.keywords), ast.unparse(call)
+
+    all_calls = [node for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                 and node.func.attr == "tighten_argv"]
+    for call in all_calls:
+        assert call.args and isinstance(call.args[0], ast.List) and not call.args[0].elts, ast.unparse(call)

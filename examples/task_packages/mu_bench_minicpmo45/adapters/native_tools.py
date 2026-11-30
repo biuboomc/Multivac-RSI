@@ -62,13 +62,18 @@ def open_protocol(label):
     same path and differ only in which file was staged.
     """
     sandbox_root = Path(os.environ["MULTIVAC_TOOL_PROTOCOL_SANDBOX"])
-    mask = bridge_module.mask_from_env(os.environ)
+    denied = bridge_module.denied_roots_from_env(os.environ)
     return bridge_module.load(os.environ["MULTIVAC_TOOL_PROTOCOL_MODULE"],
                               sandbox=sandbox_root / label,
                               sidecar=os.environ["MULTIVAC_TOOL_PROTOCOL_SIDECAR"],
-                              mask_paths=mask,
-                              require_mask=os.environ.get(
-                                  "MULTIVAC_TOOL_PROTOCOL_REQUIRE_MASK", "1") == "1")
+                              denied_roots=denied,
+                              deny_listing=os.environ.get(
+                                  "MULTIVAC_TOOL_PROTOCOL_DENY_LISTING", "1") == "1",
+                              cover_probes=bridge_module.cover_probes_from_env(os.environ),
+                              failure_journal=os.environ.get(
+                                  "MULTIVAC_CANDIDATE_HARNESS_ERRORS") or None,
+                              require_cover=os.environ.get(
+                                  "MULTIVAC_TOOL_PROTOCOL_REQUIRE_COVER", "1") == "1")
 
 
 class ToolNative:

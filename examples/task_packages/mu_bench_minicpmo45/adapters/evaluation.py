@@ -87,7 +87,7 @@ class MuBenchWeightsEvaluation:
                  tts_key_env="RSI_MUBENCH_TTS_TOKEN", asr_key_env="RSI_MUBENCH_ASR_TOKEN",
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
                  ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None,
-                 workers=1, require_mount_mask=True):
+                 workers=1, require_side_process_cover=True, require_mount_mask=None):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -132,9 +132,18 @@ class MuBenchWeightsEvaluation:
         # default is to refuse the evaluation rather than to measure a weaker
         # isolation by accident. A host that cannot provide one says so here,
         # and the fingerprint carries it.
-        if require_mount_mask is not True and require_mount_mask is not False:
-            raise ValueError("require_mount_mask is a boolean")
-        self.require_mount_mask = require_mount_mask
+        # The old name said "mount mask", and this platform cannot give an
+        # evaluation worker a mount namespace at all: it has no capabilities
+        # by the time it runs. Refused with a pointer rather than accepted
+        # quietly, because a run that still declares the old key is a run
+        # whose author believes something about its isolation that is not so.
+        if require_mount_mask is not None:
+            raise ValueError("require_mount_mask named a mount namespace this platform cannot "
+                             "give an evaluation worker; the option is "
+                             "require_side_process_cover")
+        if require_side_process_cover is not True and require_side_process_cover is not False:
+            raise ValueError("require_side_process_cover is a boolean")
+        self.require_side_process_cover = require_side_process_cover
         self.base = self.root = self.fingerprint = None
         self.bound_reference = None
 
@@ -188,9 +197,12 @@ class MuBenchWeightsEvaluation:
                     "candidate_surface": {"interface_version": TOOL_PROTOCOL_INTERFACE,
                                           "path": TOOL_PROTOCOL_PATH,
                                           "functions": ["instructions", "parse", "format_result"],
-                                          "require_mount_mask": self.require_mount_mask,
+                                          "require_side_process_cover":
+                                              self.require_side_process_cover,
                                           "isolation": "side process, scrubbed environment, "
-                                                       "mount-masked case tree"},
+                                                       "a Landlock read cover over the case "
+                                                       "tree and the scored evidence, and the "
+                                                       "parent's environment closed"},
                     **protocol_extras(self.case_limits, self.workers)}
         self.fingerprint = NAME + "@sha256:" + hashlib.sha256(
             json.dumps(protocol, sort_keys=True).encode()).hexdigest()
@@ -207,7 +219,8 @@ class MuBenchWeightsEvaluation:
                                  "candidate_bridge": "{asset:candidate_bridge}",
                                  "candidate_sidecar": "{asset:candidate_sidecar}",
                                  "tool_protocol_default": "{asset:tool_protocol_default}",
-                                 "require_mount_mask": self.require_mount_mask}}}
+                                 "require_side_process_cover":
+                                     self.require_side_process_cover}}}
 
     def freeze(self, context):
         from multivac_rsi.heldout_guard import record_fingerprints

@@ -12,6 +12,7 @@ runs them needs nothing else, and what it cannot reach it cannot report.
 """
 import importlib.util
 import json
+import os
 import resource
 import sys
 import traceback
@@ -83,14 +84,65 @@ def serve(module, lines, out):
             answer(out, {"ok": False, "error": traceback.format_exc(limit=4)[-2000:]})
 
 
+def cover_report(request):
+    """What this process can really read, measured from inside its own cover.
+
+    The fixed side asks for one existing file per denied root, the roots
+    themselves for listing, and the parent's environment. Each answer is
+    either ``ok`` -- which means the cover is not there, whatever any
+    mechanism claimed -- or the errno that refused it. Measured here and not
+    in the parent, because the parent is not inside the cover.
+
+    It runs before the candidate module is imported, so nothing the candidate
+    does at import time can stand between this measurement and the truth.
+    """
+    report = {}
+    for label, path in (request.get("files") or []):
+        try:
+            with open(path, "rb") as stream:
+                stream.read(1)
+            report[label] = "ok"
+        except OSError as refused:
+            report[label] = "errno %d" % (refused.errno or 0)
+    for label, path in (request.get("listings") or []):
+        try:
+            os.listdir(path)
+            report["listing:" + label] = "ok"
+        except OSError as refused:
+            report["listing:" + label] = "errno %d" % (refused.errno or 0)
+    for label, path in (request.get("writable") or []):
+        # Append nothing: this measures the right to write, and a journal the
+        # runner reads back must come out of it unchanged.
+        try:
+            with open(path, "ab") as stream:
+                stream.write(b"")
+            report[label] = "ok"
+        except OSError as refused:
+            report[label] = "errno %d" % (refused.errno or 0)
+    parent = request.get("parent_environ")
+    if parent:
+        try:
+            with open("/proc/%d/environ" % int(parent), "rb") as stream:
+                stream.read(1)
+            report["parent_environ"] = "ok"
+        except OSError as refused:
+            report["parent_environ"] = "errno %d" % (refused.errno or 0)
+    return report
+
+
 def main(argv):
+    cover = {}
     try:
         bound(json.loads(argv[2]))
+        if len(argv) > 3:
+            cover = cover_report(json.loads(argv[3]))
         module = load(argv[1])
     except BaseException:
-        answer(sys.stdout, {"ready": False, "error": traceback.format_exc(limit=4)[-2000:]})
+        answer(sys.stdout, {"ready": False, "cover": cover,
+                            "error": traceback.format_exc(limit=4)[-2000:]})
         return 1
-    answer(sys.stdout, {"ready": True, "interface_version": INTERFACE_VERSION})
+    answer(sys.stdout, {"ready": True, "interface_version": INTERFACE_VERSION,
+                        "cover": cover})
     serve(module, sys.stdin, sys.stdout)
     return 0
 

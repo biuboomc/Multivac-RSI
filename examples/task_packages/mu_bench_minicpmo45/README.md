@@ -92,11 +92,14 @@ could disappear before reaching the tool parser.
 The three functions run in a side process that receives the public system
 prompt, the tool schemas, the model's own output text and the environment's real
 tool results, and nothing else: no case, no goal, no expected action, no score.
-Measured, not asserted -- the same module reading a case file by absolute path
-gets `FileNotFoundError` with the case tree masked out of its mount namespace
-and the case JSON without it, so a host that cannot provide that namespace
-refuses the evaluation unless the run declares `require_mount_mask: false`,
-which the evaluator fingerprint carries. A module that fails at run time costs
+Measured, not asserted, and measured from inside the side process itself -- it
+reads one real file under each denied root, lists those roots and reads its
+parent's environment before any candidate call, and gets `EACCES` for all of
+them with the cover in force and the contents without it. The cover is a
+Landlock domain built by the platform's own trusted launcher, which needs no
+privilege, plus `prctl(PR_SET_DUMPABLE, 0)` for the parent's environment; a
+host that cannot confine a child refuses the evaluation unless the run declares
+`require_side_process_cover: false`, which the evaluator fingerprint carries. A module that fails at run time costs
 its case the score and keeps it in the denominator; a track in which every case
 fails that way is reported as a failed evaluation, not as a zero.
 

@@ -100,18 +100,20 @@ def isolation_record(cover, harness):
     here breaks the test rather than silently emptying the answer.
     """
     return {"cover": cover,
-            "masked_paths": harness["mask_paths"],
-            "require_mask": harness["require_mask"],
-            "mask_available": harness["mask_available"],
-            "mask_refusal": harness["mask_refusal"],
-            "namespaces": harness["namespaces"],
-            "unshare": harness["unshare"]}
+            "denied_roots": harness["denied_roots"],
+            "require_cover": harness["require_cover"],
+            "cover_available": harness["cover_available"],
+            "cover_mechanism": harness["cover_mechanism"],
+            "deny_listing": harness["deny_listing"],
+            "landlock_abi": harness["landlock_abi"],
+            "cover_refusal": harness["cover_refusal"]}
 
 
 #: The fields of ``isolation.json`` that answer "was this evaluation's cover
 #: applied, and if not what did the kernel say". Everything else in the record
 #: is longer and says less.
-ISOLATION_ANSWER = ("cover", "require_mask", "mask_available", "namespaces", "mask_refusal")
+ISOLATION_ANSWER = ("cover", "require_cover", "cover_available", "cover_mechanism",
+                    "landlock_abi", "cover_refusal")
 #: Per-part bounds, and the whole record's. ``lease_failure_causes`` keeps 400
 #: and this keeps 500, so both fit inside the last 1000 characters
 #: ``evaluation_runtime.score`` keeps and neither is cut by the other.
@@ -135,8 +137,8 @@ def lease_work_so_far(run_dir, secrets):
     "how long does a case take" if the failure carries them.
 
     Scrubbed like the log tails, and for a reason that arrived with the third
-    item: ``isolation.json`` carries ``mask_refusal``, which is ``unshare``'s
-    own stderr -- text from outside this module. Two of the three are this
+    item: ``isolation.json`` carries ``cover_refusal``, which is the trusted
+    launcher's own stderr -- text from outside this module. Two of the three are this
     module's own words (a phase name, a case id); one is not, and a record
     that is scrubbed only where somebody remembered to is the shape this
     package has already been wrong about twice.
@@ -229,7 +231,7 @@ def lease_work_so_far(run_dir, secrets):
         # and four of them would take the budget the answer below needs.
         parts.append("--- episodes finished: %d ---" % len(finished))
     # Last, and by field rather than by byte. ``isolation_record`` writes
-    # ``masked_paths`` in front of the fields that answer whether the cover was
+    # ``denied_roots`` in front of the fields that answer whether the cover was
     # applied, so where the answer starts depends on a list this module does
     # not bound. The measured reason for the bound, though, is the pair: with
     # five spans, four case ids and the kernel's own sentence this record came
@@ -246,7 +248,24 @@ def lease_work_so_far(run_dir, secrets):
             record = None
         if isinstance(record, dict):
             answer = {key: record[key] for key in ISOLATION_ANSWER if key in record}
-            refusal = answer.get("mask_refusal")
+            # What the side process measured from inside, folded into the same
+            # part so there is one bound and one parseable object rather than
+            # two parts competing for the tail. Counted and not spelled out:
+            # the only field worth characters here is which of the reads that
+            # had to be refused was not, and empty is the answer we want.
+            measured = Path(run_dir) / "cover_measured.json"
+            if measured.is_file():
+                try:
+                    inside = json.loads(measured.read_text(encoding="utf-8", errors="replace"))
+                except ValueError:
+                    inside = None
+                if isinstance(inside, dict):
+                    answer["cover_measured"] = len(inside.get("measured") or {})
+                    answer["cover_reachable"] = list(inside.get("reachable") or [])[:3]
+                    answer["cover_unmeasured"] = len(inside.get("unmeasured") or [])
+                else:
+                    answer["cover_measured"] = "not readable as a record"
+            refusal = answer.get("cover_refusal")
             if isinstance(refusal, str):
                 # Cut on the field, not on the record: cutting the record left
                 # the kernel's sentence readable but the record no longer
@@ -254,15 +273,15 @@ def lease_work_so_far(run_dir, secrets):
                 # load this part rather than eyeball it. Scrubbed first, for
                 # the reason ``kept`` gives.
                 scrubbed = scrub(refusal)
-                answer["mask_refusal"] = whole_markers(scrubbed, scrubbed[:REFUSAL_CHARS])
+                answer["cover_refusal"] = whole_markers(scrubbed, scrubbed[:REFUSAL_CHARS])
             text = json.dumps(answer, ensure_ascii=False)
             # The backstop below cuts characters, which would cut the JSON. A
             # sentence that escapes to more than its own length (quotes,
             # backslashes) is shortened on its own field until the record fits,
             # so what arrives still parses.
-            while len(text) > ISOLATION_LIMIT and answer.get("mask_refusal"):
-                shorter = answer["mask_refusal"][:len(answer["mask_refusal"]) // 2]
-                answer["mask_refusal"] = whole_markers(answer["mask_refusal"], shorter)
+            while len(text) > ISOLATION_LIMIT and answer.get("cover_refusal"):
+                shorter = answer["cover_refusal"][:len(answer["cover_refusal"]) // 2]
+                answer["cover_refusal"] = whole_markers(answer["cover_refusal"], shorter)
                 text = json.dumps(answer, ensure_ascii=False)
             answer = text
         else:
@@ -430,7 +449,38 @@ def load_bridge(path):
     return module
 
 
-def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
+def first_file_under(root, limit=4000):
+    """One existing regular file under a root, so a cover can be measured on it.
+
+    Bounded, and tolerant: this walks a tree the evaluation is writing, so an
+    entry can vanish between the listing and the question. The first file is
+    enough. A root with none is not a cover the side process can measure,
+    which the caller turns into a refusal rather than into a claim.
+    """
+    stack, seen = [Path(root)], 0
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            seen += 1
+            if seen > limit:
+                return None
+            try:
+                if entry.is_symlink():
+                    continue
+                if entry.is_file():
+                    return entry
+                if entry.is_dir():
+                    stack.append(entry)
+            except OSError:
+                continue
+    return None
+
+
+def stage_tool_protocol(candidate, options, root, denied_roots, override, errors):
     """Put exactly one tool protocol module where the episodes will load it.
 
     The candidate's own ``harness/tool_protocol.py`` if the artifact carries
@@ -467,27 +517,41 @@ def stage_tool_protocol(candidate, options, root, mask_paths, override, errors):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     # Asked once, here, and carried: the side process decides on the same
-    # predicate moments later, and ``masking_probe`` is what its own
-    # ``masking_available`` returns.
-    mask_probe = bridge.masking_probe()
+    # predicate moments later, and ``cover_probe`` is what its own
+    # ``cover_available`` returns.
+    cover = bridge.cover_probe()
+    boundary, _ = bridge._launcher()
+    abi = boundary.landlock_abi() if boundary is not None else None
     module, sidecar = root / "tool_protocol.py", root / "candidate_sidecar.py"
     shutil.copyfile(source, module)
     shutil.copyfile(options["candidate_sidecar"], sidecar)
+    if options.get("require_mount_mask") is not None:
+        raise ValueError("require_mount_mask named a mount namespace this platform cannot "
+                         "give an evaluation worker; the option is require_side_process_cover")
     return {"interface_version": bridge.INTERFACE_VERSION, "module": module, "sidecar": sidecar,
-            "sandbox": root / "sessions", "mask_paths": [str(p) for p in mask_paths],
-            "require_mask": options.get("require_mount_mask", True),
+            "sandbox": root / "sessions", "denied_roots": [str(p) for p in denied_roots],
+            "require_cover": options.get("require_side_process_cover", True),
+            # One existing file under each denied root, named here where the
+            # tree can still be read, so the side process can measure the
+            # cover on something real instead of on the mechanism's word.
+            "cover_probes": [[Path(p).name, str(p),
+                              (lambda f: None if f is None else str(f))(first_file_under(p))]
+                             for p in denied_roots],
             # The same predicate the side process will decide on, measured here
             # in the lease where it decides it. Not the Bridge's own value --
             # the Bridge is constructed inside the upstream run, out of this
             # process's reach -- so this is the runner asking the same question
-            # of the same kernel moments earlier, and the record says so.
-            "mask_available": bool(mask_probe["ok"]),
-            # Empty when the mask is there. When it is not, this is the line
+            # of the same host moments earlier, and the record says so.
+            "cover_available": bool(cover["ok"]),
+            "cover_mechanism": cover.get("mechanism"),
+            "deny_listing": True,
+            # Which Landlock confined it, so a receipt that says "covered"
+            # also says by what. Negative is minus the errno that refused.
+            "landlock_abi": abi,
+            # Empty when the cover is there. When it is not, this is the line
             # that names what the deployment would have to grant, and the only
             # trace an uncovered evaluation leaves of why it was uncovered.
-            "mask_refusal": str(mask_probe["refusal"]),
-            "unshare": list(mask_probe["argv"]),
-            "namespaces": [name for _, name in bridge.NAMESPACE_FLAGS],
+            "cover_refusal": str(cover["refusal"]),
             "from_candidate": from_candidate, "module_sha256": sha(module),
             "source": "candidate" if from_candidate else "package_default",
             "override": override,
@@ -640,7 +704,7 @@ def isolation_roots(run_dir, scratch, run_root):
     return (root,)
 
 
-def candidate_root(mask_paths):
+def candidate_root(denied_roots):
     """Where the candidate's own tree goes: outside everything covered.
 
     The side process loads its module *after* the mask is applied, so the one
@@ -654,76 +718,79 @@ def candidate_root(mask_paths):
     start.
     """
     root = Path(tempfile.mkdtemp(prefix="mu-cand-")).resolve()
-    for masked in mask_paths:
-        masked = Path(masked).resolve()
-        if root == masked or masked in root.parents:
+    for denied in denied_roots:
+        denied = Path(denied).resolve()
+        if root == denied or denied in root.parents:
             raise RuntimeError(
-                "the candidate's tree would be made under %s, which the mask covers: "
+                "the candidate's tree would be made under %s, which the cover denies: "
                 "the side process could not load its module. Point the lease's "
                 "temporary directory outside the run tree."
-                % masked.name)
+                % denied.name)
     return root
 
 
-def refuse_unmasked(mask_paths, paths):
-    """Refuse rather than measure when a path this run writes is not covered.
+def refuse_unmeasured(measured_roots, paths):
+    """Refuse when a path this run writes is not one the cover is measured on.
 
-    A mask that does not reach a directory is indistinguishable, from inside
-    the side process, from a mask that does: the candidate simply reads the
-    file. So the completeness of the cover is checked here, against the paths
-    the evaluation constructs for its own secrets, cases and scores, and a
-    gap is a refusal before the first episode rather than a fact somebody
-    measures afterwards.
+    The cover itself is an allow list, so completeness is no longer the
+    question it was: a path nobody named is denied, and this check cannot make
+    it more denied. What it keeps is the other thing that list was for -- the
+    enumeration of what this evaluation writes, now pointed at the
+    *measurement*. Every one of those paths must sit under a root the side
+    process is asked to read from inside its cover, or the receipt would say
+    "denied" about a tree that does not contain the thing we care about.
 
-    The paths need not exist yet. The cover is over the roots, so a file
-    created after the side process started is behind the same tmpfs.
+    The paths need not exist yet. The measurement is over the roots.
     """
-    roots = [Path(p).resolve() for p in mask_paths]
+    roots = [Path(p).resolve() for p in measured_roots]
     for path in paths:
         target = Path(path).resolve()
         if not any(target == root or root in target.parents for root in roots):
             # The basename only. This message reaches a log.
             raise RuntimeError(
-                "the mount mask does not cover %s, which this evaluation writes; a "
-                "candidate tool protocol could read it through a hard-coded path"
+                "no measured root covers %s, which this evaluation writes; the cover "
+                "denies it by not naming it, but nothing would measure that"
                 % Path(path).name)
 
 
-def refuse_masked(mask_paths, paths):
-    """Refuse when the cover reaches something the side process has to read.
+def refuse_unreachable(tree, paths):
+    """Refuse when something the side process must reach is outside its own tree.
 
-    The forward half of the cover, and the half that is checkable: a list of
-    what to hide is complete only in somebody's judgement, while the list of
-    what the side process is handed is four paths long and sits in the code
-    that hands them over.
-
-    The fourth is the one a list of secrets would never have produced. The
-    failure journal is written by the side process and read back by the runner
-    (``candidate_failures``), so a cover over it would leave an empty journal
-    behind a tmpfs -- and a whole run of candidate failures would read as no
-    failures at all, which is a score rather than a refusal.
+    Under an allow list this is the half that can go wrong, and the four
+    paths are the whole list: the module, its sidecar, the sandbox it is
+    loaded from and the journal it appends its failures to. The allow list
+    names the candidate's own tree, so a path outside that tree is one the
+    side process cannot reach -- and the fourth is the one nobody would think
+    of, because a journal it cannot write turns a whole run of candidate
+    failures into no failures at all, which is a score rather than a refusal.
     """
-    roots = [Path(p).resolve() for p in mask_paths]
+    tree = Path(tree).resolve()
     for path in paths:
         target = Path(path).resolve()
-        for root in roots:
-            if target == root or root in target.parents:
-                # Basenames only. This message reaches a log.
-                raise RuntimeError(
-                    "the mount mask covers %s, which the side process has to read, "
-                    "because it is under %s; the candidate's tree belongs outside "
-                    "everything the mask covers" % (target.name, root.name))
+        if target != tree and tree not in target.parents:
+            # Basenames only. This message reaches a log.
+            raise RuntimeError(
+                "%s is outside the candidate's own tree (%s), which is the only place "
+                "the cover lets the side process read and write; it would not start"
+                % (target.name, tree.name))
 
 
 def tool_protocol_env(harness):
-    return {"MULTIVAC_TOOL_PROTOCOL_REQUIRE_MASK": "1" if harness["require_mask"] else "0",
+    return {"MULTIVAC_TOOL_PROTOCOL_REQUIRE_COVER": "1" if harness["require_cover"] else "0",
             "MULTIVAC_TOOL_PROTOCOL_MODULE": str(harness["module"]),
             "MULTIVAC_TOOL_PROTOCOL_SIDECAR": str(harness["sidecar"]),
             "MULTIVAC_TOOL_PROTOCOL_SANDBOX": str(harness["sandbox"]),
             # A list, not one string joined on os.pathsep: a run directory whose
             # name contains a colon would have been split into two paths, and
-            # each half mounted -- or refused -- as if it were a directory.
-            "MULTIVAC_TOOL_PROTOCOL_MASK": json.dumps([str(p) for p in harness["mask_paths"]]),
+            # each half denied -- or refused -- as if it were a directory.
+            "MULTIVAC_TOOL_PROTOCOL_DENIED_ROOTS":
+                json.dumps([str(p) for p in harness["denied_roots"]]),
+            "MULTIVAC_TOOL_PROTOCOL_DENY_LISTING": "1" if harness["deny_listing"] else "0",
+            # What to measure the cover on, and whose environment must already
+            # be closed. The side process is launched inside the upstream run,
+            # so these travel by environment like everything else it needs.
+            "MULTIVAC_TOOL_PROTOCOL_COVER_PROBES": json.dumps(harness["cover_probes"]),
+            "MULTIVAC_TOOL_PROTOCOL_COVER_RECORD": str(harness["cover_record"]),
             "MULTIVAC_CANDIDATE_HARNESS_ERRORS": str(harness["errors"])}
 
 
@@ -1040,6 +1107,10 @@ def evaluate(candidate, target, run_dir):
     harness = stage_tool_protocol(candidate, options, harness_root, masked,
                                   target.get("tool_protocol"),
                                   harness_root / "candidate_failures.jsonl")
+    # Where the side process's own measurement of its cover is written. In the
+    # run directory, because that is what leaves a lease: the receipt carries
+    # it too, and a receipt only exists for a case that finished.
+    harness["cover_record"] = run_dir / "cover_measured.json"
     # Named here, beside where they are constructed, rather than in the mask
     # list: this is the enumeration that has to be complete, and it is twenty
     # lines from the statements that create each of them.
@@ -1053,14 +1124,15 @@ def evaluate(candidate, target, run_dir):
     if recognized is not None:
         host_private += [recognized / "control" / "heldout_fingerprints.json",
                          recognized / "ledger.jsonl", recognized / "monitor_trajectory.md"]
-    refuse_unmasked(masked, host_private)
-    refuse_masked(masked, (harness["module"], harness["sidecar"], harness["sandbox"],
-                           harness["errors"]))
+    refuse_unmeasured(masked, host_private)
+    refuse_unreachable(harness_root, (harness["module"], harness["sidecar"],
+                                      harness["sandbox"], harness["errors"]))
     # Written before the first case, because this is the one fact about an
     # evaluation that its own failure used to take with it. A run with
-    # require_mount_mask false and no masking available is an evaluation
+    # require_side_process_cover false and no cover available is an evaluation
     # measured with the run tree readable, and nothing in the old record said
-    # which of the two it had been.
+    # which of the two it had been. What the side process measured from inside
+    # the cover arrives later, in ``cover_measured.json`` beside this file.
     write(run_dir / "isolation.json",
           isolation_record("run_root" if recognized is not None else "evaluation_dir", harness))
     private.mkdir(mode=0o700)
@@ -1149,13 +1221,15 @@ def evaluate(candidate, target, run_dir):
         write(run_dir / "per_case.json", rows)
         write(run_dir / "protocol_receipt.json", {"upstream": REVISION, "overlay": overlay,
               "tool_protocol": {"interface_version": harness["interface_version"],
-                                "mount_mask_required": harness["require_mask"],
-                                "mask_available": harness["mask_available"],
-                                "namespaces": harness["namespaces"],
+                                "cover_required": harness["require_cover"],
+                                "cover_available": harness["cover_available"],
+                                "cover_mechanism": harness["cover_mechanism"],
+                                "deny_listing": harness["deny_listing"],
+                                "landlock_abi": harness["landlock_abi"],
                                 "module_sha256": harness["module_sha256"],
                                 "from_candidate": harness["from_candidate"],
                                 "source": harness["source"], "override": harness["override"],
-                                "masked_paths": harness["mask_paths"],
+                                "denied_roots": harness["denied_roots"],
                                 # Which shape this lease had, said out loud in
                                 # the record, so the next run states it instead
                                 # of somebody deriving it from the paths above.
