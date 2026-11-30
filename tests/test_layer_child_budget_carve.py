@@ -81,7 +81,7 @@ CONFIGS = sorted((ROOT / "examples/run_configs").glob("*.json"))
 #: two-layer configurations, one per Agent, and acceptance rows #19, #21 and
 #: #22 with a smoke reduction each. All ten meet the same test. Measured as
 #: ``len(CASES)`` on the rebased tree, not added up.
-LAYERED_CONFIGURATIONS = 65
+LAYERED_CONFIGURATIONS = 67
 
 
 #: Layered configurations whose parent serves its own model, so its own GPU
@@ -95,7 +95,7 @@ LAYERED_CONFIGURATIONS = 65
 #: count is what put the completion clause on them, and it found the parent's
 #: ``max_concurrent_gpus`` written as the whole stack's card count rather than
 #: the parent's own one card.
-PARENTS_ON_A_CARD = 8
+PARENTS_ON_A_CARD = 10
 #: Driver-service plugins that put the parent's own model on a card.
 SERVED_PLUGINS = ("managed-vllm",)
 
