@@ -97,6 +97,33 @@ class AlgorithmLibraryCapabilities:
         )
 
 
+def _validate_bridged_operations(
+    operations: Any,
+    *,
+    context: str = "bridged operations",
+) -> dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]]:
+    """Validate bridged operation mappings: non-empty string keys, no =, no built-in shadow, callable values."""
+    if operations is None:
+        return {}
+    if not isinstance(operations, Mapping):
+        raise AlgorithmLibraryError(f"{context} must be a mapping")
+    validated: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = {}
+    for raw_key, fn in operations.items():
+        if not isinstance(raw_key, str) or not raw_key.strip():
+            raise AlgorithmLibraryError(f"{context} key {raw_key!r} must be a non-empty string")
+        key = raw_key.strip()
+        if "=" in key:
+            raise AlgorithmLibraryError(f"{context} key {key!r} must not contain =")
+        if key in REGISTERED_OPERATIONS:
+            raise AlgorithmLibraryError(
+                f"{context} key {key!r} cannot shadow registered built-in operation"
+            )
+        if not callable(fn):
+            raise AlgorithmLibraryError(f"{context} entry {key!r} must be callable")
+        validated[key] = fn
+    return validated
+
+
 @dataclass(frozen=True)
 class CompiledAlgorithmLoop:
     """Result of compiling a library algorithm into a total 6-position loop structure."""
@@ -109,7 +136,11 @@ class CompiledAlgorithmLoop:
     provenance: Mapping[str, Any] = MappingProxyType({})
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "operations", MappingProxyType(dict(self.operations or {})))
+        validated_ops = _validate_bridged_operations(
+            self.operations,
+            context=f"compiled loop {self.library_id}:{self.algorithm} operations",
+        )
+        object.__setattr__(self, "operations", MappingProxyType(validated_ops))
         object.__setattr__(
             self,
             "op_definitions",
@@ -231,9 +262,8 @@ def _merge_op_options(
     *,
     shared_options: Mapping[str, Any],
     schemas: Mapping[str, OperationOptionSchema],
-    from_override: bool = False,
 ) -> dict[str, Any]:
-    """Merge shared options into one serialized operation dict."""
+    """Merge schema defaults, shared options, and operation-level options."""
     merged = copy.deepcopy(op_dict)
     performer = str(merged.get("performer") or "plugin")
     if performer != Performer.PLUGIN.value or merged.get("newloop") is not None:
@@ -242,16 +272,12 @@ def _merge_op_options(
     schema = schema_for_operation(plugin, extra_schemas=schemas)
     op_opts = dict(merged.get("options") or {})
     if schema is not None:
-        base = dict(schema.defaults) if not from_override else {}
+        base = dict(schema.defaults)
         filtered_shared = (
-            schema.filter_options(shared_options)
-            if not schema.allow_unknown or not from_override
-            else dict(shared_options)
+            dict(shared_options)
+            if schema.allow_unknown
+            else schema.filter_options(shared_options)
         )
-        # Wait: when schema.allow_unknown is True on a custom DeclarativeAlgorithmLibrary,
-        # explicit options passed to compile_loop should reach ops, while schema.defaults sit below.
-        if schema.allow_unknown and not from_override:
-            filtered_shared = dict(shared_options)
         final_opts = {**base, **filtered_shared, **op_opts}
     else:
         final_opts = {**dict(shared_options), **op_opts}
@@ -326,7 +352,7 @@ def _build_structure_from_template(
     for pos_key, decl in list(positions.items()):
         if isinstance(decl, list):
             positions[pos_key] = [
-                _merge_op_options(op, shared_options=options, schemas=schemas, from_override=False)
+                _merge_op_options(op, shared_options=options, schemas=schemas)
                 for op in decl
             ]
 
@@ -336,7 +362,7 @@ def _build_structure_from_template(
             pos = read_position(pos_name)
             if isinstance(override_decl, (list, tuple)):
                 positions[pos.value] = [
-                    _merge_op_options(dict(op), shared_options=options, schemas=schemas, from_override=True)
+                    _merge_op_options(dict(op), shared_options=options, schemas=schemas)
                     if isinstance(op, Mapping) else op
                     for op in override_decl
                 ]
@@ -384,7 +410,18 @@ class DeclarativeAlgorithmLibrary:
         }
         self._operation_schemas: dict[str, OperationOptionSchema] = dict(operation_schemas or {})
         self._default_options: dict[str, Any] = dict(default_options or {})
-        self._operations: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = dict(operations or {})
+        self._operations: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = (
+            _validate_bridged_operations(
+                operations,
+                context=f"library {self.library_id!r} operations",
+            )
+        )
+        for algo_name, template in self._algorithms.items():
+            if "operations" in template and template["operations"] is not None:
+                template["operations"] = _validate_bridged_operations(
+                    template["operations"],
+                    context=f"library {self.library_id!r} algorithm {algo_name!r} operations",
+                )
         self._mode = mode
         self._upstream_package = upstream_package
         self._notes = str(notes or "")
@@ -419,7 +456,8 @@ class DeclarativeAlgorithmLibrary:
                 f"supported: {', '.join(self._algorithms)}"
             )
         template = self._algorithms[algo_key]
-        merged_options = {**self._default_options, **dict(options or {})}
+        template_defaults = dict(template.get("default_options") or {})
+        merged_options = {**self._default_options, **template_defaults, **dict(options or {})}
         structure = _build_structure_from_template(
             template,
             stage_mapping=self._stage_mapping,
@@ -557,8 +595,25 @@ class UpstreamLibraryBridge:
         compile_fn = getattr(module, "compile_loop", None)
         if callable(compile_fn):
             compiled = compile_fn(algorithm, options=options, position_overrides=position_overrides)
-            if isinstance(compiled, CompiledAlgorithmLoop):
-                return compiled
+            if not isinstance(compiled, CompiledAlgorithmLoop):
+                raise AlgorithmLibraryError(
+                    f"upstream library {self.library_id!r} compile_loop() must return "
+                    f"CompiledAlgorithmLoop, got {type(compiled).__name__}"
+                )
+            if compiled.library_id != self.library_id:
+                raise AlgorithmLibraryError(
+                    f"upstream library {self.library_id!r} compile_loop() returned mismatched "
+                    f"library_id {compiled.library_id!r}"
+                )
+            if not isinstance(compiled.structure, LoopStructure):
+                raise AlgorithmLibraryError(
+                    f"upstream library {self.library_id!r} compile_loop() must return a LoopStructure"
+                )
+            try:
+                require_total(compiled.structure, where=f"upstream library {self.library_id!r}")
+            except LoopStructureError as exc:
+                raise AlgorithmLibraryError(str(exc)) from exc
+            return compiled
         algorithms = getattr(module, "ALGORITHMS", None)
         if not isinstance(algorithms, Mapping) or algorithm not in algorithms:
             available = self._discover_algorithms(module)
@@ -574,10 +629,17 @@ class UpstreamLibraryBridge:
             position_overrides=position_overrides,
             schemas=self._operation_schemas,
         )
-        raw_ops = dict(template.get("operations") or {})
+        raw_ops = template.get("operations") or {}
+        if not isinstance(raw_ops, Mapping):
+            raise AlgorithmLibraryError(
+                f"upstream library {self.library_id!r} algorithm {algorithm!r} operations must be a mapping"
+            )
         wrapped_ops = {
-            str(name): self.wrap_operation(fn)
-            for name, fn in raw_ops.items()
+            name: self.wrap_operation(fn)
+            for name, fn in _validate_bridged_operations(
+                raw_ops,
+                context=f"upstream library {self.library_id!r} algorithm {algorithm!r} operations",
+            ).items()
         }
         return CompiledAlgorithmLoop(
             library_id=self.library_id,
@@ -712,7 +774,7 @@ def _make_flashrsi_adapter() -> DeclarativeAlgorithmLibrary:
     )
 
 
-def _gepa_positions(*, probe_child: bool = True, refuse_dominated: bool = False) -> dict[str, Any]:
+def _gepa_positions() -> dict[str, Any]:
     return {
         "observe": [
             {
@@ -741,7 +803,6 @@ def _gepa_positions(*, probe_child: bool = True, refuse_dominated: bool = False)
             "plugin": "gepa.accept_child",
             "inputs": ["candidate", "evidence"],
             "outputs": ["validation"],
-            "options": {"probe_child": probe_child, "refuse_dominated": refuse_dominated},
         }],
         "experiment": {
             "framework": "Platform-owned gate evaluation deposits gate for pool_update.",
@@ -764,8 +825,14 @@ def _make_gepa_adapter() -> DeclarativeAlgorithmLibrary:
         operation_schemas=schemas,
         notes="Built-in declarative adapter for GEPA genetic-Pareto reflective evolution.",
         algorithms={
-            "gepa": {"positions": _gepa_positions(probe_child=True, refuse_dominated=False)},
-            "pareto_reflect": {"positions": _gepa_positions(probe_child=True, refuse_dominated=True)},
+            "gepa": {
+                "positions": _gepa_positions(),
+                "default_options": {"probe_child": True, "refuse_dominated": False},
+            },
+            "pareto_reflect": {
+                "positions": _gepa_positions(),
+                "default_options": {"probe_child": True, "refuse_dominated": True},
+            },
         },
     )
 
@@ -791,6 +858,11 @@ def _validate_adapter(loaded: Any, *, expected_name: str | None = None) -> Algor
         raise AlgorithmLibraryError(
             f"algorithm library {expected_name or loaded!r} does not conform to AlgorithmLibraryAdapter"
         )
+    for method_name in ("capabilities", "list_algorithms", "compile_loop"):
+        if not callable(getattr(candidate, method_name, None)):
+            raise AlgorithmLibraryError(
+                f"algorithm library {expected_name or loaded!r} method {method_name!r} must be callable"
+            )
     lib_id = getattr(candidate, "library_id", None)
     if not isinstance(lib_id, str) or not lib_id.strip():
         raise AlgorithmLibraryError("algorithm library adapter must define a non-empty string library_id")

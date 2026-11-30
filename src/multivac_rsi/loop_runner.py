@@ -103,6 +103,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping
 
+from multivac_rsi.loop_operations import REGISTERED_OPERATIONS
 from multivac_rsi.loop_structure import (
     CYCLE_ORDER,
     LoopStructure,
@@ -298,6 +299,15 @@ def resolve_operations(structure: LoopStructure, *, package_root: Path | str | N
     from multivac_rsi.plugin_reference import resolve
 
     extra = dict(extra_operations or {})
+    for key in extra:
+        if not isinstance(key, str) or not key.strip():
+            raise LoopRunError(f"bridged operation key {key!r} must be a non-empty string")
+        if "=" in key:
+            raise LoopRunError(f"bridged operation key {key!r} must not contain =")
+        if key in REGISTERED_OPERATIONS or key.strip() in REGISTERED_OPERATIONS:
+            raise LoopRunError(
+                f"bridged operation {key!r} cannot shadow registered built-in operation"
+            )
     loaded: dict[str, Any] = {}
     remaining: list[str] = []
     for selection in declared_selections(structure):

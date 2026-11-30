@@ -577,10 +577,25 @@ class PluginAllowlist:
             if value and not value.startswith("package:"):
                 targets.add(value)
         self.targets: frozenset[str] = frozenset(targets)
-        if isinstance(bridged, Mapping):
-            bridged_ops = {str(k).strip(): v for k, v in bridged.items() if str(k).strip()}
-        else:
-            bridged_ops = {str(k).strip(): None for k in bridged if str(k).strip()}
+        if isinstance(bridged, (str, bytes)):
+            raise ValueError("bridged operations must be a mapping or iterable of operation names")
+        raw_bridged = (
+            list(bridged.items())
+            if isinstance(bridged, Mapping)
+            else [(k, None) for k in bridged]
+        )
+        bridged_ops: dict[str, Any] = {}
+        for raw_key, value in raw_bridged:
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                raise ValueError(f"bridged operation key {raw_key!r} must be a non-empty string")
+            key = raw_key.strip()
+            if "=" in key:
+                raise ValueError(f"bridged operation key {key!r} must not contain =")
+            if key in self.names or key in REGISTERED_OPERATIONS:
+                raise ValueError(
+                    f"bridged operation {key!r} cannot shadow registered or installed operation"
+                )
+            bridged_ops[key] = value
         self.bridged: frozenset[str] = frozenset(bridged_ops)
         self.bridged_operations: Mapping[str, Any] = MappingProxyType(
             {k: v for k, v in bridged_ops.items() if callable(v)}

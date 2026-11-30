@@ -286,3 +286,200 @@ def make_lib():
     with pytest.raises(LoopPatchError) as exc_info2:
         check_committed(bad_module_import, package_root=config.package, allowed=allowed)
     assert exc_info2.value.code == "not_allowed"
+
+
+def test_bridged_operations_refuse_builtin_shadows_equals_and_non_callables():
+    from multivac_rsi.loop_runner import LoopRunError
+
+    def ok_op(call):
+        return {}
+
+    structure = parse_declared_loop({
+        "positions": total({"change": [{"name": "m", "plugin": "custom.op", "outputs": ["candidate"]}]}),
+    })
+
+    # CompiledAlgorithmLoop.__post_init__
+    for bad_ops, match in [
+        ({"prompt": ok_op}, "shadow"),
+        ({"rsihub.mutate": ok_op}, "shadow"),
+        ({"bad=name": ok_op}, "="),
+        ({"": ok_op}, "non-empty"),
+        ({"custom.op": "not_callable"}, "callable"),
+    ]:
+        with pytest.raises(AlgorithmLibraryError, match=match):
+            CompiledAlgorithmLoop(
+                library_id="bad_lib",
+                algorithm="algo",
+                structure=structure,
+                operations=bad_ops,
+            )
+
+    # DeclarativeAlgorithmLibrary.__init__ (library-level operations & template operations)
+    algo_def = {
+        "positions": total({"change": [{"name": "m", "plugin": "custom.op", "outputs": ["candidate"]}]}),
+    }
+    for bad_ops, match in [
+        ({"prompt": ok_op}, "shadow"),
+        ({"bad=name": ok_op}, "="),
+        ({"custom.op": 123}, "callable"),
+    ]:
+        with pytest.raises(AlgorithmLibraryError, match=match):
+            DeclarativeAlgorithmLibrary(
+                library_id="bad_decl",
+                operations=bad_ops,
+                algorithms={"a": algo_def},
+            )
+        with pytest.raises(AlgorithmLibraryError, match=match):
+            DeclarativeAlgorithmLibrary(
+                library_id="bad_decl_tpl",
+                algorithms={"a": {**algo_def, "operations": bad_ops}},
+            )
+
+    # resolve_operations
+    for bad_extra in ({"prompt": ok_op}, {"bad=name": ok_op}, {"": ok_op}):
+        with pytest.raises(LoopRunError):
+            resolve_operations(structure, extra_operations=bad_extra)
+
+    # PluginAllowlist.__init__
+    for bad_bridged in ({"prompt": ok_op}, {"bad=name": ok_op}, {"": ok_op}, ["prompt"], ["bad=name"]):
+        with pytest.raises(ValueError):
+            PluginAllowlist(bridged=bad_bridged)
+
+
+def test_upstream_bridge_compile_loop_hook_validation(monkeypatch):
+    def ok_op(call):
+        return {}
+
+    valid_structure = parse_declared_loop({
+        "positions": total({"change": [{"name": "m", "plugin": "up.op", "outputs": ["candidate"]}]}),
+    })
+    non_total_structure = LoopStructure(
+        operations={
+            Position.CHANGE: parse_declared_loop({
+                "positions": total({"change": [{"name": "m", "plugin": "up.op", "outputs": ["candidate"]}]}),
+            }).at(Position.CHANGE)
+        }
+    )
+
+    fake_mod = ModuleType("fake_compile_hook_pkg")
+    fake_mod.ALGORITHMS = {
+        "fallback_algo": {
+            "positions": total({"change": [{"name": "m", "plugin": "up.op", "outputs": ["candidate"]}]}),
+            "operations": {"up.op": ok_op},
+        }
+    }
+    monkeypatch.setitem(sys.modules, "fake_compile_hook_pkg", fake_mod)
+    bridge = UpstreamLibraryBridge(library_id="hook_lib", upstream_package="fake_compile_hook_pkg")
+
+    # 1. Success path via module.compile_loop
+    fake_mod.compile_loop = lambda algo, *, options, position_overrides: CompiledAlgorithmLoop(
+        library_id="hook_lib",
+        algorithm=algo,
+        structure=valid_structure,
+        operations={"up.op": ok_op},
+    )
+    compiled = bridge.compile_loop("custom_algo")
+    assert compiled.library_id == "hook_lib"
+    assert compiled.algorithm == "custom_algo"
+    assert compiled.operations["up.op"] is ok_op
+
+    # 2. Bad return type must NOT fall through silently to ALGORITHMS
+    fake_mod.compile_loop = lambda algo, *, options, position_overrides: {"not": "compiled"}
+    with pytest.raises(AlgorithmLibraryError, match="CompiledAlgorithmLoop"):
+        bridge.compile_loop("fallback_algo")
+
+    # 3. Wrong library_id refusal
+    fake_mod.compile_loop = lambda algo, *, options, position_overrides: CompiledAlgorithmLoop(
+        library_id="other_lib",
+        algorithm=algo,
+        structure=valid_structure,
+        operations={"up.op": ok_op},
+    )
+    with pytest.raises(AlgorithmLibraryError, match="library_id"):
+        bridge.compile_loop("fallback_algo")
+
+    # 4. Non-total structure refusal
+    fake_mod.compile_loop = lambda algo, *, options, position_overrides: CompiledAlgorithmLoop(
+        library_id="hook_lib",
+        algorithm=algo,
+        structure=non_total_structure,
+        operations={"up.op": ok_op},
+    )
+    with pytest.raises(AlgorithmLibraryError, match="does not declare"):
+        bridge.compile_loop("fallback_algo")
+
+
+def test_validate_adapter_rejects_non_callable_protocol_attributes(monkeypatch):
+    from multivac_rsi.algorithm_library import _validate_adapter
+
+    for attr in ("capabilities", "list_algorithms", "compile_loop"):
+        attrs = {
+            "library_id": "bad_attr_lib",
+            "capabilities": lambda: AlgorithmLibraryCapabilities(library_id="bad_attr_lib", mode="declarative_operations"),
+            "list_algorithms": lambda: ("a",),
+            "compile_loop": lambda algo, **kw: None,
+        }
+        attrs[attr] = "not_a_callable"
+        bad_obj = SimpleNamespace(**attrs)
+        assert isinstance(bad_obj, AlgorithmLibraryAdapter)
+        with pytest.raises(AlgorithmLibraryError, match=attr):
+            _validate_adapter(bad_obj, expected_name="bad_attr_lib")
+
+
+def test_schema_defaults_preserved_on_position_overrides():
+    adapter = DeclarativeAlgorithmLibrary(
+        library_id="schema_defaults_lib",
+        operation_schemas={
+            "custom.op": OperationOptionSchema(
+                accepted_keys=frozenset({"alpha", "beta"}),
+                defaults={"alpha": 10, "beta": 20},
+                allow_unknown=False,
+            )
+        },
+        algorithms={
+            "base": {
+                "positions": total({"change": [{"name": "c", "plugin": "custom.op", "outputs": ["candidate"]}]})
+            }
+        },
+    )
+    compiled = adapter.compile_loop(
+        "base",
+        options={"beta": 99, "ignored_unknown": "x"},
+        position_overrides={
+            "change": [{"name": "override_c", "plugin": "custom.op", "outputs": ["candidate"]}]
+        },
+    )
+    op = compiled.structure.at(Position.CHANGE)[0]
+    assert op.options == {"alpha": 10, "beta": 99}
+
+
+def test_gepa_accept_child_options_overridable_via_compile_loop():
+    gepa = get_algorithm_library("gepa")
+    base_opts = {
+        "file": "run.sh",
+        "metric": "score",
+        "objective": "maximize",
+        "instance_objective": "maximize",
+    }
+
+    default_gepa = gepa.compile_loop("gepa", options=base_opts)
+    accept_default = default_gepa.structure.at(Position.CHANGE_TO_EXPERIMENT)[0]
+    assert accept_default.options["probe_child"] is True
+    assert accept_default.options["refuse_dominated"] is False
+
+    default_pareto = gepa.compile_loop("pareto_reflect", options=base_opts)
+    accept_pareto = default_pareto.structure.at(Position.CHANGE_TO_EXPERIMENT)[0]
+    assert accept_pareto.options["probe_child"] is True
+    assert accept_pareto.options["refuse_dominated"] is True
+
+    overridden = gepa.compile_loop(
+        "gepa",
+        options={**base_opts, "probe_child": False, "refuse_dominated": True},
+    )
+    accept_overridden = overridden.structure.at(Position.CHANGE_TO_EXPERIMENT)[0]
+    assert accept_overridden.options["probe_child"] is False
+    assert accept_overridden.options["refuse_dominated"] is True
+    # Other GEPA ops must NOT receive accept_child-only options
+    select_op = overridden.structure.at(Position.OBSERVE)[0]
+    assert "probe_child" not in select_op.options
+    assert "refuse_dominated" not in select_op.options

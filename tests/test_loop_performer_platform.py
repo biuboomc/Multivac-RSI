@@ -157,3 +157,74 @@ def test_loop_structure_direct_construction_forbids_platform_performer():
                 Position.OBSERVE: (Operation(name="hack", performer=Performer.PLATFORM),),
             }
         )
+
+
+def test_multi_op_experiment_step_id_allocation_avoids_collisions(tmp_path, monkeypatch):
+    from multivac_rsi.loop_host import _allocate_platform_step_id
+    from multivac_rsi.run_config import RunConfig
+
+    # 1. Direct helper test: 0 and 1 credited -> first platform step gets 2, second in same lap gets 3
+    structure = parse_declared_loop({
+        "positions": total({
+            "change": [{"name": "propose", "plugin": "propose = package:multi_ops.py:propose", "outputs": ["candidate"]}],
+            "experiment": [
+                {"name": "exp_a", "plugin": "exp_a = package:multi_ops.py:exp_a", "inputs": ["candidate"], "outputs": ["a_out"]},
+                {"name": "exp_b", "plugin": "exp_b = package:multi_ops.py:exp_b", "inputs": ["candidate"], "outputs": ["b_out"]},
+            ],
+        })
+    })
+    credited = {"round/1/experiment/0", "round/1/experiment/1"}
+    first_id = _allocate_platform_step_id(1, structure, credited)
+    assert first_id == "round/1/experiment/2"
+    second_id = _allocate_platform_step_id(1, structure, credited)
+    assert second_id == "round/1/experiment/3"
+
+    # 2. End-to-end run_from_config with 2 ops at Position.EXPERIMENT -> platform step gets round/1/experiment/2
+    multi_ops = """
+def propose(call):
+    (call["workspace"] / "multi.txt").write_text("multi-cand", encoding="utf-8")
+    return {"candidate": "multi.txt"}
+
+def exp_a(call):
+    return {"a_out": True}
+
+def exp_b(call):
+    return {"b_out": True}
+"""
+    path, raw = setup_config(tmp_path)
+    (tmp_path / "package" / "multi_ops.py").write_text(multi_ops, encoding="utf-8")
+    raw["invocation_levels"] = [dict(PROBE_LEVEL)]
+    raw["loop"] = {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "positions": {
+            "observe": {"nobody": "stateless"},
+            "observe->change": {"nobody": "none"},
+            "change": [{"name": "propose", "plugin": "propose = package:multi_ops.py:propose", "outputs": ["candidate"]}],
+            "change->experiment": {"nobody": "none"},
+            "experiment": [
+                {"name": "exp_a", "plugin": "exp_a = package:multi_ops.py:exp_a", "inputs": ["candidate"], "outputs": ["a_out"]},
+                {"name": "exp_b", "plugin": "exp_b = package:multi_ops.py:exp_b", "inputs": ["candidate"], "outputs": ["b_out"]},
+            ],
+            "experiment->observe": {"nobody": "none"},
+        },
+    }
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", lambda host, spec: dict(AGENT_REPORT))
+    config = RunConfig.load(path)
+
+    report = run_from_config(config)
+    assert {k: report.get(k) for k in AGENT_REPORT} == AGENT_REPORT
+
+    rows = [
+        json.loads(line)
+        for line in (config.run_dir / "loop/steps.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    step_ids = [row["step"] for row in rows]
+    assert len(step_ids) == len(set(step_ids))
+    platform_rows = [row for row in rows if row.get("performer") == "platform"]
+    assert len(platform_rows) == 1
+    assert platform_rows[0]["step"] == "round/1/experiment/2"
+    exp_rows = [row for row in rows if row.get("position") == "experiment" and row.get("performer") != "platform"]
+    assert [row["step"] for row in exp_rows] == ["round/1/experiment/0", "round/1/experiment/1"]

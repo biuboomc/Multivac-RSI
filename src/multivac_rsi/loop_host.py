@@ -709,6 +709,31 @@ def loop_services(host: Any, *, extra: Mapping[str, Any] | None = None,
     return services
 
 
+def _allocate_platform_step_id(
+    round_num: int,
+    structure: LoopStructure,
+    credited_steps: set[str],
+) -> str:
+    """Pick the lowest unused experiment step id for a platform step and record it."""
+    declared_experiment_steps = {
+        f"round/{round_num}/{FRAMEWORK_OWNED_POSITION.value}/{idx}"
+        for idx in range(len(structure.at(FRAMEWORK_OWNED_POSITION)))
+    }
+    used_step_ids = credited_steps | declared_experiment_steps
+    eval_index = 0
+    while f"round/{round_num}/{FRAMEWORK_OWNED_POSITION.value}/{eval_index}" in used_step_ids:
+        eval_index += 1
+    step_id = Step(
+        round=round_num,
+        position=FRAMEWORK_OWNED_POSITION,
+        index=eval_index,
+        operation="evaluate",
+        performer=Performer.PLATFORM,
+    ).id
+    credited_steps.add(step_id)
+    return step_id
+
+
 def evaluation_triggers(structure: LoopStructure) -> set[tuple[Position, str]]:
     """After which steps the framework-owned evaluation happens.
 
@@ -1201,6 +1226,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
         _append(steps_log, step_row(outcome))
         if not outcome.nested:
+            current["credited_steps"].add(outcome.step.id)
             current["credited_steps"].update(credit.step.id for credit in outcome.satisfied)
         produced = outcome.produced
         if not outcome.nested and produced.get("candidate") is not None:
@@ -1253,15 +1279,11 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "the staged candidate names no workspace-relative path the "
                 "platform can evaluate; a 'candidate' output is a path, or a "
                 "mapping whose 'path' is one")
-        base_step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
-        eval_index = 1 if base_step_id in current["credited_steps"] else 0
-        step_id = Step(
-            round=int(current["round"]),
-            position=FRAMEWORK_OWNED_POSITION,
-            index=eval_index,
-            operation="evaluate",
-            performer=Performer.PLATFORM,
-        ).id
+        step_id = _allocate_platform_step_id(
+            int(current["round"]),
+            runner.structure,
+            current["credited_steps"],
+        )
         started = time.monotonic()
         if repeats:
             # The platform's own monitor refuses an identical payload
