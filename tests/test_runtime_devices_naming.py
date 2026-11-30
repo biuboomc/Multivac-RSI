@@ -252,7 +252,6 @@ def test_plugins_devices_end_to_end_check_and_run_from_config(tmp_path, monkeypa
             from dataclasses import replace
             return replace(super().capabilities(), name="accel-local", devices=frozenset({"lab:pkg-accel"}))
 
-    raw["plugins"]["runtime"] = ["accel-local = multivac_rsi.compute.backends.local:LocalProcessBackend"]
     # Use a fresh run_dir and monkeypatch a runtime factory offering lab:pkg-accel.
     monkeypatch.setattr(
         "multivac_rsi.plugin_reference.metadata.entry_points",
@@ -549,3 +548,314 @@ def test_check_layer_lower_runs_accepts_runtime_and_runtime_worker(tmp_path):
                 },
             }
         })
+
+
+def test_zero_arg_factory_device_spec_passes_check_plugins_and_run_from_config(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.devices import KNOWN_DEVICES
+    from multivac_rsi.run_config import RunConfig, run_from_config
+
+    class FactoryAccelBackend(LocalProcessBackend):
+        def capabilities(self):
+            return replace(super().capabilities(), name="factory-rt", devices=frozenset({"lab:factory-dev"}))
+
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.runtimes": [_Entry("factory-rt", lambda **kw: FactoryAccelBackend(**kw))]},
+    )
+
+    path, raw = setup_config(tmp_path)
+    pkg = tmp_path / "package"
+    (pkg / "devices.py").write_text(
+        "from multivac_rsi.devices import DeviceSpec\n"
+        "def make_spec():\n"
+        "    return DeviceSpec(\n"
+        "        name='lab:factory-dev',\n"
+        "        description='Factory-created device',\n"
+        "        category='accelerator',\n"
+        "        detector=lambda: False,\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    task_path = pkg / "task.json"
+    task_data = json.loads(task_path.read_text(encoding="utf-8"))
+    task_data["roles"]["worker"]["devices"] = ["lab:factory-dev"]
+    task_path.write_text(json.dumps(task_data), encoding="utf-8")
+
+    raw["runtime"] = {"backend": "factory-rt", "options": {"root": "{run_dir}/units"}}
+    raw.pop("compute", None)
+    raw["plugins"] = {"runtime": ["factory-rt"], "devices": ["lab:factory-dev = package:devices.py:make_spec"], "adapters": []}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    cfg = RunConfig.load(path)
+    cfg.check_plugins()
+    assert "lab:factory-dev" not in KNOWN_DEVICES
+
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", lambda host, spec: {"ok": True, "stop": "agent"})
+    report = run_from_config(cfg)
+    assert report["ok"] is True
+    assert "lab:factory-dev" not in KNOWN_DEVICES
+
+
+def test_check_plugins_layered_device_scope_isolation(tmp_path):
+    from multivac_rsi.run_config import RunConfig
+
+    rt_code = (
+        "from dataclasses import replace\n"
+        "from multivac_rsi.compute.backends.local import LocalProcessBackend\n"
+        "class UpperOnlyBackend(LocalProcessBackend):\n"
+        "    def capabilities(self):\n"
+        "        return replace(super().capabilities(), name='upper-dev-rt', devices=frozenset({'lab:upper-only'}))\n"
+    )
+
+    # Subcase 1: Upper declares lab:upper-only, lower requests it WITHOUT declaring it -> must fail closed.
+    lower_dir = tmp_path / "lower_missing"
+    lower_dir.mkdir()
+    lower_path, lower_raw = setup_config(lower_dir)
+    (lower_dir / "package" / "rt.py").write_text(rt_code, encoding="utf-8")
+    lower_task = lower_dir / "package" / "task.json"
+    lower_task_data = json.loads(lower_task.read_text(encoding="utf-8"))
+    lower_task_data["roles"]["worker"]["devices"] = ["lab:upper-only"]
+    lower_task.write_text(json.dumps(lower_task_data), encoding="utf-8")
+    lower_raw["runtime"] = {"backend": "upper-dev-rt", "options": {"root": "{run_dir}/units"}}
+    lower_raw.pop("compute", None)
+    lower_raw["plugins"] = {"runtime": ["upper-dev-rt = package:rt.py:UpperOnlyBackend"], "adapters": []}
+    lower_path.write_text(json.dumps(lower_raw), encoding="utf-8")
+
+    upper_dir = tmp_path / "upper_1"
+    upper_dir.mkdir()
+    upper_path, upper_raw = setup_config(upper_dir)
+    (upper_dir / "package" / "rt.py").write_text(rt_code, encoding="utf-8")
+    (upper_dir / "package" / "devices.py").write_text(
+        "from multivac_rsi.devices import DeviceSpec\n"
+        "SPEC = DeviceSpec(name='lab:upper-only', description='Upper spec', category='accelerator')\n",
+        encoding="utf-8",
+    )
+    upper_raw["runtime"] = {"backend": "upper-dev-rt", "options": {"root": "{run_dir}/units"}}
+    upper_raw.pop("compute", None)
+    upper_raw["plugins"] = {
+        "runtime": ["upper-dev-rt = package:rt.py:UpperOnlyBackend"],
+        "devices": ["lab:upper-only = package:devices.py:SPEC"],
+        "adapters": [],
+    }
+    upper_raw["task_setup"] = {
+        "plugin": "configured",
+        "options": {
+            "evaluation": {
+                "plugin": "layer",
+                "options": {"base_config": str(lower_path), "layers": [{}]},
+            }
+        },
+    }
+    upper_path.write_text(json.dumps(upper_raw), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="lab:upper-only"):
+        RunConfig.load(upper_path).check_plugins()
+
+    # Subcase 2: Lower declares a DIFFERENT DeviceSpec under the same name -> succeeds cleanly.
+    lower_override_dir = tmp_path / "lower_override"
+    lower_override_dir.mkdir()
+    lower2_path, lower2_raw = setup_config(lower_override_dir)
+    (lower_override_dir / "package" / "rt.py").write_text(rt_code, encoding="utf-8")
+    (lower_override_dir / "package" / "devices.py").write_text(
+        "from multivac_rsi.devices import DeviceSpec\n"
+        "SPEC = DeviceSpec(\n"
+        "    name='lab:upper-only',\n"
+        "    description='Lower spec override',\n"
+        "    category='accelerator',\n"
+        "    detector=lambda: False,\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    lower2_task = lower_override_dir / "package" / "task.json"
+    lower2_task_data = json.loads(lower2_task.read_text(encoding="utf-8"))
+    lower2_task_data["roles"]["worker"]["devices"] = ["lab:upper-only"]
+    lower2_task.write_text(json.dumps(lower2_task_data), encoding="utf-8")
+    lower2_raw["runtime"] = {"backend": "upper-dev-rt", "options": {"root": "{run_dir}/units"}}
+    lower2_raw.pop("compute", None)
+    lower2_raw["plugins"] = {
+        "runtime": ["upper-dev-rt = package:rt.py:UpperOnlyBackend"],
+        "devices": ["lab:upper-only = package:devices.py:SPEC"],
+        "adapters": [],
+    }
+    lower2_path.write_text(json.dumps(lower2_raw), encoding="utf-8")
+
+    upper_raw["task_setup"]["options"]["evaluation"]["options"]["base_config"] = str(lower2_path)
+    upper_path.write_text(json.dumps(upper_raw), encoding="utf-8")
+    findings: dict = {}
+    RunConfig.load(upper_path).check_plugins(findings)
+    assert findings["layers"]["lower"]["checked"] == "check_plugins"
+
+
+def test_merge_overlay_refuses_dual_keys_without_base_mapping():
+    from multivac_rsi.child_runs import merge_overlay
+
+    with pytest.raises(ValueError, match="runtime.*compute|compute.*runtime"):
+        merge_overlay(None, {"runtime": {}, "compute": {}})
+    with pytest.raises(ValueError, match="runtime.*compute|compute.*runtime"):
+        merge_overlay(None, {"plugins": {"runtime": [], "compute": []}})
+
+
+def test_launch_example_patched_caps_allows_deletion_patch_and_refuses_both_non_null():
+    spec = importlib.util.spec_from_file_location("launch_example_p2_del", ROOT / "scripts/launch_example.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = mod._patched_caps({
+        "task_setup": {
+            "options": {
+                "evaluation": {
+                    "options": {
+                        "base_patch": [
+                            {"compute": None, "runtime": {"options": {"placeholder_max_s": 9000}}},
+                        ],
+                    }
+                }
+            }
+        }
+    })
+    assert len(rows) == 1
+    assert rows[0]["placeholder_max_s"] == 9000
+    assert rows[0]["section"].endswith("/runtime")
+    assert rows[0]["applies_to"].endswith("/base_config/runtime")
+
+    rows_legacy = mod._patched_caps({
+        "task_setup": {
+            "options": {
+                "evaluation": {
+                    "options": {
+                        "base_patch": [
+                            {"runtime": None, "compute": {"options": {"placeholder_max_s": 7000}}},
+                        ],
+                    }
+                }
+            }
+        }
+    })
+    assert len(rows_legacy) == 1
+    assert rows_legacy[0]["placeholder_max_s"] == 7000
+    assert rows_legacy[0]["section"].endswith("/compute")
+
+    with pytest.raises(ValueError):
+        mod._patched_caps({
+            "task_setup": {
+                "options": {
+                    "evaluation": {
+                        "options": {
+                            "base_patch": [
+                                {"runtime": {"options": {"placeholder_max_s": 1}}, "compute": {"options": {"placeholder_max_s": 2}}},
+                            ],
+                        }
+                    }
+                }
+            }
+        })
+
+
+def test_canonical_runtime_derive_launch_run_config_and_run_resume_roundtrip(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+    from multivac_rsi.run_config import RunConfig
+    from multivac_rsi.run_resume import RunResume
+
+    spec = importlib.util.spec_from_file_location("launch_example_p2_rt", ROOT / "scripts/launch_example.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    site_profile = json.loads((ROOT / "examples/sites/example.json").read_text(encoding="utf-8"))
+    site = {
+        **site_profile,
+        "runs_root": str(tmp_path / "runs"),
+        "records_root": str(tmp_path / "records"),
+    }
+
+    pkg_dir = tmp_path / "pkg"
+    pkg_dir.mkdir()
+    _, base_raw = setup_config(pkg_dir)
+    (pkg_dir / "package" / "devices.py").write_text(
+        "from multivac_rsi.devices import DeviceSpec\n"
+        "SPEC = DeviceSpec(name='lab:roundtrip', description='Roundtrip device', category='accelerator')\n",
+        encoding="utf-8",
+    )
+    caller_raw = {
+        **base_raw,
+        "package": str(pkg_dir / "package"),
+        "run_dir": "NEW_RUN_ID",
+        "runtime": {"backend": "local", "options": {"root": "{run_dir}/units"}},
+        "plugins": {"runtime": [], "devices": ["lab:roundtrip = package:devices.py:SPEC"], "adapters": []},
+        "agent": {
+            **base_raw["agent"],
+            "transport": "runtime_worker",
+            "session_id": "rt-run-1",
+            "worker": {
+                "image": "example.invalid/agent@sha256:" + "b" * 64,
+                "workdir": "/workspace",
+                "gate": {"listen": "tcp://127.0.0.1:0", "advertise_host": "10.0.0.2"},
+            },
+        },
+    }
+    caller_raw.pop("compute", None)
+
+    derived = mod.derive_launch(site, ROOT, "unused", "rt-run-1", config_text=json.dumps(caller_raw))
+    assert "runtime" in derived and "compute" not in derived
+    assert derived["plugins"]["devices"] == ["lab:roundtrip = package:devices.py:SPEC"]
+    assert derived["agent"]["transport"] == "runtime_worker"
+
+    derived_path = tmp_path / "derived_run_config.json"
+    derived_path.write_text(json.dumps(derived), encoding="utf-8")
+    cfg = RunConfig.load(derived_path)
+    dumped = cfg.to_dict()
+    assert "runtime" in dumped and "compute" not in dumped
+    assert "runtime" in dumped["plugins"] and "compute" not in dumped["plugins"]
+    assert dumped["plugins"]["devices"] == ["lab:roundtrip = package:devices.py:SPEC"]
+    assert dumped["agent"]["transport"] == "runtime_worker"
+
+    reloaded_path = tmp_path / "reloaded_run_config.json"
+    reloaded_path.write_text(json.dumps(dumped), encoding="utf-8")
+    assert RunConfig.load(reloaded_path).to_dict() == dumped
+
+    # RunResume.validate() accepts frozen canonical config round-tripped via to_dict().
+    (cfg.run_dir / "control").mkdir(parents=True)
+    (cfg.run_dir / "control" / "run_config.json").write_text(json.dumps(dumped), encoding="utf-8")
+    workspace = cfg.run_dir / "rsi-20261130-roundtrip"
+    workspace.mkdir()
+    (cfg.run_dir / "rsi_mount.json").write_text(json.dumps({"host_root": str(workspace)}), encoding="utf-8")
+    (cfg.run_dir / "agent_process").mkdir()
+    (cfg.run_dir / "agent_process" / "report.json").write_text(json.dumps({"ok": False, "stop": "turn_error"}), encoding="utf-8")
+    rt_src = tmp_path / "rt_src" / "src" / "multivac_rsi" / "runner"
+    rt_src.mkdir(parents=True)
+    (rt_src / "dsh_restore_server.mjs").write_text("fixture module", encoding="utf-8")
+
+    records = [
+        {"type": "session", "id": "rt-run-1", "version": 3, "cwd": "/workspace"},
+        {"type": "user/message", "seq": 0, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "go"}]}},
+        {"type": "turn/start", "seq": 1},
+        {"type": "turn/end", "seq": 2},
+    ]
+    data = ("\n".join(json.dumps(row) for row in records) + "\n").encode("utf-8")
+    rel = "sessions/day/rt-run-1/session.v3.jsonl.zstd"
+    manifest = {
+        "schema_version": "multivac_rsi.native_checkpoint.v1",
+        "engine": "dsh",
+        "session_id": "rt-run-1",
+        "format": "dsh_native_text",
+        "session_relative_path": rel,
+        "session_sha256": hashlib.sha256(data).hexdigest(),
+        "bytes": len(data),
+        "minimum_seq": 3,
+        "cwd": "/workspace",
+    }
+    ckpt = tmp_path / "ckpt.tar.gz"
+    with tarfile.open(ckpt, "w:gz") as archive:
+        for name, blob in [("manifest.json", json.dumps(manifest).encode("utf-8")), (rel, data)]:
+            entry = tarfile.TarInfo(name)
+            entry.size = len(blob)
+            archive.addfile(entry, io.BytesIO(blob))
+
+    monkeypatch.setattr("multivac_rsi.runner.native_checkpoint._decode", lambda raw_bytes, *args: raw_bytes)
+    monkeypatch.setattr("multivac_rsi.run_resume._decode", lambda raw_bytes, *args: raw_bytes)
+
+    validated = RunResume(ckpt, workspace, tmp_path / "rt_src").validate(cfg)
+    assert validated["binding"]["session_id"] == "rt-run-1"

@@ -1380,7 +1380,7 @@ class RunConfig:
         """
         from multivac_rsi.compute.devices import scoped_device_specs
         with scoped_device_specs(self._resolve_device_specs()):
-            package = self.check(as_lower_run=lower_depth > 0)
+            package = self._check_in_scope(as_lower_run=lower_depth > 0)
             factories = self._launch_factories()
             setup = self._checked_task_setup(factories)
             capability = self.evaluation_capability_preflight(package, factories, setup=setup)
@@ -1389,8 +1389,8 @@ class RunConfig:
             readiness = self.launch_readiness(package, factories, setup=setup)
             if findings is not None:
                 findings["launch_readiness"] = readiness
-            self._check_lower_run(findings, lower_depth=lower_depth, served_from_above=served_from_above)
-            return package
+        self._check_lower_run(findings, lower_depth=lower_depth, served_from_above=served_from_above)
+        return package
 
     @property
     def shares_driver_service(self) -> bool:
@@ -2352,7 +2352,7 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
     """Initialize once and delegate the entire research session to the Agent."""
     from multivac_rsi.artifacts import object_store_scope
     from multivac_rsi.compute.devices import scoped_device_specs
-    with scoped_device_specs(config._resolve_device_specs()), object_store_scope(config.artifact_object_store):
+    with object_store_scope(config.artifact_object_store):
         if config.self_iteration and config.self_iteration["section"].get("generations", 1) > 1:
             if resume is not None:
                 if config.self_iteration["section"].get("on_not_promoted") == "continue_from_incumbent":
@@ -2363,8 +2363,9 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                 raise ValueError("a generation chain is not resumed; continue it from " + where +
                                  ", as a new run with --parent-run <run_id>/generations/gen<k>")
             return _run_owned_chain(config, adapter_registry=adapter_registry)
-        return _run_from_config(config, adapter_registry=adapter_registry, resume=resume,
-                                finalize_only=finalize_only)
+        with scoped_device_specs(config._resolve_device_specs()):
+            return _run_from_config(config, adapter_registry=adapter_registry, resume=resume,
+                                    finalize_only=finalize_only, _device_scope_active=True)
 
 
 def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
@@ -3005,12 +3006,19 @@ def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall
 
 
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
-                     finalize_only=None):
+                     finalize_only=None, _device_scope_active: bool = False):
+    if not _device_scope_active:
+        from multivac_rsi.compute.devices import scoped_device_specs
+        with scoped_device_specs(config._resolve_device_specs()):
+            return _run_from_config(
+                config, adapter_registry=adapter_registry, resume=resume,
+                finalize_only=finalize_only, _device_scope_active=True,
+            )
     from multivac_rsi.compute.resolver import ComputeBackendResolver
     from multivac_rsi.evaluation_runtime import default_evaluation_registry
     from multivac_rsi.host import Host
     from multivac_rsi.task_setup import DefaultTaskSetup, validate_setup,validate_research_bindings
-    package = config.check()
+    package = config._check_in_scope()
     _declare_run_secrets(config)
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')

@@ -553,12 +553,12 @@ def _patched_caps(value, path=""):
         for key, item in value.items():
             if key == "base_patch":
                 for index, patch in enumerate(item if isinstance(item, list) else [item]):
-                    if isinstance(patch, dict) and "runtime" in patch and "compute" in patch:
+                    if isinstance(patch, dict) and patch.get("runtime") is not None and patch.get("compute") is not None:
                         raise ValueError(
                             f"{path}/base_patch[{index}] cannot specify both 'runtime' and 'compute'"
                         )
                     if isinstance(patch, dict):
-                        section_key = "runtime" if "runtime" in patch else "compute"
+                        section_key = "runtime" if patch.get("runtime") is not None else "compute"
                         options = (patch.get(section_key) or {}).get("options")
                     else:
                         section_key = "compute"
