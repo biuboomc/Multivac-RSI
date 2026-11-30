@@ -19,6 +19,11 @@ from multivac_rsi.artifacts import ArtifactStore
 from multivac_rsi.candidate import ArtifactRef
 from multivac_rsi.training import TrainingAdapter, TrainingCapabilities, TrainingPlan
 from multivac_rsi.inference import InferenceAdapter, InferenceCapabilities
+from multivac_rsi.algorithm_library import (
+    AlgorithmLibraryAdapter,
+    AlgorithmLibraryCapabilities,
+    CompiledAlgorithmLoop,
+)
 
 
 class ComputeAdapter(Protocol):
@@ -443,6 +448,7 @@ ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
     "serving": ("deploy", "health", "infer", "handover", "stop"),
     "agent_driver": ("complete", "health", "usage", "fingerprint"),
     "agent_harness": ("capabilities", "start", "stop", "run_turn", "tools", "session", "resume"),
+    "algorithm_library": ("capabilities", "list_algorithms", "compile_loop"),
 }
 
 
@@ -453,4 +459,5 @@ __all__ = [
     "ModelServingAdapter", "ModelServingAdapterBridge",
     "TrainingAdapter", "TrainingCapabilities", "TrainingPlan",
     "InferenceAdapter", "InferenceCapabilities",
+    "AlgorithmLibraryAdapter", "AlgorithmLibraryCapabilities", "CompiledAlgorithmLoop",
 ]

@@ -285,7 +285,8 @@ def registered_forms(selections, group: str = OPERATION_GROUP) -> tuple[str, ...
 
 
 def resolve_operations(structure: LoopStructure, *, package_root: Path | str | None = None,
-                       group: str = OPERATION_GROUP) -> dict[str, Any]:
+                       group: str = OPERATION_GROUP,
+                       extra_operations: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Resolve and load every operation the structure names.
 
     Resolved through :mod:`multivac_rsi.plugin_reference`, so a configuration may say
@@ -296,11 +297,24 @@ def resolve_operations(structure: LoopStructure, *, package_root: Path | str | N
     """
     from multivac_rsi.plugin_reference import resolve
 
-    selections = registered_forms(declared_selections(structure), group)
-    if not selections:
-        return {}
-    entries = resolve(group, selections, package_root=package_root)
+    extra = dict(extra_operations or {})
     loaded: dict[str, Any] = {}
+    remaining: list[str] = []
+    for selection in declared_selections(structure):
+        name = selection_name(selection)
+        if "=" not in selection and name in extra:
+            operator = extra[name]
+            if not callable(operator):
+                raise LoopRunError(
+                    f"bridged operation {name!r} is not callable; a loop "
+                    "operation is one callable taking one mapping")
+            loaded[name] = operator
+        else:
+            remaining.append(selection)
+    selections = registered_forms(remaining, group)
+    if not selections:
+        return loaded
+    entries = resolve(group, selections, package_root=package_root)
     for entry in entries:
         operator = entry.load()
         if not callable(operator):
@@ -558,6 +572,7 @@ class LoopRunner:
                  run_dir: Path | str | None = None,
                  services: Mapping[str, Any] | None = None,
                  operations: Mapping[str, Any] | None = None,
+                 extra_operations: Mapping[str, Any] | None = None,
                  group: str = OPERATION_GROUP,
                  before_step: Callable[[Step, Operation], None] | None = None,
                  after_step: Callable[[OperationOutcome], Mapping[str, Any] | None] | None = None,
@@ -577,10 +592,12 @@ class LoopRunner:
         #: loop runs beside it: an Agent step is then handed to the session
         #: instead of to the desk. ``None`` is every runner before mixed mode.
         self.session = session
-        self.operations = (dict(operations) if operations is not None
+        self.extra_operations = dict(extra_operations or {})
+        self.operations = ({**self.extra_operations, **dict(operations)} if operations is not None
                            else resolve_operations(structure,
                                                    package_root=self.package_root,
-                                                   group=group))
+                                                   group=group,
+                                                   extra_operations=self.extra_operations))
 
     # ---------------------------------------------------------------- one lap
     def lap(self, round_: int, *, path: str = "",

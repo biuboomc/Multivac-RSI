@@ -95,7 +95,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from types import MappingProxyType
+from typing import Any, Iterable, Mapping, Sequence
 
 from multivac_rsi.loop_structure import (
     CYCLE_ORDER,
@@ -557,6 +558,7 @@ class PluginAllowlist:
     """
 
     def __init__(self, *, declared: Sequence[str] = (), registered: Mapping[str, str] | None = None,
+                 bridged: Mapping[str, Any] | Iterable[str] = (),
                  group: str = "multivac_rsi.loop_operations"):
         from multivac_rsi.loop_operations import REGISTERED_OPERATIONS
 
@@ -575,23 +577,34 @@ class PluginAllowlist:
             if value and not value.startswith("package:"):
                 targets.add(value)
         self.targets: frozenset[str] = frozenset(targets)
+        if isinstance(bridged, Mapping):
+            bridged_ops = {str(k).strip(): v for k, v in bridged.items() if str(k).strip()}
+        else:
+            bridged_ops = {str(k).strip(): None for k in bridged if str(k).strip()}
+        self.bridged: frozenset[str] = frozenset(bridged_ops)
+        self.bridged_operations: Mapping[str, Any] = MappingProxyType(
+            {k: v for k, v in bridged_ops.items() if callable(v)}
+        )
 
     @classmethod
     def for_launch(cls, structure: LoopStructure | None, *, extra: Sequence[str] = (),
-                   registered: Mapping[str, str] | None = None) -> "PluginAllowlist":
+                   registered: Mapping[str, str] | None = None,
+                   bridged: Mapping[str, Any] | Iterable[str] = ()) -> "PluginAllowlist":
         """The list a run fixes from its launch structure and declared selection."""
         declared = [op.plugin for _where, op in walk_operations(structure)
                     if op.plugin] if structure is not None else []
-        return cls(declared=[*declared, *[s for s in extra if s]], registered=registered)
+        return cls(declared=[*declared, *[s for s in extra if s]], registered=registered,
+                   bridged=bridged)
 
     def why_not(self, selection: str) -> str:
         """Why one selection is refused, or ``""`` when it is allowed."""
         name, value = _split_selection(selection)
         if not value:
-            if name in self.names:
+            if name in self.names or name in self.bridged:
                 return ""
+            allowed_names = sorted(set(self.names) | set(self.bridged))
             return (f"{name!r} is not a registered loop operation (registered: "
-                    + ", ".join(sorted(self.names)) + ")")
+                    + ", ".join(allowed_names) + ")")
         if value.startswith("package:") or value in self.targets:
             return ""
         return (f"{name} = {value} names code that is neither registered with the platform, "
@@ -607,7 +620,10 @@ class PluginAllowlist:
                 raise LoopPatchError(f"{where}: {reason}", code="not_allowed")
 
     def to_dict(self) -> dict[str, Any]:
-        return {"names": sorted(self.names), "targets": sorted(self.targets)}
+        out = {"names": sorted(self.names), "targets": sorted(self.targets)}
+        if self.bridged:
+            out["bridged"] = sorted(self.bridged)
+        return out
 
 
 def check_definitions(structure: LoopStructure, lookup: Any) -> None:
@@ -645,7 +661,8 @@ def check_definitions(structure: LoopStructure, lookup: Any) -> None:
 def check_committed(structure: LoopStructure, *, stacked: bool = False,
                     package_root: Path | str | None = None,
                     resolve: bool = True, allowed: Any = None,
-                    definitions: Any = None) -> LoopStructure:
+                    definitions: Any = None,
+                    extra_operations: Mapping[str, Any] | None = None) -> LoopStructure:
     """The checks a committed structure passes before any run walks it.
 
     Totality, inputs produced before they are read, no ``layer`` operation
@@ -677,8 +694,11 @@ def check_committed(structure: LoopStructure, *, stacked: bool = False,
         check_definitions(structure, definitions)
     if resolve:
         from multivac_rsi.loop_runner import resolve_operations
+        extra_ops = dict(getattr(allowed, "bridged_operations", None) or {})
+        if extra_operations:
+            extra_ops.update(extra_operations)
         try:
-            resolve_operations(structure, package_root=package_root)
+            resolve_operations(structure, package_root=package_root, extra_operations=extra_ops)
         except Exception as error:  # noqa: BLE001 - any failure to load is a refusal
             raise LoopPatchError("trial resolve failed: " + f"{type(error).__name__}: {error}"[:600]) from None
     return structure

@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 #: and then said "loop structure declares what nothing reads: gate_timeout_s" about
 #: a configuration the loader accepts.
 DROP = ("rounds", "driver", "reference_timeout_s", "gate_timeout_s", "deadline",
-        "selection", "session_positions")
+        "selection", "session_positions", "library", "algorithm", "algorithm_options",
+        "defaults", "inherit_task_defaults")
 #: A shipped loop block that parses, used below to ask the loader what it drops.
 #: One of the trunk's own, not one of the acceptance configurations, so the probe
 #: outlives them.
@@ -41,7 +42,9 @@ PROBE_LOOP_CONFIG = "val_epfl6_gepa.json"
 DROP_PROBE_VALUES = {"rounds": 1, "driver": {"harness": "dsh"}, "reference_timeout_s": 60,
                      "gate_timeout_s": 60, "deadline": {"remaining_wall_s": 60},
                      "selection": {"unselected_fallback": "none"},
-                     "session_positions": {"timeout_s": 60}}
+                     "session_positions": {"timeout_s": 60},
+                     "library": "rsihub:hill_climb", "algorithm": "hill_climb",
+                     "algorithm_options": {}, "defaults": {}, "inherit_task_defaults": False}
 
 
 def loader_drops(key, value) -> bool:

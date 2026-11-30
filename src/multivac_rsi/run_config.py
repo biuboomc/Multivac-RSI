@@ -213,6 +213,7 @@ class RunConfig:
     #: run is one document and not an intention two readers interpret. Empty is
     #: every run before this field: one that holds its own service, or needs none.
     served_driver: Mapping = field(default_factory=dict)
+    algorithm_library_plugins: tuple[str, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -371,7 +372,7 @@ class RunConfig:
         if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG", "RSI_AGENT_LIVE_STREAM_S", "RSI_DRIVER_PROXY_SCOPE_ID", "RSI_AGENT_PLACEMENT"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
-        _fields(plugins, ("compute", "adapters"), "plugins")
+        _fields(plugins, ("compute", "adapters", "algorithm_libraries"), "plugins")
         setup = _object(raw.get("task_setup", {}), "task_setup")
         _fields(setup, ("plugin", "options"), "task_setup")
         setup_name = setup.get("plugin")
@@ -437,7 +438,8 @@ class RunConfig:
         nodes = parse_nodes(raw["nodes"]) if "nodes" in raw else {}
         fork = parse_fork(raw["fork"], source.parent) if "fork" in raw else {}
         storage = parse_storage(raw["storage"]) if "storage" in raw else {}
-        from multivac_rsi.loop_structure import parse_declared_loop
+        from multivac_rsi.algorithm_library import parse_library_selection, validate_position_overrides
+        from multivac_rsi.loop_structure import LoopStructure, parse_declared_loop
         # Parsed here rather than at check() time: a loop whose analysis
         # consumes evidence a later step produces is refused by
         # LoopStructure itself, and a configuration must not load at all.
@@ -570,7 +572,41 @@ class RunConfig:
                 loop_driver = _object(loop_driver, "loop.driver")
                 from multivac_rsi.agent_driver import AgentDriverSpec
                 AgentDriverSpec(**{str(k): v for k, v in loop_driver.items()})
-            loop = parse_declared_loop(declared_loop).to_dict()
+            loop_library = declared_loop.pop("library", None)
+            if loop_library is not None and (not isinstance(loop_library, str) or not loop_library.strip()):
+                raise ValueError("loop.library must be a non-empty string")
+            loop_algorithm = declared_loop.pop("algorithm", None)
+            if loop_algorithm is not None:
+                if not isinstance(loop_algorithm, str) or not loop_algorithm.strip():
+                    raise ValueError("loop.algorithm must be a non-empty string")
+                if loop_library is None:
+                    raise ValueError("loop.algorithm requires loop.library")
+            loop_algorithm_options = declared_loop.pop("algorithm_options", None)
+            if loop_algorithm_options is not None:
+                loop_algorithm_options = _object(loop_algorithm_options, "loop.algorithm_options")
+                if loop_library is None:
+                    raise ValueError("loop.algorithm_options requires loop.library")
+            loop_defaults = declared_loop.pop("defaults", None)
+            if loop_defaults is not None:
+                loop_defaults = _object(loop_defaults, "loop.defaults")
+            loop_inherit = declared_loop.pop("inherit_task_defaults", None)
+            if loop_inherit is not None and type(loop_inherit) is not bool:
+                raise ValueError("loop.inherit_task_defaults must be a boolean")
+            if loop_library is not None:
+                parse_library_selection(loop_library, loop_algorithm)
+                if "stages" in declared_loop:
+                    raise ValueError("loop.stages cannot be combined with loop.library")
+                _fields(declared_loop, ("schema_version", "positions", "available", "note"), "loop")
+                if "positions" in declared_loop:
+                    validate_position_overrides(declared_loop["positions"])
+                loop = dict(declared_loop)
+                loop["library"] = loop_library
+                if loop_algorithm is not None:
+                    loop["algorithm"] = loop_algorithm
+                if loop_algorithm_options is not None:
+                    loop["algorithm_options"] = dict(loop_algorithm_options)
+            else:
+                loop = parse_declared_loop(declared_loop).to_dict()
             # Written whenever the loop said it, not only when it differed
             # from the default. Keyed on ``!= 1`` this erased an explicit
             # ``rounds: 1``: the frozen configuration came back with no
@@ -581,6 +617,10 @@ class RunConfig:
             # things at once. ``loop_rounds()`` still answers 1 for an absence,
             # so no behaviour changes -- only whether the record keeps the
             # statement.
+            if loop_defaults is not None:
+                loop["defaults"] = dict(loop_defaults)
+            if loop_inherit is not None:
+                loop["inherit_task_defaults"] = loop_inherit
             if rounds_said:
                 loop["rounds"] = loop_rounds
             if loop_driver is not None:
@@ -617,7 +657,9 @@ class RunConfig:
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
                    invocation_levels, observation=observation, placement=placement,
-                   ownership=ownership, served_driver=served_driver)
+                   ownership=ownership, served_driver=served_driver,
+                   algorithm_library_plugins=_names(
+                       plugins.get("algorithm_libraries", []), "plugins.algorithm_libraries"))
 
     def to_dict(self):
         agent = {"transport": self.transport, **thaw_json(self.agent)}
@@ -626,7 +668,7 @@ class RunConfig:
         raw = {"schema_version": SCHEMA, "package": str(self.package), "run_dir": str(self.run_dir),
                 "compute": {"backend": self.backend, "options": thaw_json(self.backend_options)},
                 "agent": agent,
-                "plugins": {"compute": list(self.compute_plugins), "adapters": list(self.adapter_plugins)}}
+                "plugins": {"compute": list(self.compute_plugins), "adapters": list(self.adapter_plugins), **({"algorithm_libraries": list(self.algorithm_library_plugins)} if self.algorithm_library_plugins else {})}}
         if self.task_setup:
             raw["task_setup"] = {"plugin": self.task_setup, "options": thaw_json(self.task_setup_options)}
         if self.driver_service:
@@ -849,13 +891,21 @@ class RunConfig:
             from multivac_rsi.compute.backend import NetworkMode
             if package.task_spec.roles[Role(self.worker.get("role", "agent"))].network is not NetworkMode.OPEN:
                 raise ValueError("configured driver and TCP Gate require a connected runtime role")
-        structure = self.loop_structure()
+        from multivac_rsi.algorithm_library import BUILTIN_ALGORITHM_LIBRARIES
+        algo_libs = _selected_entries(
+            "multivac_rsi.algorithm_libraries",
+            getattr(self, "algorithm_library_plugins", ()),
+            self.package,
+        )
+        if {entry.name for entry in algo_libs} & set(BUILTIN_ALGORITHM_LIBRARIES):
+            raise ValueError("algorithm library plugins cannot shadow built-in library names")
+        structure, bridged_ops = self._compiled_loop(package=package)
         if not structure.is_agent_driven:
             # Resolved here with the other selections: an operation whose
             # code nobody can find must fail before a run spends anything,
             # and a nested cycle resolves with the outer one.
             from multivac_rsi.loop_runner import resolve_operations
-            resolve_operations(structure, package_root=self.package)
+            resolve_operations(structure, package_root=self.package, extra_operations=bridged_ops)
         backends = _selected_entries("multivac_rsi.backends", self.compute_plugins, self.package)
         _selected_entries("multivac_rsi.adapters", self.adapter_plugins, self.package)
         if self.task_setup:
@@ -956,31 +1006,118 @@ class RunConfig:
         engine, driver, *rest = declared(options, spec)
         return evaluated_session_binding(engine, driver, driver_models, *rest[:2])
 
-    def loop_structure(self):
-        """The configured loop, or the all-free one, which is agent-driven.
+    def _task_loop_defaults(self, package=None) -> dict:
+        from multivac_rsi.algorithm_library import derive_task_loop_defaults
+        task_opts = dict(thaw_json(getattr(self, "task_setup_options", {}) or {}))
+        pkg = package
+        pkg_path = getattr(self, "package", None)
+        if pkg is None and pkg_path is not None:
+            try:
+                from multivac_rsi.task_package import load_task_package
+                pkg = load_task_package(pkg_path)
+            except Exception:
+                pkg = None
+        objects = getattr(getattr(pkg, "host", None), "improvement_objects", None)
+        object_roots = {}
+        if pkg is not None and objects:
+            root = Path(pkg.root)
+            for decl in objects:
+                object_roots[decl.object_id] = root
+        derived = derive_task_loop_defaults(
+            task_opts, objects=objects, object_roots=object_roots or None
+        )
+        # Fallback for workspace.seed packages where the part lives in package:<seed> before launch.
+        if "file" not in derived and pkg is not None and objects:
+            mutable = [(d, p) for d in objects for p in d.parts if p.mutable]
+            if len(mutable) == 1:
+                decl, part = mutable[0]
+                seed_rows = (task_opts.get("workspace") or {}).get("seed") or ()
+                for row in seed_rows:
+                    if isinstance(row, Mapping) and str(row.get("to") or "").strip("/") == str(part.location).strip("/"):
+                        src_ref = str(row.get("from") or "")
+                        if src_ref.startswith("package:"):
+                            seeded = Path(pkg.root) / src_ref[len("package:"):]
+                            if seeded.is_file():
+                                derived["file"] = seeded.name
+                            elif seeded.is_dir():
+                                files = [p for p in seeded.rglob("*") if p.is_file()]
+                                if len(files) == 1:
+                                    derived["file"] = files[0].relative_to(seeded).as_posix()
+        return derived
 
-        A configuration with no ``loop`` block gets
-        :meth:`LoopStructure.all_free`, not :meth:`LoopStructure.empty`: the
-        five operator positions are declared the Agent's, so the object
-        *states* that the Agent drives rather than leaving it to be inferred
-        from an absence. 54 of the 58 committed run configurations have no
-        ``loop`` block, and a missing block is not a position left out of a
-        declaration, so it is not refused -- it is the declaration that nothing
-        is scheduled. :attr:`LoopStructure.is_agent_driven` is true either way,
-        which is what the host reads before it runs a loop at all.
-        """
+    def _compiled_loop(self, *, package=None):
+        from multivac_rsi.algorithm_library import (
+            get_algorithm_library,
+            materialize_loop_options,
+            parse_library_selection,
+        )
         from multivac_rsi.loop_structure import LoopStructure
         if not self.loop:
-            return LoopStructure.all_free()
+            return LoopStructure.all_free(), {}
         declared = dict(thaw_json(self.loop))
-        declared.pop("rounds", None)
-        declared.pop("driver", None)
-        declared.pop("reference_timeout_s", None)
-        declared.pop("gate_timeout_s", None)
-        declared.pop("deadline", None)
-        declared.pop("selection", None)
-        declared.pop("session_positions", None)
-        return LoopStructure.from_dict(declared)
+        for run_key in (
+            "rounds", "driver", "reference_timeout_s", "gate_timeout_s",
+            "deadline", "selection", "session_positions",
+        ):
+            declared.pop(run_key, None)
+        library = declared.pop("library", None)
+        algorithm = declared.pop("algorithm", None)
+        algo_options = dict(declared.pop("algorithm_options", None) or {})
+        explicit_defaults = dict(declared.pop("defaults", None) or {})
+        inherit_flag = declared.pop("inherit_task_defaults", None)
+        has_library = library is not None
+        inherit = inherit_flag if inherit_flag is not None else has_library
+
+        bridged_ops = {}
+        extra_schemas = None
+        if has_library:
+            lib_spec, algo_name = parse_library_selection(library, algorithm)
+            adapter = get_algorithm_library(
+                lib_spec,
+                selections=getattr(self, "algorithm_library_plugins", ()),
+                package_root=getattr(self, "package", None),
+            )
+            overrides = dict(declared.get("positions") or {})
+            compiled = adapter.compile_loop(
+                algo_name,
+                options=algo_options,
+                position_overrides=overrides,
+            )
+            structure = compiled.structure
+            if declared.get("note"):
+                structure = LoopStructure(
+                    operations=structure.operations,
+                    available=structure.available,
+                    note=str(declared["note"]),
+                    agent_positions=structure.agent_positions,
+                    unoccupied=structure.unoccupied,
+                )
+            bridged_ops = dict(compiled.operations)
+            extra_schemas = adapter.capabilities().operation_schemas
+        else:
+            structure = LoopStructure.from_dict(declared)
+
+        if inherit or explicit_defaults:
+            task_defaults = self._task_loop_defaults(package=package) if inherit else {}
+            structure = materialize_loop_options(
+                structure,
+                explicit_defaults=explicit_defaults,
+                task_defaults=task_defaults,
+                extra_schemas=extra_schemas,
+            )
+        return structure, bridged_ops
+
+    def loop_structure(self, *, package=None):
+        """The configured loop, or the all-free one, which is agent-driven."""
+        structure, _ = self._compiled_loop(package=package)
+        return structure
+
+    def compiled_library_operations(self) -> dict:
+        """Pre-resolved callables bound by the configured algorithm library, if any."""
+        if not self.loop or "library" not in self.loop:
+            return {}
+        _, bridged = self._compiled_loop()
+        return dict(bridged)
 
     def loop_session_positions(self) -> dict:
         """Mixed-mode options as declared (``timeout_s``, ``max_turns``), or {}."""
@@ -1097,15 +1234,13 @@ class RunConfig:
         return float(dict(thaw_json(declared))["remaining_wall_s"])
 
     def loop_driver(self) -> dict:
-        """The driver the loop's own operations call, as the loop declared it.
-
-        Empty when the loop declared none, which is every run before this: the
-        Agent's model arrives through its harness, so a configured loop had no
-        model at all and could carry only operations that read and record.
-        """
+        """The driver the loop's own operations call, inheriting ``agent.driver`` when omitted."""
         if not self.loop:
             return {}
-        return dict(thaw_json(self.loop.get("driver", {})) or {})
+        declared = dict(thaw_json(self.loop.get("driver", {})) or {})
+        if declared:
+            return declared
+        return dict(thaw_json((getattr(self, "agent", None) or {}).get("driver", {})) or {})
 
     def _launch_factories(self):
         factories = {}
@@ -2772,7 +2907,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
     if resume is not None and config.driver_service:
         raise ValueError('managed Driver recreation requires a new reviewed service binding; restoration is not yet supported')
     restored = resume.validate(config) if resume is not None else None
-    loop_structure = config.loop_structure()
+    loop_structure = config.loop_structure(package=package)
     mixed_mode = config.loop_hosts_agent_positions()
     if resume is not None and (mixed_mode or not loop_structure.is_agent_driven):
         # The loop's laps have billed and recorded; replaying them against a

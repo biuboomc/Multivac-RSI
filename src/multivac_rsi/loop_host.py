@@ -120,6 +120,7 @@ from multivac_rsi.loop_structure import (
     Operation,
     Performer,
     Position,
+    Step,
 )
 
 SCHEMA_VERSION = "multivac_rsi.loop_host.v1"
@@ -983,7 +984,7 @@ def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None
     return None
 
 
-def run_allowlist(chain: Any, config: Any) -> Any:
+def run_allowlist(chain: Any, config: Any, *, bridged: Mapping[str, Any] = ()) -> Any:
     """The plugin allow-list, fixed from the launch structure (``v0000``)."""
     from multivac_rsi.loop_patch import PluginAllowlist
     try:
@@ -997,7 +998,7 @@ def run_allowlist(chain: Any, config: Any) -> Any:
         declared = {}
     if isinstance(declared.get("plugin"), str):
         extra.append(declared["plugin"])
-    return PluginAllowlist.for_launch(launch, extra=extra)
+    return PluginAllowlist.for_launch(launch, extra=extra, bridged=bridged)
 
 
 def apply_operator_patches(loop_dir: Path, chain: Any, journal: Any, *, round_: int,
@@ -1161,7 +1162,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                                # anything. Reset with the candidate.
                                "invalid": None,
                                # Once per run, not once per lap.
-                               "reference": False}
+                               "reference": False,
+                               # Step IDs already credited in the current lap (e.g. by a coarse operation).
+                               "credited_steps": set()}
 
     def step_row(outcome: OperationOutcome) -> dict[str, Any]:
         """One ``steps.jsonl`` row: the outcome, and the structure it ran under."""
@@ -1197,6 +1200,8 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
 
     def after_step(outcome: OperationOutcome) -> Mapping[str, Any] | None:
         _append(steps_log, step_row(outcome))
+        if not outcome.nested:
+            current["credited_steps"].update(credit.step.id for credit in outcome.satisfied)
         produced = outcome.produced
         if not outcome.nested and produced.get("candidate") is not None:
             current["candidate"] = produced["candidate"]
@@ -1248,11 +1253,15 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 "the staged candidate names no workspace-relative path the "
                 "platform can evaluate; a 'candidate' output is a path, or a "
                 "mapping whose 'path' is one")
-        # The framework-owned evaluation keeps the id convention the runs on
-        # record already use. Known and deliberately unworked-around: it is
-        # credited to no performer, and in a covering structure this id can
-        # also be a covered position's credit (HANDOFF.md).
-        step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
+        base_step_id = f"round/{current['round']}/{FRAMEWORK_OWNED_POSITION.value}/0"
+        eval_index = 1 if base_step_id in current["credited_steps"] else 0
+        step_id = Step(
+            round=int(current["round"]),
+            position=FRAMEWORK_OWNED_POSITION,
+            index=eval_index,
+            operation="evaluate",
+            performer=Performer.PLATFORM,
+        ).id
         started = time.monotonic()
         if repeats:
             # The platform's own monitor refuses an identical payload
@@ -1346,17 +1355,19 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             "schema_version": SCHEMA_VERSION, "step": step_id,
             "operation": "evaluate",
             "position": FRAMEWORK_OWNED_POSITION.value,
-            "performer": "framework",
+            "performer": Performer.PLATFORM.value,
             "attempt_id": gate.get("attempt_id"),
             "seconds": round(time.monotonic() - started, 3),
-            "structure_version": walking["version"],
-            "note": "framework-owned; no stage name and no Performer value for it"})
+            "structure_version": walking["version"]})
         journal.append("loop_framework_evaluation", step=step_id, ok=True,
                        attempt_id=str(gate.get("attempt_id") or ""))
         return {FRAMEWORK_OWNED_OUTPUT: gate}
 
     # A position declared the Agent's is executed, not recorded as skipped: the
     # request goes on a desk under the run and the loop's own driver answers it.
+    bridged_ops = (config.compiled_library_operations()
+                   if hasattr(config, "compiled_library_operations") else {})
+
     def build_runner(current: LoopStructure) -> LoopRunner:
         """One spelling, because a replaced loop is run by the same wiring.
 
@@ -1367,6 +1378,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
         """
         return LoopRunner(current, package_root=config.package,
                           run_dir=host.run_dir, services=services,
+                          extra_operations=bridged_ops,
                           before_step=before_step, after_step=after_step,
                           outside_desk=desk_for_run(host.run_dir),
                           outside_options={"answer": driver_answers(services),
@@ -1385,7 +1397,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     package_root = getattr(config, "package", None)
     # Fixed here from the launch structure, so no committed structure widens
     # what the next one may select.
-    allowed = run_allowlist(chain, config)
+    allowed = run_allowlist(chain, config, bridged=bridged_ops)
     opdefs = OpDefStore(loop_dir / "opdefs")
     attach = getattr(getattr(host, "layer_link", None), "attach_structure", None)
     if callable(attach):
@@ -1557,7 +1569,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     changed = True
                 if changed:
                     runner = build_runner(structure)
-            current.update(round=index, candidate=None, evaluated=False, invalid=None)
+            current.update(round=index, candidate=None, evaluated=False, invalid=None, credited_steps=set())
             before = evaluation_tally(broker)
             lap = runner.lap(index, carried=carried)
             laps.append(lap)

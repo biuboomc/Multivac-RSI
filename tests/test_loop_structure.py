@@ -510,7 +510,7 @@ def test_the_performer_set_is_closed_so_outside_execution_cannot_be_a_fourth_kin
     """Not extensible by configuration, which is why ``human`` has to carry it."""
     from pathlib import Path
 
-    assert [p.value for p in Performer] == ["agent", "plugin", "human"]
+    assert [p.value for p in Performer] == ["agent", "plugin", "human", "platform"]
     with pytest.raises(ValueError):
         Operation(name="x", performer="operator", plugin="p")
     with pytest.raises(ValueError):

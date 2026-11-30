@@ -106,7 +106,7 @@ def test_an_agent_position_is_performed_by_the_session_and_its_candidate_is_bill
     steps = rows(config.run_dir)
     agent = [row for row in steps if row.get('performer') == 'agent']
     assert agent[0]['performed'] is True and 'Agent session' in agent[0]['note']
-    assert [row['step'] for row in steps if row.get('performer') == 'framework'] == [
+    assert [row['step'] for row in steps if row.get('performer') == 'platform'] == [
         'round/1/experiment/0']
     # The session's candidate went through the billed gate, once.
     assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 1

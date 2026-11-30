@@ -172,7 +172,7 @@ def test_a_declared_structure_executes_through_the_platform_runner(tmp_path, mon
     assert loop['agent_positions'] == [], 'this test declares no agent position'
     rows = [json.loads(line) for line in
             (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
-    framework = [row for row in rows if row.get('performer') == 'framework']
+    framework = [row for row in rows if row.get('performer') == 'platform']
     assert [row['step'] for row in framework] == ['round/1/experiment/0']
     # Exactly one billed attempt, in the broker's official tree.
     assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 1
@@ -233,7 +233,7 @@ def test_a_replaced_loop_bills_the_gate_at_its_own_candidate_position(
     assert loop['laps'][1]['steps'] == ['round/2/observe->change/0']
     rows = [json.loads(line) for line in
             (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
-    framework = [row['step'] for row in rows if row.get('performer') == 'framework']
+    framework = [row['step'] for row in rows if row.get('performer') == 'platform']
     assert framework == ['round/1/experiment/0', 'round/2/experiment/0'], (
         'the replacement round billed no gate, so its work bought nothing')
     assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 2
@@ -857,7 +857,7 @@ def test_the_worker_transport_runs_the_laps_once_the_lease_is_ready(tmp_path, mo
     assert seen['summary']['resolved_operations'] == ['mutate']
     rows = [json.loads(line) for line in
             (config.run_dir / 'loop/steps.jsonl').read_text(encoding='utf-8').splitlines()]
-    assert [row['step'] for row in rows if row.get('performer') == 'framework'] == [
+    assert [row['step'] for row in rows if row.get('performer') == 'platform'] == [
         'round/1/experiment/0']
     assert len(list((config.run_dir / 'heval/evaluation_runs').iterdir())) == 1
 

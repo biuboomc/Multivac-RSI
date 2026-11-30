@@ -321,6 +321,18 @@ class Performer(str, enum.Enum):
     AGENT = "agent"
     PLUGIN = "plugin"
     HUMAN = "human"
+    PLATFORM = "platform"
+
+
+#: Historical and current performer strings accepted on read for platform-owned steps.
+_PLATFORM_PERFORMER_VALUES = frozenset({Performer.PLATFORM.value, "framework"})
+
+
+def is_platform_performer(value) -> bool:
+    """Return True when ``value`` names the platform performer (current or legacy ``framework``)."""
+    if isinstance(value, Performer):
+        return value is Performer.PLATFORM
+    return str(value or "").strip() in _PLATFORM_PERFORMER_VALUES
 
 
 class Placement(str, enum.Enum):
@@ -618,8 +630,14 @@ class Operation:
             raise LoopStructureError("operation declares what nothing reads: "
                                      + ", ".join(sorted(unknown)))
         nested = raw.get("newloop")
+        performer = Performer(str(raw.get("performer") or "plugin"))
+        if performer is Performer.PLATFORM:
+            raise LoopStructureError(
+                "performer 'platform' is reserved for platform-synthesized gate steps "
+                "at 'experiment' and cannot be declared in positions operation lists"
+            )
         return cls(name=str(raw.get("name") or ""),
-                   performer=Performer(str(raw.get("performer") or "plugin")),
+                   performer=performer,
                    plugin=str(raw.get("plugin") or ""),
                    newloop=LoopStructure.from_dict(nested) if nested else None,
                    inputs=tuple(raw.get("inputs") or ()),
@@ -753,6 +771,13 @@ class LoopStructure:
         for raw_position, ops in dict(self.operations).items():
             position = Position(raw_position)
             rows = tuple(ops)
+            for op in rows:
+                if op.performer is Performer.PLATFORM:
+                    raise LoopStructureError(
+                        f"operation {op.name!r} at {position.value} cannot declare "
+                        "performer 'platform'; 'platform' is reserved for "
+                        "platform-synthesized gate steps"
+                    )
             names = [op.name for op in rows]
             if len(set(names)) != len(names):
                 raise LoopStructureError(
@@ -1571,6 +1596,7 @@ __all__ = [
     "agent_operation",
     "from_stages",
     "human_operation",
+    "is_platform_performer",
     "layer_operation",
     "newloop_operation",
     "parse_declared_loop",
