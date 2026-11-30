@@ -1073,6 +1073,7 @@ class LayerCoordinator:
         self._idle: dict | None = None
         #: The base run's rounds since its best (``since_best`` in its link status).
         self.lower_since_best: dict | None = None
+        self.lower_best_candidate_weights: dict | None = None
         self.lower_id: str | None = None
         self.lower_result: dict | None = None
         self.finished = False
@@ -1253,6 +1254,8 @@ class LayerCoordinator:
             self.rounds = rounds
         since = status.get("since_best")
         self.lower_since_best = dict(since) if isinstance(since, Mapping) else None
+        weights = status.get("best_candidate_weights")
+        self.lower_best_candidate_weights = dict(weights) if isinstance(weights, Mapping) else None
         cycle = status.get("cycle")
         if isinstance(cycle, str) and cycle:
             self.lower_cycle = cycle
@@ -1522,6 +1525,7 @@ class LayerCoordinator:
             # layer drives now, at its own next hold.
             self._write_history()
             return
+        self._sync_driver_selection(round_)
         self.abandoned = False
         self._released_round = None
         self._lap(round_)
@@ -2040,6 +2044,28 @@ class LayerCoordinator:
         # for the next release, and a second send does not repeat them.
         self.proposal_answers = []
         return True
+
+    def _sync_driver_selection(self, round_: int) -> None:
+        if not getattr(self.host, "_driver_service_follows_selection", False):
+            return
+        from multivac_rsi.managed_driver import sync_managed_driver_to_selection
+        candidate = self.lower_best_candidate_weights
+        is_served = callable(getattr(self.service, "is_served", None)) and self.service.is_served(self.lower_id)
+        result = sync_managed_driver_to_selection(
+            self.host,
+            candidate,
+            allow_quiescent_shared=bool(is_served),
+        )
+        if result and result.get("reloaded") and is_served and getattr(self.host, "shared_driver", None):
+            try:
+                self.service.control(self.lower_id).call(
+                    "layer_served_driver", offer=dict(self.host.shared_driver)
+                )
+            except ChildRunError as error:
+                self.host.trajectory_journal().append(
+                    "layer_served_driver_refresh_failed",
+                    index=self.index, round=round_, code=error.code,
+                )
 
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""

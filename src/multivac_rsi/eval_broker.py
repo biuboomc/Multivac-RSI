@@ -3628,6 +3628,88 @@ class EvalBroker:
                 "measured_on": "final_protocol" if self.final_protocol else "gate_session",
                 **rule}
 
+    WEIGHT_CANDIDATE_KINDS = frozenset({"weights", "final_model"})
+
+    def best_candidate_weights(self) -> dict[str, Any] | None:
+        """Generic descriptor of the best scored weight/adapter artifact, or None.
+
+        Purely artifact-kind driven: returns ``None`` whenever there is no
+        scored candidate or the best scored attempt is not a weight/adapter
+        artifact. Never inspects task-specific fields.
+        """
+        best = self.best_scored_attempt()
+        if best is None:
+            return None
+        aid = best["attempt_id"]
+        record = next((item for item in self._history if item.attempt_id == aid), None)
+        if record is None or record.kind not in self.WEIGHT_CANDIDATE_KINDS:
+            return None
+        ref = record.candidate_ref or {}
+        artifact = ref.get("artifact") if isinstance(ref, Mapping) else None
+        artifact_id = artifact.get("id") if isinstance(artifact, Mapping) else None
+        frozen_path = ref.get("frozen_path") if isinstance(ref, Mapping) else None
+        artifact_path = Path(str(frozen_path)) if frozen_path else None
+        if artifact_path is None and isinstance(artifact, Mapping) and self.artifact_adapter is not None:
+            try:
+                artifact_path = self._frozen_candidate_path(
+                    aid, Path(str(artifact.get("name") or "output")), ref
+                )
+            except Exception:
+                artifact_path = None
+        if artifact_path is None and record.payload_path:
+            try:
+                artifact_path = resolve_workroot_path(self.workroot, record.payload_path)
+            except Exception:
+                artifact_path = None
+        if artifact_path is None:
+            return None
+        from multivac_rsi.artifacts import path_identity
+        if isinstance(artifact, Mapping) and isinstance(artifact.get("sha256"), str) and artifact.get("sha256"):
+            sha256 = str(artifact["sha256"])
+        elif artifact_path.exists():
+            sha256 = path_identity(artifact_path)["sha256"]
+        else:
+            sha256 = record.payload_sha256
+
+        provenance = dict((ref.get("metadata") or {}).get("provenance") or {}) if isinstance(ref, Mapping) else {}
+        lineage_weights = {}
+        run_root = self._run_root().parent if self._state_path is not None else self.workroot.parent
+        lineage_path = run_root / "control/self_iteration/lineage.json"
+        if lineage_path.is_file():
+            try:
+                lineage_doc = json.loads(lineage_path.read_text(encoding="utf-8"))
+                lineage_weights = dict(((lineage_doc.get("generation") or {}).get("weights") or {}))
+            except (OSError, ValueError, TypeError):
+                lineage_weights = {}
+        base_revision = provenance.get("base_revision") or (lineage_weights.get("base") or {}).get("revision")
+
+        form = str(provenance.get("form") or provenance.get("weights_form") or lineage_weights.get("form") or "")
+        if artifact_path.is_dir():
+            from fnmatch import fnmatch
+            from multivac_rsi.self_iteration import ADAPTER_CONFIG, ADAPTER_WEIGHTS, FULL_WEIGHT_NAMES
+            has_full = any(
+                fnmatch(item.name, pattern)
+                for item in artifact_path.rglob("*")
+                if item.is_file()
+                for pattern in FULL_WEIGHT_NAMES
+            )
+            if has_full:
+                form = "full"
+            elif (artifact_path / ADAPTER_CONFIG).is_file() and any(
+                (artifact_path / name).is_file() for name in ADAPTER_WEIGHTS
+            ):
+                form = "adapter"
+        if not form:
+            form = "unknown"
+        return {
+            "attempt_id": aid,
+            "artifact_id": artifact_id,
+            "artifact_path": str(artifact_path),
+            "sha256": sha256,
+            "form": form,
+            "base_revision": base_revision,
+        }
+
     def _pool_designation(self, pool, *, baseline_contends=False):
         """The bound ``pool_ranker``'s designation over ``pool``, or None when none is bound.
 

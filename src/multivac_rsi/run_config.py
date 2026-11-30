@@ -461,25 +461,26 @@ class RunConfig:
         if setup and (not isinstance(setup_name, str) or not setup_name.strip()):
             raise ValueError("task_setup.plugin is required")
         service = _object(raw.get("driver_service", {}), "driver_service")
-        _fields(service, ("plugin", "options", "shared_with_lower_layers"), "driver_service")
+        _fields(service, ("plugin", "options", "shared_with_lower_layers", "follows_selection"), "driver_service")
         if service:
             if not isinstance(service.get("plugin"), str) or not service["plugin"].strip():
                 raise ValueError("driver_service.plugin is required")
             shared = service.get("shared_with_lower_layers", False)
             if type(shared) is not bool:
                 raise ValueError("driver_service.shared_with_lower_layers must be a boolean")
-            # Not an option: it is a property of *this service* -- whether the
-            # layers below may use it -- so no driver-service plugin has to
-            # know the key. Default false is today's behaviour to the byte,
-            # and the normalized block then does not carry the key at all:
-            # ``to_dict`` is what a run writes into control/run_config.json and
-            # what resume compares a retained run against, so a configuration
-            # that does not share must serialize exactly as it did before this
-            # field existed.
+            follows = service.get("follows_selection", False)
+            if type(follows) is not bool:
+                raise ValueError("driver_service.follows_selection must be a boolean")
+            # Not options: properties of *this service* -- whether the layers
+            # below may use it, and whether it reloads to track the best
+            # scored weight candidate -- so default false is omitted from
+            # to_dict() and existing configurations serialize byte-identically.
             service = {"plugin": service["plugin"],
                        "options": expand(_object(service.get("options", {}), "driver_service.options"))}
             if shared:
                 service["shared_with_lower_layers"] = True
+            if follows:
+                service["follows_selection"] = True
         served_driver = _object(raw.get("served_driver", {}), "served_driver")
         if served_driver:
             if service:
@@ -1032,9 +1033,16 @@ class RunConfig:
         if self.task_setup:
             _selected_entries("multivac_rsi.task_setups", (self.task_setup,), self.package)
         if self.driver_service:
-            _selected_entries("multivac_rsi.driver_services", (self.driver_service['plugin'],), self.package)
+            entry, = _selected_entries("multivac_rsi.driver_services", (self.driver_service['plugin'],), self.package)
             if spec.driver.kind != 'local_serve' or not spec.driver_transport:
                 raise ValueError('managed Driver requires local_serve and explicit budgeted transport')
+            if self.follows_driver_selection:
+                plugin_cls = entry.load()
+                if getattr(plugin_cls, "supports_adapter_reload", False) is not True:
+                    raise ValueError(
+                        "driver_service.follows_selection requires a driver service plugin that supports"
+                        " adapter reload (supports_adapter_reload=True), not %r" % self.driver_service["plugin"]
+                    )
         # A selection may carry where its code is, so compare resolved names.
         selected = {entry.name for entry in backends}
         if selected & set(builtin_backends()):
@@ -1420,6 +1428,11 @@ class RunConfig:
         return package
 
     @property
+    def follows_driver_selection(self) -> bool:
+        """Whether this run's managed Driver reloads to follow the best scored adapter."""
+        return bool(self.driver_service.get("follows_selection"))
+
+    @property
     def shares_driver_service(self) -> bool:
         """Whether the runs below this one may use the service this run holds.
 
@@ -1498,7 +1511,8 @@ class RunConfig:
         return served_from_above
 
     @staticmethod
-    def _check_shared_service(offers: frozenset, lower, *, name: str) -> None:
+    def _check_shared_service(offers: frozenset, lower, *, name: str,
+                              holder_follows_selection: bool = False) -> None:
         """Refuse a run below a shared service that is not served what it asks for.
 
         One hop, and both sides through the same loader. The measured shape is
@@ -1531,6 +1545,11 @@ class RunConfig:
                 " what it serves changes under %s: it cannot serve another run. Leave"
                 " driver_service.shared_with_lower_layers off, or share from a run that serves one model"
                 % name)
+        if not holder_follows_selection and getattr(lower, "follows_driver_selection", False):
+            raise ValueError(
+                "%s cannot be served by the service held for it: it asks for driver_service.follows_selection"
+                " while the shared service held above it does not follow selection. Enable follows_selection on"
+                " the holder or leave driver_service.shared_with_lower_layers off above it" % name)
         if not offers or not theirs:
             # A run that declares no service of its own declares nothing about
             # what is served to it; there is nothing to compare, and the agent
@@ -1647,7 +1666,8 @@ class RunConfig:
             # Refused before the shape is modelled, not after: the model below
             # is of a run whose service block has been taken out, and building
             # it first would read a stack that is not allowed to exist.
-            self._check_shared_service(serves, declared, name=name)
+            self._check_shared_service(serves, declared, name=name,
+                                       holder_follows_selection=self.follows_driver_selection)
             self._check_shared_service_driver(dict(thaw_json(self.agent)).get("driver") or {},
                                               dict(declared.agent or {}).get("driver") or {}, name=name)
             # Past those two, the offer is one descriptor and not the holder's
@@ -3368,7 +3388,14 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
         elif config.driver_service:
             from multivac_rsi.managed_driver import prepare_managed_driver, shared_driver_offer
             options = thaw_json(config.driver_service.get('options', {}))
-            service = launch_factories["driver_service"](**options)
+            factory = launch_factories["driver_service"]
+            if config.follows_driver_selection and "follows_selection" in inspect.signature(factory).parameters:
+                service = factory(**{**options, "follows_selection": True})
+            else:
+                service = factory(**options)
+            host._managed_driver_service = service
+            host._driver_service_options = dict(options)
+            host._driver_service_follows_selection = bool(config.follows_driver_selection)
             spec = prepare_managed_driver(host, service, spec)
             if config.shares_driver_service:
                 # What every run this one starts is served. Whoever starts a

@@ -111,6 +111,45 @@ def _observe_identity(observer):
     return value
 
 
+def drain_driver_service(host, lease_id, *, timeout_s=None) -> None:
+    """Stop admitting new requests and wait for in-flight requests to retire."""
+    gateway = getattr(host, 'gateway', None)
+    live_map = getattr(gateway, '_live', None)
+    if not isinstance(live_map, dict):
+        return
+    live = live_map.get(lease_id)
+    if live is None:
+        return
+    limit = DEFAULT_QUEUE_WAIT_S if timeout_s is None else _validated_queue_wait(timeout_s)
+    deadline = time.monotonic() + float(limit)
+    with live.lock:
+        live.service_draining = True
+        live.service_slots.notify_all()
+        while live.service_inflight:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not live.service_slots.wait(remaining):
+                live.service_draining = False
+                live.service_slots.notify_all()
+                raise DriverServiceUnavailable(
+                    'timed out draining %d in-flight request(s) before driver service reload'
+                    % len(live.service_inflight)
+                )
+
+
+def resume_driver_service(host, lease_id) -> None:
+    """Allow requests again on ``lease_id`` after a reload or cancelled drain."""
+    gateway = getattr(host, 'gateway', None)
+    live_map = getattr(gateway, '_live', None)
+    if not isinstance(live_map, dict):
+        return
+    live = live_map.get(lease_id)
+    if live is None:
+        return
+    with live.lock:
+        live.service_draining = False
+        live.service_slots.notify_all()
+
+
 def register_driver_service(host,*,name,lease_id,base_url,model,identity_observer=None,
                             max_concurrent_requests=1,request_queue_wait_s=DEFAULT_QUEUE_WAIT_S):
     if not isinstance(name,str) or not name.strip() or not isinstance(model,str) or not model.strip():
@@ -191,6 +230,8 @@ def rearm_driver_service(host,*,name,lease_id,base_url,model,identity_observer):
         identity=_observe_identity(identity_observer)
         object.__setattr__(binding,'identity_observer',identity_observer)
         object.__setattr__(binding,'process_identity',identity)
+        live.service_draining=False
+        live.service_slots.notify_all()
         host.trajectory_journal().append('driver_service_rearmed',service=name,lease_id=str(lease_id),
             driver_model=model,process_identity=identity,previous_process_identity=previous,
             initiator='configured_transport')

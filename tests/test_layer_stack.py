@@ -55,8 +55,10 @@ DECLARATION_DIGESTS = {
     # declaration does not hold. Their smoke variants cut the submissions and the
     # clocks, neither of which is in the declaration.
     "accept_07_pka_layer2_qwen27b_dsh.json": "3f237e4e",
+    "accept_07b_pka_layer2_all_latest_qwen27b_dsh.json": "3f237e4e",
     "accept_08_pka_layer2_qwen27b_dsh.json": "3f237e4e",
     "smoke_07_pka_layer2_qwen27b_dsh.json": "3f237e4e",
+    "smoke_07b_pka_layer2_all_latest_qwen27b_dsh.json": "3f237e4e",
     "smoke_08_pka_layer2_qwen27b_dsh.json": "3f237e4e",
     # Acceptance #12-#14 (AISLE colour-matching-safety under one layer each). One
     # digest for the three: the declaration is the layers and propagate_up, and the

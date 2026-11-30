@@ -1842,6 +1842,15 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 journal.append("loop_wall_deadline_reached", round=index, **reading)
                 break
             if index > 1:
+                if getattr(host, "_driver_service_follows_selection", False):
+                    broker = host.evaluation_session()
+                    if broker is not None and callable(getattr(broker, "best_candidate_weights", None)):
+                        active = getattr(broker, "active_evaluations", None)
+                        if not callable(active) or int(active()) == 0:
+                            from multivac_rsi.managed_driver import sync_managed_driver_to_selection
+                            sync_managed_driver_to_selection(
+                                host, broker.best_candidate_weights(), allow_quiescent_shared=False
+                            )
                 released = await_the_layer_above(host, journal, index - 1)
                 if released is None:
                     ended = "controller_stop"

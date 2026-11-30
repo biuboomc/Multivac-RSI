@@ -378,7 +378,7 @@ class ChildControlServer:
                               for row in gateway.monitor_snapshot()],
                     "layer": link.status() if link is not None else None}
         if op in {"layer_release", "layer_apply_harness", "layer_apply_loop", "layer_apply_patch",
-                  "layer_upper_view", "layer_proposal"}:
+                  "layer_upper_view", "layer_proposal", "layer_served_driver"}:
             link = getattr(self.host, "layer_link", None)
             if link is None:
                 raise ChildRunError("this run is not a layer of a stack", "not_configured")
@@ -395,6 +395,12 @@ class ChildControlServer:
                 # What the layer above may show of itself, built there and
                 # carried on the channel that already brings a harness down.
                 return link.offer_upper_view(request.get("view") or {})
+            if op == "layer_served_driver":
+                if link.boundary is None or link.boundary.get("state") != "held":
+                    raise ChildRunError("served driver is refreshed only while held at a boundary", "policy")
+                from multivac_rsi.managed_driver import refresh_served_driver
+                refresh_served_driver(self.host, request.get("offer") or {})
+                return {"refreshed": True}
             if op == "layer_release":
                 notice = request.get("notice")
                 seq = request.get("seq")
@@ -1040,6 +1046,9 @@ class ChildRunService:
             child.done.set()
 
     # ---- drivers
+    def is_served(self, child_id: str) -> bool:
+        return child_id in self._served
+
     def running_served_children(self) -> list[str]:
         """Children still running that a service held above them is serving."""
         with self._lock:

@@ -355,6 +355,30 @@ def _eviction_key(one: WeightSet):
     return (one.attempts[0] if one.attempts else "", -one.bytes)
 
 
+def _parent_service_roots(run_dir: Path) -> list[Path]:
+    """Parent / holder run directories that may hold a shared Driver for ``run_dir``."""
+    found: list[Path] = []
+    seen = {run_dir}
+    served = _load(run_dir / "control/served_driver.json")
+    holder_dir = ((served.get("holder") or {}).get("run_dir")
+                  if isinstance(served, dict) else None)
+    if isinstance(holder_dir, str) and holder_dir:
+        holder = Path(holder_dir)
+        if holder.is_dir() and holder not in seen:
+            found.append(holder)
+            seen.add(holder)
+    cursor = run_dir
+    while cursor.name == "run" and cursor.parent.parent.name == "children":
+        parent = cursor.parent.parent.parent
+        if parent in seen:
+            break
+        seen.add(parent)
+        if parent.is_dir():
+            found.append(parent)
+        cursor = parent
+    return found
+
+
 def read_records(run_dir) -> dict:
     """What the run's own records say about its weight products.
 
@@ -364,15 +388,19 @@ def read_records(run_dir) -> dict:
     run_dir = Path(run_dir)
     records = {"selected": set(), "best": set(), "references": set(), "unsettled": set(),
                "scored": set(), "served_digests": set(), "deploy_leases_open": False,
-               "attempt_digests": {}, "artifact_attempts": {},
+               "attempt_digests": {}, "artifact_digests": {}, "artifact_attempts": {},
                "training_inputs": set(), "training_outputs": set(),
                "unfinished_training": set(), "latest_training_outputs": set()}
     for root in run_roots(run_dir):
         _read_broker(root, records)
         _read_lineage(root, records)
+        _read_driver_service(root, records)
         _read_leases(root, records)
         _read_training(root, records)
         _read_handoffs(root, records)
+    for parent in _parent_service_roots(run_dir):
+        _read_driver_service(parent, records)
+        _read_leases(parent, records)
     return records
 
 
@@ -402,10 +430,16 @@ def _read_broker(root: Path, records: dict) -> None:
             if not isinstance(item, dict):
                 continue
             attempt = item.get("attempt_id")
-            artifact = (((item.get("candidate_ref") or {}).get("artifact") or {}).get("id")
-                        if isinstance(item.get("candidate_ref"), dict) else None)
+            artifact_obj = ((item.get("candidate_ref") or {}).get("artifact")
+                            if isinstance(item.get("candidate_ref"), dict) else None)
+            artifact = artifact_obj.get("id") if isinstance(artifact_obj, dict) else None
+            artifact_sha = artifact_obj.get("sha256") if isinstance(artifact_obj, dict) else None
             if isinstance(attempt, str) and attempt and isinstance(artifact, str) and artifact:
                 records["artifact_attempts"].setdefault(artifact, set()).add(attempt)
+            if isinstance(attempt, str) and attempt and isinstance(artifact_sha, str) and artifact_sha:
+                records["attempt_digests"].setdefault(artifact_sha, set()).add(attempt)
+            if isinstance(artifact, str) and artifact and isinstance(artifact_sha, str) and artifact_sha:
+                records["artifact_digests"].setdefault(artifact_sha, set()).add(artifact)
     scores = state.get("scores")
     if isinstance(scores, dict):
         # A scored attempt is claimed by the records even when nothing protects
@@ -449,6 +483,45 @@ def _read_lineage(root: Path, records: dict) -> None:
             records["served_digests"].add(value)
         elif isinstance(value, dict) and isinstance(value.get("sha256"), str):
             records["served_digests"].add(value["sha256"])
+
+
+def _receipt_serving_index(name: str) -> int | None:
+    if name == "reviewed_receipt.json":
+        return 1
+    if name.startswith("reviewed_receipt-") and name.endswith(".json"):
+        suffix = name[len("reviewed_receipt-"):-len(".json")]
+        if suffix.isdigit():
+            return int(suffix)
+    return None
+
+
+def _read_driver_service(root: Path, records: dict) -> None:
+    directory = root / "control/driver_service"
+    if not directory.is_dir():
+        return
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        entries = []
+    receipts: list[tuple[int, Path]] = []
+    for entry in entries:
+        idx = _receipt_serving_index(entry.name)
+        if idx is not None:
+            receipts.append((idx, entry))
+    if receipts:
+        _, latest_path = max(receipts, key=lambda pair: pair[0])
+        latest = _load(latest_path)
+        if isinstance(latest, dict):
+            serving = latest.get("adapter_serving")
+            sha = serving.get("adapter_sha256") if isinstance(serving, dict) else None
+            if isinstance(sha, str) and sha:
+                records["served_digests"].add(sha)
+    pin = _load(directory / "reload_pin.json")
+    if isinstance(pin, dict):
+        for key in ("previous_adapter_sha256", "incoming_adapter_sha256"):
+            sha = pin.get(key)
+            if isinstance(sha, str) and sha:
+                records["served_digests"].add(sha)
 
 
 def _read_leases(root: Path, records: dict) -> None:
@@ -517,6 +590,8 @@ def _read_training(root: Path, records: dict) -> None:
             for item in candidate.get("artifacts") or ():
                 if isinstance(item, dict) and isinstance(item.get("id"), str):
                     outputs.add(item["id"])
+                    if isinstance(item.get("sha256"), str) and item["sha256"]:
+                        records["artifact_digests"].setdefault(item["sha256"], set()).add(item["id"])
             if isinstance(candidate.get("created_at"), (int, float)):
                 when = float(candidate["created_at"])
         if when is None:
@@ -672,6 +747,11 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
             claimed.append("lineage.served")
             if records.get("deploy_leases_open"):
                 protected.append("loaded_by_lease")
+    if any(artifact in named for digest, named in records.get("artifact_digests", {}).items()
+           if digest in records.get("served_digests", ()) for artifact in artifacts):
+        claimed.append("lineage.served")
+        if records.get("deploy_leases_open"):
+            protected.append("loaded_by_lease")
     for artifact in artifacts:
         inputs = records.get("training_inputs", ())
         outputs = records.get("training_outputs", ())

@@ -197,6 +197,8 @@ class LayerLink:
         #: The base run's "rounds since the designated best" (idle design rev 6
         #: §4), set by its :class:`BaseLayerAction`; None elsewhere.
         self.since_best_source: Callable[[], Mapping | None] | None = None
+        self.best_candidate_weights_source: Callable[[], Mapping | None] | None = None
+        self.active_evaluations_source: Callable[[], int] | None = None
         #: Called with the released boundary when an idle boundary is released
         #: from above, so the base action can keep its message until a reply
         #: has carried it.
@@ -486,6 +488,18 @@ class LayerLink:
                 since = None
             if since:
                 out["since_best"] = dict(since)
+        if self.best_candidate_weights_source is not None:
+            try:
+                weights = self.best_candidate_weights_source()
+            except Exception:  # noqa: BLE001 - a fact the view can do without
+                weights = None
+            if weights:
+                out["best_candidate_weights"] = dict(weights)
+        if self.active_evaluations_source is not None:
+            try:
+                out["active_evaluations"] = int(self.active_evaluations_source())
+            except Exception:  # noqa: BLE001 - fail closed on unknown state
+                pass
         if self.observation is not None:
             # What a define_channel patch from above is written against.
             view = self.observation.status()
@@ -921,6 +935,8 @@ class BaseLayerAction:
         self._plateau_journaled = False
         link.on_idle_release = self._keep_message
         link.since_best_source = self._since_best
+        link.best_candidate_weights_source = self._best_candidate_weights
+        link.active_evaluations_source = self._active_evaluations
 
     def _idle_tracker(self):
         """The base run's :class:`~multivac_rsi.idle_boundary.IdleTracker`, or None when its policy has no idle bound."""
@@ -1011,6 +1027,18 @@ class BaseLayerAction:
             return dict(read() if callable(read) else broker.iteration_status())
         except Exception:  # noqa: BLE001 - the count waits for a readable status
             return None
+
+    def _best_candidate_weights(self) -> Mapping | None:
+        broker = self.host.evaluation_session()
+        fn = getattr(broker, "best_candidate_weights", None)
+        return fn() if callable(fn) else None
+
+    def _active_evaluations(self) -> int:
+        broker = self.host.evaluation_session()
+        fn = getattr(broker, "active_evaluations", None)
+        if not callable(fn):
+            return 0
+        return int(fn())
 
     def _since_best(self) -> dict | None:
         broker = self.host.evaluation_session()

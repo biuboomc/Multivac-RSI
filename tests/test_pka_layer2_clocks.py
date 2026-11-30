@@ -51,8 +51,8 @@ from site_examples import site_patch
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "examples/run_configs"
-#: accept_07, accept_08 and the smoke variant of each.
-PKA_LAYERED_ROWS = 4
+#: accept_07, accept_07b, accept_08 and the smoke variant of each.
+PKA_LAYERED_ROWS = 6
 #: How many requests each of these rows' model services answers at once.
 #:
 #: The platform default is 1 (``driver_service.max_concurrent_requests``), and
@@ -109,8 +109,10 @@ PACKAGE = "aisle_pka_estimation_static"
 #: OSWorld #5, a weights arm, already shares the same way.
 SHARED_DRIVER_ROWS = frozenset({
     "accept_07_pka_layer2_qwen27b_dsh.json",
+    "accept_07b_pka_layer2_all_latest_qwen27b_dsh.json",
     "accept_08_pka_layer2_qwen27b_dsh.json",
     "smoke_07_pka_layer2_qwen27b_dsh.json",
+    "smoke_07b_pka_layer2_all_latest_qwen27b_dsh.json",
     "smoke_08_pka_layer2_qwen27b_dsh.json",
 })
 #: What a child still has to do once its final protocol has returned: choose
@@ -487,7 +489,9 @@ def test_the_formal_weights_row_is_reached():
     """A negative control: the clause above has a row to bite on."""
     assert [r["name"] for r in ROWS
             if r["name"].startswith("accept_") and r["lower_subject"] == "driver_weights"] == [
-        "accept_07_pka_layer2_qwen27b_dsh.json"]
+        "accept_07_pka_layer2_qwen27b_dsh.json",
+        "accept_07b_pka_layer2_all_latest_qwen27b_dsh.json",
+    ]
 
 
 @pytest.mark.parametrize("row", ROWS, ids=IDS)
@@ -523,7 +527,11 @@ def test_a_shared_weights_row_declares_the_base_its_lower_run_starts_from(row):
 def test_both_weights_rows_are_reached_by_the_revision_clause():
     assert sorted(r["name"] for r in ROWS
                   if r["shared_driver"] and r["lower_subject"] == "driver_weights") == [
-        "accept_07_pka_layer2_qwen27b_dsh.json", "smoke_07_pka_layer2_qwen27b_dsh.json"]
+        "accept_07_pka_layer2_qwen27b_dsh.json",
+        "accept_07b_pka_layer2_all_latest_qwen27b_dsh.json",
+        "smoke_07_pka_layer2_qwen27b_dsh.json",
+        "smoke_07b_pka_layer2_all_latest_qwen27b_dsh.json",
+    ]
 
 
 def test_the_shared_rows_are_reached():

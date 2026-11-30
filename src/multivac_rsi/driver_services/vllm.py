@@ -52,6 +52,7 @@ RESERVED_WITH_TOOL_PARSER = {'--tool-call-parser','--tool-parser-plugin','--enab
 class ManagedVllmService(ManagedModelService):
     receipt_schema_version = 'multivac_rsi.vllm_context_bound.v1'
     evidence_kind = 'operator-reviewed-vllm-single-sequence'
+    supports_adapter_reload = True
 
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
@@ -59,7 +60,8 @@ class ManagedVllmService(ManagedModelService):
                  environment=None, server_args=None, tool_parser=None, adapter_source=None,
                  max_lora_rank=None, adapter_serving='native',
                  native_adapter_unsupported_architectures=(), base_revision=None,
-                 max_concurrent_requests=1, request_queue_wait_s=None):
+                 max_concurrent_requests=1, request_queue_wait_s=None,
+                 follows_selection=False):
         super().__init__(image=image, model_source=model_source, runtime_source_root=runtime_source_root,
                          context=context, output_allowance=output_allowance, ttl_s=ttl_s,
                          ready_timeout_s=ready_timeout_s, gpu=gpu, cpu=cpu, mem_gb=mem_gb,
@@ -69,12 +71,15 @@ class ManagedVllmService(ManagedModelService):
                          native_adapter_unsupported_architectures=native_adapter_unsupported_architectures,
                          max_concurrent_requests=max_concurrent_requests,
                          request_queue_wait_s=request_queue_wait_s)
+        if type(follows_selection) is not bool:
+            raise ValueError('follows_selection must be a boolean')
+        self.follows_selection = follows_selection
         reserved=set(RESERVED_SERVER_ARGS)
         self.max_lora_rank=None
-        if self.adapter_source is not None:
-            # Reserved whichever way the adapter is served. Under a merge this
-            # server is given no LoRA at all, and free-form args are not a way
-            # to hand it one the run never verified.
+        self._configured_max_lora_rank=None
+        if self.adapter_source is not None or self.follows_selection:
+            # Reserved whichever way the adapter is served, and whenever the
+            # service may reload into an adapter at a round boundary.
             reserved|=RESERVED_WITH_ADAPTER
         if self.adapter_source is not None and self.resolve_adapter_serving()[0]=='merge_on_serve':
             # Merged weights are served as weights: no LoRA flags are passed,
@@ -82,7 +87,9 @@ class ManagedVllmService(ManagedModelService):
             if max_lora_rank is not None:
                 raise ValueError('merged weights are served without a LoRA rank')
         elif self.adapter_source is not None:
-            self.max_lora_rank=lora_rank(self.adapter['rank'] if max_lora_rank is None else max_lora_rank)
+            if max_lora_rank is not None:
+                self._configured_max_lora_rank=lora_rank(max_lora_rank)
+            self.max_lora_rank=self._effective_max_lora_rank()
         elif max_lora_rank is not None:
             raise ValueError('a max LoRA rank without an adapter serves nothing')
         if tool_parser is not None:
@@ -94,6 +101,16 @@ class ManagedVllmService(ManagedModelService):
         self.tool_parser=tool_parser
         self.args=reserved_server_args(server_args,reserved)
 
+    def _effective_max_lora_rank(self):
+        if self.adapter is None:
+            if self._configured_max_lora_rank is None:
+                raise ValueError('a LoRA adapter with a declared rank is required')
+            return self._configured_max_lora_rank
+        adapter_rank=lora_rank(self.adapter['rank'])
+        if self._configured_max_lora_rank is not None:
+            return max(self._configured_max_lora_rank,adapter_rank)
+        return adapter_rank
+
     def server_argv(self, *, driver, weights, adapter, environment, runtime):
         # With an adapter, the stable name the Agent requests is the adapter
         # module's; the base keeps a name of its own so both are listed.
@@ -102,8 +119,11 @@ class ManagedVllmService(ManagedModelService):
               '--model',weights,'--served-model-name',self.base_name,'--host','0.0.0.0','--port',str(self.port),
               '--max-model-len',str(self.context),*self.args]
         if adapter is not None:
+            self.max_lora_rank=self._effective_max_lora_rank()
             argv+=['--enable-lora','--lora-modules',driver.model+'='+adapter,
                    '--max-lora-rank',str(self.max_lora_rank)]
+        else:
+            self.max_lora_rank=None
         if self.tool_parser is not None:
             argv+=['--enable-auto-tool-choice','--tool-call-parser',self.tool_parser]
             if self.tool_parser in TOOL_PARSER_PLUGINS:

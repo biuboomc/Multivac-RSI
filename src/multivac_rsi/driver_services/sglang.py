@@ -56,6 +56,7 @@ RESERVED_SERVER_ARGS = {'--model-path','--served-model-name','--context-length',
 class ManagedSglangService(ManagedModelService):
     receipt_schema_version = 'multivac_rsi.reviewed_context_bound.v1'
     evidence_kind = 'operator-reviewed-sglang-single-sequence'
+    supports_adapter_reload = False
 
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,

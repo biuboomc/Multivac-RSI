@@ -264,6 +264,9 @@ class ManagedModelService:
     #: The sub-path the endpoint answers OpenAI requests on.
     api_path = '/v1'
 
+    #: Whether this serving library supports reloading adapters at round boundaries.
+    supports_adapter_reload = False
+
     def __init__(self, *, image, model_source, runtime_source_root, context, output_allowance,
                  ttl_s, ready_timeout_s=7200, gpu=1, cpu=8, mem_gb=128,
                  python='/usr/bin/python3.12', port=8000, identity_profile='executable',
@@ -507,7 +510,32 @@ class ManagedModelService:
                 raise RuntimeError('the deployment did not release its device memory')
             time.sleep(5)
 
-    def reload(self, host, driver, *, adapter_source=None):
+    def _reload_pin_path(self, host):
+        return host.run_dir/'control/driver_service/reload_pin.json'
+
+    def _write_reload_pin(self, host, *, reload_id, previous_path, previous_sha256,
+                          incoming_path, incoming_sha256):
+        pin_path=self._reload_pin_path(host)
+        pin_path.parent.mkdir(parents=True,exist_ok=True)
+        payload={'schema_version':'multivac_rsi.driver_service_reload_pin.v1',
+                 'reload_id':reload_id,'lease_id':str(self.lease),
+                 'previous_adapter_dir':None if previous_path is None else str(previous_path),
+                 'previous_adapter_sha256':previous_sha256,
+                 'incoming_adapter_dir':None if incoming_path is None else str(incoming_path),
+                 'incoming_adapter_sha256':incoming_sha256}
+        temporary=pin_path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(payload,indent=2)+'\n',encoding='utf-8')
+        os.replace(temporary,pin_path)
+        return pin_path
+
+    def _clear_reload_pin(self, host):
+        try:
+            self._reload_pin_path(host).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def reload(self, host, driver, *, adapter_source=None, allow_quiescent_shared=False,
+               base_revision=None, drain_timeout_s=None):
         """Serve a different adapter on the deployment this service already holds.
 
         The lease, the card and its time to live are kept: a new lease would
@@ -518,39 +546,55 @@ class ManagedModelService:
         which is why the request guard re-observes the process after a reload
         rather than trusting the identity it bound before.
 
-        The caller decides *when* this may happen; nothing here consults a
-        round boundary. ``adapter_source`` of ``None`` goes back to the bare
-        base, and the adapter already in the deployment is removed rather than
-        left for the next server to find.
+        The caller decides *when* this may happen; ``allow_quiescent_shared``
+        still refuses unless every running served child is verified quiescent at
+        a round boundary. Candidate adapter shape and ``base_revision`` are
+        validated BEFORE draining or stopping the running server, both weights
+        are pinned in ``control/driver_service/reload_pin.json`` across the
+        transition, and a failed ``serve()`` attempts one explicit rollback to
+        the previous adapter before failing closed.
         """
-        # First, and before anything is torn down. What proves this service
-        # serves a served run's own weights is the reading relayed when it was
-        # handed to them; a reload leaves that reading stale and nothing below
-        # can notice, because a served run holds no lease and so has no
-        # binding, no service guard and no identity observer. A refusal after
-        # the stop would arrive once the service they are using is already
-        # gone, which is not a refusal.
+        from multivac_rsi.artifacts import path_identity
+        from multivac_rsi.driver_service import drain_driver_service, resume_driver_service
         from multivac_rsi.managed_driver import refuse_reload_while_serving
-        refuse_reload_while_serving(host)
+        refuse_reload_while_serving(host, quiescent_shared=allow_quiescent_shared)
         if self.lease is None or getattr(self,'endpoint',None) is None:
             raise ValueError('a managed Driver is reloaded after it has served, not before')
-        previous=None if self.adapter_source is None else str(self.adapter_source)
         bound=getattr(self,'_bound_identity',None)
         if bound is None:
             raise ValueError('a managed Driver is reloaded after it has served, not before')
         identity,profile=bound
-        # Before the stop, because everything after it can raise and a reload
-        # that left no server must not also leave no record. ``adapter_dir``
-        # comes from the argument: ``self.adapter_source`` still holds the old
-        # one here, and reading it would report the adapter being replaced as
-        # the one being served.
+        previous_path=self.adapter_source
+        previous_adapter=self.adapter
+        previous=None if previous_path is None else str(previous_path)
+        incoming_path=Path(adapter_source) if adapter_source else None
         reload_id=hashlib.sha256(('%s|%s|%s|%.6f' % (
             self.lease,self.port,self.servings,time.time())).encode()).hexdigest()[:16]
         host.trajectory_journal().append('driver_service_reload_started',reload_id=reload_id,
             lease_id=str(self.lease),model=driver.model,previous_adapter_dir=previous,
-            adapter_dir=None if adapter_source is None else str(Path(adapter_source)))
-        stage='stopping'
+            adapter_dir=None if incoming_path is None else str(incoming_path))
+        stage='validating_adapter'
+        pinned=False
         try:
+            # Fail closed on candidate shape or base_revision BEFORE draining or stopping.
+            incoming_adapter=None
+            if incoming_path is not None:
+                from multivac_rsi.self_iteration import validate_adapter
+                incoming_adapter=validate_adapter(incoming_path)
+            if base_revision is not None and base_revision != self.base_revision:
+                raise ValueError(
+                    'candidate base_revision %r does not match service base_revision %r'
+                    % (base_revision, self.base_revision)
+                )
+            previous_sha256=None if previous_path is None else path_identity(previous_path)['sha256']
+            incoming_sha256=None if incoming_path is None else path_identity(incoming_path)['sha256']
+            self._write_reload_pin(host,reload_id=reload_id,previous_path=previous_path,
+                previous_sha256=previous_sha256,incoming_path=incoming_path,
+                incoming_sha256=incoming_sha256)
+            pinned=True
+            stage='draining'
+            drain_driver_service(host,self.lease,timeout_s=drain_timeout_s)
+            stage='stopping'
             host.stop_model_service(self.lease,port=self.port,
                 expect_identity=identity,identity_profile=profile)
             stage='awaiting_device_release'
@@ -560,13 +604,9 @@ class ManagedModelService:
                 stage='removing_merged_tree'
                 self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
                 self.merged=None
-            self.adapter_source=Path(adapter_source) if adapter_source else None
-            self.adapter=None
-            if self.adapter_source is not None:
-                from multivac_rsi.self_iteration import validate_adapter
-                stage='validating_adapter'
-                self.adapter=validate_adapter(self.adapter_source)
-            else:
+            self.adapter_source=incoming_path
+            self.adapter=incoming_adapter
+            if self.adapter_source is None:
                 stage='removing_adapter'
                 self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
             # Back to what __init__ left them: resolve_adapter_serving decides again
@@ -574,14 +614,76 @@ class ManagedModelService:
             self.adapter_serving,self.adapter_serving_reason=None,None
             stage='serving'
             served=self.serve(host, driver)
-        except BaseException as error:
-            # The named stage is the whole point: "the reload failed" sends a
-            # reader nowhere, while "it failed awaiting_device_release" says
-            # the card did not come back and the deployment has no server.
+        except Exception as error:
+            if pinned and stage=='draining':
+                self._clear_reload_pin(host)
+            if stage=='serving':
+                host.trajectory_journal().append('driver_service_reload_rollback_started',
+                    reload_id=reload_id,lease_id=str(self.lease),failed_stage=stage,
+                    error_type=type(error).__name__,rollback_adapter_dir=previous)
+                try:
+                    if getattr(self,'_last_serve_launched',False):
+                        try:
+                            alive=host.serve_process_alive(self.lease,port=self.port)
+                        except Exception:
+                            alive=False
+                        if alive:
+                            try:
+                                expect=LinuxProcessIdentityObserver(
+                                    self.compute,self.lease,pid_file=serve_pid_path(self.port),
+                                    python=self.python,identity_profile=self.identity_profile)()
+                            except Exception:
+                                expect=getattr(self,'_bound_identity',None)
+                                expect=expect[0] if expect is not None else None
+                            if expect:
+                                try:
+                                    host.stop_model_service(self.lease,port=self.port,
+                                        expect_identity=expect,identity_profile=self.identity_profile)
+                                    self.await_device_release(host)
+                                except Exception:
+                                    pass
+                    if self.merged is not None:
+                        self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+                        self.merged=None
+                    self.adapter_source=previous_path
+                    self.adapter=previous_adapter
+                    if self.adapter_source is None:
+                        self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
+                    self.adapter_serving,self.adapter_serving_reason=None,None
+                    self.serve(host, driver)
+                except Exception as rollback_error:
+                    host.trajectory_journal().append('driver_service_reload_rollback_finished',
+                        reload_id=reload_id,lease_id=str(self.lease),ok=False,
+                        error_type=type(rollback_error).__name__)
+                    host.trajectory_journal().append('driver_service_reload_finished',
+                        reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
+                        error_type=type(error).__name__,rolled_back=False)
+                    raise RuntimeError(
+                        'driver service reload failed during %s (%s) and rollback also failed (%s)'
+                        % (stage, error, rollback_error)
+                    ) from rollback_error
+                self._clear_reload_pin(host)
+                resume_driver_service(host,self.lease)
+                host.trajectory_journal().append('driver_service_reload_rollback_finished',
+                    reload_id=reload_id,lease_id=str(self.lease),ok=True)
+                host.trajectory_journal().append('driver_service_reload_finished',
+                    reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
+                    error_type=type(error).__name__,rolled_back=True)
+                raise RuntimeError(
+                    'driver service reload failed during %s (%s: %s); rolled back to previous weights'
+                    % (stage, type(error).__name__, error)
+                ) from error
             host.trajectory_journal().append('driver_service_reload_finished',
                 reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
                 error_type=type(error).__name__)
             raise
+        except BaseException as error:
+            host.trajectory_journal().append('driver_service_reload_finished',
+                reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
+                error_type=type(error).__name__)
+            raise
+        self._clear_reload_pin(host)
+        resume_driver_service(host,self.lease)
         host.trajectory_journal().append('driver_service_reload_finished',
             reload_id=reload_id,lease_id=str(self.lease),ok=True,stage='served')
         return served
@@ -599,6 +701,7 @@ class ManagedModelService:
         from multivac_rsi.agent_driver import OpenAICompatibleDriver
         from dataclasses import replace
         self.servings+=1
+        self._last_serve_launched=False
         env=self.runtime_environment
         if env is None:
             raise ValueError('a managed Driver serves on a deployment it has acquired')
@@ -629,6 +732,7 @@ class ManagedModelService:
         environment={'PYTHONPATH':env['PYTHONPATH'],**self.environment}
         argv=self.server_argv(driver=driver,weights=served_weights,adapter=adapter,
                               environment=environment,runtime=env)
+        self._last_serve_launched=True
         endpoint=host.launch_model_service(self.lease,weight_dir=served_weights,public_host=address.stdout.strip(),argv=argv,port=self.port)+self.api_path
         # Host transport must reach the internal service directly even when
         # its control shell inherits a download proxy. Preserve both dialects.
@@ -750,7 +854,10 @@ class ManagedModelService:
             'client_retry_max_delay_s':driver.retry_max_delay_s}
         if self.servings>1:
             manifest['serving']=self.servings
-        if self.adapter_source is not None:
+        if self.adapter_source is None:
+            self._adapter_sha256_source=None
+            self._adapter_sha256=None
+        else:
             from multivac_rsi.artifacts import path_identity
             # What was really served, for a reader of the generation's lineage:
             # the adapter and the base it modifies, how it reached them, and --
@@ -758,7 +865,7 @@ class ManagedModelService:
             # the statement that the tree was not kept.
             manifest['adapter_serving']={'mode':self.adapter_serving,'reason':self.adapter_serving_reason,
                 'adapter_dir':str(self.adapter_source),
-                'adapter_sha256':path_identity(self.adapter_source)['sha256'],
+                'adapter_sha256':self.served_adapter_sha256(),
                 'base_dir':str(self.model_source),'base_revision':self.base_revision,
                 'merged_weight_dir':None if self.merged is None else MERGED_TARGET,
                 'merged_tree_sha256':None if self.merged is None else self.merged['sha256'],
@@ -788,6 +895,18 @@ class ManagedModelService:
         self.receipt=receipt
         return {'base_url':endpoint,'service_binding':SERVICE_BINDING,'bounds_options':
             {'receipt':str(receipt),'receipt_sha256':hashlib.sha256(receipt.read_bytes()).hexdigest()}}
+
+    def served_adapter_sha256(self):
+        """SHA-256 of the currently served adapter directory, or None on bare base."""
+        if self.adapter_source is None:
+            return None
+        if getattr(self,'_adapter_sha256_source',None)==self.adapter_source and getattr(self,'_adapter_sha256',None):
+            return self._adapter_sha256
+        from multivac_rsi.artifacts import path_identity
+        digest=path_identity(self.adapter_source)['sha256']
+        self._adapter_sha256_source=self.adapter_source
+        self._adapter_sha256=digest
+        return digest
 
     def served_model(self):
         """The weights and endpoint this service actually serves, after prepare."""

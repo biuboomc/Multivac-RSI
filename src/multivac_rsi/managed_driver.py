@@ -1,7 +1,7 @@
 """Trusted deployment plugins bind services; research and task policy stay intact."""
 from collections.abc import Mapping
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 import json
 import threading
 import time
@@ -417,7 +417,31 @@ def release_shared_service(host, service) -> None:
     service.close(host)
 
 
-def refuse_reload_while_serving(host) -> None:
+def _active_service_inflight(host) -> int:
+    gateway = getattr(host, "gateway", None)
+    live_map = getattr(gateway, "_live", None)
+    if not isinstance(live_map, dict):
+        return 0
+    total = 0
+    seen = set()
+    bindings = getattr(host, "_driver_service_bindings", None) or {}
+    lease_ids = [b.lease_id for b in bindings.values() if getattr(b, "lease_id", None) is not None]
+    shared_svc = getattr(host, "shared_driver_service", None)
+    if shared_svc is not None and getattr(shared_svc, "lease", None) is not None:
+        lease_ids.append(shared_svc.lease)
+    for lid in lease_ids:
+        if lid in seen:
+            continue
+        seen.add(lid)
+        live = live_map.get(lid)
+        if live is None:
+            continue
+        with live.lock:
+            total += len(live.service_inflight)
+    return total
+
+
+def refuse_reload_while_serving(host, *, quiescent_shared: bool = False) -> None:
     """Refuse to reload a service while runs below this one are served by it.
 
     The twin of :func:`release_shared_service`, and the half that *can* refuse.
@@ -425,31 +449,131 @@ def refuse_reload_while_serving(host) -> None:
     serves in its hand, and not inside a ``finally`` -- so unlike the release
     it is both observable and refusable.
 
-    Why it has to exist: what proves the service serves a served run's own
-    generation weights is the holder's reading, relayed in the offer
-    (:func:`shared_driver_offer`), and a reload moves what is served and leaves
-    that reading stale. A served run cannot notice -- it holds no lease, so it
-    has no binding, no service guard and no identity observer
-    (:class:`InheritedService`). The stale-offer check in
-    ``ChildRunService.start`` catches a reload for the *next* run started; this
-    catches it for the runs already running, which is the case that cannot be
-    caught anywhere else.
-
-    Nothing calls it today, because no ``ManagedModelService`` has a reload --
-    and that is the point. This is the dependency fix-r2 has on that capability,
-    written where it will be needed rather than remembered later, and
-    ``tests/test_served_driver_lifecycle.py`` fails if a reload lands in
-    ``multivac_rsi.driver_services`` or here without calling it.
+    When ``quiescent_shared=False`` (default), any running served child refuses
+    the reload. When ``quiescent_shared=True``, a reload is allowed ONLY when
+    ``service_inflight == 0`` on the holder and every running served child is
+    explicitly verified quiescent at a round boundary (``boundary.state == "held"``
+    and ``active_evaluations == 0``).
     """
-    children: list = []
-    for consumer in tuple(getattr(host, "shared_driver_consumers", ())):
-        children.extend(consumer.running_served_children())
-    if children:
+    consumers = tuple(getattr(host, "shared_driver_consumers", ()))
+    served: list[tuple[object, str]] = []
+    for consumer in consumers:
+        for child_id in consumer.running_served_children():
+            served.append((consumer, child_id))
+    if not served:
+        return
+    children = [child_id for _consumer, child_id in served]
+    if not quiescent_shared:
         raise ValueError("this model service is held for %d run(s) below this one (%s) and cannot be"
                          " reloaded while they are using it: what proves it serves their own weights is"
                          " the reading relayed when it was handed to them, and a reload would leave that"
                          " reading stale with nothing below able to notice"
                          % (len(children), ", ".join(sorted(children))))
+    inflight = _active_service_inflight(host)
+    if inflight > 0:
+        raise ValueError("shared model service is not quiescent: %d in-flight request(s) remain" % inflight)
+    for consumer, child_id in served:
+        try:
+            status = consumer.control(child_id).call("status")
+        except Exception as error:
+            raise ValueError("cannot verify quiescent boundary for served child %s (%s)"
+                             % (child_id, type(error).__name__)) from error
+        layer = status.get("layer") if isinstance(status, Mapping) else None
+        boundary = layer.get("boundary") if isinstance(layer, Mapping) else None
+        if not isinstance(boundary, Mapping) or boundary.get("state") != "held":
+            raise ValueError("served child %s is not quiescent at a held round boundary" % child_id)
+        active = layer.get("active_evaluations") if isinstance(layer, Mapping) else None
+        if type(active) is not int or active != 0:
+            raise ValueError("served child %s is not quiescent: active_evaluations=%r" % (child_id, active))
+
+
+def refresh_served_driver(host, offer: Mapping) -> None:
+    """Update a served child run's cached reading after a quiescent holder reload."""
+    endpoint = dict(offer.get("endpoint") or {})
+    evidence = dict(offer.get("served") or {})
+    served = getattr(host, "_served_driver", None)
+    if isinstance(served, dict):
+        served["served"] = dict(evidence)
+        if isinstance(offer.get("holder"), Mapping):
+            served["holder"] = dict(offer["holder"])
+    if hasattr(host, "shared_driver"):
+        host.shared_driver = dict(offer)
+    managed = getattr(host, "_managed_driver_spec", None)
+    if managed is not None:
+        transport = {**dict(getattr(managed, "driver_transport", None) or {}),
+                     "options": dict(endpoint.get("bounds_options") or {})}
+        if is_dataclass(managed):
+            host._managed_driver_spec = replace(managed, driver_transport=transport)
+        else:
+            managed.driver_transport = transport
+    journal_fn = getattr(host, "trajectory_journal", None)
+    if callable(journal_fn):
+        journal_fn().append("served_driver_refreshed",
+                            lease_id=str(evidence.get("lease_id") or ""),
+                            adapter_dir=evidence.get("adapter_dir"),
+                            adapter_rank=evidence.get("adapter_rank"),
+                            served_model_name=evidence.get("served_model_name"))
+
+
+def sync_managed_driver_to_selection(host, candidate: Mapping | None, *,
+                                     allow_quiescent_shared: bool = False) -> dict | None:
+    """Reload a ``follows_selection`` managed Driver if ``candidate`` selects new adapter weights.
+
+    Fails closed BEFORE stopping the server if a weight candidate is not an
+    adapter (``form != "adapter"``) or if its ``base_revision`` does not match
+    the service's declared ``base_revision``. After reload, refreshes
+    ``host._managed_driver_spec`` and ``host.shared_driver`` atomically.
+    """
+    service = getattr(host, "_managed_driver_service", None) or getattr(host, "shared_driver_service", None)
+    if service is None:
+        return None
+    if not getattr(host, "_driver_service_follows_selection", False) and not getattr(service, "follows_selection", False):
+        return None
+    if candidate is None:
+        return None
+    form = candidate.get("form")
+    if form != "adapter":
+        raise ValueError("driver_service.follows_selection requires an adapter candidate, got form=%r" % form)
+    service_rev = getattr(service, "base_revision", None)
+    candidate_rev = candidate.get("base_revision")
+    if (service_rev is not None or candidate_rev is not None) and candidate_rev != service_rev:
+        raise ValueError("candidate base_revision %r does not match driver_service base_revision %r"
+                         % (candidate_rev, service_rev))
+    from pathlib import Path
+    target_sha = candidate.get("sha256")
+    current_sha = (service.served_adapter_sha256()
+                   if callable(getattr(service, "served_adapter_sha256", None)) else None)
+    if target_sha and current_sha == target_sha:
+        return {"reloaded": False, "sha256": current_sha, "attempt_id": candidate.get("attempt_id")}
+    managed_spec = getattr(host, "_managed_driver_spec", None)
+    if managed_spec is None:
+        raise ValueError("cannot reload managed Driver without bound driver spec")
+    driver = managed_spec.driver
+    artifact_path = Path(str(candidate["artifact_path"]))
+    reload_result = service.reload(
+        host, driver, adapter_source=artifact_path,
+        allow_quiescent_shared=allow_quiescent_shared,
+        base_revision=candidate_rev,
+    )
+    bounds_options = dict(reload_result.get("bounds_options") or {})
+    transport = {**dict(managed_spec.driver_transport), "options": bounds_options}
+    updated_driver = replace(driver, base_url=reload_result["base_url"]) if is_dataclass(driver) else driver
+    if is_dataclass(managed_spec):
+        updated_spec = replace(managed_spec, driver=updated_driver, driver_transport=transport)
+    else:
+        managed_spec.driver = updated_driver
+        managed_spec.driver_transport = transport
+        updated_spec = managed_spec
+    host._managed_driver_spec = updated_spec
+    if getattr(host, "shared_driver", None) is not None or getattr(host, "shared_driver_service", None) is not None:
+        declared = getattr(host, "_driver_service_options", None)
+        if declared is None:
+            declared = dict((getattr(host, "shared_driver", None) or {}).get("declared") or {})
+        host.shared_driver = shared_driver_offer(declared, updated_spec, service, holder_run_dir=host.run_dir)
+    new_sha = (service.served_adapter_sha256()
+               if callable(getattr(service, "served_adapter_sha256", None)) else target_sha)
+    return {"reloaded": True, "sha256": new_sha, "attempt_id": candidate.get("attempt_id"),
+            "receipt": bounds_options.get("receipt")}
 
 
 def prepare_managed_driver(host, service, spec):
