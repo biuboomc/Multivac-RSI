@@ -142,6 +142,11 @@ REFERENCE_RETRY_SPACING_S = (60.0, 120.0, 240.0, 480.0, 900.0)
 #: session's own loop ends on it (``runner.own_loop``) and finalization hands
 #: over through the run's ``infrastructure_failure`` trigger.
 REFERENCE_FAILED_STOP = "reference_failed_repeatedly"
+#: The failure class of a reference that completed and measured no unit
+#: (``_refuse_unmeasured_round``): the backend reports it ``completed``, so
+#: the class is the broker's. Not retryable, so :data:`REFERENCE_FAILURE_CAP`
+#: of them in a row end the session under :data:`REFERENCE_FAILED_STOP`.
+REFERENCE_UNMEASURED_KEY = ("evaluation", False, "reference_unmeasured")
 
 
 def _retry_reference_hint(reference_id: str, status: str) -> str:
@@ -1693,7 +1698,11 @@ class EvalBroker:
         entry = self._pending_evaluations.get(attempt_id) or {}
         failure = getattr(entry.get("last_status"), "failure", None)
         ended_at = getattr(entry.get("last_status"), "ended_at", None)
-        key = [getattr(failure, "kind", None), getattr(failure, "retryable", None), getattr(failure, "code", None)]
+        # A failure the broker raised over a backend-``completed`` evaluation
+        # (a reference that measured no unit) has no backend failure to read;
+        # the broker's own class for it is set where it refused.
+        key = list(entry.get("failure_key") or
+                   [getattr(failure, "kind", None), getattr(failure, "retryable", None), getattr(failure, "code", None)])
         tally = self._reference_failures.get(reference_id) or {}
         now = self._clock()
         if tally.get("attempt_id") == attempt_id:
@@ -3104,8 +3113,10 @@ class EvalBroker:
         the candidate transport had refused, was recorded ``reference_completed``
         with ``feasible_rate 0.0`` -- the package's value for "nothing
         answered" -- and the run compared its candidates against it. Refused,
-        it is a failed reference: written beside its receipt, counted by
-        ``REFERENCE_FAILURE_CAP``, and the Agent may ask for it again.
+        it is a failed reference: written beside its receipt, keyed
+        :data:`REFERENCE_UNMEASURED_KEY` (not retryable) for
+        ``REFERENCE_FAILURE_CAP``, and the Agent may ask for it again until
+        the cap stops it.
         """
         if self.final_protocol:
             # The same judgement, made where it can say what it judged: a final
@@ -3303,7 +3314,13 @@ class EvalBroker:
                                            else entry["record"].payload_sha256)
                         if entry.get("reference_id"):
                             metrics = self._adapter_metrics(receipt, candidate_sha256=expected_digest)["_adapter"]
-                            self._refuse_unmeasured_round(receipt, reference_id=entry["reference_id"])
+                            try:
+                                self._refuse_unmeasured_round(receipt, reference_id=entry["reference_id"])
+                            except EvalBrokerError:
+                                # Deterministic: the same reference meets the same
+                                # cause again, so the retry cap may stop it.
+                                entry["failure_key"] = list(REFERENCE_UNMEASURED_KEY)
+                                raise
                             entry["metrics"] = metrics
                             self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])

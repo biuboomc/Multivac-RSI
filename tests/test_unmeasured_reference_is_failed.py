@@ -16,7 +16,7 @@ import json
 
 from multivac_rsi.adapters import ArtifactStoreAdapter
 from multivac_rsi.artifacts import ArtifactStore
-from multivac_rsi.eval_broker import EvalBroker
+from multivac_rsi.eval_broker import REFERENCE_FAILED_STOP, REFERENCE_FAILURE_CAP, REFERENCE_RETRY_SPACING_S, EvalBroker
 from multivac_rsi.monitor import TrajectoryJournal
 from test_all_error_round_not_counted import TARGET, Backend, classes
 
@@ -62,5 +62,34 @@ def test_a_reference_that_scored_one_unit_is_completed_as_before(tmp_path):
         ack = broker.submit_reference({"reference_id": "base"})
         assert broker.attempt_status({"attempt_id": ack["attempt_id"]})["status"] == "completed"
         assert len(_events(journal, "reference_completed")) == 1
+    finally:
+        broker.close()
+
+
+def test_an_unmeasured_reference_repeated_up_to_the_cap_stops_research(tmp_path):
+    """Its cause is deterministic (run b's was a bound refusing every request) and
+    each retry is a whole reference evaluation on evaluator leases, so it is
+    capped like any deterministic reference failure -- under its own code. The
+    backend reports these evaluations ``completed``, so the failure's class has
+    to come from the broker's refusal, not the backend's status."""
+    broker, journal = _session(tmp_path, classes(4))
+    import time
+    clock = [time.time()]  # the backend stamps ended_at in real time
+    broker._clock = lambda: clock[0]
+    try:
+        ack = broker.submit_reference({"reference_id": "base"})
+        assert broker.attempt_status({"attempt_id": ack["attempt_id"]})["status"] == "failed"
+        for number in range(2, REFERENCE_FAILURE_CAP + 1):
+            clock[0] += REFERENCE_RETRY_SPACING_S[-1] + 1
+            ack = broker.submit_reference({"reference_id": "base", "retry_failed": True})
+            assert broker.attempt_status({"attempt_id": ack["attempt_id"]})["status"] == "failed", number
+        clock[0] += REFERENCE_RETRY_SPACING_S[-1] + 1
+        try:
+            broker.submit_reference({"reference_id": "base", "retry_failed": True})
+        except Exception as refused:  # noqa: BLE001 - the shape of the refusal is asserted below
+            assert REFERENCE_FAILED_STOP in str(refused)
+        stopped = _events(journal, REFERENCE_FAILED_STOP)
+        assert len(stopped) == 1
+        assert stopped[0].get("code") == "reference_unmeasured" and stopped[0].get("failures") == REFERENCE_FAILURE_CAP
     finally:
         broker.close()
