@@ -10,6 +10,7 @@ a control machine before selecting an evaluator image.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -419,46 +420,124 @@ class AdapterDescriptor:
     notes: str = ""
 
 
-#: The evaluation shape of each catalogued eval adapter: modalities, then the
-#: candidate kinds it accepts.
-_EVAL_SHAPES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
-    ("rsibench_gpqa_heval", ("llm",), ("weights",)),
-    ("posttrain_aime2025", ("llm",), ("final_model",)),
-    ("ai4ai_formal", ("llm",), ("source_patch",)),
-    ("godel_host_eval", ("llm",), ("source_solver",)),
-    ("aar_sycophancy", ("llm",), ("weights",)),
-    ("solver_checker", ("llm",), ("solver_program",)),
-    ("harbor", ("llm",), ("weights",)),
-    ("layer", ("llm",), ("layer_harness",)),
-    ("lm_eval_harness", ("llm",), ("weights", "final_model")),
-    ("opencompass", ("llm", "vlm"), ("weights", "final_model")),
-    ("evalscope", ("llm", "vlm", "agent"), ("weights", "final_model")),
-    ("lighteval", ("llm",), ("weights", "final_model")),
-    ("inspect_ai", ("llm", "vlm", "agent"), ("code",)),
-    ("vlmevalkit", ("vlm",), ("weights", "final_model")),
-    ("lmms_eval", ("llm", "vlm"), ("weights", "final_model")),
-    ("ragas", ("llm",), ("code",)),
-    ("deepeval", ("llm", "agent"), ("code",)),
-    ("promptfoo", ("llm", "agent"), ("code", "prompt")),
+#: Upstream benchmark suites that are descriptor-only (no installed distribution/EP).
+_DESCRIPTOR_ONLY_SHAPES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("agentbench", ("agent",), ("code", "weights", "final_model")),
     ("browsergym", ("agent",), ("code", "final_model")),
-    ("swebench", ("agent",), ("code",)),
-    ("tau_bench", ("agent",), ("code", "final_model")),
 )
 
 
-def _descriptor(identifier: str, modalities: tuple[str, ...], kinds: tuple[str, ...]) -> AdapterDescriptor:
-    entry = library_catalog.entry(identifier)
-    return AdapterDescriptor(entry.id, entry.project, modalities, kinds, status=entry.status,
-                             host_entrypoint=entry.entrypoint, notes=entry.notes)
-
-
-OPEN_SOURCE_ADAPTERS: tuple[AdapterDescriptor, ...] = tuple(
-    _descriptor(identifier, modalities, kinds) for identifier, modalities, kinds in _EVAL_SHAPES)
+def _descriptor_for(
+    identifier: str,
+    modalities: tuple[str, ...],
+    kinds: tuple[str, ...],
+    catalog_by_id: Mapping[str, library_catalog.LibraryEntry],
+    *,
+    fallback_project: str | None = None,
+    fallback_entrypoint: str = "",
+) -> AdapterDescriptor | None:
+    entry = catalog_by_id.get(identifier)
+    if entry is not None:
+        if entry.role != "eval":
+            return None
+        return AdapterDescriptor(
+            entry.id, entry.project, modalities, kinds,
+            status=entry.status, host_entrypoint=entry.entrypoint, notes=entry.notes,
+        )
+    return AdapterDescriptor(
+        identifier, fallback_project or identifier, modalities, kinds,
+        status="implemented", host_entrypoint=fallback_entrypoint,
+    )
 
 
 def adapter_catalog() -> tuple[AdapterDescriptor, ...]:
-    return OPEN_SOURCE_ADAPTERS
+    from multivac_rsi import plugin_reference
+
+    catalog_by_id = {item.id: item for item in library_catalog.CATALOG}
+    by_id: dict[str, AdapterDescriptor] = {}
+
+    for ep in sorted(plugin_reference.installed("multivac_rsi.evaluation_adapters"), key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", "")))):
+        try:
+            reg = ep.load()
+        except ImportError:
+            continue
+        caps_obj = getattr(reg, "capabilities", None)
+        caps = caps_obj() if callable(caps_obj) else caps_obj
+        if caps is None or not getattr(caps, "name", None):
+            continue
+        adapter_id = str(caps.name)
+        if adapter_id in by_id:
+            continue
+        dist = getattr(ep, "dist", None)
+        project = str(dist.metadata["Name"]) if dist is not None else adapter_id
+        desc = _descriptor_for(
+            adapter_id,
+            tuple(sorted(str(m) for m in caps.modalities)),
+            tuple(sorted(str(k) for k in caps.candidate_kinds)),
+            catalog_by_id,
+            fallback_project=project,
+            fallback_entrypoint=f"registered:multivac_rsi.evaluation_adapters:{ep.name}",
+        )
+        if desc is not None:
+            by_id[adapter_id] = desc
+
+    for ep in sorted(plugin_reference.installed("multivac_rsi.task_evaluations"), key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", "")))):
+        try:
+            cls = ep.load()
+        except ImportError:
+            continue
+        shape_fn = getattr(cls, "evaluation_shape", None)
+        if not callable(shape_fn):
+            continue
+        shape = shape_fn()
+        if isinstance(shape, AdapterDescriptor):
+            if shape.id not in by_id:
+                by_id[shape.id] = shape
+            continue
+        shape_id = str(shape[0])
+        if shape_id in by_id:
+            continue
+        modalities = tuple(str(m) for m in shape[1])
+        kinds = tuple(str(k) for k in shape[2])
+        dist = getattr(ep, "dist", None)
+        project = str(dist.metadata["Name"]) if dist is not None else shape_id
+        desc = _descriptor_for(
+            shape_id,
+            modalities,
+            kinds,
+            catalog_by_id,
+            fallback_project=project,
+            fallback_entrypoint=f"registered:multivac_rsi.task_evaluations:{ep.name}",
+        )
+        if desc is not None:
+            by_id[shape_id] = desc
+
+    for identifier, modalities, kinds in _DESCRIPTOR_ONLY_SHAPES:
+        if identifier not in by_id and identifier in catalog_by_id:
+            desc = _descriptor_for(identifier, modalities, kinds, catalog_by_id)
+            if desc is not None:
+                by_id[identifier] = desc
+
+    return tuple(by_id.values())
+
+
+class _DynamicAdapterCatalog(Sequence):
+    """Live sequence view over dynamically discovered evaluation adapters."""
+
+    def __getitem__(self, index):
+        return adapter_catalog()[index]
+
+    def __len__(self) -> int:
+        return len(adapter_catalog())
+
+    def __iter__(self):
+        return iter(adapter_catalog())
+
+    def __repr__(self) -> str:
+        return repr(adapter_catalog())
+
+
+OPEN_SOURCE_ADAPTERS: Sequence[AdapterDescriptor] = _DynamicAdapterCatalog()
 
 
 __all__ = [

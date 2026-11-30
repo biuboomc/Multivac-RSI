@@ -10,7 +10,7 @@ entry points (section 7).
 An external evaluation framework (lm-eval-harness, evalscope, lighteval,
 inspect_ai, opencompass, ...) is **adapted once**. After that, every task the
 framework knows can be selected as an evaluation plugin. One framework gives
-one *group* of evaluation plugins. `lm-eval` is the first group.
+one *group* of evaluation plugins. All 14 adapted frameworks are registered as groups via `FrameworkGroupSpec`.
 
 ## 1. How a name resolves
 
@@ -76,7 +76,9 @@ hooks `evaluation_preflight` already reads:
   The distribution's `lm_eval_harness` adapter registration
   (`multivac_rsi.evaluation_adapters`) builds the bound backend from that same
   function, so the preflight and the backend cannot drift apart. The values are
-  `llm` for modality, and `weights` and `final_model` for candidate kinds.
+  `llm` for modality, and `weights`, `final_model`, and `endpoint` for candidate kinds.
+* Each of the 14 groups also exposes `@classmethod def evaluation_shape()` without
+  instantiation so `eval_config.adapter_catalog()` discovers shapes dynamically.
 * `evaluation_fields()` returns the fields `prepare` sets: `adapter`,
   `modality`, `candidate_kind`, `backend_api_version`, `execution_mode` and
   `required_capabilities`.
@@ -113,13 +115,23 @@ The group builds the target and does not run the library itself.
   Build the cache with the same data-library version the image runs:
   offline, `datasets` 3.1.0 reads only its own prepared cache
   (`HF_DATASETS_CACHE`), not a hub snapshot.
-* `execution: "local"` runs the adapter in the controller's process. It is
-  meant for tests and for a host that has the library installed.
-* **Endpoint scoring is not built.** It would use lm-eval's
-  `local-completions` model against a served candidate
-  (`candidate_kind: "endpoint"`). That needs a serving lease beside the
-  evaluation lease and a way to hand one lease's address to another. It is left
-  for the endpoint-scored frameworks (lighteval, evalscope) to share.
+* `execution: "local"` runs the adapter in the controller's process and is
+  **strictly restricted** to host-side trusted API/endpoint scorers
+  (`evalscope`, `lighteval`, `opencompass`, `tau-bench`, `ragas`, `deepeval`,
+  plus `lm-eval` and `vlmevalkit` only when `candidate_kind == "endpoint"`).
+  Weights/code-executing frameworks (`lm-eval` weights/final_model, `lmms-eval`,
+  `vlmevalkit` weights/final_model, `inspect-ai`, `swebench`, `promptfoo`,
+  `guidellm`, `genai-perf`) enforce `execution: "compute"` with a digest-pinned
+  `image`. `api_key_env` is always refused with `execution: "compute"`.
+* **`lm-eval` endpoint scoring (`candidate_kind: "endpoint"`).** Supports
+  `local-completions`, `local-chat-completions`, `openai-completions`, and
+  `openai-chat-completions` (defaulting `model` to `"local-completions"`),
+  accepting a frozen endpoint JSON candidate (`{"model", "base_url"}` or
+  `{"endpoint": {"model", "base_url"}}`) or static `model_args` (`candidate=None`).
+  `base_url` is validated for `http://`/`https://` without embedded credentials,
+  and `api_key_env` injects `OPENAI_API_KEY` into the subprocess environment at
+  `score()` time only (never recorded in targets, receipts, or logs, and redacted
+  from stderr/exceptions).
 
 **Fix this needed.** Before this change, only the workspace-evaluation setup
 gave sessions a Host `EvaluationRuntimeContext`. The configured setup gave its
@@ -164,19 +176,35 @@ journal. No Agent and no driver are involved. See
 `examples/run_configs/lm_eval_group_score.json` and the generic
 `examples/task_packages/framework_task_group`.
 
-## 6. The next framework
+## 6. All 14 framework groups (`FrameworkGroupSpec`)
+
+All 14 adapted frameworks are registered under `multivac_rsi.task_evaluations`
+(via `lm_eval_group.py` and `framework_groups.py`):
+
+| Group (`<lib>:<member>`) | Adapter | Modalities | Candidate kinds | Default exec | Member binding |
+| --- | --- | --- | --- | --- | --- |
+| `lm-eval` | `lm_eval_harness` | `llm` | `final_model`, `weights`, `endpoint` | `compute` (`local` for keyed endpoint) | `suite` |
+| `lmms-eval` | `lmms_eval` | `vlm`, `llm` | `final_model`, `weights` | `compute` | `suite` |
+| `evalscope` | `evalscope` | `llm`, `vlm` | `endpoint`, `weights`, `final_model`, `code` | `local` | `datasets` |
+| `lighteval` | `lighteval` | `llm` | `endpoint`, `weights`, `final_model`, `code` | `local` | `tasks` |
+| `opencompass` | `opencompass` | `llm` | `endpoint`, `weights`, `final_model`, `code` | `local` | `dataset_abbr` (single) |
+| `inspect-ai` | `inspect_ai` | `llm`, `vlm`, `agent` | `code` | `compute` | `suite` |
+| `vlmevalkit` | `vlmevalkit` | `vlm` | `endpoint`, `weights`, `final_model`, `code` | `local` (endpoint) / `compute` | `datasets` |
+| `swebench` | `swebench` | `agent` | `code` | `compute` | `dataset` (single) |
+| `tau-bench` | `tau_bench` | `agent` | `code`, `final_model`, `endpoint` | `local` | `environment` (single) |
+| `ragas` | `ragas` | `llm`, `agent` | `code` | `local` | `metric` (single) |
+| `deepeval` | `deepeval` | `llm`, `agent` | `code` | `local` | `metric` (single) |
+| `promptfoo` | `promptfoo` | `llm`, `agent` | `code` | `compute` | `suite` |
+| `guidellm` | `guidellm` | `llm` | `code` | `compute` | `profile.kind` (single) |
+| `genai-perf` | `genai_perf` | `llm` | `code` | `compute` | `endpoint_type` (single) |
 
 A new group subclasses `multivac_rsi_evals_frameworks.framework_group.FrameworkTaskGroup`
-(or ships its own distribution that does) and supplies four things:
-
-* `adapter` and `group`;
-* `capabilities()`;
-* `runtime()`, which maps options to the adapter's `evaluator_runtime`;
-* `check_runtime()`.
-
-It also adds a listing snippet and one entry-point line in its distribution's
-`pyproject.toml`. The task, image, lease, index, fingerprint and score-only
-handling are shared.
+and declares a frozen `FrameworkGroupSpec` specifying its `group`, `adapter`,
+modalities, candidate kinds, execution isolation (`allow_local_execution` /
+`local_candidate_kinds`), `native_key` (with `"runtime"` alias), `member_pattern`
+(rejecting `..`, leading `/` or `|`, whitespace, quotes, and shell metacharacters),
+`member_binding`, and optional `fingerprint_fn` (auto-computing `protocol_fingerprint`
+when omitted and validating fail-closed when supplied).
 
 ## 7. Evaluation plugins are distributions
 
@@ -187,7 +215,7 @@ distribution, and this repository carries them as source:
 
 | Distribution (`plugins/<dist>/`) | Package | Registers |
 | --- | --- | --- |
-| `multivac-rsi-evals-frameworks` | `multivac_rsi_evals_frameworks` | `lm-eval`; 14 evaluation adapters (`lm_eval_harness`, `inspect_ai`, ... ) in `multivac_rsi.evaluation_adapters` |
+| `multivac-rsi-evals-frameworks` | `multivac_rsi_evals_frameworks` | All 14 framework groups (`lm-eval`, `lmms-eval`, `evalscope`, `lighteval`, `opencompass`, `inspect-ai`, `vlmevalkit`, `swebench`, `tau-bench`, `ragas`, `deepeval`, `promptfoo`, `guidellm`, `genai-perf`); 14 evaluation adapters in `multivac_rsi.evaluation_adapters` |
 | `multivac-rsi-evals-rsibench` | `multivac_rsi_evals_rsibench` | `rsibench-gpqa-weights`, `rsibench-gpqa-harness` |
 | `multivac-rsi-evals-posttrain` | `multivac_rsi_evals_posttrain` | `posttrain-aime-official` |
 | `multivac-rsi-evals-harbor` | `multivac_rsi_evals_harbor` | `harbor-weights`, `harbor-harness` |

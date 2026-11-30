@@ -92,6 +92,20 @@ class HarborWeightsEvaluation:
     identity: the proxy's code, codec and parameters are, and none of them change with where it runs.
     """
 
+    @classmethod
+    def evaluation_shape(cls):
+        return ('harbor', ('llm',), ('weights',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'harbor', 'harbor', 'agent environment evaluation: task execution, trajectories, acceptance',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:harbor-weights',
+            notes='runs the AIME26 weights task; the agent loop and its proxy run on the control host',
+        )
+
+
     #: A run started from a run node adopts the node's measured baseline
     #: (multivac_rsi.run_nodes). Set per instance: a baseline belongs to one split, so
     #: an evaluation with several datasets cannot say which one an adopted

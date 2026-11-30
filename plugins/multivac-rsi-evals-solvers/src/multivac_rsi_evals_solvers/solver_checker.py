@@ -271,6 +271,20 @@ def _argv(raw, label):
 class SolverCheckerEvaluation:
     """Fixed checker evaluation of an editable solver directory in offline leases."""
 
+    @classmethod
+    def evaluation_shape(cls):
+        return ('solver_checker', ('llm',), ('solver_program',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'solver_checker', 'multivac_rsi', 'run a submitted solver program and check its certificate',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:solver-checker',
+            notes='fifteen packages share it: the ten Few Shots probes and the five challenge tasks',
+        )
+
+
     def __init__(self, *, evaluator_compute, image, source, splits, solver, checker, metric, reference_id,
                  instances_dir="instances", checker_dir="checker", references="references.json",
                  feedback_split="validation", final_split="test", agent_split="dev", suite="solver task",

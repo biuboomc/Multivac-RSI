@@ -23,6 +23,20 @@ def _read_instruction(upstream):
 
 
 class Ai4aiDpoEvaluation:
+
+    @classmethod
+    def evaluation_shape(cls):
+        return ('ai4ai_formal', ('llm',), ('source_patch',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'ai4ai_formal', 'multivac_rsi', 'score a source patch against the formal hidden split',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:ai4ai-dpo-formal',
+            notes="retrains from the Agent's source patch and measures IFEval strict accuracy on the sealed 413-row projection (ifeval_strict_accuracy_hidden413, maximize). Run px5-ai4ai-20261015-0057b completed the fixed Formal protocol with a fresh retrain of both sides: baseline 0.3801452784503632 (157 of 413, checkpoint-386 taken as the best of two validated checkpoints), selected candidate 0.39709443099273606. That gain of 0.0169 is smaller than the baseline's own 0.0239 stderr, which the receipt labels binomial_descriptive_not_seed_or_paired_uncertainty, and it is one seed, so the adapter is demonstrated and the improvement is not. 413 rows (proxy 128, held out 285), greedy, max_new_tokens=1280, offline, one H200, 3258s. Receipts name the score backend ai4ai_dpo_replay rather than this row: that is the layer below, and this entry is the task-evaluation adapter above it",
+        )
+
     supports_resume = True
     final_on_held_out = True  # final() retrains the selection and scores it on the formal split
 

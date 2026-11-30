@@ -317,6 +317,20 @@ CONFIGURED_CHILD_LIMITS = _configured_child_limits()
 
 
 class LayerEvaluation:
+
+    @classmethod
+    def evaluation_shape(cls):
+        return ('layer', ('llm',), ('layer_harness',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'layer', 'multivac_rsi', "evaluate the layer below as this layer's candidate",
+            status='implemented', entrypoint='multivac_rsi.task_evaluations.layer:LayerEvaluation',
+            notes='a multi-layer run is a run config whose evaluation is this plugin',
+        )
+
     is_layer = True
     #: Finalization reports the stack's outcome; this layer selects no candidate.
     selection_free = True

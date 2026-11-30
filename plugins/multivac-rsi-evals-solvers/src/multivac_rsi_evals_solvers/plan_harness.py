@@ -81,6 +81,20 @@ def _relative(value, label):
 class PlanHarnessEvaluation(SolverCheckerEvaluation):
     """Harness candidates measured by sessions whose JSON plans the task checker scores."""
 
+    @classmethod
+    def evaluation_shape(cls):
+        return ('checked_plan_harness', ('llm',), ('agent_harness',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'checked_plan_harness', 'multivac_rsi', 'score an Agent harness by sessions whose JSON plans a task checker scores',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:checked-plan-harness',
+            notes="the solver-checker source, splits and checker with the plan in the solver's place; one fresh DSH session per instance under the candidate harness, driven by the run's own Driver; images only as session_inline observation channels; no launch yet",
+        )
+
+
     supports_resume = False
 
     def __init__(self, *, evaluator_compute, image, source, splits, checker, metric, reference_id, session_brief,

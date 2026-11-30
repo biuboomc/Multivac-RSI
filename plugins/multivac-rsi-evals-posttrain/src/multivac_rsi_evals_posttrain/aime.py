@@ -32,6 +32,20 @@ class AimeOfficialEvaluation:
     the prepared dataset by revision and row digest.
     """
 
+    @classmethod
+    def evaluation_shape(cls):
+        return ('posttrain_aime2025', ('llm',), ('final_model',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'posttrain_aime2025', 'multivac_rsi', 'hand a final model to the upstream AIME2025 official runner',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:posttrain-aime-official',
+            notes='the catalog pointed at score_backends.posttrain_aime, which does not exist. 675 lines over seven in-tree files; belongs in the task package',
+        )
+
+
     def __init__(self, *, evaluator_compute, image, reference_id, evaluate_sha256, template_sha256,
                  dataset_revision, dataset_rows_sha256, upstream="upstream", model="model", cache="cache",
                  cache_receipt="cache_receipt", fixed_starting_model=True,

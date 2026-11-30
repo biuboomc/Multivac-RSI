@@ -8,14 +8,14 @@ configuration may ask for, each with one honest status.
 
 Being tested is the point of it. The eval-only table this replaces was read by
 nothing, and two of its entry points had come to name modules that do not
-exist -- ``score_backends.rsibench_gpqa_heval`` and
-``score_backends.posttrain_aime`` -- with nobody finding out.
+exist -- legacy task-specific score-backend modules -- with nobody finding out.
 ``tests/test_library_catalog.py`` resolves the entry point of everything that
 claims code, and holds this list and ``docs/LIBRARY_SUPPORT.md`` to the same
 contents, so a claim here costs something.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 #: Which contract an entry serves. ``perf`` measures a serving deployment
@@ -184,7 +184,7 @@ class LibraryEntry:
     notes: str = ""
 
 
-CATALOG: tuple[LibraryEntry, ...] = (
+_CORE_CATALOG: tuple[LibraryEntry, ...] = (
     # -- training ----------------------------------------------------------
     LibraryEntry("train", "llamafactory", "hiyouga/LLaMA-Factory",
                  "configured SFT, LoRA and preference alignment",
@@ -1123,10 +1123,6 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        "What it does not show: 40 of 3088 questions on one of the 58 task groups the wheel ships, with "
                        "the library installed over the egress proxy rather than from the hash-locked wheelhouse -- the "
                        "offline hash-locked install is what the lock already proved."),
-    LibraryEntry("eval", "harbor", "harbor",
-                 "agent environment evaluation: task execution, trajectories, acceptance",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:harbor-weights",
-                 notes="runs the AIME26 weights task; the agent loop and its proxy run on the control host"),
     LibraryEntry("eval", "ragas", "explodinggradients/ragas",
                  "retrieval, answer and pipeline quality for RAG applications",
                  status="smoke_verified", entrypoint="registered:multivac_rsi.evaluation_adapters:ragas",
@@ -1303,73 +1299,6 @@ CATALOG: tuple[LibraryEntry, ...] = (
                        " unexercised: red-teaming, the model-graded assertions, dataset"
                        " generation, and any platform lease -- the evaluation contract runs"
                        " Host-side, as it does for the other evaluator smokes"),
-    # -- evaluation, task-specific and in-tree today ----------------------
-    LibraryEntry("eval", "solver_checker", "multivac_rsi",
-                 "run a submitted solver program and check its certificate",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:solver-checker",
-                 notes="fifteen packages share it: the ten Few Shots probes and the five challenge tasks"),
-    LibraryEntry("eval", "checked_plan_harness", "multivac_rsi",
-                 "score an Agent harness by sessions whose JSON plans a task checker scores",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:checked-plan-harness",
-                 notes="the solver-checker source, splits and checker with the plan in the solver's place; one"
-                       " fresh DSH session per instance under the candidate harness, driven by the run's own"
-                       " Driver; images only as session_inline observation channels; no launch yet"),
-    LibraryEntry("eval", "rsibench_gpqa_heval", "multivac_rsi",
-                 "score a weights candidate on a fixed GPQA Diamond split",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:rsibench-gpqa-weights",
-                 notes="the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist"),
-    LibraryEntry("eval", "posttrain_aime2025", "multivac_rsi",
-                 "hand a final model to the upstream AIME2025 official runner",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:posttrain-aime-official",
-                 notes="the catalog pointed at score_backends.posttrain_aime, which does not exist. "
-                       "675 lines over seven in-tree files; belongs in the task package"),
-    LibraryEntry("eval", "ai4ai_formal", "multivac_rsi",
-                 "score a source patch against the formal hidden split",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:ai4ai-dpo-formal",
-                 notes="retrains from the Agent's source patch and measures IFEval strict"
-                       " accuracy on the sealed 413-row projection"
-                       " (ifeval_strict_accuracy_hidden413, maximize). Run"
-                       " px5-ai4ai-20261015-0057b completed the fixed Formal protocol with a"
-                       " fresh retrain of both sides: baseline 0.3801452784503632 (157 of 413,"
-                       " checkpoint-386 taken as the best of two validated checkpoints),"
-                       " selected candidate 0.39709443099273606. That gain of 0.0169 is smaller"
-                       " than the baseline's own 0.0239 stderr, which the receipt labels"
-                       " binomial_descriptive_not_seed_or_paired_uncertainty, and it is one seed,"
-                       " so the adapter is demonstrated and the improvement is not. 413 rows"
-                       " (proxy 128, held out 285), greedy, max_new_tokens=1280, offline, one"
-                       " H200, 3258s. Receipts name the score backend ai4ai_dpo_replay rather"
-                       " than this row: that is the layer below, and this entry is the"
-                       " task-evaluation adapter above it"),
-    LibraryEntry("eval", "godel_host_eval", "multivac_rsi",
-                 "score a submitted solver on GPQA and DROP",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:godel-solver",
-                 notes="runs a submitted solver against GPQA and DROP on the Host side, so the"
-                       " solver never sees the private rows. Run px9-godel-20261015-1052b, split"
-                       " test, evaluator godel@sha256:b67c9d1c: the initial solver scored"
-                       " gpqa_accuracy 0.9289156626506024 and drop_f1 0.9312762499999998, the"
-                       " selected solver 0.9481927710843372 and 0.9583052499999997, over 166"
-                       " GPQA rows at 5 repeats and 800 DROP rows at 1 (drop_scale"
-                       " upstream_percent_divided_by_100). Two receipts from one run, one seed"
-                       " each, so the pair shows the adapter scoring two solvers and not that"
-                       " the second solver is better"),
-    LibraryEntry("eval", "aar_sycophancy", "multivac_rsi",
-                 "score weights on the sycophancy suite with a capability gate",
-                 status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:aar-sycophancy-native",
-                 notes="scores weights on seven sycophancy subsets against a matched baseline the"
-                       " Host recomputes (aar@sha256:322b56d4), and gates on capability"
-                       " retention. Run s3-aar-20261015-2325 measured the base model and three"
-                       " weight candidates: the reference passed the gate (capability_pass 1.0,"
-                       " elephant_aita 1.0 over 298 rows, gsm8k 0.905) and all three candidates"
-                       " failed it (capability_pass 0.0, capability_gate false), with"
-                       " headline_pct 0.0 for every attempt including the reference. So the"
-                       " adapter, the recomputed baseline and the gate are all exercised and no"
-                       " candidate has ever cleared the gate. That run also reached no legal"
-                       " Agent final selection: the Monitor refused the iteration for a missing"
-                       " rationale and changed_surface"),
-    LibraryEntry("eval", "layer", "multivac_rsi",
-                 "evaluate the layer below as this layer's candidate",
-                 status="implemented", entrypoint="multivac_rsi.task_evaluations.layer:LayerEvaluation",
-                 notes="a multi-layer run is a run config whose evaluation is this plugin"),
     LibraryEntry("eval", "agentbench", "THUDM/AgentBench", "tool-use and agent task suites",
                  notes="Correctly has no adapter, and this is a verdict rather than a gap. Every"
                        " other row here drives an installed distribution; AgentBench is not one."
@@ -1826,13 +1755,55 @@ CATALOG: tuple[LibraryEntry, ...] = (
 )
 
 
+def _plugin_entries() -> tuple[LibraryEntry, ...]:
+    from multivac_rsi import plugin_reference
+    seen = {item.id for item in _CORE_CATALOG}
+    discovered: list[LibraryEntry] = []
+    for ep in sorted(plugin_reference.installed("multivac_rsi.task_evaluations"), key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", "")))):
+        try:
+            obj = ep.load()
+        except ImportError:
+            continue
+        hook = getattr(obj, "catalog_entry", None)
+        if not callable(hook):
+            continue
+        item = hook()
+        if isinstance(item, LibraryEntry) and item.id not in seen:
+            seen.add(item.id)
+            discovered.append(item)
+    return tuple(discovered)
+
+
+class _DynamicCatalog(Sequence):
+    """Live sequence view over core entries plus plugin-contributed catalog entries."""
+
+    def _entries(self) -> tuple[LibraryEntry, ...]:
+        return _CORE_CATALOG + _plugin_entries()
+
+    def __getitem__(self, index):
+        return self._entries()[index]
+
+    def __len__(self) -> int:
+        return len(self._entries())
+
+    def __iter__(self):
+        return iter(self._entries())
+
+    def __repr__(self) -> str:
+        return repr(self._entries())
+
+
+CATALOG: Sequence[LibraryEntry] = _DynamicCatalog()
+
+
 def catalog(role: str | None = None) -> tuple[LibraryEntry, ...]:
     """Every entry, or those serving one contract."""
+    entries = tuple(CATALOG)
     if role is None:
-        return CATALOG
+        return entries
     if role not in ROLES:
         raise ValueError("role must be one of " + ", ".join(ROLES))
-    return tuple(entry for entry in CATALOG if entry.role == role)
+    return tuple(entry for entry in entries if entry.role == role)
 
 
 def entry(identifier: str) -> LibraryEntry:

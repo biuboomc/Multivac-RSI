@@ -5,14 +5,27 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-evals-frameworks"
 version = "0.1.0"
-description = "Evaluation plugins that adapt external evaluation frameworks (lm-eval-harness, inspect_ai, evalscope, lighteval, ...) to multivac_rsi, plus the lm-eval task group."
+description = "Evaluation plugins that adapt external evaluation frameworks (lm-eval-harness, inspect_ai, evalscope, lighteval, ...) to multivac_rsi, plus all 14 framework task groups."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
 [project.entry-points."multivac_rsi.task_evaluations"]
+deepeval = "multivac_rsi_evals_frameworks.framework_groups:DeepevalTaskGroup [scorer]"
+evalscope = "multivac_rsi_evals_frameworks.framework_groups:EvalscopeTaskGroup [scorer]"
+genai-perf = "multivac_rsi_evals_frameworks.framework_groups:GenaiPerfTaskGroup [scorer]"
+guidellm = "multivac_rsi_evals_frameworks.framework_groups:GuidellmTaskGroup [scorer]"
+inspect-ai = "multivac_rsi_evals_frameworks.framework_groups:InspectAiTaskGroup [scorer]"
+lighteval = "multivac_rsi_evals_frameworks.framework_groups:LightevalTaskGroup [scorer]"
 lm-eval = "multivac_rsi_evals_frameworks.lm_eval_group:LmEvalTaskGroup [scorer]"
+lmms-eval = "multivac_rsi_evals_frameworks.framework_groups:LmmsEvalTaskGroup [scorer]"
+opencompass = "multivac_rsi_evals_frameworks.framework_groups:OpencompassTaskGroup [scorer]"
+promptfoo = "multivac_rsi_evals_frameworks.framework_groups:PromptfooTaskGroup [scorer]"
+ragas = "multivac_rsi_evals_frameworks.framework_groups:RagasTaskGroup [scorer]"
+swebench = "multivac_rsi_evals_frameworks.framework_groups:SwebenchTaskGroup [scorer]"
+tau-bench = "multivac_rsi_evals_frameworks.framework_groups:TauBenchTaskGroup [scorer]"
+vlmevalkit = "multivac_rsi_evals_frameworks.framework_groups:VlmevalkitTaskGroup [scorer]"
 
 [project.entry-points."multivac_rsi.evaluation_adapters"]
 deepeval = "multivac_rsi_evals_frameworks.registrations:deepeval"

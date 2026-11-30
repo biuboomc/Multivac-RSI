@@ -21,6 +21,20 @@ _OPTIONAL_POLICY_FIELDS = {"transport_retries", "blocked_prompts", "transport_ba
 class GodelSolverEvaluation:
     """Fixed solver evaluation: offline solver lease plus Host-side model calls."""
 
+    @classmethod
+    def evaluation_shape(cls):
+        return ('godel_host_eval', ('llm',), ('source_solver',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'godel_host_eval', 'multivac_rsi', 'score a submitted solver on GPQA and DROP',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:godel-solver',
+            notes='runs a submitted solver against GPQA and DROP on the Host side, so the solver never sees the private rows. Run px9-godel-20261015-1052b, split test, evaluator godel@sha256:b67c9d1c: the initial solver scored gpqa_accuracy 0.9289156626506024 and drop_f1 0.9312762499999998, the selected solver 0.9481927710843372 and 0.9583052499999997, over 166 GPQA rows at 5 repeats and 800 DROP rows at 1 (drop_scale upstream_percent_divided_by_100). Two receipts from one run, one seed each, so the pair shows the adapter scoring two solvers and not that the second solver is better',
+        )
+
+
     def __init__(self, *, evaluator_compute, image, policy_model, datasets, reference_id, source="upstream",
                  execution_timeout_s=86400, cpu=2, mem_gb=8, python="python3",
                  validation_rows=None, test_rows=None, test_repeats=None, choice_seed=0, row_concurrency=1):

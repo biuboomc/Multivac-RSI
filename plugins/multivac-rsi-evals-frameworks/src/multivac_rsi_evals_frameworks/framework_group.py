@@ -7,25 +7,101 @@ distribution; adapting it once makes every task it knows selectable by name:
 ``"lm-eval:<task>"`` (``multivac_rsi.task_evaluation.resolve_task_evaluation``).
 
 This module is what every such group shares. A framework's group subclasses
-:class:`FrameworkTaskGroup` and supplies only what is the framework's: its
-evaluation adapter's name and capabilities, how its native options become that
-adapter's ``evaluator_runtime``, and how its own task registry is listed. No
-task name is written here or in a subclass -- the configuration names tasks and
-the framework accepts or refuses them (docs/EVALUATION_PLUGIN_GROUPS.md).
+:class:`FrameworkTaskGroup` and declares a :class:`FrameworkGroupSpec` for its
+evaluation adapter, modality/candidate-kind/execution constraints, member binding,
+native options key, and optional protocol fingerprint function. No task name is
+written here or in a subclass -- the configuration names tasks and the
+framework accepts or refuses them (docs/EVALUATION_PLUGIN_GROUPS.md).
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
+import inspect
 import json
-import re
 from pathlib import Path
-from typing import Mapping
+import re
+from typing import Callable, Mapping
 
-#: A task name as a framework spells one; whether it exists is the framework's call.
-_TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}")
+from multivac_rsi.evaluation_backend import EvaluationCapabilities
+
+#: Default task/member name pattern; frameworks like lighteval/swebench extend safely.
+_DEFAULT_MEMBER_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}"
 _DIGEST = re.compile(r"@sha256:[a-f0-9]{64}$")
 _LEASE_FIELDS = {"gpu", "gpu_mem_gb", "cpu", "mem_gb", "disk_gb", "timeout_s", "label"}
 _TERMINAL = {"completed", "failed", "cancelled"}
+_SHELL_META = frozenset(";&$`\n\r\0'\"()<>\\!*?")
+_SHARED_INIT_PARAMS = (
+    "tasks", "image", "metrics", "python", "runtime", "version", "env", "lease",
+    "ready_timeout_s", "execution", "task_index", "score_only", "baseline_reference",
+    "candidate_kind", "modality", "timeout_s", "split", "assets",
+)
+_SHARED_DEFAULTS = {
+    "tasks": None,
+    "image": None,
+    "metrics": None,
+    "python": "/usr/bin/python3",
+    "runtime": None,
+    "version": None,
+    "env": None,
+    "lease": None,
+    "ready_timeout_s": 3600,
+    "execution": None,
+    "task_index": None,
+    "score_only": False,
+    "baseline_reference": None,
+    "candidate_kind": None,
+    "modality": None,
+    "timeout_s": 7200,
+    "split": None,
+    "assets": None,
+}
+
+
+@dataclass(frozen=True)
+class FrameworkGroupSpec:
+    """Declarative specification of one framework's task group."""
+
+    group: str
+    adapter: str
+    default_modality: str = "llm"
+    allowed_modalities: frozenset[str] = frozenset({"llm"})
+    default_candidate_kind: str = "final_model"
+    allowed_candidate_kinds: frozenset[str] = frozenset({"final_model", "weights"})
+    default_execution: str = "compute"
+    allow_local_execution: bool = False
+    local_candidate_kinds: frozenset[str] = frozenset()
+    native_key: str = "runtime"
+    single_member: bool = False
+    member_pattern: str = _DEFAULT_MEMBER_PATTERN
+    member_binding: str = "suite"
+    fingerprint_fn: Callable[[Mapping[str, object]], str] | None = None
+    group_managed_fields: frozenset[str] = frozenset(
+        {"fingerprint", "image", "python", "timeout_s", "env", "command", "version"}
+    )
+    include_image: bool = False
+    include_python: bool = True
+
+
+def _validate_member(member: object, *, label: str, pattern: str) -> str:
+    if not isinstance(member, str) or not member:
+        raise ValueError(label + " task names must be distinct framework task identifiers")
+    if ".." in member or member[0] in ("/", "|"):
+        raise ValueError(label + " task names cannot contain disallowed path or prefix characters: " + repr(member))
+    if any(ch.isspace() or ch in _SHELL_META for ch in member):
+        raise ValueError(label + " task names cannot contain disallowed whitespace or shell characters: " + repr(member))
+    if not re.fullmatch(pattern, member):
+        raise ValueError(label + " task names must be distinct framework task identifiers")
+    return member
+
+
+def _signature_for_spec(spec: FrameworkGroupSpec) -> inspect.Signature:
+    params = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    for name in _SHARED_INIT_PARAMS:
+        params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=_SHARED_DEFAULTS[name]))
+    if spec.native_key and spec.native_key != "runtime":
+        params.append(inspect.Parameter(spec.native_key, inspect.Parameter.KEYWORD_ONLY, default=None))
+    return inspect.Signature(params)
 
 
 class FrameworkTaskGroup:
@@ -40,27 +116,152 @@ class FrameworkTaskGroup:
 
     #: The option the ``GROUP:MEMBER`` shorthand fills.
     member_option = "tasks"
-    #: Subclasses: the evaluation adapter in ``default_evaluation_registry``.
+    spec = FrameworkGroupSpec(group="", adapter="")
     adapter = ""
-    #: Subclasses: the name the group is selected by, for messages and fingerprints.
     group = ""
     modality = "llm"
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        spec = getattr(cls, "spec", None)
+        if isinstance(spec, FrameworkGroupSpec) and spec.group:
+            cls.group = spec.group
+            cls.adapter = spec.adapter
+            cls.modality = spec.default_modality
+            cls.__signature__ = _signature_for_spec(spec)
+
+    def __init__(self, **kwargs):
+        spec = self.spec
+        allowed = set(_SHARED_INIT_PARAMS)
+        if spec.native_key:
+            allowed.add(spec.native_key)
+        unexpected = sorted(set(kwargs) - allowed)
+        if unexpected:
+            raise TypeError(f"{type(self).__name__}() got an unexpected keyword argument {unexpected[0]!r}")
+        merged = {**_SHARED_DEFAULTS, **kwargs}
+        runtime_arg = merged.get("runtime")
+        native_arg = merged.get(spec.native_key) if spec.native_key != "runtime" else None
+        if native_arg is not None and runtime_arg is not None:
+            raise ValueError(f"{spec.group} options set either {spec.native_key} or runtime, not both")
+        raw_native = native_arg if native_arg is not None else runtime_arg
+        if raw_native is not None and not isinstance(raw_native, Mapping):
+            raise ValueError(f"{spec.group} {spec.native_key} options must be a mapping")
+        native = dict(raw_native or {})
+        version = merged.get("version")
+        if version is not None and (not isinstance(version, str) or not version.strip()):
+            raise ValueError(f"{spec.group} version must be an explicit version string")
+        self.version = version
+        self._configure(
+            tasks=merged["tasks"],
+            image=merged["image"],
+            metrics=merged["metrics"],
+            python=merged["python"],
+            env=merged["env"] or {},
+            lease=merged["lease"],
+            ready_timeout_s=merged["ready_timeout_s"],
+            execution=merged["execution"],
+            task_index=merged["task_index"],
+            score_only=merged["score_only"],
+            baseline_reference=merged["baseline_reference"],
+            candidate_kind=merged["candidate_kind"],
+            modality=merged["modality"],
+            timeout_s=merged["timeout_s"],
+            split=merged["split"],
+            native=native,
+            assets=merged["assets"],
+        )
+
+    @classmethod
+    def evaluation_shape(cls):
+        return (cls.spec.adapter, cls.spec.allowed_modalities, cls.spec.allowed_candidate_kinds)
+
+    def _default_execution(self, *, candidate_kind: str, native: Mapping[str, object]) -> str:
+        return self.spec.default_execution
+
+    def _prepare_native(self, *, candidate_kind: str, execution: str, native: dict[str, object],
+                        lease: dict[str, object]) -> None:
+        return None
+
     def _configure(self, *, tasks, image, metrics, python, env, lease, ready_timeout_s, execution,
-                   task_index, score_only, candidate_kind, timeout_s, split, native, baseline_reference,
-                   assets=None):
+                   task_index, score_only, candidate_kind, modality, timeout_s, split, native,
+                   baseline_reference, assets=None):
+        spec = self.spec
         label = self.group + " evaluation"
         if isinstance(tasks, str):
             tasks = [tasks]
         if not isinstance(tasks, (list, tuple)) or not tasks:
             raise ValueError(label + " needs at least one task in options.tasks (or " + self.group + ":TASK)")
-        if any(not isinstance(task, str) or not _TASK.fullmatch(task) for task in tasks) \
-                or len(set(tasks)) != len(tasks):
+        validated_tasks = [_validate_member(task, label=label, pattern=spec.member_pattern) for task in tasks]
+        if len(set(validated_tasks)) != len(validated_tasks):
             raise ValueError(label + " task names must be distinct framework task identifiers")
-        self.tasks = tuple(tasks)
-        if not isinstance(image, str) or not _DIGEST.search(image.strip()):
-            raise ValueError(label + " image must be digest-pinned (@sha256:<64 hex>)")
-        self.image = image.strip()
+        if spec.single_member and len(validated_tasks) != 1:
+            raise ValueError(label + f" accepts a single member in tasks (got {len(validated_tasks)})")
+        self.tasks = tuple(validated_tasks)
+
+        selected_modality = spec.default_modality if modality is None else str(modality).strip().lower()
+        if selected_modality not in spec.allowed_modalities:
+            raise ValueError(label + " unsupported modality " + repr(selected_modality))
+        self.modality = selected_modality
+
+        selected_kind = spec.default_candidate_kind if candidate_kind is None else str(candidate_kind)
+        if selected_kind not in spec.allowed_candidate_kinds:
+            raise ValueError(label + " unsupported candidate_kind " + repr(selected_kind))
+        self.candidate_kind = selected_kind
+
+        native_dict = dict(native or {})
+        clash = sorted(set(native_dict) & set(spec.group_managed_fields))
+        if clash:
+            raise ValueError(self.group + " options set " + ", ".join(clash) + " at the group level, not under " + spec.native_key)
+        if spec.member_binding == "profile.kind" and isinstance(native_dict.get("profile"), Mapping) and "kind" in native_dict["profile"]:
+            raise ValueError(f"{self.group} sets profile.kind from tasks, not under {spec.native_key}.profile")
+
+        lease = dict(lease or {})
+        if set(lease) - _LEASE_FIELDS:
+            raise ValueError(label + " lease takes only " + ", ".join(sorted(_LEASE_FIELDS)))
+        lease.setdefault("timeout_s", timeout_s + 1800 if type(timeout_s) is int else 9000)
+
+        if execution is None:
+            execution = self._default_execution(candidate_kind=selected_kind, native=native_dict)
+        if execution not in ("compute", "local"):
+            raise ValueError(label + " execution must be compute (one heval lease) or local")
+
+        self._prepare_native(candidate_kind=selected_kind, execution=execution, native=native_dict, lease=lease)
+
+        if type(timeout_s) is not int or timeout_s <= 0:
+            raise ValueError(label + " timeout_s must be a positive integer")
+        self.timeout_s = timeout_s
+        if type(lease["timeout_s"]) is not int or lease["timeout_s"] < timeout_s:
+            raise ValueError(label + " lease timeout_s cannot be shorter than the scorer's timeout_s")
+        self.lease = lease
+
+        # Data the framework reads in the lease (checked before local execution allowance so asset
+        # transport rules produce their direct error message).
+        assets = dict(assets or {})
+        if assets and execution != "compute":
+            raise ValueError(label + " assets travel into a lease; they need execution compute")
+        if any(not isinstance(spec_item, Mapping) or set(spec_item) != {"source", "sha256"} for spec_item in assets.values()):
+            raise ValueError(label + " assets map names to {source, sha256}")
+        self.assets = {str(name): dict(spec_item) for name, spec_item in assets.items()}
+
+        local_allowed = spec.allow_local_execution or (selected_kind in spec.local_candidate_kinds)
+        if execution == "local" and not local_allowed:
+            raise ValueError(label + f" does not allow execution='local' for candidate_kind={selected_kind!r}; use execution='compute'")
+        self.execution = execution
+
+        if execution == "compute" and native_dict.get("api_key_env") is not None:
+            raise ValueError(label + " api_key_env cannot be used with execution='compute' (isolated compute leases do not forward host secrets)")
+
+        if execution == "compute":
+            if not isinstance(image, str) or not _DIGEST.search(image.strip()):
+                raise ValueError(label + " image must be digest-pinned (@sha256:<64 hex>)")
+            self.image = image.strip()
+        elif image is not None:
+            if not isinstance(image, str) or not _DIGEST.search(image.strip()):
+                raise ValueError(label + " image must be digest-pinned (@sha256:<64 hex>)")
+            self.image = image.strip()
+        else:
+            self.image = None
+
         if metrics is not None and (not isinstance(metrics, (list, tuple)) or not metrics or any(
                 not (isinstance(m, str) and m) and not (isinstance(m, Mapping) and isinstance(m.get("id"), str)
                                                          and m["id"]) for m in metrics)):
@@ -74,31 +275,9 @@ class FrameworkTaskGroup:
                                                for k, v in env.items()):
             raise ValueError(label + " env must map names to strings")
         self.env = dict(env)
-        if type(timeout_s) is not int or timeout_s <= 0:
-            raise ValueError(label + " timeout_s must be a positive integer")
-        self.timeout_s = timeout_s
-        if execution not in ("compute", "local"):
-            raise ValueError(label + " execution must be compute (one heval lease) or local")
-        self.execution = execution
-        lease = dict(lease or {})
-        if set(lease) - _LEASE_FIELDS:
-            raise ValueError(label + " lease takes only " + ", ".join(sorted(_LEASE_FIELDS)))
-        lease.setdefault("timeout_s", timeout_s + 1800)
-        if type(lease["timeout_s"]) is not int or lease["timeout_s"] < timeout_s:
-            raise ValueError(label + " lease timeout_s cannot be shorter than the scorer's timeout_s")
-        self.lease = lease
         if type(ready_timeout_s) is not int or ready_timeout_s <= 0:
             raise ValueError(label + " ready_timeout_s must be a positive integer")
         self.ready_timeout_s = ready_timeout_s
-        # Data the framework reads in the lease (an offline dataset cache, say):
-        # a leased unit mounts only its own run directory, so it travels with
-        # the candidate, digest-pinned, and ``{asset:NAME}`` in env names it.
-        assets = dict(assets or {})
-        if assets and execution != "compute":
-            raise ValueError(label + " assets travel into a lease; they need execution compute")
-        if any(not isinstance(spec, Mapping) or set(spec) != {"source", "sha256"} for spec in assets.values()):
-            raise ValueError(label + " assets map names to {source, sha256}")
-        self.assets = {str(name): dict(spec) for name, spec in assets.items()}
         if task_index is not None and (not isinstance(task_index, Mapping) or set(task_index) != {"path", "sha256"}
                                        or not re.fullmatch(r"[a-f0-9]{64}", str(task_index["sha256"]))):
             raise ValueError(label + " task_index is {path, sha256} of the framework's own task listing")
@@ -111,15 +290,11 @@ class FrameworkTaskGroup:
             raise ValueError(label + " score_only scores the run's baseline reference; name it in "
                              "baseline_reference (one of task_setup.options.references)")
         self.baseline_reference = baseline_reference
-        self.candidate_kind = str(candidate_kind)
         self.split = split
-        self.native = dict(native or {})
+        self._explicit_fingerprint = native_dict.pop("fingerprint", None) if spec.fingerprint_fn is not None else None
+        self.native = native_dict
         self.references: list[str] = []
         self.scored: dict = {}
-        # A score-only run has no Agent: the plugin's main path scores the
-        # bound references (``run_host``) and reports them (``final``). Only
-        # then are the two hooks present, because the configured setup reads a
-        # plugin's ``final`` as its whole final protocol.
         self.agentless = score_only
         if score_only:
             self.run_host = self._score_references
@@ -129,14 +304,94 @@ class FrameworkTaskGroup:
     # What a framework supplies ---------------------------------------------
 
     def capabilities(self):
-        raise NotImplementedError
+        return EvaluationCapabilities(
+            name=self.adapter,
+            modalities=frozenset(self.spec.allowed_modalities),
+            candidate_kinds=frozenset(self.spec.allowed_candidate_kinds),
+        )
+
+    def _bind_members(self, runtime: dict) -> None:
+        binding = self.spec.member_binding
+        if binding == "suite":
+            return
+        if binding == "datasets":
+            runtime["datasets"] = list(self.tasks)
+        elif binding == "tasks":
+            runtime["tasks"] = ",".join(self.tasks)
+        elif binding == "dataset_abbr":
+            runtime["dataset_abbr"] = self.tasks[0]
+        elif binding == "dataset":
+            if "instances_path" not in self.native:
+                runtime["dataset"] = self.tasks[0]
+        elif binding == "environment":
+            runtime["environment"] = self.tasks[0]
+        elif binding == "metric":
+            runtime["metric"] = self.tasks[0]
+        elif binding == "profile.kind":
+            profile = dict(runtime.get("profile") or {})
+            profile["kind"] = self.tasks[0]
+            runtime["profile"] = profile
+        elif binding == "endpoint_type":
+            runtime["endpoint_type"] = self.tasks[0]
+        else:
+            raise ValueError(f"unsupported member_binding {binding!r}")
+
+    def _base_runtime(self, *, fingerprint: str | None = None) -> dict:
+        rt = json.loads(json.dumps(self.native))
+        self._bind_members(rt)
+        if self.spec.include_image and self.image is not None:
+            rt["image"] = self.image
+        if self.spec.include_python:
+            rt["python"] = self.python
+        rt["timeout_s"] = self.timeout_s
+        if self.env:
+            rt["env"] = dict(self.env)
+        if self.version is not None:
+            rt["version"] = self.version
+        if fingerprint is not None:
+            rt["fingerprint"] = fingerprint
+        return rt
 
     def runtime(self, *, fingerprint: str) -> dict:
         """The adapter's ``evaluator_runtime`` without the execution transport."""
-        raise NotImplementedError
+        if self.spec.fingerprint_fn is None:
+            return self._base_runtime(fingerprint=fingerprint)
+        rt = self._base_runtime()
+        target = {"suite": ",".join(self.tasks), "evaluator_runtime": rt}
+        if self.split is not None:
+            target["split"] = self.split
+        expected = self.spec.fingerprint_fn(target)
+        if self._explicit_fingerprint is not None and self._explicit_fingerprint != expected:
+            raise ValueError(f"{self.group} evaluator protocol fingerprint differs: expected {expected}, got {self._explicit_fingerprint}")
+        rt["fingerprint"] = expected
+        return rt
 
-    def check_runtime(self, runtime: Mapping) -> None:
+    def check_runtime(self, runtime: Mapping, *, metrics=None) -> None:
         """Refuse a runtime the framework's adapter would refuse, before any lease."""
+        from multivac_rsi.evaluation_runtime import default_evaluation_registry
+
+        cleaned = dict(runtime)
+        cleaned.pop("execution", None)
+        target = {
+            "adapter": self.adapter,
+            "modality": self.modality,
+            "candidate_kind": self.candidate_kind,
+            "suite": ",".join(self.tasks),
+            "evaluator_runtime": cleaned,
+        }
+        if self.split is not None:
+            target["split"] = self.split
+        effective_metrics = metrics if metrics is not None else self.metrics
+        if effective_metrics is not None:
+            target["metrics"] = effective_metrics
+        if self.spec.fingerprint_fn is not None:
+            rt_for_fp = dict(cleaned)
+            fp_given = rt_for_fp.get("fingerprint")
+            expected = self.spec.fingerprint_fn({**target, "evaluator_runtime": rt_for_fp})
+            if fp_given is not None and fp_given != expected:
+                raise ValueError(f"{self.group} evaluator protocol fingerprint differs")
+        if effective_metrics is not None or self.spec.fingerprint_fn is None:
+            default_evaluation_registry().create("evaluation", self.adapter, target=target)
 
     # The preflight's view (multivac_rsi.evaluation_preflight) -------------------
 
@@ -164,33 +419,27 @@ class FrameworkTaskGroup:
         return self.task_index["sha256"]
 
     def runtime_packages(self):
-        """The packages a compute worker needs beside multivac_rsi: the adapters, and this groups own.
-
-        Read from where they were imported, so a group or an adapter from any
-        distribution reaches the worker the same way.
-        """
+        """The packages a compute worker needs beside multivac_rsi: the adapters, and this groups own."""
         from multivac_rsi.evaluation_runtime import adapter_package
         from multivac_rsi.plugin_trees import top_level
         return sorted({adapter_package(self.adapter), top_level(type(self))} - {"multivac_rsi"})
 
     def required_gpu_leases(self):
-        """The ``heval`` lease this group scores in, when ``execution`` is compute.
-
-        It is the lease ``prepare`` puts in ``evaluator_runtime.execution``;
-        declaring it lets the launch check compare it with the run's GPU
-        ceilings, which it could not do from a field only ``prepare`` writes.
-        """
+        """The ``heval`` lease this group scores in, when ``execution`` is compute and gpu > 0."""
         if self.execution != "compute":
             return ()
-        return ({"gpu": int(self.lease.get("gpu") or 0), "role": "heval",
+        gpu = int((self.lease or {}).get("gpu") or 0)
+        if gpu <= 0:
+            return ()
+        return ({"gpu": gpu, "role": "heval",
                  "label": "the scoring lease (execution compute)"},)
 
     def prepare(self, context):
         from multivac_rsi.evaluation_execution import execution_config, runtime_source_identity
         index = self._check_index()
         from multivac_rsi.evaluation_execution import _identity
-        for name, spec in self.assets.items():
-            if _identity(spec["source"]) != spec["sha256"]:
+        for name, spec_item in self.assets.items():
+            if _identity(spec_item["source"]) != spec_item["sha256"]:
                 raise ValueError(self.group + " asset " + name + " differs from its configured sha256")
         evaluation = context.package.host.run_intent.to_dict()["evaluation"]
         metrics = self.metrics if self.metrics is not None else [dict(m) for m in evaluation.get("metrics", ())]
@@ -199,10 +448,10 @@ class FrameworkTaskGroup:
         protocol = {"group": self.group, "adapter": self.adapter, "image": self.image, "python": self.python,
                     "tasks": list(self.tasks), "native": self.native, "env": self.env,
                     "timeout_s": self.timeout_s, "split": self.split, "task_index_sha256": index,
-                    "assets": {name: spec["sha256"] for name, spec in sorted(self.assets.items())}}
+                    "assets": {name: spec_item["sha256"] for name, spec_item in sorted(self.assets.items())}}
         digest = hashlib.sha256(json.dumps(protocol, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         runtime = self.runtime(fingerprint=self.group + "-protocol@sha256:" + digest)
-        self.check_runtime(runtime)
+        self.check_runtime(runtime, metrics=metrics)
         if self.execution == "compute":
             from multivac_rsi.config_snapshot import thaw_json
             packages = self.runtime_packages()
@@ -215,14 +464,11 @@ class FrameworkTaskGroup:
         if self.split is not None:
             fields["split"] = self.split
         if self.baseline_reference is not None:
-            # The one reference a session binds is the baseline it declares.
             fields["baseline"] = {"required": False, "reference_id": self.baseline_reference,
                                   "comparison": "matched_reference", "metric": metrics[0]["id"]}
         return fields
 
     def bind(self, context, registry, workspace):
-        # The framework's adapter is already in the registry by name, and the
-        # setup gives every session the Host runtime context its lease needs.
         return None
 
     def reference_bound(self, reference_id, path):

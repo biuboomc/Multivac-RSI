@@ -18,6 +18,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 from multivac_rsi.adapters import EvaluationReceipt
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
@@ -26,6 +27,33 @@ from multivac_rsi.monitor import payload_digest
 
 class LmEvalRuntimeError(RuntimeError):
     pass
+
+
+_ENDPOINT_MODELS = frozenset({
+    "local-completions",
+    "local-chat-completions",
+    "openai-completions",
+    "openai-chat-completions",
+})
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_RESERVED_ENV = frozenset({"OPENAI_API_KEY"})
+
+
+def _validate_base_url(value: object) -> str:
+    if not isinstance(value, str) or not value or any(ord(ch) < 32 or ch.isspace() for ch in value):
+        raise LmEvalRuntimeError("base_url must be an http:// or https:// URL without whitespace or control characters")
+    parsed = urlsplit(value)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+        raise LmEvalRuntimeError("base_url must use http:// or https:// with a non-empty host")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise LmEvalRuntimeError("base_url must not contain embedded credentials")
+    return value
+
+
+def _validate_env_name(value: object) -> str:
+    if not isinstance(value, str) or not _ENV_NAME.fullmatch(value):
+        raise LmEvalRuntimeError("api_key_env must name a valid environment variable")
+    return value
 
 
 def _json_option(value, label):
@@ -37,11 +65,13 @@ def _json_option(value, label):
         raise LmEvalRuntimeError(label + ' must contain finite JSON values') from error
 
 
-def _native_options(runtime):
+def _native_options(runtime, *, candidate_kind: str = "final_model"):
+    if "api_key" in runtime:
+        raise LmEvalRuntimeError("api_key is not allowed in evaluator_runtime; use api_key_env")
     allowed = {'fingerprint','image','python','model','model_args','limit','batch_size','num_fewshot',
         'seed','apply_chat_template','fewshot_as_multiturn','log_samples','timeout_s','env',
         'version','dependencies','dependency_lock','command','samples','gen_kwargs',
-        'include_path','include_path_sha256','device','system_instruction'}
+        'include_path','include_path_sha256','device','system_instruction','api_key_env'}
     if set(runtime)-allowed:
         raise LmEvalRuntimeError('unknown native lm-eval runtime fields')
     for field in ('python','model','device','system_instruction'):
@@ -90,6 +120,26 @@ def _native_options(runtime):
     for field in ('model_args','gen_kwargs'):
         if field in runtime:
             _json_option(runtime[field],field)
+    if 'api_key_env' in runtime and runtime['api_key_env'] is not None:
+        if candidate_kind != 'endpoint':
+            raise LmEvalRuntimeError('api_key_env is only allowed when candidate_kind is endpoint')
+        _validate_env_name(runtime['api_key_env'])
+    model = runtime.get('model')
+    if candidate_kind == 'endpoint':
+        selected_model = 'local-completions' if model is None else model
+        if selected_model not in _ENDPOINT_MODELS:
+            raise LmEvalRuntimeError('endpoint candidate_kind requires an endpoint model, got ' + repr(selected_model))
+        model_args = runtime.get('model_args') or {}
+        if 'api_key' in model_args:
+            raise LmEvalRuntimeError('raw api_key is not allowed in model_args; use api_key_env')
+        if 'base_url' in model_args:
+            _validate_base_url(model_args['base_url'])
+    else:
+        if model in _ENDPOINT_MODELS:
+            raise LmEvalRuntimeError('endpoint model ' + repr(model) + ' requires candidate_kind endpoint')
+        model_args = runtime.get('model_args') or {}
+        if 'api_key' in model_args:
+            raise LmEvalRuntimeError('raw api_key is not allowed in model_args')
 
 
 def _numeric_metrics(results: Mapping[str, object]) -> dict[str, float]:
@@ -126,6 +176,49 @@ def _candidate_digest(candidate: object, *, required: bool) -> str | None:
     return payload_digest(kind="final_model", answers={}, path=path)
 
 
+def _endpoint_candidate(candidate: object, native_model_args: Mapping[str, object], *, required: bool) -> tuple[str | None, dict[str, object]]:
+    if candidate is None:
+        if required:
+            if "base_url" not in native_model_args or "model" not in native_model_args:
+                raise LmEvalRuntimeError("endpoint scoring without a candidate requires model and base_url in model_args")
+            _validate_base_url(native_model_args["base_url"])
+        return None, {}
+    digest: str | None = None
+    if isinstance(candidate, Mapping):
+        raw = dict(candidate)
+    else:
+        path = Path(candidate) if isinstance(candidate, (str, os.PathLike)) else None
+        if path is None or not path.exists() or path.is_symlink() or not path.is_file():
+            raise LmEvalRuntimeError("lm-eval endpoint candidate must be a regular JSON file")
+        digest = payload_digest(kind="endpoint", answers={}, path=path)
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise LmEvalRuntimeError("lm-eval endpoint candidate must contain valid JSON") from error
+    if not isinstance(raw, Mapping):
+        raise LmEvalRuntimeError("lm-eval endpoint candidate must be a JSON object")
+    if "api_key" in raw or "pretrained" in raw:
+        raise LmEvalRuntimeError("lm-eval endpoint candidate cannot set api_key or pretrained")
+    ep_raw = raw["endpoint"] if isinstance(raw.get("endpoint"), Mapping) else raw
+    if "endpoint" in raw and not isinstance(raw["endpoint"], Mapping):
+        raise LmEvalRuntimeError("lm-eval candidate endpoint field must be an object")
+    if "api_key" in ep_raw or "pretrained" in ep_raw:
+        raise LmEvalRuntimeError("lm-eval endpoint candidate cannot set api_key or pretrained")
+    model = ep_raw.get("model")
+    base_url = ep_raw.get("base_url")
+    if not isinstance(model, str) or not model.strip():
+        raise LmEvalRuntimeError("lm-eval endpoint candidate requires a nonempty model")
+    _validate_base_url(base_url)
+    out: dict[str, object] = {}
+    for k, v in ep_raw.items():
+        if not isinstance(k, str) or not k:
+            raise LmEvalRuntimeError("lm-eval endpoint candidate keys must be nonempty strings")
+        out[k] = v
+    out["model"] = model
+    out["base_url"] = base_url
+    return digest, out
+
+
 @dataclass
 class LmEvalHarnessAdapter:
     evaluator_fingerprint: str
@@ -139,6 +232,8 @@ class LmEvalHarnessAdapter:
     selected_samples: Mapping[str, object] = field(default_factory=dict)
     include_path: str | None = None
     include_path_sha256: str | None = None
+    candidate_kind: str = "final_model"
+    api_key_env: str | None = None
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -158,12 +253,27 @@ class LmEvalHarnessAdapter:
         _json_option(self.native_model_args,'model_args')
         if 'pretrained' in self.native_model_args:
             raise LmEvalRuntimeError('pretrained is bound to the submitted candidate')
+        if 'api_key' in self.native_model_args:
+            raise LmEvalRuntimeError('raw api_key is not allowed in model_args; use api_key_env')
+        if self.candidate_kind not in {'weights', 'final_model', 'endpoint'}:
+            raise LmEvalRuntimeError('unsupported lm-eval candidate_kind: ' + repr(self.candidate_kind))
+        if set(self.env) & _RESERVED_ENV:
+            raise LmEvalRuntimeError('OPENAI_API_KEY cannot be set in env; use api_key_env')
+        if self.api_key_env is not None:
+            if self.candidate_kind != 'endpoint':
+                raise LmEvalRuntimeError('api_key_env is only allowed when candidate_kind is endpoint')
+            _validate_env_name(self.api_key_env)
 
     @classmethod
     def from_target(cls, target: Mapping[str, object]) -> "LmEvalHarnessAdapter":
         runtime = target.get("evaluator_runtime")
         if not isinstance(runtime, Mapping):
             raise LmEvalRuntimeError("target.evaluator_runtime is required")
+        if "api_key" in runtime:
+            raise LmEvalRuntimeError("api_key is not allowed in evaluator_runtime; use api_key_env")
+        candidate_kind = str(target.get("candidate_kind") or "final_model")
+        if candidate_kind not in {"weights", "final_model", "endpoint"}:
+            raise LmEvalRuntimeError("unsupported lm-eval candidate_kind: " + repr(candidate_kind))
         command = runtime.get("command")
         native_cli = command is None
         timeout=runtime.get('timeout_s',7200)
@@ -173,12 +283,15 @@ class LmEvalHarnessAdapter:
         if not isinstance(environment,Mapping) or any(not isinstance(key,str) or not key or
                 not isinstance(value,str) for key,value in environment.items()):
             raise LmEvalRuntimeError('env must map nonempty names to strings')
+        if set(environment) & _RESERVED_ENV:
+            raise LmEvalRuntimeError("OPENAI_API_KEY is set by this adapter from api_key_env, not env")
         if command is None:
-            _native_options(runtime)
+            _native_options(runtime, candidate_kind=candidate_kind)
             model_args = dict(runtime.get("model_args") or {})
             if "pretrained" in model_args:
                 raise LmEvalRuntimeError("pretrained is bound to the submitted candidate")
-            command = [str(runtime.get("python") or sys.executable), "-m", "lm_eval", "--model", str(runtime.get("model") or "hf"),
+            default_model = "local-completions" if candidate_kind == "endpoint" else "hf"
+            command = [str(runtime.get("python") or sys.executable), "-m", "lm_eval", "--model", str(runtime.get("model") or default_model),
                        "--model_args", "{model_args}", "--tasks", "{suite}", "--output_path", "{results_dir}"]
             for option in ("limit", "batch_size", "num_fewshot", "seed"):
                 if runtime.get(option) is not None:
@@ -221,6 +334,8 @@ class LmEvalHarnessAdapter:
             selected_samples=runtime.get('samples',{}) if native_cli else {},
             include_path=runtime.get('include_path') if native_cli else None,
             include_path_sha256=runtime.get('include_path_sha256') if native_cli else None,
+            candidate_kind=candidate_kind,
+            api_key_env=(_validate_env_name(runtime['api_key_env']) if runtime.get('api_key_env') is not None else None),
         )
 
     def _verify_task_source(self):
@@ -258,7 +373,15 @@ class LmEvalHarnessAdapter:
         return path
 
     def _argv(self, *, candidate: object, target_path: Path, results_path: Path,
-              run_dir: Path, target: Mapping[str, object], results_dir: Path | None = None) -> list[str]:
+              run_dir: Path, target: Mapping[str, object], results_dir: Path | None = None,
+              endpoint_args: Mapping[str, object] | None = None) -> list[str]:
+        if self.candidate_kind == "endpoint":
+            merged_model_args = {**thaw_json(self.native_model_args), **dict(endpoint_args or {})}
+            if "pretrained" in merged_model_args or "api_key" in merged_model_args:
+                raise LmEvalRuntimeError("endpoint model_args cannot contain pretrained or api_key")
+            model_args_json = _json_option(merged_model_args, "model_args")
+        else:
+            model_args_json = _json_option({"pretrained": str(candidate), **thaw_json(self.native_model_args)}, "model_args")
         replacements = {
             "{candidate}": str(candidate),
             "{target}": str(target_path),
@@ -267,7 +390,7 @@ class LmEvalHarnessAdapter:
             "{run_dir}": str(run_dir),
             "{suite}": str(target.get("suite") or ""),
             "{split}": str(target.get("split") or ""),
-            "{model_args}": _json_option({'pretrained':str(candidate),**thaw_json(self.native_model_args)},'model_args'),
+            "{model_args}": model_args_json,
         }
         argv = []
         official=self.native_cli and self.command[1:3]==('-m','lm_eval')
@@ -289,35 +412,55 @@ class LmEvalHarnessAdapter:
         run = Path(run_dir)
         self._last_receipt = None
         task_source_digest=self._verify_task_source()
-        candidate_digest = _candidate_digest(candidate, required=self.native_cli)
+        if self.candidate_kind == "endpoint":
+            candidate_digest, endpoint_args = _endpoint_candidate(
+                candidate, self.native_model_args, required=self.native_cli
+            )
+        else:
+            candidate_digest = _candidate_digest(candidate, required=self.native_cli)
+            endpoint_args = {}
         context = target.get("execution_context")
         if (candidate_digest is not None and isinstance(context, Mapping)
             and context.get("candidate_sha256") is not None
             and context["candidate_sha256"] != candidate_digest):
             raise LmEvalRuntimeError("lm-eval candidate differs from frozen submission")
+        secret = ""
+        if self.api_key_env:
+            secret = os.environ.get(self.api_key_env, "").strip()
+            if not secret:
+                raise LmEvalRuntimeError(
+                    "lm-eval endpoint key environment variable " + self.api_key_env + " is unset or empty"
+                )
+        def _redact(text: object) -> str:
+            raw_text = text.decode("utf-8", errors="replace") if isinstance(text, bytes) else str(text or "")
+            return raw_text.replace(secret, "<redacted>") if secret else raw_text
+
         target_path = self.prepare(target, run_dir=run)
         results_path = run / "results.json"
         results_path.unlink(missing_ok=True)
         results_dir = run / ("lm_eval_output_" + uuid.uuid4().hex[:12])
         env = os.environ.copy()
         env.update(self.env)
+        if secret:
+            env["OPENAI_API_KEY"] = secret
         observed_versions=self._verify_versions(run,env)
         try:
             proc = subprocess.run(
                 self._argv(candidate=candidate, target_path=target_path,
-                           results_path=results_path, run_dir=run, target=target, results_dir=results_dir),
+                           results_path=results_path, run_dir=run, target=target,
+                           results_dir=results_dir, endpoint_args=endpoint_args),
                 cwd=str(run), env=env, capture_output=True, text=True,
                 timeout=self.timeout_s, check=False,
             )
         except subprocess.TimeoutExpired as exc:
             for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
-                (run / name).write_bytes(value if isinstance(value, bytes) else (value or "").encode("utf-8"))
+                (run / name).write_text(_redact(value), encoding="utf-8")
             raise LmEvalRuntimeError(f"lm-eval timed out after {self.timeout_s}s") from exc
-        (run / "stdout.log").write_text(proc.stdout or "", encoding="utf-8")
-        (run / "stderr.log").write_text(proc.stderr or "", encoding="utf-8")
+        (run / "stdout.log").write_text(_redact(proc.stdout), encoding="utf-8")
+        (run / "stderr.log").write_text(_redact(proc.stderr), encoding="utf-8")
         if proc.returncode != 0:
             raise LmEvalRuntimeError(
-                f"lm-eval exited {proc.returncode}: {(proc.stderr or proc.stdout)[-1000:]}"
+                f"lm-eval exited {proc.returncode}: {_redact((proc.stderr or proc.stdout or '')[-1000:])}"
             )
         if not results_path.is_file():
             native_files = list(results_dir.rglob("results*.json")) if results_dir.is_dir() else []
@@ -332,7 +475,11 @@ class LmEvalHarnessAdapter:
         if not isinstance(results, Mapping):
             raise LmEvalRuntimeError("lm-eval results JSON needs a results object")
         if candidate_digest is not None:
-            if _candidate_digest(candidate, required=True) != candidate_digest:
+            if self.candidate_kind == "endpoint":
+                re_digest, _ = _endpoint_candidate(candidate, self.native_model_args, required=self.native_cli)
+                if re_digest != candidate_digest:
+                    raise LmEvalRuntimeError("lm-eval candidate changed during evaluation")
+            elif _candidate_digest(candidate, required=True) != candidate_digest:
                 raise LmEvalRuntimeError("lm-eval candidate changed during evaluation")
             native_digest = raw.get("model_fingerprint")
             if native_digest is not None and native_digest != candidate_digest:
@@ -413,7 +560,7 @@ def capabilities():
     """
     from multivac_rsi.evaluation_backend import EvaluationCapabilities
     return EvaluationCapabilities(name="lm_eval_harness", modalities=frozenset({"llm"}),
-                                  candidate_kinds=frozenset({"weights", "final_model"}))
+                                  candidate_kinds=frozenset({"weights", "final_model", "endpoint"}))
 
 
 __all__ = ["LmEvalHarnessAdapter", "LmEvalRuntimeError", "capabilities"]

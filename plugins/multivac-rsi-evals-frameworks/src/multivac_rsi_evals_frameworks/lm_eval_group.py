@@ -1,20 +1,10 @@
-"""EleutherAI lm-evaluation-harness, adapted once, as the ``lm-eval`` evaluation plugin group.
+"""The ``lm-eval`` evaluation plugin group (docs/EVALUATION_PLUGIN_GROUPS.md).
 
-Every task the library's own registry knows is selectable from a run config::
-
-    "evaluation": {"plugin": "lm-eval", "options": {"tasks": [...], "image": "...@sha256:...", ...}}
-    "evaluation": {"plugin": "lm-eval:<task>", "options": {...}}
-
-Scoring is the existing ``lm_eval_harness`` adapter
-(``multivac_rsi_evals_frameworks.lm_eval_harness``): the official CLI with the frozen
-candidate as ``pretrained``, its results JSON read back into a platform
-receipt. ``lm_eval`` options are that adapter's native runtime fields
-(``model``, ``model_args``, ``limit``, ``num_fewshot``, ``batch_size``, ...).
-
-Which tasks exist is the library's answer. ``list_tasks`` asks it -- the
-library's own ``TaskManager``, run by the image's interpreter -- and a run
-config may pin that listing as ``task_index`` so an unknown task is refused
-before any lease. Without one, the library refuses it inside the lease.
+Every task EleutherAI's ``lm-evaluation-harness`` knows is one member of this
+group: ``evaluation.plugin = "lm-eval"`` with ``options.tasks = ["<task>"]``,
+or the shorthand ``evaluation.plugin = "lm-eval:<task>"``. The platform never
+lists task names in code; the framework's own ``TaskManager`` supplies the
+index and ``lm-eval`` accepts or refuses the tasks inside the lease.
 """
 from __future__ import annotations
 
@@ -24,7 +14,7 @@ import subprocess
 import sys
 from typing import Mapping
 
-from multivac_rsi_evals_frameworks.framework_group import FrameworkTaskGroup
+from multivac_rsi_evals_frameworks.framework_group import FrameworkGroupSpec, FrameworkTaskGroup
 
 #: Run by the image's interpreter; imports only the library, never multivac_rsi.
 LIST_TASKS = (
@@ -36,9 +26,6 @@ LIST_TASKS = (
     "print(json.dumps({'library': 'lm_eval', 'version': version,"
     " 'tasks': sorted(TaskManager().all_tasks)}))\n"
 )
-
-#: The runtime fields this group sets itself; ``lm_eval`` options may not.
-_GROUP_FIELDS = {"fingerprint", "image", "python", "timeout_s", "env", "command", "version"}
 
 
 def list_tasks(python: str, *, env: Mapping[str, str] | None = None, timeout_s: int = 600) -> dict:
@@ -55,44 +42,40 @@ def list_tasks(python: str, *, env: Mapping[str, str] | None = None, timeout_s: 
 
 
 class LmEvalTaskGroup(FrameworkTaskGroup):
-    """Every lm-evaluation-harness task, scored on submitted weights."""
+    """Every lm-evaluation-harness task, scored on submitted weights or endpoint."""
 
-    adapter = "lm_eval_harness"
-    group = "lm-eval"
+    spec = FrameworkGroupSpec(
+        group="lm-eval",
+        adapter="lm_eval_harness",
+        default_modality="llm",
+        allowed_modalities=frozenset({"llm"}),
+        default_candidate_kind="final_model",
+        allowed_candidate_kinds=frozenset({"final_model", "weights", "endpoint"}),
+        default_execution="compute",
+        allow_local_execution=False,
+        local_candidate_kinds=frozenset({"endpoint"}),
+        native_key="lm_eval",
+        single_member=False,
+        member_binding="suite",
+        include_image=True,
+        include_python=True,
+    )
 
-    def __init__(self, *, tasks=None, image=None, metrics=None, python="/usr/bin/python3", lm_eval=None,
-                 version=None, env=None, lease=None, ready_timeout_s=3600, execution="compute",
-                 task_index=None, score_only=False, baseline_reference=None, candidate_kind="final_model",
-                 timeout_s=7200, split=None, assets=None):
-        native = dict(lm_eval or {})
-        clash = sorted(set(native) & _GROUP_FIELDS)
-        if clash:
-            raise ValueError("lm-eval options set " + ", ".join(clash) + " at the group level, not under lm_eval")
-        if version is not None and (not isinstance(version, str) or not version.strip()):
-            raise ValueError("lm-eval version must be an explicit version string")
-        self.version = version
-        self._configure(tasks=tasks, image=image, metrics=metrics, python=python, env=env or {}, lease=lease,
-                        ready_timeout_s=ready_timeout_s, execution=execution, task_index=task_index,
-                        score_only=score_only, candidate_kind=candidate_kind, timeout_s=timeout_s,
-                        split=split, native=native, baseline_reference=baseline_reference,
-                        assets=assets)
+    def _default_execution(self, *, candidate_kind: str, native: Mapping[str, object]) -> str:
+        if candidate_kind == "endpoint" and native.get("api_key_env") is not None:
+            return "local"
+        return "compute"
+
+    def _prepare_native(self, *, candidate_kind: str, execution: str, native: dict[str, object],
+                        lease: dict[str, object]) -> None:
+        if candidate_kind == "endpoint":
+            native.setdefault("model", "local-completions")
+            if int(lease.get("gpu") or 0) > 0:
+                raise ValueError("lm-eval endpoint evaluation does not take a GPU lease (set lease.gpu=0)")
 
     def capabilities(self):
         from multivac_rsi_evals_frameworks.lm_eval_harness import capabilities
         return capabilities()
-
-    def runtime(self, *, fingerprint):
-        runtime = {**json.loads(json.dumps(self.native)), "fingerprint": fingerprint, "image": self.image,
-                   "python": self.python, "timeout_s": self.timeout_s}
-        if self.env:
-            runtime["env"] = dict(self.env)
-        if self.version is not None:
-            runtime["version"] = self.version
-        return runtime
-
-    def check_runtime(self, runtime):
-        from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter
-        LmEvalHarnessAdapter.from_target({"evaluator_runtime": dict(runtime)})
 
 
 def main(argv=None) -> int:

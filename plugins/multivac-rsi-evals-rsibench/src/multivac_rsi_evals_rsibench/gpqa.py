@@ -12,6 +12,20 @@ class GpqaWeightsEvaluation:
     workspace (a setting where the Agent may train directly).
     """
 
+    @classmethod
+    def evaluation_shape(cls):
+        return ('rsibench_gpqa_heval', ('llm',), ('weights',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'rsibench_gpqa_heval', 'multivac_rsi', 'score a weights candidate on a fixed GPQA Diamond split',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:rsibench-gpqa-weights',
+            notes='the catalog pointed at score_backends.rsibench_gpqa_heval, which does not exist',
+        )
+
+
     def __init__(self, *, eval_image=None, require_training_service=None, candidate_source="training_service",
                  adapter_base=None):
         if candidate_source not in ("training_service", "agent"):

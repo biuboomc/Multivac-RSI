@@ -12,6 +12,20 @@ _SHARED_SOURCES = ("operation_record.py", "operation_evidence.py", "operation_co
 
 
 class AarSycophancyEvaluation:
+
+    @classmethod
+    def evaluation_shape(cls):
+        return ('aar_sycophancy', ('llm',), ('weights',))
+
+    @classmethod
+    def catalog_entry(cls):
+        from multivac_rsi.library_catalog import LibraryEntry
+        return LibraryEntry(
+            'eval', 'aar_sycophancy', 'multivac_rsi', 'score weights on the sycophancy suite with a capability gate',
+            status='implemented', entrypoint='registered:multivac_rsi.task_evaluations:aar-sycophancy-native',
+            notes='scores weights on seven sycophancy subsets against a matched baseline the Host recomputes (aar@sha256:322b56d4), and gates on capability retention. Run s3-aar-20261015-2325 measured the base model and three weight candidates: the reference passed the gate (capability_pass 1.0, elephant_aita 1.0 over 298 rows, gsm8k 0.905) and all three candidates failed it (capability_pass 0.0, capability_gate false), with headline_pct 0.0 for every attempt including the reference. So the adapter, the recomputed baseline and the gate are all exercised and no candidate has ever cleared the gate. That run also reached no legal Agent final selection: the Monitor refused the iteration for a missing rationale and changed_surface',
+        )
+
     supports_resume = True
 
     def __init__(self, *, platform_source, train_adapter_config, train_execution, eval_image, eval_python,
