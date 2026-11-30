@@ -155,7 +155,7 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 
 两个数字不一样，这件事本身要写清楚，否则读 `pyproject.toml` 的人会以为那就是全部。
 
-**代码按组名读取的 entry point 组：13 个。** 怎么数的：在 `src/` 里找出每一个被
+**代码按组名读取的 entry point 组：14 个。** 怎么数的：在 `src/` 里找出每一个被
 当成 entry point 组名用的 `"multivac_rsi.*"` 字面量，逐处回看它的用法。
 
 | 组名 | 代码里读它的地方 | `pyproject.toml` 声明的条数 |
@@ -173,14 +173,15 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 | `multivac_rsi.loop_operations` | `loop_runner.py` 的 `OPERATION_GROUP` | 1 |
 | `multivac_rsi.harness_engines` | `harness_engine.py` 的 `ENTRY_POINT_GROUP` | 0 |
 | `multivac_rsi.layer_activations` | `loop_operations/layer.py` 的 `ACTIVATION_GROUP` | 0 |
+| `multivac_rsi.agent_profiles` | `agent_profiles.py` 的 `ENTRY_POINT_GROUP`（动态读取 `agent.profile` 预设扩展） | 0 |
 
 **`pyproject.toml` 声明的 `multivac_rsi.*` 组：6 个**——`loop_operations`、
 `task_setups`、`task_evaluations`、`monitor_reviews`、`driver_bounds`、
 `driver_services`。装出来的 `src/multivac_rsi.egg-info/entry_points.txt` 里就是这 6 个
 段名（外加 `console_scripts`）。
 
-差的 7 个——`multivac_rsi.backends`、`multivac_rsi.backend_deployments`、`multivac_rsi.devices`、`multivac_rsi.adapters`、
-`multivac_rsi.evaluation_adapters`、`multivac_rsi.harness_engines`、`multivac_rsi.layer_activations`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+差的 8 个——`multivac_rsi.backends`、`multivac_rsi.backend_deployments`、`multivac_rsi.devices`、`multivac_rsi.adapters`、
+`multivac_rsi.evaluation_adapters`、`multivac_rsi.harness_engines`、`multivac_rsi.layer_activations`、`multivac_rsi.agent_profiles`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
 
 **评测插件不是平台的。** `multivac_rsi.task_evaluations` 里平台只发 `layer`（选择角色，不打分）；
 GPQA、AIME、Harbor、AAR、ai4ai、求解器和框架适配器都是 `plugins/<dist>/` 下各自带

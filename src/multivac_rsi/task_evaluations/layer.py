@@ -91,18 +91,20 @@ def lower_run_preview(base_config, base_patch=None) -> dict:
     # either shape reads the same lower run, instead of one of them meeting a
     # patch list that looks like a single unusable patch.
     base_config, base_patch = thaw_json(base_config), thaw_json(base_patch)
+    config_dir = None
     if isinstance(base_config, str):
         path = Path(base_config)
         if not path.is_absolute() or not path.is_file():
             raise ValueError("base_config must be an absolute path to a run config (use {config_dir}) "
                              "or a bound config")
         raw = json.loads(path.read_text(encoding="utf-8"))
+        config_dir = path.parent
     elif isinstance(base_config, dict):
         raw = base_config
     else:
         raise ValueError("base_config must be a path or a run config object")
-    from multivac_rsi.child_runs import apply_overlays
-    return apply_overlays(raw, lower_run_overlay(base_patch))
+    from multivac_rsi.agent_profiles import apply_agent_profile_overlays
+    return apply_agent_profile_overlays(raw, lower_run_overlay(base_patch), config_dir=config_dir)
 
 
 def _no_lower_harness() -> ValueError:
@@ -541,8 +543,8 @@ class LayerEvaluation:
                 # cheaply first so every configuration that does name the field
                 # reaches the coordinator exactly as before, validated once by
                 # the start that follows rather than twice.
-                from multivac_rsi.child_runs import apply_overlays
-                merged = apply_overlays(self.base_config, self.base_patch)
+                from multivac_rsi.agent_profiles import apply_agent_profile_overlays
+                merged = apply_agent_profile_overlays(self.base_config, self.base_patch or ())
                 named = (merged.get("agent") or {}).get("harness_profile")
                 harness = Path(named) if isinstance(named, str) and Path(named).is_absolute() else None
                 if harness is None:

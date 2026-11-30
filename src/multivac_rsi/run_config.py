@@ -245,9 +245,10 @@ class RunConfig:
         source = Path(path).resolve()
         raw = _object(json.loads(source.read_text(encoding="utf-8")), "run config")
         if overlay is not None:
-            from multivac_rsi.child_runs import apply_overlays, overlay_list
+            from multivac_rsi.agent_profiles import apply_agent_profile_overlays
+            from multivac_rsi.child_runs import overlay_list
             overlay = overlay_list(overlay, "run config overlay")
-            raw = _object(apply_overlays(raw, overlay), "run config")
+            raw = _object(apply_agent_profile_overlays(raw, overlay, config_dir=source.parent), "run config")
         if generation is not None:
             if not isinstance(raw.get("self_iteration"), Mapping):
                 raise ValueError("a generation needs a self_iteration section")
@@ -296,6 +297,11 @@ class RunConfig:
             if isinstance(value, list): return [expand(item) for item in value]
             return value
         agent = _object(raw.get("agent"), "agent")
+        if "profile" in agent:
+            from multivac_rsi.agent_profiles import expand_agent_profile
+            if isinstance(agent.get("profile"), str):
+                agent = {**agent, "profile": expand(agent["profile"])}
+            agent = expand_agent_profile(agent, config_dir=source.parent)
         _fields(agent, ("transport", "harness", "driver", "python", "timeout_s", "session_id", "env", "worker", "evidence", "driver_transport", "harness_profile", "inactivity_timeout_s"), "agent")
         harness_profile = agent.pop("harness_profile", None)
         if harness_profile is not None:
@@ -2710,6 +2716,10 @@ def _check_layer_lower_runs(options) -> None:
     from multivac_rsi.task_evaluations.layer import lower_run_preview
     lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
     agent = lower.get("agent") or {}
+    if "profile" in agent:
+        from multivac_rsi.agent_profiles import expand_agent_profile
+        base_cfg = settings.get("base_config")
+        agent = expand_agent_profile(agent, config_dir=Path(base_cfg).parent if isinstance(base_cfg, str) else None)
     compute = lower.get("compute") or {}
     if agent.get("transport", "compute_worker") != "compute_worker":
         return

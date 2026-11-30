@@ -45,15 +45,11 @@
     },
     "env": {
       "NO_PROXY": "localhost,127.0.0.1",
-      "DSH_PERMISSION_MODE": "danger-full-access",
-      "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_MAX_TOKENS": "65536",
       "RSI_PROVIDER_REFUSAL_RETRIES": "3",
       "RSI_AGENT_CONTINUATION_RETRIES": "2",
       "RSI_GATE_STATUS_RETRIES": "20",
-      "RSI_DRIVER_RETRIES": "10",
-      "RSI_DSH_ESCALATION_FIELDS": "disabled",
-      "RSI_DSH_CONTEXT_WINDOW": "262144"
+      "RSI_DRIVER_RETRIES": "10"
     },
     "worker": {
       "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68",

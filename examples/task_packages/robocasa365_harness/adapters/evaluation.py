@@ -392,6 +392,10 @@ class RoboCasaHarnessEvaluation:
     def configure_compute(self, resolver):
         self.resolver = resolver
 
+    def required_gpu_leases(self):
+        """One render evaluation lease per round: 1 GPU on the render device."""
+        return [{"gpu": 1, "role": "heval", "label": "RoboCasa365 render evaluation"}]
+
     def evaluation_capabilities(self):
         """The registered backend's capabilities, checked before any lease (``multivac_rsi.evaluation_preflight``)."""
         return backend_capabilities()

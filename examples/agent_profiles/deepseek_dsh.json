@@ -1,0 +1,15 @@
+{
+  "name": "deepseek_dsh",
+  "extends": "dsh",
+  "description": "DeepSeek DSH preset with site LLM gateway and agent runner image.",
+  "driver": {
+    "kind": "openai_compatible",
+    "base_url": "{site:llm_gateway}",
+    "model": "deepseek-v4.1-flash-1017",
+    "api_key_env": "RSI_DRIVER_KEY",
+    "timeout_s": 7200
+  },
+  "worker": {
+    "image": "{site:agent_runner_image}"
+  }
+}

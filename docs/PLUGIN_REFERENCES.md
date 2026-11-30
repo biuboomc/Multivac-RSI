@@ -94,10 +94,10 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 | --- | --- | --- |
 | 只属于一个 benchmark，可以再搬进它的任务包 | 31 | **6972** |
 | 多个评测或 benchmark 共用，留在插件发行包里 | 37 | 14548 |
-| 没有评测入口能到，但任务包自带的评测代码 import 它 | 1 | 166 |
+| 没有评测入口能到，但任务包自带的评测代码 import 它 | 5 | 1306 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
 | 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
-| 合计（不含 1 行的 `__init__.py`） | **72** | **22077** |
+| 合计（不含 1 行的 `__init__.py`） | **76** | **23217** |
 
 **可以再搬的 31 个文件 6972 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
@@ -110,7 +110,7 @@ benchmark 名下，各自只被一个评测目标选，
 
 **顺带量出来的两个文件**：`godel_reference_replay`（113 行）和 `rsibench_gpqa_projection`
 （271 行）——`src/`、`plugins/` 和 `examples/` 里没有任何东西提到它们，只有各自的测试。记在这里，没有删。
-那一桶现在只剩 `leased_command`（166 行，mu-Bench 的任务包 import 它）——没有评测入口到得了它，
+那一桶现在是 `leased_command`（166 行，mu-Bench）以及共享 agentic/container 基座 `unit_pool`、`paired_scoring`、`agentic_eval_base`、`outer_harness_base`（共 1140 行，OSWorld 与 WildClaw 的任务包 import）——没有评测入口到得了它们，
 是任务包自带的评测代码直接 import 的。`served_weights`（549 行，OSWorld 与 WildClaw 的任务包各自
 import 它）原来也在这一桶；`plan_weights_backend` 起候选服务改走它的同一个解释器 helper 之后，
 `checked-plan-weights` 到得了它，它就进了共用那一桶。

@@ -146,3 +146,18 @@ def test_results_must_match_the_evaluator_stdout_summary():
         module.check_against_stdout(forged, stdout)
     with pytest.raises(RuntimeError, match="no summary"):
         module.check_against_stdout(results, "")
+
+
+def test_required_gpu_leases_declares_single_gpu_render_heval_lease():
+    module = _module()
+    plugin = module.RoboCasaHarnessEvaluation(
+        source="robocasa365",
+        split="dev",
+        layout={"robocasa": "a", "robosuite": "b", "assets": [], "checkpoint": "c", "vlm_config": "d"},
+        pins={},
+        render_compute={"backend": "local"},
+        render_unit={"image": "x"},
+    )
+    assert plugin.required_gpu_leases() == [
+        {"gpu": 1, "role": "heval", "label": "RoboCasa365 render evaluation"}
+    ]

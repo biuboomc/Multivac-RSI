@@ -67,13 +67,18 @@ def _transport_protocol(transport: Mapping[str, object]) -> dict[str, object]:
     return {key: transport[key] for key in ("kind", "bounds_plugin", "options", "advertise_host", "delivery") if key in transport}
 
 
+WORKER_PACKAGES = ("multivac_rsi_evals_harness_support",)
+
+
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     from multivac_rsi import self_iteration
     from multivac_rsi.runner import engines
+    from multivac_rsi_evals_harness_support import outer_harness_base
 
     sources = {
         "outer_harness_evaluation.py": _sha256(Path(__file__)),
         "outer_harness_worker.py": _sha256(Path(__file__).with_name("outer_harness_worker.py")),
+        "multivac_rsi_evals_harness_support/outer_harness_base.py": _sha256(Path(outer_harness_base.__file__)),
         "evaluation.py": _sha256(Path(__file__).with_name("evaluation.py")),
         "runner.py": _sha256(Path(__file__).with_name("runner.py")),
         "unit_loop.py": _sha256(Path(__file__).with_name("unit_loop.py")),
@@ -235,7 +240,7 @@ class OsWorldOuterHarnessScorer:
         started = time.monotonic()
         try:
             wait_compute_ready(compute, lease, self.worker.queue_timeout_s)
-            runtime = stage_platform_runtime(compute, lease, self.worker.runtime_source_root)
+            runtime = stage_platform_runtime(compute, lease, self.worker.runtime_source_root, WORKER_PACKAGES)
             worker_root = compute.agent_mount_path(lease)
             compute.put(lease, candidate, worker_root + "/outer_harness")
             compute.put(lease, self.inner_seed, worker_root + "/inner_seed")

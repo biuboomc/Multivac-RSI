@@ -79,14 +79,19 @@ def _transport_protocol(transport: Mapping[str, object]) -> dict[str, object]:
     }
 
 
+WORKER_PACKAGES = ("multivac_rsi_evals_harness_support",)
+
+
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
     """Fingerprint all nested semantics without a credential or local path."""
     from multivac_rsi import self_iteration
     from multivac_rsi.runner import engines
+    from multivac_rsi_evals_harness_support import outer_harness_base
 
     sources = {
         "outer_harness_evaluation.py": _sha256(Path(__file__)),
         "outer_harness_worker.py": _sha256(Path(__file__).with_name("outer_harness_worker.py")),
+        "multivac_rsi_evals_harness_support/outer_harness_base.py": _sha256(Path(outer_harness_base.__file__)),
         "agent_outer_protocol.md": _sha256(Path(__file__).resolve().parents[1] / "agent_outer_protocol.md"),
         "inner_evaluation.py": _sha256(Path(__file__).with_name("evaluation.py")),
         "inner_runner.py": _sha256(Path(__file__).with_name("runner.py")),
@@ -283,7 +288,7 @@ class WildClawBenchOuterHarnessScorer:
         evidence.mkdir(parents=True, exist_ok=True)
         try:
             wait_compute_ready(compute, lease, self.worker.queue_timeout_s)
-            runtime = stage_platform_runtime(compute, lease, self.worker.runtime_source_root)
+            runtime = stage_platform_runtime(compute, lease, self.worker.runtime_source_root, WORKER_PACKAGES)
             # The worker role is connected but intentionally runs as the
             # image's unprivileged user.  Its lease-specific submission mount
             # is writable; `/job` is not guaranteed to exist or be writable
