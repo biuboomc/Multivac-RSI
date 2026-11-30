@@ -63,9 +63,11 @@ def _run_backend(run_dir: Path):
     """The run's own compute backend, from the configuration it started with."""
     from multivac_rsi.compute.resolver import ComputeBackendResolver
     config = json.loads((run_dir / "control" / "run_config.json").read_text(encoding="utf-8"))
-    compute = config.get("compute") if isinstance(config, dict) else None
+    if isinstance(config, dict) and "runtime" in config and "compute" in config:
+        raise ValueError("control/run_config.json cannot specify both 'runtime' and 'compute'")
+    compute = (config.get("runtime") if "runtime" in config else config.get("compute")) if isinstance(config, dict) else None
     if not isinstance(compute, dict):
-        raise ValueError("control/run_config.json names no compute backend")
+        raise ValueError("control/run_config.json names no runtime/compute backend")
     return ComputeBackendResolver().create({"backend": compute.get("backend"),
                                             "options": compute.get("options") or {}})
 

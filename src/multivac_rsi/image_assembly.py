@@ -655,8 +655,8 @@ def _local_backends(config, factories: Mapping | None) -> set[str]:
     names = {"docker"}
     selected = dict(factories or {})
     if not selected and config.compute_plugins:
-        from multivac_rsi.run_config import _selected_entries
-        for entry in _selected_entries("multivac_rsi.backends", config.compute_plugins, config.package):
+        from multivac_rsi.run_config import _resolve_runtime_entries
+        for entry in _resolve_runtime_entries(config.compute_plugins, config.package):
             selected[entry.name] = entry.load()
     if not factories and config.backend not in selected:
         from multivac_rsi.compute.backends import _REGISTRY, _discovered_entry_points, builtin_backends

@@ -85,7 +85,8 @@ def test_the_generated_entry_points_carry_every_declared_group_and_no_other():
     for undeclared in ("multivac_rsi.adapters", "multivac_rsi.agent_profiles",
                        "multivac_rsi.backend_deployments", "multivac_rsi.backends",
                        "multivac_rsi.devices", "multivac_rsi.harness_engines",
-                       "multivac_rsi.layer_activations"):
+                       "multivac_rsi.layer_activations", "multivac_rsi.runtime_deployments",
+                       "multivac_rsi.runtimes"):
         assert undeclared not in headers
     # The role extras travel with the registration, brackets and all.
     assert "layer = multivac_rsi.task_evaluations.layer:LayerEvaluation [selection]" in text

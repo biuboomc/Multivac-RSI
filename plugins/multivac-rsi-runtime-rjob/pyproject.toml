@@ -11,14 +11,14 @@ license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
-[project.entry-points."multivac_rsi.backends"]
+[project.entry-points."multivac_rsi.runtimes"]
 rjob = "multivac_rsi_runtime_rjob.rjob_rlaunch:RjobRlaunchBackend"
 rjob-container = "multivac_rsi_runtime_rjob.rjob_container:RjobContainerBackend"
 rjob-gpu-render = "multivac_rsi_runtime_rjob.rjob_gpu_render:RjobGpuRenderBackend"
 mock-rjob = "multivac_rsi_runtime_rjob.mock_pjlab:MockRjobBackend"
 mock-sandbox = "multivac_rsi_runtime_rjob.mock_pjlab:MockOpenSandboxBackend"
 
-[project.entry-points."multivac_rsi.backend_deployments"]
+[project.entry-points."multivac_rsi.runtime_deployments"]
 rjob = "multivac_rsi_runtime_rjob.deployment:RJOB_DEPLOYMENT_HOOK"
 
 [tool.setuptools.packages.find]

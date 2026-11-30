@@ -97,8 +97,8 @@ def test_runtime_rjob_plugin_discovery_and_snapshot_parity(tmp_path):
     ep_rel = "plugins/multivac-rsi-runtime-rjob/src/multivac_rsi_runtime_rjob.egg-info/entry_points.txt"
     assert ep_rel in generated
     ep_text = generated[ep_rel].decode("utf-8")
-    assert "[multivac_rsi.backends]" in ep_text
-    assert "[multivac_rsi.backend_deployments]" in ep_text
+    assert "[multivac_rsi.runtimes]" in ep_text
+    assert "[multivac_rsi.runtime_deployments]" in ep_text
     for expected_ep in ("rjob", "rjob-container", "rjob-gpu-render", "mock-rjob", "mock-sandbox"):
         assert f"{expected_ep} =" in ep_text
 

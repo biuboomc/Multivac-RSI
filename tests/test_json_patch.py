@@ -325,7 +325,7 @@ def test_library_arc_docker_is_portable_and_passes_standalone_check(tmp_path):
     assert "placeholder_max_s" not in text
 
     raw = json.loads(text)
-    assert raw["compute"] == {"backend": "docker", "options": {"workspace_root": "{run_dir}"}}
+    assert raw["runtime"] == {"backend": "docker", "options": {"workspace_root": "{run_dir}"}}
 
     # Standalone RunConfig check works without any site profile.
     local_copy = tmp_path / "library_arc_docker.json"

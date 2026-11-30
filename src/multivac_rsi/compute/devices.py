@@ -26,6 +26,8 @@ import os
 import re
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -107,6 +109,7 @@ BUILTIN_DEVICE_SPECS: MappingProxyType[str, DeviceSpec] = MappingProxyType({
 })
 
 _REGISTERED_SPECS: dict[str, DeviceSpec] = {}
+_SCOPED_DEVICE_SPECS: ContextVar[Mapping[str, DeviceSpec] | None] = ContextVar("_SCOPED_DEVICE_SPECS", default=None)
 
 
 def register_device_spec(spec: DeviceSpec, *, replace: bool = False) -> DeviceSpec:
@@ -170,31 +173,104 @@ def _load_device_entry(name: str, entry: Any) -> DeviceSpec:
     return spec
 
 
+def load_device_spec_entry(name: str, entry: Any) -> DeviceSpec:
+    """Load and validate one device specification entry without mutating global state."""
+    spec = _load_device_entry(name, entry)
+    if spec.name in BUILTIN_DEVICE_SPECS:
+        raise ValueError(f"cannot override built-in device {spec.name!r}")
+    return spec
+
+
+@contextmanager
+def scoped_device_specs(
+    specs: Iterable[DeviceSpec] | Mapping[str, DeviceSpec],
+) -> Iterator[MappingProxyType[str, DeviceSpec]]:
+    """Temporarily expose run-scoped :class:`DeviceSpec` values via a ContextVar.
+
+    Validates each spec, refuses built-in shadowing, refuses duplicates within
+    ``specs``, merges over any outer scope (refusing conflicting duplicate
+    names), and resets cleanly in ``finally`` without mutating ``_REGISTERED_SPECS``.
+    """
+    if isinstance(specs, Mapping):
+        items: list[DeviceSpec] = []
+        for key, spec in specs.items():
+            if not isinstance(spec, DeviceSpec):
+                raise TypeError("scoped device specs must be DeviceSpec instances")
+            if key != spec.name:
+                raise ValueError(f"scoped device key {key!r} does not match DeviceSpec.name {spec.name!r}")
+            items.append(spec)
+    else:
+        items = list(specs)
+        for spec in items:
+            if not isinstance(spec, DeviceSpec):
+                raise TypeError("scoped device specs must be DeviceSpec instances")
+
+    local: dict[str, DeviceSpec] = {}
+    for spec in items:
+        if spec.name in BUILTIN_DEVICE_SPECS:
+            raise ValueError(f"cannot override built-in device {spec.name!r}")
+        if spec.name in local:
+            raise ValueError(f"duplicate scoped device {spec.name!r}")
+        local[spec.name] = spec
+
+    outer = _SCOPED_DEVICE_SPECS.get() or {}
+    merged = dict(outer)
+    for name, spec in local.items():
+        if name in merged and merged[name] != spec:
+            raise ValueError(f"scoped device {name!r} conflicts with outer scoped device")
+        merged[name] = spec
+
+    frozen = MappingProxyType(merged)
+    token = _SCOPED_DEVICE_SPECS.set(frozen)
+    try:
+        yield frozen
+    finally:
+        _SCOPED_DEVICE_SPECS.reset(token)
+
+
 def _discovered_device_specs() -> dict[str, DeviceSpec]:
     """Dynamically load and validate device specs from ``multivac_rsi.devices``."""
     return {name: _load_device_entry(name, entry) for name, entry in _discovered_device_entry_points().items()}
 
 
 def known_device_specs() -> MappingProxyType[str, DeviceSpec]:
-    """Return a read-only snapshot of all built-in, registered, and discovered device specs."""
+    """Return a read-only snapshot of all built-in, registered, discovered, and scoped device specs."""
     merged = dict(BUILTIN_DEVICE_SPECS)
     merged.update(_REGISTERED_SPECS)
     merged.update(_discovered_device_specs())
+    scoped = _SCOPED_DEVICE_SPECS.get()
+    if scoped:
+        for name, spec in scoped.items():
+            if name in BUILTIN_DEVICE_SPECS:
+                raise ValueError(f"cannot override built-in device {name!r}")
+            if name in merged and merged[name] != spec:
+                raise ValueError(f"scoped device {name!r} collides with existing device {name!r}")
+            merged[name] = spec
     return MappingProxyType(merged)
 
 
 def get_device_spec(name: str) -> DeviceSpec:
     """Return the :class:`DeviceSpec` for ``name`` or raise ``KeyError``."""
+    scoped = _SCOPED_DEVICE_SPECS.get()
     if name in BUILTIN_DEVICE_SPECS:
         return BUILTIN_DEVICE_SPECS[name]
     if name in _REGISTERED_SPECS:
-        return _REGISTERED_SPECS[name]
+        spec = _REGISTERED_SPECS[name]
+        if scoped and name in scoped and scoped[name] != spec:
+            raise ValueError(f"scoped device {name!r} collides with existing device {name!r}")
+        return spec
     entries = _discovered_device_entry_points()
     entry = entries.get(name)
     if entry is not None:
-        return _load_device_entry(name, entry)
-    known = sorted(set(BUILTIN_DEVICE_SPECS) | set(_REGISTERED_SPECS) | set(entries))
-    raise KeyError(f"unknown device {name!r}; known: {', '.join(known)}")
+        spec = _load_device_entry(name, entry)
+        if scoped and name in scoped and scoped[name] != spec:
+            raise ValueError(f"scoped device {name!r} collides with existing device {name!r}")
+        return spec
+    if scoped and name in scoped:
+        return scoped[name]
+    known = sorted(set(BUILTIN_DEVICE_SPECS) | set(_REGISTERED_SPECS) | set(entries) | set(scoped or ()))
+    known_list = ", ".join(known)
+    raise KeyError(f"unknown device {name!r}; known: {known_list}")
 
 
 class _KnownDevicesView(Mapping[str, str]):
@@ -215,7 +291,8 @@ class _KnownDevicesView(Mapping[str, str]):
     def __contains__(self, name: object) -> bool:
         if not isinstance(name, str):
             return False
-        if name in BUILTIN_DEVICE_SPECS or name in _REGISTERED_SPECS:
+        scoped = _SCOPED_DEVICE_SPECS.get()
+        if name in BUILTIN_DEVICE_SPECS or name in _REGISTERED_SPECS or (scoped is not None and name in scoped):
             return True
         return name in _discovered_device_entry_points()
 
@@ -324,8 +401,10 @@ __all__ = [
     "get_device_spec",
     "known_device_specs",
     "kvm_available",
+    "load_device_spec_entry",
     "register_device_spec",
     "require_devices",
+    "scoped_device_specs",
     "unregister_device_spec",
     "validate_devices",
 ]

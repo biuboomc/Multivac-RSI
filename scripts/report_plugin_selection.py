@@ -29,11 +29,11 @@ CONFIG_ROOTS = ("examples/run_configs", "examples/task_packages", "examples/conf
 #: selections and are left out.
 NAME_KEYS = ("plugin", "backend", "score_backend", "adapter", "eval_profile")
 #: Several names are chosen by one of these.
-LIST_KEYS = ("plugins", "compute_plugins", "evaluation_plugins", "task_setup_plugins",
+LIST_KEYS = ("plugins", "runtime_plugins", "compute_plugins", "evaluation_plugins", "task_setup_plugins",
              "driver_service_plugins", "driver_bound_plugins", "adapter_plugins")
 #: The groups worth reporting: these are the ones a benchmark plugs into.
 GROUPS = ("multivac_rsi.task_evaluations", "multivac_rsi.task_setups", "multivac_rsi.driver_services",
-          "multivac_rsi.driver_bounds", "multivac_rsi.backends", "multivac_rsi.adapters")
+          "multivac_rsi.driver_bounds", "multivac_rsi.runtimes", "multivac_rsi.backends", "multivac_rsi.adapters")
 
 
 def configuration_files(root: Path = ROOT) -> list[Path]:

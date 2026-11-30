@@ -2,7 +2,7 @@
   "schema_version": "multivac_rsi.run_config.v1",
   "package": "../task_packages/library_arc_cpu",
   "run_dir": "../../runs/library-arc-docker",
-  "compute": {"backend": "docker", "options": {"workspace_root": "{run_dir}"}},
+  "runtime": {"backend": "docker", "options": {"workspace_root": "{run_dir}"}},
   "agent": {
     "transport": "local_process",
     "harness": "dsh",
@@ -17,5 +17,5 @@
     },
     "env": {"DSH_PERMISSION_MODE": "danger-full-access", "RSI_MAX_TOKENS": "128000"}
   },
-  "plugins": {"compute": [], "adapters": []}
+  "plugins": {"runtime": [], "adapters": []}
 }

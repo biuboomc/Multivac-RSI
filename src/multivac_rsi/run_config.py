@@ -123,6 +123,61 @@ def _selected_entries(group, names, package_root=None):
     return resolve_plugins(group, names, package_root=package_root)
 
 
+def _resolve_runtime_entries(names, package_root=None):
+    """Resolve runtime backend plugin selections across canonical and legacy EP groups."""
+    if not names:
+        return ()
+    from multivac_rsi.compute.backends import CANONICAL_ENTRY_POINT_GROUP, ENTRY_POINT_GROUP
+    from multivac_rsi.plugin_reference import installed
+
+    resolved = []
+    canon_installed = None
+    legacy_installed = None
+    for selection in names:
+        text = str(selection)
+        if "=" in text:
+            resolved.extend(resolve_plugins(CANONICAL_ENTRY_POINT_GROUP, (selection,), package_root=package_root))
+            continue
+        name = text.strip()
+        if not name:
+            raise ValueError(f"{CANONICAL_ENTRY_POINT_GROUP} selection has no name")
+        if canon_installed is None:
+            canon_installed = installed(CANONICAL_ENTRY_POINT_GROUP)
+            legacy_installed = installed(ENTRY_POINT_GROUP)
+        canon = [entry for entry in canon_installed if entry.name == name]
+        legacy = [entry for entry in legacy_installed if entry.name == name]
+        if len(canon) > 1 or len(legacy) > 1:
+            group = CANONICAL_ENTRY_POINT_GROUP if len(canon) > 1 else ENTRY_POINT_GROUP
+            count = len(canon) if len(canon) > 1 else len(legacy)
+            raise ValueError(
+                f"plugin selection requires exactly one {group}:{name}; found {count}"
+            )
+        if canon and legacy:
+            if getattr(canon[0], "value", canon[0]) == getattr(legacy[0], "value", legacy[0]):
+                resolved.append(canon[0])
+            else:
+                raise ValueError(
+                    f"conflicting runtime plugin entries for {name!r} across "
+                    f"{CANONICAL_ENTRY_POINT_GROUP} and {ENTRY_POINT_GROUP}"
+                )
+        elif canon:
+            resolved.append(canon[0])
+        elif legacy:
+            resolved.append(legacy[0])
+        else:
+            raise ValueError(
+                f"plugin selection requires exactly one {CANONICAL_ENTRY_POINT_GROUP}:{name}; "
+                f"found 0 (nothing installed in {CANONICAL_ENTRY_POINT_GROUP} or {ENTRY_POINT_GROUP} has that name)"
+            )
+    entry_names = [entry.name for entry in resolved]
+    if len(set(entry_names)) != len(entry_names):
+        raise ValueError(
+            f"{CANONICAL_ENTRY_POINT_GROUP} selects one name twice: "
+            + ", ".join(sorted({n for n in entry_names if entry_names.count(n) > 1}))
+        )
+    return tuple(resolved)
+
+
 def _load_configured_factory(entry, options, label):
     """Import explicitly selected trusted code, without constructing its service."""
     factory = entry.load()
@@ -214,6 +269,10 @@ class RunConfig:
     #: every run before this field: one that holds its own service, or needs none.
     served_driver: Mapping = field(default_factory=dict)
     algorithm_library_plugins: tuple[str, ...] = ()
+    device_plugins: tuple[str, ...] = ()
+    _compute_key: str = field(default="compute", repr=False, compare=False)
+    _plugins_runtime_key: str = field(default="compute", repr=False, compare=False)
+    _raw_transport: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "backend_options", freeze_json(self.backend_options))
@@ -254,7 +313,9 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "agent", "plugins", "task_setup", "driver_service", "served_driver", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "runtime", "agent", "plugins", "task_setup", "driver_service", "served_driver", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
+        if "runtime" in raw and "compute" in raw:
+            raise ValueError("run config cannot specify both 'runtime' and 'compute'")
         if raw.get("schema_version") != SCHEMA:
             # A configuration is not stored data: one written before the rename names
             # modules that no longer exist, so it is refused with what to change.
@@ -270,12 +331,13 @@ class RunConfig:
                 raise ValueError(label + " is required")
             return (source.parent / value).resolve()
         package, run_dir = resolve(raw.get("package"), "package"), resolve(raw.get("run_dir"), "run_dir")
-        compute = _object(raw.get("compute"), "compute")
-        _fields(compute, ("backend", "options"), "compute")
+        compute_key = "runtime" if "runtime" in raw else "compute"
+        compute = _object(raw.get(compute_key), compute_key)
+        _fields(compute, ("backend", "options"), compute_key)
         backend = compute.get("backend")
         if not isinstance(backend, str) or not backend.strip():
-            raise ValueError("compute.backend is required")
-        options = _object(compute.get("options", {}), "compute.options")
+            raise ValueError(f"{compute_key}.backend is required")
+        options = _object(compute.get("options", {}), f"{compute_key}.options")
         self_iteration = {}
         values = {"{run_dir}": str(run_dir), "{config_dir}": str(source.parent)}
         if "self_iteration" in raw:
@@ -309,9 +371,10 @@ class RunConfig:
         if "driver" in agent:
             # An external generation Driver is named once, in self_iteration.
             agent["driver"] = expand(_object(agent["driver"], "agent.driver"))
-        transport = agent.pop("transport", None)
-        if transport not in {"local_process", "compute_worker"}:
-            raise ValueError("agent.transport must select explicit local_process or compute_worker")
+        raw_transport = agent.pop("transport", None)
+        if raw_transport not in {"local_process", "compute_worker", "runtime_worker"}:
+            raise ValueError("agent.transport must select explicit local_process, runtime_worker, or compute_worker")
+        transport = "compute_worker" if raw_transport == "runtime_worker" else raw_transport
         worker = agent.pop("worker", {})
         if transport == "local_process" and worker:
             raise ValueError("local_process does not accept worker settings")
@@ -378,7 +441,16 @@ class RunConfig:
         if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG", "RSI_AGENT_LIVE_STREAM_S", "RSI_DRIVER_PROXY_SCOPE_ID", "RSI_AGENT_PLACEMENT"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
-        _fields(plugins, ("compute", "adapters", "algorithm_libraries"), "plugins")
+        _fields(plugins, ("runtime", "compute", "devices", "adapters", "algorithm_libraries"), "plugins")
+        if "runtime" in plugins and "compute" in plugins:
+            raise ValueError("plugins cannot specify both 'runtime' and 'compute'")
+        if "runtime" in plugins:
+            plugins_runtime_key = "runtime"
+            runtime_plugins = _names(plugins.get("runtime", []), "plugins.runtime")
+        else:
+            plugins_runtime_key = "runtime" if (compute_key == "runtime" and "compute" not in plugins) else "compute"
+            runtime_plugins = _names(plugins.get("compute", []), "plugins.compute")
+        device_plugins = _names(plugins.get("devices", []), "plugins.devices")
         setup = _object(raw.get("task_setup", {}), "task_setup")
         _fields(setup, ("plugin", "options"), "task_setup")
         setup_name = setup.get("plugin")
@@ -658,23 +730,38 @@ class RunConfig:
                 # Refused at load, not at the first probe three rounds in.
                 load_invocation_level(row)
         return cls(package, run_dir, backend, expand(options), agent,
-                   _names(plugins.get("compute", []), "plugins.compute"),
+                   runtime_plugins,
                    _names(plugins.get("adapters", []), "plugins.adapters"),
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
                    invocation_levels, observation=observation, placement=placement,
                    ownership=ownership, served_driver=served_driver,
                    algorithm_library_plugins=_names(
-                       plugins.get("algorithm_libraries", []), "plugins.algorithm_libraries"))
+                       plugins.get("algorithm_libraries", []), "plugins.algorithm_libraries"),
+                   device_plugins=device_plugins,
+                   _compute_key=compute_key,
+                   _plugins_runtime_key=plugins_runtime_key,
+                   _raw_transport=raw_transport)
 
     def to_dict(self):
-        agent = {"transport": self.transport, **thaw_json(self.agent)}
+        out_transport = self._raw_transport or self.transport
+        compute_key = self._compute_key or "compute"
+        plugins_runtime_key = self._plugins_runtime_key or "compute"
+        agent = {"transport": out_transport, **thaw_json(self.agent)}
         if self.transport == "compute_worker":
             agent["worker"] = thaw_json(self.worker)
+        plugins_out = {
+            plugins_runtime_key: list(self.compute_plugins),
+            "adapters": list(self.adapter_plugins),
+        }
+        if self.device_plugins:
+            plugins_out["devices"] = list(self.device_plugins)
+        if self.algorithm_library_plugins:
+            plugins_out["algorithm_libraries"] = list(self.algorithm_library_plugins)
         raw = {"schema_version": SCHEMA, "package": str(self.package), "run_dir": str(self.run_dir),
-                "compute": {"backend": self.backend, "options": thaw_json(self.backend_options)},
+                compute_key: {"backend": self.backend, "options": thaw_json(self.backend_options)},
                 "agent": agent,
-                "plugins": {"compute": list(self.compute_plugins), "adapters": list(self.adapter_plugins), **({"algorithm_libraries": list(self.algorithm_library_plugins)} if self.algorithm_library_plugins else {})}}
+                "plugins": plugins_out}
         if self.task_setup:
             raw["task_setup"] = {"plugin": self.task_setup, "options": thaw_json(self.task_setup_options)}
         if self.driver_service:
@@ -794,7 +881,19 @@ class RunConfig:
                 "relay: on agent.worker.tool_gate_transport \"direct\" the Gate cannot tell the runner's reads "
                 "from the Agent's calls; use \"unix_relay\" (the default)")
 
+    def _resolve_device_specs(self):
+        if not getattr(self, "device_plugins", ()):
+            return ()
+        from multivac_rsi.compute.devices import load_device_spec_entry
+        entries = _selected_entries("multivac_rsi.devices", self.device_plugins, self.package)
+        return tuple(load_device_spec_entry(entry.name, entry) for entry in entries)
+
     def check(self, *, as_lower_run: bool = False):
+        from multivac_rsi.compute.devices import scoped_device_specs
+        with scoped_device_specs(self._resolve_device_specs()):
+            return self._check_in_scope(as_lower_run=as_lower_run)
+
+    def _check_in_scope(self, *, as_lower_run: bool = False):
         from multivac_rsi.compute.backends import available, builtin_backends
         from multivac_rsi.task_package import load_task_package
         package = load_task_package(self.package)
@@ -912,7 +1011,7 @@ class RunConfig:
             # and a nested cycle resolves with the outer one.
             from multivac_rsi.loop_runner import resolve_operations
             resolve_operations(structure, package_root=self.package, extra_operations=bridged_ops)
-        backends = _selected_entries("multivac_rsi.backends", self.compute_plugins, self.package)
+        backends = _resolve_runtime_entries(self.compute_plugins, self.package)
         _selected_entries("multivac_rsi.adapters", self.adapter_plugins, self.package)
         if self.task_setup:
             _selected_entries("multivac_rsi.task_setups", (self.task_setup,), self.package)
@@ -1279,17 +1378,19 @@ class RunConfig:
         reaches the same judgement about the run below it that the top reached
         about it. It is not for callers to set either.
         """
-        package = self.check(as_lower_run=lower_depth > 0)
-        factories = self._launch_factories()
-        setup = self._checked_task_setup(factories)
-        capability = self.evaluation_capability_preflight(package, factories, setup=setup)
-        if findings is not None and capability is not None:
-            findings["evaluation_capabilities"] = capability
-        readiness = self.launch_readiness(package, factories, setup=setup)
-        if findings is not None:
-            findings["launch_readiness"] = readiness
-        self._check_lower_run(findings, lower_depth=lower_depth, served_from_above=served_from_above)
-        return package
+        from multivac_rsi.compute.devices import scoped_device_specs
+        with scoped_device_specs(self._resolve_device_specs()):
+            package = self.check(as_lower_run=lower_depth > 0)
+            factories = self._launch_factories()
+            setup = self._checked_task_setup(factories)
+            capability = self.evaluation_capability_preflight(package, factories, setup=setup)
+            if findings is not None and capability is not None:
+                findings["evaluation_capabilities"] = capability
+            readiness = self.launch_readiness(package, factories, setup=setup)
+            if findings is not None:
+                findings["launch_readiness"] = readiness
+            self._check_lower_run(findings, lower_depth=lower_depth, served_from_above=served_from_above)
+            return package
 
     @property
     def shares_driver_service(self) -> bool:
@@ -2250,7 +2351,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     finalize_only=None):
     """Initialize once and delegate the entire research session to the Agent."""
     from multivac_rsi.artifacts import object_store_scope
-    with object_store_scope(config.artifact_object_store):
+    from multivac_rsi.compute.devices import scoped_device_specs
+    with scoped_device_specs(config._resolve_device_specs()), object_store_scope(config.artifact_object_store):
         if config.self_iteration and config.self_iteration["section"].get("generations", 1) > 1:
             if resume is not None:
                 if config.self_iteration["section"].get("on_not_promoted") == "continue_from_incumbent":
@@ -2715,9 +2817,11 @@ def _check_layer_lower_runs(options) -> None:
         return
     from multivac_rsi.task_evaluations.layer import lower_run_preview
     lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
+    if "runtime" in lower and "compute" in lower:
+        raise ValueError("the layer's lower run cannot specify both 'runtime' and 'compute'")
     agent = lower.get("agent") or {}
-    compute = lower.get("compute") or {}
-    if agent.get("transport", "compute_worker") != "compute_worker":
+    compute = lower.get("runtime") or lower.get("compute") or {}
+    if agent.get("transport", "compute_worker") not in {"compute_worker", "runtime_worker"}:
         return
     refusal = pty_device_refusal(agent.get("harness"), compute.get("backend"), compute.get("options") or {})
     if refusal:
@@ -2930,7 +3034,7 @@ def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
     registry.load_entry_points(entries=_selected_entries("multivac_rsi.adapters", config.adapter_plugins, config.package))
     factories = {}
-    for entry in _selected_entries("multivac_rsi.backends", config.compute_plugins, config.package):
+    for entry in _resolve_runtime_entries(config.compute_plugins, config.package):
         factory = entry.load()
         if not callable(factory):
             raise TypeError("compute plugin must provide a backend factory")

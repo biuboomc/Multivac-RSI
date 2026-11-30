@@ -76,13 +76,17 @@ def test_nothing_registered_is_unselected():
     a registered evaluation adapter, and explicit staging mock backends)."""
     eval_entries = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.task_evaluations")}
     adapter_names = {ep.name for ep in plugin_reference.installed("multivac_rsi.evaluation_adapters")}
-    backend_entries = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.backends")}
+    backend_entries = {
+        ep.name: ep
+        for grp in ("multivac_rsi.runtimes", "multivac_rsi.backends")
+        for ep in plugin_reference.installed(grp)
+    }
     unselected = [
         (group, name) for group, name, packages, configurations, _chose in report.report()
         if not max(packages, configurations)
         and not (group == "multivac_rsi.task_evaluations"
                  and _is_backed_framework_task_group(name, eval_entries, adapter_names))
-        and not (group == "multivac_rsi.backends"
+        and not (group in {"multivac_rsi.runtimes", "multivac_rsi.backends"}
                  and _is_staging_mock_backend(name, backend_entries))
     ]
     assert not unselected, unselected
@@ -158,8 +162,13 @@ def _example_selections(raw):
     if service.get("plugin"):
         yield ("driver_service " + service["plugin"],
                lambda: plugin_reference.resolve("multivac_rsi.driver_services", (service["plugin"],), package_root=root))
-    for group, key in (("multivac_rsi.backends", "compute"), ("multivac_rsi.adapters", "adapters")):
-        names = tuple((raw.get("plugins") or {}).get(key) or ())
+    from multivac_rsi.run_config import _resolve_runtime_entries
+    plugins_cfg = raw.get("plugins") or {}
+    runtime_names = tuple(plugins_cfg.get("runtime") or plugins_cfg.get("compute") or ())
+    if runtime_names:
+        yield ("runtime plugins", lambda names=runtime_names: _resolve_runtime_entries(names, package_root=root))
+    for group, key in (("multivac_rsi.devices", "devices"), ("multivac_rsi.adapters", "adapters")):
+        names = tuple(plugins_cfg.get(key) or ())
         if names:
             yield (key + " plugins", lambda group=group, names=names:
                    plugin_reference.resolve(group, names, package_root=root))

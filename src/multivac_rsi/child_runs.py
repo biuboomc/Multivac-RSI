@@ -135,6 +135,8 @@ def merge_overlay(base, overlay):
             merged.pop(key, None)
         else:
             merged[key] = merge_overlay(merged.get(key), value)
+    if isinstance(base, Mapping) and "runtime" in merged and "compute" in merged:
+        raise ValueError("cannot specify both 'runtime' and 'compute' in the same object")
     return merged
 
 

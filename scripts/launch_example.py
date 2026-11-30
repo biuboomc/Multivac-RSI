@@ -553,11 +553,20 @@ def _patched_caps(value, path=""):
         for key, item in value.items():
             if key == "base_patch":
                 for index, patch in enumerate(item if isinstance(item, list) else [item]):
-                    options = ((patch or {}).get("compute") or {}).get("options") if isinstance(patch, dict) else None
+                    if isinstance(patch, dict) and "runtime" in patch and "compute" in patch:
+                        raise ValueError(
+                            f"{path}/base_patch[{index}] cannot specify both 'runtime' and 'compute'"
+                        )
+                    if isinstance(patch, dict):
+                        section_key = "runtime" if "runtime" in patch else "compute"
+                        options = (patch.get(section_key) or {}).get("options")
+                    else:
+                        section_key = "compute"
+                        options = None
                     if isinstance(options, dict) and options.get("placeholder_max_s") is not None:
-                        rows.append({"section": f"{path}/base_patch[{index}]/compute",
+                        rows.append({"section": f"{path}/base_patch[{index}]/{section_key}",
                                      "placeholder_max_s": options["placeholder_max_s"], "source": "run config",
-                                     "applies_to": f"{path}/base_config/compute"})
+                                     "applies_to": f"{path}/base_config/{section_key}"})
             rows += _patched_caps(item, f"{path}/{key}")
     elif isinstance(value, list):
         for index, item in enumerate(value):
