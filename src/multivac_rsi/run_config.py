@@ -2716,10 +2716,6 @@ def _check_layer_lower_runs(options) -> None:
     from multivac_rsi.task_evaluations.layer import lower_run_preview
     lower = lower_run_preview(settings.get("base_config"), settings.get("base_patch"))
     agent = lower.get("agent") or {}
-    if "profile" in agent:
-        from multivac_rsi.agent_profiles import expand_agent_profile
-        base_cfg = settings.get("base_config")
-        agent = expand_agent_profile(agent, config_dir=Path(base_cfg).parent if isinstance(base_cfg, str) else None)
     compute = lower.get("compute") or {}
     if agent.get("transport", "compute_worker") != "compute_worker":
         return

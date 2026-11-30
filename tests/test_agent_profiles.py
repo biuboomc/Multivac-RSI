@@ -83,7 +83,7 @@ def test_builtin_agent_profiles_are_engine_only_and_fail_closed():
             "worker": dict(profile.worker),
             "description": profile.description,
         })
-        for forbidden in ("http://", "https://", "rjob", "charged_group", "ssh_namespace"):
+        for forbidden in ("http://", "https://", "rjob", "rlaunch", "charged_group", "ssh_namespace"):
             assert forbidden not in serialized, (name, forbidden)
 
     assert BUILTIN_AGENT_PROFILES["dsh"].env == {
@@ -130,9 +130,20 @@ def test_agent_profile_dataclass_validation():
         AgentProfile(name="", harness="codex", worker={"image": "{site:agent_runner_image}"})
     with pytest.raises(ValueError):
         AgentProfile(name="custom", harness="", worker={"image": "{site:agent_runner_image}"})
-    # F58: worker.image is always pinned when harness is set.
+    # F58: worker.image is always pinned with @sha256: or {site:...} when harness is set.
     with pytest.raises(ValueError):
         AgentProfile(name="custom", harness="codex", worker={})
+    for bad_image in (
+        "ubuntu:latest",
+        "ubuntu:22.04",
+        "img@sha256:short",
+        "@sha256:" + "a" * 64,
+        "img@sha256:" + "a" * 64 + "\n",
+    ):
+        with pytest.raises(ValueError, match="pinned"):
+            AgentProfile(name="custom", harness="codex", worker={"image": bad_image})
+    pinned = AgentProfile(name="custom", harness="codex", worker={"image": "registry.example.test/agent@sha256:" + "a" * 64})
+    assert pinned.worker["image"].endswith("@sha256:" + "a" * 64)
     with pytest.raises(ValueError):
         AgentProfile(name="custom", harness="codex", env={"K": 123},  # type: ignore[dict-item]
                      worker={"image": "{site:agent_runner_image}"})
@@ -171,7 +182,7 @@ def test_example_agent_profiles_load_and_extend_builtins():
         assert profile.worker["image"] == "{site:agent_runner_image}"
         assert profile.needs_pty is needs_pty
         text = json.dumps(raw)
-        for forbidden in ("http://", "https://", "sk-", "rjob"):
+        for forbidden in ("http://", "https://", "sk-", "rjob", "rlaunch"):
             assert forbidden not in text, (filename, forbidden)
 
     claude = load_agent_profile("examples/agent_profiles/claude_code.json")
@@ -242,6 +253,10 @@ def test_entry_point_discovery_is_dynamic_and_fail_closed(monkeypatch):
     with pytest.raises(TypeError):
         load_agent_profile("bad-type")
 
+    entries[:] = [FakeEP("wrong-name", custom)]
+    with pytest.raises(ValueError, match="mismatched name"):
+        load_agent_profile("wrong-name")
+
 
 def test_load_agent_profile_refuses_traversal_and_unknown_refs(tmp_path):
     from multivac_rsi.agent_profiles import load_agent_profile
@@ -269,11 +284,22 @@ def test_load_agent_profile_refuses_traversal_and_unknown_refs(tmp_path):
         with pytest.raises(ValueError):
             load_agent_profile(bad_ref, config_dir=sub)  # type: ignore[arg-type]
 
+    # Symlink escaping config_dir refused fail-closed.
+    escape = sub / "escape.json"
+    escape.symlink_to(target)
+    with pytest.raises(ValueError, match="outside"):
+        load_agent_profile("escape.json", config_dir=sub)
+
     # Invalid extends (unknown, file path, multi-hop/cycle) refused fail-closed.
     bad_ext = tmp_path / "bad_ext.json"
     bad_ext.write_text(json.dumps({"extends": "good.json"}), encoding="utf-8")
     with pytest.raises(ValueError):
         load_agent_profile(str(bad_ext))
+
+    unknown_ext = tmp_path / "unknown_ext.json"
+    unknown_ext.write_text(json.dumps({"extends": "no-such-profile"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown profile"):
+        load_agent_profile(str(unknown_ext))
 
     bad_key = tmp_path / "bad_key.json"
     bad_key.write_text(json.dumps({"extends": "codex", "compute": {"backend": "rjob"}}), encoding="utf-8")
@@ -458,7 +484,7 @@ def test_no_non_dsh_run_config_contains_active_dsh_env_vars():
 
 def test_agent_profiles_module_has_zero_scheduler_or_site_tokens():
     source = (ROOT / "src" / "multivac_rsi" / "agent_profiles.py").read_text(encoding="utf-8").lower()
-    for token in ("rjob", "pjlab", "brainpp", "slurm", "k8s"):
+    for token in ("rjob", "pjlab", "brainpp", "rlaunch", "slurm", "k8s"):
         assert token not in source, token
 
 

@@ -25,7 +25,7 @@ SHARED_MODULES = (
     "agentic_eval_base.py",
     "outer_harness_base.py",
 )
-FORBIDDEN_SCHEDULER_WORDS = ("rjob", "pjlab", "brainpp", "slurm", "k8s")
+FORBIDDEN_SCHEDULER_WORDS = ("rjob", "pjlab", "brainpp", "rlaunch", "slurm", "k8s")
 FORBIDDEN_TASK_WORDS = ("osworld", "wildclaw", "mubench", "robocasa")
 
 
@@ -396,3 +396,17 @@ def test_outer_harness_evaluators_stage_harness_support_package():
         source = inspect.getsource(mod)
         assert "stage_platform_runtime(" in source
         assert "WORKER_PACKAGES" in source
+
+
+def test_wildclaw_evaluator_fingerprint_hashes_agentic_eval_base(tmp_path, monkeypatch):
+    import importlib
+    from multivac_rsi_evals_harness_support import agentic_eval_base
+
+    wc_eval = importlib.import_module("examples.task_packages.wildclawbench_openclaw.adapters.evaluation")
+    fake_base = tmp_path / "agentic_eval_base.py"
+    fake_base.write_text("# v1\n", encoding="utf-8")
+    monkeypatch.setattr(agentic_eval_base, "__file__", str(fake_base))
+    fp1 = wc_eval.evaluator_fingerprint({"concurrency": 1})
+    fake_base.write_text("# v2\n", encoding="utf-8")
+    fp2 = wc_eval.evaluator_fingerprint({"concurrency": 1})
+    assert fp1 != fp2

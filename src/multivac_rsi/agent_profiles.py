@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import re
 from types import MappingProxyType
 from typing import Any, Mapping
 
@@ -21,6 +22,8 @@ from multivac_rsi.config_snapshot import freeze_json, thaw_json
 ENTRY_POINT_GROUP = "multivac_rsi.agent_profiles"
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_SITE_IMAGE_RE = re.compile(r"\{site:[A-Za-z0-9_]+\}")
+_DIGEST_IMAGE_RE = re.compile(r"@sha256:[0-9a-f]{64}\Z")
 _ALLOWED_PROFILE_FIELDS = frozenset({
     "name",
     "extends",
@@ -96,8 +99,18 @@ class AgentProfile:
             _reject_deployment_knobs(value, f"AgentProfile.{field_name}")
 
         image = self.worker.get("image")
-        if not isinstance(image, str) or not image.strip():
-            raise ValueError("AgentProfile.worker.image must be pinned when harness is set")
+        if (
+            not isinstance(image, str)
+            or not image.strip()
+            or any(ch.isspace() for ch in image)
+            or (
+                not _SITE_IMAGE_RE.fullmatch(image)
+                and not (_DIGEST_IMAGE_RE.search(image) and not image.startswith("@sha256:"))
+            )
+        ):
+            raise ValueError(
+                "AgentProfile.worker.image must be pinned with @sha256:<digest> or {site:<name>}"
+            )
 
         for key, value in self.env.items():
             if not isinstance(key, str) or not key.strip():
@@ -222,25 +235,32 @@ def known_agent_profiles() -> MappingProxyType[str, AgentProfile]:
     return MappingProxyType(merged)
 
 
+def _checked_relative_path(path: Path, root: Path, ref: str) -> Path:
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"agent.profile {ref!r} resolves outside allowed directory {root}")
+    return path
+
+
 def _resolve_profile_file_path(ref: str, config_dir: Path | str | None) -> Path:
     candidate = Path(ref)
     if candidate.is_absolute():
         return candidate
     if config_dir is not None:
-        in_config_dir = Path(config_dir) / candidate
-        if in_config_dir.is_file():
-            return in_config_dir
+        config_root = Path(config_dir)
+        in_config_dir = config_root / candidate
+        if in_config_dir.is_file() or in_config_dir.is_symlink():
+            return _checked_relative_path(in_config_dir, config_root, ref)
         if ref.startswith("examples/agent_profiles/"):
             in_repo = _REPO_ROOT / candidate
-            if in_repo.is_file():
-                return in_repo
-        return in_config_dir
-    if candidate.is_file():
-        return candidate
+            if in_repo.is_file() or in_repo.is_symlink():
+                return _checked_relative_path(in_repo, _REPO_ROOT, ref)
+        return _checked_relative_path(in_config_dir, config_root, ref)
+    if candidate.is_file() or candidate.is_symlink():
+        return _checked_relative_path(candidate, Path.cwd(), ref)
     in_repo = _REPO_ROOT / candidate
-    if in_repo.is_file():
-        return in_repo
-    return candidate
+    if in_repo.is_file() or in_repo.is_symlink():
+        return _checked_relative_path(in_repo, _REPO_ROOT, ref)
+    return _checked_relative_path(candidate, Path.cwd(), ref)
 
 
 def _load_profile_file(path: Path) -> AgentProfile:

@@ -11,6 +11,7 @@ from typing import Callable, Mapping, Sequence
 
 import multivac_rsi  # noqa: F401  -- activates plugins/*/src on sys.path
 
+from multivac_rsi_evals_harness_support import agentic_eval_base as _agentic_eval_base
 from multivac_rsi_evals_harness_support import paired_scoring as _paired_scoring
 from multivac_rsi_evals_harness_support import unit_pool as _unit_pool
 from multivac_rsi_evals_harness_support.agentic_eval_base import served_session_driver
@@ -62,6 +63,7 @@ def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
         "openclaw_harness.py": _sha256(Path(__file__).with_name("openclaw_harness.py")),
         "multivac_rsi_evals_harness_support/unit_pool.py": _sha256(Path(_unit_pool.__file__)),
         "multivac_rsi_evals_harness_support/paired_scoring.py": _sha256(Path(_paired_scoring.__file__)),
+        "multivac_rsi_evals_harness_support/agentic_eval_base.py": _sha256(Path(_agentic_eval_base.__file__)),
         "multivac_rsi/driver_file_bridge.py": _sha256(Path(driver_file_bridge.__file__)),
         "multivac_rsi/compute/containers.py": _sha256(Path(containers.__file__)),
         "multivac_rsi/compute/egress.py": _sha256(Path(egress.__file__)),
