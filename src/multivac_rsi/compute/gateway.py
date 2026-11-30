@@ -2663,6 +2663,31 @@ class PolicyGateway:
         finally:
             live.lock.release()
 
+    def peek_backend(self, lid: LeaseId, requester: Requester = Requester.HOST) -> "BackendState | None":
+        """Ask the backend what it sees for this lease, and decide nothing (E.2).
+
+        Unlike :meth:`state`, a reading here moves no record: no transition, no
+        ledger row, and no destroy (``_advance_from_backend`` makes a lease's
+        first terminal reading final, and on a bounded placeholder it also
+        destroys the unit). A caller that wants several readings before it
+        concludes a unit has ended counts them here, then asks :meth:`state`
+        once. It never waits on the lease lock -- an exec may hold it for
+        hours -- and a busy lock, a lease without a unit or a failed status
+        call are all ``None``: no reading at all.
+        """
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="state")
+        if live.rec.state.terminal or live.handle is None:
+            return None
+        if not live.lock.acquire(blocking=False):
+            return None
+        try:
+            return self.backend.status(live.handle)
+        except BackendError:
+            return None
+        finally:
+            live.lock.release()
+
     def active_leases(self) -> list[LeaseId]:
         return [lid for lid, l in self._live.items() if not l.rec.state.terminal]
 

@@ -91,6 +91,10 @@ class ComputeClient:
         """Refresh status; an observation error retains the original lease."""
         return self._gw.state(lease, requester=self._requester)
 
+    def peek_backend(self, lease: LeaseId):
+        """The backend's own reading of the lease's unit; changes nothing (E.2)."""
+        return self._gw.peek_backend(lease, requester=self._requester)
+
     # ---- I/O ---------------------------------------------------------------
     def put(self, lease: LeaseId, src: ArtifactRef | str | Path, dst: str) -> None:
         """Copy an artifact (or a file from the agent workspace) into the unit."""

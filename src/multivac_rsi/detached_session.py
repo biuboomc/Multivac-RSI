@@ -58,6 +58,30 @@ def session_request_id(session_id: str | None) -> str:
     return f"session-{stem}-{uuid.uuid4().hex[:12]}"
 
 
+#: E.2: how many terminal backend readings, each at least
+#: ``TERMINAL_PEEK_SPACING_S`` after the last one counted, end the poll of a
+#: session whose observations keep failing. One reading is not enough: a
+#: status call can flicker, and ``state()`` -- which would act on it -- makes
+#: a lease's first terminal reading final.
+TERMINAL_PEEKS = 3
+TERMINAL_PEEK_SPACING_S = 60.0
+_TERMINAL_BACKEND_STATES = frozenset({"exited", "gone", "preempted"})
+
+
+def _peek(compute: Any, lease: Any) -> str | None:
+    """The backend's reading of the unit, or None when there is none to have."""
+    peek = getattr(compute, "peek_backend", None)
+    if peek is None:
+        return None
+    try:
+        seen = peek(lease)
+    except Exception:  # noqa: BLE001 - a reading that failed is no reading
+        return None
+    if seen is None:
+        return None
+    return str(getattr(seen, "value", seen))
+
+
 def _poll_seconds() -> float:
     raw = os.environ.get(POLL_ENV, "").strip()
     try:
@@ -138,6 +162,7 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
 
     failures = 0
     outage_from: float | None = None
+    terminal_peeks: list[float] = []
     while True:
         sleep(poll if failures == 0 else _backoff(failures, poll))
         try:
@@ -152,6 +177,27 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                 record["outages"].append({"from_s": round(outage_from - started, 3), "to_s": None,
                                           "failures": 0, "error": type(error).__name__})
             record["outages"][-1]["failures"] = failures
+            # E.2: ask the scheduler too. A unit that ended (formal b: the
+            # placeholder ran out 24 h into a 44-day session) never answers
+            # again, and the wall is far away.
+            seen_state = _peek(compute, lease)
+            if seen_state in _TERMINAL_BACKEND_STATES:
+                if not terminal_peeks or clock() - terminal_peeks[-1] >= TERMINAL_PEEK_SPACING_S:
+                    terminal_peeks.append(clock())
+                    record["terminal_peeks"] = [{"at_s": round(at - started, 3), "state": seen_state}
+                                                for at in terminal_peeks]
+            elif seen_state is not None:
+                terminal_peeks.clear()
+                record.pop("terminal_peeks", None)
+            if len(terminal_peeks) >= TERMINAL_PEEKS:
+                record["state"] = "unit_ended"
+                if active is not None:
+                    active.pop("request_id", None)
+                save()
+                raise LeaseRejected(
+                    f"execution lease is terminal: {TERMINAL_PEEKS} terminal backend readings "
+                    f"({seen_state}) at least {TERMINAL_PEEK_SPACING_S:g} s apart while the session "
+                    "could not be observed", "state")
             save()
             if clock() >= give_up_at:
                 record["state"] = "unreachable"
