@@ -95,12 +95,32 @@ def test_the_formal_run_binds_a_maximized_official_points_with_no_score_target(t
     assert stop.target_text().startswith("there is no target: research continues") and "does not end because you stopped" in stop.target_text()
 
 
+def _without_caps(value):
+    """``value`` with every ``placeholder_max_s`` removed: the config as the site alone would cap it."""
+    if isinstance(value, dict):
+        return {key: _without_caps(item) for key, item in value.items() if key != "placeholder_max_s"}
+    if isinstance(value, list):
+        return [_without_caps(item) for item in value]
+    return value
+
+
+def test_the_formal_run_states_its_own_unit_cap():
+    """Formal c's Agent sessions outlive the site's day cap, so the config raises it per layer."""
+    raw = json.loads((CONFIGS / f"{FORMAL}.json").read_text(encoding="utf-8"))
+    options = raw["task_setup"]["options"]["evaluation"]["options"]
+    assert raw["compute"]["options"]["placeholder_max_s"] == 3812195 + 3600 + 600
+    assert options["base_patch"][2]["compute"]["options"]["placeholder_max_s"] == 3812195 + 3600 + 600
+    assert "placeholder_max_s" not in options["base_patch"][2]["task_setup"]["options"]["evaluation"]["options"][
+        "evaluator_compute"]["options"]
+
+
 def test_the_launch_names_each_unit_caps_source(tmp_path):
     """E.3 reads the bound cap; the launch says whether the run or the site set it."""
     module = launcher()
     profile = site(tmp_path)
     profile["placeholder_max_s"] = 86400
-    module.derive_launch(profile, ROOT, FORMAL, "run-bound")
+    raw = _without_caps(json.loads((CONFIGS / f"{FORMAL}.json").read_text(encoding="utf-8")))
+    module.derive_launch(profile, ROOT, None, "run-bound", config_text=json.dumps(raw))
     rows = {row["section"]: row for row in module.LAST_UNIT_CAPS}
     assert rows["/compute"] == {"section": "/compute", "placeholder_max_s": 86400, "source": "site"}
     base = "/task_setup/options/evaluation/options/base_config/compute"
@@ -112,7 +132,7 @@ def test_a_run_config_cap_is_named_as_the_run_configs(tmp_path):
     module = launcher()
     profile = site(tmp_path)
     profile["placeholder_max_s"] = 86400
-    raw = json.loads((CONFIGS / f"{FORMAL}.json").read_text(encoding="utf-8"))
+    raw = _without_caps(json.loads((CONFIGS / f"{FORMAL}.json").read_text(encoding="utf-8")))
     raw["compute"]["options"]["placeholder_max_s"] = 3816395
     raw["task_setup"]["options"]["evaluation"]["options"]["base_patch"][2]["compute"]["options"][
         "placeholder_max_s"] = 3816395
