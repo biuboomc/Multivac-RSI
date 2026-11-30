@@ -327,9 +327,11 @@ def _held_against_the_limit(port, how_many):
             connection.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
             held.append(connection)
         deadline = time.monotonic() + _AT_THE_LIMIT_S
+        refused = False
         while time.monotonic() < deadline:
             if _ask_health(port).startswith(b"HTTP/1.1 503"):
-                return held  # it is over its limit, and these are what fill it
+                refused = True
+                break
             time.sleep(0.05)
         kept, turned_away = [], []
         for connection in held:
@@ -340,6 +342,13 @@ def _held_against_the_limit(port, how_many):
             else:
                 kept.append(connection)
         held = kept
+        if refused and not turned_away:
+            return held  # it is over its limit, and these, all still unanswered, are what fill it
+        # A 503 with one of ours turned away is not ours filling it: an earlier probe's
+        # handler thread can still hold its slot (see above), refuse ours at accept and
+        # then refuse the next probe too. The refusal of ours was written before that
+        # 503 by the same accept loop, and loopback delivers it at once, so this scan
+        # sees it. Replace it and ask again.
     for connection in held:
         connection.close()
     raise AssertionError(
