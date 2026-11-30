@@ -833,6 +833,8 @@ class AgentGateServer:
         once past the deadline to write its report.
         """
         self._session_deadline_at = None if deadline_at is None else float(deadline_at)
+        # A new session on this Gate starts open; end_session closed the last one.
+        self._session_ended = False
         if deadline_at is not None:
             # Recorded where it is set, so "deadline to session end" is measured
             # from this value, not from a start time plus the configured limit.

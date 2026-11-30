@@ -80,3 +80,34 @@ def test_a_session_that_ended_early_refuses_the_agent_before_its_deadline(chain,
     assert submitted == [], "an evaluation was started after the session ended"
     assert call_gate(relay.path, {"op": "layer.ack", "ids": []}, timeout_s=10)["ok"]
     assert _runner_gate(relay).call({"op": "eval.status"}, wait_s=10)["ok"]
+
+
+def test_after_the_host_ends_an_early_session_a_submit_takes_no_lease(chain, gpu_host, monkeypatch):
+    """The real Host, its real Gate and gateway: the session ends an hour before its deadline
+    (an operator finish or a score stop), then the Agent submits.
+
+    The refusal is the Gate's, as session_over, before the broker reads the request: on
+    be734030 the same call got as far as the broker's own validation of the placeholder
+    path. The lease assertion guards a later reordering; with this placeholder path the
+    old code did not lease either, so it is not the red witness."""
+    _clock, _broker, _link, _action, gate, relay = chain()
+    assert gate is gpu_host._agent_gate
+    gate.set_session_deadline(time.time() + 3600)
+    requested = []
+    real = gpu_host.gateway.request
+    monkeypatch.setattr(gpu_host.gateway, "request",
+                        lambda spec, *a, **k: requested.append(spec.role) or real(spec, *a, **k))
+    gpu_host.stop_unstarted_research(poll_s=0)
+    for op in ("eval.submit_attempt", "eval.submit_reference"):
+        refused = call_gate(relay.path, {"op": op, "kind": "code", "path": "x", "reference_id": "r"}, timeout_s=10)
+        assert refused["ok"] is False and refused["error"]["code"] == "session_over", op
+    assert requested == [], "a lease was requested after the session ended"
+
+
+def test_a_new_session_on_the_same_gate_starts_open(chain):
+    _clock, _broker, _link, _action, gate, relay = chain()
+    gate.set_session_deadline(time.time() + 3600)
+    gate.end_session()
+    assert call_gate(relay.path, {"op": "eval.status"}, timeout_s=10)["error"]["code"] == "session_over"
+    gate.set_session_deadline(time.time() + 3600)
+    assert call_gate(relay.path, {"op": "eval.status"}, timeout_s=10)["ok"]
