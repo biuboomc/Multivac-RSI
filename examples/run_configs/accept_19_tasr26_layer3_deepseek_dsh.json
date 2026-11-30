@@ -21,7 +21,9 @@
       "job_prefix": "acc19-tasr26w-l3-agent",
       "charged_group": "{site:cpu_charged_group}",
       "namespace": "{site:cpu_namespace}",
-      "ssh_namespace": "{site:cpu_namespace}"
+      "ssh_namespace": "{site:cpu_namespace}",
+      "placeholder_max_s": 3816395,
+      "private_machine": "group"
     }
   },
   "agent": {
@@ -117,7 +119,9 @@
                 "options": {
                   "charged_group": "{site:cpu_charged_group}",
                   "namespace": "{site:cpu_namespace}",
-                  "ssh_namespace": "{site:cpu_namespace}"
+                  "ssh_namespace": "{site:cpu_namespace}",
+                  "placeholder_max_s": 3816395,
+                  "private_machine": "group"
                 }
               },
               "task_setup": {
@@ -128,7 +132,8 @@
                         "options": {
                           "charged_group": "{site:cpu_charged_group}",
                           "namespace": "{site:cpu_namespace}",
-                          "ssh_namespace": "{site:cpu_namespace}"
+                          "ssh_namespace": "{site:cpu_namespace}",
+                          "private_machine": "group"
                         }
                       },
                       "max_evaluator_leases": 23768
