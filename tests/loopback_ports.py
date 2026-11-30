@@ -165,9 +165,9 @@ def _the_family_of(pid: int) -> set[int]:
     return family
 
 
-def _one_of_them_holds(pids, inodes) -> bool:
-    """Whether any of ``pids`` has one of ``inodes`` open."""
-    wanted = {"socket:[%d]" % inode for inode in inodes}
+def _the_sockets_of(pids) -> set[str]:
+    """The socket links ``pids`` have open, as ``/proc`` names them."""
+    open_now: set[str] = set()
     for pid in pids:
         try:
             descriptors = os.listdir("%s/%d/fd" % (_PROC, pid))
@@ -175,22 +175,28 @@ def _one_of_them_holds(pids, inodes) -> bool:
             continue  # it exited, or it is not ours to read -- either way not an answer
         for descriptor in descriptors:
             try:
-                if os.readlink("%s/%d/fd/%s" % (_PROC, pid, descriptor)) in wanted:
-                    return True
+                link = os.readlink("%s/%d/fd/%s" % (_PROC, pid, descriptor))
             except OSError:
                 continue
-    return False
+            if link.startswith("socket:["):
+                open_now.add(link)
+    return open_now
 
 
 def who_listens_on(port: int, process) -> str:
     """Whether the thing listening on ``port`` is ``process`` or a stranger.
 
-    ``OURS`` and ``A_STRANGER`` are both proofs: the listening socket's inode
-    either is open in our child's family or is not. ``NOBODY`` means nothing is
-    listening yet, and ``CANNOT_TELL`` that this host does not publish the
-    answer. Being wrong the safe way costs an attempt; being wrong the other way
-    is a test talking to someone else's server, which is what this module exists
-    to prevent.
+    ``OURS`` and ``A_STRANGER`` are both proofs: the listening sockets on that
+    port either are all open in our child's family or are not. ``NOBODY`` means
+    nothing is listening yet, and ``CANNOT_TELL`` that this host does not publish
+    the answer. Being wrong the safe way costs an attempt; being wrong the other
+    way is a test talking to someone else's server, which is what this module
+    exists to prevent.
+
+    *All* of them, not one of them: with ``SO_REUSEPORT`` our child and a
+    stranger can listen on the same port at the same time, and then a socket of
+    ours proves nothing about who answered. One listener we cannot account for
+    makes the port no use to us, whoever else is on it.
     """
     inodes = _listening_inodes(port)
     if not inodes:
@@ -199,7 +205,8 @@ def who_listens_on(port: int, process) -> str:
         except OSError:
             return CANNOT_TELL
         return NOBODY
-    return OURS if _one_of_them_holds(_the_family_of(process.pid), inodes) else A_STRANGER
+    listening = {"socket:[%d]" % inode for inode in inodes}
+    return OURS if listening <= _the_sockets_of(_the_family_of(process.pid)) else A_STRANGER
 
 
 def _its_last_words(process) -> str:
@@ -224,6 +231,12 @@ def _stop(process) -> None:
 #: What one attempt came to.
 _SERVING, _LOST, _NEVER_ANSWERED = "serving", "lost", "never answered"
 
+#: Said of an attempt that ran out of time while something was answering on a
+#: port ``/proc/net/tcp`` attributed to nobody. On Linux that is this module's
+#: own reading of the table failing, not a port race, and it must not read as a
+#: hung child.
+_UNATTRIBUTED = "unattributed"
+
 
 def _last_words_once_it_lets_go(process, deadline) -> str:
     """Wait for a child that has lost the port to die of it, so we can quote it.
@@ -240,8 +253,17 @@ def _last_words_once_it_lets_go(process, deadline) -> str:
 
 
 def _one_attempt(process, answers, port, ready_timeout_s):
-    """Watch one child until it owns the port, loses it, or runs out of time."""
+    """Watch one child until it owns the port, loses it, or runs out of time.
+
+    A port nothing is listening on yet is a reason to look again, never a reason
+    to accept an answer: a stranger that binds after the table was read and
+    answers before the next read is the very race this module is about, and
+    falling back to the settle window there would keep it alive on the host where
+    the proof is available. Only a host that publishes no answer at all gets the
+    old weaker test.
+    """
     deadline = time.monotonic() + ready_timeout_s
+    answered_by_nobody = False
     while time.monotonic() < deadline:
         if process.poll() is not None:
             return _LOST, _its_last_words(process)  # dying is what losing the port looks like
@@ -250,20 +272,24 @@ def _one_attempt(process, answers, port, ready_timeout_s):
             return _LOST, _last_words_once_it_lets_go(process, deadline)
         if holder == OURS and answers(port):
             return _SERVING, ""
-        if holder != OURS and answers(port):
-            # Something answers on a port /proc does not attribute: either this
-            # host does not publish the answer, or our reading of it is wrong.
-            # Fall back to the settle check, which is this helper's old and
-            # weaker test -- but keep it to the case where nothing better exists.
+        if holder == CANNOT_TELL and answers(port):
+            # Nothing here can say who holds the port. Fall back to the settle
+            # check, this helper's old and weaker test, and only here.
             settle = time.monotonic() + SETTLE_S
             while time.monotonic() < settle and process.poll() is None:
                 time.sleep(0.02)
             if process.poll() is None:
                 return _SERVING, ""
             return _LOST, _its_last_words(process)
+        if holder == NOBODY and answers(port):
+            # Something answered on a port the table attributes to no one: a
+            # listener that arrived since the last read, or a table we are
+            # misreading. Look again -- and remember, so that running out of
+            # time says which of the two it was.
+            answered_by_nobody = True
         time.sleep(0.05)
     if process.poll() is None:
-        return _NEVER_ANSWERED, ""
+        return _NEVER_ANSWERED, _UNATTRIBUTED if answered_by_nobody else ""
     return _LOST, _its_last_words(process)
 
 
@@ -292,6 +318,12 @@ def spawn_listening_on_a_port_it_owns(start, answers, *, attempts=ATTEMPTS,
             return process, port
         if outcome == _NEVER_ANSWERED:
             _stop(process)
+            if said == _UNATTRIBUTED:
+                raise AssertionError(
+                    "something answered on port %d for %.0fs while /proc/net/tcp attributed "
+                    "the port to nobody, so this helper could not tell whether the %s had it. "
+                    "That is a listening socket this module cannot read, not a port race: fix "
+                    "_listening_inodes rather than this test" % (port, ready_timeout_s, what))
             raise AssertionError(
                 "the %s on port %d stayed alive but never answered within %.0fs, so "
                 "this is not a port someone took from us" % (what, port, ready_timeout_s))

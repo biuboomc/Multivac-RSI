@@ -151,6 +151,73 @@ def test_the_port_is_attributed_to_the_process_that_actually_holds_it():
         idle.wait(timeout=5)
 
 
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"),
+                    reason="this host does not publish which process holds a listening socket")
+def test_a_listener_that_appears_after_the_table_was_read_is_still_a_stranger(monkeypatch):
+    """The narrow form of the same race, which a settle window would still lose.
+
+    The table is read, *then* the stranger binds, *then* it answers: in between,
+    ``/proc/net/tcp`` says nobody is listening. An answer there has to mean look
+    again -- the next read settles it -- because falling back to the settle
+    window would leave the original race alive with a shorter window and the
+    same shape. The first read is stubbed empty to put the test on that side of
+    it rather than hoping to land there.
+    """
+    def never_binds(port):
+        return subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    stranger, stolen = _a_stranger_on_a_port()
+    try:
+        import loopback_ports
+
+        honestly = loopback_ports._listening_inodes
+        first = [set()]
+        monkeypatch.setattr(loopback_ports, "_listening_inodes",
+                            lambda port: first.pop(0) if first else honestly(port))
+        honestly_free = loopback_ports.a_free_port
+        handed = [stolen]
+        monkeypatch.setattr(loopback_ports, "a_free_port",
+                            lambda: handed.pop(0) if handed else honestly_free())
+        with pytest.raises(AssertionError) as refused:
+            spawn_listening_on_a_port_it_owns(never_binds, _answers, attempts=1,
+                                              ready_timeout_s=2, what="stub server")
+        said = str(refused.value)
+        assert "could not keep a loopback port" in said, said
+        assert str(stolen) in said, said
+    finally:
+        stranger.shutdown()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"),
+                    reason="this host does not publish which process holds a listening socket")
+def test_a_port_two_processes_listen_on_is_not_ours_because_one_of_them_is(monkeypatch):
+    """``SO_REUSEPORT``: our child and a stranger can hold one port at the same time.
+
+    A socket of ours then says nothing about who answered, so one listener we
+    cannot account for is enough to give the port up. The two inodes are put in
+    front of ``who_listens_on`` directly, because asking the kernel for a shared
+    port would be testing ``SO_REUSEPORT`` rather than this predicate.
+    """
+    stranger, elsewhere = _a_stranger_on_a_port()
+    try:
+        import loopback_ports
+
+        child, mine = spawn_listening_on_a_port_it_owns(_serves, _answers, what="stub server")
+        try:
+            assert who_listens_on(mine, child) == OURS
+            both = (loopback_ports._listening_inodes(mine)
+                    | loopback_ports._listening_inodes(elsewhere))
+            assert len(both) > 1, both
+            monkeypatch.setattr(loopback_ports, "_listening_inodes", lambda port: both)
+            assert who_listens_on(mine, child) == A_STRANGER
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+    finally:
+        stranger.shutdown()
+
+
 def test_when_the_port_is_taken_every_time_the_failure_says_how_often_it_tried(monkeypatch):
     """Giving up has to be legible, or 'flaky' is all anyone will ever see."""
     stranger, stolen = _a_stranger_on_a_port()
