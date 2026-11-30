@@ -3430,11 +3430,24 @@ class EvalBroker:
         return self.attempt_status(req)
 
     def active_evaluations(self) -> int:
-        """Evaluations the backend has not finished yet (queued or running)."""
+        """Evaluations the backend has not finished yet (queued or running).
+
+        One the backend has finished is settled here before it stops counting,
+        so a caller that reads 0 then finds its score recorded. Without that,
+        the drain at the session's end read 0 while the result was still
+        unrecorded, and the hand-over found "no scored attempt" in the same
+        second the attempt's submit row was written (Q8 smoke, 2026-11-30).
+        """
         with self._evaluation_result_lock:
-            handles = [entry["handle"] for entry in self._pending_evaluations.values() if not entry["finalized"]]
-        return sum(self.evaluation_backend.status(handle).state not in {"completed", "failed", "cancelled"}
-                   for handle in handles)
+            pending = [(aid, entry["handle"]) for aid, entry in self._pending_evaluations.items()
+                       if not entry["finalized"]]
+        running = 0
+        for aid, handle in pending:
+            if self.evaluation_backend.status(handle).state in {"completed", "failed", "cancelled"}:
+                self.attempt_status({"attempt_id": aid})
+            else:
+                running += 1
+        return running
 
     def close(self) -> None:
         close = getattr(self.evaluation_backend, "close", None)

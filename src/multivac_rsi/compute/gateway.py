@@ -326,6 +326,15 @@ def abort_active_leases(reason: str) -> int:
     return killed
 
 
+#: Roles a closed gateway still admits and does not kill once the Agent session
+#: has ended. The Agent's own unit, and the leases of an evaluation: a
+#: TASR26 solver-checker evaluation takes a new lease per shard and a checker
+#: after its solver, so closing them failed every evaluation in flight at the
+#: deadline (Q8 smoke 2026-11-30: one refused, two killed while waiting, and no
+#: run handed over). ``evaluation_drain_timeout_s`` bounds the wait for them.
+_OPEN_AFTER_THE_SESSION = frozenset({Role.AGENT, Role.HEVAL, Role.JUDGE})
+
+
 def close_research_leases(reason: str | None) -> int:
     """Close (or with ``None`` reopen) every gateway in this process to research compute.
 
@@ -756,7 +765,7 @@ class PolicyGateway:
             if access is not None and (not self._valid_service_access(access) or spec.role.value not in access.owner.roles):
                 self._reject(rec,'service cannot request this role','authz')
             # 1. role gating
-            if self._research_closed is not None and spec.role is not Role.AGENT:
+            if self._research_closed is not None and spec.role not in _OPEN_AFTER_THE_SESSION:
                 self._reject(rec, self._research_closed, "policy")
             if requester == Requester.AGENT and spec.role is Role.DEPLOY:
                 self._reject(rec, "agent may not request role deploy", "policy")
@@ -2476,8 +2485,11 @@ class PolicyGateway:
             return self._receipt(live, infra_failure=False, usage=usage)
 
     def close_research(self, reason: str | None) -> int:
-        """Refuse new non-agent leases and kill those the scheduler has not started.
+        """Refuse new research leases and kill those the scheduler has not started.
 
+        Research is every role but :data:`_OPEN_AFTER_THE_SESSION`: an
+        evaluation's own leases measure what the Agent already submitted, and
+        the drain waits for them (bounded) instead.
         ``None`` reopens the gateway. Leases already running are left alone.
         Returns how many waiting leases were killed.
         """
@@ -2485,7 +2497,7 @@ class PolicyGateway:
             self._research_closed = reason
             if reason is None:
                 return 0
-            waiting = [lid for lid, live in self._live.items() if live.rec.spec.role is not Role.AGENT
+            waiting = [lid for lid, live in self._live.items() if live.rec.spec.role not in _OPEN_AFTER_THE_SESSION
                        and live.rec.state in (LeaseState.REQUESTED, LeaseState.QUEUED, LeaseState.PROVISIONING)]
         killed = 0
         for lid in waiting:

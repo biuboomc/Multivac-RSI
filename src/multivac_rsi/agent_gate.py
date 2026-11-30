@@ -818,6 +818,13 @@ class AgentGateServer:
         once past the deadline to write its report.
         """
         self._session_deadline_at = None if deadline_at is None else float(deadline_at)
+        if deadline_at is not None:
+            # Recorded where it is set, so "deadline to session end" is measured
+            # from this value, not from a start time plus the configured limit.
+            from datetime import datetime, timezone
+            at = float(deadline_at)
+            self._journal_event("agent_session_deadline", deadline_at=at,
+                                deadline_at_utc=datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
 
     def _session_over(self, op: str) -> bool:
         at = self._session_deadline_at

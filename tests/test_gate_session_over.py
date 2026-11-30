@@ -52,3 +52,16 @@ def test_the_session_hands_the_gate_the_runners_own_deadline(tmp_path, monkeypat
         assert seen and handed == seen, "one value, not a recomputation"
     finally:
         host.close()
+
+
+def test_the_deadline_the_gate_is_given_is_recorded_in_the_trajectory(chain, tmp_path):
+    import json
+    from multivac_rsi.monitor import TrajectoryJournal
+    _clock, _broker, _link, _action, gate, _relay = chain()
+    journal = TrajectoryJournal(tmp_path / "trajectory.jsonl", render_md=False)
+    gate.set_trajectory(journal)
+    at = 1796016422.25
+    gate.set_session_deadline(at)
+    rows = [json.loads(line) for line in journal.path.read_text().splitlines() if line]
+    row, = [r for r in rows if r.get("event") == "agent_session_deadline"]
+    assert row["deadline_at"] == at and row["deadline_at_utc"] == "2026-11-30T05:27:02.250000Z"
