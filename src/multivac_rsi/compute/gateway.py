@@ -76,6 +76,9 @@ def lease_lookup_ids(lid: str) -> tuple[str, ...]:
     return (text, f"lease-{text}")
 
 
+#: How long a session observation waits for a busy lease before it counts as no reading.
+OBSERVE_LOCK_WAIT_S = 30.0
+
 class SecretStore:
     """Maps secret names (from the role table) to values. Host-only."""
 
@@ -1623,7 +1626,15 @@ class PolicyGateway:
 
     def observe_execution(self,lid,request_id,requester=Requester.HOST):
         live=self._live_of(lid);self._authorize(live,requester,op='exec')
-        with live.lock:
+        # Bounded, not blocking: whatever else holds this lease (a snapshot pull,
+        # a transfer, an exec) must not hold the session's observation -- and
+        # with it the session's own wall and its dead-unit peeks -- behind it.
+        # E3's L0 (2026-11-30) waited here behind a copy_out of a deleted unit.
+        # A busy lease is an observation that could not be made, and the
+        # detached session treats it as one.
+        if not live.lock.acquire(timeout=OBSERVE_LOCK_WAIT_S):
+            raise BackendObservationError('lease operation is busy; the session is observed again on the next pass')
+        try:
             self._enforce_timeout(live)
             if live.rec.state.terminal:raise LeaseRejected('execution lease is terminal','state')
             if live.execution_tracker is None or request_id not in live.execution_requests:
@@ -1632,6 +1643,8 @@ class PolicyGateway:
             if observation.terminal and live.rec.state==LeaseState.RUNNING:live.rec.transition(LeaseState.READY)
             self._persist_retained(live)
             return observation
+        finally:
+            live.lock.release()
 
     def cancel_execution(self,lid,request_id,requester=Requester.HOST):
         live=self._live_of(lid);self._authorize(live,requester,op='exec')

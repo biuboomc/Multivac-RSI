@@ -265,6 +265,10 @@ def _gpfs_uri(name: str, value: str) -> str:
     return prefix
 
 
+#: How long a caller waits for a job that already ran to read RUNNING again.
+RAN_WAIT_S = 60.0
+
+
 class SchedulerUnavailableBeforeDispatch(BackendError):
     """The scheduler could not be asked about the job, so no command was sent.
 
@@ -290,6 +294,10 @@ class _Job:
     ssh_user: str | None = None
     ssh_host: str = ""
     state: BackendState = BackendState.PENDING
+    #: Seen RUNNING on a placed replica at least once. A job that ran is never
+    #: back in the queue (``--auto-restart=false``), so after this an empty
+    #: ``rjob get`` is not "pending" and no caller waits for it to boot again.
+    ran: bool = False
     log_lines: list[tuple[float, str]] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock)
     destroyed: bool = False
@@ -987,19 +995,60 @@ class RjobRlaunchBackend:
         out, err = self._run_rjob(["get", job.job_name], timeout_s=60, namespace=job.namespace)
         text = (out or "") + "\n" + (err or "")
         job_state, replica, replica_state, node = self._parse_get_placed(text)
-        st = self._map_state(job_state, replica_state, node)
+        if job_state is None and replica is None and job.ran:
+            st = self._unlisted_after_running(job)
+        else:
+            st = self._map_state(job_state, replica_state, node)
         with job.lock:
             if replica:
                 job.replica = replica
                 job.ssh_user = self._ssh_user_for(replica, job.gpu)
             if node:
                 job.node = node
+            if st == BackendState.RUNNING and replica:
+                job.ran = True
             job.state = st
             self._log(job, f"[rjob get] job={job_state} replica={replica}:{replica_state}")
         return st
 
+    def _unlisted_after_running(self, job: _Job) -> BackendState:
+        """What an empty ``rjob get`` means for a job that ran: GONE on evidence, else no reading.
+
+        Measured 2026-11-30 (q8s-e3-20261130a): ``rjob get`` exits 0 and prints
+        nothing for a job that was deleted -- and exactly the same for a live
+        job asked about without its namespace, and for a name that never
+        existed. Read as PENDING it kept E3's L0 waiting on a deleted unit for
+        ``ready_timeout_s`` under the lease lock; read as GONE it would let one
+        wrong-namespace read end a live session. So emptiness alone concludes
+        nothing. The deletion is read where the scheduler records it: ``rjob
+        events`` in the job's own namespace carries "Deleted pod: <job>-<id>".
+        Without that row this raises -- a status call that could not measure,
+        which ``peek_backend`` counts as no reading at all.
+        """
+        if not job.namespace:
+            self._log(job, "[rjob get] lists nothing; no namespace recorded to read its events in")
+            raise BackendObservationError(
+                f"rjob get lists nothing for {job.job_name}, which ran; no namespace to confirm a deletion in")
+        out, _err = self._run_rjob(["events", job.job_name], timeout_s=60, namespace=job.namespace)
+        deleted = f"Deleted pod: {job.job_name}-"
+        for line in (out or "").splitlines():
+            match = self._EVENT_LINE.match(line.strip())
+            if match is not None and match.group("message").strip().startswith(deleted):
+                self._log(job, f"[rjob get] lists nothing; events: {match.group('message').strip()[:200]}")
+                return BackendState.GONE
+        self._log(job, "[rjob get] lists nothing and its events record no deletion: not a reading")
+        raise BackendObservationError(
+            f"rjob get lists nothing for {job.job_name}, which ran, and its events in namespace "
+            f"{job.namespace} record no deletion; not a reading")
+
     def _wait_running(self, job: _Job, timeout_s: float | None = None) -> None:
         limit = timeout_s if timeout_s is not None else self._ready_timeout_s
+        if job.ran:
+            # ``ready_timeout_s`` is the bound on a first boot. A job that ran is
+            # either running or ended; its callers (copy_out, exec, channels,
+            # tracked executions) hold the lease lock, and E3's L0 waited here
+            # 172800 s on a deleted unit while every observation queued behind it.
+            limit = min(limit, RAN_WAIT_S)
         deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
             try:

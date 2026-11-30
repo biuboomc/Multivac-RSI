@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -37,6 +38,10 @@ DEFAULT_POLL_S = 20.0
 DEFAULT_UNREACHABLE_GRACE_S = 900.0
 MAX_BACKOFF_S = 120.0
 RECORD_NAME = "detached_session.json"
+#: An outage this long is put where an operator reads it. The platform does
+#: not conclude from a unit it cannot read (an empty scheduler listing is not
+#: a deletion), so past this bound someone has to look; the poll goes on.
+UNREADABLE_SURFACE_S = 1800.0
 
 
 def detached_supported(compute: Any) -> bool:
@@ -177,6 +182,14 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                 record["outages"].append({"from_s": round(outage_from - started, 3), "to_s": None,
                                           "failures": 0, "error": type(error).__name__})
             record["outages"][-1]["failures"] = failures
+            if clock() - outage_from >= UNREADABLE_SURFACE_S and "unit_unreadable" not in record:
+                record["unit_unreadable"] = {"since_s": round(outage_from - started, 3),
+                                             "failures": failures, "error": type(error).__name__}
+                record["state"] = "unit_unreadable"
+                print(f"multivac_rsi: unit_unreadable: session {request_id} could not be observed "
+                      f"for {clock() - outage_from:.0f} s ({failures} failed observations, last "
+                      f"{type(error).__name__}); not concluded, still polling until the session's "
+                      "wall -- an operator should look at the unit", file=sys.stderr, flush=True)
             # E.2: ask the scheduler too. A unit that ended (formal b: the
             # placeholder ran out 24 h into a 44-day session) never answers
             # again, and the wall is far away.
@@ -216,6 +229,10 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
             # Reattached: the same command answered again.
             record["outages"][-1]["to_s"] = round(clock() - started, 3)
             outage_from = None
+            unreadable = record.pop("unit_unreadable", None)
+            if unreadable is not None:
+                record.setdefault("unreadable_cleared", []).append(
+                    {**unreadable, "to_s": round(clock() - started, 3)})
         failures = 0
         # A unit that answered is alive: readings from an earlier outage say
         # nothing about the next one (E.2 counts consecutive readings only).
