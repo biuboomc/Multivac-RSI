@@ -10,6 +10,7 @@ prompt is also present. Every session requires an explicit stop policy.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import time
@@ -244,6 +245,49 @@ def _record_retry(workdir: Path, event: str, session_id: str, turn: int, retry: 
         pass
 
 
+class _CountedTurns:
+    """A harness whose completed turns are counted, for a session that ends between them."""
+
+    def __init__(self, harness):
+        self._harness = harness
+        self.turns = 0
+
+    def __getattr__(self, name):
+        return getattr(self._harness, name)
+
+    def run_turn(self, *args, **kwargs):
+        result = self._harness.run_turn(*args, **kwargs)
+        self.turns += 1
+        return result
+
+
+def _ends_at_session_deadline(run):
+    """A session that reaches its deadline inside a runner wait on the gate ends ``session_time``.
+
+    The waits raise :class:`~multivac_rsi.runner.gate_wait.SessionDeadline`
+    (``runner.gate_wait``); it is a BaseException so no ``except Exception``
+    in the loop turns it into a retry, and this is where it lands. The report
+    says where the session was (``ended_in``); the caller reads the attempt
+    count after the session.
+    """
+    @functools.wraps(run)
+    def ended(*args, **kwargs):
+        from multivac_rsi.runner.gate_wait import SessionDeadline
+        if args:
+            counted = _CountedTurns(args[0])
+            args = (counted, *args[1:])
+        else:
+            counted = _CountedTurns(kwargs["harness"])
+            kwargs["harness"] = counted
+        try:
+            return run(*args, **kwargs)
+        except SessionDeadline as error:
+            return {"stop": "session_time", "turns": counted.turns, "ended_in": "runner_gate_wait",
+                    "deadline": str(error)}
+    return ended
+
+
+@_ends_at_session_deadline
 def run_owned_session(
     harness: Any,
     *,
@@ -586,6 +630,7 @@ def run_owned_session(
                 current = notice + "\n\n[your own continuation]\n" + current
 
 
+@_ends_at_session_deadline
 def run_layer_session(
     harness: Any,
     *,
@@ -741,6 +786,7 @@ def _position_result(workdir: Path) -> Any:
     return raw
 
 
+@_ends_at_session_deadline
 def run_position_session(
     harness: Any,
     *,

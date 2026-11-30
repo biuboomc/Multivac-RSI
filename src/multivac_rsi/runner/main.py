@@ -36,21 +36,18 @@ def owned_progress_from_gate() -> dict:
     is retried up to ``RSI_GATE_STATUS_RETRIES`` times (default 0), waiting
     ``RSI_GATE_STATUS_BACKOFF_S`` seconds times the retry number, at most a
     minute. A reply that refuses the read is never retried.
-    """
-    from multivac_rsi.agent_gate import GateNoReply, call_gate, gate_endpoint_from_env
 
-    retries = _retry_bound("RSI_GATE_STATUS_RETRIES")
-    backoff_s = _seconds("RSI_GATE_STATUS_BACKOFF_S", 5)
-    for retry in range(retries + 1):
-        try:
-            response = call_gate(gate_endpoint_from_env(), {"op": "eval.status"})
-            break
-        except (GateNoReply, OSError) as error:
-            if retry == retries:
-                raise
-            print(f"[multivac-rsi] eval.status retry {retry + 1}/{retries} after {type(error).__name__}: {error}",
-                  file=sys.stderr, flush=True)
-            time.sleep(min(60.0, backoff_s * (retry + 1)))
+    The retries end at the session deadline (:class:`RunnerGate`): in
+    tasr26idlesmoke-20261129n2-pass2 twenty of them ran ~2130 s past the last
+    turn and ~14 min past the deadline. Made after the deadline -- the report's
+    own read once the session is over -- it is one attempt of at most 30 s.
+    """
+    from multivac_rsi.runner.gate_wait import RunnerGate
+
+    response = RunnerGate().call({"op": "eval.status"}, wait_s=60.0,
+                                 retries=_retry_bound("RSI_GATE_STATUS_RETRIES"),
+                                 backoff_s=_seconds("RSI_GATE_STATUS_BACKOFF_S", 5),
+                                 past_deadline="once", label="eval.status")
     if not response.get("ok") or not isinstance(response.get("result"), dict):
         raise RuntimeError("cannot read authoritative evaluation progress from AgentGate")
     return response["result"]
@@ -346,9 +343,11 @@ def _score_stop_retries() -> int:
     return _retry_bound("RSI_SCORE_STOP_RETRIES" if configured else "RSI_AGENT_CONTINUATION_RETRIES")
 
 
-def _gate_call(call_gate, endpoint, request):
+def _gate_call(request, gate=None):
+    """One runner call on the gate; a lost connection is an answer, the session deadline is not."""
+    from multivac_rsi.runner.gate_wait import RunnerGate
     try:
-        return call_gate(endpoint, request, timeout_s=120)
+        return (gate or RunnerGate()).call(request, wait_s=120.0, label=str(request.get("op")))
     except (RuntimeError, OSError) as error:
         return {"ok": False, "error": {"type": type(error).__name__}}
 
@@ -358,21 +357,20 @@ def _layer_hold(sleep=time.sleep):
 
     Returns None outside a stack (the gate reports no layer configured).
     """
-    from multivac_rsi.agent_gate import call_gate, gate_endpoint_from_env
+    from multivac_rsi.runner.gate_wait import RunnerGate
+    gate = RunnerGate(sleep=sleep)
     try:
-        endpoint = gate_endpoint_from_env()
-        described = call_gate(endpoint, {"op": "layer.describe"}, timeout_s=60)
+        described = gate.call({"op": "layer.describe"}, wait_s=60.0, past_deadline="once")
     except (RuntimeError, OSError):
         return None
     if not described.get("ok") or (described.get("result") or {}).get("role") != "base":
         return None
 
     def call(request):
-        while True:
-            try:
-                return call_gate(endpoint, request, timeout_s=120)
-            except (RuntimeError, OSError):
-                sleep(10)
+        # A lost connection is retried, as before -- but no longer forever: the
+        # session deadline ends it (SessionDeadline), which ends the session.
+        return gate.call(request, wait_s=120.0, retries=None, backoff_s=10.0, backoff_cap_s=10.0,
+                         label=str(request.get("op")))
 
     def hold(stated=None):
         ended = call({"op": "layer.turn_end", **({"stated": stated} if stated else {})})
@@ -397,15 +395,15 @@ def _loop_positions():
 
     Returns None when the gate reports no such loop (every run without one).
     """
-    from multivac_rsi.agent_gate import call_gate, gate_endpoint_from_env
+    from multivac_rsi.runner.gate_wait import RunnerGate
+    gate = RunnerGate()
     try:
-        endpoint = gate_endpoint_from_env()
-        described = call_gate(endpoint, {"op": "loop.describe"}, timeout_s=60)
+        described = gate.call({"op": "loop.describe"}, wait_s=60.0, past_deadline="once")
     except (RuntimeError, OSError):
         return None
     if not described.get("ok") or (described.get("result") or {}).get("mode") != "session_positions":
         return None
-    return lambda request: _gate_call(call_gate, endpoint, request)
+    return lambda request: _gate_call(request, gate)
 
 
 def _write_private_json(path: Path, value: dict) -> None:
@@ -662,15 +660,13 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
         iteration_raw = start_cfg.get("iteration_stop", inventory.get("iteration_stop") if isinstance(inventory, dict) else None)
         layer_role = (inventory.get("layer") or {}).get("role") if isinstance(inventory, dict) else None
         if layer_role == "layer":
-            from multivac_rsi.agent_gate import call_gate, gate_endpoint_from_env
             from multivac_rsi.runner.own_loop import run_layer_session
-            endpoint = gate_endpoint_from_env()
             _layer_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
                                              workdir=workdir, evidence=evidence,
                                              sensitive=sensitive)
             report = run_layer_session(
                 harness, prompt=prompt, workdir=workdir, session_id=args.session_id,
-                call=lambda request: _gate_call(call_gate, endpoint, request),
+                call=_gate_call,
                 session_deadline_at=_session_deadline_at(),
                 after_turn=_layer_snapshot,
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
@@ -738,6 +734,14 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 )
                 if loop_part is not None:
                     report = {**report, "loop_positions": dict(loop_part)}
+                if report.get("stop") == "session_time" and "completed_attempts" not in report:
+                    # Ended inside a runner wait on the gate (runner.gate_wait): the
+                    # count is read once more, after the session.
+                    try:
+                        report["completed_attempts"] = int(
+                            owned_progress_from_gate().get("completed_attempts") or 0)
+                    except Exception:
+                        report["completed_attempts"] = None
             ok = (
                 report.get("stop") in {"selected", "attempts", "wall_time", "score", "session_time", "agent"}
                 and int(report.get("completed_attempts") or 0) >= stop.min_attempts

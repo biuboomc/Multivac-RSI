@@ -184,20 +184,22 @@ def gate_activity_probe(environ: Mapping[str, str] | None = None) -> Callable[[]
     watch was built is the one asked. A Gate that predates ``gate.activity``
     is asked ``eval.status`` instead, which still tells an evaluation in flight.
     """
-    from multivac_rsi.agent_gate import ACTIVITY_OP, AGENT_GATE_ENV, PROBE_FIELD, call_gate, gate_endpoint_from_env
-    source = os.environ if environ is None else environ
-    if not (source.get(AGENT_GATE_ENV) or "").strip():
+    from multivac_rsi.agent_gate import ACTIVITY_OP, PROBE_FIELD
+    from multivac_rsi.runner.gate_wait import RunnerGate, gate_configured
+    if not gate_configured(environ):
         return None
+    # One bounded attempt each, never refused for the deadline: the watch runs
+    # on its own thread, and the turn's end is the turn deadline's to decide.
+    gate = RunnerGate(environ=environ)
 
     def probe() -> Mapping:
-        endpoint = gate_endpoint_from_env(os.environ if environ is None else environ)
-        response = call_gate(endpoint, {"op": ACTIVITY_OP}, timeout_s=GATE_PROBE_TIMEOUT_S)
+        response = gate.call({"op": ACTIVITY_OP}, wait_s=GATE_PROBE_TIMEOUT_S, past_deadline="once")
         if response.get("ok") and isinstance(response.get("result"), Mapping):
             return response["result"]
         # Marked as the runner's probe: the gate neither holds it nor counts it
         # as the Agent's call, and never hands it a message meant for the Agent.
-        response = call_gate(endpoint, {"op": "eval.status", "timeout_s": GATE_PROBE_TIMEOUT_S, PROBE_FIELD: True},
-                             timeout_s=GATE_PROBE_TIMEOUT_S)
+        response = gate.call({"op": "eval.status", "timeout_s": GATE_PROBE_TIMEOUT_S, PROBE_FIELD: True},
+                             wait_s=GATE_PROBE_TIMEOUT_S, past_deadline="once")
         result = response.get("result") if response.get("ok") else None
         evaluations = result.get("evaluations") if isinstance(result, Mapping) else None
         running = [entry for entry in evaluations or () if _in_flight(entry)]
