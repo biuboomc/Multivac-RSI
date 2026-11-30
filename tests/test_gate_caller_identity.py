@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import socket
 import subprocess
 import sys
@@ -168,6 +169,9 @@ def test_the_probe_skips_its_own_and_the_runners_environment():
     code = ("import json,os,sys; from multivac_rsi.runner.identity import probe;"
             "os.environ.pop(sys.argv[1]); print(json.dumps(probe(sys.argv[1])))")
     env = {**os.environ, name: "secret-value"}
+    # The suite does not export PYTHONPATH (pytest adds src to its own sys.path only).
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     out = subprocess.run([sys.executable, "-c", code, name], capture_output=True, text=True, env=env, timeout=60)
     found = json.loads(out.stdout)
     assert found["counts"] == {"environ": 0, "cmdline": 0}, found
