@@ -44,12 +44,34 @@ SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "checked-plan-
                       "layer", "rsibench-gpqa-weights", "solver-checker"}
 
 
+def _is_backed_framework_task_group(name: str, eval_entries: dict, adapter_names: set[str]) -> bool:
+    """Group-addressable framework families (`<group>:<member>`, e.g. `lm-eval:gsm8k`)
+    serve arbitrary upstream benchmarks without requiring a dedicated shipped config
+    per framework, provided their entry point loads and backs onto a registered
+    evaluation adapter."""
+    entry = eval_entries.get(name)
+    if entry is None:
+        return False
+    loaded = entry.load()
+    member_option = getattr(loaded, "member_option", None)
+    adapter = getattr(loaded, "adapter", None)
+    return (isinstance(member_option, str) and bool(member_option.strip())
+            and isinstance(adapter, str) and adapter in adapter_names)
+
+
 def test_nothing_registered_is_unselected():
     """Three of seven entry points once pointed at modules that did not exist
     and nobody noticed. A registered plugin no configuration selects is the
-    same kind of silence."""
-    unselected = [(group, name) for group, name, packages, configurations, _chose
-                  in report.report() if not max(packages, configurations)]
+    same kind of silence (except group-addressable framework families backed by
+    a registered evaluation adapter)."""
+    eval_entries = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.task_evaluations")}
+    adapter_names = {ep.name for ep in plugin_reference.installed("multivac_rsi.evaluation_adapters")}
+    unselected = [
+        (group, name) for group, name, packages, configurations, _chose in report.report()
+        if not max(packages, configurations)
+        and not (group == "multivac_rsi.task_evaluations"
+                 and _is_backed_framework_task_group(name, eval_entries, adapter_names))
+    ]
     assert not unselected, unselected
 
 
