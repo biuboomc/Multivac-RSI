@@ -87,6 +87,41 @@ def test_an_unreadable_peek_neither_counts_nor_resets(tmp_path):
         _run(compute, Clock(), tmp_path)
 
 
+class OutagesCompute(PeekingCompute):
+    """Observations from a script (a state, or an exception); each failure peeks."""
+
+    def __init__(self, script, peeks):
+        super().__init__(peeks)
+        self.script = list(script)
+
+    def observe_execution(self, lease, request_id):
+        return FakeCompute.observe_execution(self, lease, request_id)
+
+
+def test_readings_from_separate_outages_do_not_add_up(tmp_path):
+    cut = BackendObservationError("Connection closed by remote host")
+    # Outage 1: one terminal reading. Then the unit answers. Outage 2: two more.
+    compute = OutagesCompute([cut, "running", "running", cut, cut, "completed"],
+                             [BackendState.EXITED, BackendState.EXITED, BackendState.EXITED, BackendState.EXITED])
+    clock = Clock()
+    result = run_detached_session(compute, "lease", ["runner"], timeout_s=86400, env={}, session_id="s",
+                                  evidence_dir=tmp_path, poll_s=60, sleep=clock.sleep, clock=clock)
+    assert result.exit_code == 0
+    import json
+    from multivac_rsi.detached_session import RECORD_NAME
+    assert "terminal_peeks" not in json.loads((tmp_path / RECORD_NAME).read_text())
+
+
+def test_the_same_outages_without_the_answer_between_them_end_the_poll(tmp_path):
+    """The witness for the test above: the readings themselves are enough when nothing answers."""
+    cut = BackendObservationError("Connection closed by remote host")
+    compute = OutagesCompute([cut, cut, cut, "completed"], [BackendState.EXITED] * 3)
+    clock = Clock()
+    with pytest.raises(LeaseRejected):
+        run_detached_session(compute, "lease", ["runner"], timeout_s=86400, env={}, session_id="s",
+                             evidence_dir=tmp_path, poll_s=60, sleep=clock.sleep, clock=clock)
+
+
 def test_terminal_peeks_closer_than_the_spacing_count_once(tmp_path):
     compute = PeekingCompute([])
     compute.peeks_end = BackendState.PREEMPTED

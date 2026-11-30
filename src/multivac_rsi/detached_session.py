@@ -217,6 +217,10 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
             record["outages"][-1]["to_s"] = round(clock() - started, 3)
             outage_from = None
         failures = 0
+        # A unit that answered is alive: readings from an earlier outage say
+        # nothing about the next one (E.2 counts consecutive readings only).
+        terminal_peeks.clear()
+        record.pop("terminal_peeks", None)
         record["state"] = seen.state
         if seen.state == "completed":
             if active is not None:

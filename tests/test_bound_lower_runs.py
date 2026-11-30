@@ -93,3 +93,34 @@ def test_the_formal_run_binds_a_maximized_official_points_with_no_score_target(t
     assert stop.mode == "score" and stop.threshold is None
     assert stop.max_attempts is None and stop.wall_s is None
     assert stop.target_text().startswith("there is no target: research continues") and "does not end because you stopped" in stop.target_text()
+
+
+def test_the_launch_names_each_unit_caps_source(tmp_path):
+    """E.3 reads the bound cap; the launch says whether the run or the site set it."""
+    module = launcher()
+    profile = site(tmp_path)
+    profile["placeholder_max_s"] = 86400
+    module.derive_launch(profile, ROOT, FORMAL, "run-bound")
+    rows = {row["section"]: row for row in module.LAST_UNIT_CAPS}
+    assert rows["/compute"] == {"section": "/compute", "placeholder_max_s": 86400, "source": "site"}
+    base = "/task_setup/options/evaluation/options/base_config/compute"
+    assert rows[base]["source"] == "site" and rows[base]["placeholder_max_s"] == 86400
+    assert not [row for row in module.LAST_UNIT_CAPS if "base_patch" in row["section"]]
+
+
+def test_a_run_config_cap_is_named_as_the_run_configs(tmp_path):
+    module = launcher()
+    profile = site(tmp_path)
+    profile["placeholder_max_s"] = 86400
+    raw = json.loads((CONFIGS / f"{FORMAL}.json").read_text(encoding="utf-8"))
+    raw["compute"]["options"]["placeholder_max_s"] = 3816395
+    raw["task_setup"]["options"]["evaluation"]["options"]["base_patch"][2]["compute"]["options"][
+        "placeholder_max_s"] = 3816395
+    config = module.derive_launch(profile, ROOT, None, "run-bound", config_text=json.dumps(raw))
+    rows = {row["section"]: row for row in module.LAST_UNIT_CAPS}
+    assert rows["/compute"]["source"] == "run config" and rows["/compute"]["placeholder_max_s"] == 3816395
+    patched = [row for row in module.LAST_UNIT_CAPS if "base_patch" in row["section"]]
+    assert patched and patched[0]["placeholder_max_s"] == 3816395 and patched[0]["source"] == "run config"
+    # And the lower run that starts carries it.
+    (depth, lower), *_ = bound_lower_runs(config)
+    assert lower["compute"]["options"]["placeholder_max_s"] == 3816395

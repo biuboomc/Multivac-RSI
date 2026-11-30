@@ -468,6 +468,46 @@ def _bind_rjob(section: dict, site: dict) -> None:
 RJOB_SITE_BACKENDS = ("rjob", "rjob-container", "rjob-gpu-render")
 
 
+#: Each rjob section's placeholder cap as the last ``derive_launch`` bound it,
+#: and where it came from: ``run config`` (the section stated it), ``site`` (the
+#: profile filled it in), or ``none`` (the lease's lifetime alone bounds the
+#: sleep); plus every ``base_patch`` item that sets one over its lower run's
+#: compute. The launch summary prints it as ``unit_caps`` (E.3).
+LAST_UNIT_CAPS: list[dict] = []
+
+
+def _rjob_sections(value, path=""):
+    """``(path, options)`` of every rjob compute section under ``value``."""
+    if isinstance(value, dict):
+        if value.get("backend") in RJOB_SITE_BACKENDS:
+            options = value.get("options")
+            yield path or "/", options if isinstance(options, dict) else {}
+        for key, item in value.items():
+            yield from _rjob_sections(item, f"{path}/{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _rjob_sections(item, f"{path}[{index}]")
+
+
+def _patched_caps(value, path=""):
+    """Rows for each ``base_patch`` item that sets a cap over its lower run's compute."""
+    rows = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "base_patch":
+                for index, patch in enumerate(item if isinstance(item, list) else [item]):
+                    options = ((patch or {}).get("compute") or {}).get("options") if isinstance(patch, dict) else None
+                    if isinstance(options, dict) and options.get("placeholder_max_s") is not None:
+                        rows.append({"section": f"{path}/base_patch[{index}]/compute",
+                                     "placeholder_max_s": options["placeholder_max_s"], "source": "run config",
+                                     "applies_to": f"{path}/base_config/compute"})
+            rows += _patched_caps(item, f"{path}/{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            rows += _patched_caps(item, f"{path}[{index}]")
+    return rows
+
+
 def _walk_compute(value, site):
     """Bind every rjob section: the run compute, any task-setup evaluator or container
     compute, and an inline lower run's. Each only fills what it left unsaid, so this
@@ -620,7 +660,13 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
     # placement (inherited by a lower run too), then the site profile.
     from multivac_rsi.placement import apply_placement
     config = apply_placement(config)
+    stated = {path for path, options in _rjob_sections(config) if options.get("placeholder_max_s") is not None}
     _walk_compute(config, site)
+    LAST_UNIT_CAPS[:] = [
+        {"section": path, "placeholder_max_s": options.get("placeholder_max_s"),
+         "source": ("run config" if path in stated else "site" if options.get("placeholder_max_s") is not None
+                    else "none")}
+        for path, options in _rjob_sections(config)] + _patched_caps(config)
     run_dir = Path(site["runs_root"]) / run_id
     if run_dir.exists():
         raise FileExistsError(f"run directory exists: {run_dir}")
@@ -1406,6 +1452,10 @@ def main(argv=None) -> int:
         notes = check_notes(check_text)
         if notes:
             summary["check_notes"] = notes
+        if LAST_UNIT_CAPS:
+            # Where each unit's placeholder cap came from: E.3 refuses a session
+            # lease longer than its compute's, and this says which value it read.
+            summary["unit_caps"] = list(LAST_UNIT_CAPS)
         if checked.returncode != 0 or args.check_only:
             # Nothing is kept, so the run id is still free -- which is also why a
             # failed check reports its own last lines here: its log goes with it.
