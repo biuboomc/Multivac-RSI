@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import http.server
+import os
 import socket
 import subprocess
 import sys
@@ -17,9 +18,9 @@ import threading
 
 import pytest
 
-from loopback_ports import (ATTEMPTS, a_free_port, a_port_nothing_listens_on,
-                            serve_on_a_port_of_its_own,
-                            spawn_listening_on_a_port_it_owns)
+from loopback_ports import (A_STRANGER, ATTEMPTS, NOBODY, OURS, a_free_port,
+                            a_port_nothing_listens_on, serve_on_a_port_of_its_own,
+                            spawn_listening_on_a_port_it_owns, who_listens_on)
 
 
 class _Stranger(http.server.BaseHTTPRequestHandler):
@@ -89,6 +90,65 @@ def test_a_port_taken_between_naming_it_and_binding_it_is_retried(monkeypatch):
             child.wait(timeout=5)
     finally:
         stranger.shutdown()
+
+
+def test_a_port_someone_else_answers_on_is_never_ours_however_long_our_child_lives(monkeypatch):
+    """The same loss as above with the timing taken out of it.
+
+    The test above depends on our child dying of EADDRINUSE promptly enough to
+    be noticed, and when it did not -- twice in a full suite, 1 run in 6 alone
+    on 2026-11-29 -- the stranger's port came back as ours. Here the child never
+    binds anything and never dies, so no amount of watching can tell the two
+    apart: only asking who holds the port can. Nothing may come back with the
+    stolen port on it, and nothing may blame our child for the stranger's.
+    """
+    def never_binds(port):
+        return subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+    stranger, stolen = _a_stranger_on_a_port()
+    try:
+        import loopback_ports
+
+        honestly_free = loopback_ports.a_free_port
+        handed = [stolen]
+        monkeypatch.setattr(loopback_ports, "a_free_port",
+                            lambda: handed.pop(0) if handed else honestly_free())
+        with pytest.raises(AssertionError) as refused:
+            spawn_listening_on_a_port_it_owns(never_binds, _answers, attempts=2,
+                                              ready_timeout_s=1, what="stub server")
+        said = str(refused.value)
+        assert "never answered" in said, said
+        assert str(stolen) not in said, "the stranger's port was taken for our child's: " + said
+    finally:
+        stranger.shutdown()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"),
+                    reason="this host does not publish which process holds a listening socket")
+def test_the_port_is_attributed_to_the_process_that_actually_holds_it():
+    """Both directions of the proof, so a misread /proc table cannot pass quietly.
+
+    Without this, ``who_listens_on`` could stop recognising our own child -- a
+    column that moved, a table that is no longer there -- and every caller would
+    fall back to the settle window with nothing saying so.
+    """
+    idle = subprocess.Popen([sys.executable, "-c", "import time;time.sleep(30)"])
+    stranger, held_here = _a_stranger_on_a_port()
+    try:
+        assert who_listens_on(held_here, idle) == A_STRANGER
+        with a_port_nothing_listens_on() as quiet:
+            assert who_listens_on(quiet, idle) == NOBODY
+        child, mine = spawn_listening_on_a_port_it_owns(_serves, _answers, what="stub server")
+        try:
+            assert who_listens_on(mine, child) == OURS
+        finally:
+            child.terminate()
+            child.wait(timeout=5)
+    finally:
+        stranger.shutdown()
+        idle.terminate()
+        idle.wait(timeout=5)
 
 
 def test_when_the_port_is_taken_every_time_the_failure_says_how_often_it_tried(monkeypatch):
