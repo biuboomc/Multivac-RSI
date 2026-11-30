@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 ENTRY_POINT_GROUP = "multivac_rsi.devices"
 _MAX_DEVICE_NAME_LEN = 64
@@ -37,7 +38,20 @@ _DEVICE_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:[.:/][a-z0-9][a-z0-9_-]*)*$")
 
 @dataclass(frozen=True)
 class DeviceSpec:
-    """Specification for a named device capability a unit or host can offer."""
+    """Specification for a named device capability a unit or host can offer.
+
+    Host detection via :func:`detect_host_devices` is fail-closed:
+
+    * The built-in ``kvm`` spec uses :func:`kvm_available`.
+    * If only ``host_device_node`` is set, the device node must exist as a
+      read-write character or block device.
+    * If only ``detector`` is set, ``detector()`` must return truthy without
+      raising.
+    * If both ``host_device_node`` and ``detector`` are set, both checks must
+      pass.
+    * If neither is set (e.g. a remote/RPC-only device), local host detection
+      reports the device as absent.
+    """
 
     name: str
     description: str
@@ -63,6 +77,7 @@ class DeviceSpec:
                 not self.host_device_node.startswith("/dev/")
                 or self.host_device_node == "/dev/"
                 or ".." in Path(self.host_device_node).parts
+                or "\x00" in self.host_device_node
                 or any(ch.isspace() for ch in self.host_device_node)
             ):
                 raise ValueError(
@@ -115,11 +130,11 @@ def unregister_device_spec(name: str) -> None:
     del _REGISTERED_SPECS[name]
 
 
-def _discovered_device_specs() -> dict[str, DeviceSpec]:
-    """Dynamically load and validate device specs from ``multivac_rsi.devices``."""
+def _discovered_device_entry_points() -> dict[str, Any]:
+    """Read and validate ``multivac_rsi.devices`` entry-point metadata without loading."""
     from multivac_rsi.plugin_reference import installed
 
-    discovered: dict[str, DeviceSpec] = {}
+    discovered: dict[str, Any] = {}
     for entry in sorted(installed(ENTRY_POINT_GROUP), key=lambda item: str(getattr(item, "name", ""))):
         raw_name = getattr(entry, "name", None)
         if not isinstance(raw_name, str) or not raw_name.strip():
@@ -131,23 +146,33 @@ def _discovered_device_specs() -> dict[str, DeviceSpec]:
             raise ValueError(f"{ENTRY_POINT_GROUP} registers device {name!r} twice")
         if name in _REGISTERED_SPECS:
             raise ValueError(f"{ENTRY_POINT_GROUP} registers {name!r}, which collides with a registered device")
-        loaded = entry.load()
-        if isinstance(loaded, DeviceSpec):
-            spec = loaded
-        elif callable(loaded):
-            spec = loaded()
-            if not isinstance(spec, DeviceSpec):
-                raise TypeError(
-                    f"{ENTRY_POINT_GROUP}:{name} factory must return a DeviceSpec, got {type(spec).__name__}"
-                )
-        else:
-            raise TypeError(
-                f"{ENTRY_POINT_GROUP}:{name} must load a DeviceSpec or zero-arg factory, got {type(loaded).__name__}"
-            )
-        if spec.name != name:
-            raise ValueError(f"{ENTRY_POINT_GROUP}:{name} loaded DeviceSpec with mismatched name {spec.name!r}")
-        discovered[name] = spec
+        discovered[name] = entry
     return discovered
+
+
+def _load_device_entry(name: str, entry: Any) -> DeviceSpec:
+    """Load and validate one ``multivac_rsi.devices`` entry point."""
+    loaded = entry.load()
+    if isinstance(loaded, DeviceSpec):
+        spec = loaded
+    elif callable(loaded):
+        spec = loaded()
+        if not isinstance(spec, DeviceSpec):
+            raise TypeError(
+                f"{ENTRY_POINT_GROUP}:{name} factory must return a DeviceSpec, got {type(spec).__name__}"
+            )
+    else:
+        raise TypeError(
+            f"{ENTRY_POINT_GROUP}:{name} must load a DeviceSpec or zero-arg factory, got {type(loaded).__name__}"
+        )
+    if spec.name != name:
+        raise ValueError(f"{ENTRY_POINT_GROUP}:{name} loaded DeviceSpec with mismatched name {spec.name!r}")
+    return spec
+
+
+def _discovered_device_specs() -> dict[str, DeviceSpec]:
+    """Dynamically load and validate device specs from ``multivac_rsi.devices``."""
+    return {name: _load_device_entry(name, entry) for name, entry in _discovered_device_entry_points().items()}
 
 
 def known_device_specs() -> MappingProxyType[str, DeviceSpec]:
@@ -160,11 +185,16 @@ def known_device_specs() -> MappingProxyType[str, DeviceSpec]:
 
 def get_device_spec(name: str) -> DeviceSpec:
     """Return the :class:`DeviceSpec` for ``name`` or raise ``KeyError``."""
-    specs = known_device_specs()
-    try:
-        return specs[name]
-    except KeyError:
-        raise KeyError(f"unknown device {name!r}; known: {', '.join(sorted(specs))}") from None
+    if name in BUILTIN_DEVICE_SPECS:
+        return BUILTIN_DEVICE_SPECS[name]
+    if name in _REGISTERED_SPECS:
+        return _REGISTERED_SPECS[name]
+    entries = _discovered_device_entry_points()
+    entry = entries.get(name)
+    if entry is not None:
+        return _load_device_entry(name, entry)
+    known = sorted(set(BUILTIN_DEVICE_SPECS) | set(_REGISTERED_SPECS) | set(entries))
+    raise KeyError(f"unknown device {name!r}; known: {', '.join(known)}")
 
 
 class _KnownDevicesView(Mapping[str, str]):
@@ -174,7 +204,7 @@ class _KnownDevicesView(Mapping[str, str]):
         return {name: spec.description for name, spec in known_device_specs().items()}
 
     def __getitem__(self, name: str) -> str:
-        return self._descriptions()[name]
+        return get_device_spec(name).description
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._descriptions())
@@ -185,7 +215,18 @@ class _KnownDevicesView(Mapping[str, str]):
     def __contains__(self, name: object) -> bool:
         if not isinstance(name, str):
             return False
-        return name in known_device_specs()
+        if name in BUILTIN_DEVICE_SPECS or name in _REGISTERED_SPECS:
+            return True
+        return name in _discovered_device_entry_points()
+
+    def keys(self):
+        return self._descriptions().keys()
+
+    def values(self):
+        return self._descriptions().values()
+
+    def items(self):
+        return self._descriptions().items()
 
     def __repr__(self) -> str:
         return repr(self._descriptions())
@@ -232,9 +273,17 @@ def _host_device_node_available(path: str) -> bool:
     """``path`` is a character or block device this process may open read-write."""
     try:
         mode = os.stat(path).st_mode
-    except OSError:
+    except (OSError, ValueError):
         return False
     return (stat.S_ISCHR(mode) or stat.S_ISBLK(mode)) and os.access(path, os.R_OK | os.W_OK)
+
+
+def _run_detector(detector: Callable[[], bool]) -> bool:
+    """Run a device detector callable, failing closed to ``False`` on error."""
+    try:
+        return bool(detector())
+    except Exception:
+        return False
 
 
 def detect_host_devices(*, kvm_path: str = "/dev/kvm") -> frozenset[str]:
@@ -244,12 +293,14 @@ def detect_host_devices(*, kvm_path: str = "/dev/kvm") -> frozenset[str]:
         if spec.name == "kvm":
             if kvm_available(kvm_path):
                 detected.add("kvm")
-        elif spec.detector is not None:
-            if spec.detector():
-                detected.add(spec.name)
-        elif spec.host_device_node is not None:
-            if _host_device_node_available(spec.host_device_node):
-                detected.add(spec.name)
+            continue
+        if spec.host_device_node is None and spec.detector is None:
+            continue
+        if spec.host_device_node is not None and not _host_device_node_available(spec.host_device_node):
+            continue
+        if spec.detector is not None and not _run_detector(spec.detector):
+            continue
+        detected.add(spec.name)
     return frozenset(detected)
 
 

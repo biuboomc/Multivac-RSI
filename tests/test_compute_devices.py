@@ -174,7 +174,16 @@ def test_device_spec_validation_admits_namespaced_and_rejects_unsafe():
         with pytest.raises(ValueError):
             DeviceSpec(name="lab:spec", description="ok", category=bad_cat)
 
-    for bad_node in ("/etc/passwd", "/dev/", "/dev/../etc/passwd", "dev/kvm"):
+    for bad_node in (
+        "/etc/passwd",
+        "/dev/",
+        "/dev/../etc/passwd",
+        "dev/kvm",
+        "/dev/kvm 1",
+        "/dev/kvm\n",
+        "/dev/kvm\t",
+        "/dev/kvm\x00",
+    ):
         with pytest.raises(ValueError):
             DeviceSpec(name="lab:spec", description="ok", host_device_node=bad_node)
 
@@ -413,3 +422,158 @@ def test_detect_host_devices_fail_closed_for_remote_and_honors_custom_detector(t
     assert "lab:spectrometer" not in found
     assert "lab:missing-node" not in found
     assert "robot:franka-arm" not in found
+
+
+def test_detect_host_devices_raising_detector_fails_closed_for_local_backend(tmp_path, monkeypatch):
+    from multivac_rsi.compute.devices import DeviceSpec
+
+    def boom():
+        raise RuntimeError("hardware probe crashed")
+
+    broken = DeviceSpec(name="accel.broken", description="Broken probe", detector=boom)
+    working = DeviceSpec(name="accel.ok", description="Working probe", detector=lambda: True)
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {
+            "multivac_rsi.devices": [
+                _DeviceEntry("accel.broken", broken),
+                _DeviceEntry("accel.ok", working),
+            ]
+        },
+    )
+    monkeypatch.setattr("multivac_rsi.compute.devices.kvm_available", lambda path="/dev/kvm": False)
+
+    found = detect_host_devices(kvm_path=str(tmp_path / "missing"))
+    assert found == frozenset({"accel.ok"})
+
+    caps = LocalProcessBackend(tmp_path / "units").capabilities()
+    assert "accel.broken" not in caps.devices
+    assert "accel.ok" in caps.devices
+
+
+def test_detect_host_devices_requires_both_node_and_detector_when_both_are_set(tmp_path, monkeypatch):
+    from multivac_rsi.compute.devices import DeviceSpec
+
+    node_ok = False
+    detector_ok = True
+    detector_raises = False
+
+    def probe():
+        if detector_raises:
+            raise OSError("probe error")
+        return detector_ok
+
+    dual = DeviceSpec(
+        name="accel.dual",
+        description="Dual device",
+        host_device_node="/dev/dual0",
+        detector=probe,
+    )
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_DeviceEntry("accel.dual", dual)]},
+    )
+    monkeypatch.setattr("multivac_rsi.compute.devices.kvm_available", lambda path="/dev/kvm": False)
+    monkeypatch.setattr(
+        "multivac_rsi.compute.devices._host_device_node_available",
+        lambda path: node_ok and path == "/dev/dual0",
+    )
+
+    # Node missing, detector True -> False
+    assert "accel.dual" not in detect_host_devices(kvm_path=str(tmp_path / "missing"))
+
+    # Node True, detector False -> False
+    node_ok = True
+    detector_ok = False
+    assert "accel.dual" not in detect_host_devices(kvm_path=str(tmp_path / "missing"))
+
+    # Node True, detector raises -> False
+    detector_raises = True
+    assert "accel.dual" not in detect_host_devices(kvm_path=str(tmp_path / "missing"))
+
+    # Both node and detector True -> True
+    detector_raises = False
+    detector_ok = True
+    assert "accel.dual" in detect_host_devices(kvm_path=str(tmp_path / "missing"))
+
+
+def test_host_device_node_available_checks_chr_blk_and_rw_access(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    from multivac_rsi.compute.devices import _host_device_node_available
+
+    regular = tmp_path / "regular"
+    regular.write_text("")
+    assert _host_device_node_available(str(regular)) is False
+    assert _host_device_node_available(str(tmp_path / "missing")) is False
+    assert _host_device_node_available("/dev/kvm\x00bad") is False
+
+    class _Stat:
+        def __init__(self, st_mode: int):
+            self.st_mode = st_mode
+
+    monkeypatch.setattr(os, "stat", lambda p: _Stat(stat.S_IFCHR | 0o600))
+    monkeypatch.setattr(os, "access", lambda p, m: True)
+    assert _host_device_node_available("/dev/fakechr") is True
+
+    monkeypatch.setattr(os, "stat", lambda p: _Stat(stat.S_IFBLK | 0o600))
+    assert _host_device_node_available("/dev/fakeblk") is True
+
+    monkeypatch.setattr(os, "access", lambda p, m: False)
+    assert _host_device_node_available("/dev/fakeblk") is False
+
+
+def test_require_devices_works_for_registered_and_entry_point_devices(monkeypatch):
+    from multivac_rsi.compute.devices import DeviceSpec, register_device_spec, unregister_device_spec
+
+    reg_spec = DeviceSpec(name="robot:franka-arm", description="Franka arm", category="robotics")
+    ep_spec = DeviceSpec(name="lab:spectrometer", description="Remote spectrometer", category="instrument")
+    register_device_spec(reg_spec)
+    try:
+        monkeypatch.setattr(
+            "multivac_rsi.plugin_reference.metadata.entry_points",
+            lambda: {"multivac_rsi.devices": [_DeviceEntry("lab:spectrometer", ep_spec)]},
+        )
+        require_devices(("robot:franka-arm", "lab:spectrometer"), ("lab:spectrometer", "robot:franka-arm"), where="unit")
+        with pytest.raises(DeviceRequirementError, match="lab host does not offer device lab:spectrometer.*Remote spectrometer"):
+            require_devices(("lab:spectrometer",), ("robot:franka-arm",), where="lab host")
+        with pytest.raises(DeviceRequirementError, match="arm host does not offer device robot:franka-arm.*Franka arm"):
+            require_devices(("robot:franka-arm",), (), where="arm host")
+    finally:
+        unregister_device_spec("robot:franka-arm")
+
+
+def test_known_devices_dict_and_items_avoid_quadratic_ep_loads(monkeypatch):
+    from multivac_rsi.compute.devices import KNOWN_DEVICES, DeviceSpec
+
+    loads: list[str] = []
+
+    class _TrackingEntry:
+        def __init__(self, name: str):
+            self.name = name
+
+        def load(self):
+            loads.append(self.name)
+            return DeviceSpec(name=self.name, description=f"desc {self.name}")
+
+    ep_names = ["dev:a", "dev:b", "dev:c", "dev:d"]
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.devices": [_TrackingEntry(name) for name in ep_names]},
+    )
+
+    # .items() / .values() / .keys() load each EP exactly once.
+    items = dict(KNOWN_DEVICES.items())
+    assert all(items[name] == f"desc {name}" for name in ep_names)
+    assert loads == ep_names
+
+    loads.clear()
+    _ = list(KNOWN_DEVICES.values())
+    assert loads == ep_names
+
+    # dict(KNOWN_DEVICES) calls keys() (1x per EP) + __getitem__ (1x per EP key) -> O(N), not O(N^2).
+    loads.clear()
+    as_dict = dict(KNOWN_DEVICES)
+    assert as_dict == items
+    assert len(loads) == 2 * len(ep_names)

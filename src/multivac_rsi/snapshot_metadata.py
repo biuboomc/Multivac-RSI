@@ -72,8 +72,10 @@ Only what ``pyproject.toml`` declares is written, and all of it:
   the way setuptools writes it. That is a statement in the file rather than an
   absence.
 * A group the code reads but ``pyproject.toml`` never declares gets no section
-  -- ``multivac_rsi.adapters``, ``multivac_rsi.backends``, ``multivac_rsi.harness_engines``
-  and ``multivac_rsi.layer_activations`` are pure extension points, declared nowhere
+  -- ``multivac_rsi.adapters``, ``multivac_rsi.backends``,
+  ``multivac_rsi.devices``, ``multivac_rsi.evaluation_adapters``,
+  ``multivac_rsi.harness_engines`` and ``multivac_rsi.layer_activations`` are
+  pure extension points, declared nowhere
   on purpose so another distribution can register into them, and inventing an
   empty section for them here would quietly turn this module into a second
   declaration of what the platform ships. ``docs/REGISTRATIONS.md`` is the one

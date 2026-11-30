@@ -658,6 +658,15 @@ def _local_backends(config, factories: Mapping | None) -> set[str]:
         from multivac_rsi.run_config import _selected_entries
         for entry in _selected_entries("multivac_rsi.backends", config.compute_plugins, config.package):
             selected[entry.name] = entry.load()
+    if not factories and config.backend not in selected:
+        from multivac_rsi.compute.backends import _REGISTRY, _discovered_entry_points, builtin_backends
+        if config.backend not in builtin_backends():
+            if config.backend in _REGISTRY:
+                selected[config.backend] = _REGISTRY[config.backend]
+            else:
+                entry = _discovered_entry_points().get(config.backend)
+                if entry is not None:
+                    selected[config.backend] = entry.load()
     for name, factory in selected.items():
         if getattr(factory, "runs_images_on_docker_endpoint", False) is True:
             names.add(name)
