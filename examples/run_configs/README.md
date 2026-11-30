@@ -344,12 +344,12 @@ harness 客户端在 300 s 静默后放弃它;之后它才拿到槽,把首块写
 允许的 3,812,195 s（44.1 天，约 2,968 次尝试，`max_evaluator_leases` 23,768）。下面几处数值
 看起来反常，都是有意的，改之前先读这里：
 
-- **L0 的 `stop.min_attempts` 是 23,769，不是笔误。** 它比 `max_evaluator_leases` 多一；每次尝试
-  至少用一个评测租约，所以这个下限达不到，broker 因此拒绝 Agent 的 select。没有它，L0 的
-  Agent（自己决定，或按上层提交的 harness）在第一次尝试后就能 select，结束 L0，整个栈随之结束。
-  操作员的 finish 会撤下这个下限（至少一次尝试后），session_time、墙钟和 deadline 的交接不看它，
-  所以它只挡住 Agent 主动选定这一条结束路径。诚实的写法应是一个「没有选定终点」的停止模式；
-  在它存在之前，不要把这里改回 1。
+- **L0 的 `stop.allow_agent_select` 是 `false`（替代早先 `min_attempts: 23769` 的变通）。**
+  没有它，L0 的 Agent（自己决定，或按上层提交的 harness）在第一次尝试后就能通过 select（含保留
+  reference）结束 L0，整个栈随之结束。设成 `false` 后 broker 拒绝 Agent 主动 select，同时保持
+  `min_attempts` 为默认 `1` 且不阻塞提交（直至 `max_evaluator_leases`）；操作员的 `finish`
+  请求会撤下这一限制（至少一次尝试后），`session_time`、墙钟、deadline 交接及
+  `designate_unselected` 都不受影响。
 - **上层（顶层 `agent.env`，L1 重新加载同一配置所以也继承）`RSI_DRIVER_STALL_ACTIVATIONS` 是 0（关闭）。**
   上层以 `driver_unavailable` 结束时，它的关闭会对仍在会话中的 L0 发 SIGTERM，L0 以
   `controller_signal` 结束、跳过 finalize，最佳尝试只被列出、从未被测。关闭之后上层不会因

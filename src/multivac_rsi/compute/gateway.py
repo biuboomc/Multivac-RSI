@@ -79,6 +79,20 @@ def lease_lookup_ids(lid: str) -> tuple[str, ...]:
 #: How long a session observation waits for a busy lease before it counts as no reading.
 OBSERVE_LOCK_WAIT_S = 30.0
 
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _validated_env_names(raw) -> tuple[str, ...]:
+    """Validate and normalize an iterable of environment variable identifiers."""
+    if raw is None or isinstance(raw, (str, bytes, Mapping)):
+        raise TypeError("credential_env_names must return an iterable of env variable names")
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not _ENV_NAME_RE.fullmatch(item):
+            raise ValueError(f"invalid credential env name: {item!r}")
+        out.append(item)
+    return tuple(dict.fromkeys(out))
+
 class SecretStore:
     """Maps secret names (from the role table) to values. Host-only."""
 
@@ -1862,6 +1876,15 @@ class PolicyGateway:
     def device_capabilities(self) -> frozenset[str]:
         """Capabilities the backend added beyond the compute profile (e.g. ``compute.container.run``)."""
         return self.device.declared_capability_ids()
+
+    def credential_env_names(self) -> tuple[str, ...]:
+        """Return deployment-specific credential env var names declared by the backend."""
+        hook = getattr(self.backend, "credential_env_names", None)
+        if hook is None:
+            return ()
+        if not callable(hook):
+            raise TypeError("backend credential_env_names must be callable")
+        return _validated_env_names(hook())
 
     def backend_env_out_of_band(self) -> bool:
         """Whether ``exec``'s environment reaches the unit outside its command line.

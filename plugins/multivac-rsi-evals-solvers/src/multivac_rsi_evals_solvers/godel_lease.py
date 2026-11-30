@@ -35,6 +35,16 @@ class ProviderBlocked(EvaluationExecutionError):
     """The provider's content filter blocked the prompt or its answer."""
 
 
+def _forbidden_env_args(compute) -> list[str]:
+    """Build repeatable ``--forbidden-env`` CLI arguments from ``compute.credential_env_names()``."""
+    hook = getattr(compute, "credential_env_names", None)
+    names = hook() if callable(hook) else ()
+    args: list[str] = []
+    for name in names:
+        args.extend(["--forbidden-env", str(name)])
+    return args
+
+
 def _is_prompt_block(body):
     try:
         error = json.loads(body).get("error")
@@ -300,7 +310,7 @@ class GodelLeaseRunner:
                 "--queue", public_root + "/" + token + "/queue",
                 "--output", "/job/predictions.jsonl", "--rpc-timeout", str(math.ceil(provider_call_bound_s(self.protocol["model"]))
                     + self.protocol["model"].get("rpc_margin_s", DEFAULT_RPC_MARGIN_S)),
-                "--require-boundary"] + (["--concurrency", str(concurrency)] if concurrency > 1 else [])
+                "--require-boundary"] + _forbidden_env_args(compute) + (["--concurrency", str(concurrency)] if concurrency > 1 else [])
             result = compute.exec(lease, argv, timeout_s=execution["timeout_s"])
             (run_dir / "stdout.log").write_text(result.stdout, encoding="utf-8")
             (run_dir / "stderr.log").write_text(result.stderr, encoding="utf-8")

@@ -4047,6 +4047,9 @@ class EvalBroker:
         stop = self.iteration_stop
         if self.finish_request() is not None:
             return None
+        if not stop.allow_agent_select:
+            return ("this run's stop policy does not allow the Agent to select a final candidate "
+                    "(allow_agent_select=false); keep iterating until the operator finishes or the run reaches a limit")
         if stop.mode != "score":
             return None
         completed = len(self._history)
@@ -4079,6 +4082,9 @@ class EvalBroker:
                                           attempt_id=aid, reference_id=rid)
         if floor is not None:
             raise EvalBrokerError(floor, "budget")
+        held = self._stop_holds_research_open()
+        if held is not None:
+            raise EvalBrokerError(held, "policy")
         self._selected_attempt_id = aid
         selection_path = self._run_root() / 'candidate_selection.json'
         selection_path.write_text(json.dumps({'attempt_id':aid,'kind':'reference','reference_id':rid,'selected':True})+'\n',encoding='utf-8')

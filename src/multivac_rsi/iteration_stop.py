@@ -31,7 +31,7 @@ from typing import Any, Mapping
 
 STOP_MODES = frozenset({"attempts", "wall_time", "score", "agent_decides"})
 #: The two keys every mode reads.
-UNIVERSAL_KEYS = ("mode", "min_attempts")
+UNIVERSAL_KEYS = ("mode", "min_attempts", "allow_agent_select")
 #: The caps each mode reads, beyond the two above. One entry per member of
 #: :data:`STOP_MODES`, which a test holds this to: a mode with no entry would
 #: otherwise silently read nothing but the universal two.
@@ -123,6 +123,11 @@ def _bound(raw: Mapping[str, Any] | None, name: str) -> int | float | None:
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _allow_select(raw: Mapping[str, Any] | None) -> bool:
+    value = (raw or {}).get("allow_agent_select", True)
+    return True if value is None else bool(value)
+
+
 def _narrower(effective: Mapping[str, Any] | None, declared: Mapping[str, Any] | None) -> bool:
     """Whether the effective budget allows strictly less research than the declared one.
 
@@ -131,12 +136,18 @@ def _narrower(effective: Mapping[str, Any] | None, declared: Mapping[str, Any] |
     until it is done, and ``{attempts, 1, 1}`` over it is the sharpest
     narrowing there is even though no declared number got smaller. An absent
     ``min_attempts`` is the module default of one, because that is what every
-    reader of it uses.
+    reader of it uses. Disabling ``allow_agent_select`` when the declaration
+    allowed it is widening, not narrowing.
     """
     for name in ("max_attempts", "wall_s"):
         mine, theirs = _bound(effective, name), _bound(declared, name)
         if mine is not None and (theirs is None or mine < theirs):
             return True
+    mine_select, theirs_select = _allow_select(effective), _allow_select(declared)
+    if not theirs_select and mine_select:
+        return True
+    if theirs_select and not mine_select:
+        return False
     mine = _bound(effective, "min_attempts")
     theirs = _bound(declared, "min_attempts")
     return mine is not None and mine < (1 if theirs is None else theirs)
@@ -168,7 +179,7 @@ def same_budget(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None)
         # the other reads as a changed budget, or is refused as given twice.
         if values["mode"] == "score" and values["threshold"] is None:
             values["threshold"] = NO_TARGET
-        return tuple(values[name] for name in BUDGET_FIELDS)
+        return tuple(values[name] for name in BUDGET_FIELDS) + (_allow_select(raw),)
     return normal(left) == normal(right)
 
 
@@ -262,6 +273,14 @@ class IterationStop:
     #: The idle bound this policy names (:class:`IdleBound`); see
     #: :meth:`idle_bound` for the one it gets when it names none.
     idle: IdleBound | None = None
+    #: Whether the Agent may end research via ``eval.request_final``.
+    allow_agent_select: bool = True
+
+    def __post_init__(self) -> None:
+        if type(self.allow_agent_select) is not bool:
+            raise ValueError("iteration_stop.allow_agent_select must be a boolean")
+        if self.mode == "agent_decides" and not self.allow_agent_select:
+            raise ValueError("iteration_stop.allow_agent_select cannot be false when mode is 'agent_decides'")
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> "IterationStop":
@@ -282,6 +301,11 @@ class IterationStop:
                 + "; it reads " + ", ".join(reads) + ". Such a key was accepted and dropped "
                 "before, so a budget could carry a cap that never applied, or a misspelled one "
                 "that left the budget at its default. Set the cap this mode reads, or change mode")
+        allow_agent_select = raw.get("allow_agent_select", True)
+        if type(allow_agent_select) is not bool:
+            raise ValueError("iteration_stop.allow_agent_select must be a boolean")
+        if mode == "agent_decides" and not allow_agent_select:
+            raise ValueError("iteration_stop.allow_agent_select cannot be false when mode is 'agent_decides'")
         minimum = int(raw.get("min_attempts", 1))
         if minimum < 1:
             raise ValueError("iteration_stop.min_attempts must be positive")
@@ -290,12 +314,14 @@ class IterationStop:
             maximum = int(raw.get("max_attempts", 0))
             if maximum < minimum:
                 raise ValueError("iteration_stop.max_attempts must be >= min_attempts")
-            return cls(mode=mode, max_attempts=maximum, min_attempts=minimum, idle=idle)
+            return cls(mode=mode, max_attempts=maximum, min_attempts=minimum, idle=idle,
+                       allow_agent_select=allow_agent_select)
         if mode == "wall_time":
             seconds = int(raw.get("wall_s", 0))
             if seconds < 1:
                 raise ValueError("iteration_stop.wall_s must be positive")
-            return cls(mode=mode, wall_s=seconds, min_attempts=minimum, idle=idle)
+            return cls(mode=mode, wall_s=seconds, min_attempts=minimum, idle=idle,
+                       allow_agent_select=allow_agent_select)
         if mode == "score":
             threshold = raw.get("threshold")
             # ``"threshold": "none"`` is a score policy with no target: research
@@ -318,11 +344,12 @@ class IterationStop:
                 raise ValueError("iteration_stop.wall_s must be positive")
             return cls(mode=mode, threshold=None if threshold is None else float(threshold), min_attempts=minimum,
                        max_attempts=None if maximum is None else int(maximum),
-                       wall_s=None if seconds is None else int(seconds), idle=idle)
-        return cls(mode=mode, min_attempts=minimum)
+                       wall_s=None if seconds is None else int(seconds), idle=idle,
+                       allow_agent_select=allow_agent_select)
+        return cls(mode=mode, min_attempts=minimum, allow_agent_select=allow_agent_select)
 
-    def to_dict(self) -> dict[str, int | float | str | None]:
-        out: dict[str, int | float | str | None] = {
+    def to_dict(self) -> dict[str, int | float | str | bool | None]:
+        out: dict[str, int | float | str | bool | None] = {
             "mode": self.mode,
             "max_attempts": self.max_attempts,
             "wall_s": self.wall_s,
@@ -338,6 +365,8 @@ class IterationStop:
             # the policy (``idle_bound``), and writing it here would change the
             # record of every no-target run made before it existed.
             out["idle"] = self.idle.to_dict()
+        if not self.allow_agent_select:
+            out["allow_agent_select"] = False
         return out
 
     def idle_bound(self) -> IdleBound | None:

@@ -149,7 +149,7 @@
                     "stop": {
                       "mode": "score",
                       "threshold": "none",
-                      "min_attempts": 23769,
+                      "allow_agent_select": false,
                       "idle": {
                         "turns": 5,
                         "seconds": 1800,

@@ -108,3 +108,11 @@ class HarborHarnessEvaluation(HarborWeightsEvaluation):
         from multivac_rsi_evals_harbor.harbor_harness_backend import CANDIDATE_KIND, load_harness
         load_harness(path, self.harness_policy, base_fixed=self.proxy["fixed"], delivery=self.delivery)
         return payload_digest(kind=CANDIDATE_KIND, answers={}, path=Path(path))
+
+    @classmethod
+    def enforced_output_cap(cls, options):
+        """Return the enforced completion cap from ``proxy.fixed.max_tokens``."""
+        from multivac_rsi.training import read_positive_int_path
+
+        found = read_positive_int_path(options, ("proxy", "fixed", "max_tokens"))
+        return (found[0], f"{found[1]} (enforced by harbor's token sampling proxy)") if found else None

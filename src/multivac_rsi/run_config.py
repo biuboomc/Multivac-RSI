@@ -1696,7 +1696,7 @@ class RunConfig:
             return None
         if parse_sequence_length_floor(thaw_json(self.training)) is not None:
             return None
-        return evaluation_training_bound(self._evaluation_declaration(setup))
+        return evaluation_training_bound(self._evaluation_declaration(setup), plugin=getattr(setup, "_plugin", None), package_root=self.package)
 
     def _lengths_the_platform_reads(self, problems=None):
         """Every permitted training recipe whose sequence length is readable here.
@@ -1972,7 +1972,7 @@ def _readiness_bound(config, setup):
     """One resolution, used by the launch check and by the bind sites."""
     from multivac_rsi.training import evaluation_training_bound
 
-    return evaluation_training_bound(config._evaluation_declaration(setup))
+    return evaluation_training_bound(config._evaluation_declaration(setup), plugin=getattr(setup, "_plugin", None), package_root=config.package)
 
 
 def _framework_image_readiness(config, factories, environ, providers=()):

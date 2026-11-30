@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Iterator, Mapping
 
 from multivac_rsi.candidate import ArtifactRef
-from multivac_rsi.compute.gateway import PolicyGateway
+from multivac_rsi.compute.gateway import PolicyGateway, _validated_env_names
 from multivac_rsi.compute.lease import (
     ExecResult,
     LeaseId,
@@ -166,6 +166,15 @@ class ComputeClient:
     def device_capabilities(self) -> frozenset[str]:
         """Backend-declared capabilities of this compute device (see ``scp_profile.declared_capability``)."""
         return self._gw.device_capabilities()
+
+    def credential_env_names(self) -> tuple[str, ...]:
+        """Return deployment-specific credential env var names declared by the compute backend."""
+        hook = getattr(self._gw, "credential_env_names", None)
+        if hook is None:
+            return ()
+        if not callable(hook):
+            raise TypeError("gateway credential_env_names must be callable")
+        return _validated_env_names(hook())
 
     def env_out_of_band(self) -> bool:
         """Whether this backend's ``exec`` keeps its environment out of the unit's command line."""

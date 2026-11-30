@@ -37,6 +37,36 @@ AISLE = {"candidate_transport": {"options": {"max_output_tokens": 32768}}}
 HARBOR = {"proxy": {"fixed": {"max_tokens": 32768}, "max_context": 131072, "max_prompt": 98304}}
 
 
+class _StubCapPlugin:
+    """Minimal evaluation plugin stub declaring an enforced output cap."""
+
+    def __init__(self, path, who):
+        self._path = path
+        self._who = who
+
+    def enforced_output_cap(self, options):
+        node = options
+        for key in self._path:
+            node = node.get(key) if isinstance(node, dict) else None
+        if type(node) is int and node > 0:
+            return (node, f"{'.'.join(self._path)} (enforced by {self._who})")
+        return None
+
+
+_AISLE_PLUGIN = _StubCapPlugin(
+    ("candidate_transport", "options", "max_output_tokens"),
+    "the declared-api-limits bounds plugin",
+)
+_HARBOR_PLUGIN = _StubCapPlugin(
+    ("proxy", "fixed", "max_tokens"),
+    "harbor's token sampling proxy",
+)
+_OSWORLD_PLUGIN = _StubCapPlugin(
+    ("model_max_tokens",),
+    "the OSWorld harness's unit loop, as max_tokens on the model call",
+)
+
+
 #: A decline long enough to be an argument rather than a word.
 DECLINE = ("nothing this evaluation states enters these numbers: the cap is read from the field "
            "the evaluation enforces and the headroom is one prompt's own length")
@@ -63,7 +93,7 @@ def _options(bound, **rest):
 
 # ------------------------------------------------- the bound is a sum, not a context
 def test_the_bound_is_the_prompt_headroom_plus_the_output_cap():
-    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 24576}, **HARBOR))
+    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 24576}, **HARBOR), plugin=_HARBOR_PLUGIN)
     assert out["floor"] == 24576 + 32768
     assert out["prompt_headroom_tokens"] == 24576
     assert out["output_cap_tokens"] == 32768
@@ -77,7 +107,7 @@ def test_the_served_context_is_not_the_bound():
     sample is one prompt and one reply, so neither is what a sample has to
     hold, and a 27B model cannot be trained at 131072 on one H200 anyway.
     """
-    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 8192}, **HARBOR))
+    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 8192}, **HARBOR), plugin=_HARBOR_PLUGIN)
     assert out["floor"] == 8192 + 32768
     assert out["floor"] < HARBOR["proxy"]["max_context"]
     assert out["floor"] < HARBOR["proxy"]["max_prompt"]
@@ -98,21 +128,31 @@ def test_the_output_cap_is_read_from_the_field_each_evaluation_enforces():
     ``proxy.max_context``, so a number added to satisfy the check would have
     been one nothing read.
     """
-    aisle = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    aisle = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE), plugin=_AISLE_PLUGIN)
     assert aisle["output_cap_tokens"] == 32768
     assert "candidate_transport.options.max_output_tokens" in aisle["output_cap_from"]
     assert "declared-api-limits" in aisle["output_cap_from"]
 
-    harbor = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **HARBOR))
+    harbor = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **HARBOR), plugin=_HARBOR_PLUGIN)
     assert harbor["output_cap_tokens"] == 32768
     assert "proxy.fixed.max_tokens" in harbor["output_cap_from"]
 
 
 def test_the_smallest_enforced_cap_wins_when_more_than_one_is_stated():
+    class _MultiCapPlugin:
+        def enforced_output_cap(self, options):
+            found = [
+                cap for cap in (
+                    _AISLE_PLUGIN.enforced_output_cap(options),
+                    _HARBOR_PLUGIN.enforced_output_cap(options),
+                ) if cap is not None
+            ]
+            return min(found, key=lambda row: row[0]) if found else None
+
     out = evaluation_training_bound(_options(
         {"prompt_headroom_tokens": 1024},
         candidate_transport={"options": {"max_output_tokens": 8192}},
-        proxy={"fixed": {"max_tokens": 32768}}))
+        proxy={"fixed": {"max_tokens": 32768}}), plugin=_MultiCapPlugin())
     assert out["output_cap_tokens"] == 8192
 
 
@@ -128,10 +168,12 @@ def test_a_declared_cap_that_contradicts_the_enforced_one_is_refused():
     """Otherwise the declared number is one nothing reads -- the same defect again."""
     with pytest.raises(TrainingInputError, match="is one nothing reads"):
         evaluation_training_bound(_options(
-            {"prompt_headroom_tokens": 1024, "output_cap_tokens": 4096}, **HARBOR))
+            {"prompt_headroom_tokens": 1024, "output_cap_tokens": 4096}, **HARBOR),
+            plugin=_HARBOR_PLUGIN)
     # Agreeing is fine: it is then documentation, not a second source of truth.
     out = evaluation_training_bound(_options(
-        {"prompt_headroom_tokens": 1024, "output_cap_tokens": 32768}, **HARBOR))
+        {"prompt_headroom_tokens": 1024, "output_cap_tokens": 32768}, **HARBOR),
+        plugin=_HARBOR_PLUGIN)
     assert out["output_cap_tokens"] == 32768
 
 
@@ -157,7 +199,7 @@ def test_the_prompt_headroom_has_to_be_stated_and_be_a_token_count():
     for headroom in (None, 0, -1, "24576", 24576.0, True):
         body = {"prompt_headroom_tokens": headroom} if headroom is not None else {}
         with pytest.raises(TrainingInputError, match="prompt_headroom_tokens has to be a positive"):
-            evaluation_training_bound(_options(body, **HARBOR))
+            evaluation_training_bound(_options(body, **HARBOR), plugin=_HARBOR_PLUGIN)
 
 
 def test_an_evaluation_with_no_cap_anywhere_is_refused():
@@ -176,7 +218,7 @@ def test_an_unknown_key_in_the_block_is_refused():
     """A misspelled key would otherwise be a number nobody reads, silently."""
     with pytest.raises(TrainingInputError, match="takes prompt_headroom_tokens"):
         evaluation_training_bound(_options(
-            {"prompt_headroom_tokens": 1024, "prompt_headroom": 2048}, **HARBOR))
+            {"prompt_headroom_tokens": 1024, "prompt_headroom": 2048}, **HARBOR), plugin=_HARBOR_PLUGIN)
 
 
 def test_the_bound_is_not_a_plugin_option():
@@ -197,14 +239,14 @@ def test_the_bound_is_not_a_plugin_option():
 
 # --------------------------------------------------------------- the comparison
 def test_a_length_at_or_above_the_bound_passes():
-    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE), plugin=_AISLE_PLUGIN)
     assert check_training_sequence_length({"max_length": 33792}, bound=bound) == 33792
     assert check_training_sequence_length({"max_length": 65536}, bound=bound) == 65536
 
 
 def test_a_length_below_the_bound_is_refused_and_names_all_three_numbers():
     """The refusal has to show which half of the floor to argue with."""
-    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE), plugin=_AISLE_PLUGIN)
     with pytest.raises(TrainingInputError) as raised:
         check_training_sequence_length({"max_length": 8192}, bound=bound, where="training.recipe")
     text = str(raised.value)
@@ -216,7 +258,7 @@ def test_a_length_below_the_bound_is_refused_and_names_all_three_numbers():
 
 
 def test_a_recipe_with_no_length_cannot_be_compared_and_is_refused():
-    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE))
+    bound = evaluation_training_bound(_options({"prompt_headroom_tokens": 1024}, **AISLE), plugin=_AISLE_PLUGIN)
     for recipe in ({}, {"max_length": None}, {"max_length": 65536.0}, {"max_length": "65536"}):
         with pytest.raises(TrainingInputError, match="positive integer"):
             check_training_sequence_length(recipe, bound=bound)
@@ -604,8 +646,10 @@ def test_every_committed_trl_configuration_states_its_bound_or_declines_it():
             declining.append(path.stem)
             continue
         declaration = ((body.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+        package_ref = body.get("package")
+        package_root = (path.parent / package_ref).resolve() if isinstance(package_ref, str) else None
         try:
-            bound = evaluation_training_bound(declaration)
+            bound = evaluation_training_bound(declaration, package_root=package_root)
         except TrainingInputError as error:
             undeclared["%s %s" % (path.stem, where)] = str(error).split(";")[0]
             continue
@@ -635,7 +679,7 @@ def test_the_output_cap_is_read_from_the_field_the_osworld_loop_enforces():
     which is the defect the first resolver had when it read ``serve.context``
     while the AIME lane passed ``proxy.max_context``.
     """
-    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 32744}, **OSWORLD))
+    out = evaluation_training_bound(_options({"prompt_headroom_tokens": 32744}, **OSWORLD), plugin=_OSWORLD_PLUGIN)
     assert out["output_cap_tokens"] == 8192
     assert out["floor"] == 32744 + 8192 == 40936
     assert "model_max_tokens" in out["output_cap_from"]
@@ -644,7 +688,8 @@ def test_the_output_cap_is_read_from_the_field_the_osworld_loop_enforces():
 
 def test_a_declared_headroom_may_state_what_it_assumed_and_it_is_checked():
     out = evaluation_training_bound(_options(
-        {"prompt_headroom_tokens": 32744, "assumes": {"model_max_tokens": 8192}}, **OSWORLD))
+        {"prompt_headroom_tokens": 32744, "assumes": {"model_max_tokens": 8192}}, **OSWORLD),
+        plugin=_OSWORLD_PLUGIN)
     assert out["assumes"] == {"model_max_tokens": 8192}
     assert out["floor"] == 40936
 
@@ -661,10 +706,11 @@ def test_an_assumption_the_evaluation_no_longer_satisfies_is_refused():
     thinking = {"model_max_tokens": 16384, "history_steps": 3}
     with pytest.raises(TrainingInputError, match="says model_max_tokens is 8192"):
         evaluation_training_bound(_options(
-            {"prompt_headroom_tokens": 32744, "assumes": {"model_max_tokens": 8192}}, **thinking))
+            {"prompt_headroom_tokens": 32744, "assumes": {"model_max_tokens": 8192}}, **thinking),
+            plugin=_OSWORLD_PLUGIN)
     # And this is the hole it covers: without the assumption the same arm passes
     # at a floor 24568 tokens short of what one of its steps can occupy.
-    loose = evaluation_training_bound(_options({"prompt_headroom_tokens": 32744}, **thinking))
+    loose = evaluation_training_bound(_options({"prompt_headroom_tokens": 32744}, **thinking), plugin=_OSWORLD_PLUGIN)
     assert loose["floor"] == 49128
     assert loose["floor"] < 73704
 
@@ -672,24 +718,26 @@ def test_an_assumption_the_evaluation_no_longer_satisfies_is_refused():
 def test_an_assumption_about_a_field_the_evaluation_does_not_state_is_refused():
     with pytest.raises(TrainingInputError, match="does not state"):
         evaluation_training_bound(_options(
-            {"prompt_headroom_tokens": 1024, "assumes": {"history_steps": 3}}, **AISLE))
+            {"prompt_headroom_tokens": 1024, "assumes": {"history_steps": 3}}, **AISLE),
+            plugin=_AISLE_PLUGIN)
 
 
 def test_an_assumption_can_name_a_nested_field():
     out = evaluation_training_bound(_options(
-        {"prompt_headroom_tokens": 1024, "assumes": {"proxy.fixed.max_tokens": 32768}}, **HARBOR))
+        {"prompt_headroom_tokens": 1024, "assumes": {"proxy.fixed.max_tokens": 32768}}, **HARBOR),
+        plugin=_HARBOR_PLUGIN)
     assert out["assumes"] == {"proxy.fixed.max_tokens": 32768}
     with pytest.raises(TrainingInputError, match="now says 32768"):
         evaluation_training_bound(_options(
             {"prompt_headroom_tokens": 1024, "assumes": {"proxy.fixed.max_tokens": 4096}},
-            **HARBOR))
+            **HARBOR), plugin=_HARBOR_PLUGIN)
 
 
 def test_a_malformed_assumption_block_is_refused():
     for bad in ({}, [], "model_max_tokens", 8192, {"": 1}):
         with pytest.raises(TrainingInputError, match="assumes"):
             evaluation_training_bound(_options(
-                {"prompt_headroom_tokens": 32744, "assumes": bad}, **OSWORLD))
+                {"prompt_headroom_tokens": 32744, "assumes": bad}, **OSWORLD), plugin=_OSWORLD_PLUGIN)
 
 
 # ------------------------------------------------- the declaration is required
@@ -708,12 +756,13 @@ def test_a_bound_block_that_says_nothing_about_its_assumptions_is_refused():
     was optional.
     """
     with pytest.raises(TrainingInputError, match="has to state assumes"):
-        evaluation_training_bound(_bare({"prompt_headroom_tokens": 32744}, **OSWORLD))
+        evaluation_training_bound(_bare({"prompt_headroom_tokens": 32744}, **OSWORLD), plugin=_OSWORLD_PLUGIN)
 
 
 def test_a_block_may_decline_coupling_in_writing_and_the_decline_is_recorded():
     out = evaluation_training_bound(_bare(
-        {"prompt_headroom_tokens": 1024, "assumes": {"coupled": False, "reason": DECLINE}}, **AISLE))
+        {"prompt_headroom_tokens": 1024, "assumes": {"coupled": False, "reason": DECLINE}}, **AISLE),
+        plugin=_AISLE_PLUGIN)
     assert out["assumes"] == {"coupled": False, "reason": DECLINE}
     assert out["floor"] == 1024 + 32768
 
@@ -726,7 +775,7 @@ def test_a_decline_without_an_argument_in_it_is_refused():
                 {"coupled": False, "reason": DECLINE, "model_max_tokens": 8192},
                 {"coupled": True, "reason": DECLINE}):
         with pytest.raises(TrainingInputError, match="assumes"):
-            evaluation_training_bound(_bare({"prompt_headroom_tokens": 1024, "assumes": bad}, **AISLE))
+            evaluation_training_bound(_bare({"prompt_headroom_tokens": 1024, "assumes": bad}, **AISLE), plugin=_AISLE_PLUGIN)
 
 
 def test_every_committed_bound_block_states_its_assumptions():
@@ -761,3 +810,157 @@ def test_every_committed_bound_block_states_its_assumptions():
             assert assumes["coupled"] is False and len(str(assumes.get("reason", "")).strip()) >= 40, name
         else:
             assert all(isinstance(key, str) and key for key in assumes), name
+
+
+# ------------------------------------- plugin-declared output-cap protocol
+def test_enforced_output_caps_constant_removed_from_training():
+    from multivac_rsi import training
+
+    assert not hasattr(training, "ENFORCED_OUTPUT_CAPS")
+    source = Path(training.__file__).read_text(encoding="utf-8")
+    assert "ENFORCED_OUTPUT_CAPS" not in source
+
+
+def test_read_positive_int_path_helper():
+    from multivac_rsi.training import read_positive_int_path
+
+    assert read_positive_int_path({"a": {"b": 2048}}, ("a", "b")) == (2048, "a.b")
+    for bad in (None, {}, {"a": {"b": 0}}, {"a": {"b": -1}}, {"a": {"b": True}},
+                {"a": {"b": 2048.0}}, {"a": {"b": "2048"}}, {"a": [2048]}):
+        assert read_positive_int_path(bad, ("a", "b")) is None
+
+
+def test_custom_third_party_plugin_enforced_output_cap_via_entry_point(monkeypatch):
+    from multivac_rsi.plugin_reference import metadata
+
+    class ThirdPartyEvaluation:
+        def __init__(self, **options): pass
+        def prepare(self, context): return {}
+        def bind(self, context, registry, workspace): pass
+        def enforced_output_cap(self, options):
+            from multivac_rsi.training import read_positive_int_path
+            return read_positive_int_path(options, ("vendor", "generation", "max_tokens"))
+
+    class FakeEntryPoint(metadata.EntryPoint):
+        def load(self):
+            return ThirdPartyEvaluation
+
+    fake_ep = FakeEntryPoint(
+        name="third-party-eval",
+        value="third_party:ThirdPartyEvaluation [scorer]",
+        group="multivac_rsi.task_evaluations",
+    )
+    orig = metadata.entry_points
+    def fake_entry_points(**kwargs):
+        eps = orig(**kwargs)
+        group = kwargs.get("group")
+        if group is None:
+            return metadata.EntryPoints([*eps.select(group="multivac_rsi.task_evaluations"), fake_ep])
+        if group == "multivac_rsi.task_evaluations":
+            return metadata.EntryPoints([*eps, fake_ep])
+        return eps
+
+    monkeypatch.setattr(metadata, "entry_points", fake_entry_points)
+    declaration = {
+        "plugin": "third-party-eval",
+        "options": {"vendor": {"generation": {"max_tokens": 6144}}},
+        "training_sequence_bound": {
+            "prompt_headroom_tokens": 2048,
+            "assumes": {"coupled": False, "reason": DECLINE},
+        },
+    }
+    bound = evaluation_training_bound(declaration)
+    assert bound["output_cap_tokens"] == 6144
+    assert bound["floor"] == 8192
+    assert bound["output_cap_from"] == "vendor.generation.max_tokens"
+
+
+def test_real_evaluation_plugins_implement_enforced_output_cap():
+    from multivac_rsi.task_evaluation import resolve_task_evaluation
+    from multivac_rsi_evals_harbor.harbor import HarborWeightsEvaluation
+    from multivac_rsi_evals_harbor.harbor_harness import HarborHarnessEvaluation
+    from multivac_rsi_evals_solvers.plan_weights import PlanWeightsEvaluation
+
+    root = Path(__file__).resolve().parents[1]
+    assert PlanWeightsEvaluation.enforced_output_cap(AISLE) == (
+        32768,
+        "candidate_transport.options.max_output_tokens (enforced by the declared-api-limits bounds plugin)",
+    )
+    assert HarborWeightsEvaluation.enforced_output_cap(HARBOR)[0] == 32768
+    assert HarborHarnessEvaluation.enforced_output_cap(HARBOR)[0] == 32768
+
+    osworld_entry, _ = resolve_task_evaluation(
+        "osworld_weights=package:adapters:OsWorldWeightsEvaluation",
+        {},
+        package_root=root / "examples/task_packages/osworld_harness",
+    )
+    osworld_cls = osworld_entry.load()
+    assert osworld_cls.enforced_output_cap({"model_max_tokens": 8192})[0] == 8192
+    assert osworld_cls.enforced_output_cap({}) is None
+
+    wildclaw_entry, _ = resolve_task_evaluation(
+        "wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation",
+        {},
+        package_root=root / "examples/task_packages/wildclawbench_openclaw",
+    )
+    wildclaw_cls = wildclaw_entry.load()
+    assert wildclaw_cls.enforced_output_cap({"model_max_tokens": 32768})[0] == 32768
+    assert wildclaw_cls.enforced_output_cap({}) is None
+
+
+@pytest.mark.parametrize("bad_return", [
+    123,
+    [4096, "field"],
+    (4096,),
+    (4096, "field", "extra"),
+    (True, "field"),
+    (0, "field"),
+    (-5, "field"),
+    (4096.0, "field"),
+    ("4096", "field"),
+    (4096, ""),
+    (4096, "   "),
+    (4096, None),
+])
+def test_malformed_enforced_output_cap_hook_return_fails_closed(bad_return):
+    class BadPlugin:
+        def enforced_output_cap(self, options):
+            return bad_return
+
+    declaration = _options({"prompt_headroom_tokens": 1024}, **HARBOR)
+    with pytest.raises((ValueError, TypeError)):
+        evaluation_training_bound(declaration, plugin=BadPlugin())
+
+
+def test_non_callable_enforced_output_cap_attribute_fails_closed():
+    class BadAttrPlugin:
+        enforced_output_cap = 4096
+
+    declaration = _options({"prompt_headroom_tokens": 1024}, **HARBOR)
+    with pytest.raises(TypeError):
+        evaluation_training_bound(declaration, plugin=BadAttrPlugin())
+
+
+def test_run_config_forwards_plugin_and_package_root_to_evaluation_training_bound(monkeypatch):
+    from types import SimpleNamespace
+    from multivac_rsi import run_config, training
+
+    calls = []
+    def fake_bound(evaluation, *, plugin=None, package_root=None):
+        calls.append((evaluation, plugin, package_root))
+        return {"floor": 4096, "prompt_headroom_tokens": 1024, "output_cap_tokens": 3072, "output_cap_from": "stub"}
+
+    monkeypatch.setattr(training, "evaluation_training_bound", fake_bound)
+    sentinel_plugin = object()
+    setup = SimpleNamespace(evaluation_config={"plugin": "stub", "options": {}}, _plugin=sentinel_plugin)
+    cfg = SimpleNamespace(
+        package=Path("/tmp/pkg"),
+        training={"adapter": "trl", "recipe": {"max_length": 4096}},
+        _evaluation_declaration=lambda s: s.evaluation_config,
+        _bound_unavailable=lambda s: None,
+    )
+    assert run_config._readiness_bound(cfg, setup) == fake_bound(setup.evaluation_config, plugin=sentinel_plugin, package_root=cfg.package)
+    calls.clear()
+    res = run_config.RunConfig.training_sequence_bound(cfg, setup)
+    assert res["floor"] == 4096
+    assert calls == [(setup.evaluation_config, sentinel_plugin, Path("/tmp/pkg"))]

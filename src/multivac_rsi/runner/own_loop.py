@@ -566,18 +566,28 @@ def run_owned_session(
             # score_stop_retries bounds how often in a row it is told so.
             reached = state.get("target_attempt_id") and completed >= stop.min_attempts
             capped = stop.max_attempts is not None and completed >= stop.max_attempts
-            if open_ended:
-                # No target and no cap: nothing the Agent can reach ends this
-                # research, so asking to stop is not counted toward an ending.
-                # The turn goes on like any other: its wait, the idle bound and
-                # the layers above all see it, and an Agent that keeps asking is
-                # an idle one, escalated there (the user's rule: at a plateau
-                # someone makes it continue or change approach). Bounded, a
-                # base Agent asking 101 times in a row ended its run as
-                # selection_missing and the whole stack with it.
+            if open_ended or (not stop.allow_agent_select and not (capped or (stop.mode == "score" and reached))):
+                # No target and no cap (or agent selection disabled): nothing the
+                # Agent can reach ends this research, so asking to stop is not
+                # counted toward an ending. The turn goes on like any other: its
+                # wait, the idle bound and the layers above all see it, and an
+                # Agent that keeps asking is an idle one, escalated there (the
+                # user's rule: at a plateau someone makes it continue or change
+                # approach). Bounded, a base Agent asking 101 times in a row
+                # ended its run as selection_missing and the whole stack with it.
                 early_stops += 1
                 _record_retry(workdir, "score_stop_continue", session_id, turn, early_stops, None)
-                next_prompt = SCORE_STOP_NOTICE.format(target=stop.target_text(), caps="")
+                if stop.mode == "score":
+                    caps = "".join(text for value, text in (
+                        (stop.max_attempts, f", or {stop.max_attempts} evaluations complete"),
+                        (stop.wall_s, f", or {stop.wall_s} s of research pass")) if value is not None)
+                    next_prompt = SCORE_STOP_NOTICE.format(target=stop.target_text(), caps="" if open_ended else caps)
+                else:
+                    next_prompt = (
+                        f"[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode {stop.mode}) "
+                        "does not allow ending by Agent stop/selection; the session continues: write "
+                        ".rsi/agent_next.json with {\"prompt\": \"<your next step>\"} and keep improving the candidate."
+                    )
             elif stop.mode == "score" and not (reached or capped) and early_stops < score_stop_retries:
                 early_stops += 1
                 _record_retry(workdir, "score_stop_continue", session_id, turn, early_stops, None)

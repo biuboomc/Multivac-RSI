@@ -283,3 +283,11 @@ class PlanWeightsEvaluation(PlanHarnessEvaluation):
         if self.scorer is not None:
             self.scorer._candidate(path)
         return weights_digest(path)
+
+    @classmethod
+    def enforced_output_cap(cls, options):
+        """Return the enforced completion cap from ``candidate_transport.options.max_output_tokens``."""
+        from multivac_rsi.training import read_positive_int_path
+
+        found = read_positive_int_path(options, ("candidate_transport", "options", "max_output_tokens"))
+        return (found[0], f"{found[1]} (enforced by the declared-api-limits bounds plugin)") if found else None

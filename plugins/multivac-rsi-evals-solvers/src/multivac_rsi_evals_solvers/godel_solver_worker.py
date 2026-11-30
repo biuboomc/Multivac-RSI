@@ -7,16 +7,45 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
+_DEFAULT_FORBIDDEN_ENVS = (
+    "RSI_SOLVER_KEY",
+    "RSI_DRIVER_KEY",
+    "RSI_LLM_API_KEY",
+    "OPENAI_API_KEY",
+    "SSH_AUTH_SOCK",
+)
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-def require_offline_boundary():
+
+def _validate_env_name(name: str) -> str:
+    """Validate that ``name`` is a well-formed environment variable identifier."""
+    if not isinstance(name, str) or not _ENV_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid forbidden env name: {name!r}")
+    return name
+
+
+def _cli_env_name(name: str) -> str:
+    try:
+        return _validate_env_name(name)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
+def require_offline_boundary(extra_forbidden_envs=()):
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
     caps = {name: int(status[name].strip(), 16) for name in ("CapEff", "CapPrm", "CapInh", "CapAmb")}
     interfaces = [line.split(":")[0].strip() for line in Path("/proc/self/net/dev").read_text().splitlines() if ":" in line]
     routes = [line for line in Path("/proc/self/net/route").read_text().splitlines()[1:] if line.strip()]
-    credentials = ("RSI_SOLVER_KEY", "RSI_DRIVER_KEY", "RSI_LLM_API_KEY", "OPENAI_API_KEY",
-                   "BRAINPP_ACCESS_KEY_ID", "BRAINPP_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK")
+    if extra_forbidden_envs is None:
+        extra = ()
+    elif isinstance(extra_forbidden_envs, (str, bytes)):
+        raise TypeError("extra_forbidden_envs must be an iterable of env variable names")
+    else:
+        extra = tuple(_validate_env_name(name) for name in extra_forbidden_envs)
+    credentials = tuple(dict.fromkeys(_DEFAULT_FORBIDDEN_ENVS + extra))
     try:
         with Path(__file__).open("ab"):
             pass
@@ -98,6 +127,7 @@ def main():
     parser.add_argument("--rpc-timeout", type=int, default=7200)
     parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--require-boundary", action="store_true")
+    parser.add_argument("--forbidden-env", action="append", default=[], type=_cli_env_name, metavar="NAME")
     # The directory holding the multivac_rsi package this worker imports its
     # transport from: the bundle's src/, beside this file's package, by default.
     parser.add_argument("--runtime-src", type=Path, default=Path(__file__).parents[1])
@@ -105,7 +135,7 @@ def main():
     if not 1 <= args.concurrency <= 64:
         parser.error("--concurrency must be from 1 to 64")
     if args.require_boundary:
-        print("RSI_SOLVER_BOUNDARY " + json.dumps(require_offline_boundary()), flush=True)
+        print("RSI_SOLVER_BOUNDARY " + json.dumps(require_offline_boundary(extra_forbidden_envs=args.forbidden_env)), flush=True)
     # Import only the protected transport bundle, not research workspace code.
     sys.path.insert(0, str(args.runtime_src))
     from multivac_rsi.tool_rpc import FileToolRpcClient

@@ -314,3 +314,11 @@ class HarborWeightsEvaluation:
     def reference_adopted(self, reference_id, directory):
         """Candidates compare against the adopted receipt, as the evaluator itself writes it."""
         shutil.copyfile(Path(directory) / "receipt.json", self.baseline_receipt_path)
+
+    @classmethod
+    def enforced_output_cap(cls, options):
+        """Return the enforced completion cap from ``proxy.fixed.max_tokens``."""
+        from multivac_rsi.training import read_positive_int_path
+
+        found = read_positive_int_path(options, ("proxy", "fixed", "max_tokens"))
+        return (found[0], f"{found[1]} (enforced by harbor's token sampling proxy)") if found else None

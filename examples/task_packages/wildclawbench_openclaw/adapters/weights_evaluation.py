@@ -889,6 +889,14 @@ class WildClawBenchWeightsEvaluation:
         if self.container_host is not None:
             self.container_host.close()
 
+    @classmethod
+    def enforced_output_cap(cls, options):
+        """Return the enforced completion cap from ``model_max_tokens``."""
+        from multivac_rsi.training import read_positive_int_path
+
+        found = read_positive_int_path(options, ("model_max_tokens",))
+        return (found[0], f"{found[1]} (enforced by the WildClaw OpenClaw target config, as maxTokens on the model call)") if found else None
+
 
 def _harness_digest(path: Path) -> str:
     """The fixed target harness's identity, over its bytes and its paths."""

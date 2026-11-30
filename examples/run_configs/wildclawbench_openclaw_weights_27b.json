@@ -17,7 +17,6 @@
       "charged_group": "{site:cpu_charged_group}",
       "namespace": "{site:cpu_namespace}",
       "ssh_namespace": "{site:cpu_namespace}",
-      "private_machine": "group",
       "gpu_charged_group": "{site:gpu_pool_charged_group}",
       "gpu_namespace": "{site:gpu_namespace}",
       "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"

@@ -1285,6 +1285,14 @@ class OsWorldWeightsEvaluation:
         if self.container_host is not None:
             self.container_host.close()
 
+    @classmethod
+    def enforced_output_cap(cls, options):
+        """Return the enforced per-step completion cap from ``model_max_tokens``."""
+        from multivac_rsi.training import read_positive_int_path
+
+        found = read_positive_int_path(options, ("model_max_tokens",))
+        return (found[0], f"{found[1]} (enforced by the OSWorld harness's unit loop, as max_tokens on the model call)") if found else None
+
 
 __all__ = [
     "ADAPTER", "CANDIDATE_KIND", "MODALITY", "PAIRED_BASE_DIR",

@@ -1886,6 +1886,10 @@ class RjobRlaunchBackend:
         body = self._detached_call(Handle(resource), "cancel", {"id": handle.id})
         return detached_exec.observation_from(body, handle)
 
+    def credential_env_names(self) -> tuple[str, ...]:
+        """Return deployment-specific credential env var names scrubbed from worker units."""
+        return tuple(_PRIVATE_ENV_NAMES)
+
     def machine_entry(self, h: Handle, lease_id: str = "") -> dict[str, object]:
         """Public entry metadata — never includes private keys."""
         job = self._job(h)

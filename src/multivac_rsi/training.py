@@ -5,7 +5,8 @@ from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
-from typing import Mapping, Protocol
+import inspect
+from typing import Any, Mapping, Protocol
 import re
 from pathlib import PurePosixPath
 from types import MappingProxyType
@@ -283,29 +284,64 @@ BOUND_NOTE_KEY='note'
 #: what the evaluation currently says. See :func:`evaluation_training_bound`.
 BOUND_ASSUMES_KEY='assumes'
 
-#: The completion cap, read from the field the evaluation itself enforces, with
-#: the code that enforces it. Read here before anything the training side
-#: declares, because a number stated where nothing reads it is a number nothing
-#: obeys -- the defect that already bit this check once, when the resolver
-#: looked at ``serve.context`` while the AIME lane was passing
-#: ``proxy.max_context``.
-#:
-#: * ``candidate_transport.options.max_output_tokens`` -- AISLE. The
-#:   ``declared-api-limits`` bounds plugin builds ``DeclaredApiBound`` from it
-#:   and refuses a request whose output allowance exceeds it.
-#: * ``proxy.fixed.max_tokens`` -- harbor. ``token_sampling_proxy`` subtracts
-#:   it from the context to size the prompt it will accept, so it is the
-#:   completion allowance the candidate actually gets.
-#: * ``model_max_tokens`` -- the OSWorld harness. ``unit_loop`` passes it as
-#:   ``max_tokens`` on the call that asks the model for an action
-#:   (``max_tokens=int(request["model_max_tokens"])``), so it is the completion
-#:   allowance every step of that evaluation really gets.
-ENFORCED_OUTPUT_CAPS=((('candidate_transport','options','max_output_tokens'),
-                       'the declared-api-limits bounds plugin'),
-                      (('proxy','fixed','max_tokens'),
-                       "harbor's token sampling proxy"),
-                      (('model_max_tokens',),
-                       "the OSWorld harness's unit loop, as max_tokens on the model call"))
+def read_positive_int_path(options: Mapping[str, Any], path: tuple[str, ...]) -> tuple[int, str] | None:
+    """Read a positive integer token cap at ``path`` in ``options``, returning ``(cap, dotted_path)`` or ``None``."""
+    if not isinstance(options, Mapping) or not path:
+        return None
+    value = _dig(options, path)
+    if not _token_count(value):
+        return None
+    return (value, '.'.join(path))
+
+
+def _resolve_enforced_cap_plugin(evaluation: Mapping[str, Any], options: Mapping[str, Any],
+                                 *, plugin=None, package_root=None):
+    """Resolve the evaluation plugin (or class hook) and options for ``enforced_output_cap``."""
+    if plugin is not None:
+        return plugin, options
+    plugin_name = evaluation.get('plugin')
+    if not isinstance(plugin_name, str) or not plugin_name.strip():
+        return None, options
+    from multivac_rsi.task_evaluation import load_task_evaluation, resolve_task_evaluation
+    try:
+        entry, resolved_options = resolve_task_evaluation(plugin_name, options, package_root=package_root)
+    except (ValueError, OSError):
+        return None, options
+    factory = entry.load()
+    if isinstance(factory, type):
+        static_attr = inspect.getattr_static(factory, 'enforced_output_cap', None)
+        if isinstance(static_attr, (classmethod, staticmethod)):
+            return factory, resolved_options
+        if static_attr is not None:
+            return load_task_evaluation(plugin_name, options, package_root=package_root), resolved_options
+        return None, resolved_options
+    if callable(getattr(factory, 'enforced_output_cap', None)):
+        return factory, resolved_options
+    if callable(factory):
+        return load_task_evaluation(plugin_name, options, package_root=package_root), resolved_options
+    return None, resolved_options
+
+
+def _read_plugin_enforced_cap(plugin, options: Mapping[str, Any]) -> tuple[int, str] | None:
+    """Call and fail-closed-validate ``plugin.enforced_output_cap(options)``."""
+    if plugin is None:
+        return None
+    hook = getattr(plugin, 'enforced_output_cap', None)
+    if hook is None:
+        return None
+    if not callable(hook):
+        raise TypeError('enforced_output_cap must be callable')
+    result = hook(options)
+    if result is None:
+        return None
+    if not isinstance(result, tuple) or len(result) != 2:
+        raise ValueError('enforced_output_cap must return None or (positive_int, non_empty_str)')
+    cap, from_where = result
+    if not _token_count(cap):
+        raise ValueError('enforced_output_cap cap must be a positive integer')
+    if not isinstance(from_where, str) or not from_where.strip():
+        raise ValueError('enforced_output_cap source description must be a non-empty string')
+    return (cap, from_where.strip())
 
 
 def _dig(options,path):
@@ -392,7 +428,7 @@ def _checked_assumptions(block,options):
     return assumed
 
 
-def evaluation_training_bound(evaluation):
+def evaluation_training_bound(evaluation, *, plugin=None, package_root=None):
     """What one training sample of this evaluation has to hold.
 
     ``evaluation`` is the run's evaluation declaration -- ``{'plugin',
@@ -445,31 +481,23 @@ def evaluation_training_bound(evaluation):
     if OUTPUT_CAP_KEY in block and not _token_count(declared):
         raise TrainingInputError(TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' has to be a positive '
                                  'integer of tokens when it is stated at all')
-    enforced=[]
-    for path,who in ENFORCED_OUTPUT_CAPS:
-        value=_dig(options,path)
-        if _token_count(value):
-            enforced.append(('.'.join(path),value,who))
-    if enforced:
-        # The smallest, when more than one of them states a cap: whichever the
-        # candidate is handed, a completion past the smallest is one some part
-        # of this evaluation will not accept.
-        where,cap,who=min(enforced,key=lambda row:row[1])
+    resolved_plugin,hook_options=_resolve_enforced_cap_plugin(
+        evaluation,options,plugin=plugin,package_root=package_root)
+    enforced=_read_plugin_enforced_cap(resolved_plugin,hook_options)
+    if enforced is not None:
+        cap,from_where=enforced
         if _token_count(declared) and declared!=cap:
             raise TrainingInputError(
-                TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' says '+str(declared)+' but '+where+' says '
-                +str(cap)+', and '+where+' is the one '+who+' enforces -- so the declared number is '
-                'one nothing reads; drop it, or make them agree')
-        from_where=where+' (enforced by '+who+')'
+                TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' says '+str(declared)+' but '+from_where+' says '
+                +str(cap)+' -- so the declared number is one nothing reads; drop it, or make them agree')
     elif _token_count(declared):
         from_where=(TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY
                     +' (declared here; this evaluation states no completion cap of its own)')
         cap=declared
     else:
         raise TrainingInputError(
-            'this evaluation states no completion cap -- none of '
-            +', '.join('.'.join(path) for path,_ in ENFORCED_OUTPUT_CAPS)
-            +' -- so '+TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' has to state it')
+            'this evaluation states no completion cap, so '
+            +TRAINING_BOUND_BLOCK+'.'+OUTPUT_CAP_KEY+' has to state it')
     out={'floor':headroom+cap,'prompt_headroom_tokens':headroom,'output_cap_tokens':cap,
          'output_cap_from':from_where}
     if assumed:
