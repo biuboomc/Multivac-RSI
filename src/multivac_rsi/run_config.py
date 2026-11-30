@@ -3795,12 +3795,19 @@ def _infrastructure_ending(host, setup, package, infrastructure, *, failure_stag
     # The run's gate session: the setup's when it holds one, else the Host's.
     broker = getattr(setup, "broker", None) or getattr(host, "_eval_broker", None)
     count = getattr(broker, "completed_attempt_count", None)
-    report = {"ok": False, "stop": INFRASTRUCTURE_FAILURE_STOP,
-              "infrastructure_failure": {**infrastructure, "failure_stage": failure_stage},
+    # A session lease that reached its own wall under the session is the
+    # session's clock, overrun (agent_cpu._mark_session_lease_ended): it hands
+    # over as ``session_time`` does, and is never read as infrastructure.
+    from multivac_rsi.agent_cpu import SESSION_LEASE_EXPIRED
+    ending = ("session_time" if started and infrastructure.get("kind") == SESSION_LEASE_EXPIRED
+              else INFRASTRUCTURE_FAILURE_STOP)
+    detail_key = "session_lease_expired" if ending == "session_time" else "infrastructure_failure"
+    report = {"ok": False, "stop": ending,
+              detail_key: {**infrastructure, "failure_stage": failure_stage},
               # How the Agent session ended: here, it either never started (the
               # loop runs before it) or was cut off by the controller's abort.
               "agent_stop": "aborted" if started else "not_started",
-              "session_stop": INFRASTRUCTURE_FAILURE_STOP if started else "not_started"}
+              "session_stop": ending if started else "not_started"}
     if callable(count):
         try:
             report["completed_attempts"] = int(count())
@@ -3808,7 +3815,7 @@ def _infrastructure_ending(host, setup, package, infrastructure, *, failure_stag
             pass
     if host is not None:
         try:
-            host.trajectory_journal().append("infrastructure_failure", **report["infrastructure_failure"],
+            host.trajectory_journal().append(detail_key, **report[detail_key],
                                              agent_stop=report["agent_stop"])
         except Exception:  # noqa: BLE001
             pass
@@ -3817,7 +3824,7 @@ def _infrastructure_ending(host, setup, package, infrastructure, *, failure_stag
     if host is None or not callable(hands_over) or not callable(finalize):
         return report
     try:
-        if not hands_over(INFRASTRUCTURE_FAILURE_STOP):
+        if not hands_over(ending):
             return report
         if monitor_observer is not None:
             monitor_observer.phase = 'finalizing'

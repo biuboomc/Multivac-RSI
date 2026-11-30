@@ -1075,6 +1075,56 @@ def _mark_worker_lost(error: BaseException, compute: Any, lease: Any, stage: str
             pass
 
 
+#: ``infrastructure_failure.kind`` of a session lease that reached its own wall
+#: (TIMEOUT) under a running session: the session overran its deadline, which
+#: the run reports as the session's clock (``session_time``), not as
+#: infrastructure.
+SESSION_LEASE_EXPIRED = "session_lease_expired"
+#: ``infrastructure_failure.kind`` of a session lease that ended any other way
+#: under a running session: failed, killed, or gone for a reason the record
+#: does not say.
+WORKER_LEASE_LOST = "worker_lease_lost"
+
+
+def _mark_session_lease_ended(error: BaseException, compute: Any, lease: Any) -> None:
+    """Say how the session's own lease ended, when the session failed with it.
+
+    tasr26idlesmoke-20261129n2-continue: the session lease went terminal at
+    22:43:45Z under a session already past its deadline, the session's exec
+    poll raised ``LeaseRejected('execution lease is terminal')``, and because
+    that error carried no ``infrastructure_failure`` the run took
+    ``run_config._abort_ending`` -- no hand-over and no final, although the
+    gate held a scored attempt.
+
+    Read while the lease is still held (the context manager releases it on
+    the way out, and a released lease no longer says why it ended). TIMEOUT is
+    the lease's own wall: :data:`SESSION_LEASE_EXPIRED`. Any other terminal
+    state, or a ``LeaseRejected`` of code ``state`` on a lease that cannot be
+    read, is :data:`WORKER_LEASE_LOST` with that state (``unknown`` for the
+    latter). A lease still live is no evidence, and a detail already on the
+    error (an evaluator's) is the more exact one.
+    """
+    from multivac_rsi.compute.lease import LeaseRejected, LeaseState
+    if getattr(error, "infrastructure_failure", None) is not None:
+        return
+    try:
+        observed = compute.state(lease)
+    except Exception:
+        observed = None
+    if observed is not None and not getattr(observed, "terminal", False):
+        return
+    if observed is None and not (isinstance(error, LeaseRejected) and getattr(error, "code", None) == "state"):
+        return
+    state = observed.value if isinstance(observed, LeaseState) else "unknown"
+    detail = {"kind": SESSION_LEASE_EXPIRED if observed is LeaseState.TIMEOUT else WORKER_LEASE_LOST,
+              "stage": "session", "role": "agent_session", "lease_id": str(lease), "lease_state": state,
+              "retryable": False, "error_type": type(error).__name__}
+    try:
+        setattr(error, "infrastructure_failure", detail)
+    except (AttributeError, TypeError):
+        pass
+
+
 class _ReadyOnce:
     """``on_ready`` on the first lease; ``on_reacquired`` on a replacement.
 
@@ -1473,6 +1523,8 @@ def _run_agent_cpu_worker(
                                           inactivity_timeout_s=quiet)
             except BaseException as interrupted:
                 from multivac_rsi.controller_stop import stop_requested
+                if isinstance(interrupted, Exception):
+                    _mark_session_lease_ended(interrupted, compute, lid)
                 if not isinstance(interrupted, Exception) and stop_requested():
                     # An operator stop: the session is still running and the
                     # lease is about to go. Keep what its trace says so far.
