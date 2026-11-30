@@ -178,7 +178,7 @@ LIVE = {
     "src/multivac_rsi/live_pull.py": 1,
 }
 #: How many comparisons of a stored schema identifier go through ``current``.
-THROUGH_CURRENT = 53
+THROUGH_CURRENT = 55
 
 
 #: ==, !=, in, not in. (Spelled this way because the leak check reads an
