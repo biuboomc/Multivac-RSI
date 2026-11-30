@@ -25,6 +25,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import ipaddress
+import math
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
     from multivac_rsi.compute.egress import EgressProxy
 
 CONTAINER_DEVICE = "container"
+#: Default timeout (seconds) for compute.container.run (allows cold image pulls).
+DEFAULT_START_TIMEOUT_S = 900.0
 _NAME = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"}
 _UNIT_PATH = {"type": "string", "pattern": r"^/[^\x00\r\n:,]*$", "minLength": 2}
 _TRUSTED_HOST_PATH = {"type": "string", "minLength": 1, "x-scp-caller": "trusted"}
@@ -182,6 +185,16 @@ def hardening_argv(arguments: Mapping) -> list[str]:
     return argv
 
 
+def _positive_timeout(value: object, *, name: str = "timeout_s") -> float:
+    """Return a positive finite timeout in seconds, rejecting booleans and non-numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a positive finite number")
+    timeout = float(value)
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return timeout
+
+
 def _inputs(properties: Mapping, required: Sequence[str]) -> dict:
     return {"type": "object", "additionalProperties": False, "properties": dict(properties),
             "required": list(required)}
@@ -205,6 +218,7 @@ def container_capabilities() -> list[dict]:
                      "env": _RUN_ENV,
                      "devices": {"type": "array", "items": {"type": "string", "enum": sorted(DEVICE_NODES)}},
                      "command": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                     "timeout_s": {"type": "number", "exclusiveMinimum": 0},
                      **_HARDENING},
                     ("name", "image", "cpus", "mem_gb", "network")),
             _EXEC, criteria="The container CLI accepted the container; a nonzero exit code is a refusal."),
@@ -321,7 +335,8 @@ class NestedContainerOps:
         return _from_exec(self._unit_run(handle, argv, timeout_s, stdin_text))
 
     def _start(self, handle: str, arguments: Mapping) -> dict:
-        return self._execute(handle, self.run_argv(arguments), 300)
+        timeout_s = _positive_timeout(arguments.get("timeout_s", DEFAULT_START_TIMEOUT_S))
+        return self._execute(handle, self.run_argv(arguments), timeout_s)
 
     def _exec(self, handle: str, arguments: Mapping) -> dict:
         return self._execute(handle, self.exec_argv(arguments), float(arguments["timeout_s"]),
@@ -447,7 +462,12 @@ class LeaseContainers:
         result = ContainerResult(int(body.get("exit_code", 1)), redact(str(body.get("stdout", "")), secrets),
                                  redact(str(body.get("stderr", "")), secrets), bool(body.get("timed_out", False)))
         if result.timed_out:
-            return ContainerResult(-1, result.stdout, result.stderr, True)
+            timed_result = ContainerResult(-1, result.stdout, result.stderr, True)
+            if check:
+                detail = _tail(result.stderr or result.stdout)
+                raise ContainerCommandError(f"{self.label} container {operation} timed out"
+                                            + (f": {detail}" if detail else ""))
+            return timed_result
         if check and result.returncode != 0:
             detail = _tail(result.stderr or result.stdout)
             raise ContainerCommandError(self.label + " container " + operation + " failed (exit "
@@ -462,7 +482,8 @@ class LeaseContainers:
               egress_bypass: Iterable[str] = (), entrypoint: str | None = None,
               add_hosts: Mapping[str, str] | None = None, read_only_rootfs: bool = False,
               tmpfs: Sequence[Tmpfs] = (), ulimits: Mapping[str, tuple[int, int] | int] | None = None,
-              cap_drop: Sequence[str] = (), no_new_privileges: bool = False, user: str | None = None) -> str:
+              cap_drop: Sequence[str] = (), no_new_privileges: bool = False, user: str | None = None,
+              timeout_s: float = DEFAULT_START_TIMEOUT_S) -> str:
         """Start a detached nested container.
 
         Hardening, all off by default: ``entrypoint`` replaces the image's own
@@ -491,11 +512,12 @@ class LeaseContainers:
             raise ValueError("container name is unsafe")
         if not valid_network(network):
             raise ValueError("container network is none, host, default or container:<name>")
+        timeout = _positive_timeout(timeout_s)
         arguments = {"name": name, "image": image, "cpus": cpus, "mem_gb": int(mem_gb),
                      "pids_limit": pids_limit, "network": network,
                      "mounts": ([{"src": src, "dst": dst} for src, dst in mounts]
                                 + [{"src": src, "dst": dst, "read_only": True} for src, dst in read_only_mounts]),
-                     "devices": list(devices)}
+                     "devices": list(devices), "timeout_s": timeout}
         from multivac_rsi.compute.egress import merge_environment
         env = merge_environment(env, egress, bypass=egress_bypass)
         if env:
@@ -575,6 +597,6 @@ class LeaseContainers:
             return frozenset(self._started)
 
 
-__all__ = ["CONTAINER_DEVICE", "DEVICE_NODES", "JOINED_NETWORK_PREFIX", "NETWORKS", "ULIMITS",
+__all__ = ["CONTAINER_DEVICE", "DEFAULT_START_TIMEOUT_S", "DEVICE_NODES", "JOINED_NETWORK_PREFIX", "NETWORKS", "ULIMITS",
            "ContainerCommandError", "ContainerResult", "LeaseContainers", "NestedContainerOps", "Tmpfs",
            "container_capabilities", "hardening_argv", "redact", "valid_network"]
