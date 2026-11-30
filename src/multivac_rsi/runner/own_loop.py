@@ -333,7 +333,9 @@ def run_owned_session(
     with a valid continuation resets all three, so a long session is not
     stopped by isolated faults that it already recovered from.
     ``score_stop_retries`` (default ``continuation_retries``) bounds the
-    consecutive early stops a ``score`` policy answers with ``SCORE_STOP_NOTICE``.
+    consecutive early stops a ``score`` policy answers with ``SCORE_STOP_NOTICE``,
+    except under a policy with no target and no cap, where the Agent's asking
+    ends nothing: it is answered every time and left to the idle bound.
     It bounds the mirror image of that too: the turns an Agent is asked to
     choose a final candidate after an operator closed the research
     (``FINISH_NOTICE``, from ``finish_requested`` in the progress reply).
@@ -423,6 +425,10 @@ def run_owned_session(
     #: turn gets (``None``: the first rung). See :class:`EmptyTurnBackoff`.
     baseline = None
     empty_wait = None
+    #: A score stop with no target and no cap: only the operator, the wall or the
+    #: platform ends it, never the Agent's asking (see the stop branch below).
+    open_ended = (stop.mode == "score" and stop.threshold is None
+                  and stop.max_attempts is None and stop.wall_s is None)
     #: With no layer above to wake, the session counts its own idle turns
     #: (``multivac_rsi.idle_boundary``); in a stack the base run's link does.
     own_idle = None
@@ -554,12 +560,25 @@ def run_owned_session(
             if continuations_retried:
                 report["continuation_retries"] = continuations_retried
             return report
+        next_prompt = decision.prompt
         if decision.prompt is None:
             # Under a score stop the Agent may not end research before the target or a cap;
             # score_stop_retries bounds how often in a row it is told so.
             reached = state.get("target_attempt_id") and completed >= stop.min_attempts
             capped = stop.max_attempts is not None and completed >= stop.max_attempts
-            if stop.mode == "score" and not (reached or capped) and early_stops < score_stop_retries:
+            if open_ended:
+                # No target and no cap: nothing the Agent can reach ends this
+                # research, so asking to stop is not counted toward an ending.
+                # The turn goes on like any other: its wait, the idle bound and
+                # the layers above all see it, and an Agent that keeps asking is
+                # an idle one, escalated there (the user's rule: at a plateau
+                # someone makes it continue or change approach). Bounded, a
+                # base Agent asking 101 times in a row ended its run as
+                # selection_missing and the whole stack with it.
+                early_stops += 1
+                _record_retry(workdir, "score_stop_continue", session_id, turn, early_stops, None)
+                next_prompt = SCORE_STOP_NOTICE.format(target=stop.target_text(), caps="")
+            elif stop.mode == "score" and not (reached or capped) and early_stops < score_stop_retries:
                 early_stops += 1
                 _record_retry(workdir, "score_stop_continue", session_id, turn, early_stops, None)
                 caps = "".join(text for value, text in (
@@ -567,13 +586,16 @@ def run_owned_session(
                     (stop.wall_s, f", or {stop.wall_s} s of research pass")) if value is not None)
                 current = SCORE_STOP_NOTICE.format(target=stop.target_text(), caps=caps)
                 continue
-            if completed > 0 and not state.get("selected_attempt_id"):
+            elif completed > 0 and not state.get("selected_attempt_id"):
                 return {"stop": "selection_missing", "turns": turn, "completed_attempts": completed}
-            report = {"stop": "agent", "turns": turn}
-            report["completed_attempts"] = completed
-            return report
-        refusals_retried = continuations_retried = driver_retried = early_stops = 0
-        current = decision.prompt
+            else:
+                report = {"stop": "agent", "turns": turn}
+                report["completed_attempts"] = completed
+                return report
+        refusals_retried = continuations_retried = driver_retried = 0
+        if decision.prompt is not None:
+            early_stops = 0
+        current = next_prompt
         if empty_turn_backoff is not None:
             seen = progress_fingerprint(state)
             if baseline is not None and seen == baseline and turn_s < empty_turn_backoff.short_turn_s:
