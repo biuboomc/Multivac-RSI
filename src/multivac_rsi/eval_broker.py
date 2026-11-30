@@ -3070,8 +3070,8 @@ class EvalBroker:
         except outcome_classes.OutcomeClassError:
             return None
 
-    def _refuse_unmeasured_round(self, receipt: Any) -> None:
-        """Refuse to complete a candidate round in which no unit was measured.
+    def _refuse_unmeasured_round(self, receipt: Any, *, reference_id: str | None = None) -> None:
+        """Refuse to complete a candidate round or a reference in which no unit was measured.
 
         The evaluation's outcome record (``multivac_rsi.outcome_classes``) is
         the one place a plugin says, per unit, whether anything was measured.
@@ -3095,9 +3095,17 @@ class EvalBroker:
         towards neither ``min_attempts`` nor ``max_attempts``, opens no layer
         boundary, and the same candidate may be submitted again. Only this
         condition: one measured unit of many, a missing or malformed record all
-        leave the round as it was. A reference evaluation is not judged here --
-        it is not a round -- and a final protocol's measurement is judged where
-        it is made.
+        leave the round as it was. A final protocol's measurement is judged
+        where it is made.
+
+        A reference evaluation is judged the same way (``reference_id``) since
+        2026-11-30. Until then it was "not a round" and not judged, and in
+        ``pkasmoke07-20261129b`` the pristine reference, every request of which
+        the candidate transport had refused, was recorded ``reference_completed``
+        with ``feasible_rate 0.0`` -- the package's value for "nothing
+        answered" -- and the run compared its candidates against it. Refused,
+        it is a failed reference: written beside its receipt, counted by
+        ``REFERENCE_FAILURE_CAP``, and the Agent may ask for it again.
         """
         if self.final_protocol:
             # The same judgement, made where it can say what it judged: a final
@@ -3110,11 +3118,17 @@ class EvalBroker:
         record = self._outcome_record(receipt)
         if not outcome_classes.unmeasured(record):
             return
+        counts = (record["items"], outcome_classes.counts_text(record))
+        if reference_id is not None:
+            raise EvalBrokerError(
+                "reference %s was not measured: none of its %d units was scored (%s in the receipt's "
+                "outcome record), so its metrics measure no unit; the reference is not completed and "
+                "nothing is compared against it. Fix what made the units fail and request it again"
+                % ((reference_id,) + counts), "runtime")
         raise EvalBrokerError(
             "this round was not measured: none of its %d units was scored (%s in the receipt's "
             "outcome record), so its metrics measure no unit; the round is not completed and not "
-            "counted as an attempt. Fix what made the units fail and submit again"
-            % (record["items"], outcome_classes.counts_text(record)), "runtime")
+            "counted as an attempt. Fix what made the units fail and submit again" % counts, "runtime")
 
     def _certify_round(self, record: SubmitRecord, projected: Mapping[str, Any], *,
                        minimize: bool) -> None:
@@ -3288,7 +3302,9 @@ class EvalBroker:
                         expected_digest = (entry["candidate_sha256"] if entry.get("reference_id")
                                            else entry["record"].payload_sha256)
                         if entry.get("reference_id"):
-                            entry["metrics"] = self._adapter_metrics(receipt, candidate_sha256=expected_digest)["_adapter"]
+                            metrics = self._adapter_metrics(receipt, candidate_sha256=expected_digest)["_adapter"]
+                            self._refuse_unmeasured_round(receipt, reference_id=entry["reference_id"])
+                            entry["metrics"] = metrics
                             self.monitor.note_gate("reference_completed", ok=True, reference_id=entry["reference_id"],
                                 attempt_id=aid, candidate_sha256=entry["candidate_sha256"], metrics=entry["metrics"])
                             ceiling = (self.reference_ceiling(entry["metrics"], self._evaluation_run_dir(aid))
@@ -3954,7 +3970,7 @@ class EvalBroker:
         budget from one that never tried to end.
 
         References do not count toward this floor. A reference evaluation takes
-        the ``reference_completed`` branch and never reaches ``_history``, so
+        the ``reference_completed`` branch (or fails, when it measured no unit) and never reaches ``_history``, so
         the floor counts the Agent's own candidate attempts and a baseline
         measured before the Agent started cannot satisfy it.
 
