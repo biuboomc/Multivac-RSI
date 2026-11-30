@@ -1143,9 +1143,23 @@ class Host:
         the trajectory journal, with how many and how long was waited, and
         ``evaluations_left_running`` on the ``unstarted_research_stopped`` row;
         finalization goes on with what has been scored.
+
+        An evaluation's own leases (heval, judge) are not closed: one submitted
+        before the session ended is measured, including a lease of it still
+        queued for placement. The drain bound is therefore also how much run
+        wall a session end can cost: up to ``drain_timeout_s`` (10800 s by
+        default) when an evaluation's leases wait for placement, which the
+        run's ``final_reserve_s`` and wall must allow for. An evaluation still
+        running at the bound is left to run (its later leases are admitted once
+        the gateways reopen) and finalization goes on without its score.
         """
         import time
         from multivac_rsi.compute.gateway import close_research_leases
+        gate = getattr(self, "_agent_gate", None)
+        if gate is not None:
+            # First, so nothing the Agent submits from here starts an
+            # evaluation the open evaluator leases below would let run.
+            gate.end_session()
         limit = evaluation_drain_timeout_s(self.task) if drain_timeout_s is None else float(drain_timeout_s)
         deadline = time.monotonic() + limit if limit > 0 else None
         left = 0

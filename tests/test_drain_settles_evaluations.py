@@ -119,3 +119,69 @@ def test_closing_research_leaves_an_evaluations_leases_alone(gpu_host, monkeypat
     with pytest.raises(LeaseRejected, match="Agent session has ended"):
         compute.request(LeaseSpec(role=Role.TRAIN, image="img", timeout_s=60, gpu=0))
     gpu_host.gateway.close_research(None)
+
+
+from multivac_rsi.compute.gateway import _OPEN_AFTER_THE_SESSION
+
+
+@pytest.mark.parametrize("role", sorted(set(Role) - _OPEN_AFTER_THE_SESSION, key=lambda r: r.value))
+def test_every_research_role_is_closed_at_the_session_end(gpu_host, monkeypatch, role):
+    compute = gpu_host.host_compute()
+    waiting = _waiting(gpu_host, monkeypatch, role)
+    assert gpu_host.gateway.close_research("the Agent session has ended") == 1
+    assert gpu_host.gateway.state(waiting) == LeaseState.KILLED
+    with pytest.raises(LeaseRejected, match="Agent session has ended"):
+        compute.request(LeaseSpec(role=role, image="img", timeout_s=60, gpu=0))
+    gpu_host.gateway.close_research(None)
+
+
+@pytest.mark.parametrize("role", [Role.HEVAL, Role.JUDGE])
+def test_every_measurement_role_stays_open_at_the_session_end(gpu_host, monkeypatch, role):
+    compute = gpu_host.host_compute()
+    waiting = _waiting(gpu_host, monkeypatch, role)
+    assert gpu_host.gateway.close_research("the Agent session has ended") == 0
+    assert gpu_host.gateway.state(waiting) != LeaseState.KILLED
+    assert gpu_host.gateway.state(compute.request(LeaseSpec(role=role, image="img", timeout_s=60, gpu=0))) \
+        == LeaseState.READY
+    gpu_host.gateway.close_research(None)
+
+
+def test_a_settle_that_fails_counts_as_running_and_is_said(tmp_path, monkeypatch):
+    backend = Backend()
+    journal = TrajectoryJournal(tmp_path / "ledger.jsonl", render_md=False)
+    broker = EvalBroker.open(
+        None, workroot=tmp_path / "work", run_dir=tmp_path / "eval", journal=journal,
+        evaluation_backend=backend, evaluation_target=dict(TARGET),
+        artifact_adapter=ArtifactStoreAdapter(ArtifactStore(tmp_path / "store")))
+    try:
+        (broker.workroot / "candidate.txt").write_text("candidate", encoding="utf-8")
+        ack = broker.submit_attempt({"kind": "code", "path": "candidate.txt", "async": True})
+        backend.state = "completed"
+
+        def broken(req):
+            raise OSError("disk full")
+        monkeypatch.setattr(broker, "attempt_status", broken)
+        assert broker.active_evaluations() == 1
+        assert "evaluation_settle_failed" in journal.path.read_text()
+        monkeypatch.undo()
+        assert broker.active_evaluations() == 0
+        assert broker.best_scored_attempt()["attempt_id"] == ack["attempt_id"]
+    finally:
+        broker.close()
+
+
+def test_the_host_ends_the_agents_session_before_it_closes_compute(gpu_host, monkeypatch):
+    from types import SimpleNamespace
+    order = []
+    monkeypatch.setattr(gpu_host, "_agent_gate", SimpleNamespace(end_session=lambda: order.append("gate")),
+                        raising=False)
+    import multivac_rsi.compute.gateway as gateway_module
+    real = gateway_module.close_research_leases
+
+    def close(reason):
+        order.append("close" if reason else "reopen")
+        return real(reason)
+    monkeypatch.setattr(gateway_module, "close_research_leases", close)
+    monkeypatch.setattr(gpu_host, "_eval_broker", SimpleNamespace(active_evaluations=lambda: 0, close=lambda: None))
+    gpu_host.stop_unstarted_research(poll_s=0)
+    assert order[0] == "gate" and order[1] == "close"

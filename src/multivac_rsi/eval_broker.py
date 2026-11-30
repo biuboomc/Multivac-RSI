@@ -3443,10 +3443,17 @@ class EvalBroker:
                        if not entry["finalized"]]
         running = 0
         for aid, handle in pending:
-            if self.evaluation_backend.status(handle).state in {"completed", "failed", "cancelled"}:
-                self.attempt_status({"attempt_id": aid})
-            else:
-                running += 1
+            try:
+                if self.evaluation_backend.status(handle).state in {"completed", "failed", "cancelled"}:
+                    self.attempt_status({"attempt_id": aid})
+                    continue
+            except Exception as error:  # noqa: BLE001 -- one attempt's settle never ends the drain
+                # Counted as still running, so the drain keeps waiting (bounded)
+                # rather than finalizing without it -- the loss this method
+                # exists to prevent, by another route.
+                self.monitor.note_gate("evaluation_settle_failed", ok=False, attempt_id=aid,
+                                       error_type=type(error).__name__, error=str(error)[:300])
+            running += 1
         return running
 
     def close(self) -> None:

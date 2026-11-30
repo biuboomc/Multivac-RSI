@@ -65,3 +65,18 @@ def test_the_deadline_the_gate_is_given_is_recorded_in_the_trajectory(chain, tmp
     rows = [json.loads(line) for line in journal.path.read_text().splitlines() if line]
     row, = [r for r in rows if r.get("event") == "agent_session_deadline"]
     assert row["deadline_at"] == at and row["deadline_at_utc"] == "2026-11-30T05:27:02.250000Z"
+
+
+def test_a_session_that_ended_early_refuses_the_agent_before_its_deadline(chain, monkeypatch):
+    _clock, broker, _link, _action, gate, relay = chain()
+    gate.set_session_deadline(time.time() + 3600)
+    submitted = []
+    monkeypatch.setattr(broker, "submit_attempt", lambda req, *a, **k: submitted.append(req) or {"ok": True},
+                        raising=False)
+    gate.end_session()
+    for op in ("eval.submit_attempt", "eval.submit_reference", "eval.status", "layer.status"):
+        refused = call_gate(relay.path, {"op": op, "kind": "code", "path": "x"}, timeout_s=10)
+        assert refused["ok"] is False and refused["error"]["code"] == "session_over", op
+    assert submitted == [], "an evaluation was started after the session ended"
+    assert call_gate(relay.path, {"op": "layer.ack", "ids": []}, timeout_s=10)["ok"]
+    assert _runner_gate(relay).call({"op": "eval.status"}, wait_s=10)["ok"]

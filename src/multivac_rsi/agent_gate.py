@@ -807,6 +807,21 @@ class AgentGateServer:
         #: The session's deadline (epoch seconds) as the Host gave it to the
         #: runner, stored and never recomputed; None until a session starts.
         self._session_deadline_at: float | None = None
+        #: Set when the Host ends the session (:meth:`end_session`); from then
+        #: the Agent's calls are ``session_over`` even before the deadline.
+        self._session_ended = False
+
+    def end_session(self) -> None:
+        """The Agent session has ended, at its deadline or before it: refuse the Agent from now.
+
+        A session can end early (an early finish, a runner that died). The
+        clock alone left ``eval.submit_attempt`` open until the deadline, and
+        once an evaluation's leases stay open after the session (so that one in
+        flight is measured), a submission made then would start an evaluation
+        the drain waits for. The Host calls this before it closes research
+        compute; the runner's own reads stay exempt as before.
+        """
+        self._session_ended = True
 
     def set_session_deadline(self, deadline_at: float | None) -> None:
         """Past this, the Agent's ``eval.*`` and ``layer.*`` calls are answered ``session_over``.
@@ -828,8 +843,8 @@ class AgentGateServer:
 
     def _session_over(self, op: str) -> bool:
         at = self._session_deadline_at
-        return (at is not None and (op.startswith("eval.") or op.startswith("layer."))
-                and op != LAYER_ACK_OP and time.time() >= at)
+        over = self._session_ended or (at is not None and time.time() >= at)
+        return over and (op.startswith("eval.") or op.startswith("layer.")) and op != LAYER_ACK_OP
 
     def set_eval_broker(self, broker: Any | None) -> None:
         self._eval_broker = broker
