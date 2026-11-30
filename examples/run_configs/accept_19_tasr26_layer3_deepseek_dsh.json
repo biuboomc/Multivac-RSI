@@ -51,9 +51,10 @@
       "RSI_PROVIDER_REFUSAL_RETRIES": "3",
       "RSI_AGENT_CONTINUATION_RETRIES": "2",
       "RSI_GATE_STATUS_RETRIES": "20",
-      "RSI_DRIVER_RETRIES": "60",
-      "RSI_DRIVER_STALL_ACTIVATIONS": "3",
-      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+      "RSI_DRIVER_RETRIES": "100",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "0",
+      "RSI_DRIVER_RETRY_BACKOFF_S": "30",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "900",
       "DSH_PERMISSION_MODE": "danger-full-access",
       "RSI_DSH_FILE_TOOLS": "shell",
       "RSI_DSH_ESCALATION_FIELDS": "disabled",
@@ -107,8 +108,9 @@
                 },
                 "env": {
                   "RSI_GATE_STATUS_RETRIES": "20",
-                  "RSI_DRIVER_RETRIES": "60",
-                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "300",
+                  "RSI_DRIVER_RETRIES": "100",
+                  "RSI_DRIVER_RETRY_BACKOFF_S": "30",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "900",
                   "RSI_SCORE_STOP_RETRIES": "100"
                 }
               }
@@ -147,7 +149,7 @@
                     "stop": {
                       "mode": "score",
                       "threshold": "none",
-                      "min_attempts": 1,
+                      "min_attempts": 23769,
                       "idle": {
                         "turns": 5,
                         "seconds": 1800,
