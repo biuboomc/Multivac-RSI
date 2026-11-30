@@ -33,6 +33,9 @@ while the managed Driver's reviewed bound (`vllm-reviewed-context`), which #8
 used, admitted it all along. The per-image charge does not depend on the
 format, so the metering is unchanged.
 
+An animated WebP (`VP8X` with the animation flag) is refused under the same
+signature check: the per-image ceiling covers one frame.
+
 | Protocol | Admitted shape | Also inside |
 |---|---|---|
 | chat completions | `{"type":"image_url","image_url":{"url":"data:image/png;base64,...","detail"?}}` | any message, incl. `tool` messages |

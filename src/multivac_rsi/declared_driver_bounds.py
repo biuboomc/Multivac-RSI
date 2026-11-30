@@ -156,6 +156,11 @@ def _media_type_refused(claimed):
     return _image_refused("media type %s is not png, jpeg or webp" % shown)
 
 
+def _animated_webp(decoded):
+    """An extended-format WebP (``VP8X``) whose header sets the animation flag."""
+    return decoded[12:16] == b"VP8X" and len(decoded) > 20 and bool(decoded[20] & 0x02)
+
+
 def _inline_image(media_type, encoded, found):
     """Check one self-contained PNG/JPEG/WebP and record its encoded length.
 
@@ -184,6 +189,9 @@ def _inline_image(media_type, encoded, found):
         raise _image_refused("signature is not a png, jpeg or webp signature") from None
     if sniffed != media_type:
         raise _image_refused("signature does not match its declared media type")
+    if sniffed == "image/webp" and _animated_webp(decoded):
+        # The per-image ceiling is one frame's; an animation is many.
+        raise _image_refused("signature is an animated webp")
     found.append(len(encoded))
     return True
 

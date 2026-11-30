@@ -368,3 +368,17 @@ def test_a_messages_block_names_its_media_type_only_when_it_is_one():
     with pytest.raises(ValueError) as refused:
         _inline_image("not a type; " + "x" * 200, "QUFBQQ==", [])
     assert "media type unrecognized is not" in str(refused.value) and "xxxx" not in str(refused.value)
+
+
+def test_an_animated_webp_is_refused_because_its_charge_covers_one_frame():
+    import base64
+    import io
+    from PIL import Image
+    frames = [Image.new("RGB", (32, 32), colour) for colour in ((255, 0, 0), (0, 0, 255))]
+    buffer = io.BytesIO()
+    frames[0].save(buffer, format="WEBP", save_all=True, append_images=frames[1:], duration=100, loop=0)
+    url = "data:image/webp;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    bound = create(driver=driver(image_input=True), max_output_tokens=65536, image_tokens_per_image=1500)
+    payload = request(messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}])
+    with pytest.raises(ValueError, match="signature is an animated webp"):
+        bound.bound_request("/chat/completions", payload)
