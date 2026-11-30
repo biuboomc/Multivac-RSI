@@ -63,7 +63,8 @@ def test_a_config_can_arrive_on_stdin_and_a_check_only_leaves_nothing(tmp_path, 
     text = (ROOT / "examples/run_configs" / f"{EPFL6}.json").read_text(encoding="utf-8")
     monkeypatch.setattr(module.sys, "stdin", io.StringIO(text))
     assert module.main(["--site", str(SITE), "--config", "-", "run-stdin", "--check-only"]) == 0
-    assert list(Path(profile["records_root"]).iterdir()) == []
+    records = Path(profile["records_root"])
+    assert not records.exists() or list(records.iterdir()) == []
 
 
 @pytest.mark.parametrize("argv", [["--config", "x.json", "an_example", "run-id"], ["only-an-example"]])

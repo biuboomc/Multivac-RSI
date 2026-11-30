@@ -601,7 +601,7 @@ def test_a_check_that_does_not_launch_leaves_the_run_id_free(tmp_path, monkeypat
     records = Path(profile["records_root"])
     assert not (records / "run-chk").exists()
     # Not even the staging directory: no trace at all.
-    assert list(records.iterdir()) == []
+    assert not records.exists() or list(records.iterdir()) == []
 
 
 def test_a_summary_that_kept_nothing_names_no_file_that_is_not_there(tmp_path, monkeypatch, capsys):

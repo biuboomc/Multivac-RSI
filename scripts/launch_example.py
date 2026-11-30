@@ -69,6 +69,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from multivac_rsi.agent_driver import COULD_NOT_BILL  # noqa: E402
+from multivac_rsi.json_patch import (apply_json_patch, apply_set_overrides,  # noqa: E402
+                                     expand_strings, parse_set_override)
 from multivac_rsi.launch_readiness import item_statuses  # noqa: E402
 from multivac_rsi.site_profile import bind_values, load_site, rjob_options  # noqa: E402
 from multivac_rsi.snapshot_metadata import differences as metadata_differences  # noqa: E402
@@ -116,6 +118,18 @@ def read_caller_config(source: str) -> str:
     return text
 
 
+def _read_json_patch(source: str) -> tuple[list[dict], dict]:
+    """Read and validate a ``--json-patch`` file (or ``-`` for stdin) once."""
+    raw_bytes = sys.stdin.read().encode("utf-8") if source == "-" else Path(source).read_bytes()
+    try:
+        ops = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as reason:
+        raise ValueError(f"--json-patch {source} is not valid UTF-8 JSON: {reason}") from None
+    if not isinstance(ops, list) or not all(isinstance(op, dict) for op in ops):
+        raise ValueError(f"--json-patch {source} must be a JSON array of patch operation objects")
+    return ops, {"source": source, "sha256": hashlib.sha256(raw_bytes).hexdigest(), "op_count": len(ops)}
+
+
 #: How many extracted paths between progress lines while a snapshot is archived.
 #: The tree is some 3400 files and the shared volume takes minutes over it, and
 #: until this existed the whole step was silent: an operator watching a launch
@@ -128,6 +142,47 @@ ARCHIVE_PROGRESS_EVERY = 500
 #: created itself; one left by an interrupted launch is named, never deleted,
 #: because the volume is shared and nothing here knows whose it is.
 ARCHIVING_PREFIX = ".archiving-"
+
+
+def _read_head_short(repo: Path) -> str | None:
+    """Resolve the short HEAD commit from git metadata without spawning a subprocess."""
+    dot_git = repo / ".git"
+    if dot_git.is_file():
+        line = dot_git.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        gitdir = Path(line.split(":", 1)[1].strip())
+        if not gitdir.is_absolute():
+            gitdir = (repo / gitdir).resolve()
+    elif dot_git.is_dir():
+        gitdir = dot_git
+    else:
+        return None
+    head_file = gitdir / "HEAD"
+    if not head_file.is_file():
+        return None
+    head = head_file.read_text(encoding="utf-8").strip()
+    if not head.startswith("ref: "):
+        return head[:8] if len(head) >= 7 else None
+    ref = head[5:].strip()
+    commondir = gitdir
+    common_file = gitdir / "commondir"
+    if common_file.is_file():
+        rel = common_file.read_text(encoding="utf-8").strip()
+        commondir = (gitdir / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
+    for base in (gitdir, commondir):
+        ref_file = base / ref
+        if ref_file.is_file():
+            return ref_file.read_text(encoding="utf-8").strip()[:8]
+    packed = commondir / "packed-refs"
+    if packed.is_file():
+        for row in packed.read_text(encoding="utf-8").splitlines():
+            if not row or row.startswith("#") or row.startswith("^"):
+                continue
+            sha, _, name = row.partition(" ")
+            if name.strip() == ref:
+                return sha.strip()[:8]
+    return None
 
 
 def head_commit() -> str:
@@ -533,6 +588,21 @@ def _bind_text(text: str, site: dict, run_id: str) -> str:
     return bind_values(text, site)
 
 
+def _bind_string_leaf(text: str, site: dict, run_id: str, config_dir: Path) -> str:
+    """Expand ``{config_dir}``, launch placeholders and ``{site:NAME}`` in a Python string leaf."""
+    text = text.replace("{config_dir}", str(config_dir))
+    for placeholder, field in PLACEHOLDERS.items():
+        if placeholder not in text:
+            continue
+        value = run_id if field is None else site.get(field)
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"{placeholder} needs the site profile's {field}")
+        text = text.replace(placeholder, value)
+    if "{site:" not in text:
+        return text
+    return json.loads(bind_values(json.dumps(text), site))
+
+
 def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str | None = None) -> dict:
     """An example config with its site values, placeholders and paths bound.
 
@@ -639,7 +709,8 @@ def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
-                  patches=(), from_node: str | None = None, config_text: str | None = None) -> dict:
+                  patches=(), from_node: str | None = None, config_text: str | None = None,
+                  json_patches=(), set_overrides=()) -> dict:
     from multivac_rsi.child_runs import merge_overlay
     if config_text is not None:
         # A caller's config: placed, for binding only, among the examples it
@@ -656,6 +727,22 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
         # {config_dir} is the example's folder, as in the example itself.
         text = fragment.read_text(encoding="utf-8").replace("{config_dir}", str(example.parent))
         config = merge_overlay(config, json.loads(_bind_text(text, site, run_id)))
+    if json_patches or set_overrides:
+        bind_leaf = lambda s: _bind_string_leaf(s, site, run_id, example.parent)
+        if json_patches:
+            patch_groups = [json_patches] if isinstance(json_patches[0], dict) else json_patches
+            for ops in patch_groups:
+                expanded_ops = [
+                    ({**op, "value": expand_strings(op["value"], bind_leaf)} if "value" in op else dict(op))
+                    if isinstance(op, dict) else op
+                    for op in ops
+                ]
+                config = apply_json_patch(config, expanded_ops)
+                if not isinstance(config, dict):
+                    raise ValueError("patched run config must be a JSON object")
+        if set_overrides:
+            expanded_sets = [(path, expand_strings(val, bind_leaf)) for path, val in set_overrides]
+            config = apply_set_overrides(config, expanded_sets)
     # Precedence for every rjob unit: what the unit says, then the run's
     # placement (inherited by a lower run too), then the site profile.
     from multivac_rsi.placement import apply_placement
@@ -1329,6 +1416,12 @@ def main(argv=None) -> int:
     parser.add_argument("--patch", action="append", default=[],
                         help="examples/config_fragments/<name>.json merged into the config, in order; "
                              "{config_dir} in a fragment is the example's folder")
+    parser.add_argument("--json-patch", action="append", default=[], metavar="FILE|-",
+                        help="RFC 6902 JSON Patch file (or - for stdin) applied after --patch fragments")
+    parser.add_argument("--set", action="append", default=[], metavar="PATH=JSON",
+                        help="RFC 6901 JSON Pointer override with JSON-parsed value, applied after --json-patch")
+    parser.add_argument("--set-str", action="append", default=[], metavar="PATH=STR",
+                        help="RFC 6901 JSON Pointer override with raw string value, applied after --json-patch")
     parser.add_argument("--from-node", help="SOURCE_RUN_ID[:NODE]: start from a recorded node of that run")
     parser.add_argument("--allow-uncommitted", action="store_true",
                         help="launch although the checkout differs from HEAD; a snapshot is an "
@@ -1346,6 +1439,10 @@ def main(argv=None) -> int:
                              "tries the credential"
                              + ("" if PROBE_DRIVER_BY_DEFAULT else " (the default)"))
     args = parser.parse_args(argv)
+    if args.json_patch.count("-") > 1:
+        parser.error("--json-patch - can only be given once")
+    if args.config == "-" and "-" in args.json_patch:
+        parser.error("--config - and --json-patch - cannot both read from stdin")
     caller_text = None
     if args.config is not None:
         # One positional is then the run id; an example name as well is ambiguous.
@@ -1358,6 +1455,23 @@ def main(argv=None) -> int:
             parser.error(str(reason))
     elif args.run_id is None:
         parser.error("EXAMPLE and RUN_ID are both required without --config")
+    parsed_json_patches = []
+    patch_provenance = []
+    for src in args.json_patch:
+        try:
+            ops, meta = _read_json_patch(src)
+        except (OSError, ValueError) as reason:
+            parser.error(str(reason))
+        parsed_json_patches.append(ops)
+        patch_provenance.append(meta)
+    set_overrides = []
+    try:
+        for spec in args.set:
+            set_overrides.append(parse_set_override(spec, raw_string=False))
+        for spec in args.set_str:
+            set_overrides.append(parse_set_override(spec, raw_string=True))
+    except ValueError as reason:
+        parser.error(str(reason))
     try:
         args.site = resolve_site(args.site)
     except ValueError as reason:
@@ -1376,10 +1490,11 @@ def main(argv=None) -> int:
     uncommitted = uncommitted_paths()
     if uncommitted and not args.allow_uncommitted:
         refuse_uncommitted(uncommitted)
-    snap, commit = snapshot(site)
+    snap, commit = (REPO, _read_head_short(REPO) or head_commit()) if args.check_only else snapshot(site)
     try:
         config = derive_launch(site, snap, args.example, args.run_id, args.parent_run, args.patch,
-                               args.from_node, config_text=caller_text)
+                               args.from_node, config_text=caller_text,
+                               json_patches=parsed_json_patches, set_overrides=set_overrides)
     except ValueError as error:
         # A site profile without a value the example names is a configuration
         # failure, reported in the same JSON summary a failed check prints --
@@ -1390,22 +1505,27 @@ def main(argv=None) -> int:
     launch_dir = Path(site["records_root"]) / args.run_id
     if launch_dir.exists():
         raise SystemExit(f"a launch record of that run id already exists: {launch_dir}")
-    records = Path(site["records_root"])
-    records.mkdir(parents=True, exist_ok=True)
-    env = controller_env(site, snap, args.run_id, args.site)
     shell = controller_shell(site)
     command = [site["python"], "-m", "multivac_rsi.run_config", "launch.json"]
-    # The pre-check runs in a staging directory beside the records, not in the
-    # run's own. A run id names a run for good, and the record directory was
-    # claimed before anything had decided there would be a run: --check-only and
-    # every failed check consumed the name, so the console's own offer -- check,
-    # then ask, then launch the same id -- was refused by its second step, and a
-    # rejected configuration could only be retried under a new name. A check
-    # that does not launch now leaves nothing behind. The record directory is
-    # still created once, with exist_ok=False, at the moment a controller is
-    # about to start, so two launches racing for one id still cannot share it.
-    with tempfile.TemporaryDirectory(prefix=f".checking-{args.run_id}-", dir=records) as staging:
+    if args.check_only:
+        staging_ctx = tempfile.TemporaryDirectory(prefix="rsi-check-")
+    else:
+        records = Path(site["records_root"])
+        records.mkdir(parents=True, exist_ok=True)
+        staging_ctx = tempfile.TemporaryDirectory(prefix=f".checking-{args.run_id}-", dir=records)
+    # The pre-check runs in an ephemeral local staging directory on --check-only
+    # (never touching records_root, runs_root, snapshots_root, tmp_root or REPO),
+    # or beside the records for a real launch. The record directory is still
+    # created once, with exist_ok=False, at the moment a controller is about to
+    # start, so two launches racing for one id still cannot share it.
+    with staging_ctx as staging:
         stage = Path(staging)
+        if args.check_only:
+            check_tmp = stage / "tmp"
+            check_tmp.mkdir(parents=True, exist_ok=True)
+            env = controller_env({**site, "tmp_root": str(check_tmp)}, snap, args.run_id, args.site)
+        else:
+            env = controller_env(site, snap, args.run_id, args.site)
         (stage / "launch.json").write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n",
                                            encoding="utf-8")
         # What this launch was given, so the run can be repeated. The bound config
@@ -1424,11 +1544,18 @@ def main(argv=None) -> int:
         # this is provenance of the launch rather than a task setting.
         waived = ({"uncommitted_allowed": True, "uncommitted_paths": uncommitted}
                   if uncommitted and args.allow_uncommitted else {})
+        overlays = {}
+        if patch_provenance:
+            overlays["json_patches"] = patch_provenance
+        if args.set:
+            overlays["sets"] = list(args.set)
+        if args.set_str:
+            overlays["set_strs"] = list(args.set_str)
         (stage / "launch_inputs.json").write_text(json.dumps({
             "schema_version": "multivac_rsi.launch_inputs.v1", "run_id": args.run_id,
             "example": args.example, "patches": list(args.patch), "parent_run": args.parent_run,
             "from_node": args.from_node, "commit": commit, "snapshot": str(snap),
-            "site": str(args.site), **caller, **waived,
+            "site": str(args.site), **caller, **overlays, **waived,
         }, indent=2) + "\n", encoding="utf-8")
         with (stage / "check.log").open("w", encoding="utf-8") as log:
             checked = subprocess.run(shell + command + ["--check-plugins"], cwd=stage, env=env,
@@ -1442,7 +1569,7 @@ def main(argv=None) -> int:
         summary = {"run_id": args.run_id, "example": args.example, "commit": commit, "snapshot": str(snap),
                    "check_ok": checked.returncode == 0,
                    "parent_run": args.parent_run, "patches": args.patch, "from_node": args.from_node,
-                   "recorded": False, **storage, **caller, **waived}
+                   "recorded": False, **storage, **caller, **overlays, **waived}
         check_text = (stage / "check.log").read_text(encoding="utf-8", errors="replace")
         warnings = check_warnings(check_text)
         if warnings:
