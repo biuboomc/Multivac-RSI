@@ -497,8 +497,8 @@ def adapter_catalog() -> tuple[AdapterDescriptor, ...]:
         shape_id = str(shape[0])
         if shape_id in by_id:
             continue
-        modalities = tuple(str(m) for m in shape[1])
-        kinds = tuple(str(k) for k in shape[2])
+        modalities = tuple(sorted(str(m) for m in shape[1]))
+        kinds = tuple(sorted(str(k) for k in shape[2]))
         dist = getattr(ep, "dist", None)
         project = str(dist.metadata["Name"]) if dist is not None else shape_id
         desc = _descriptor_for(
@@ -532,6 +532,19 @@ class _DynamicAdapterCatalog(Sequence):
 
     def __iter__(self):
         return iter(adapter_catalog())
+
+    def __reversed__(self):
+        return reversed(adapter_catalog())
+
+    def __contains__(self, value) -> bool:
+        return value in adapter_catalog()
+
+    def index(self, value, start: int = 0, stop: int | None = None) -> int:
+        entries = adapter_catalog()
+        return entries.index(value, start) if stop is None else entries.index(value, start, stop)
+
+    def count(self, value) -> int:
+        return adapter_catalog().count(value)
 
     def __repr__(self) -> str:
         return repr(adapter_catalog())

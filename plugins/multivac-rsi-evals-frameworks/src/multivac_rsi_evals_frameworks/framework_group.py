@@ -86,8 +86,13 @@ class FrameworkGroupSpec:
 def _validate_member(member: object, *, label: str, pattern: str) -> str:
     if not isinstance(member, str) or not member:
         raise ValueError(label + " task names must be distinct framework task identifiers")
-    if ".." in member or member[0] in ("/", "|"):
-        raise ValueError(label + " task names cannot contain disallowed path or prefix characters: " + repr(member))
+    if (
+        ".." in member
+        or member[0] in ("/", "|")
+        or member[-1] in ("/", "|")
+        or any(sep in member for sep in ("//", "||", "/|", "|/"))
+    ):
+        raise ValueError(label + " task names cannot contain disallowed path or separator characters: " + repr(member))
     if any(ch.isspace() or ch in _SHELL_META for ch in member):
         raise ValueError(label + " task names cannot contain disallowed whitespace or shell characters: " + repr(member))
     if not re.fullmatch(pattern, member):
@@ -96,7 +101,7 @@ def _validate_member(member: object, *, label: str, pattern: str) -> str:
 
 
 def _signature_for_spec(spec: FrameworkGroupSpec) -> inspect.Signature:
-    params = [inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    params = []
     for name in _SHARED_INIT_PARAMS:
         params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=_SHARED_DEFAULTS[name]))
     if spec.native_key and spec.native_key != "runtime":
@@ -156,7 +161,7 @@ class FrameworkTaskGroup:
             image=merged["image"],
             metrics=merged["metrics"],
             python=merged["python"],
-            env=merged["env"] or {},
+            env={} if merged["env"] is None else merged["env"],
             lease=merged["lease"],
             ready_timeout_s=merged["ready_timeout_s"],
             execution=merged["execution"],

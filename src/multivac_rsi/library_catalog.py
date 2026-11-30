@@ -1789,6 +1789,19 @@ class _DynamicCatalog(Sequence):
     def __iter__(self):
         return iter(self._entries())
 
+    def __reversed__(self):
+        return reversed(self._entries())
+
+    def __contains__(self, value) -> bool:
+        return value in self._entries()
+
+    def index(self, value, start: int = 0, stop: int | None = None) -> int:
+        entries = self._entries()
+        return entries.index(value, start) if stop is None else entries.index(value, start, stop)
+
+    def count(self, value) -> int:
+        return self._entries().count(value)
+
     def __repr__(self) -> str:
         return repr(self._entries())
 

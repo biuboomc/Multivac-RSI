@@ -181,6 +181,9 @@ def _endpoint_candidate(candidate: object, native_model_args: Mapping[str, objec
         if required:
             if "base_url" not in native_model_args or "model" not in native_model_args:
                 raise LmEvalRuntimeError("endpoint scoring without a candidate requires model and base_url in model_args")
+            model = native_model_args["model"]
+            if not isinstance(model, str) or not model.strip():
+                raise LmEvalRuntimeError("lm-eval endpoint model_args requires a nonempty model")
             _validate_base_url(native_model_args["base_url"])
         return None, {}
     digest: str | None = None
@@ -460,7 +463,7 @@ class LmEvalHarnessAdapter:
         (run / "stderr.log").write_text(_redact(proc.stderr), encoding="utf-8")
         if proc.returncode != 0:
             raise LmEvalRuntimeError(
-                f"lm-eval exited {proc.returncode}: {_redact((proc.stderr or proc.stdout or '')[-1000:])}"
+                f"lm-eval exited {proc.returncode}: {_redact(proc.stderr or proc.stdout or '')[-1000:]}"
             )
         if not results_path.is_file():
             native_files = list(results_dir.rglob("results*.json")) if results_dir.is_dir() else []

@@ -120,7 +120,7 @@ The group builds the target and does not run the library itself.
   (`evalscope`, `lighteval`, `opencompass`, `tau-bench`, `ragas`, `deepeval`,
   plus `lm-eval` and `vlmevalkit` only when `candidate_kind == "endpoint"`).
   Weights/code-executing frameworks (`lm-eval` weights/final_model, `lmms-eval`,
-  `vlmevalkit` weights/final_model, `inspect-ai`, `swebench`, `promptfoo`,
+  `inspect-ai`, `swebench`, `promptfoo`,
   `guidellm`, `genai-perf`) enforce `execution: "compute"` with a digest-pinned
   `image`. `api_key_env` is always refused with `execution: "compute"`.
 * **`lm-eval` endpoint scoring (`candidate_kind: "endpoint"`).** Supports
@@ -189,7 +189,7 @@ All 14 adapted frameworks are registered under `multivac_rsi.task_evaluations`
 | `lighteval` | `lighteval` | `llm` | `endpoint`, `weights`, `final_model`, `code` | `local` | `tasks` |
 | `opencompass` | `opencompass` | `llm` | `endpoint`, `weights`, `final_model`, `code` | `local` | `dataset_abbr` (single) |
 | `inspect-ai` | `inspect_ai` | `llm`, `vlm`, `agent` | `code` | `compute` | `suite` |
-| `vlmevalkit` | `vlmevalkit` | `vlm` | `endpoint`, `weights`, `final_model`, `code` | `local` (endpoint) / `compute` | `datasets` |
+| `vlmevalkit` | `vlmevalkit` | `vlm` | `endpoint` | `local` (endpoint) | `datasets` |
 | `swebench` | `swebench` | `agent` | `code` | `compute` | `dataset` (single) |
 | `tau-bench` | `tau_bench` | `agent` | `code`, `final_model`, `endpoint` | `local` | `environment` (single) |
 | `ragas` | `ragas` | `llm`, `agent` | `code` | `local` | `metric` (single) |
@@ -202,7 +202,7 @@ A new group subclasses `multivac_rsi_evals_frameworks.framework_group.FrameworkT
 and declares a frozen `FrameworkGroupSpec` specifying its `group`, `adapter`,
 modalities, candidate kinds, execution isolation (`allow_local_execution` /
 `local_candidate_kinds`), `native_key` (with `"runtime"` alias), `member_pattern`
-(rejecting `..`, leading `/` or `|`, whitespace, quotes, and shell metacharacters),
+(rejecting `..`, leading/trailing `/` or `|`, consecutive separators, whitespace, quotes, and shell metacharacters),
 `member_binding`, and optional `fingerprint_fn` (auto-computing `protocol_fingerprint`
 when omitted and validating fail-closed when supplied).
 

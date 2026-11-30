@@ -139,7 +139,7 @@ class VlmevalkitTaskGroup(FrameworkTaskGroup):
         default_modality="vlm",
         allowed_modalities=frozenset({"vlm"}),
         default_candidate_kind="endpoint",
-        allowed_candidate_kinds=frozenset({"endpoint", "weights", "final_model", "code"}),
+        allowed_candidate_kinds=frozenset({"endpoint"}),
         default_execution="local",
         allow_local_execution=False,
         local_candidate_kinds=frozenset({"endpoint"}),
@@ -151,9 +151,6 @@ class VlmevalkitTaskGroup(FrameworkTaskGroup):
         include_image=False,
         include_python=True,
     )
-
-    def _default_execution(self, *, candidate_kind: str, native: Mapping[str, object]) -> str:
-        return "local" if candidate_kind == "endpoint" else "compute"
 
 
 class SwebenchTaskGroup(FrameworkTaskGroup):

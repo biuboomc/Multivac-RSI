@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import inspect
 import json
 from pathlib import Path
 import sys
@@ -237,10 +238,6 @@ def test_guardrail_1_strict_isolation_on_local_execution_and_api_key_env(tmp_pat
                        "execution": "local"}),
         ("promptfoo", {"tasks": ["s"], "image": IMAGE, "version": "0.125.1", "candidate_kind": "code",
                         "promptfoo": {"providers": ["exec:/bin/echo"], "tests": [{}]}, "execution": "local"}),
-        ("vlmevalkit", {"tasks": ["MMBench"], "image": IMAGE, "version": "0.1.0", "candidate_kind": "weights",
-                         "vlmevalkit": {"commit": "c", "script": str(_touch(tmp_path / "r.py")), "models": ["m"],
-                                        "judge": "j", "judge_base_url": "https://ep/v1", "api_key_env": "K"},
-                         "execution": "local"}),
     ]:
         with pytest.raises(ValueError, match="local|compute"):
             load_task_evaluation(group, opts)
@@ -277,6 +274,12 @@ def test_guardrail_1_strict_isolation_on_local_execution_and_api_key_env(tmp_pat
     "a..b",
     "/abs/path",
     "|pipe",
+    "trail/",
+    "trail|",
+    "a//b",
+    "a||b",
+    "a/|b",
+    "a|/b",
     "bad name",
     "bad\tname",
     "bad'quote",
@@ -578,3 +581,276 @@ def test_all_out_of_core_task_evaluations_expose_shape_and_catalog_without_insta
         assert shape[0] == expected_id
         assert entry.id == expected_id
         assert entry.role == "eval"
+
+
+def test_lm_eval_endpoint_timeout_and_straddle_secret_redaction(tmp_path, monkeypatch):
+    from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
+    from multivac_rsi.monitor import payload_digest
+
+    stub_pkg = tmp_path / "stub_redact" / "lm_eval"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (stub_pkg / "__main__.py").write_text(
+        "import os, sys, time\n"
+        "key = os.environ.get('OPENAI_API_KEY', '')\n"
+        "mode = os.environ.get('STUB_MODE', '')\n"
+        "if mode == 'timeout':\n"
+        "    print('out token=' + key, flush=True)\n"
+        "    print('err token=' + key, file=sys.stderr, flush=True)\n"
+        "    time.sleep(5)\n"
+        "elif mode == 'straddle':\n"
+        "    # Place secret straddling the -1000 slice boundary (len(key)==22: 11 chars before -1000, 11 inside)\n"
+        "    sys.stderr.write(('a' * 50) + key + ('z' * 989))\n"
+        "    sys.stderr.flush()\n"
+        "    sys.exit(3)\n",
+        encoding="utf-8",
+    )
+
+    cand_file = tmp_path / "endpoint.json"
+    cand_file.write_text(json.dumps({"model": "ep-model", "base_url": "https://api.example/v1"}), encoding="utf-8")
+    digest = payload_digest(kind="endpoint", answers={}, path=cand_file)
+    secret = "SECRET_BOUNDARY_123456"
+    monkeypatch.setenv("MY_STRADDLE_KEY", secret)
+
+    # TimeoutExpired redaction in stdout.log and stderr.log
+    target_timeout = {
+        "adapter": "lm_eval_harness",
+        "suite": "demo",
+        "candidate_kind": "endpoint",
+        "execution_context": {"candidate_sha256": digest},
+        "evaluator_runtime": {
+            "fingerprint": "lm-eval@sha256:" + "c" * 64,
+            "python": sys.executable,
+            "timeout_s": 1,
+            "api_key_env": "MY_STRADDLE_KEY",
+            "env": {"PYTHONPATH": str(stub_pkg.parent), "STUB_MODE": "timeout"},
+        },
+    }
+    run_timeout = tmp_path / "run_timeout"
+    with pytest.raises(LmEvalRuntimeError, match="timed out"):
+        LmEvalHarnessAdapter.from_target(target_timeout).score(cand_file, target_timeout, run_dir=run_timeout)
+    assert secret not in (run_timeout / "stdout.log").read_text(encoding="utf-8")
+    assert secret not in (run_timeout / "stderr.log").read_text(encoding="utf-8")
+    assert "<redacted>" in (run_timeout / "stderr.log").read_text(encoding="utf-8")
+
+    # Secret straddling the 1000-char error tail boundary must be redacted before slicing
+    target_straddle = {
+        "adapter": "lm_eval_harness",
+        "suite": "demo",
+        "candidate_kind": "endpoint",
+        "execution_context": {"candidate_sha256": digest},
+        "evaluator_runtime": {
+            "fingerprint": "lm-eval@sha256:" + "c" * 64,
+            "python": sys.executable,
+            "api_key_env": "MY_STRADDLE_KEY",
+            "env": {"PYTHONPATH": str(stub_pkg.parent), "STUB_MODE": "straddle"},
+        },
+    }
+    run_straddle = tmp_path / "run_straddle"
+    with pytest.raises(LmEvalRuntimeError) as exc_info:
+        LmEvalHarnessAdapter.from_target(target_straddle).score(cand_file, target_straddle, run_dir=run_straddle)
+    msg = str(exc_info.value)
+    assert secret not in msg
+    assert "ARY_123456" not in msg
+    assert "<redacted>" in msg
+    assert secret not in (run_straddle / "stderr.log").read_text(encoding="utf-8")
+
+
+def test_lm_eval_endpoint_comma_equals_encoding_and_invalid_candidates(tmp_path, monkeypatch):
+    from multivac_rsi_evals_frameworks.lm_eval_harness import LmEvalHarnessAdapter, LmEvalRuntimeError
+    from multivac_rsi.monitor import payload_digest
+
+    stub_pkg = tmp_path / "stub_argv" / "lm_eval"
+    stub_pkg.mkdir(parents=True)
+    (stub_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (stub_pkg / "__main__.py").write_text(
+        "import argparse, json, pathlib, sys\n"
+        "p = argparse.ArgumentParser()\n"
+        "for f in ('--model', '--model_args', '--tasks', '--output_path'):\n"
+        "    p.add_argument(f)\n"
+        "args, _ = p.parse_known_args()\n"
+        "ma = json.loads(args.model_args)\n"
+        "assert ma['model'] == 'org/model,rev=main,tp=2'\n"
+        "assert ma['base_url'] == 'https://api.example/v1?x=1,2&k=v'\n"
+        "out = pathlib.Path(args.output_path) / 'm'\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "json.dump({'results': {'demo': {'acc,none': 0.9}}, 'configs': {'demo': {'test_split': 'test'}}}, open(out / 'results.json', 'w'))\n",
+        encoding="utf-8",
+    )
+
+    cand_special = tmp_path / "special_endpoint.json"
+    cand_special.write_text(
+        json.dumps({"model": "org/model,rev=main,tp=2", "base_url": "https://api.example/v1?x=1,2&k=v"}),
+        encoding="utf-8",
+    )
+    digest = payload_digest(kind="endpoint", answers={}, path=cand_special)
+    target = {
+        "adapter": "lm_eval_harness",
+        "suite": "demo",
+        "candidate_kind": "endpoint",
+        "execution_context": {"candidate_sha256": digest},
+        "evaluator_runtime": {
+            "fingerprint": "lm-eval@sha256:" + "d" * 64,
+            "python": sys.executable,
+            "api_key_env": "MY_SPECIAL_KEY",
+            "env": {"PYTHONPATH": str(stub_pkg.parent)},
+        },
+    }
+    monkeypatch.setenv("MY_SPECIAL_KEY", "tok")
+    adapter = LmEvalHarnessAdapter.from_target(target)
+    argv = adapter._argv(
+        candidate=cand_special,
+        target_path=tmp_path / "t.json",
+        results_path=tmp_path / "r.json",
+        run_dir=tmp_path,
+        target=target,
+        endpoint_args={"model": "org/model,rev=main,tp=2", "base_url": "https://api.example/v1?x=1,2&k=v"},
+    )
+    ma_idx = argv.index("--model_args")
+    assert json.loads(argv[ma_idx + 1]) == {
+        "model": "org/model,rev=main,tp=2",
+        "base_url": "https://api.example/v1?x=1,2&k=v",
+    }
+    receipt = adapter.score(cand_special, target, run_dir=tmp_path / "run_special")
+    assert receipt.metrics == {"demo.acc,none": 0.9}
+
+    # Invalid endpoint candidate JSON payloads
+    for idx, bad_payload in enumerate([
+        {"model": "m", "base_url": "https://api.example/v1", "api_key": "raw"},
+        {"model": "m", "base_url": "https://api.example/v1", "pretrained": "/tmp/m"},
+        {"endpoint": {"model": "m", "base_url": "https://api.example/v1", "api_key": "raw"}},
+        {"endpoint": {"model": "m", "base_url": "https://api.example/v1", "pretrained": "/tmp/m"}},
+        {"model": "   ", "base_url": "https://api.example/v1"},
+        {"model": 123, "base_url": "https://api.example/v1"},
+        {"endpoint": {"model": "", "base_url": "https://api.example/v1"}},
+    ]):
+        bad_file = tmp_path / f"bad_{idx}.json"
+        bad_file.write_text(json.dumps(bad_payload), encoding="utf-8")
+        bad_target = {
+            "adapter": "lm_eval_harness",
+            "suite": "demo",
+            "candidate_kind": "endpoint",
+            "evaluator_runtime": {
+                "fingerprint": "lm-eval@sha256:" + "d" * 64,
+                "python": sys.executable,
+                "api_key_env": "MY_SPECIAL_KEY",
+            },
+        }
+        with pytest.raises(LmEvalRuntimeError):
+            LmEvalHarnessAdapter.from_target(bad_target).score(bad_file, bad_target, run_dir=tmp_path / f"run_bad_{idx}")
+
+    # Blank / non-string native_model_args["model"] when candidate is None
+    for idx, bad_model in enumerate(["", "   ", 123, None]):
+        static_target = {
+            "adapter": "lm_eval_harness",
+            "suite": "demo",
+            "candidate_kind": "endpoint",
+            "evaluator_runtime": {
+                "fingerprint": "lm-eval@sha256:" + "d" * 64,
+                "python": sys.executable,
+                "api_key_env": "MY_SPECIAL_KEY",
+                "model_args": {"model": bad_model, "base_url": "http://127.0.0.1:9000/v1"},
+            },
+        }
+        with pytest.raises(LmEvalRuntimeError, match="nonempty model"):
+            LmEvalHarnessAdapter.from_target(static_target).score(None, static_target, run_dir=tmp_path / f"run_static_bad_{idx}")
+
+
+def test_lm_eval_endpoint_gpu_lease_refusal_and_signature_without_self():
+    from multivac_rsi.run_config import _check_task_evaluation_options
+    from multivac_rsi_evals_frameworks.lm_eval_group import LmEvalTaskGroup
+
+    for exec_mode, extra in [
+        ("compute", {"image": IMAGE, "lm_eval": {"model_args": {"base_url": "http://127.0.0.1:8000/v1"}}}),
+        ("local", {"lm_eval": {"api_key_env": "K"}}),
+    ]:
+        with pytest.raises(ValueError, match="GPU lease"):
+            load_task_evaluation("lm-eval:demo", {
+                "candidate_kind": "endpoint",
+                "execution": exec_mode,
+                "lease": {"gpu": 1, "cpu": 1, "mem_gb": 1, "timeout_s": 120},
+                "timeout_s": 60,
+                **extra,
+            })
+
+    sig = inspect.signature(LmEvalTaskGroup)
+    assert "self" not in sig.parameters
+    sig.bind(tasks=["mc_demo"], image=IMAGE)
+    _check_task_evaluation_options({"evaluation": {"plugin": "lm-eval:mc_demo", "options": {"image": IMAGE}}})
+    with pytest.raises(ValueError, match="do not fit"):
+        _check_task_evaluation_options({"evaluation": {"plugin": "lm-eval:mc_demo", "options": {"imaeg": IMAGE}}})
+
+
+def test_vlmevalkit_non_endpoint_refusal_and_non_mapping_env_refusal(tmp_path):
+    script = _touch(tmp_path / "r.py", "print('ok')\n")
+    for bad_kind in ("weights", "final_model", "code"):
+        with pytest.raises(ValueError, match="unsupported candidate_kind"):
+            load_task_evaluation("vlmevalkit:MMBench", {
+                "image": IMAGE,
+                "version": "0.1.0",
+                "candidate_kind": bad_kind,
+                "vlmevalkit": {
+                    "commit": "c", "script": str(script), "models": ["m"],
+                    "judge": "j", "judge_base_url": "https://ep/v1", "api_key_env": "K",
+                },
+            })
+
+    # Non-mapping falsy env=[] must fail closed rather than coercing to {}
+    with pytest.raises(ValueError, match="env must map"):
+        load_task_evaluation("lm-eval:demo", {"image": IMAGE, "env": []})
+
+
+def test_dynamic_catalog_frozenset_sorting_and_single_scan_sequence_ops(monkeypatch):
+    class FrozensetShapeTask:
+        @classmethod
+        def evaluation_shape(cls):
+            return ("frozenset_eval", frozenset({"vlm", "llm", "agent"}), frozenset({"weights", "code", "endpoint"}))
+
+        @classmethod
+        def catalog_entry(cls):
+            return library_catalog.LibraryEntry(
+                "eval", "frozenset_eval", "acme/frozenset", "frozenset test eval",
+                status="implemented", entrypoint="registered:multivac_rsi.task_evaluations:frozenset-eval",
+            )
+
+    ep_task = SimpleNamespace(name="frozenset-eval", extras=["scorer"], load=lambda: FrozensetShapeTask, dist=None)
+    calls = {ENTRY_POINT_GROUP: 0, "multivac_rsi.evaluation_adapters": 0}
+
+    def fake_installed(group):
+        if group in calls:
+            calls[group] += 1
+        if group == ENTRY_POINT_GROUP:
+            return [ep_task]
+        return []
+
+    monkeypatch.setattr(plugin_reference, "installed", fake_installed)
+
+    adapters = eval_config.adapter_catalog()
+    row = next(item for item in adapters if item.id == "frozenset_eval")
+    assert row.modalities == ("agent", "llm", "vlm")
+    assert row.candidate_kinds == ("code", "endpoint", "weights")
+
+    # Verify _DynamicCatalog sequence operations do a single EP scan per call (no O(N^2))
+    cat_entry = FrozensetShapeTask.catalog_entry()
+    for op in (
+        lambda: list(reversed(library_catalog.CATALOG)),
+        lambda: cat_entry in library_catalog.CATALOG,
+        lambda: library_catalog.CATALOG.index(cat_entry),
+        lambda: library_catalog.CATALOG.count(cat_entry),
+    ):
+        calls[ENTRY_POINT_GROUP] = 0
+        op()
+        assert calls[ENTRY_POINT_GROUP] == 1
+
+    # Verify _DynamicAdapterCatalog sequence operations do a single scan per group
+    for op in (
+        lambda: list(reversed(eval_config.OPEN_SOURCE_ADAPTERS)),
+        lambda: row in eval_config.OPEN_SOURCE_ADAPTERS,
+        lambda: eval_config.OPEN_SOURCE_ADAPTERS.index(row),
+        lambda: eval_config.OPEN_SOURCE_ADAPTERS.count(row),
+    ):
+        calls[ENTRY_POINT_GROUP] = 0
+        calls["multivac_rsi.evaluation_adapters"] = 0
+        op()
+        assert calls[ENTRY_POINT_GROUP] == 2  # 1 from library_catalog.CATALOG + 1 from adapter_catalog loop 2
+        assert calls["multivac_rsi.evaluation_adapters"] == 1
