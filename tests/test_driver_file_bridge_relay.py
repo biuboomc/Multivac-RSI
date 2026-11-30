@@ -42,7 +42,12 @@ def _start_relay(config, *, python_flags=()):
 
     def answers(port):
         try:
-            return opener.open("http://127.0.0.1:%d/health" % port, timeout=1).status == 200
+            # Read the body too: an answer left half-read is a body the relay is
+            # still writing when we close, and it pays for that -- see
+            # ``_ask_health``.
+            with opener.open("http://127.0.0.1:%d/health" % port, timeout=1) as answer:
+                answer.read()
+                return answer.status == 200
         except OSError:
             return False
 
@@ -261,14 +266,95 @@ def test_a_drip_feeding_client_does_not_hold_a_thread_past_the_deadline(tmp_path
     assert held < 8.0
 
 
+#: How long a connection the relay refuses takes to say so. It refuses inside
+#: its accept loop (``Relay.process_request``), before any thread starts, so the
+#: 503 is on the wire at once: measured 2026-11-30 on this host, 80 refusals,
+#: the slowest 0.3 ms. A connection that has said nothing after this is one the
+#: relay accepted and is holding.
+_REFUSAL_S = 0.25
+
+#: How many times a refused connection is asked again before giving up. The
+#: window is one handler thread ending, so each attempt is independent: this is
+#: a bound on bad luck, not a retry loop around a relay that refuses everything.
+_HOLD_ATTEMPTS = 5
+
+
+def _held_against_the_limit(port, how_many):
+    """``how_many`` connections the relay has *accepted*, not merely connected.
+
+    Opening a connection proves nothing about the relay's count: it refuses at
+    accept when it has no slot, with a 503 and a close that nothing here used to
+    look at. And a ``/health`` request is a connection under the same limit,
+    whose handler thread gives the slot back only once it has ended: measured on
+    2026-11-30, the relay's own ledger shows the probe this test makes two lines
+    earlier still holding a slot when our second connection arrives --
+
+        SLOT ACQ 40722 free=1     <- the test asks /health
+        SLOT ACQ 40724 free=0     <- the first connection we mean to hold
+        SLOT REF 40726 free=0     <- the second one, refused
+        SLOT REL 40722 free=1     <- the probe lets go, too late
+
+    -- and the relay then sits one *under* its limit, so every later health
+    probe is answered 200 for as long as the test cares to wait: 4 to 10 runs in
+    200 died that way, and the same window is the likeliest cause of the 11-20
+    full suite failure this file's helpers were written for.
+
+    So the connections we hold are the ones the relay said yes to. A refused one
+    is dropped and asked again -- the ones already accepted are kept, because
+    closing them to start over returns their slots slowly enough (the handler
+    only learns of the close when its read ends) to lose the next attempt too.
+    """
+    held: list = []
+    turned_away: list = []
+    for _ in range(_HOLD_ATTEMPTS):
+        while len(held) < how_many:
+            connection = socket.create_connection(("127.0.0.1", port), timeout=5)
+            connection.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            held.append(connection)
+        time.sleep(_REFUSAL_S)
+        kept, turned_away = [], []
+        for connection in held:
+            connection.setblocking(False)
+            try:
+                said = connection.recv(64)
+            except OSError:  # nothing to read: the relay is holding it
+                said = b""
+            connection.setblocking(True)
+            if said:
+                turned_away.append(said)
+                connection.close()  # it never had a slot; there is nothing to give back
+            else:
+                kept.append(connection)
+        held = kept
+        if len(held) == how_many:
+            return held
+    for connection in held:
+        connection.close()
+    raise AssertionError(
+        "could not get %d connection(s) held against the relay's limit in %d attempts: it "
+        "refused %r. Every attempt was turned away at accept, so either the limit is lower "
+        "than this test thinks or something else is holding its slots."
+        % (how_many, _HOLD_ATTEMPTS, [said[:24] for said in turned_away]))
+
+
 def _ask_health(port) -> bytes:
-    """One ``/health`` request on a connection of its own, and the answer's head."""
+    """One ``/health`` request on a connection of its own, and the whole answer.
+
+    Read to the end, not to the end of the headers. The relay replies
+    ``Connection: close``, so reading to EOF is reading the whole answer and
+    waiting for the relay to let go of the connection. Stopping at the blank
+    line and closing leaves the relay writing a body into a socket we have
+    closed: it dies of ``BrokenPipeError`` in ``reply`` and ``socketserver``
+    reports that on a standard error nobody here drains -- observed while
+    measuring this file on 2026-11-30. A client that wedges the server it is
+    measuring is not measuring it.
+    """
     asking = socket.create_connection(("127.0.0.1", port), timeout=5)
     try:
         asking.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
         asking.settimeout(5)
         answer = b""
-        while b"\r\n\r\n" not in answer:
+        while True:
             chunk = asking.recv(4096)
             if not chunk:
                 break
@@ -312,10 +398,11 @@ def test_over_the_connection_limit_the_relay_says_so(tmp_path):
     relay, port, _ = _relay(tmp_path, max_connections=2, read_deadline_s=30.0)
     stalled, logged = [], ""
     try:
-        for _ in range(2):
-            held = socket.create_connection(("127.0.0.1", port), timeout=5)
-            held.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
-            stalled.append(held)
+        # Held, and known to be held: a connection the relay refused at accept
+        # looks exactly like one it is holding until someone reads it, and then
+        # the relay is one under its limit and never refuses anything. See
+        # ``_held_against_the_limit``.
+        stalled = _held_against_the_limit(port, 2)
         # Waited for, not slept through. The relay is over its limit once it has
         # accepted both stalled connections, and a 0.5 s sleep stood in for
         # that: under a full suite's load the third connection arrived before
@@ -469,11 +556,7 @@ def test_a_port_taken_before_the_relay_binds_it_does_not_become_a_stranger(tmp_p
             assert _ask_health(port).startswith(b"HTTP/1.1 200")
             # And the limit it enforces is its own, which is what the test above
             # means to measure: two held connections, then a refusal.
-            held = []
-            for _ in range(2):
-                connection = socket.create_connection(("127.0.0.1", port), timeout=5)
-                connection.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
-                held.append(connection)
+            held = _held_against_the_limit(port, 2)
             try:
                 deadline = time.monotonic() + 30
                 answer = b""
