@@ -266,26 +266,36 @@ def test_a_drip_feeding_client_does_not_hold_a_thread_past_the_deadline(tmp_path
     assert held < 8.0
 
 
-#: How long a connection the relay refuses takes to say so. It refuses inside
-#: its accept loop (``Relay.process_request``), before any thread starts, so the
-#: 503 is on the wire at once: measured 2026-11-30 on this host, 80 refusals,
-#: the slowest 0.3 ms. A connection that has said nothing after this is one the
-#: relay accepted and is holding.
-_REFUSAL_S = 0.25
+#: How long the relay is given to refuse one more connection once we hold what
+#: we believe is its limit. This is not a settle window: the refusal is the
+#: evidence, and this only bounds how long we wait for it before concluding that
+#: we do not hold what we think we do.
+_AT_THE_LIMIT_S = 2.0
 
-#: How many times a refused connection is asked again before giving up. The
-#: window is one handler thread ending, so each attempt is independent: this is
+#: How many times the connections are re-established before giving up. The
+#: window is one handler thread ending, so the attempts are independent: this is
 #: a bound on bad luck, not a retry loop around a relay that refuses everything.
 _HOLD_ATTEMPTS = 5
 
 
-def _held_against_the_limit(port, how_many):
-    """``how_many`` connections the relay has *accepted*, not merely connected.
+def _anything_said(connection) -> bytes:
+    """Whatever the relay has already sent on this connection, without waiting."""
+    connection.setblocking(False)
+    try:
+        return connection.recv(64)
+    except OSError:  # nothing to read
+        return b""
+    finally:
+        connection.setblocking(True)
 
-    Opening a connection proves nothing about the relay's count: it refuses at
-    accept when it has no slot, with a 503 and a close that nothing here used to
-    look at. And a ``/health`` request is a connection under the same limit,
-    whose handler thread gives the slot back only once it has ended: measured on
+
+def _held_against_the_limit(port, how_many):
+    """``how_many`` connections, with the relay's own refusal as proof they are held.
+
+    Opening a connection proves nothing about the relay's count. It refuses at
+    accept when it has no slot -- 503 and a close that nothing here used to look
+    at -- and a ``/health`` request is a connection under the same limit, whose
+    handler gives the slot back only once the thread has ended. Measured on
     2026-11-30, the relay's own ledger shows the probe this test makes two lines
     earlier still holding a slot when our second connection arrives --
 
@@ -294,15 +304,20 @@ def _held_against_the_limit(port, how_many):
         SLOT REF 40726 free=0     <- the second one, refused
         SLOT REL 40722 free=1     <- the probe lets go, too late
 
-    -- and the relay then sits one *under* its limit, so every later health
-    probe is answered 200 for as long as the test cares to wait: 4 to 10 runs in
-    200 died that way, and the same window is the likeliest cause of the 11-20
-    full suite failure this file's helpers were written for.
+    -- and the relay then sits one *under* its limit, so every later health probe
+    is answered 200 for as long as the test cares to wait: 7 to 10 runs in 200
+    died that way, and the same window is the likeliest cause of the 11-20 full
+    suite failure this file's helpers were written for.
 
-    So the connections we hold are the ones the relay said yes to. A refused one
-    is dropped and asked again -- the ones already accepted are kept, because
-    closing them to start over returns their slots slowly enough (the handler
-    only learns of the close when its read ends) to lose the next attempt too.
+    Nor is a connection that has said nothing a connection the relay has taken:
+    the kernel completes the handshake and leaves it in the accept queue, where
+    it waits for the relay's loop to come round, and under load that wait can
+    outlast any window worth sleeping for. So what is waited for is the thing the
+    caller actually needs -- the relay refusing one more -- and a connection of
+    ours that turns out to have been refused is dropped and asked again. The
+    accepted ones are kept: closing them to start over returns their slots too
+    slowly to win the next attempt (measured: five consecutive attempts refused
+    that way).
     """
     held: list = []
     turned_away: list = []
@@ -311,30 +326,28 @@ def _held_against_the_limit(port, how_many):
             connection = socket.create_connection(("127.0.0.1", port), timeout=5)
             connection.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n")
             held.append(connection)
-        time.sleep(_REFUSAL_S)
+        deadline = time.monotonic() + _AT_THE_LIMIT_S
+        while time.monotonic() < deadline:
+            if _ask_health(port).startswith(b"HTTP/1.1 503"):
+                return held  # it is over its limit, and these are what fill it
+            time.sleep(0.05)
         kept, turned_away = [], []
         for connection in held:
-            connection.setblocking(False)
-            try:
-                said = connection.recv(64)
-            except OSError:  # nothing to read: the relay is holding it
-                said = b""
-            connection.setblocking(True)
+            said = _anything_said(connection)
             if said:
                 turned_away.append(said)
                 connection.close()  # it never had a slot; there is nothing to give back
             else:
                 kept.append(connection)
         held = kept
-        if len(held) == how_many:
-            return held
     for connection in held:
         connection.close()
     raise AssertionError(
-        "could not get %d connection(s) held against the relay's limit in %d attempts: it "
-        "refused %r. Every attempt was turned away at accept, so either the limit is lower "
-        "than this test thinks or something else is holding its slots."
-        % (how_many, _HOLD_ATTEMPTS, [said[:24] for said in turned_away]))
+        "the relay did not refuse a connection over its limit while %d were held, in %d "
+        "attempts of %.0fs. It turned ours away %r: %s"
+        % (how_many, _HOLD_ATTEMPTS, _AT_THE_LIMIT_S, [said[:24] for said in turned_away],
+           "something else is holding its slots" if turned_away else
+           "so either its limit is not %d, or a connection of ours is still queued" % how_many))
 
 
 def _ask_health(port) -> bytes:
