@@ -22,8 +22,7 @@
       "charged_group": "{site:cpu_charged_group}",
       "namespace": "{site:cpu_namespace}",
       "ssh_namespace": "{site:cpu_namespace}",
-      "placeholder_max_s": 3816395,
-      "private_machine": "group"
+      "placeholder_max_s": 3816395
     }
   },
   "agent": {
@@ -120,8 +119,7 @@
                   "charged_group": "{site:cpu_charged_group}",
                   "namespace": "{site:cpu_namespace}",
                   "ssh_namespace": "{site:cpu_namespace}",
-                  "placeholder_max_s": 3816395,
-                  "private_machine": "group"
+                  "placeholder_max_s": 3816395
                 }
               },
               "task_setup": {
@@ -132,8 +130,7 @@
                         "options": {
                           "charged_group": "{site:cpu_charged_group}",
                           "namespace": "{site:cpu_namespace}",
-                          "ssh_namespace": "{site:cpu_namespace}",
-                          "private_machine": "group"
+                          "ssh_namespace": "{site:cpu_namespace}"
                         }
                       },
                       "max_evaluator_leases": 23768
