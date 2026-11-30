@@ -251,6 +251,57 @@ def check_session_deadline_fits(spec: AgentProcessSpec, *, wall_s=None, final_re
                 f"task_setup.options.overrides.final_reserve_s to at most half of wall_s")
 
 
+def _longest_limit_that_fits(cap: int, session_grace_s) -> int:
+    """The largest ``agent.timeout_s`` whose lease, plus the margin, fits ``cap``."""
+    from multivac_rsi.agent_cpu import default_session_grace_s
+    from multivac_rsi.compute.placeholder import LIFETIME_MARGIN_S
+
+    def needed(limit: int) -> int:
+        grace = session_grace_s if session_grace_s is not None else default_session_grace_s(limit)
+        return limit + grace + LIFETIME_MARGIN_S
+
+    low, high = 0, max(0, int(cap))
+    while low < high:  # needed() is increasing in the limit
+        middle = (low + high + 1) // 2
+        if needed(middle) <= cap:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def check_unit_outlives_session(spec: AgentProcessSpec, compute_options) -> None:
+    """Refuse a session lease its unit's placeholder cannot carry (E.3).
+
+    A unit's main process is ``sleep min(lifetime + LIFETIME_MARGIN_S,
+    placeholder_max_s)`` (``multivac_rsi.compute.placeholder``), and a session
+    lease lives for the session's limit plus its grace. When the cap is below
+    that, the unit ends under a running session: formal b's three Agent pods
+    all ended 24 h into a 44-day session. ``compute_options`` are the bound
+    options -- the run config's own value, or the site's that the launch
+    filled in -- so the check never reads a site value itself, and no cap
+    means the lease's lifetime alone bounds the sleep.
+    """
+    from multivac_rsi.agent_cpu import default_session_grace_s
+    from multivac_rsi.compute.placeholder import LIFETIME_MARGIN_S
+    cap = (compute_options or {}).get("placeholder_max_s")
+    if cap is None:
+        return
+    cap = int(cap)
+    timeout = int(spec.timeout_s)
+    grace = spec.session_grace_s if spec.session_grace_s is not None else default_session_grace_s(timeout)
+    needed = timeout + grace + LIFETIME_MARGIN_S
+    if needed <= cap:
+        return
+    shorter = _longest_limit_that_fits(cap, spec.session_grace_s)
+    raise ValueError(
+        f"session lease lifetime exceeds the unit's placeholder cap ({needed} s > {cap} s): the session "
+        f"lease lives {timeout} s plus its {grace} s grace, and the unit's placeholder sleeps that plus "
+        f"{LIFETIME_MARGIN_S} s, at most placeholder_max_s, so the unit would end under a running session. "
+        f"Either set compute.options.placeholder_max_s to at least {needed} s for this run (each layer's own "
+        f"compute section; evaluator_compute keeps its own), or shorten agent.timeout_s to at most {shorter} s")
+
+
 def bind_agent_runtime_authority(host, environment):
     """Inject frozen run ownership/stop; workspace inventory cannot change them."""
     authority = host.authority.to_dict() if getattr(host, "authority", None) is not None else {}

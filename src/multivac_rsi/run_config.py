@@ -718,6 +718,13 @@ class RunConfig:
                     "runtime": generation["runtime"]}}}}
         return {"agent": {"harness_profile": str(harness)}}
 
+    def _refuse_a_unit_shorter_than_the_session(self, spec) -> None:
+        """A Compute-worker session's lease must fit its unit's placeholder (E.3)."""
+        if self.transport != "compute_worker":
+            return
+        from multivac_rsi.agent_process import check_unit_outlives_session
+        check_unit_outlives_session(spec, thaw_json(self.backend_options) or {})
+
     def _refuse_idle_accounting_without_the_relay(self, package) -> None:
         """An idle bound counts the Agent's Gate calls; on ``direct`` the Gate cannot tell them from the runner's.
 
@@ -771,6 +778,7 @@ class RunConfig:
             spec, wall_s=wall,
             final_reserve_s=overrides.get("final_reserve_s", package_extra.get("final_reserve_s")),
             agent_env=thaw_json(self.agent).get("env") or {})
+        self._refuse_a_unit_shorter_than_the_session(spec)
         if self.self_iteration:
             # The generation's Driver drives the Agent: a served model through
             # the managed service, or the external endpoint itself.
