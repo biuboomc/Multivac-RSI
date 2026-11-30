@@ -975,6 +975,17 @@ def lower_is_another_layer(structure) -> bool:
     return not nested_cycle(structure).is_agent_driven
 
 
+class LayerDriverSyncError(RuntimeError):
+    """Unrecoverable managed-Driver sync or served-child refresh failure at a layer boundary."""
+
+
+def _is_healthy_reload_error(error: BaseException) -> bool:
+    healthy = getattr(error, "service_healthy", None)
+    if healthy is not None:
+        return bool(healthy)
+    return isinstance(error, ValueError)
+
+
 class LayerCoordinator:
     """One upper layer Lk, driving the declaration :func:`declare` produced.
 
@@ -1081,6 +1092,8 @@ class LayerCoordinator:
         self.runner = None
         self._seen_propagations: set[str] = set()
         self._delivered: set[str] = set()
+        self._failed_driver_syncs: set[tuple[int, str]] = set()
+        self.fatal_error: BaseException | None = None
         self._cond = threading.Condition()
         #: Serialises taking a history snapshot with writing it (:meth:`_write_history`). Taken before
         #: ``_cond``, never while holding it.
@@ -1244,6 +1257,9 @@ class LayerCoordinator:
                     self._idle_boundary(boundary)
                 elif boundary.get("state") == "held" and int(boundary.get("round") or 0) > self.handled_round:
                     self._boundary(int(boundary["round"]))
+            except LayerDriverSyncError as error:
+                self._fail_closed(error)
+                return
             except Exception as error:  # noqa: BLE001 - keep following the lower layer
                 self.host.trajectory_journal().append("layer_coordinator_error", index=self.index,
                                                       error_type=type(error).__name__)
@@ -2045,27 +2061,95 @@ class LayerCoordinator:
         self.proposal_answers = []
         return True
 
+    def _fail_closed(self, error: BaseException) -> None:
+        if self.fatal_error is None:
+            self.fatal_error = error
+        self._stop.set()
+        with self._cond:
+            self.finished = True
+            self._cond.notify_all()
+        close_fn = getattr(self.service, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:  # noqa: BLE001 - closing after fatal error
+                pass
+
+    def _served_consumer_children(self) -> list[tuple[Any, str]]:
+        consumers = tuple(getattr(self.host, "shared_driver_consumers", ()) or ())
+        targets: list[tuple[Any, str]] = []
+        seen: set[str] = set()
+        for consumer in consumers:
+            for child_id in consumer.running_served_children():
+                if child_id in seen:
+                    continue
+                seen.add(child_id)
+                targets.append((consumer, child_id))
+        if (self.lower_id is not None and self.lower_id not in seen
+                and callable(getattr(self.service, "is_served", None))
+                and self.service.is_served(self.lower_id)):
+            targets.append((self.service, self.lower_id))
+        return targets
+
     def _sync_driver_selection(self, round_: int) -> None:
         if not getattr(self.host, "_driver_service_follows_selection", False):
             return
         from multivac_rsi.managed_driver import sync_managed_driver_to_selection
         candidate = self.lower_best_candidate_weights
-        is_served = callable(getattr(self.service, "is_served", None)) and self.service.is_served(self.lower_id)
-        result = sync_managed_driver_to_selection(
-            self.host,
-            candidate,
-            allow_quiescent_shared=bool(is_served),
-        )
-        if result and result.get("reloaded") and is_served and getattr(self.host, "shared_driver", None):
-            try:
-                self.service.control(self.lower_id).call(
-                    "layer_served_driver", offer=dict(self.host.shared_driver)
-                )
-            except ChildRunError as error:
+        target_sha = str((candidate or {}).get("sha256") or "")
+        if (round_, target_sha) in self._failed_driver_syncs:
+            return
+        served_children = self._served_consumer_children()
+        is_served = bool(served_children)
+        try:
+            result = sync_managed_driver_to_selection(
+                self.host,
+                candidate,
+                allow_quiescent_shared=is_served,
+            )
+        except Exception as error:  # noqa: BLE001 - distinguish healthy deferral vs dead service
+            if _is_healthy_reload_error(error):
+                self._failed_driver_syncs.add((round_, target_sha))
                 self.host.trajectory_journal().append(
-                    "layer_served_driver_refresh_failed",
-                    index=self.index, round=round_, code=error.code,
+                    "layer_driver_selection_sync_deferred",
+                    index=self.index,
+                    round=round_,
+                    target_sha256=target_sha or None,
+                    error_type=type(error).__name__,
+                    service_healthy=True,
                 )
+                return
+            self.fatal_error = error
+            self.host.trajectory_journal().append(
+                "layer_coordinator_fatal",
+                index=self.index,
+                round=round_,
+                error_type=type(error).__name__,
+                reason=str(error)[:600],
+            )
+            raise LayerDriverSyncError(str(error)) from error
+        if result and result.get("reloaded") and served_children and getattr(self.host, "shared_driver", None):
+            offer = dict(self.host.shared_driver)
+            for consumer, child_id in served_children:
+                try:
+                    consumer.control(child_id).call("layer_served_driver", offer=offer)
+                except ChildRunError as error:
+                    self.fatal_error = error
+                    self.host.trajectory_journal().append(
+                        "layer_served_driver_refresh_failed",
+                        index=self.index,
+                        round=round_,
+                        child_id=child_id,
+                        code=error.code,
+                    )
+                    self.host.trajectory_journal().append(
+                        "layer_coordinator_fatal",
+                        index=self.index,
+                        round=round_,
+                        error_type=type(error).__name__,
+                        reason=str(error)[:600],
+                    )
+                    raise LayerDriverSyncError(str(error)) from error
 
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""

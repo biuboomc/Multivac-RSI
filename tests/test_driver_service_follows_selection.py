@@ -72,7 +72,13 @@ def _full_weights_dir(root: Path, *, weights: bytes = b"merged-full-weights") ->
     return root
 
 
-def _setup_cfg(room: Path, *, driver_service: dict | None = None, task_setup: dict | None = None) -> Path:
+def _setup_cfg(
+    room: Path,
+    *,
+    driver_service: dict | None = None,
+    task_setup: dict | None = None,
+    loop: dict | None = None,
+) -> Path:
     room.mkdir(parents=True, exist_ok=True)
     path, raw = setup_config(room)
     if driver_service is not None:
@@ -85,6 +91,8 @@ def _setup_cfg(room: Path, *, driver_service: dict | None = None, task_setup: di
         }
     if task_setup is not None:
         raw["task_setup"] = task_setup
+    if loop is not None:
+        raw["loop"] = loop
     path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -155,9 +163,10 @@ def test_follows_selection_refuses_sglang_plugin_and_accepts_vllm(tmp_path):
     with pytest.raises(ValueError, match="adapter reload|supports_adapter_reload"):
         sglang_cfg.check()
 
-    vllm_cfg = RunConfig.load(
+    # Standalone follows_selection=True without loop or layer host is refused fail-closed
+    standalone_cfg = RunConfig.load(
         _setup_cfg(
-            tmp_path / "vl",
+            tmp_path / "standalone",
             driver_service={
                 "plugin": "managed-vllm",
                 "options": _service_options(tmp_path, base),
@@ -165,7 +174,49 @@ def test_follows_selection_refuses_sglang_plugin_and_accepts_vllm(tmp_path):
             },
         )
     )
-    vllm_cfg.check()
+    with pytest.raises(ValueError, match="configured loop|layer evaluation host"):
+        standalone_cfg.check()
+
+    # Accepted with a layer evaluation host
+    layer_cfg = RunConfig.load(
+        _setup_cfg(
+            tmp_path / "vl_layer",
+            driver_service={
+                "plugin": "managed-vllm",
+                "options": _service_options(tmp_path, base),
+                "follows_selection": True,
+            },
+            task_setup={
+                "plugin": "configured",
+                "options": {
+                    "evaluation": {
+                        "plugin": "layer",
+                        "options": {
+                            "layers": [{"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 1}}}],
+                        },
+                    }
+                },
+            },
+        )
+    )
+    layer_cfg.check()
+
+    # Accepted with a configured loop
+    loop_cfg = RunConfig.load(
+        _setup_cfg(
+            tmp_path / "vl_loop",
+            driver_service={
+                "plugin": "managed-vllm",
+                "options": _service_options(tmp_path, base),
+                "follows_selection": True,
+            },
+            loop={
+                "schema_version": "multivac_rsi.loop_structure.v1",
+                "library": "rsihub:hill_climb",
+            },
+        )
+    )
+    loop_cfg.check()
 
 
 def test_shared_and_per_layer_follows_selection_validation(tmp_path):
@@ -181,6 +232,10 @@ def test_shared_and_per_layer_follows_selection_validation(tmp_path):
             "plugin": "managed-vllm",
             "options": _service_options(tmp_path, base, base_revision="rev-1"),
             "follows_selection": True,
+        },
+        loop={
+            "schema_version": "multivac_rsi.loop_structure.v1",
+            "library": "rsihub:hill_climb",
         },
     )
 
@@ -991,3 +1046,500 @@ def test_refresh_served_driver_updates_child_reading_and_bounds(tmp_path):
     assert child_host._served_driver["served"]["adapter_dir"] == "/adapters/a2"
     assert child_host._managed_driver_spec.driver_transport["options"]["receipt"] == "/new-2.json"
     assert events and events[0][0] == "served_driver_refreshed"
+# ---------------------------------------------------------------------------
+# 8. Polish tests: drain hardening, LayerCoordinator non-wedging, SERVED_RECORD,
+#    and bare-base max_lora_rank floor
+# ---------------------------------------------------------------------------
+
+
+def test_vllm_bare_base_max_lora_rank_floor_and_validation(tmp_path, monkeypatch):
+    base = _base_dir(tmp_path / "base")
+    a8 = _adapter_dir(tmp_path / "a8", rank=8, weights=b"a8")
+    a64 = _adapter_dir(tmp_path / "a64", rank=64, weights=b"a64")
+
+    # Non-reloadable bare base still refuses max_lora_rank
+    with pytest.raises(ValueError, match="without an adapter"):
+        ManagedVllmService(
+            image=IMAGE,
+            model_source=base,
+            runtime_source_root=tmp_path,
+            context=4096,
+            output_allowance=64,
+            ttl_s=600,
+            adapter_source=None,
+            follows_selection=False,
+            max_lora_rank=16,
+        )
+
+    # Reloadable bare base rejects non-positive / bool max_lora_rank
+    for bad in (0, -8, True, False):
+        with pytest.raises(ValueError, match="positive integer"):
+            ManagedVllmService(
+                image=IMAGE,
+                model_source=base,
+                runtime_source_root=tmp_path,
+                context=4096,
+                output_allowance=64,
+                ttl_s=600,
+                adapter_source=None,
+                follows_selection=True,
+                max_lora_rank=bad,
+            )
+
+    # Reloadable bare base accepts positive floor (24 -> rounded to vLLM slot 32)
+    service = ManagedVllmService(
+        image=IMAGE,
+        model_source=base,
+        runtime_source_root=tmp_path,
+        context=4096,
+        output_allowance=64,
+        ttl_s=600,
+        adapter_source=None,
+        base_revision="rev-1",
+        follows_selection=True,
+        max_lora_rank=24,
+    )
+    assert service._configured_max_lora_rank == 32
+    assert service.max_lora_rank is None
+
+    driver = _driver_spec()
+    host, calls = _vllm_doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+    assert "--max-lora-rank" not in calls["launch"][0]["argv"]
+
+    # Reload with rank-8 adapter -> uses max(floor=32, 8) == 32
+    service.reload(host, driver, adapter_source=a8, base_revision="rev-1")
+    argv2 = calls["launch"][1]["argv"]
+    assert argv2[argv2.index("--max-lora-rank") + 1] == "32"
+    assert service.max_lora_rank == 32
+
+    # Reload with rank-64 adapter -> uses max(floor=32, 64) == 64
+    service.reload(host, driver, adapter_source=a64, base_revision="rev-1")
+    argv3 = calls["launch"][2]["argv"]
+    assert argv3[argv3.index("--max-lora-rank") + 1] == "64"
+    assert service.max_lora_rank == 64
+
+
+def test_reload_drain_timeout_resumes_service_and_clears_reload_pin(tmp_path, gpu_host, monkeypatch):
+    from multivac_rsi.driver_services.contract import DriverReloadDeferredError
+
+    base = _base_dir(tmp_path / "base")
+    a1 = _adapter_dir(tmp_path / "a1", rank=8, weights=b"a1")
+    a2 = _adapter_dir(tmp_path / "a2", rank=16, weights=b"a2")
+
+    service = ManagedVllmService(
+        image=IMAGE,
+        model_source=base,
+        runtime_source_root=tmp_path,
+        context=4096,
+        output_allowance=64,
+        ttl_s=600,
+        adapter_source=a1,
+        base_revision="rev-1",
+        follows_selection=True,
+    )
+    driver = _driver_spec()
+    host, calls = _vllm_doubles(monkeypatch, tmp_path, service, driver)
+    gw = gpu_host.gateway
+    compute = gpu_host.host_compute()
+    lid = compute.request(LeaseSpec(Role.DEPLOY, "img", 60, gpu=0))
+    compute.wait(lid, "READY", timeout_s=5)
+    host.gateway = gw
+    host.backend = gpu_host.backend
+    service.prepare(host, driver)
+    live = gw._live[lid]
+    service.lease = lid
+    host._driver_service_bindings["configured-driver"] = SimpleNamespace(
+        lease_id=lid,
+        handle=live.handle,
+        base_url=service.endpoint,
+        model=driver.model,
+        process_identity="a" * 64,
+        identity_observer=lambda: "a" * 64,
+        max_concurrent_requests=1,
+        request_queue_wait_s=5.0,
+    )
+
+    with live.lock:
+        live.service_inflight["stuck"] = time.monotonic()
+
+    with pytest.raises(DriverReloadDeferredError) as exc_info:
+        service.reload(host, driver, adapter_source=a2, base_revision="rev-1", drain_timeout_s=0.05)
+
+    assert exc_info.value.service_healthy is True
+    assert live.service_draining is False, "drain timeout must resume live healthy Driver"
+    assert not (tmp_path / "control/driver_service/reload_pin.json").exists()
+    assert calls["stop"] == [], "must never stop server on drain timeout"
+
+    # Clear stuck request -> guard can admit requests again!
+    from dataclasses import replace as _dc_replace
+
+    with live.lock:
+        live.service_inflight.clear()
+    guard = DriverServiceGuard(host, "configured-driver", _dc_replace(driver, base_url=service.endpoint))
+    with guard.request():
+        pass
+
+
+def test_reload_post_rearm_failure_redrains_before_rollback_stop(tmp_path, gpu_host, monkeypatch):
+    from multivac_rsi.driver_service import rearm_driver_service
+    from multivac_rsi.driver_services.contract import DriverReloadDeferredError, DriverReloadError
+
+    base = _base_dir(tmp_path / "base")
+    a1 = _adapter_dir(tmp_path / "a1", rank=8, weights=b"a1")
+    a2 = _adapter_dir(tmp_path / "a2", rank=16, weights=b"a2")
+
+    service = ManagedVllmService(
+        image=IMAGE,
+        model_source=base,
+        runtime_source_root=tmp_path,
+        context=4096,
+        output_allowance=64,
+        ttl_s=600,
+        adapter_source=a1,
+        base_revision="rev-1",
+        follows_selection=True,
+    )
+    driver = _driver_spec()
+    host, _calls = _vllm_doubles(monkeypatch, tmp_path, service, driver)
+    gw = gpu_host.gateway
+    compute = gpu_host.host_compute()
+    lid = compute.request(LeaseSpec(Role.DEPLOY, "img", 60, gpu=0))
+    compute.wait(lid, "READY", timeout_s=5)
+    host.gateway = gw
+    service.prepare(host, driver)
+    live = gw._live[lid]
+    service.lease = lid
+    host._driver_service_bindings["configured-driver"] = SimpleNamespace(
+        lease_id=lid,
+        handle=live.handle,
+        base_url=service.endpoint,
+        model=driver.model,
+        process_identity="a" * 64,
+        identity_observer=lambda: "a" * 64,
+        max_concurrent_requests=1,
+        request_queue_wait_s=5.0,
+    )
+
+    draining_at_stop = []
+    orig_stop = host.stop_model_service
+
+    def spy_stop(*a, **k):
+        with live.lock:
+            draining_at_stop.append(live.service_draining)
+        return orig_stop(*a, **k)
+
+    host.stop_model_service = spy_stop
+
+    orig_serve = service.serve
+    attempt = {"n": 0}
+
+    def rearm_then_fail_first_serve(h, d):
+        attempt["n"] += 1
+        if attempt["n"] == 1:
+            # Simulate rearm_driver_service clearing live.service_draining = False before probe fails
+            rearm_driver_service(
+                h,
+                name="configured-driver",
+                lease_id=lid,
+                base_url=service.endpoint,
+                model=d.model,
+                identity_observer=lambda: "a" * 64,
+            )
+            assert live.service_draining is False
+            service._last_serve_launched = True
+            raise RuntimeError("post-rearm probe failure")
+        return orig_serve(h, d)
+
+    monkeypatch.setattr(service, "serve", rearm_then_fail_first_serve)
+    with pytest.raises(DriverReloadDeferredError) as exc_ok:
+        service.reload(host, driver, adapter_source=a2, base_revision="rev-1")
+    assert exc_ok.value.service_healthy is True
+    assert draining_at_stop == [True, True], "rollback must re-drain (service_draining=True) before stop_model_service"
+    assert live.service_draining is False
+    assert not (tmp_path / "control/driver_service/reload_pin.json").exists()
+
+    # Now test rollback failure AFTER rearm -> service_draining MUST remain True and reload_pin kept
+    def rearm_then_always_fail(h, d):
+        rearm_driver_service(
+            h,
+            name="configured-driver",
+            lease_id=lid,
+            base_url=service.endpoint,
+            model=d.model,
+            identity_observer=lambda: "a" * 64,
+        )
+        service._last_serve_launched = True
+        raise RuntimeError("boom after rearm")
+
+    monkeypatch.setattr(service, "serve", rearm_then_always_fail)
+    with pytest.raises(DriverReloadError) as exc_dead:
+        service.reload(host, driver, adapter_source=a2, base_revision="rev-1")
+    assert exc_dead.value.service_healthy is False
+    assert live.service_draining is True, "dead service after failed rollback must remain draining=True"
+    from dataclasses import replace as _dc_replace
+
+    assert (tmp_path / "control/driver_service/reload_pin.json").is_file()
+    guard = DriverServiceGuard(host, "configured-driver", _dc_replace(driver, base_url=service.endpoint))
+    with pytest.raises(DriverServiceUnavailable, match="stopping"):
+        with guard.request():
+            pass
+
+
+def test_refresh_served_driver_persists_served_record_and_base_url(tmp_path):
+    from multivac_rsi.managed_driver import SERVED_RECORD_SCHEMA, refresh_served_driver
+
+    child_dir = tmp_path / "child_run"
+    record_path = child_dir / SERVED_RECORD
+    record_path.parent.mkdir(parents=True)
+    record_path.write_text(
+        json.dumps(
+            {
+                "schema_version": SERVED_RECORD_SCHEMA,
+                "driver": {"kind": "local_serve", "base_url": "http://127.0.0.1:8000", "model": "rsi-driver"},
+                "transport": {"kind": "budgeted_proxy", "options": {"receipt": "/old.json"}},
+                "served": {"lease_id": "l1", "adapter_dir": None},
+                "holder": {"run_dir": "/parent-old"},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    events = []
+    child_host = SimpleNamespace(
+        run_dir=child_dir,
+        _served_driver={"served": {"lease_id": "l1", "adapter_dir": None}, "holder": {"run_dir": "/parent-old"}},
+        shared_driver={"served": {"lease_id": "l1"}},
+        _managed_driver_spec=SimpleNamespace(
+            driver=AgentDriverSpec(kind="local_serve", base_url="http://127.0.0.1:8000", model="rsi-driver"),
+            driver_transport={"kind": "budgeted_proxy", "options": {"receipt": "/old.json"}},
+        ),
+        trajectory_journal=lambda: SimpleNamespace(append=lambda ev, **kw: events.append((ev, kw))),
+    )
+    refresh_served_driver(
+        child_host,
+        {
+            "endpoint": {
+                "base_url": "http://127.0.0.1:9123",
+                "bounds_options": {"receipt": "/new-2.json", "receipt_sha256": "d" * 64},
+            },
+            "served": {
+                "lease_id": "l1",
+                "adapter_dir": "/adapters/a2",
+                "adapter_rank": 16,
+                "served_model_name": "rsi-driver",
+            },
+            "holder": {"run_dir": "/parent-new"},
+        },
+    )
+    assert child_host._managed_driver_spec.driver.base_url == "http://127.0.0.1:9123"
+    persisted = json.loads(record_path.read_text(encoding="utf-8"))
+    assert persisted["schema_version"] == SERVED_RECORD_SCHEMA
+    assert persisted["driver"]["base_url"] == "http://127.0.0.1:9123"
+    assert persisted["transport"]["options"] == {"receipt": "/new-2.json", "receipt_sha256": "d" * 64}
+    assert persisted["served"]["adapter_dir"] == "/adapters/a2"
+    assert persisted["served"]["adapter_rank"] == 16
+    assert persisted["holder"] == {"run_dir": "/parent-new"}
+    assert [p.name for p in record_path.parent.glob("served_driver.json*")] == ["served_driver.json"]
+
+
+def _make_layer_coordinator(tmp_path, monkeypatch, *, host_extras=None, service=None):
+    from multivac_rsi.loop_operations.layer import LayerCoordinator, declare
+
+    harness_dir = tmp_path / "lower_harness"
+    harness_dir.mkdir(parents=True, exist_ok=True)
+    (harness_dir / "AGENTS.md").write_text("# lower\n", encoding="utf-8")
+    events = []
+    run_dir = tmp_path / "upper_run"
+    (run_dir / "control").mkdir(parents=True, exist_ok=True)
+    host = SimpleNamespace(
+        run_dir=run_dir,
+        trajectory_journal=lambda: SimpleNamespace(append=lambda ev, **kw: events.append((ev, kw))),
+        _driver_service_follows_selection=True,
+        shared_driver={"served": {"lease_id": "L1", "adapter_dir": "/adapters/new"}},
+        **(host_extras or {}),
+    )
+    structure = declare(
+        [{"activation": {"plugin": "schedule", "options": {"first_round": 1, "every": 1}}}],
+    )
+    profile = AgentProfile(host, "dsh", None)
+    coord = LayerCoordinator(
+        host,
+        structure=structure,
+        index=1,
+        level=1,
+        origin=0,
+        service=service,
+        lower_harness=harness_dir,
+        workspace=tmp_path / "ws",
+        profile=profile,
+        link=None,
+        poll_s=0.01,
+    )
+    coord.lower_id = "L0-1"
+    return coord, host, events
+
+
+def test_layer_coordinator_healthy_reload_error_defers_without_wedging_or_retrying(tmp_path, monkeypatch):
+    from multivac_rsi.driver_services.contract import DriverReloadDeferredError
+
+    calls = {"sync": 0, "lap": [], "release": []}
+
+    def fake_sync(host, candidate, *, allow_quiescent_shared=False):
+        calls["sync"] += 1
+        if candidate and candidate.get("form") != "adapter":
+            raise ValueError("driver_service.follows_selection requires an adapter candidate")
+        raise DriverReloadDeferredError("rolled back cleanly")
+
+    monkeypatch.setattr("multivac_rsi.managed_driver.sync_managed_driver_to_selection", fake_sync)
+
+    svc = SimpleNamespace(
+        is_served=lambda _cid: True,
+        running_served_children=lambda: ["L0-1"],
+        control=lambda _cid: SimpleNamespace(call=lambda *a, **k: {}),
+        get=lambda _cid: SimpleNamespace(state="running", adopted=True),
+        close=lambda: None,
+    )
+    coord, _host, events = _make_layer_coordinator(
+        tmp_path, monkeypatch, host_extras={"shared_driver_consumers": [svc]}, service=svc
+    )
+    coord._claimed = True
+    coord._apply_from_above = lambda r: False
+    coord._record_boundary_provenance = lambda r, a: None
+    coord._apply_from_below = lambda r, blocked=False: None
+    coord.collect_proposal = lambda r: None
+    coord._apply_operator_patches = lambda r: False
+    coord._lap = lambda r: calls["lap"].append(r)
+    coord.release_lower = lambda r: calls["release"].append(r)
+    coord._write_history = lambda: None
+
+    coord.lower_best_candidate_weights = {"sha256": "a" * 64, "form": "full"}
+    coord._boundary(1)
+    assert calls["sync"] == 1
+    assert calls["lap"] == [1]
+    assert calls["release"] == [1]
+    assert coord.handled_round == 1
+    assert coord.fatal_error is None
+    assert any(ev == "layer_driver_selection_sync_deferred" for ev, _ in events)
+
+    # Re-entering _sync_driver_selection for same (round=1, sha='a'*64) must NOT retry
+    coord._sync_driver_selection(1)
+    assert calls["sync"] == 1
+
+    # Different round (2) with DriverReloadDeferredError still proceeds cleanly
+    coord.lower_best_candidate_weights = {"sha256": "b" * 64, "form": "adapter"}
+    coord._boundary(2)
+    assert calls["sync"] == 2
+    assert calls["lap"] == [1, 2]
+    assert calls["release"] == [1, 2]
+    assert coord.handled_round == 2
+    assert coord.fatal_error is None
+
+
+def test_layer_coordinator_fatal_reload_or_child_push_failure_fails_closed_and_exits_run(tmp_path, monkeypatch):
+    from multivac_rsi.child_runs import ChildRunError
+    from multivac_rsi.driver_services.contract import DriverReloadError
+
+    # Case A: Dead service (service_healthy=False) inside _run() exits loop and closes service
+    closed_a = []
+    status_calls_a = {"n": 0}
+
+    def fake_dead_sync(host, candidate, *, allow_quiescent_shared=False):
+        raise DriverReloadError("rollback also failed", service_healthy=False)
+
+    monkeypatch.setattr("multivac_rsi.managed_driver.sync_managed_driver_to_selection", fake_dead_sync)
+
+    svc_a = SimpleNamespace(
+        is_served=lambda _cid: False,
+        get=lambda _cid: SimpleNamespace(state="running", adopted=True),
+        control=lambda _cid: SimpleNamespace(
+            call=lambda op, **kw: (
+                status_calls_a.__setitem__("n", status_calls_a["n"] + 1)
+                or {
+                    "layer": {
+                        "boundary": {"state": "held", "round": 1},
+                        "best_candidate_weights": {"sha256": "c" * 64, "form": "adapter"},
+                    }
+                }
+                if op == "status"
+                else {}
+            )
+        ),
+        close=lambda: closed_a.append(True),
+    )
+    coord_a, _host_a, events_a = _make_layer_coordinator(tmp_path / "a", monkeypatch, service=svc_a)
+    coord_a._claimed = True
+    coord_a._apply_from_above = lambda r: False
+    coord_a._record_boundary_provenance = lambda r, a: None
+    coord_a._apply_from_below = lambda r, blocked=False: None
+    coord_a.collect_proposal = lambda r: None
+    coord_a._apply_operator_patches = lambda r: False
+    coord_a._lap = lambda r: pytest.fail("_lap must not run on dead service")
+
+    coord_a._run()
+    assert status_calls_a["n"] == 1, "must exit _run() instead of polling forever"
+    assert coord_a.fatal_error is not None
+    assert coord_a._stop.is_set() and coord_a.finished is True
+    assert closed_a == [True]
+    assert any(ev == "layer_coordinator_fatal" for ev, _ in events_a)
+
+    # Case B: Multi-child push updates ALL running served children and fails closed on ChildRunError
+    pushed = []
+    closed_b = []
+
+    def fake_ok_sync(host, candidate, *, allow_quiescent_shared=False):
+        return {"reloaded": True, "sha256": "d" * 64}
+
+    monkeypatch.setattr("multivac_rsi.managed_driver.sync_managed_driver_to_selection", fake_ok_sync)
+
+    def make_control(cid):
+        def call(op, **kw):
+            if op == "status":
+                return {
+                    "layer": {
+                        "boundary": {"state": "held", "round": 1},
+                        "best_candidate_weights": {"sha256": "d" * 64, "form": "adapter"},
+                    }
+                }
+            if op == "layer_served_driver":
+                pushed.append(cid)
+                if cid == "L0-2":
+                    raise ChildRunError("child unreachable", "unreachable")
+                return {"refreshed": True}
+            return {}
+
+        return SimpleNamespace(call=call)
+
+    c1 = SimpleNamespace(
+        is_served=lambda cid: cid == "L0-1",
+        running_served_children=lambda: ["L0-1"],
+        control=make_control,
+        get=lambda _cid: SimpleNamespace(state="running", adopted=True),
+        close=lambda: closed_b.append(True),
+    )
+    c2 = SimpleNamespace(
+        running_served_children=lambda: ["L0-2"],
+        control=make_control,
+    )
+    coord_b, _host_b, events_b = _make_layer_coordinator(
+        tmp_path / "b",
+        monkeypatch,
+        host_extras={"shared_driver_consumers": [c1, c2]},
+        service=c1,
+    )
+    coord_b._claimed = True
+    coord_b._apply_from_above = lambda r: False
+    coord_b._record_boundary_provenance = lambda r, a: None
+    coord_b._apply_from_below = lambda r, blocked=False: None
+    coord_b.collect_proposal = lambda r: None
+    coord_b._apply_operator_patches = lambda r: False
+    coord_b._lap = lambda r: pytest.fail("_lap must not run after child push failure")
+
+    coord_b._run()
+    assert pushed == ["L0-1", "L0-2"], "must push layer_served_driver across ALL running served children"
+    assert coord_b.fatal_error is not None
+    assert coord_b._stop.is_set() and coord_b.finished is True
+    assert closed_b == [True]
+    assert any(ev == "layer_served_driver_refresh_failed" and kw.get("child_id") == "L0-2" for ev, kw in events_b)
+    assert any(ev == "layer_coordinator_fatal" for ev, _ in events_b)

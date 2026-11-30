@@ -3,6 +3,8 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import is_dataclass, replace
 import json
+import os
+from pathlib import Path
 import threading
 import time
 
@@ -488,9 +490,10 @@ def refuse_reload_while_serving(host, *, quiescent_shared: bool = False) -> None
 
 
 def refresh_served_driver(host, offer: Mapping) -> None:
-    """Update a served child run's cached reading after a quiescent holder reload."""
+    """Update a served child run's cached reading and on-disk SERVED_RECORD after reload."""
     endpoint = dict(offer.get("endpoint") or {})
     evidence = dict(offer.get("served") or {})
+    base_url = endpoint.get("base_url")
     served = getattr(host, "_served_driver", None)
     if isinstance(served, dict):
         served["served"] = dict(evidence)
@@ -500,12 +503,60 @@ def refresh_served_driver(host, offer: Mapping) -> None:
         host.shared_driver = dict(offer)
     managed = getattr(host, "_managed_driver_spec", None)
     if managed is not None:
+        driver = getattr(managed, "driver", None)
+        if driver is not None and isinstance(base_url, str) and base_url:
+            if is_dataclass(driver):
+                driver = replace(driver, base_url=base_url)
+            else:
+                driver.base_url = base_url
         transport = {**dict(getattr(managed, "driver_transport", None) or {}),
                      "options": dict(endpoint.get("bounds_options") or {})}
         if is_dataclass(managed):
-            host._managed_driver_spec = replace(managed, driver_transport=transport)
+            managed = replace(managed, driver=driver, driver_transport=transport)
         else:
+            managed.driver = driver
             managed.driver_transport = transport
+        host._managed_driver_spec = managed
+    run_dir = getattr(host, "run_dir", None)
+    if run_dir is not None:
+        record_path = Path(run_dir) / SERVED_RECORD
+        if record_path.is_file():
+            try:
+                existing = json.loads(record_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+            if not isinstance(existing, dict):
+                existing = {}
+            driver_dict = existing.get("driver")
+            if (managed is not None and getattr(managed, "driver", None) is not None
+                    and callable(getattr(managed.driver, "to_dict", None))):
+                driver_dict = managed.driver.to_dict()
+            elif isinstance(driver_dict, dict):
+                driver_dict = dict(driver_dict)
+                if isinstance(base_url, str) and base_url:
+                    driver_dict["base_url"] = base_url
+            transport_dict = (
+                dict(managed.driver_transport)
+                if managed is not None and getattr(managed, "driver_transport", None) is not None
+                else existing.get("transport")
+            )
+            holder_dict = (
+                dict(offer["holder"])
+                if isinstance(offer.get("holder"), Mapping)
+                else (dict(served.get("holder") or {})
+                      if isinstance(served, dict)
+                      else dict(existing.get("holder") or {}))
+            )
+            updated = {
+                "schema_version": existing.get("schema_version") or SERVED_RECORD_SCHEMA,
+                "driver": driver_dict,
+                "transport": transport_dict,
+                "served": dict(evidence),
+                "holder": holder_dict,
+            }
+            tmp_path = record_path.with_name(f"{record_path.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+            tmp_path.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp_path, record_path)
     journal_fn = getattr(host, "trajectory_journal", None)
     if callable(journal_fn):
         journal_fn().append("served_driver_refreshed",

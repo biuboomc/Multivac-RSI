@@ -136,6 +136,20 @@ def drain_driver_service(host, lease_id, *, timeout_s=None) -> None:
                 )
 
 
+def mark_driver_service_draining(host, lease_id) -> None:
+    """Block new requests on ``lease_id`` without waiting for in-flight requests."""
+    gateway = getattr(host, 'gateway', None)
+    live_map = getattr(gateway, '_live', None)
+    if not isinstance(live_map, dict):
+        return
+    live = live_map.get(lease_id)
+    if live is None:
+        return
+    with live.lock:
+        live.service_draining = True
+        live.service_slots.notify_all()
+
+
 def resume_driver_service(host, lease_id) -> None:
     """Allow requests again on ``lease_id`` after a reload or cancelled drain."""
     gateway = getattr(host, 'gateway', None)

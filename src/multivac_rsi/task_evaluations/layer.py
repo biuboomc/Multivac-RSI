@@ -706,6 +706,10 @@ class LayerEvaluation:
                 # Woken by the end of the top layer; the timeout keeps signals
                 # (a controller stop) deliverable to this thread.
                 c._cond.wait(5.0)
+        if getattr(c, "fatal_error", None) is not None:
+            return {"ok": False, "stop": "layer_coordinator_fatal",
+                    "error": str(c.fatal_error)[:600],
+                    "host": "platform", "height": c.stack_editor.tree.height if c.stack_editor else None}
         lower = c.lower_record()
         return {"ok": str(lower.get("state") or "") == "completed", "stop": "stack_finished",
                 "host": "platform", "height": c.stack_editor.tree.height if c.stack_editor else None}
@@ -714,6 +718,9 @@ class LayerEvaluation:
         c = self.coordinator
         if c is None:
             return {"ok": False, "reason": "the layer did not start its lower layer"}
+        if getattr(c, "fatal_error", None) is not None:
+            return {"ok": False, "stop": "layer_coordinator_fatal",
+                    "reason": str(c.fatal_error)[:600]}
         lower = c.lower_record()
         result = lower.get("result") or {}
         # The acceptance criterion is the registered ``layer.accept`` operation

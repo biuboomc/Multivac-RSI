@@ -1043,6 +1043,15 @@ class RunConfig:
                         "driver_service.follows_selection requires a driver service plugin that supports"
                         " adapter reload (supports_adapter_reload=True), not %r" % self.driver_service["plugin"]
                     )
+                has_configured_loop = (not structure.is_agent_driven) or self.loop_hosts_agent_positions()
+                evaluation = (thaw_json(self.task_setup_options or {})).get("evaluation")
+                has_layer_host = isinstance(evaluation, Mapping) and evaluation.get("plugin") == "layer"
+                if not has_configured_loop and not has_layer_host:
+                    raise ValueError(
+                        "driver_service.follows_selection requires either a configured loop"
+                        " (or mixed loop) or a layer evaluation host (task_setup.options.evaluation.plugin='layer')"
+                        " to drive round-boundary reloads"
+                    )
         # A selection may carry where its code is, so compare resolved names.
         selected = {entry.name for entry in backends}
         if selected & set(builtin_backends()):

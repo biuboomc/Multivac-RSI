@@ -90,6 +90,9 @@ class ManagedVllmService(ManagedModelService):
             if max_lora_rank is not None:
                 self._configured_max_lora_rank=lora_rank(max_lora_rank)
             self.max_lora_rank=self._effective_max_lora_rank()
+        elif self.follows_selection:
+            if max_lora_rank is not None:
+                self._configured_max_lora_rank=lora_rank(max_lora_rank)
         elif max_lora_rank is not None:
             raise ValueError('a max LoRA rank without an adapter serves nothing')
         if tool_parser is not None:

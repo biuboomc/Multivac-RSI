@@ -36,6 +36,21 @@ import urllib.request
 from multivac_rsi.driver_services.process_identity import LinuxProcessIdentityObserver
 from multivac_rsi.serve import serve_pid_path
 
+
+class DriverReloadError(RuntimeError):
+    """A managed Driver reload failed; ``service_healthy`` tells whether the previous server remains live."""
+
+    def __init__(self, message: str, *, service_healthy: bool):
+        super().__init__(message)
+        self.service_healthy = bool(service_healthy)
+
+
+class DriverReloadDeferredError(DriverReloadError):
+    """A managed Driver reload was deferred or rolled back cleanly; the previous service remains live."""
+
+    def __init__(self, message: str):
+        super().__init__(message, service_healthy=True)
+
 #: The options that decide **what a service serves**, as opposed to how it
 #: serves it. Two layers of a stack may share one service only when these
 #: agree, so the comparison lives beside the contract that names them: a new
@@ -555,7 +570,11 @@ class ManagedModelService:
         the previous adapter before failing closed.
         """
         from multivac_rsi.artifacts import path_identity
-        from multivac_rsi.driver_service import drain_driver_service, resume_driver_service
+        from multivac_rsi.driver_service import (
+            drain_driver_service,
+            mark_driver_service_draining,
+            resume_driver_service,
+        )
         from multivac_rsi.managed_driver import refuse_reload_while_serving
         refuse_reload_while_serving(host, quiescent_shared=allow_quiescent_shared)
         if self.lease is None or getattr(self,'endpoint',None) is None:
@@ -615,13 +634,37 @@ class ManagedModelService:
             stage='serving'
             served=self.serve(host, driver)
         except Exception as error:
-            if pinned and stage=='draining':
-                self._clear_reload_pin(host)
+            if stage=='validating_adapter':
+                try:
+                    error.service_healthy=True
+                except Exception:
+                    pass
+                host.trajectory_journal().append('driver_service_reload_finished',
+                    reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
+                    error_type=type(error).__name__)
+                raise
+            if stage=='draining':
+                resume_driver_service(host,self.lease)
+                if pinned:
+                    self._clear_reload_pin(host)
+                host.trajectory_journal().append('driver_service_reload_finished',
+                    reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
+                    error_type=type(error).__name__)
+                raise DriverReloadDeferredError(
+                    'driver service reload deferred during %s (%s: %s); previous service remains live'
+                    % (stage, type(error).__name__, error)
+                ) from error
             if stage=='serving':
                 host.trajectory_journal().append('driver_service_reload_rollback_started',
                     reload_id=reload_id,lease_id=str(self.lease),failed_stage=stage,
                     error_type=type(error).__name__,rollback_adapter_dir=previous)
                 try:
+                    # Re-enter draining BEFORE stopping if rearm_driver_service cleared
+                    # service_draining during the failed serve() attempt.
+                    try:
+                        drain_driver_service(host,self.lease,timeout_s=drain_timeout_s)
+                    except Exception:
+                        mark_driver_service_draining(host,self.lease)
                     if getattr(self,'_last_serve_launched',False):
                         try:
                             alive=host.serve_process_alive(self.lease,port=self.port)
@@ -635,13 +678,13 @@ class ManagedModelService:
                             except Exception:
                                 expect=getattr(self,'_bound_identity',None)
                                 expect=expect[0] if expect is not None else None
-                            if expect:
-                                try:
-                                    host.stop_model_service(self.lease,port=self.port,
-                                        expect_identity=expect,identity_profile=self.identity_profile)
-                                    self.await_device_release(host)
-                                except Exception:
-                                    pass
+                            if not expect:
+                                raise RuntimeError(
+                                    'rollback cannot verify running serve process identity before stopping'
+                                )
+                            host.stop_model_service(self.lease,port=self.port,
+                                expect_identity=expect,identity_profile=self.identity_profile)
+                            self.await_device_release(host)
                     if self.merged is not None:
                         self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
                         self.merged=None
@@ -652,15 +695,17 @@ class ManagedModelService:
                     self.adapter_serving,self.adapter_serving_reason=None,None
                     self.serve(host, driver)
                 except Exception as rollback_error:
+                    mark_driver_service_draining(host,self.lease)
                     host.trajectory_journal().append('driver_service_reload_rollback_finished',
                         reload_id=reload_id,lease_id=str(self.lease),ok=False,
                         error_type=type(rollback_error).__name__)
                     host.trajectory_journal().append('driver_service_reload_finished',
                         reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
                         error_type=type(error).__name__,rolled_back=False)
-                    raise RuntimeError(
+                    raise DriverReloadError(
                         'driver service reload failed during %s (%s) and rollback also failed (%s)'
-                        % (stage, error, rollback_error)
+                        % (stage, error, rollback_error),
+                        service_healthy=False,
                     ) from rollback_error
                 self._clear_reload_pin(host)
                 resume_driver_service(host,self.lease)
@@ -669,14 +714,15 @@ class ManagedModelService:
                 host.trajectory_journal().append('driver_service_reload_finished',
                     reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
                     error_type=type(error).__name__,rolled_back=True)
-                raise RuntimeError(
+                raise DriverReloadDeferredError(
                     'driver service reload failed during %s (%s: %s); rolled back to previous weights'
                     % (stage, type(error).__name__, error)
                 ) from error
+            mark_driver_service_draining(host,self.lease)
             host.trajectory_journal().append('driver_service_reload_finished',
                 reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
                 error_type=type(error).__name__)
-            raise
+            raise DriverReloadError(str(error), service_healthy=False) from error
         except BaseException as error:
             host.trajectory_journal().append('driver_service_reload_finished',
                 reload_id=reload_id,lease_id=str(self.lease),ok=False,stage=stage,
