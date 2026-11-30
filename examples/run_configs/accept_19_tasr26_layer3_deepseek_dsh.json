@@ -138,6 +138,7 @@
                   },
                   "overrides": {
                     "unselected_fallback": "best_scored",
+                    "final_reserve_s": 14400,
                     "handover_triggers": [
                       "session_time",
                       "infrastructure_failure",
