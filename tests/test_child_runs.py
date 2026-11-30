@@ -173,12 +173,30 @@ def _service(parent, tmp_path, **kw):
                            python=_fake_python(tmp_path), poll_s=0.05, **kw)
 
 
+#: How long a fake controller is given to get past startup. It writes the marker
+#: after installing its SIGTERM handler, so what is being waited for is a python
+#: start and a few small writes -- generous even on a host running other suites.
+_STARTUP_S = 30.0
+
+
 def _running(service, child_id):
-    """Wait until a child controller is past startup (it handles SIGTERM from then on)."""
+    """Wait until a child controller is past startup (it handles SIGTERM from then on).
+
+    The marker appears after the controller installs its SIGTERM handler, so its
+    presence proves the child can take an operator stop. Its absence proves the
+    opposite, and returning anyway -- which this did until 2026-11-29 -- turns a
+    slow start into a stop that kills the controller outright: no
+    ``monitor_result.json``, and the caller fails several lines later on a
+    result the child was never alive to write.
+    """
     marker = service.get(child_id).run_dir / "rsi_mount.json"
-    deadline = time.time() + 30
-    while not marker.is_file() and time.time() < deadline:
+    deadline = time.monotonic() + _STARTUP_S
+    while not marker.is_file() and time.monotonic() < deadline:
         time.sleep(0.05)
+    assert marker.is_file(), (
+        "child %s never got past startup within %.0fs (%s was not written), so a stop "
+        "now would kill the controller rather than be handled by it, and nothing after "
+        "this measures what it means to" % (child_id, _STARTUP_S, marker.name))
 
 
 # ------------------------------------------------------------------ overlays
