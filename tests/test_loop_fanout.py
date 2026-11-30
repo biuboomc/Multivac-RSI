@@ -330,3 +330,133 @@ def observe_gates(call):
         "round/1/experiment/0/branch/0",
         "round/1/experiment/0/branch/1",
     ]
+
+
+def test_fanout_newloop_concurrent_inner_stage_candidate_branch_scoped_and_nested(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    src_dir = tmp_path / "src_part"
+    src_dir.mkdir()
+    (src_dir / "solver.py").write_text("base", encoding="utf-8")
+
+    inner = LoopStructure(operations={
+        Position.CHANGE: (op("inner_stage", outputs=("candidate",)),),
+    })
+    outer = LoopStructure(operations={
+        Position.CHANGE: (newloop_operation("sub", inner, outputs=("candidate",), fanout=2),),
+    })
+    barrier = threading.Barrier(2, timeout=3.0)
+
+    def inner_stage(call):
+        barrier.wait()
+        k = call["branch"]
+        rel = part_edit.stage_candidate(call, src_dir, "solver.py", f"code-{k}", "cand.dir")
+        return {"candidate": rel}
+
+    lap = LoopRunner(
+        outer,
+        operations={"inner_stage": inner_stage},
+        services={"workspace": ws},
+    ).lap(1)
+    assert lap.carried["candidate"] == ["branch-0/cand.dir", "branch-1/cand.dir"]
+    assert (ws / "branch-0/cand.dir/solver.py").read_text(encoding="utf-8") == "code-0"
+    assert (ws / "branch-1/cand.dir/solver.py").read_text(encoding="utf-8") == "code-1"
+
+    nested_rel = part_edit.stage_candidate(
+        {"workspace": ws, "step": "round/1/change/0/branch/1/round/1/change/0/branch/2", "branch": 2},
+        src_dir, "solver.py", "nested-1-2", "cand.dir",
+    )
+    assert nested_rel == "branch-1-2/cand.dir"
+    assert (ws / "branch-1-2/cand.dir/solver.py").read_text(encoding="utf-8") == "nested-1-2"
+    assert (ws / "branch-1/cand.dir/solver.py").read_text(encoding="utf-8") == "code-1"
+
+
+def test_configured_loop_fanout_with_fanned_out_guard_evaluates_all_siblings(tmp_path, monkeypatch):
+    ops_code = """
+def gen_branch(call):
+    k = call['branch']
+    name = f"cand-{k}.txt"
+    (call["workspace"] / name).write_text(f"fanned-guard-variant {k}", encoding="utf-8")
+    return {"candidate": name}
+
+def guard_branch(call):
+    k = call['branch']
+    cands = call["inputs"]["candidate"]
+    assert isinstance(cands, list) and len(cands) == 2
+    return {"validation": {"ok": True, "branch": k}}
+
+def observe_gates(call):
+    gates = call["inputs"]["gate"]
+    assert isinstance(gates, list) and len(gates) == 2
+    return {"verdicts": [g["attempt_id"] for g in gates]}
+"""
+    config = launch_config(tmp_path, monkeypatch, {"loop": {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "rounds": 1,
+        "available": ["gate"],
+        "positions": total({
+            "change": [{"name": "gen_branch", "plugin": "gen_branch = package:ops.py:gen_branch",
+                        "outputs": ["candidate"], "fanout": 2}],
+            "change->experiment": [{"name": "guard_branch", "plugin": "guard_branch = package:ops.py:guard_branch",
+                                    "inputs": ["candidate"], "outputs": ["validation"], "fanout": 2}],
+            "experiment->observe": [{"name": "observe_gates",
+                                     "plugin": "observe_gates = package:ops.py:observe_gates",
+                                     "inputs": ["gate"], "outputs": ["verdicts"]}],
+        }),
+    }})
+    (tmp_path / "package" / "ops.py").write_text(ops_code, encoding="utf-8")
+    monkeypatch.setattr("multivac_rsi.run_config.run_agent_process", lambda host, spec: dict(AGENT_REPORT))
+    report = run_from_config(config)
+    assert report["ok"] is True
+    steps = [json.loads(line) for line in
+             (config.run_dir / "loop/steps.jsonl").read_text(encoding="utf-8").splitlines()]
+    plat_steps = [row["step"] for row in steps if row.get("performer") == "platform"]
+    assert plat_steps == [
+        "round/1/experiment/0/branch/0",
+        "round/1/experiment/0/branch/1",
+    ]
+    assert len(list((config.run_dir / "heval/evaluation_runs").iterdir())) == 2
+
+
+def test_fanout_one_of_n_after_step_output_remains_list():
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("noop", outputs=(), fanout=3),),
+    })
+
+    def after(outcome):
+        if outcome.step.sibling == 1:
+            return {"gate": "only-branch-1"}
+        return None
+
+    lap = LoopRunner(structure, operations={"noop": lambda call: {}}, after_step=after).lap(1)
+    assert lap.carried["gate"] == ["only-branch-1"]
+
+
+def test_base_parent_ledger_chains_second_commit_within_same_branch(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "solver.py").write_text("base", encoding="utf-8")
+    decl = ObjectDeclaration(
+        object_id="solver",
+        kind=ObjectKind.HARNESS,
+        parts=(ObjectPart(name="code", role=PartRole.SOLVER, location="solver.py", mutable=True),),
+    )
+    ledger = VersionLedger(tmp_path / "versions")
+    v0 = ledger.add(decl, decl.scan(ws), produced_by="round/0/observe/0")
+    barrier = threading.Barrier(2, timeout=3.0)
+
+    def double_commit(call):
+        k = call["branch"]
+        barrier.wait()
+        first = call["ledger"].add(decl, decl.scan(ws), produced_by=call["step"], note=f"first-{k}")
+        barrier.wait()
+        second = call["ledger"].add(decl, decl.scan(ws), produced_by=call["step"], note=f"second-{k}")
+        return {"pair": (first.version_id, second.version_id)}
+
+    structure = LoopStructure(operations={
+        Position.CHANGE: (op("dcommit", outputs=("pair",), fanout=2),),
+    })
+    lap = LoopRunner(structure, operations={"dcommit": double_commit}, services={"ledger": ledger}).lap(1)
+    for first_id, second_id in lap.carried["pair"]:
+        assert ledger.get(first_id).parent == v0.version_id
+        assert ledger.get(second_id).parent == first_id

@@ -17,6 +17,7 @@ operation that picked one by guessing would silently evolve the wrong thing.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -342,9 +343,13 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
     workspace-relative name to hand to ``evaluate``.
     """
     workspace = Path(call["workspace"])
-    branch = call.get("branch")
-    if branch is not None and not isinstance(branch, bool):
-        name = f"branch-{int(branch)}/{name}"
+    step_branches = re.findall(r"(?:^|/)branch/(\d+)(?=/|$)", str(call.get("step") or ""))
+    if step_branches:
+        name = f"branch-{'-'.join(step_branches)}/{name}"
+    else:
+        branch = call.get("branch")
+        if branch is not None and not isinstance(branch, bool):
+            name = f"branch-{int(branch)}/{name}"
     staged = workspace / name
     staged.parent.mkdir(parents=True, exist_ok=True)
     if staged.exists():

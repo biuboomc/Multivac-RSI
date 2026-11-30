@@ -375,3 +375,248 @@ def test_mixed_mode_resume_when_loop_already_finished_skips_mixed_loop_and_notic
     assert seen["loop_actions"][0] is not None
     assert seen["loop_actions"][1] is None
     assert second["loop"]["rounds_run"] == 1
+
+
+def test_state_codec_edge_cases_collision_nan_bytes_nonstr_keys_and_malformed_tags():
+    from multivac_rsi.loop_host import decode_loop_state, encode_loop_state
+
+    # User dict containing the internal sentinel key round-trips as a plain dict
+    collision = {
+        "__rsi_type__": "path",
+        "value": "not-a-path",
+        "nested": {"__rsi_type__": "custom", "items": [1, 2]},
+    }
+    encoded_collision = encode_loop_state(collision)
+    decoded_collision = decode_loop_state(json.loads(json.dumps(encoded_collision)))
+    assert decoded_collision == collision
+    assert isinstance(decoded_collision, dict)
+    assert isinstance(decoded_collision["nested"], dict)
+
+    # Non-string dict keys and bool vs int preservation
+    nonstr = {2: "two", ("k", 2): {3, 4}, True: "yes", False: "no"}
+    decoded_nonstr = decode_loop_state(json.loads(json.dumps(encode_loop_state(nonstr))))
+    assert decoded_nonstr == nonstr
+    assert any(isinstance(k, bool) and k is True for k in decoded_nonstr)
+    assert any(type(k) is int and k == 2 for k in decoded_nonstr)
+
+    # Non-finite floats and bytes fail closed
+    for bad in (float("nan"), float("inf"), float("-inf"), b"raw-bytes"):
+        with pytest.raises(ValueError):
+            encode_loop_state({"bad": bad})
+
+    # Malformed tagged dicts raise ValueError instead of KeyError
+    for malformed in (
+        {"__rsi_type__": "path"},
+        {"__rsi_type__": "path", "value": 123},
+        {"__rsi_type__": "set"},
+        {"__rsi_type__": "set", "items": "not-a-list"},
+        {"__rsi_type__": "tuple"},
+        {"__rsi_type__": "mapping"},
+        {"__rsi_type__": "mapping", "entries": [["only-key"]]},
+        {"__rsi_type__": "unknown"},
+    ):
+        with pytest.raises(ValueError):
+            decode_loop_state(malformed)
+
+
+def test_configured_loop_claim_retry_preexecution_guard(tmp_path, monkeypatch):
+    config, resume = frozen(tmp_path, monkeypatch)
+    (tmp_path / "package" / "ops.py").write_text(OPS, encoding="utf-8")
+    loop_cfg = {
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "rounds": 3,
+        "positions": total({"change": [{"name": "vary", "plugin": "vary = package:ops.py:vary",
+                                        "outputs": ["candidate"]}]}),
+    }
+    config = replace(config, loop=loop_cfg)
+    (config.run_dir / "control/run_config.json").write_text(json.dumps(config.to_dict()), encoding="utf-8")
+    (config.run_dir / "agent_process/report.json").unlink()
+    loop_dir = config.run_dir / "loop"
+    loop_dir.mkdir(exist_ok=True)
+    (loop_dir / "checkpoint.json").write_text(
+        json.dumps({"schema_version": "multivac_rsi.loop_checkpoint.v1"}), encoding="utf-8",
+    )
+
+    pure_resume = RunResume(checkpoint=None, workspace=resume.workspace, runtime_source_root=None)
+    verified = pure_resume.validate(config)
+    first = pure_resume.claim(config, verified)
+    first_req = json.loads((first / "request.json").read_text(encoding="utf-8"))
+    assert first_req["mode"] == "configured_loop"
+    assert first_req["retry_preexecution"] is False
+
+    # retry_preexecution=False refuses duplicate claim
+    with pytest.raises(FileExistsError):
+        pure_resume.claim(config, verified)
+
+    # retry_preexecution=True enforces full preexecution safety checks
+    retry = replace(pure_resume, retry_preexecution=True)
+    # 1) missing outcome.json
+    with pytest.raises(ValueError, match="terminal retry evidence"):
+        retry.claim(config, verified)
+
+    # 2) wrong phase
+    outcome = {"terminal": True, "phase": "runtime_entered", "controller_pid": 2147483647}
+    (first / "outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+    with pytest.raises(ValueError, match="not safe"):
+        retry.claim(config, verified)
+
+    # 3) agent_lease_ready.json present
+    outcome["phase"] = "failed_before_worker_ready"
+    (first / "outcome.json").write_text(json.dumps(outcome), encoding="utf-8")
+    (first / "agent_lease_ready.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="not safe"):
+        retry.claim(config, verified)
+    (first / "agent_lease_ready.json").unlink()
+
+    # 4) live controller PID
+    original_is_file = Path.is_file
+    original_read_bytes = Path.read_bytes
+    live_cmd = Path("/proc/2147483647/cmdline")
+    monkeypatch.setattr(Path, "is_file", lambda p: True if p == live_cmd else original_is_file(p))
+    monkeypatch.setattr(Path, "read_bytes", lambda p: str(config.run_dir).encode() if p == live_cmd else original_read_bytes(p))
+    with pytest.raises(ValueError, match="still active"):
+        retry.claim(config, verified)
+    monkeypatch.undo()
+
+    # 5) safe retry: valid failed_before_worker_ready, no agent_lease_ready.json, dead PID -> retry-0001
+    second = retry.claim(config, verified)
+    assert second.name == "retry-0001"
+    second_req = json.loads((second / "request.json").read_text(encoding="utf-8"))
+    assert second_req["retry_preexecution"] is True
+
+
+def test_mixed_mode_resume_between_laps_end_to_end(tmp_path, monkeypatch):
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.lease import LeaseSpec, Role
+    from multivac_rsi.eval_broker import EvalBroker
+    from multivac_rsi.runner.own_loop import run_position_session
+    from multivac_rsi.task_setup import DefaultTaskSetup
+
+    config, resume = frozen(tmp_path, monkeypatch)
+    assert config.run_dir.resolve() == tmp_path.resolve() / "run"
+    shutil.rmtree(config.run_dir)
+    (tmp_path / "package" / "ops.py").write_text(OPS, encoding="utf-8")
+
+    class Backend(LocalProcessBackend):
+        def __init__(self, root):
+            super().__init__(root)
+            self.workspace = Path(root).parent / "rsi-20261010-retained"
+
+        def capabilities(self):
+            return replace(super().capabilities(), retained_workspace_restore=True)
+
+        def host_mount_path(self, handle):
+            return self.workspace
+
+        def agent_mount_path(self, handle):
+            return "/workspace/mount_space"
+
+        def prepare_workspace_restore(self, path, role):
+            assert path == self.workspace
+
+        def provision(self, req):
+            self.workspace.mkdir(exist_ok=True)
+            return super().provision(req)
+
+    monkeypatch.setattr("multivac_rsi.compute.resolver.ComputeBackendResolver.create",
+                        lambda _, raw: Backend(raw["options"]["root"]))
+
+    class Setup(DefaultTaskSetup):
+        evaluation_binding = "worker_ready"
+
+        def bind_worker(self, host, package, compute, lease):
+            host.bind_eval_session(broker=EvalBroker.open_from_package(
+                package, workroot=compute.host_mount_path(lease),
+                run_dir=host.run_dir / "heval", journal=host.trajectory_journal()))
+
+        def restore_worker(self, host, package, compute, lease):
+            host.bind_eval_session(broker=EvalBroker.open_from_package(
+                package, workroot=compute.host_mount_path(lease),
+                run_dir=host.run_dir / "heval", journal=host.trajectory_journal(), resume=True))
+
+    entry = type("Entry", (), {"name": "restorable", "load": lambda self: Setup})()
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points",
+                        lambda: {"multivac_rsi.task_setups": [entry]})
+    config = replace(config, task_setup="restorable", loop={
+        "schema_version": "multivac_rsi.loop_structure.v1",
+        "rounds": 2,
+        "positions": total({"change": [agent_change()]}),
+    })
+
+    seen = {"launches": 0, "described_opening_sent": [], "prompts_by_launch": []}
+
+    def launch(host, spec, worker, *, stage_dir, on_ready, continuation=None, finalize_context=None):
+        seen["launches"] += 1
+        compute = host.host_compute()
+        lease = compute.request(LeaseSpec(Role.AGENT, worker["image"], 60, gpu=0, cpu=1, mem_gb=1))
+        compute.wait(lease, "READY", timeout_s=1)
+        try:
+            on_ready(compute, lease)
+            action = host._loop_action
+            assert action is not None
+            desc = action.call("describe", {})
+            seen["described_opening_sent"].append(desc["opening_sent"])
+            ws = compute.host_mount_path(lease)
+            prompts = []
+            seen["prompts_by_launch"].append(prompts)
+
+            class ScriptedHarness:
+                def run_turn(self, prompt, session_id="agent"):
+                    prompts.append(prompt)
+                    if continuation is None and len(prompts) == 2:
+                        # Interrupt during lap 2 before writing a candidate
+                        return type("TurnRes", (), {
+                            "status": "error", "error_kind": "driver_service_unavailable",
+                            "error": "simulated crash before lap 2",
+                        })()
+                    cand = write_candidate(host.evaluation_session(), name=f"cand-l{seen['launches']}-{len(prompts)}.py", text=f"mixed-cand-{seen['launches']}-{len(prompts)}")
+                    from multivac_rsi.loop_session import POSITION_RESULT_REL
+                    res_path = ws / POSITION_RESULT_REL
+                    res_path.parent.mkdir(parents=True, exist_ok=True)
+                    res_path.write_text(json.dumps({"outputs": {"candidate": cand}}), encoding="utf-8")
+                    return type("TurnRes", (), {"status": "ok", "error_kind": None, "error": None})()
+
+            def call_gate(req):
+                op = req["op"].removeprefix("loop.")
+                return {"ok": True, "result": action.call(op, req)}
+
+            pos_res = run_position_session(
+                ScriptedHarness(),
+                prompt="INITIAL MIXED BRIEF",
+                workdir=ws,
+                call=call_gate,
+                opening_sent=bool(desc["opening_sent"]),
+            )
+            if continuation is None:
+                assert pos_res["stop"] == "driver_service_unavailable"
+                report = {"ok": False, "stop": "turn_error"}
+                (host.run_dir / "agent_process").mkdir(exist_ok=True)
+                (host.run_dir / "agent_process/report.json").write_text(json.dumps(report), encoding="utf-8")
+                return report
+            assert pos_res["stop"] == "loop_finished"
+            assert pos_res["opening_delivered"] is True
+            return {"ok": True, "stop": "agent", "completed_attempts": 2}
+        finally:
+            compute.release(lease)
+
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_configured_worker", launch)
+    first = run_from_config(config)
+    assert first["ok"] is False
+    ckpt = json.loads((config.run_dir / "loop/checkpoint.json").read_text(encoding="utf-8"))
+    assert ckpt["next_round"] == 2
+    assert ckpt["session_opening_sent"] is True
+    assert ckpt["loop_finished"] is False
+    assert len(list((config.run_dir / "heval/evaluation_runs").iterdir())) == 1
+
+    second = run_from_config(config, resume=resume)
+    assert second["ok"] is True
+    assert seen["launches"] == 2
+    assert seen["described_opening_sent"] == [False, True]
+    assert "INITIAL MIXED BRIEF" in seen["prompts_by_launch"][0][0]
+    assert len(seen["prompts_by_launch"][1]) == 1
+    assert "INITIAL MIXED BRIEF" not in seen["prompts_by_launch"][1][0]
+    assert "step round/2/change/0" in seen["prompts_by_launch"][1][0]
+    assert second["loop"]["rounds_run"] == 2
+    assert [lap["round"] for lap in second["loop"]["laps"]] == [1, 2]
+    # Only 2 evaluations total: lap 1 was NOT re-executed on resume!
+    assert len(list((config.run_dir / "heval/evaluation_runs").iterdir())) == 2

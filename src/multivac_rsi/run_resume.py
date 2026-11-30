@@ -255,46 +255,43 @@ class RunResume:
             'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
             'workspace_binding':workspace_binding or {'source':'recorded_execution_binding','host_root':str(self.workspace.resolve()),'native_workdir':verified['cwd']}}
 
-    def claim(self,config,verified):
-        if verified.get('worker_continuation') is False:
-            loop_sha=verified['loop_checkpoint_sha256']
-            folder=config.run_dir/'control/resumes'/loop_sha
-            folder.parent.mkdir(parents=True,exist_ok=True)
-            try:
-                folder.mkdir(mode=0o700)
-            except FileExistsError:
-                if not self.retry_preexecution:
-                    raise ValueError('this loop checkpoint has already been claimed for resume') from None
-                retries=sorted(path for path in folder.glob('retry-[0-9][0-9][0-9][0-9]') if path.is_dir())
-                folder=folder/('retry-'+str(len(retries)+1).zfill(4))
-                folder.mkdir(mode=0o700)
-            document={'schema_version':SCHEMA,'mode':CONFIGURED_LOOP_MODE,
-                'loop_checkpoint_sha256':loop_sha,'research_recovery':self.research_recovery}
-            if self.workspace is not None:
-                document['workspace']=str(self.workspace)
-            if verified.get('workspace_binding') is not None:
-                document['workspace_binding']=verified['workspace_binding']
-            (folder/'request.json').write_text(json.dumps(document,indent=2)+'\n',encoding='utf-8')
-            return folder
-        folder=config.run_dir/'control/resumes'/verified['checkpoint_sha256']
+    def _claim_episode_folder(self,config,folder):
         folder.parent.mkdir(parents=True,exist_ok=True)
         try:
             folder.mkdir(mode=0o700)  # One continuation without an explicit safe retry.
+            return folder
         except FileExistsError:
             if not self.retry_preexecution:raise
             retries=sorted(path for path in folder.glob('retry-[0-9][0-9][0-9][0-9]') if path.is_dir())
             previous=retries[-1] if retries else folder
             outcome=previous/'outcome.json'
             if not outcome.is_file() or outcome.is_symlink():raise ValueError('previous continuation has no terminal retry evidence')
-            state=json.loads(outcome.read_text())
-            if state.get('terminal') is not True or state.get('phase')!='failed_before_worker_ready' or (previous/'agent_lease_ready.json').exists():
+            state=json.loads(outcome.read_text(encoding='utf-8'))
+            if (state.get('terminal') is not True or state.get('phase')!='failed_before_worker_ready'
+                    or (previous/'agent_lease_ready.json').exists() or (previous/'agent_lease_ready.json').is_symlink()):
                 raise ValueError('previous continuation is not safe for preexecution retry')
             pid=state.get('controller_pid')
             if type(pid) is not int or pid<=0:raise ValueError('retry predecessor identity is invalid')
             proc=Path('/proc')/str(pid)/'cmdline'
             if proc.is_file() and str(config.run_dir).encode() in proc.read_bytes():raise ValueError('retry predecessor controller is still active')
-            folder=folder/('retry-'+str(len(retries)+1).zfill(4))
-            folder.mkdir(mode=0o700)
+            retry_folder=folder/('retry-'+str(len(retries)+1).zfill(4))
+            retry_folder.mkdir(mode=0o700)
+            return retry_folder
+
+    def claim(self,config,verified):
+        if verified.get('worker_continuation') is False:
+            loop_sha=verified['loop_checkpoint_sha256']
+            folder=self._claim_episode_folder(config,config.run_dir/'control/resumes'/loop_sha)
+            document={'schema_version':SCHEMA,'mode':CONFIGURED_LOOP_MODE,
+                'loop_checkpoint_sha256':loop_sha,'retry_preexecution':self.retry_preexecution,
+                'research_recovery':self.research_recovery}
+            if self.workspace is not None:
+                document['workspace']=str(self.workspace)
+            if verified.get('workspace_binding') is not None:
+                document['workspace_binding']=verified['workspace_binding']
+            (folder/'request.json').write_text(json.dumps(document,indent=2)+'\n',encoding='utf-8')
+            return folder
+        folder=self._claim_episode_folder(config,config.run_dir/'control/resumes'/verified['checkpoint_sha256'])
         document={'schema_version':SCHEMA,'mode':'native_checkpoint_new_worker',
             'checkpoint':str(self.checkpoint),'workspace':str(self.workspace),
             'runtime_source_root':str(self.runtime_source_root),'checkpoint_sha256':verified['checkpoint_sha256'],

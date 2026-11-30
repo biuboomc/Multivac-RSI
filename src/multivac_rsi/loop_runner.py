@@ -98,6 +98,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -169,33 +170,51 @@ class ProcessCycle:
 
 class _BaseParentLedger:
     """Proxy wrapping ``VersionLedger`` during ``fanout > 1`` so concurrent
-    siblings default ``parent`` to the pre-fanout version rather than chaining."""
+    siblings default their first ``parent`` per object to the pre-fanout version
+    while subsequent commits in the same branch chain onto that branch's prior version."""
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self._base_parents: dict[str, str] = {}
+        self._local = threading.local()
         versions_fn = getattr(inner, "versions", None)
         if callable(versions_fn):
             for ver in versions_fn():
                 self._base_parents[ver.object_id] = ver.version_id
 
+    def reset_branch(self) -> None:
+        self._local.seen_objects = {}
+
+    def _seen_objects(self) -> dict[str, str]:
+        seen = getattr(self._local, "seen_objects", None)
+        if seen is None:
+            seen = {}
+            self._local.seen_objects = seen
+        return seen
+
     def add(self, declaration, manifest, *, produced_by: str, author: str = "",
             note: str = "", parent: str | None = None, reverts: str | None = None):
+        seen = self._seen_objects()
         if parent is None:
-            parent = self._base_parents.get(declaration.object_id)
-        return self._inner.add(
+            parent = seen.get(declaration.object_id, self._base_parents.get(declaration.object_id))
+        version = self._inner.add(
             declaration, manifest, produced_by=produced_by, author=author,
             note=note, parent=parent, reverts=reverts)
+        seen[declaration.object_id] = version.version_id
+        return version
 
     def commit_boundary(self, declaration, root, *, produced_by: str,
                         author: str = "", note: str = "",
                         missing_ok: bool = False, parent: str | None = None,
                         reverts: str | None = None):
+        seen = self._seen_objects()
         if parent is None:
-            parent = self._base_parents.get(declaration.object_id)
-        return self._inner.commit_boundary(
+            parent = seen.get(declaration.object_id, self._base_parents.get(declaration.object_id))
+        version = self._inner.commit_boundary(
             declaration, root, produced_by=produced_by, author=author,
             note=note, missing_ok=missing_ok, parent=parent, reverts=reverts)
+        seen[declaration.object_id] = version.version_id
+        return version
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -422,8 +441,8 @@ class OperationCall:
                "run_dir": self.run_dir,
                **dict(self.services)}
         if self.step.sibling is not None:
-            out.setdefault("branch", self.step.sibling)
-            out.setdefault("fanout", int(self.operation.fanout))
+            out["branch"] = self.step.sibling
+            out["fanout"] = int(self.operation.fanout)
         return out
 
 
@@ -701,7 +720,7 @@ class LoopRunner:
                     ))
                     for key in keys:
                         vals = [row[key] for row in added_list if row and key in row]
-                        pool[key] = vals if len(vals) > 1 else vals[0]
+                        pool[key] = vals
             except StopLap as stop:
                 stopped = stop.reason
                 refused = isinstance(stop, CandidateRefused)
@@ -759,6 +778,7 @@ class LoopRunner:
         self._validate_fanout(step, operation)
         inputs = self.hand_over(step, operation, pool)
         services = dict(self.services)
+        ledger_proxy: _BaseParentLedger | None = None
         if "ledger" in services and services["ledger"] is not None:
             ledger_proxy = _BaseParentLedger(services["ledger"])
             services["ledger"] = ledger_proxy
@@ -774,6 +794,8 @@ class LoopRunner:
                 self.before_step(sibling_step, operation)
 
         def run_branch(sibling_step: Step) -> OperationOutcome:
+            if ledger_proxy is not None:
+                ledger_proxy.reset_branch()
             return self._perform_single(sibling_step, operation, dict(inputs), services=services)
 
         outcomes: list[OperationOutcome | None] = [None] * fanout
@@ -929,8 +951,12 @@ class LoopRunner:
         are the names its own steps produced -- so the outer operation's declared
         outputs are checked against the inner lap exactly as a plugin's are.
         """
+        nested_services = dict(self.services if services is None else services)
+        if step.sibling is not None:
+            nested_services["branch"] = step.sibling
+            nested_services["fanout"] = int(operation.fanout)
         nested = LoopRunner(operation.newloop, package_root=self.package_root,
-                            run_dir=self.run_dir, services=(self.services if services is None else services),
+                            run_dir=self.run_dir, services=nested_services,
                             operations=self.operations, group=self.group,
                             before_step=self.before_step, after_step=self.after_step,
                             outside_desk=self.outside_desk,

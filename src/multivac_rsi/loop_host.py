@@ -857,13 +857,30 @@ def decode_loop_state(value: Any) -> Any:
         if _TYPED_TAG in value:
             kind = value.get(_TYPED_TAG)
             if kind == "path":
-                return Path(str(value["value"]))
+                raw_path = value.get("value")
+                if "value" not in value or not isinstance(raw_path, str):
+                    raise ValueError(f"malformed typed loop state 'path' entry: {value!r}")
+                return Path(raw_path)
             if kind == "set":
-                return {decode_loop_state(item) for item in value["items"]}
+                items = value.get("items")
+                if "items" not in value or not isinstance(items, list):
+                    raise ValueError(f"malformed typed loop state 'set' entry: {value!r}")
+                return {decode_loop_state(item) for item in items}
             if kind == "tuple":
-                return tuple(decode_loop_state(item) for item in value["items"])
+                items = value.get("items")
+                if "items" not in value or not isinstance(items, list):
+                    raise ValueError(f"malformed typed loop state 'tuple' entry: {value!r}")
+                return tuple(decode_loop_state(item) for item in items)
             if kind == "mapping":
-                return {decode_loop_state(k): decode_loop_state(v) for k, v in value["entries"]}
+                entries = value.get("entries")
+                if "entries" not in value or not isinstance(entries, list):
+                    raise ValueError(f"malformed typed loop state 'mapping' entry: {value!r}")
+                out_map = {}
+                for entry in entries:
+                    if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                        raise ValueError(f"malformed typed loop state 'mapping' pair: {entry!r}")
+                    out_map[decode_loop_state(entry[0])] = decode_loop_state(entry[1])
+                return out_map
             raise ValueError(f"unknown typed loop state tag: {kind!r}")
         return {k: decode_loop_state(v) for k, v in value.items()}
     raise ValueError(f"cannot decode loop state value of type {type(value).__name__}")
@@ -1436,10 +1453,21 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     eval_gate_lock = threading.Lock()
     thread_state = threading.local()
 
+    def _new_slot() -> dict[str, Any]:
+        return {
+            "candidate": None,
+            "candidates_by_sibling": {},
+            "fanned_candidate": False,
+            "evaluated": False,
+            "evaluated_siblings": set(),
+            "invalid": None,
+            "invalid_by_sibling": {},
+        }
+
     def _slot() -> dict[str, Any]:
         slot = getattr(thread_state, "slot", None)
         if slot is None:
-            slot = {"candidate": None, "candidates": [], "evaluated": False, "invalid": None}
+            slot = _new_slot()
             thread_state.slot = slot
         return slot
 
@@ -1541,41 +1569,67 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 current["credited_steps"].add(outcome.step.id)
                 current["credited_steps"].update(credit.step.id for credit in outcome.satisfied)
         produced = outcome.produced
+        sib = outcome.step.sibling
         if not outcome.nested and produced.get("candidate") is not None:
-            if outcome.step.sibling is not None:
-                if outcome.step.sibling == 0:
-                    slot["candidates"] = []
-                slot["candidates"].append((outcome.step.sibling, produced["candidate"]))
+            if sib is not None:
+                if sib == 0:
+                    slot["candidates_by_sibling"] = {}
+                    slot["evaluated_siblings"] = set()
+                    slot["invalid_by_sibling"] = {}
+                slot["candidates_by_sibling"][sib] = produced["candidate"]
+                slot["fanned_candidate"] = True
             else:
-                slot["candidates"] = []
+                slot["candidates_by_sibling"] = {}
+                slot["evaluated_siblings"] = set()
+                slot["invalid_by_sibling"] = {}
+                slot["fanned_candidate"] = False
             slot["candidate"] = produced["candidate"]
             slot["evaluated"] = False
             slot["invalid"] = None
         validation = produced.get("validation")
         if (not outcome.nested and isinstance(validation, Mapping)
                 and validation.get("ok") is False):
-            slot["invalid"] = dict(validation)
+            if sib is not None:
+                slot["invalid_by_sibling"][sib] = dict(validation)
+            else:
+                slot["invalid"] = dict(validation)
         if (outcome.position, outcome.operation) not in evaluation_triggers(
                 runner.structure):
             return None
-        if slot["evaluated"]:
-            return None
-        if outcome.step.sibling is not None:
-            candidate = slot["candidate"]
+        if sib is not None:
+            if sib in slot["evaluated_siblings"]:
+                return None
+            if sib in slot["candidates_by_sibling"]:
+                candidate = slot["candidates_by_sibling"][sib]
+            elif not slot["fanned_candidate"] and not slot["evaluated"]:
+                candidate = slot["candidate"]
+            else:
+                candidate = None
             if candidate is None:
                 return None
-            gate = _evaluate_one(candidate, sibling=outcome.step.sibling, invalid=slot.get("invalid"))
-            slot["evaluated"] = True
-            # Consume this sibling candidate so a later guard won't re-evaluate it.
-            slot["candidates"] = [(idx, cand) for idx, cand in slot["candidates"] if idx != outcome.step.sibling]
+            invalid = slot["invalid_by_sibling"].get(sib, slot.get("invalid"))
+            gate = _evaluate_one(candidate, sibling=sib, invalid=invalid)
+            slot["evaluated_siblings"].add(sib)
+            slot["candidates_by_sibling"].pop(sib, None)
             return {FRAMEWORK_OWNED_OUTPUT: gate}
-        if slot["candidates"]:
-            ordered = sorted(slot["candidates"], key=lambda item: item[0])
-            gates = [_evaluate_one(cand, sibling=sib_idx, invalid=slot.get("invalid"))
-                     for sib_idx, cand in ordered]
+        if slot["candidates_by_sibling"]:
+            ordered = sorted(slot["candidates_by_sibling"].items(), key=lambda item: item[0])
+            gates = [
+                _evaluate_one(
+                    cand,
+                    sibling=sib_idx,
+                    invalid=slot["invalid_by_sibling"].get(sib_idx, slot.get("invalid")),
+                )
+                for sib_idx, cand in ordered
+                if sib_idx not in slot["evaluated_siblings"]
+            ]
+            for sib_idx, _cand in ordered:
+                slot["evaluated_siblings"].add(sib_idx)
+                slot["candidates_by_sibling"].pop(sib_idx, None)
             slot["evaluated"] = True
-            slot["candidates"] = []
-            return {FRAMEWORK_OWNED_OUTPUT: gates}
+            return {FRAMEWORK_OWNED_OUTPUT: gates} if gates else None
+        if slot["evaluated"]:
+            return None
         candidate = slot["candidate"]
         if candidate is None:
             return None
@@ -1683,6 +1737,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     patches: list[dict[str, Any]] = []
     ended = ""
     closed = ""
+    session_interrupted = False
     carried: dict[str, Any] = {}
     index = 0
     opening_sent_prior = False
@@ -1734,7 +1789,9 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
             for row in getattr(session, "history", ())
         )
 
-    def _save_checkpoint(*, next_round: int, loop_finished: bool) -> None:
+    def _save_checkpoint(*, next_round: int, loop_finished: bool,
+                         checkpoint_laps: list[Any] | None = None) -> None:
+        saved_laps = laps if checkpoint_laps is None else checkpoint_laps
         payload = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION,
             "next_round": int(next_round),
@@ -1751,7 +1808,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     "refusal_kind": getattr(lap, "refusal_kind", ""),
                     "step_ids": [row.step.id for row in lap.steps],
                 }
-                for lap in laps
+                for lap in saved_laps
             ],
             "replacements": replacements,
             "patches": patches,
@@ -1861,7 +1918,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                     runner = build_runner(structure)
             with state_lock:
                 current.update(round=index, candidate=None, evaluated=False, invalid=None, credited_steps=set())
-            thread_state.slot = {"candidate": None, "candidates": [], "evaluated": False, "invalid": None}
+            thread_state.slot = _new_slot()
             before = evaluation_tally(broker)
             lap = runner.lap(index, carried=carried)
             laps.append(lap)
@@ -1968,7 +2025,12 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
                 # the remaining rounds would spend the budget on a loop that has
                 # already refused to continue.
                 ended = lap.stopped
-                _save_checkpoint(next_round=index + 1, loop_finished=False)
+                if session is not None and getattr(session, "_session_gone", False):
+                    session_interrupted = True
+                    _save_checkpoint(next_round=index, loop_finished=False,
+                                     checkpoint_laps=laps[:-1])
+                else:
+                    _save_checkpoint(next_round=index + 1, loop_finished=False)
                 break
             completed_on = walking.get("version")
             refused_in_a_row = 0
@@ -2044,7 +2106,7 @@ def run_configured_loop(host: Any, config: Any, *, setup: Any = None,
     (loop_dir / "summary.json").write_text(
         json.dumps(summary, indent=2, sort_keys=True, default=str) + "\n",
         encoding="utf-8")
-    if failure is None:
+    if failure is None and not session_interrupted:
         _save_checkpoint(next_round=len(laps) + 1, loop_finished=True)
     journal.append("loop_finished", rounds_run=len(laps), stopped=stopped,
                    **({"failed_at": failure["stage"], "error_type": failure["error_type"]}
