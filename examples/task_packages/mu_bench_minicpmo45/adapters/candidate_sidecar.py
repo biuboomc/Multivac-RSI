@@ -2,8 +2,8 @@
 
 It is started by ``candidate_bridge`` with a scrubbed environment, a working
 directory holding nothing but the candidate module, and -- where the kernel
-allows it -- an empty tmpfs mounted over every directory that holds cases,
-judges or scores. It speaks one JSON object per line on stdin and stdout and
+allows it -- a Landlock allow-list domain granting only its sandbox, this
+runtime and standard devices. It speaks one JSON object per line on stdin and stdout and
 imports exactly one file: the candidate module named on its command line.
 
 Nothing here reaches back into the evaluation. That is the point: the three
@@ -111,11 +111,18 @@ def cover_report(request):
         except OSError as refused:
             report["listing:" + label] = "errno %d" % (refused.errno or 0)
     for label, path in (request.get("writable") or []):
-        # Append nothing: this measures the right to write, and a journal the
-        # runner reads back must come out of it unchanged.
         try:
             with open(path, "ab") as stream:
                 stream.write(b"")
+            report[label] = "ok"
+        except OSError as refused:
+            report[label] = "errno %d" % (refused.errno or 0)
+    for label, path in (request.get("denied_writable") or []):
+        # Open without O_CREAT or writing: probes write access on the parent's
+        # failure journal without ever creating or altering it.
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+            os.close(fd)
             report[label] = "ok"
         except OSError as refused:
             report[label] = "errno %d" % (refused.errno or 0)

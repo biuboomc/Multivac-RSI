@@ -69,9 +69,10 @@ def test_a_tightening_refuses_a_shape_it_cannot_honour(arguments, keywords, mess
 
 
 @pytest.mark.parametrize("key, value", [
-    ("deny_read_roots", ["/etc"]), ("prepare_roots", ["/tmp/x"]), ("home", "/tmp/home"),
-    ("scrub_environment", ["SECRET"]), ("proc_runtime_writes", True),
-    ("writable_devices", ["/dev/kmsg"]), ("network", "none"), ("path", "/usr/bin"),
+    ("deny_read_roots", ["/etc"]), ("deny_read_roots", []), ("prepare_roots", ["/tmp/x"]),
+    ("home", "/tmp/home"), ("scrub_environment", ["SECRET"]), ("proc_runtime_writes", True),
+    ("proc_runtime_writes", False), ("writable_devices", ["/dev/kmsg"]),
+    ("network", "none"), ("network", ""), ("path", "/usr/bin"),
 ])
 def test_a_worker_policy_key_beside_an_allow_list_is_refused(tmp_path, key, value):
     _, sandbox = tree(tmp_path)
@@ -307,3 +308,23 @@ def test_a_child_in_the_tightened_domain_reads_its_sandbox_and_nothing_else(tmp_
     assert answer["own"][0] == "ok", answer
     assert answer["write"][0] == "ok", answer
     assert answer["devnull"][0] == "ok", answer
+
+
+@pytest.mark.parametrize("abi, expect_truncate", [(1, False), (2, False), (3, True), (4, True)])
+def test_writable_devices_grant_truncate_only_when_abi_supports_it(monkeypatch, tmp_path, abi, expect_truncate):
+    outside, sandbox = tree(tmp_path)
+    recorded_allow = []
+    install(monkeypatch, recorded_allow, abi=abi)
+    process_boundary.apply_boundary({"allow_read_roots": [], "writable_roots": [str(sandbox)]})
+    allow_rules = rules_of(recorded_allow)
+    for device in process_boundary.TIGHTENED_DEVICES_RW:
+        assert bool(allow_rules[device] & (1 << 14)) is expect_truncate, (abi, device, allow_rules[device])
+    assert not (allow_rules["/dev/urandom"] & (1 << 14))
+
+    recorded_worker = []
+    install(monkeypatch, recorded_worker, abi=abi)
+    process_boundary.apply_boundary({"deny_read_roots": [str(outside)],
+                                     "writable_roots": [str(sandbox)],
+                                     "writable_devices": ["/dev/null"]})
+    worker_rules = rules_of(recorded_worker)
+    assert bool(worker_rules["/dev/null"] & (1 << 14)) is expect_truncate, (abi, worker_rules["/dev/null"])

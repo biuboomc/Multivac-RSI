@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import ast
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -285,6 +286,10 @@ def cover_probes_from_env(environ):
 #: ``unshare``) that this deployment cannot grant an evaluation worker, and a
 #: record that says only "covered" could not tell the two apart.
 COVER_MECHANISM = "landlock"
+PERMISSION_DENIED_ERRORS = frozenset({
+    "errno %d" % errno.EACCES,
+    "errno %d" % errno.EPERM,
+})
 
 
 def _launcher():
@@ -362,7 +367,7 @@ def cover_available():
 
 
 def close_own_environment():
-    """Make this process undumpable, and measure that it worked.
+    """Make this process undumpable, and measure that it stayed undumpable.
 
     ``/proc/<pid>/environ`` of the process that launches the side process
     holds the addresses and key-file paths of the services around it, and no
@@ -377,21 +382,17 @@ def close_own_environment():
     is reset on exec, so a service started afterwards is unaffected -- the
     switch protects this process's own ``/proc`` entry and nothing else.
 
-    No privilege is needed and the switch is reversible, so the result is
-    measured rather than assumed: if this process can no longer read its own
-    ``/proc/self/environ`` the switch is put back and the caller is told.
+    Once set to 0, dumpable is never toggled back to 1 (doing so is
+    process-wide and racy across concurrent threads); failure to set or
+    verify ``PR_GET_DUMPABLE == 0`` fails closed.
     """
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
         return {"closed": False, "pid": None,
                 "reason": "prctl(PR_SET_DUMPABLE) failed, errno=%d" % ctypes.get_errno()}
-    try:
-        Path("/proc/self/environ").read_bytes()
-    except OSError as refused:
-        libc.prctl(4, 1, 0, 0, 0)
+    if libc.prctl(3, 0, 0, 0, 0) != 0:  # PR_GET_DUMPABLE
         return {"closed": False, "pid": None,
-                "reason": ("this process could no longer read its own /proc/self/environ "
-                           "(errno %d), so the switch was put back" % (refused.errno or 0))}
+                "reason": "prctl(PR_GET_DUMPABLE) did not confirm dumpable=0"}
     return {"closed": True, "pid": os.getpid(), "reason": ""}
 
 
@@ -420,18 +421,13 @@ class Bridge:
         self.call_timeout_s = float(call_timeout_s)
         self.module_sha256 = digest(self.module_path)
         self.deny_listing = bool(deny_listing)
-        #: The journal the side process appends its own failures to. It is in
-        #: the candidate's tree and not in the sandbox, so an allow list that
-        #: named only the sandbox would turn every candidate failure into a
-        #: silence -- a whole run of them would read as no failures at all,
-        #: which is a score rather than a refusal. Named here, and measured
-        #: from inside like everything else.
+        #: The journal the trusted parent appends candidate failures to
+        #: (``record_failure``). The side process must NOT be able to write or
+        #: tamper with it or its parent directory, so ``writable_roots`` stays
+        #: strictly ``[self.sandbox]`` and ``write:journal`` is probed as a
+        #: must-be-denied target.
         self.failure_journal = None if failure_journal is None else Path(failure_journal).resolve()
         self.writable_roots = [self.sandbox]
-        if self.failure_journal is not None:
-            parent = self.failure_journal.parent
-            if parent != self.sandbox and self.sandbox not in parent.parents:
-                self.writable_roots.append(parent)
         #: One existing file per denied root, so the side process can measure
         #: the cover on something real. A root with nothing to read cannot be
         #: measured, and an unmeasurable cover is refused rather than assumed.
@@ -470,16 +466,19 @@ class Bridge:
     def _probe_request(self):
         """What the side process is asked to measure about its own cover.
 
-        Both halves. The reads that must be refused, and the writes that must
-        work: an allow list that is too tight is as wrong as one that is too
-        loose, and a side process that cannot record a failure fails quietly.
+        Both halves. The reads and parent-journal writes that must be refused,
+        and the sandbox writes that must work: an allow list that is too tight
+        inside the sandbox is wrong, and one that lets the sidecar write the
+        parent's failure journal is a hole.
         """
         writable = [["write:sandbox", str(self.sandbox / "cover-probe.tmp")]]
+        denied_writable = []
         if self.failure_journal is not None:
-            writable.append(["write:journal", str(self.failure_journal)])
+            denied_writable.append(["write:journal", str(self.failure_journal)])
         return {"files": [[label, path] for label, _, path in self.cover_probes if path],
                 "listings": [[label, root] for label, root, _ in self.cover_probes],
                 "writable": writable,
+                "denied_writable": denied_writable,
                 "parent_environ": self.parent_environ}
 
     def _argv(self, covered):
@@ -510,6 +509,9 @@ class Bridge:
         self.sandbox.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(self.sidecar, self.sandbox / self.sidecar.name)
         shutil.copyfile(self.module_path, self.sandbox / self.module_path.name)
+        if self.failure_journal is not None and not self.failure_journal.exists():
+            self.failure_journal.parent.mkdir(parents=True, exist_ok=True)
+            self.failure_journal.open("a", encoding="utf-8").close()
         if self.parent_environ is None:
             self.environ_closure = close_own_environment()
             self.parent_environ = self.environ_closure["pid"]
@@ -537,10 +539,13 @@ class Bridge:
                  if not self.cover.get("available") else
                  "the cover this evaluation asked for was refused: %s")
                 % (self.cover.get("refusal") or "no reason given"))
-        if self.require_cover and not any(path for _, _, path in self.cover_probes):
+        if self.require_cover and (
+                not self.cover_probes
+                or any(path is None for _, _, path in self.cover_probes)
+                or bool(set(self.denied_roots) - {root for _, root, _ in self.cover_probes})):
             raise CandidateProtocolError(
-                "the cover cannot be measured: the runner found no existing file under the "
-                "denied roots to read from inside it, and a cover nobody measured is not "
+                "the cover cannot be measured: the runner found no existing file under every "
+                "denied root to read from inside it, and a cover nobody measured is not "
                 "one this evaluation will claim; declare require_side_process_cover false "
                 "to measure anyway")
         try:
@@ -562,13 +567,19 @@ class Bridge:
             expected += ["listing:" + label for label, _, _ in self.cover_probes]
         if self.parent_environ:
             expected.append("parent_environ")
-        must_work = ["write:sandbox"] + (["write:journal"] if self.failure_journal else [])
+        if self.failure_journal is not None:
+            expected.append("write:journal")
+        must_work = ["write:sandbox"]
         unmeasured = [name for name in expected + must_work if name not in self.cover_measured]
         self.cover_reachable = sorted(name for name in expected
                                       if self.cover_measured.get(name) == "ok")
-        #: The other half: what the side process must be able to do and could
-        #: not. An allow list too tight to record a failure is a defect of
-        #: ours, not a cover, so it is refused with its own sentence.
+        non_permission = sorted(
+            name for name in expected
+            if name in self.cover_measured
+            and self.cover_measured.get(name) != "ok"
+            and self.cover_measured.get(name) not in PERMISSION_DENIED_ERRORS)
+        #: The other half: what the side process must be able to do inside its
+        #: sandbox and could not.
         self.cover_denied_to_itself = sorted(
             name for name in must_work if self.cover_measured.get(name) != "ok")
         # Written where a failed evaluation still carries it out of the lease:
@@ -584,6 +595,8 @@ class Bridge:
                      "deny_listing": self.deny_listing,
                      "parent_environ_closed": bool(self.parent_environ),
                      "measured": self.cover_measured, "reachable": self.cover_reachable,
+                     "cover_denied_to_itself": self.cover_denied_to_itself,
+                     "non_permission": non_permission,
                      "unmeasured": unmeasured}, sort_keys=True), encoding="utf-8")
             except OSError:
                 pass
@@ -598,11 +611,16 @@ class Bridge:
                 "the side process reached what the cover had to deny (%s), so the "
                 "isolation this evaluation would claim is not there"
                 % ", ".join(self.cover_reachable[:4]))
+        if non_permission:
+            raise CandidateProtocolError(
+                "the cover probe did not observe a permission refusal on %s (%s), "
+                "so the isolation this evaluation would claim is not proven"
+                % (", ".join(non_permission[:4]),
+                   ", ".join("%s=%s" % (name, self.cover_measured[name]) for name in non_permission[:4])))
         if self.cover_denied_to_itself:
             raise CandidateProtocolError(
                 "the cover also denied the side process what it must be able to write "
-                "(%s): the candidate's own failures would go unrecorded, which would "
-                "read as no failures rather than as this defect"
+                "in its sandbox (%s)"
                 % ", ".join(self.cover_denied_to_itself))
 
     def _launch(self, masked):
@@ -615,8 +633,8 @@ class Bridge:
             self._argv(masked), cwd=str(self.sandbox), env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
             close_fds=CLOSE_INHERITED_FDS,
-            # Its own process group: ``unshare --fork`` means there is a child
-            # behind the process we hold, and a timeout has to end both. No
+            # Its own process group: a timeout ends the side process and any
+            # child it may have started. No
             # ``preexec_fn``: it is documented as unsafe in a process that has
             # threads, one of these is started per episode, and the episode
             # runner takes a ``workers`` option. The side process applies the

@@ -211,7 +211,7 @@ def apply_boundary(policy: dict, *, identity: tuple[int, int] | None = None) -> 
     # refused here rather than after half of it has happened.
     allow_mode = "allow_read_roots" in policy
     if allow_mode:
-        named = [key for key in WORKER_ONLY_KEYS if policy.get(key)]
+        named = [key for key in WORKER_ONLY_KEYS if key in policy]
         if named:
             raise ProcessBoundaryError(
                 "an allow list cannot be combined with a worker policy key: " + ", ".join(named))
@@ -325,11 +325,12 @@ def apply_boundary(policy: dict, *, identity: tuple[int, int] | None = None) -> 
         else:
             allow(path, read)
     try:
+        device_rw = read | (1 << 1) | ((1 << 14) if abi >= 3 else 0)
         if allow_mode:
             for root in list(allowed) + runtime_read_roots():
                 allow(root, read)
             for value in TIGHTENED_DEVICES_RW:
-                allow(Path(value), read | (1 << 1))
+                allow(Path(value), device_rw)
             for value in TIGHTENED_DEVICES_RO:
                 allow(Path(value), read)
         else:
@@ -344,7 +345,7 @@ def apply_boundary(policy: dict, *, identity: tuple[int, int] | None = None) -> 
         for value in policy.get("writable_devices", []):
             device = Path(value)
             if device.exists():
-                allow(device, read | (1 << 1))
+                allow(device, device_rw)
         if libc.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
             raise ProcessBoundaryError("cannot set no-new-privileges")
         if identity is not None:

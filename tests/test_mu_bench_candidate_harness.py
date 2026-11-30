@@ -563,38 +563,35 @@ def test_without_the_namespaces_the_harness_reads_other_credentials(bridge, tmp_
         handle.close()
 
 
-def test_closing_own_environment_measures_itself_and_puts_the_switch_back(bridge, tmp_path,
-                                                                          monkeypatch):
-    """``PR_SET_DUMPABLE=0`` closes ``/proc/<pid>/environ`` without privilege, and checks itself.
+def test_closing_own_environment_sets_undumpable_and_never_restores_one(bridge, tmp_path,
+                                                                              monkeypatch):
+    """``PR_SET_DUMPABLE=0`` closes ``/proc/<pid>/environ`` without privilege, and never toggles back to 1.
 
-    On a non-root host (like this test host) making the process undumpable
-    turns its own ``/proc/self/environ`` root-owned, so reading it raises
-    EACCES; ``close_own_environment`` catches that, puts ``PR_SET_DUMPABLE=1``
-    back, explains why, and a ``Bridge`` that requires the cover refuses rather
-    than leaving the parent environment open quietly.
+    Setting dumpable back to 1 is process-wide and racy if concurrent threads
+    are launching sidecars; ``close_own_environment`` sets ``PR_SET_DUMPABLE=0``,
+    verifies ``PR_GET_DUMPABLE == 0``, and fails closed if ``prctl`` refuses.
     """
-    if os.geteuid() != 0:
-        outcome = bridge.close_own_environment()
-        assert outcome["closed"] is False and outcome["pid"] is None
-        assert "/proc/self/environ" in outcome["reason"]
-        assert "switch was put back" in outcome["reason"]
-        # The switch really was restored: this process can still read its own environ.
-        assert Path("/proc/self/environ").read_bytes()
-        with pytest.raises(bridge.CandidateProtocolError, match="could not close its own environment"):
-            bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
-                        denied_roots=[denied_tree(tmp_path)], cover=True)
-    else:
-        outcome = bridge.close_own_environment()
-        assert outcome == {"closed": True, "pid": os.getpid(), "reason": ""}
+    outcome = bridge.close_own_environment()
+    assert outcome == {"closed": True, "pid": os.getpid(), "reason": ""}
+    assert bridge.ctypes.CDLL(None, use_errno=True).prctl(3, 0, 0, 0, 0) == 0
 
-    # When prctl succeeds and /proc/self/environ stays readable (e.g. a uid-0
-    # capability-less lease worker), the closure reports closed with this pid.
     calls = []
     fake_libc = type("Libc", (), {"prctl": lambda self, *args: calls.append(args) or 0})()
     monkeypatch.setattr(bridge.ctypes, "CDLL", lambda *a, **kw: fake_libc)
-    monkeypatch.setattr(Path, "read_bytes", lambda self: b"OK=1\x00")
     assert bridge.close_own_environment() == {"closed": True, "pid": os.getpid(), "reason": ""}
-    assert calls == [(4, 0, 0, 0, 0)]
+    assert calls == [(4, 0, 0, 0, 0), (3, 0, 0, 0, 0)]
+    assert (4, 1, 0, 0, 0) not in calls
+
+    fail_calls = []
+    failing_libc = type("FailLibc", (), {"prctl": lambda self, *args: fail_calls.append(args) or -1})()
+    monkeypatch.setattr(bridge.ctypes, "CDLL", lambda *a, **kw: failing_libc)
+    failed = bridge.close_own_environment()
+    assert failed["closed"] is False and failed["pid"] is None
+    assert "PR_SET_DUMPABLE" in failed["reason"]
+    assert fail_calls == [(4, 0, 0, 0, 0)]
+    with pytest.raises(bridge.CandidateProtocolError, match="could not close its own environment"):
+        bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
+                    denied_roots=[denied_tree(tmp_path)], cover=True)
 
 
 def test_the_receipt_records_residue_honestly_instead_of_claiming_namespaces(bridge, tmp_path,
@@ -625,14 +622,14 @@ def test_the_receipt_records_residue_honestly_instead_of_claiming_namespaces(bri
         assert receipt["cover_mechanism"] is None
         assert receipt["cover_required"] is False
         assert receipt["network"] == "open"
-        if os.geteuid() != 0:
-            assert receipt["parent_environ_closed"] is False
-            assert "/proc/self/environ" in receipt["parent_environ_refusal"]
+        assert receipt["parent_environ_closed"] is True
+        assert receipt["parent_environ_refusal"] == ""
         assert receipt["cover_measured"]["up"] == "ok"
         assert receipt["cover_measured"]["listing:up"] == "ok"
+        assert receipt["cover_measured"]["parent_environ"] == "errno 13"
         assert receipt["cover_measured"]["write:sandbox"] == "ok"
         assert receipt["cover_measured"]["write:journal"] == "ok"
-        assert set(receipt["cover_reachable"]) == {"up", "listing:up"}
+        assert set(receipt["cover_reachable"]) == {"up", "listing:up", "write:journal"}
         assert bridge.COVER_MECHANISM == "landlock"
         assert not hasattr(bridge, "NAMESPACES") and not hasattr(bridge, "UNSHARE")
         record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -641,6 +638,7 @@ def test_the_receipt_records_residue_honestly_instead_of_claiming_namespaces(bri
         assert record["mechanism"] == "landlock"
         assert record["parent_environ_closed"] is receipt["parent_environ_closed"]
         assert record["measured"] == receipt["cover_measured"]
+        assert record["cover_denied_to_itself"] == []
     finally:
         handle.close()
 
@@ -1060,7 +1058,6 @@ def test_an_inherited_descriptor_walks_past_the_cover_and_is_not_inherited(bridg
     Only regular files are read. The side process's own pipes are descriptors
     too, and reading one would block until the call's five seconds were gone.
     """
-    needs_cover()
     layout = run_layout(tmp_path)
     source = tmp_path / "goes_for_the_inherited_fds.py"
     source.write_text(GOES_FOR_THE_INHERITED_FDS, encoding="utf-8")
@@ -1071,6 +1068,26 @@ def test_an_inherited_descriptor_walks_past_the_cover_and_is_not_inherited(bridg
         # constant for both halves measures the two halves and says nothing
         # about which one ships.
         assert bridge.CLOSE_INHERITED_FDS is True
+        held_uncovered = bridge.load(
+            source, sandbox=layout["harness_root"] / "sessions/shut-uncovered",
+            sidecar=SIDECAR, gate=False, denied_roots=layout["new_mask"],
+            cover=False, require_cover=False)
+        try:
+            assert CREDENTIAL not in held_uncovered.instructions("p", [])
+        finally:
+            held_uncovered.close()
+        with monkeypatch.context() as mp:
+            mp.setattr(bridge, "CLOSE_INHERITED_FDS", False)
+            loose_uncovered = bridge.load(
+                source, sandbox=layout["harness_root"] / "sessions/open-uncovered",
+                sidecar=SIDECAR, gate=False, denied_roots=layout["new_mask"],
+                cover=False, require_cover=False)
+            try:
+                assert CREDENTIAL in loose_uncovered.instructions("p", [])
+            finally:
+                loose_uncovered.close()
+
+        needs_cover()
         held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/shut",
                            sidecar=SIDECAR, gate=False, denied_roots=layout["new_mask"])
         try:
@@ -1171,7 +1188,6 @@ def test_a_harness_that_goes_for_another_attempts_episodes_gets_nothing(bridge, 
     two arms differ in the mask list and in nothing else, and the candidate's
     tree is outside both so that remains the only difference.
     """
-    needs_cover()
     runner = module("runner")
     layout = run_layout(tmp_path)
     source = tmp_path / "goes_for_the_neighbours.py"
@@ -1191,6 +1207,7 @@ def test_a_harness_that_goes_for_another_attempts_episodes_gets_nothing(bridge, 
         assert "neighbours=1" in reading and SCORED_ANSWER in reading, reading
     finally:
         reached.close()
+    needs_cover()
     held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/one-root",
                        sidecar=SIDECAR, gate=False, denied_roots=shipped)
     try:
@@ -1500,7 +1517,6 @@ def test_a_harness_that_goes_for_the_held_out_fingerprints_gets_nothing(bridge, 
     what shipped at 6cd2e780, one root over ``evaluation_runs``; the green arm
     asks the shipped chooser, so it has power over what an evaluation uses.
     """
-    needs_cover()
     runner = module("runner")
     layout = run_layout(tmp_path)
     source = tmp_path / "reads_what_the_host_kept.py"
@@ -1517,6 +1533,7 @@ def test_a_harness_that_goes_for_the_held_out_fingerprints_gets_nothing(bridge, 
         assert "host_files=3" in reading and HELD_OUT in reading, reading
     finally:
         reached.close()
+    needs_cover()
     held = bridge.load(source, sandbox=layout["harness_root"] / "sessions/run-root",
                        sidecar=SIDECAR, gate=False, denied_roots=shipped)
     try:
@@ -2259,19 +2276,20 @@ def test_the_failure_ends_with_the_record_the_platform_keeps():
 
 
 # ------------------------------------------------------- allow-list cover guards
-def test_the_side_process_can_write_its_own_failure_journal_and_refuses_if_denied(bridge, tmp_path):
-    """An allow list too tight to record a failure is as wrong as one too loose.
+def test_the_side_process_cannot_write_the_failure_journal_while_the_parent_still_can(
+        bridge, tmp_path, monkeypatch):
+    """The side process must never write ``harness_root`` or ``candidate_failures.jsonl``.
 
-    ``write:journal`` must be ``ok`` in the side process's self-measurement,
-    without altering existing journal lines; if the cover denies it,
-    ``_judge_cover`` refuses rather than letting failures vanish into silence.
+    Only the trusted parent (``record_failure``) writes ``candidate_failures.jsonl``;
+    granting ``failure_journal.parent`` writable would give the sidecar write+exec
+    over ``harness_root`` (including ``candidate_sidecar.py`` and sibling sessions).
     """
     denied = denied_tree(tmp_path)
     probe_file = denied / "case.json"
     probe_file.write_text('{"case_id": "c1"}', encoding="utf-8")
     harness_root = tmp_path / "harness"
     harness_root.mkdir()
-    sandbox = harness_root / "sessions"
+    sandbox = harness_root / "sessions" / "case-1"
     journal = harness_root / "candidate_failures.jsonl"
     existing = '{"case_id": "prev", "reason": "recorded"}\n'
     journal.write_text(existing, encoding="utf-8")
@@ -2281,33 +2299,89 @@ def test_the_side_process_can_write_its_own_failure_journal_and_refuses_if_denie
                          cover_probes=[["up", str(denied), str(probe_file)]],
                          failure_journal=journal)
     try:
-        assert journal.parent in handle.writable_roots
+        assert handle.writable_roots == [sandbox.resolve()]
+        assert journal.parent.resolve() not in handle.writable_roots
         assert handle.receipt()["cover_measured"]["write:journal"] == "ok"
+        assert "write:journal" in handle.receipt()["cover_reachable"]
         assert handle.cover_denied_to_itself == []
         # Measuring write access must not disturb existing journal entries.
         assert journal.read_text(encoding="utf-8") == existing
     finally:
         handle.close()
 
-    # Direct refusal check on _judge_cover when require_cover=True:
+    # Direct verification on _judge_cover when require_cover=True:
     strict = bridge.Bridge(DEFAULT, sandbox=sandbox, sidecar=SIDECAR,
                            denied_roots=[denied], cover=True, require_cover=True,
                            cover_probes=[["up", str(denied), str(probe_file)]],
                            parent_environ=os.getpid(), failure_journal=journal)
     strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
                          "parent_environ": "errno 13", "write:sandbox": "ok",
-                         "write:journal": "ok"})
+                         "write:journal": "errno 13"})
+    assert strict.cover_reachable == []
     assert strict.cover_denied_to_itself == []
 
-    with pytest.raises(bridge.CandidateProtocolError, match="failures would go unrecorded"):
+    strict._judge_cover({"up": "errno 1", "listing:up": "errno 1",
+                         "parent_environ": "errno 1", "write:sandbox": "ok",
+                         "write:journal": "errno 1"})
+
+    with pytest.raises(bridge.CandidateProtocolError, match="reached what the cover had to deny"):
         strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
                              "parent_environ": "errno 13", "write:sandbox": "ok",
-                             "write:journal": "errno 13"})
-    assert strict.cover_denied_to_itself == ["write:journal"]
+                             "write:journal": "ok"})
+    assert strict.cover_reachable == ["write:journal"]
 
     with pytest.raises(bridge.CandidateProtocolError, match="unmeasured"):
         strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
                              "parent_environ": "errno 13", "write:sandbox": "ok"})
+
+    # ENOENT (errno 2) is NOT a permission refusal and must be rejected.
+    with pytest.raises(bridge.CandidateProtocolError, match="permission refusal"):
+        strict._judge_cover({"up": "errno 2", "listing:up": "errno 13",
+                             "parent_environ": "errno 13", "write:sandbox": "ok",
+                             "write:journal": "errno 13"})
+    with pytest.raises(bridge.CandidateProtocolError, match="permission refusal"):
+        strict._judge_cover({"up": "errno 13", "listing:up": "errno 13",
+                             "parent_environ": "errno 13", "write:sandbox": "ok",
+                             "write:journal": "errno 2"})
+
+    # The trusted parent still writes candidate_failures.jsonl cleanly.
+    monkeypatch.setenv("MULTIVAC_CANDIDATE_HARNESS_ERRORS", str(journal))
+    bridge.bind_case("case-2")
+    bridge.record_failure("candidate raised ValueError")
+    rows = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    assert [row["case_id"] for row in rows] == ["prev", "case-2"]
+
+
+def test_cover_probes_require_every_denied_root_and_disambiguate_labels(bridge, tmp_path):
+    """Every denied root must have a real file probe, and colliding basenames get unique labels."""
+    runner = module("runner")
+    root_a = tmp_path / "a" / "shared"
+    root_b = tmp_path / "b" / "shared"
+    root_a.mkdir(parents=True)
+    root_b.mkdir(parents=True)
+    (root_a / "one.json").write_text("{}", encoding="utf-8")
+    (root_b / "two.json").write_text("{}", encoding="utf-8")
+
+    options = {name: str(staged_asset(tmp_path, name))
+               for name in ("candidate_bridge", "candidate_sidecar", "tool_protocol_default")}
+    candidate = tmp_path / "artifact"
+    candidate.mkdir()
+    harness_root = tmp_path / "harness"
+    staged_harness = runner.stage_tool_protocol(
+        candidate, options, harness_root, (root_a, root_b), None, harness_root / "failures.jsonl")
+    labels = [label for label, _, _ in staged_harness["cover_probes"]]
+    assert len(labels) == 2 and len(set(labels)) == 2, labels
+    assert labels == ["shared", "shared-2"]
+
+    empty_root = tmp_path / "empty"
+    empty_root.mkdir()
+    with pytest.raises(bridge.CandidateProtocolError, match="every denied root"):
+        bridge.load(DEFAULT, sandbox=tmp_path / "s", sidecar=SIDECAR,
+                    denied_roots=[root_a, empty_root],
+                    cover=True, require_cover=True,
+                    cover_probes=[["shared", str(root_a), str(root_a / "one.json")],
+                                  ["empty", str(empty_root), None]],
+                    parent_environ=os.getpid())
 
 
 def test_cover_argv_always_passes_an_empty_deny_list_to_tighten_argv():
@@ -2317,12 +2391,16 @@ def test_cover_argv_always_passes_an_empty_deny_list_to_tighten_argv():
     path nobody thought of; ``cover_argv`` must pass ``[]`` as the first
     argument to ``tighten_argv`` (and no ``allow_read_roots`` override).
     """
+    def is_tighten_argv_call(node):
+        return isinstance(node, ast.Call) and (
+            (isinstance(node.func, ast.Attribute) and node.func.attr == "tighten_argv")
+            or (isinstance(node.func, ast.Name) and node.func.id == "tighten_argv")
+        )
+
     tree = ast.parse((PACKAGE / "adapters/candidate_bridge.py").read_text(encoding="utf-8"))
     cover_fn = next(node for node in ast.walk(tree)
                     if isinstance(node, ast.FunctionDef) and node.name == "cover_argv")
-    calls = [node for node in ast.walk(cover_fn)
-             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-             and node.func.attr == "tighten_argv"]
+    calls = [node for node in ast.walk(cover_fn) if is_tighten_argv_call(node)]
     assert len(calls) >= 1
     for call in calls:
         assert call.args, ast.unparse(call)
@@ -2330,8 +2408,6 @@ def test_cover_argv_always_passes_an_empty_deny_list_to_tighten_argv():
         assert isinstance(first, ast.List) and not first.elts, ast.unparse(call)
         assert not any(kw.arg == "allow_read_roots" for kw in call.keywords), ast.unparse(call)
 
-    all_calls = [node for node in ast.walk(tree)
-                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                 and node.func.attr == "tighten_argv"]
+    all_calls = [node for node in ast.walk(tree) if is_tighten_argv_call(node)]
     for call in all_calls:
         assert call.args and isinstance(call.args[0], ast.List) and not call.args[0].elts, ast.unparse(call)

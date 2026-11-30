@@ -480,6 +480,20 @@ def first_file_under(root, limit=4000):
     return None
 
 
+def _cover_probes(denied_roots):
+    probes, used = [], set()
+    for index, root in enumerate(denied_roots, start=1):
+        base = Path(root).name or ("root-%d" % index)
+        label, suffix = base, 2
+        while label in used:
+            label = "%s-%d" % (base, suffix)
+            suffix += 1
+        used.add(label)
+        found = first_file_under(root)
+        probes.append([label, str(root), None if found is None else str(found)])
+    return probes
+
+
 def stage_tool_protocol(candidate, options, root, denied_roots, override, errors):
     """Put exactly one tool protocol module where the episodes will load it.
 
@@ -534,9 +548,7 @@ def stage_tool_protocol(candidate, options, root, denied_roots, override, errors
             # One existing file under each denied root, named here where the
             # tree can still be read, so the side process can measure the
             # cover on something real instead of on the mechanism's word.
-            "cover_probes": [[Path(p).name, str(p),
-                              (lambda f: None if f is None else str(f))(first_file_under(p))]
-                             for p in denied_roots],
+            "cover_probes": _cover_probes(denied_roots),
             # The same predicate the side process will decide on, measured here
             # in the lease where it decides it. Not the Bridge's own value --
             # the Bridge is constructed inside the upstream run, out of this
@@ -657,8 +669,7 @@ def isolation_roots(run_dir, scratch, run_root):
 
     Every way of being handed a wrong root is still refused here rather than
     measured afterwards -- including a root that does not exist in this lease,
-    which would otherwise take the evaluation down inside ``MASK_SCRIPT``,
-    which is ``set -e``.
+    which would leave the cover measurement pointing at a non-directory.
     """
     run_dir, scratch = Path(run_dir).resolve(), Path(scratch).resolve()
     if run_root is None:
@@ -666,35 +677,32 @@ def isolation_roots(run_dir, scratch, run_root):
         for path, what in ((run_dir, "own run directory"), (scratch, "scratch tree")):
             if path == path.parent:
                 raise RuntimeError(
-                    "this evaluation's %s is the filesystem root; a mask over it "
+                    "this evaluation's %s is the filesystem root; a cover over it "
                     "would cover the interpreter the side process runs" % what)
             if not path.is_dir():
                 raise RuntimeError(
-                    "this evaluation's %s is not a directory in this lease, so the "
-                    "mask script would fail on it half-applied: %s"
+                    "this evaluation's %s is not a directory in this lease: %s"
                     % (what, path.name))
             covers.append(path)
-        # One of them inside the other is one root, not two: a nested pair
-        # would mount a tmpfs over a tmpfs, and MASK_SCRIPT is ``set -e``.
+        # One of them inside the other is one root, not two.
         outer = [p for p in covers if not any(q != p and q in p.parents for q in covers)]
         return tuple(outer)
     # A blank root is not the same answer as there being no run tree above this
     # evaluation. ``run_root_of`` says the second with ``None``; anything else
     # falsy got here from somewhere that does not know what it is saying, and
-    # ``Path("")`` is the working directory, which the mask would then cover.
+    # ``Path("")`` is the working directory, which the cover would then cover.
     if not str(run_root).strip():
         raise RuntimeError(
             "the run root given to this evaluation is blank; no run tree to cover "
-            "is said with None, and a blank root would mask the working directory")
+            "is said with None, and a blank root would cover the working directory")
     root = Path(run_root).resolve()
     if root == root.parent:
         raise RuntimeError(
-            "the run root given to this evaluation is the filesystem root; a mask "
+            "the run root given to this evaluation is the filesystem root; a cover "
             "over it would cover the interpreter the side process runs")
     if not root.is_dir():
         raise RuntimeError(
-            "the run root this evaluation was given is not a directory in this "
-            "lease, so the mask script would fail on it half-applied: " + root.name)
+            "the run root this evaluation was given is not a directory in this lease: " + root.name)
     for path, what in ((run_dir, "own run directory"), (scratch, "scratch tree")):
         if not (path == root or root in path.parents):
             raise RuntimeError(
@@ -754,15 +762,11 @@ def refuse_unmeasured(measured_roots, paths):
 
 
 def refuse_unreachable(tree, paths):
-    """Refuse when something the side process must reach is outside its own tree.
+    """Refuse when a harness path that must stay outside the denied run tree is not.
 
-    Under an allow list this is the half that can go wrong, and the four
-    paths are the whole list: the module, its sidecar, the sandbox it is
-    loaded from and the journal it appends its failures to. The allow list
-    names the candidate's own tree, so a path outside that tree is one the
-    side process cannot reach -- and the fourth is the one nobody would think
-    of, because a journal it cannot write turns a whole run of candidate
-    failures into no failures at all, which is a score rather than a refusal.
+    The four paths live in the candidate's own tree outside the denied run
+    roots: the module, its sidecar, the sandbox the side process writes, and
+    the failure journal written by the trusted parent process.
     """
     tree = Path(tree).resolve()
     for path in paths:
@@ -1102,8 +1106,8 @@ def evaluate(candidate, target, run_dir):
     recognized = run_root_of(run_dir)
     masked = isolation_roots(run_dir, scratch, recognized)
     harness_root = candidate_root(masked)
-    # In the candidate's own tree, not the run's: the side process writes it and
-    # the runner reads it back, so a cover over the run would silently empty it.
+    # In the candidate's own tree, outside the denied run roots: only the
+    # trusted parent writes it (record_failure) and the runner reads it back.
     harness = stage_tool_protocol(candidate, options, harness_root, masked,
                                   target.get("tool_protocol"),
                                   harness_root / "candidate_failures.jsonl")
