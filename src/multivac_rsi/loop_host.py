@@ -1,3 +1,4 @@
+from . import legacy_identifiers
 """The configured loop on a platform run's main path.
 
 ``run_config`` has carried a ``loop`` since e435b39d and ``multivac_rsi.loop_runner``
@@ -941,7 +942,7 @@ def load_loop_checkpoint(run_dir: Path | str) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, Mapping) or raw.get("schema_version") != CHECKPOINT_SCHEMA_VERSION:
+    if not isinstance(raw, Mapping) or legacy_identifiers.current(raw.get("schema_version")) != CHECKPOINT_SCHEMA_VERSION:
         raise ValueError("unsupported or malformed loop/checkpoint.json")
     return dict(raw)
 

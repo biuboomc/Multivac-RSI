@@ -175,10 +175,10 @@ class OuterHarnessWorkerConfig:
 
 def run_outer_worker(config_path: Path, *, worker_config: OuterHarnessWorkerConfig) -> int:
     """Validate inputs, run one DSH turn, validate and manifest the generated target harness."""
+    from multivac_rsi import legacy_identifiers
     from multivac_rsi.runner.engines import DshHarness
-
     config = mapping_value(json.loads(config_path.read_text(encoding="utf-8")), "worker config")
-    if config.get("schema_version") != worker_config.schema_version:
+    if legacy_identifiers.current(config.get("schema_version")) != worker_config.schema_version:
         raise BuilderFailure("worker config schema differs")
     outer_harness = absolute_path(config.get("outer_harness"), "outer_harness")
     inner_seed = absolute_path(config.get("inner_seed"), "inner_seed")

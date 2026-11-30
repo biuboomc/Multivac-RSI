@@ -72,6 +72,8 @@ def _parse_generic_placement(raw, label: str = "placement") -> dict:
     unknown = sorted(set(raw) - {PLACEMENT_TIMEOUT})
     if unknown:
         raise ValueError(label + " has unknown fields %s; known: %s" % (unknown, [PLACEMENT_TIMEOUT]))
+    if PLACEMENT_TIMEOUT not in raw:
+        return {}
     parse_placement_timeout(raw[PLACEMENT_TIMEOUT], label + "." + PLACEMENT_TIMEOUT)
     return {PLACEMENT_TIMEOUT: json.loads(json.dumps(raw[PLACEMENT_TIMEOUT]))}
 

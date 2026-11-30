@@ -96,7 +96,8 @@ def test_run_config_wires_the_plugin_device_and_splits():
     assert set(evaluation["layout"]) == {"robocasa", "robosuite", "assets", "checkpoint", "vlm_config"}
     named = {str(p).partition("=")[0].rsplit("/", 1)[0] for p in evaluation["layout"]["assets"]}
     assert named <= set(evaluation["pins"])
-    assert any("rjob-gpu-render" in item for item in config["plugins"]["compute"])
+    from multivac_rsi.compute.backends import available
+    assert "rjob-gpu-render" in available()
 
 
 def test_plugin_options_are_checked_before_any_device():
