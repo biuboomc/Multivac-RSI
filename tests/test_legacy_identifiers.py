@@ -50,6 +50,7 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     "multivac_rsi.idle_state.v1",
     # Configured/mixed loop lap checkpoint for --resume (loop_host), 2026-11-30.
     "multivac_rsi.loop_checkpoint.v1",
+    "multivac_rsi.driver_service_reload_pin.v1",
     # The provenance of a finalize performed after the run ended, and the one
     # file that points the finished run at it (post_hoc_finalize), 2026-11-27.
     # New since the rename for the same reason finish_request.v1 is: there is no
