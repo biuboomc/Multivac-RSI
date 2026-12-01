@@ -68,6 +68,7 @@ REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "layer.accept": "multivac_rsi.loop_operations.stack:accept",
     "prompt": "multivac_rsi.loop_operations.declared:prompt",
     "prompt_edit": "multivac_rsi.loop_operations.declared:prompt_edit",
+    "atomic": "multivac_rsi.loop_operations.declared:atomic",
     "script": "multivac_rsi.loop_operations.declared:script",
     "flashrsi.evolve": "multivac_rsi.loop_operations.flashrsi:evolve",
     "gepa.pareto_select": "multivac_rsi.loop_operations.gepa:pareto_select",

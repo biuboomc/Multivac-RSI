@@ -31,13 +31,14 @@ from __future__ import annotations
 import json
 import shlex
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Mapping
 
 from multivac_rsi.compute.lease import LeaseSpec, LeaseState, Role
-from multivac_rsi.op_definitions import SCRIPT_MAX_CPU
+from multivac_rsi.op_definitions import MAX_TOKENS_CAP, SCRIPT_MAX_CPU
 
 JOB = "/job"
 #: How much a script's outputs file may hold.
@@ -61,39 +62,115 @@ class ScriptSession:
     """One lease, held for the phases of one call, released on exit whatever happened."""
 
     def __init__(self, owner: "ScriptLeases", ref: str, definition: Mapping[str, Any], *,
-                 round_: Any, step: Any):
+                 round_: Any, step: Any, model: Any = None,
+                 bridge_root_parent: Path | str | None = None):
         self.owner, self.ref, self.definition = owner, ref, definition
         self.round, self.step = round_, step
+        self.model = model
+        self.bridge_root_parent = bridge_root_parent
+        self.model_bridge: Any = None
+        self.model_transport: str = "none"
+        self._consumer_bridge_root: str | None = None
         self.lease: str | None = None
         self.puts: list[dict[str, str]] = []
         self.exit_codes: list[int] = []
         self.phase = 0
         self.ok = False
         self.error: str | None = None
+        self._closed = False
         self._scratch = Path(tempfile.mkdtemp(prefix="script-", dir=owner.scratch_root()))
+
+    def _resolve_bridge_mount(self) -> tuple[Path, str | None] | None:
+        if self.bridge_root_parent is not None:
+            parent = Path(self.bridge_root_parent)
+            if parent.is_absolute() and not parent.is_symlink() and parent.is_dir():
+                return parent, None
+        host_getter = getattr(self.owner.compute, "host_mount_path", None)
+        if callable(host_getter):
+            try:
+                host_path = Path(host_getter(self.lease))
+            except Exception:  # noqa: BLE001 - lease has no host-visible shared mount
+                host_path = None
+            if host_path is not None and host_path.is_absolute() and not host_path.is_symlink() and host_path.is_dir():
+                consumer_path: str | None = None
+                agent_getter = getattr(self.owner.compute, "agent_mount_path", None)
+                if callable(agent_getter):
+                    try:
+                        candidate = agent_getter(self.lease)
+                        if isinstance(candidate, str) and candidate:
+                            consumer_path = candidate
+                    except Exception:  # noqa: BLE001
+                        consumer_path = None
+                return host_path, consumer_path
+        policy = self.owner.policy
+        for mount in (getattr(policy, "rw_mounts", ()) or () if policy is not None else ()):
+            src = getattr(mount, "src", None)
+            dst = getattr(mount, "dst", None)
+            if src:
+                parent = Path(src)
+                if parent.is_absolute() and not parent.is_symlink() and parent.is_dir():
+                    return parent, (str(dst) if dst else None)
+        return None
 
     # ------------------------------------------------------------ lifecycle
     def __enter__(self) -> "ScriptSession":
         definition = self.definition
+        kind = str(definition.get("kind") or "script")
         spec = LeaseSpec(role=Role.ENV, image=self.owner.image, gpu=0,
                          cpu=float(definition["cpu"]), mem_gb=int(definition["mem_gb"]), disk_gb=5,
                          timeout_s=READY_TIMEOUT_S + 2 * int(definition["timeout_s"]) + 300
                          + int(definition.get("max_evaluations") or 0) * self.owner.evaluation_allowance_s,
-                         label="script:" + str(definition["name"]))
+                         label=f"{kind}:" + str(definition["name"]))
         self.spec = spec
         self.lease = self.owner.compute.request(spec)
-        state = self.owner.compute.wait(self.lease, "READY", READY_TIMEOUT_S)
-        if getattr(state, "terminal", False) or state not in (LeaseState.READY, LeaseState.RUNNING):
-            raise ScriptLeaseError(f"the script's lease {self.lease} ended before it was usable ({state})")
+        try:
+            state = self.owner.compute.wait(self.lease, "READY", READY_TIMEOUT_S)
+            if getattr(state, "terminal", False) or state not in (LeaseState.READY, LeaseState.RUNNING):
+                raise ScriptLeaseError(f"the script's lease {self.lease} ended before it was usable ({state})")
+            if kind == "atomic" and "model" in (definition.get("capabilities") or ()):
+                if not self.model or not hasattr(self.model, "complete"):
+                    raise ScriptLeaseError(f"{self.ref} requires a configured model handle")
+                mount = self._resolve_bridge_mount()
+                if mount is not None:
+                    from multivac_rsi.model_file_bridge import BRIDGE_LIMIT_DEFAULTS, SharedFileModelBridge
+                    host_parent, consumer_parent = mount
+                    bridge = SharedFileModelBridge(
+                        self.model,
+                        root_parent=host_parent,
+                        max_calls=int(definition.get("max_model_calls") or 0),
+                        **BRIDGE_LIMIT_DEFAULTS,
+                    ).start()
+                    self.model_bridge = bridge
+                    self.model_transport = "shared_file"
+                    self._consumer_bridge_root = (
+                        str(bridge.root)
+                        if consumer_parent is None
+                        else str(consumer_parent).rstrip("/") + "/" + bridge.root.name
+                    )
+                else:
+                    self.model_transport = "phase_return"
+        except BaseException:
+            self.__exit__(*sys.exc_info())
+            raise
         return self
 
     def __exit__(self, kind, value, _traceback) -> None:
+        if self._closed:
+            return
+        self._closed = True
         receipt = None
-        if self.lease is not None:
-            try:
-                receipt = self.owner.compute.release(self.lease)
-            except Exception as error:  # noqa: BLE001 - recorded; the call's own outcome stands
-                self.error = (self.error or "") + f" (release failed: {type(error).__name__})"
+        try:
+            if self.model_bridge is not None:
+                try:
+                    self.model_bridge.close()
+                except Exception as error:  # noqa: BLE001 - recorded; lease still releases
+                    self.error = (self.error or "") + f" (bridge close failed: {type(error).__name__})"
+        finally:
+            if self.lease is not None:
+                try:
+                    receipt = self.owner.compute.release(self.lease)
+                except Exception as error:  # noqa: BLE001 - recorded; the call's own outcome stands
+                    self.error = (self.error or "") + f" (release failed: {type(error).__name__})"
         if value is not None and self.error is None:
             self.error = str(value)[:300]
         self.owner.record(self, receipt)
@@ -105,37 +182,85 @@ class ScriptSession:
         self.owner.compute.put(self.lease, ref, destination)
         self.puts.append({"to": destination, "sha256": ref.sha256})
 
-    def stage(self, part: Path) -> None:
-        """The code and a copy of the candidate part; nothing else is ever put."""
+    def stage(self, part: Path | None) -> None:
+        """The code, a copy of the candidate part, and (for atomic) read-only handles."""
         code = self._scratch / "code"
         code.mkdir()
         for name, body in self.definition["files"].items():
             (code / name).write_text(body, encoding="utf-8")
         self._put(code, f"{JOB}/code")
         copy = self._scratch / "part"
-        if part.is_dir():
+        if part is None:
+            copy.mkdir()
+        elif part.is_dir():
             shutil.copytree(part, copy, symlinks=False)
         else:
             copy.mkdir()
             shutil.copyfile(part, copy / part.name)
         self._put(copy, f"{JOB}/part")
+        if self.definition.get("kind") == "atomic":
+            from multivac_rsi.model_file_bridge import SANDBOX_HANDLES_SOURCE
+            handles = self._scratch / "handles"
+            handles.mkdir()
+            (handles / "multivac_handles.py").write_text(SANDBOX_HANDLES_SOURCE, encoding="utf-8")
+            if self.model_bridge is not None:
+                (handles / "model_bridge.json").write_text(
+                    json.dumps(
+                        {
+                            "root": self._consumer_bridge_root,
+                            "token": self.model_bridge.token,
+                            "max_calls": self.model_bridge.max_calls,
+                            "max_tokens_cap": self.model_bridge.max_tokens_cap,
+                        },
+                        sort_keys=True,
+                    ),
+                    encoding="utf-8",
+                )
+            self._put(handles, f"{JOB}/handles")
 
     def run(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """One phase: write the inputs, run the entry, read back its outputs JSON."""
         self.phase += 1
         n = self.phase
+        payload = dict(inputs)
+        if self.definition.get("kind") == "atomic" and "model" in (self.definition.get("capabilities") or ()):
+            handles_payload = dict(payload.get("handles") or {})
+            if self.model_transport == "shared_file" and self.model_bridge is not None:
+                handles_payload["model"] = {
+                    "transport": "shared_file",
+                    "max_calls": self.model_bridge.max_calls,
+                    "max_tokens_cap": self.model_bridge.max_tokens_cap,
+                    "config_path": f"{JOB}/handles/model_bridge.json",
+                }
+            else:
+                handles_payload["model"] = {
+                    "transport": "phase_return",
+                    "max_calls": int(self.definition.get("max_model_calls") or 0),
+                    "max_tokens_cap": MAX_TOKENS_CAP,
+                }
+            payload["handles"] = handles_payload
         local = self._scratch / f"inputs-{n}.json"
-        local.write_text(json.dumps(dict(inputs), ensure_ascii=False, sort_keys=True, default=str),
+        local.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str),
                          encoding="utf-8")
         self._put(local, f"{JOB}/inputs-{n}.json")
         entry = str(self.definition["entry"])
         runner = "python3" if entry.endswith(".py") else "sh"
         out = f"{JOB}/out/outputs-{n}.json"
-        command = " ".join([
-            f"chmod -R a-w {JOB}/part {JOB}/code 2>/dev/null;", f"mkdir -p {JOB}/out &&",
-            f"cd {JOB}/code &&", "exec", runner, shlex.quote(entry),
-            "--inputs", f"{JOB}/inputs-{n}.json", "--part", f"{JOB}/part", "--out", out,
-            *(shlex.quote(arg) for arg in self.definition.get("argv") or ())])
+        if self.definition.get("kind") == "atomic":
+            command = " ".join([
+                f"chmod -R a-w {JOB}/part {JOB}/code {JOB}/handles 2>/dev/null;",
+                f"mkdir -p {JOB}/out &&",
+                f"cd {JOB}/code &&",
+                f"PYTHONPATH={JOB}/handles${{PYTHONPATH:+:$PYTHONPATH}}",
+                "exec", runner, shlex.quote(entry),
+                "--inputs", f"{JOB}/inputs-{n}.json", "--part", f"{JOB}/part", "--out", out,
+                *(shlex.quote(arg) for arg in self.definition.get("argv") or ())])
+        else:
+            command = " ".join([
+                f"chmod -R a-w {JOB}/part {JOB}/code 2>/dev/null;", f"mkdir -p {JOB}/out &&",
+                f"cd {JOB}/code &&", "exec", runner, shlex.quote(entry),
+                "--inputs", f"{JOB}/inputs-{n}.json", "--part", f"{JOB}/part", "--out", out,
+                *(shlex.quote(arg) for arg in self.definition.get("argv") or ())])
         result = self.owner.compute.exec(self.lease, ["bash", "-c", command],
                                          int(self.definition["timeout_s"]))
         self.exit_codes.append(int(result.exit_code))
@@ -165,12 +290,14 @@ class ScriptLeases:
 
     def __init__(self, compute: Any, artifacts: Any, *, image: str, run_dir: Path | str,
                  journal: Any = None, policy: Any = None, max_cpu: float = SCRIPT_MAX_CPU,
-                 evaluation_allowance_s: int = EVALUATION_ALLOWANCE_S):
+                 evaluation_allowance_s: int = EVALUATION_ALLOWANCE_S,
+                 bridge_root_parent: Path | str | None = None):
         self.compute, self.artifacts, self.image = compute, artifacts, image
         self.evaluation_allowance_s = int(evaluation_allowance_s)
         self.run_dir = Path(run_dir)
         self.journal, self.policy = journal, policy
         self.max_cpu = min(float(max_cpu), float(SCRIPT_MAX_CPU))
+        self.bridge_root_parent = bridge_root_parent
 
     def scratch_root(self) -> Path:
         root = self.run_dir / "loop/script_scratch"
@@ -178,11 +305,14 @@ class ScriptLeases:
         return root
 
     def session(self, ref: str, definition: Mapping[str, Any], *, round_: Any = None,
-                step: Any = None) -> ScriptSession:
+                step: Any = None, model: Any = None,
+                bridge_root_parent: Path | str | None = None) -> ScriptSession:
         if float(definition["cpu"]) > self.max_cpu:
             raise ScriptLeaseError(f"{ref} asks for cpu {definition['cpu']}, and this run's script "
                                    f"leases take at most {self.max_cpu:g}")
-        return ScriptSession(self, ref, definition, round_=round_, step=step)
+        parent = self.bridge_root_parent if bridge_root_parent is None else bridge_root_parent
+        return ScriptSession(self, ref, definition, round_=round_, step=step,
+                             model=model, bridge_root_parent=parent)
 
     def _policy_view(self) -> dict[str, Any]:
         policy = self.policy

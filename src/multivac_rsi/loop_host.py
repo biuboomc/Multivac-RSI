@@ -1195,7 +1195,11 @@ def level_refusal(options: Mapping[str, Any], levels: Mapping[str, Any],
     if not isinstance(definition, Mapping):
         return None
     try:
-        wants = int(definition.get("max_evaluations") or 0) > 0
+        if definition.get("kind") == "atomic":
+            caps = set(definition.get("capabilities") or ())
+            wants = "probe_eval" in caps and int(definition.get("max_evaluations") or 0) > 0
+        else:
+            wants = int(definition.get("max_evaluations") or 0) > 0
     except (TypeError, ValueError):
         return None
     if not wants:
@@ -1212,6 +1216,53 @@ def level_refusal(options: Mapping[str, Any], levels: Mapping[str, Any],
     if billed is True or (billed is None and named == "gate"):
         return ("evaluate_level %r is billed; a script's evaluations are performed "
                 "only at an unbilled level" % named)
+    return None
+
+
+def atomic_part_refusal(declaration: Any, roots: Mapping[str, Any],
+                        options: Mapping[str, Any]) -> str | None:
+    """Pre-flight check that a mutable part exists and any explicit ``options.file`` is valid."""
+    from multivac_rsi.loop_operations.part_edit import (
+        PartEditRefused,
+        mutable_part,
+        part_path,
+        validate_relative_part_path,
+    )
+
+    opts = dict(options or {})
+    call = {"options": opts, "object_roots": dict(roots or {}), "declaration": declaration}
+    try:
+        part = mutable_part(declaration, flashrsi_role_wanted=opts.get("part_role") or None)
+    except PartEditRefused as error:
+        return str(error)
+    source = None
+    try:
+        source = part_path(call, declaration, part)
+    except PartEditRefused:
+        source = None
+    if "file" in opts and opts["file"] is not None:
+        source_is_dir = source.is_dir() if source is not None and source.exists() else True
+        try:
+            rel = validate_relative_part_path(opts["file"], source_is_dir=source_is_dir)
+        except PartEditRefused as error:
+            return str(error)
+        if source is not None and source.exists():
+            if not source.is_dir():
+                if rel != source.name:
+                    return (
+                        f"this part is the single file {source.name!r}, so options.file "
+                        f"{rel!r} names something it does not contain"
+                    )
+            else:
+                target = source / rel
+                source_res = source.resolve()
+                cur = source
+                for comp in rel.split("/"):
+                    cur = cur / comp
+                    if cur.is_symlink():
+                        return f"options.file {rel!r} traverses a symlink"
+                if not target.resolve().is_relative_to(source_res) or target.resolve() == source_res:
+                    return f"options.file {rel!r} escapes the mutable part"
     return None
 
 
@@ -1237,6 +1288,22 @@ def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None
             registered = registered_operation(plugin)
             if declaration is not None and registered in PART_FILE_OPERATIONS:
                 reasons.append(part_file_refusal(declaration, roots, options))
+            if registered == "atomic" and definitions is not None:
+                defn = definitions(options.get("definition"))
+                if isinstance(defn, Mapping) and defn.get("kind") == "atomic":
+                    caps = set(defn.get("capabilities") or ())
+                    if declaration is not None and ("workspace_edit" in caps or "probe_eval" in caps):
+                        reasons.append(atomic_part_refusal(declaration, roots, options))
+                    if "model" in caps:
+                        model_handle = services.get("model")
+                        if (
+                            isinstance(model_handle, NoModelConfigured)
+                            or not model_handle
+                            or not hasattr(model_handle, "complete")
+                        ):
+                            reasons.append(
+                                "this operation declares 'model' capability, and this run has no configured model"
+                            )
             reasons.append(level_refusal(options, levels, definitions))
             reasons.append(batch_size_refusal(options, levels))
             for reason in reasons:

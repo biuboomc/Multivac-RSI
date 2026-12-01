@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -58,9 +59,18 @@ from multivac_rsi.loop_operations.part_edit import (
     last_reply,
     require_text,
     stage_candidate,
+    stage_candidate_files,
     target_inside,
+    validate_relative_part_path,
 )
-from multivac_rsi.op_definitions import OpDefError, OpDefStore, check_output
+from multivac_rsi.op_definitions import (
+    ATOMIC_MAX_OUTPUT_BYTES_CAP,
+    ATOMIC_MAX_OUTPUT_FILES_CAP,
+    MAX_TOKENS_CAP,
+    OpDefError,
+    OpDefStore,
+    check_output,
+)
 
 #: Where the store is, inside the run directory an operation is called with.
 STORE = "loop/opdefs"
@@ -355,4 +365,465 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
             if key == "candidate" or key in definition["outputs"]}
 
 
-__all__ = ["DeclaredOpRefused", "prompt", "prompt_edit", "render", "script"]
+def _atomic_staged_base(call: Mapping[str, Any], source: Path) -> tuple[Path, str]:
+    """Where the part for an atomic op comes from: input candidate or part root."""
+    candidate = (call.get("inputs") or {}).get("candidate")
+    rel = candidate.get("path") if isinstance(candidate, Mapping) else candidate
+    if isinstance(rel, str) and rel.strip():
+        workspace = Path(call["workspace"]).resolve()
+        staged = (workspace / rel).resolve()
+        if staged != workspace and workspace not in staged.parents:
+            raise DeclaredOpRefused("the input candidate names a path outside the workspace", recoverable=True)
+        if staged.exists():
+            return staged, "candidate:" + rel
+    return source, "part"
+
+
+def _atomic_outputs(
+    ref: str,
+    definition: Mapping[str, Any],
+    value: Mapping[str, Any],
+    *,
+    capabilities: set[str],
+    max_evals: int,
+) -> dict[str, Any]:
+    declared = [name for name in definition["outputs"] if name != "candidate"]
+    allowed = set(declared) | {
+        "model_requests",
+        "evaluate_requests",
+        "candidate_files",
+        "candidate_deletes",
+        "candidate_text",
+    }
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        raise DeclaredOpRefused(
+            f"{ref}: the atomic script returned {', '.join(unknown)}, which its definition does not declare",
+            recoverable=True,
+        )
+    has_edit = "workspace_edit" in capabilities
+    has_model = "model" in capabilities
+    has_probe = "probe_eval" in capabilities and max_evals > 0
+    for key in ("candidate_files", "candidate_deletes", "candidate_text"):
+        if key in value and value[key] is not None and not has_edit:
+            raise DeclaredOpRefused(
+                f"{ref}: sandbox returned {key} without 'workspace_edit' capability",
+                recoverable=True,
+            )
+    if "model_requests" in value and value["model_requests"] is not None and not has_model:
+        raise DeclaredOpRefused(
+            f"{ref}: sandbox returned model_requests without 'model' capability",
+            recoverable=True,
+        )
+    if "evaluate_requests" in value and value["evaluate_requests"] is not None and not has_probe:
+        raise DeclaredOpRefused(
+            f"{ref}: sandbox returned evaluate_requests without 'probe_eval' / max_evaluations > 0",
+            recoverable=True,
+        )
+    return dict(value)
+
+
+def _extract_candidate_payload(
+    payload: Mapping[str, Any],
+    *,
+    source: Path | None,
+    options: Mapping[str, Any],
+    prefix: str,
+    files_key: str,
+    deletes_key: str,
+    text_key: str,
+) -> tuple[Any, Any]:
+    has_files = files_key in payload and payload[files_key] is not None
+    has_deletes = deletes_key in payload and payload[deletes_key] is not None
+    has_text = text_key in payload and payload[text_key] is not None
+    if has_text and (has_files or has_deletes):
+        raise DeclaredOpRefused(
+            f"{prefix}: cannot mix {text_key} with {files_key}/{deletes_key}",
+            recoverable=True,
+        )
+    if has_text:
+        text = payload[text_key]
+        if not isinstance(text, str):
+            raise DeclaredOpRefused(f"{prefix}: {text_key} must be a string", recoverable=True)
+        try:
+            text = require_text(text, f"{prefix} {text_key}")
+            if source is None:
+                raise DeclaredOpRefused(f"{prefix}: no mutable part to stage {text_key}", recoverable=True)
+            if source.is_dir():
+                named = str(options.get("file") or "").strip()
+                if not named:
+                    raise DeclaredOpRefused(
+                        f"{prefix}: {text_key} on a directory part requires options.file",
+                        recoverable=True,
+                    )
+                rel = validate_relative_part_path(named, source_is_dir=True)
+            else:
+                rel = source.name
+        except PartEditRefused as error:
+            raise DeclaredOpRefused(
+                str(error), recoverable=getattr(error, "lap_recoverable", True)
+            ) from None
+        return {rel: text}, ()
+    if not has_files and not has_deletes:
+        raise DeclaredOpRefused(
+            f"{prefix}: missing {files_key}/{deletes_key} or {text_key}",
+            recoverable=True,
+        )
+    files = payload.get(files_key)
+    deletes = payload.get(deletes_key)
+    if not files and not deletes:
+        raise DeclaredOpRefused(f"{prefix}: candidate edits cannot be empty", recoverable=True)
+    return files, deletes
+
+
+def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
+    """Run an arbitrary ``atomic`` definition in an isolated ``env`` lease with capability handles."""
+    from multivac_rsi.script_lease import ScriptLeaseError
+
+    ref, definition = _definition(call, "atomic")
+    options = call.get("options") or {}
+    capabilities = list(definition.get("capabilities") or ())
+    cap_set = set(capabilities)
+    has_model = "model" in cap_set
+    has_edit = "workspace_edit" in cap_set
+    has_probe = "probe_eval" in cap_set
+
+    leases = call.get("script_leases")
+    if leases is None or not hasattr(leases, "session"):
+        raise DeclaredOpRefused(
+            "an atomic operation runs in a compute lease, and this run has no script leases "
+            "(no compute, or no image); it is never run in the controller"
+        )
+
+    model = call.get("model")
+    if has_model and (not model or not hasattr(model, "complete")):
+        raise DeclaredOpRefused(
+            "an atomic operation with 'model' capability calls the run's model, and this run has none"
+        )
+
+    max_evals = int(definition.get("max_evaluations") or 0)
+    max_model_calls = int(definition.get("max_model_calls") or 0)
+    wants_evaluations = has_probe and max_evals > 0
+    level = _unbilled(call, options.get("evaluate_level")) if wants_evaluations else None
+    if wants_evaluations and not callable(call.get("evaluate")):
+        raise DeclaredOpRefused(
+            "an atomic operation with 'probe_eval' requires the run's evaluate handle"
+        )
+
+    part = None
+    base: Path | None = None
+    origin = "none"
+    if has_edit or has_probe:
+        try:
+            declaration = declaration_of(call)
+            wanted = str(options.get("part_role") or "").strip() or None
+            part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+            source = part_path(call, declaration, part)
+            named_file = str(options.get("file") or "").strip()
+            if named_file:
+                validate_relative_part_path(named_file, source_is_dir=source.is_dir())
+                if not source.is_dir() and named_file != source.name:
+                    raise PartEditRefused(
+                        f"this part is the single file {source.name!r}, so options.file "
+                        f"{named_file!r} names something it does not contain",
+                        recoverable=True,
+                    )
+            base, origin = _atomic_staged_base(call, source)
+        except PartEditRefused as error:
+            raise DeclaredOpRefused(
+                str(error), recoverable=getattr(error, "lap_recoverable", False)
+            ) from None
+    else:
+        try:
+            declaration = declaration_of(call)
+            wanted = str(options.get("part_role") or "").strip() or None
+            part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+            source = part_path(call, declaration, part)
+            base, origin = _atomic_staged_base(call, source)
+        except PartEditRefused:
+            part = None
+            base = None
+            origin = "none"
+
+    inputs = call.get("inputs") or {}
+    given: dict[str, Any] = {
+        "round": call.get("round"),
+        "metric": options.get("metric", ""),
+        "objective": options.get("objective", ""),
+        "inputs": {name: inputs.get(name) for name in definition["inputs"]},
+        "capabilities": capabilities,
+    }
+    max_phases = min(16, 1 + max_model_calls + max_evals)
+    eval_allowance = float(getattr(leases, "evaluation_allowance_s", 300) or 300)
+    deadline = time.monotonic() + float(definition["timeout_s"]) + max_evals * eval_allowance
+
+    model_calls_used = 0
+    evals_used = 0
+    eval_dropped = 0
+    staged_paths: list[str] = []
+    billed = False
+    transport = "none"
+    phases = 0
+    lease_id = None
+    bridge_calls = 0
+
+    try:
+        with leases.session(
+            ref,
+            definition,
+            round_=call.get("round"),
+            step=call.get("step"),
+            model=(model if has_model else None),
+        ) as session:
+            transport = session.model_transport if has_model else "none"
+            session.stage(base)
+            phase_inputs = dict(given)
+            while True:
+                if time.monotonic() > deadline:
+                    raise DeclaredOpRefused(
+                        f"{ref}: atomic operation exceeded wall-clock deadline",
+                        recoverable=True,
+                    )
+                if session.phase >= max_phases:
+                    raise DeclaredOpRefused(
+                        f"{ref}: atomic operation exceeded max phases ({max_phases})",
+                        recoverable=True,
+                    )
+                value = _atomic_outputs(
+                    ref,
+                    definition,
+                    session.run(phase_inputs),
+                    capabilities=cap_set,
+                    max_evals=max_evals,
+                )
+                has_mreq = "model_requests" in value and value["model_requests"] is not None
+                has_ereq = "evaluate_requests" in value and value["evaluate_requests"] is not None
+                if not has_mreq and not has_ereq:
+                    break
+                mreqs = value.pop("model_requests", None)
+                ereqs = value.pop("evaluate_requests", None)
+                if (mreqs is not None and not mreqs) and (ereqs is None or not ereqs):
+                    raise DeclaredOpRefused(
+                        f"{ref}: empty continuation requests",
+                        recoverable=True,
+                    )
+                if (ereqs is not None and not ereqs) and (mreqs is None or not mreqs):
+                    raise DeclaredOpRefused(
+                        f"{ref}: empty continuation requests",
+                        recoverable=True,
+                    )
+                next_inputs = dict(given)
+                if mreqs is not None:
+                    if not isinstance(mreqs, list) or not mreqs:
+                        raise DeclaredOpRefused(
+                            f"{ref}: model_requests must be a non-empty list",
+                            recoverable=True,
+                        )
+                    if session.model_bridge is not None:
+                        if not session.model_bridge.reserve_external_calls(len(mreqs)):
+                            rem = max(0, max_model_calls - session.model_bridge.calls_used)
+                            raise DeclaredOpRefused(
+                                f"{ref}: model_requests ({len(mreqs)}) exceeds remaining max_model_calls ({rem})",
+                                recoverable=True,
+                            )
+                    elif model_calls_used + len(mreqs) > max_model_calls:
+                        raise DeclaredOpRefused(
+                            f"{ref}: model_requests ({len(mreqs)}) exceeds remaining max_model_calls "
+                            f"({max(0, max_model_calls - model_calls_used)})",
+                            recoverable=True,
+                        )
+                    model_responses = []
+                    for req in mreqs:
+                        if not isinstance(req, Mapping) or (set(req) - {"prompt", "system", "max_tokens"}):
+                            raise DeclaredOpRefused(
+                                f"{ref}: invalid model_request item",
+                                recoverable=True,
+                            )
+                        prompt_text = req.get("prompt")
+                        sys_text = req.get("system")
+                        mt = req.get("max_tokens", 4096)
+                        if not isinstance(prompt_text, str):
+                            raise DeclaredOpRefused(
+                                f"{ref}: model_request prompt must be a string",
+                                recoverable=True,
+                            )
+                        if sys_text is not None and not isinstance(sys_text, str):
+                            raise DeclaredOpRefused(
+                                f"{ref}: model_request system must be a string or null",
+                                recoverable=True,
+                            )
+                        if type(mt) is not int or not (1 <= mt <= MAX_TOKENS_CAP):
+                            raise DeclaredOpRefused(
+                                f"{ref}: model_request max_tokens must be 1..{MAX_TOKENS_CAP}",
+                                recoverable=True,
+                            )
+                        if time.monotonic() > deadline:
+                            raise DeclaredOpRefused(
+                                f"{ref}: atomic operation exceeded wall-clock deadline",
+                                recoverable=True,
+                            )
+                        reply_text = model.complete(prompt_text, system=sys_text, max_tokens=mt)
+                        model_calls_used += 1
+                        model_responses.append({"text": "" if reply_text is None else str(reply_text)})
+                    next_inputs["model_responses"] = model_responses
+
+                if ereqs is not None:
+                    if not isinstance(ereqs, list) or not ereqs:
+                        raise DeclaredOpRefused(
+                            f"{ref}: evaluate_requests must be a non-empty list",
+                            recoverable=True,
+                        )
+                    remaining_evals = max_evals - evals_used
+                    if remaining_evals <= 0:
+                        raise DeclaredOpRefused(
+                            f"{ref}: evaluate_requests exceeded max_evaluations ({max_evals})",
+                            recoverable=True,
+                        )
+                    kept = ereqs[:remaining_evals]
+                    eval_dropped += max(0, len(ereqs) - remaining_evals)
+                    evaluations = []
+                    probe_max_files = (
+                        int(definition["max_output_files"]) if has_edit else ATOMIC_MAX_OUTPUT_FILES_CAP
+                    )
+                    probe_max_bytes = (
+                        int(definition["max_output_bytes"]) if has_edit else ATOMIC_MAX_OUTPUT_BYTES_CAP
+                    )
+                    for item in kept:
+                        if not isinstance(item, Mapping):
+                            raise DeclaredOpRefused(
+                                f"{ref}: evaluate_request must be an object",
+                                recoverable=True,
+                            )
+                        eval_num = evals_used + 1
+                        eval_name = "atomic-%s-r%d-e%d" % (
+                            definition["name"],
+                            int(call.get("round") or 0),
+                            eval_num,
+                        )
+                        req_files, req_deletes = _extract_candidate_payload(
+                            item,
+                            source=base,
+                            options=options,
+                            prefix=f"{ref} evaluate_request",
+                            files_key="files",
+                            deletes_key="deletes",
+                            text_key="text",
+                        )
+                        try:
+                            _staged_path, info = stage_candidate_files(
+                                call,
+                                base,
+                                files=req_files,
+                                deletes=req_deletes,
+                                name=eval_name,
+                                max_files=probe_max_files,
+                                max_bytes=probe_max_bytes,
+                            )
+                        except PartEditRefused as error:
+                            raise DeclaredOpRefused(
+                                f"{ref}: {error}",
+                                recoverable=getattr(error, "lap_recoverable", True),
+                            ) from None
+                        staged_paths.append(info["path"])
+                        out_eval = call["evaluate"](
+                            path=info["path"],
+                            level=level,
+                            changed_surface=part.role.value,
+                            rationale=f"atomic {definition['name']}: evaluation {eval_num}"
+                            + (f" ({str(item.get('note'))[:200]})" if item.get("note") else ""),
+                        )
+                        if out_eval.get("billed"):
+                            billed = True
+                        rows = list(out_eval.get("candidates") or ())
+                        evaluations.append(
+                            {
+                                "note": str(item.get("note") or "")[:200],
+                                **_projected(rows[0] if rows else {}),
+                            }
+                        )
+                        evals_used += 1
+                    next_inputs["evaluations"] = evaluations
+                phase_inputs = next_inputs
+
+            declared = [name for name in definition["outputs"] if name != "candidate"]
+            missing = [name for name in declared if name not in value]
+            if missing:
+                raise DeclaredOpRefused(
+                    f"{ref}: the atomic script returned no {', '.join(missing)}, which its definition declares",
+                    recoverable=True,
+                )
+            schema = definition.get("output_schema")
+            if schema:
+                try:
+                    check_output(definition, {key: value[key] for key in value if key in declared})
+                except OpDefError as error:
+                    raise DeclaredOpRefused(f"{ref}: {error}", recoverable=True) from None
+
+            phases = session.phase
+            lease_id = session.lease
+            bridge_calls = session.model_bridge.calls_used if session.model_bridge is not None else 0
+    except ScriptLeaseError as error:
+        raise DeclaredOpRefused(f"{ref}: {error}", recoverable=True) from None
+
+    out: dict[str, Any] = {
+        name: value[name] for name in definition["outputs"] if name != "candidate"
+    }
+    staged_files: list[str] = []
+    deleted_files: list[str] = []
+    if "candidate" in definition["outputs"]:
+        cand_files, cand_deletes = _extract_candidate_payload(
+            value,
+            source=base,
+            options=options,
+            prefix=ref,
+            files_key="candidate_files",
+            deletes_key="candidate_deletes",
+            text_key="candidate_text",
+        )
+        cand_name = "atomic-%s-r%d" % (definition["name"], int(call.get("round") or 0))
+        try:
+            _staged_path, info = stage_candidate_files(
+                call,
+                base,
+                files=cand_files,
+                deletes=cand_deletes,
+                name=cand_name,
+                max_files=int(definition["max_output_files"]),
+                max_bytes=int(definition["max_output_bytes"]),
+            )
+        except PartEditRefused as error:
+            raise DeclaredOpRefused(
+                f"{ref}: {error}", recoverable=getattr(error, "lap_recoverable", True)
+            ) from None
+        mark = info["digest"]
+        fresh = remember_staged(call, mark)
+        staged_files = list(info["staged_files"])
+        deleted_files = list(info["deleted_files"])
+        out["candidate"] = {
+            "path": info["path"],
+            "changed_surface": part.role.value,
+            "repeats_earlier": not fresh,
+            "digest": mark,
+        }
+
+    out["atomic_meta"] = {
+        "definition": ref,
+        "evidence_kind": "agent_atomic",
+        "capabilities": capabilities,
+        "transport": transport,
+        "from": origin,
+        "level": level,
+        "phases": phases,
+        "model_calls": bridge_calls if bridge_calls else model_calls_used,
+        "evaluations": evals_used,
+        "evaluate_requests_dropped": eval_dropped,
+        "evaluated_paths": staged_paths,
+        "staged_files": staged_files,
+        "deleted_files": deleted_files,
+        "lease_id": lease_id,
+        "billed": billed,
+    }
+    return out
+
+
+__all__ = ["DeclaredOpRefused", "atomic", "prompt", "prompt_edit", "render", "script"]

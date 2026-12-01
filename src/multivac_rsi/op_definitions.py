@@ -73,7 +73,7 @@ from multivac_rsi import legacy_identifiers
 OPDEF_SCHEMA = "multivac_rsi.opdef.v1"
 
 #: The kinds of definition there are interpreters for.
-KINDS: tuple[str, ...] = ("prompt", "prompt_edit", "script")
+KINDS: tuple[str, ...] = ("atomic", "prompt", "prompt_edit", "script")
 
 #: The interpreter plugins, by the name a structure selects them with.
 INTERPRETERS: tuple[str, ...] = KINDS
@@ -86,6 +86,16 @@ KEYS = frozenset({"schema_version", "name", "kind", "template", "inputs", "outpu
 SCRIPT_KEYS = frozenset({"schema_version", "name", "kind", "files", "entry", "argv", "inputs",
                          "outputs", "output_schema", "cpu", "mem_gb", "timeout_s",
                          "max_evaluations", "note"})
+#: Closed capability set for ``atomic`` operations.
+ATOMIC_CAPABILITIES = frozenset({"model", "workspace_edit", "probe_eval"})
+#: Closed key set for ``atomic`` operations.
+ATOMIC_KEYS = frozenset({"schema_version", "name", "kind", "files", "entry", "argv", "inputs",
+                         "outputs", "output_schema", "capabilities", "cpu", "mem_gb",
+                         "timeout_s", "max_evaluations", "max_model_calls",
+                         "max_output_files", "max_output_bytes", "note"})
+ATOMIC_MAX_MODEL_CALLS_CAP = 32
+ATOMIC_MAX_OUTPUT_FILES_CAP = 64
+ATOMIC_MAX_OUTPUT_BYTES_CAP = 10_000_000
 SCRIPT_MAX_CPU = 4
 SCRIPT_MAX_MEM_GB = 16
 SCRIPT_TIMEOUT_S = (10, 3600)
@@ -149,8 +159,11 @@ def _scanned_texts(definition: Mapping[str, Any]) -> list[tuple[str, str]]:
     texts = []
     if isinstance(definition.get("template"), str):
         texts.append(("template", definition["template"]))
+    if isinstance(definition.get("entry"), str):
+        texts.append(("entry", definition["entry"]))
     for name, body in dict(definition.get("files") or {}).items() if isinstance(
             definition.get("files"), Mapping) else ():
+        texts.append((f"files_key.{name}", str(name)))
         texts.append((f"files.{name}", str(body)))
     argv = definition.get("argv")
     if isinstance(argv, (list, tuple)):
@@ -183,70 +196,127 @@ def path_flags(definition: Mapping[str, Any]) -> list[dict[str, str]]:
     return unique
 
 
-def _read_script(out: dict[str, Any]) -> dict[str, Any]:
+def _read_sandbox_code_fields(out: dict[str, Any], *, label: str) -> dict[str, Any]:
     files = out.get("files")
     if not isinstance(files, Mapping) or not files:
-        raise OpDefError("a script definition carries its code as files: {name: text}")
+        raise OpDefError(f"a {label} definition carries its code as files: {{name: text}}")
     if len(files) > SCRIPT_FILES_CAP:
-        raise OpDefError(f"a script definition carries at most {SCRIPT_FILES_CAP} files")
+        raise OpDefError(f"a {label} definition carries at most {SCRIPT_FILES_CAP} files")
     total = 0
     for file_name, body in files.items():
         if not isinstance(file_name, str) or not _FILE_NAME.match(file_name):
-            raise OpDefError(f"script file name {file_name!r} is letters, digits, '_', '.', '-' "
+            raise OpDefError(f"{label} file name {file_name!r} is letters, digits, '_', '.', '-' "
                              "and names no directory")
         if not isinstance(body, str):
-            raise OpDefError(f"script file {file_name} is text")
+            raise OpDefError(f"{label} file {file_name} is text")
         total += len(body.encode("utf-8"))
     if total > SCRIPT_BYTES_CAP:
-        raise OpDefError(f"a script definition's files are at most {SCRIPT_BYTES_CAP} bytes in all")
+        raise OpDefError(f"a {label} definition's files are at most {SCRIPT_BYTES_CAP} bytes in all")
     out["files"] = {str(key): str(value) for key, value in files.items()}
     entry = out.get("entry")
     if entry not in out["files"] or not str(entry).endswith((".py", ".sh")):
-        raise OpDefError("a script definition's entry is one of its files, a .py or .sh")
+        raise OpDefError(f"a {label} definition's entry is one of its files, a .py or .sh")
     argv = out.get("argv", [])
     if isinstance(argv, str) or not isinstance(argv, (list, tuple)) or len(argv) > SCRIPT_ARGV_CAP \
             or not all(isinstance(item, str) and "\x00" not in item and len(item) <= 512 for item in argv):
-        raise OpDefError(f"a script definition's argv is a list of at most {SCRIPT_ARGV_CAP} strings")
+        raise OpDefError(f"a {label} definition's argv is a list of at most {SCRIPT_ARGV_CAP} strings")
     out["argv"] = list(argv)
     cpu = out.get("cpu", 1)
     if isinstance(cpu, bool) or not isinstance(cpu, (int, float)) or not 0 < cpu <= SCRIPT_MAX_CPU:
-        raise OpDefError(f"a script definition's cpu is above 0 and at most {SCRIPT_MAX_CPU}")
+        raise OpDefError(f"a {label} definition's cpu is above 0 and at most {SCRIPT_MAX_CPU}")
     out["cpu"] = cpu
     mem = out.get("mem_gb", 2)
     if isinstance(mem, bool) or not isinstance(mem, int) or not 1 <= mem <= SCRIPT_MAX_MEM_GB:
-        raise OpDefError(f"a script definition's mem_gb is 1..{SCRIPT_MAX_MEM_GB}")
+        raise OpDefError(f"a {label} definition's mem_gb is 1..{SCRIPT_MAX_MEM_GB}")
     out["mem_gb"] = mem
     low, high = SCRIPT_TIMEOUT_S
     timeout = out.get("timeout_s", 300)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not low <= timeout <= high:
-        raise OpDefError(f"a script definition's timeout_s is {low}..{high}")
+        raise OpDefError(f"a {label} definition's timeout_s is {low}..{high}")
     out["timeout_s"] = timeout
-    evaluations = out.get("max_evaluations", 0)
-    if isinstance(evaluations, bool) or not isinstance(evaluations, int) \
-            or not 0 <= evaluations <= SCRIPT_MAX_EVALUATIONS:
-        raise OpDefError(f"a script definition's max_evaluations is 0..{SCRIPT_MAX_EVALUATIONS}")
-    out["max_evaluations"] = evaluations
     schema = out.get("output_schema")
     if schema is not None:
         if not isinstance(schema, Mapping) or schema.get("type") != "object":
-            raise OpDefError("a script definition's output_schema, when given, is an object schema")
+            raise OpDefError(f"a {label} definition's output_schema, when given, is an object schema")
         for prop, spec in dict(schema.get("properties") or {}).items():
             if not isinstance(spec, Mapping) or spec.get("type", "string") not in _SCHEMA_TYPES:
                 raise OpDefError(f"output_schema property {prop!r} has a type of "
                                  + ", ".join(sorted(_SCHEMA_TYPES)))
     flags = path_flags(out)
     if flags:
-        raise OpDefError("opdef-path-scan: this script names " + ", ".join(
+        raise OpDefError(f"opdef-path-scan: this {label} names " + ", ".join(
             f"{flag['names']} ({flag['where']})" for flag in flags)
-            + ", the evaluator side, which no script is given and none may reach for")
+            + f", the evaluator side, which no {label} is given and none may reach for")
     return out
+
+
+def _read_script(out: dict[str, Any]) -> dict[str, Any]:
+    evaluations = out.get("max_evaluations", 0)
+    if isinstance(evaluations, bool) or not isinstance(evaluations, int) \
+            or not 0 <= evaluations <= SCRIPT_MAX_EVALUATIONS:
+        raise OpDefError(f"a script definition's max_evaluations is 0..{SCRIPT_MAX_EVALUATIONS}")
+    out["max_evaluations"] = evaluations
+    return _read_sandbox_code_fields(out, label="script")
+
+
+def _check_int_cap(out: dict[str, Any], key: str, *, enabled: bool, cap_name: str,
+                   low: int, high: int, default: int) -> int:
+    if enabled:
+        value = out.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise OpDefError(f"an atomic definition's {key} is {low}..{high}")
+        return value
+    if key in out:
+        value = out[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value != 0:
+            raise OpDefError(f"{key} requires {cap_name!r} in capabilities")
+    return 0
+
+
+def _read_atomic(out: dict[str, Any]) -> dict[str, Any]:
+    raw_caps = out.get("capabilities", [])
+    if isinstance(raw_caps, str) or not isinstance(raw_caps, (list, tuple)):
+        raise OpDefError("an atomic definition's capabilities is a list of capability names")
+    seen: set[str] = set()
+    for cap in raw_caps:
+        if not isinstance(cap, str) or cap not in ATOMIC_CAPABILITIES:
+            raise OpDefError(
+                f"unknown atomic capability {cap!r}; allowed capabilities: " + ", ".join(sorted(ATOMIC_CAPABILITIES))
+            )
+        if cap in seen:
+            raise OpDefError(f"atomic capabilities must not contain duplicate entry {cap!r}")
+        seen.add(cap)
+    out["capabilities"] = sorted(seen)
+
+    if "candidate" in out["outputs"] and "workspace_edit" not in seen:
+        raise OpDefError("an atomic definition that outputs 'candidate' requires 'workspace_edit' in capabilities")
+
+    out["max_model_calls"] = _check_int_cap(
+        out, "max_model_calls", enabled="model" in seen, cap_name="model",
+        low=1, high=ATOMIC_MAX_MODEL_CALLS_CAP, default=8,
+    )
+    out["max_evaluations"] = _check_int_cap(
+        out, "max_evaluations", enabled="probe_eval" in seen, cap_name="probe_eval",
+        low=0, high=SCRIPT_MAX_EVALUATIONS, default=0,
+    )
+    out["max_output_files"] = _check_int_cap(
+        out, "max_output_files", enabled="workspace_edit" in seen, cap_name="workspace_edit",
+        low=1, high=ATOMIC_MAX_OUTPUT_FILES_CAP, default=32,
+    )
+    out["max_output_bytes"] = _check_int_cap(
+        out, "max_output_bytes", enabled="workspace_edit" in seen, cap_name="workspace_edit",
+        low=1, high=ATOMIC_MAX_OUTPUT_BYTES_CAP, default=2_000_000,
+    )
+    return _read_sandbox_code_fields(out, label="atomic")
 
 
 def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
     """A definition, checked whole, in its canonical form."""
     if not isinstance(raw, Mapping):
         raise OpDefError("an op definition is a JSON object of schema_version, name, kind and template")
-    unknown = set(raw) - (SCRIPT_KEYS if raw.get("kind") == "script" else KEYS)
+    kind_raw = raw.get("kind")
+    allowed = ATOMIC_KEYS if kind_raw == "atomic" else (SCRIPT_KEYS if kind_raw == "script" else KEYS)
+    unknown = set(raw) - allowed
     if unknown:
         raise OpDefError("op definition declares what no interpreter reads: " + ", ".join(sorted(unknown))
                          + ". A definition names no level, path, command, checker, split or budget: "
@@ -277,6 +347,8 @@ def read_definition(raw: Any, *, name: str | None = None) -> dict[str, Any]:
         raise OpDefError("op definition note is a string")
     if kind == "script":
         return json.loads(canonical(_read_script(out)))
+    if kind == "atomic":
+        return json.loads(canonical(_read_atomic(out)))
     template = out.get("template")
     if not isinstance(template, str) or not template.strip():
         raise OpDefError("op definition template is a non-empty string")
@@ -432,6 +504,9 @@ def definer(store: OpDefStore | None):
     return define
 
 
-__all__ = ["INTERPRETERS", "KINDS", "OPDEF_SCHEMA", "OpDefError", "OpDefStore", "PLACEHOLDERS",
-           "SCRIPT_MAX_CPU", "check_output", "definer", "definition_digest", "parse_reference",
+__all__ = ["ATOMIC_CAPABILITIES", "ATOMIC_KEYS", "ATOMIC_MAX_MODEL_CALLS_CAP",
+           "ATOMIC_MAX_OUTPUT_BYTES_CAP", "ATOMIC_MAX_OUTPUT_FILES_CAP",
+           "INTERPRETERS", "KINDS", "MAX_TOKENS_CAP", "OPDEF_SCHEMA", "OpDefError", "OpDefStore",
+           "PLACEHOLDERS", "SCRIPT_MAX_CPU", "SCRIPT_MAX_EVALUATIONS",
+           "check_output", "definer", "definition_digest", "parse_reference",
            "path_flags", "placeholders", "read_definition", "reference"]

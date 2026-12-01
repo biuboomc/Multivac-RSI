@@ -17,11 +17,14 @@ operation that picked one by guessing would silently evolve the wrong thing.
 from __future__ import annotations
 
 import hashlib
+import os
+import ntpath
 import re
 import shutil
+import stat
 import threading
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 #: How much of the target file's text the model is shown.  A window, and every
 #: caller reports whether it was one, so a truncated read is never silent.
@@ -335,6 +338,16 @@ def read_target(call: Mapping[str, Any], source: Path, target: str) -> tuple[str
     return (text[:TEXT_WINDOW], True) if len(text) > TEXT_WINDOW else (text, False)
 
 
+def _staged_workspace_name(call: Mapping[str, Any], name: str) -> str:
+    step_branches = re.findall(r"(?:^|/)branch/(\d+)(?=/|$)", str(call.get("step") or ""))
+    if step_branches:
+        return f"branch-{'-'.join(step_branches)}/{name}"
+    branch = call.get("branch")
+    if branch is not None and not isinstance(branch, bool):
+        return f"branch-{int(branch)}/{name}"
+    return name
+
+
 def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
                     text: str, name: str) -> str:
     """Copy the whole part into the workspace and write *text* into its target.
@@ -343,13 +356,7 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
     workspace-relative name to hand to ``evaluate``.
     """
     workspace = Path(call["workspace"])
-    step_branches = re.findall(r"(?:^|/)branch/(\d+)(?=/|$)", str(call.get("step") or ""))
-    if step_branches:
-        name = f"branch-{'-'.join(step_branches)}/{name}"
-    else:
-        branch = call.get("branch")
-        if branch is not None and not isinstance(branch, bool):
-            name = f"branch-{int(branch)}/{name}"
+    name = _staged_workspace_name(call, name)
     staged = workspace / name
     staged.parent.mkdir(parents=True, exist_ok=True)
     if staged.exists():
@@ -368,7 +375,212 @@ def stage_candidate(call: Mapping[str, Any], source: Path, target: str,
     return name
 
 
+def validate_relative_part_path(rel: Any, *, source_is_dir: bool = True) -> str:
+    """Validate and normalize a relative path inside a mutable part."""
+    if not isinstance(rel, str):
+        raise PartEditRefused("part file path must be a string", recoverable=True)
+    if not rel or not rel.strip() or rel != rel.strip():
+        raise PartEditRefused("part file path cannot be empty or have leading/trailing whitespace",
+                              recoverable=True)
+    if any(ch in rel for ch in ("\x00", "\r", "\n", "\\")):
+        raise PartEditRefused(f"part file path {rel!r} contains forbidden characters", recoverable=True)
+    if rel.startswith("/") or ntpath.splitdrive(rel)[0] or re.match(r"^[A-Za-z]:", rel):
+        raise PartEditRefused(f"part file path {rel!r} must stay relative inside the part",
+                              recoverable=True)
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise PartEditRefused(f"part file path {rel!r} contains invalid path components", recoverable=True)
+    if not source_is_dir and len(parts) > 1:
+        raise PartEditRefused(f"single-file part cannot address nested path {rel!r}", recoverable=True)
+    return "/".join(parts)
+
+
+def tree_digest(root: Path) -> str:
+    """Deterministic SHA-256 digest of a staged file or directory tree."""
+    if root.is_symlink() or (root.exists() and stat.S_ISLNK(root.lstat().st_mode)):
+        raise PartEditRefused(f"cannot compute tree digest for symlink {root.name!r}", recoverable=True)
+    if root.is_file():
+        return hashlib.sha256(b"F\x00" + root.read_bytes()).hexdigest()
+    if not root.is_dir():
+        raise PartEditRefused(f"staged candidate {root.name!r} does not exist", recoverable=True)
+    entries: list[tuple[str, Path]] = []
+    for item in root.rglob("*"):
+        if item.is_symlink() or stat.S_ISLNK(item.lstat().st_mode):
+            raise PartEditRefused(f"staged tree contains forbidden symlink {item.name!r}", recoverable=True)
+        if item.is_file():
+            entries.append((item.relative_to(root).as_posix(), item))
+    hasher = hashlib.sha256()
+    for rel_path, item in sorted(entries, key=lambda pair: pair[0]):
+        hasher.update(rel_path.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(item.read_bytes())
+        hasher.update(b"\x00")
+    return hasher.hexdigest()
+
+
+def _verify_no_symlinks_along(staged: Path, rel: str, staged_res: Path) -> Path:
+    cur = staged
+    for comp in rel.split("/"):
+        cur = cur / comp
+        if cur.is_symlink():
+            raise PartEditRefused(f"part path {rel!r} traverses a symlink", recoverable=True)
+        try:
+            st = cur.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            raise PartEditRefused(f"part path {rel!r} traverses a symlink", recoverable=True)
+    target = staged / rel
+    target_res = target.resolve()
+    if not target_res.is_relative_to(staged_res) or target_res == staged_res:
+        raise PartEditRefused(f"part path {rel!r} escapes the staged part boundary", recoverable=True)
+    return target
+
+
+def stage_candidate_files(
+    call: Mapping[str, Any],
+    source: Path,
+    *,
+    files: Mapping[str, str] | None = None,
+    deletes: Sequence[str] | None = None,
+    name: str,
+    max_files: int | None = None,
+    max_bytes: int | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Stage multi-file edits and deletes confined strictly inside a mutable part."""
+    if source.is_symlink() or (source.exists() and stat.S_ISLNK(source.lstat().st_mode)):
+        raise PartEditRefused("part source cannot be a symlink", recoverable=True)
+    source_is_dir = source.is_dir()
+
+    if files is None:
+        norm_files: dict[str, str] = {}
+    else:
+        if not isinstance(files, Mapping):
+            raise PartEditRefused("candidate_files must be a mapping of {relative_path: text}",
+                                  recoverable=True)
+        norm_files = {}
+        for raw_key, body in files.items():
+            rel = validate_relative_part_path(raw_key, source_is_dir=source_is_dir)
+            if not isinstance(body, str):
+                raise PartEditRefused(f"candidate file {rel!r} must hold string text", recoverable=True)
+            norm_files[rel] = body
+
+    if deletes is None:
+        norm_deletes: list[str] = []
+    else:
+        if isinstance(deletes, (str, bytes)) or not isinstance(deletes, Sequence):
+            raise PartEditRefused("candidate_deletes must be a list of relative paths", recoverable=True)
+        seen_del: set[str] = set()
+        norm_deletes = []
+        for raw_del in deletes:
+            rel = validate_relative_part_path(raw_del, source_is_dir=source_is_dir)
+            if rel not in seen_del:
+                seen_del.add(rel)
+                norm_deletes.append(rel)
+
+    overlap = sorted(set(norm_files) & set(norm_deletes))
+    if overlap:
+        raise PartEditRefused(
+            f"overlap between candidate files and deletes: {', '.join(overlap)}", recoverable=True
+        )
+
+    if max_files is not None and len(norm_files) > max_files:
+        raise PartEditRefused(
+            f"candidate writes {len(norm_files)} files, exceeding max_output_files ({max_files})",
+            recoverable=True,
+        )
+    total_bytes = sum(len(body.encode("utf-8")) for body in norm_files.values())
+    if max_bytes is not None and total_bytes > max_bytes:
+        raise PartEditRefused(
+            f"candidate writes {total_bytes} UTF-8 bytes, exceeding max_output_bytes ({max_bytes})",
+            recoverable=True,
+        )
+
+    if not source_is_dir:
+        if norm_deletes:
+            raise PartEditRefused("cannot delete files from a single-file part", recoverable=True)
+        bad_names = [k for k in norm_files if k != source.name]
+        if bad_names:
+            raise PartEditRefused(
+                f"this part is the single file {source.name!r}, not {bad_names[0]!r}", recoverable=True
+            )
+
+    workspace = Path(call["workspace"])
+    ws_res = workspace.resolve()
+    staged_name = _staged_workspace_name(call, name)
+    staged = workspace / staged_name
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    if not staged.parent.resolve().is_relative_to(ws_res):
+        raise PartEditRefused("staged candidate path escapes workspace", recoverable=True)
+    if staged.exists() or staged.is_symlink():
+        shutil.rmtree(staged) if staged.is_dir() and not staged.is_symlink() else staged.unlink()
+
+    try:
+        if source.is_symlink():
+            raise PartEditRefused("part source root cannot be a symlink", recoverable=True)
+        if source_is_dir:
+            source_res = source.resolve()
+            for dirpath, dirnames, filenames in os.walk(source, followlinks=False):
+                base_dir = Path(dirpath)
+                for entry_name in (*dirnames, *filenames):
+                    entry_path = base_dir / entry_name
+                    if entry_path.is_symlink():
+                        raise PartEditRefused(
+                            f"mutable part contains forbidden symlink {entry_path.relative_to(source).as_posix()!r}",
+                            recoverable=True,
+                        )
+            for rel in (*norm_deletes, *norm_files):
+                _verify_no_symlinks_along(source, rel, source_res)
+            shutil.copytree(source, staged, symlinks=False)
+            staged_res = staged.resolve()
+            for rel in sorted(norm_deletes):
+                target = _verify_no_symlinks_along(staged, rel, staged_res)
+                if not target.exists():
+                    raise PartEditRefused(f"cannot delete non-existent path {rel!r}", recoverable=True)
+                if target.is_dir():
+                    raise PartEditRefused(
+                        f"cannot delete directory {rel!r}; list individual files instead",
+                        recoverable=True,
+                    )
+                target.unlink()
+            for rel, body in sorted(norm_files.items()):
+                target = _verify_no_symlinks_along(staged, rel, staged_res)
+                if target.exists() and target.is_dir():
+                    raise PartEditRefused(f"cannot overwrite directory {rel!r} with a file", recoverable=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                _verify_no_symlinks_along(staged, rel, staged_res)
+                mode = target.stat().st_mode if target.exists() else None
+                target.write_text(body, encoding="utf-8")
+                if mode is not None:
+                    target.chmod(mode & 0o7777)
+            remaining = [p for p in staged.rglob("*") if not p.is_symlink() and p.is_file()]
+            if not remaining:
+                raise PartEditRefused("cannot delete all files in the part", recoverable=True)
+        else:
+            if source.name in norm_files:
+                staged.write_text(norm_files[source.name], encoding="utf-8")
+            else:
+                shutil.copyfile(source, staged)
+            if source.exists():
+                staged.chmod(source.stat().st_mode & 0o7777)
+        mark = tree_digest(staged)
+    except Exception:
+        if staged.exists() or staged.is_symlink():
+            shutil.rmtree(staged, ignore_errors=True) if staged.is_dir() and not staged.is_symlink() else staged.unlink(missing_ok=True)
+        raise
+
+    return staged, {
+        "path": staged_name,
+        "digest": mark,
+        "staged_files": sorted(norm_files),
+        "deleted_files": sorted(norm_deletes),
+        "files_written": len(norm_files),
+        "bytes_written": total_bytes,
+    }
+
+
 __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
            "commit_staged_version", "declaration_of", "digest", "full_target_text",
            "last_reply", "mutable_part", "part_path", "read_target", "remember_staged",
-           "require_text", "stage_candidate", "state_lock", "target_inside"]
+           "require_text", "stage_candidate", "stage_candidate_files", "state_lock",
+           "target_inside", "tree_digest", "validate_relative_part_path"]

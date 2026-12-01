@@ -2991,8 +2991,11 @@ class LayerCoordinator:
                     "script, it runs in its own CPU-only, offline lease that sees the candidate part and "
                     "its inputs and nothing of the evaluator, and returns candidate_text and its declared "
                     "outputs; with max_evaluations > 0 it may ask for that many measurements, made at "
-                    "options.evaluate_level, which must be an unbilled level. A script that names an "
-                    "evaluator-side path is refused when it is defined.")
+                    "options.evaluate_level, which must be an unbilled level. A definition of kind atomic "
+                    "(plugin atomic) extends this with declarative capabilities (model, workspace_edit, "
+                    "probe_eval) for metered model calls, multi-file candidate_files/candidate_deletes, "
+                    "and bounded probe evaluations. A script or atomic op that names an evaluator-side "
+                    "path is refused when it is defined.")
             if not self.lower_object:
                 lines.append(
                     "A loop commit will be refused until this layer names the improvement object of the cycle "

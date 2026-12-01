@@ -228,6 +228,11 @@ KNOWN_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType(
         required_keys=frozenset({"definition"}),
         allow_unknown=False,
     ),
+    "atomic": OperationOptionSchema(
+        accepted_keys=frozenset({"definition", "file", "part_role", "evaluate_level", "metric", "objective"}),
+        required_keys=frozenset({"definition"}),
+        allow_unknown=False,
+    ),
     "panel.deliberate": OperationOptionSchema(
         accepted_keys=frozenset({"sessions", "metric", "objective", "file", "max_tokens"}),
         required_keys=frozenset({"sessions", "metric", "objective"}),
