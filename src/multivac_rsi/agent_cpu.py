@@ -1328,7 +1328,12 @@ def _apply_session_replacement_patch(run_options: dict[str, Any], patch: Mapping
     run_options["env"] = env
     stage_dir = run_options.get("stage_dir")
     if stage_dir is not None:
-        rsi_dir = Path(stage_dir) / ".rsi"
+        stage_root = Path(stage_dir)
+        if stage_root.is_symlink():
+            raise ValueError("stage_dir cannot be a symlink")
+        rsi_dir = stage_root / ".rsi"
+        if rsi_dir.is_symlink():
+            raise ValueError("staged .rsi directory cannot be a symlink")
         if rsi_dir.is_dir():
             start_path = rsi_dir / "start.json"
             if start_path.is_symlink():
@@ -1337,9 +1342,8 @@ def _apply_session_replacement_patch(run_options: dict[str, Any], patch: Mapping
                 "opening_sent": bool(runtime.get("opening_sent", False)),
                 "native_session_restore": runtime.get("native_session_restore"),
             }
-            tmp = start_path.with_suffix(".partial")
-            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            os.replace(tmp, start_path)
+            from multivac_rsi.loop_patch import atomic_write
+            atomic_write(start_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def _session_loss_eligible(error: BaseException, on_session_replacing: Any) -> bool:
@@ -1666,13 +1670,16 @@ def _run_agent_cpu_worker(
                                           inactivity_timeout_s=quiet)
             except BaseException as interrupted:
                 from multivac_rsi.controller_stop import stop_requested
+                if streaming is not None:
+                    # Stop background pulls before observing lease state so they cannot
+                    # hold live.lock or write snapshots concurrently with recovery.
+                    streaming.stop()
+                    streaming = None
                 if isinstance(interrupted, Exception):
                     _mark_session_lease_ended(interrupted, compute, lid)
                 if not isinstance(interrupted, Exception) and stop_requested():
                     # An operator stop: the session is still running and the
                     # lease is about to go. Keep what its trace says so far.
-                    if streaming is not None:
-                        streaming.stop()
                     retain_native_trace_on_stop(
                         compute, lid, harness=harness, workdir=work, session_id=session_id, python=python,
                         env=merged, evidence_dir=evid, spec=native_evidence, resolver=artifacts_resolve,

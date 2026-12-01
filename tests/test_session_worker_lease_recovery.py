@@ -32,13 +32,17 @@ from test_detached_session import Clock
 from test_run_config import setup_config, worker_settings
 
 
-def _write_dsh_checkpoint_archive(path: Path, *, session_id: str, workdir: str = "/workspace") -> tuple[Path, dict]:
+def _write_dsh_checkpoint_archive(
+    path: Path, *, session_id: str, workdir: str = "/workspace", minimum_seq: int = 3
+) -> tuple[Path, dict]:
     records = [
         {"type": "session", "id": session_id, "version": 3, "cwd": workdir},
         {"type": "user/message", "seq": 0, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "opening"}]}},
         {"type": "turn/start", "seq": 1},
         {"type": "turn/end", "seq": 2},
     ]
+    for seq in range(3, minimum_seq):
+        records.append({"type": "turn/note", "seq": seq})
     data = ("\n".join(json.dumps(row) for row in records) + "\n").encode("utf-8")
     rel = f"sessions/day/{session_id}/session.v3.jsonl.zstd"
     manifest = {
@@ -49,7 +53,7 @@ def _write_dsh_checkpoint_archive(path: Path, *, session_id: str, workdir: str =
         "session_relative_path": rel,
         "session_sha256": hashlib.sha256(data).hexdigest(),
         "bytes": len(data),
-        "minimum_seq": 3,
+        "minimum_seq": minimum_seq,
         "cwd": workdir,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -838,3 +842,508 @@ def test_non_layer_run_does_not_wire_session_replacement(tmp_path, monkeypatch):
     assert seen_hooks == [None]
     assert len(backend_holder[0].provisioned) == 1
 
+
+
+def test_consecutive_idle_between_recoveries_archive_receipt_and_restore_patch(tmp_path, monkeypatch):
+    """Two consecutive idle_between recoveries (1 -> 2 -> 3) archive native_resume_receipt.json and pass native_restore_patch."""
+    from multivac_rsi.runner.dsh_restore import native_restore_patch
+
+    monkeypatch.setattr("multivac_rsi.runner.native_checkpoint._decode", lambda raw, *a: raw)
+    path, raw = setup_config(tmp_path)
+    task_path = tmp_path / "package" / "task.json"
+    task_spec = json.loads(task_path.read_text(encoding="utf-8"))
+    task_spec["budget"]["wall_s"] = 5000
+    task_spec.setdefault("extra", {})["placement_timeout_s"] = 60
+    task_path.write_text(json.dumps(task_spec), encoding="utf-8")
+
+    raw["agent"].update(
+        harness="dsh",
+        session_id="layer-sid",
+        timeout_s=3600,
+        transport="compute_worker",
+        worker=worker_settings(),
+        evidence={"native_trace": "disabled", "native_checkpoint": "required", "max_bytes": 65536, "stream_interval_s": 1},
+    )
+    raw["task_setup"] = {"plugin": "layer-test-two-idle-between"}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    backend_holder: list[_RetainedLayerBackend] = []
+    seen_restores: list[dict] = []
+    manifests: list[dict] = []
+
+    class _TestSetup(_LayerSessionSetup):
+        def bind_worker(self, host, package, compute, lease):
+            if self._coordinator is None:
+                coord = _layer_coordinator_stub(tmp_path, host)
+                with coord._cond:
+                    coord._delivered.add("a001")
+                    coord.activations.append({"id": "a001", "state": "closed"})
+                self._coordinator = coord
+            super().bind_worker(host, package, compute, lease)
+
+    class _Entry:
+        name = "layer-test-two-idle-between"
+
+        def load(self):
+            return _TestSetup
+
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {"multivac_rsi.task_setups": [_Entry()]})
+    monkeypatch.setattr(
+        "multivac_rsi.compute.resolver.ComputeBackendResolver.create",
+        lambda _r, _o: (backend_holder.append(_RetainedLayerBackend(tmp_path)) or backend_holder[-1]),
+    )
+
+    ckpt_snapshot = (path.parent / raw["run_dir"]) / "agent_process" / "native_checkpoint" / CHECKPOINT_SNAPSHOT_REL
+
+    def fake_exec(self, handle, argv, env, timeout_s, *, inactivity_timeout_s=0):
+        runtime = json.loads(env.get("RSI_AGENT_RUNTIME_CONFIG") or "{}")
+        if handle == self.handles[0]:
+            _, m1 = _write_dsh_checkpoint_archive(ckpt_snapshot, session_id="layer-sid", workdir="/workspace", minimum_seq=3)
+            manifests.append(m1)
+            self.units[handle].state = BackendState.GONE
+            raise LeaseRejected("execution lease is terminal", "state")
+        if handle == self.handles[1]:
+            restore_cfg = runtime["native_session_restore"]
+            seen_restores.append(restore_cfg)
+            profile = self.workspace / "harness" / "dsh" / "profile"
+            overlay = native_restore_patch(profile, self.workspace, restore_cfg)
+            assert overlay.is_file()
+            receipt = self.workspace / ".rsi" / "native_resume_receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(json.dumps({"attempt": 2, "session_id": "layer-sid"}) + "\n", encoding="utf-8")
+            _, m2 = _write_dsh_checkpoint_archive(ckpt_snapshot, session_id="layer-sid", workdir="/workspace", minimum_seq=5)
+            manifests.append(m2)
+            self.units[handle].state = BackendState.GONE
+            raise LeaseRejected("execution lease is terminal", "state")
+        restore_cfg = runtime["native_session_restore"]
+        seen_restores.append(restore_cfg)
+        profile = self.workspace / "harness" / "dsh" / "profile"
+        overlay = native_restore_patch(profile, self.workspace, restore_cfg)
+        assert overlay.is_file()
+        return ExecResult(
+            0,
+            json.dumps({"ok": True, "stop": "lower_finished", "session_id": "layer-sid", "harness": "dsh"}) + "\n",
+            "",
+            0.1,
+        )
+
+    monkeypatch.setattr(_RetainedLayerBackend, "exec", fake_exec)
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+    monkeypatch.setattr("multivac_rsi.trace_retention.retain_worker_native_checkpoint", lambda *a, **k: {"retained": True})
+
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    _LayerSessionSetup.rebound = []
+    report = run_from_config(RunConfig.load(path))
+
+    assert report["ok"] is True
+    assert len(backend_holder[0].handles) == 3
+    assert backend_holder[0].prepared == ["agent", "agent"]
+    assert len(seen_restores) == 2
+    assert seen_restores[0]["minimum_seq"] == 3
+    assert seen_restores[0]["session_sha256"] == manifests[0]["session_sha256"]
+    assert seen_restores[1]["minimum_seq"] == 5
+    assert seen_restores[1]["session_sha256"] == manifests[1]["session_sha256"]
+
+    ws = backend_holder[0].workspace
+    assert not (ws / ".rsi" / "native_resume_receipt.json").exists()
+    archived = json.loads((ws / ".rsi" / "native_resume_receipt.attempt-2.json").read_text(encoding="utf-8"))
+    assert archived == {"attempt": 2, "session_id": "layer-sid"}
+
+    config = RunConfig.load(path)
+    start_doc = json.loads((config.run_dir / "agent_stage" / ".rsi" / "start.json").read_text(encoding="utf-8"))
+    assert start_doc["opening_sent"] is True
+    assert start_doc["native_session_restore"] == seen_restores[1]
+
+    events = [json.loads(line) for line in (config.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    replaced = [row for row in events if row["event"] == "agent_worker_replaced"]
+    assert len(replaced) == 2
+    assert [row["stage"] for row in replaced] == ["session", "session"]
+
+
+def test_mixed_session_then_staging_replacement_preserves_wall_math(tmp_path, monkeypatch):
+    """Attempt 1 dies mid-session (shrinking timeout_s), attempt 2 dies in staging, attempt 3 keeps non-collapsed timeout."""
+    path, raw = setup_config(tmp_path)
+    task_path = tmp_path / "package" / "task.json"
+    task_spec = json.loads(task_path.read_text(encoding="utf-8"))
+    task_spec["budget"]["wall_s"] = 2500
+    task_spec.setdefault("extra", {})["placement_timeout_s"] = 60
+    task_path.write_text(json.dumps(task_spec), encoding="utf-8")
+
+    raw["agent"].update(
+        harness="dsh",
+        session_id="layer-sid",
+        timeout_s=3600,
+        transport="compute_worker",
+        worker=worker_settings(),
+        evidence={"native_trace": "disabled", "native_checkpoint": "disabled"},
+    )
+    raw["task_setup"] = {"plugin": "layer-test-mixed-wall"}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    backend_holder: list[_RetainedLayerBackend] = []
+    seen_calls: list[dict] = []
+
+    class _TestSetup(_LayerSessionSetup):
+        def bind_worker(self, host, package, compute, lease):
+            if self._coordinator is None:
+                self._coordinator = _layer_coordinator_stub(tmp_path, host)
+            super().bind_worker(host, package, compute, lease)
+
+    class _Entry:
+        name = "layer-test-mixed-wall"
+
+        def load(self):
+            return _TestSetup
+
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {"multivac_rsi.task_setups": [_Entry()]})
+    monkeypatch.setattr(
+        "multivac_rsi.compute.resolver.ComputeBackendResolver.create",
+        lambda _r, _o: (backend_holder.append(_RetainedLayerBackend(tmp_path)) or backend_holder[-1]),
+    )
+    monkeypatch.setattr("multivac_rsi.run_config._startup_node", lambda *a, **k: 200.0)
+
+    orig_inner = agent_cpu._run_agent_cpu_worker
+
+    def wrapped_inner(compute, **kwargs):
+        seen_calls.append({"outer_timeout_s": kwargs.get("timeout_s")})
+        return orig_inner(compute, **kwargs)
+
+    monkeypatch.setattr("multivac_rsi.agent_cpu._run_agent_cpu_worker", wrapped_inner)
+
+    orig_stage = agent_cpu.stage_agent_files
+    staging_killed = {"done": False}
+
+    def fake_stage(compute, lid, src, dst, **kwargs):
+        backend = backend_holder[0]
+        if len(backend.handles) == 2 and not staging_killed["done"]:
+            staging_killed["done"] = True
+            backend.units[backend.handles[1]].state = BackendState.GONE
+            raise LeaseRejected("unit gone during staging", "state")
+        return orig_stage(compute, lid, src, dst, **kwargs)
+
+    monkeypatch.setattr("multivac_rsi.agent_cpu.stage_agent_files", fake_stage)
+
+    exec_timeouts: list[int] = []
+
+    def fake_exec(self, handle, argv, env, timeout_s, *, inactivity_timeout_s=0):
+        exec_timeouts.append(int(timeout_s))
+        if handle == self.handles[0]:
+            self.units[handle].state = BackendState.GONE
+            raise LeaseRejected("execution lease is terminal", "state")
+        return ExecResult(
+            0,
+            json.dumps({"ok": True, "stop": "lower_finished", "session_id": "layer-sid", "harness": "dsh"}) + "\n",
+            "",
+            0.1,
+        )
+
+    monkeypatch.setattr(_RetainedLayerBackend, "exec", fake_exec)
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    _LayerSessionSetup.rebound = []
+    report = run_from_config(RunConfig.load(path))
+
+    assert report["ok"] is True
+    assert len(backend_holder[0].handles) == 3
+    assert len(seen_calls) == 3
+    # Attempt 1 had spec.timeout_s=3600; attempt 2 shrank to ~1300-1600 (wall_s=2500 - reserve - 900 grace).
+    assert seen_calls[0]["outer_timeout_s"] == 3600
+    assert 700 <= seen_calls[1]["outer_timeout_s"] <= 1700
+    # Attempt 3 (after staging replacement) kept the reduced timeout_s and did not collapse to 1 + grace.
+    assert seen_calls[2]["outer_timeout_s"] == seen_calls[1]["outer_timeout_s"]
+    assert len(exec_timeouts) == 2
+    assert exec_timeouts[1] > 1800
+
+    config = RunConfig.load(path)
+    events = [json.loads(line) for line in (config.run_dir / "monitor_trajectory.jsonl").read_text().splitlines()]
+    replaced = [row for row in events if row["event"] == "agent_worker_replaced"]
+    assert [row["stage"] for row in replaced] == ["session", "staging"]
+    assert replaced[1]["session_spent_s"] < 50
+
+
+@pytest.mark.parametrize(
+    "symlink_case",
+    [
+        "retained_ws_harness",
+        "retained_ws_harness_dsh",
+        "retained_ws_profile",
+        "checkpoint_dest",
+        "native_resume_receipt",
+        "checkpoint_snapshot",
+        "stage_dir_rsi",
+        "stage_dir_start_json",
+    ],
+)
+def test_session_replacement_symlink_paths_fail_closed_before_prepare_restore(tmp_path, monkeypatch, symlink_case):
+    """All symlinked workspace/checkpoint/stage paths fail closed with backend.prepared == []."""
+    import shutil
+
+    monkeypatch.setattr("multivac_rsi.runner.native_checkpoint._decode", lambda raw, *a: raw)
+    path, raw = setup_config(tmp_path)
+    task_path = tmp_path / "package" / "task.json"
+    task_spec = json.loads(task_path.read_text(encoding="utf-8"))
+    task_spec["budget"]["wall_s"] = 5000
+    task_spec.setdefault("extra", {})["placement_timeout_s"] = 60
+    task_path.write_text(json.dumps(task_spec), encoding="utf-8")
+
+    raw["agent"].update(
+        harness="dsh",
+        session_id="layer-sid",
+        timeout_s=3600,
+        transport="compute_worker",
+        worker=worker_settings(),
+        evidence={"native_trace": "disabled", "native_checkpoint": "required", "max_bytes": 65536, "stream_interval_s": 1},
+    )
+    plugin_name = f"layer-symlink-{symlink_case}"
+    raw["task_setup"] = {"plugin": plugin_name}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    backend_holder: list[_RetainedLayerBackend] = []
+
+    class _TestSetup(_LayerSessionSetup):
+        def bind_worker(self, host, package, compute, lease):
+            if self._coordinator is None:
+                coord = _layer_coordinator_stub(tmp_path, host)
+                with coord._cond:
+                    coord._delivered.add("a001")
+                    coord.activations.append({"id": "a001", "state": "closed"})
+                self._coordinator = coord
+            super().bind_worker(host, package, compute, lease)
+
+    class _Entry:
+        name = plugin_name
+
+        def load(self):
+            return _TestSetup
+
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {"multivac_rsi.task_setups": [_Entry()]})
+    monkeypatch.setattr(
+        "multivac_rsi.compute.resolver.ComputeBackendResolver.create",
+        lambda _r, _o: (backend_holder.append(_RetainedLayerBackend(tmp_path)) or backend_holder[-1]),
+    )
+
+    run_dir = path.parent / raw["run_dir"]
+    ckpt_snapshot = run_dir / "agent_process" / "native_checkpoint" / CHECKPOINT_SNAPSHOT_REL
+    decoy_dir = tmp_path / "decoy_dir"
+    decoy_dir.mkdir(parents=True, exist_ok=True)
+    decoy_file = tmp_path / "decoy_file"
+    decoy_file.write_text("decoy\n", encoding="utf-8")
+
+    def fake_exec(self, handle, argv, env, timeout_s, *, inactivity_timeout_s=0):
+        _, manifest = _write_dsh_checkpoint_archive(ckpt_snapshot, session_id="layer-sid", workdir="/workspace")
+        ws = self.workspace
+        if symlink_case == "retained_ws_harness":
+            (ws / "harness").symlink_to(decoy_dir)
+        elif symlink_case == "retained_ws_harness_dsh":
+            (ws / "harness").mkdir(parents=True, exist_ok=True)
+            (ws / "harness" / "dsh").symlink_to(decoy_dir)
+        elif symlink_case == "retained_ws_profile":
+            (ws / "harness" / "dsh").mkdir(parents=True, exist_ok=True)
+            (ws / "harness" / "dsh" / "profile").symlink_to(decoy_dir)
+        elif symlink_case == "checkpoint_dest":
+            dest = ws / "harness" / "dsh" / "profile" / manifest["session_relative_path"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.symlink_to(decoy_file)
+        elif symlink_case == "native_resume_receipt":
+            (ws / ".rsi").mkdir(parents=True, exist_ok=True)
+            (ws / ".rsi" / "native_resume_receipt.json").symlink_to(decoy_file)
+        elif symlink_case == "checkpoint_snapshot":
+            real_archive = tmp_path / "outside_archive.tar.gz"
+            ckpt_snapshot.replace(real_archive)
+            ckpt_snapshot.symlink_to(real_archive)
+        elif symlink_case == "stage_dir_rsi":
+            stage_rsi = run_dir / "agent_stage" / ".rsi"
+            shutil.rmtree(stage_rsi)
+            stage_rsi.symlink_to(decoy_dir)
+        elif symlink_case == "stage_dir_start_json":
+            (run_dir / "agent_stage" / ".rsi" / "start.json").symlink_to(decoy_file)
+        self.units[handle].state = BackendState.GONE
+        raise LeaseRejected("execution lease is terminal", "state")
+
+    monkeypatch.setattr(_RetainedLayerBackend, "exec", fake_exec)
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    from multivac_rsi.run_config import RunConfig, run_from_config
+    with pytest.raises(LeaseRejected):
+        run_from_config(RunConfig.load(path))
+
+    assert len(backend_holder[0].provisioned) == 1
+    assert backend_holder[0].prepared == []
+
+
+def test_apply_session_replacement_patch_rejects_symlinks(tmp_path):
+    """_apply_session_replacement_patch rejects symlinked stage_dir, .rsi, start.json, and uses atomic_write."""
+    stage_link = tmp_path / "stage_link"
+    real_stage = tmp_path / "real_stage"
+    (real_stage / ".rsi").mkdir(parents=True)
+    stage_link.symlink_to(real_stage)
+    with pytest.raises(ValueError, match="stage_dir cannot be a symlink"):
+        agent_cpu._apply_session_replacement_patch({"stage_dir": stage_link}, {"opening_sent": True})
+
+    stage2 = tmp_path / "stage2"
+    stage2.mkdir()
+    decoy_dir = tmp_path / "decoy_dir"
+    decoy_dir.mkdir()
+    (stage2 / ".rsi").symlink_to(decoy_dir)
+    with pytest.raises(ValueError, match="staged .rsi directory cannot be a symlink"):
+        agent_cpu._apply_session_replacement_patch({"stage_dir": stage2}, {"opening_sent": True})
+
+    stage3 = tmp_path / "stage3"
+    (stage3 / ".rsi").mkdir(parents=True)
+    decoy_file = tmp_path / "decoy_file"
+    decoy_file.write_text("x", encoding="utf-8")
+    (stage3 / ".rsi" / "start.json").symlink_to(decoy_file)
+    with pytest.raises(ValueError, match="staged .rsi/start.json cannot be a symlink"):
+        agent_cpu._apply_session_replacement_patch({"stage_dir": stage3}, {"opening_sent": True})
+
+
+def test_start_config_and_agent_worker_continuation_precedence(tmp_path, monkeypatch):
+    """_start_config loads start.json, respects RSI_AGENT_RUNTIME_CONFIG & native_resume_input, rejects symlinks; continuation sets opening_sent=False."""
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec
+    from multivac_rsi.agent_worker import _run_configured_worker
+    from multivac_rsi.runner import main as runner_main
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
+
+    args = SimpleNamespace(harness="dsh", session_id="layer-sid", prompt=None)
+    workdir = tmp_path / "workdir"
+    rsi_dir = workdir / ".rsi"
+    rsi_dir.mkdir(parents=True)
+    (rsi_dir / "inventory.json").write_text(json.dumps({"layer": {"role": "layer"}}) + "\n", encoding="utf-8")
+    (rsi_dir / "opening_brief.md").write_text("brief\n", encoding="utf-8")
+    (rsi_dir / "start.json").write_text(
+        json.dumps({"opening_sent": True, "native_session_restore": {"session_id": "from-file"}}) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("RSI_AGENT_RUNTIME_CONFIG", raising=False)
+    monkeypatch.delenv("RSI_AGENT_GATE", raising=False)
+    monkeypatch.delenv("RSI_AGENT_BASE_URL", raising=False)
+
+    cfg = runner_main._start_config(args, workdir=workdir)
+    assert cfg["opening_sent"] is True
+    assert cfg["native_session_restore"] == {"session_id": "from-file"}
+
+    monkeypatch.setenv(
+        "RSI_AGENT_RUNTIME_CONFIG",
+        json.dumps({"opening_sent": False, "native_session_restore": {"session_id": "from-env"}}),
+    )
+    cfg_env = runner_main._start_config(args, workdir=workdir)
+    assert cfg_env["opening_sent"] is False
+    assert cfg_env["native_session_restore"] == {"session_id": "from-env"}
+
+    # Even without opening_sent in env, native_resume_input prevents stale start.json opening_sent=True.
+    monkeypatch.setenv(
+        "RSI_AGENT_RUNTIME_CONFIG",
+        json.dumps({"native_resume_input": "continue turn", "native_session_restore": {"session_id": "from-env"}}),
+    )
+    cfg_resume = runner_main._start_config(args, workdir=workdir)
+    assert "opening_sent" not in cfg_resume
+
+    # agent_worker continuation explicitly writes opening_sent=False into RSI_AGENT_RUNTIME_CONFIG.
+    backend = _RetainedLayerBackend(tmp_path)
+    host = Host.create(make_task(strict=False), backend, tmp_path / "run")
+    try:
+        ep = tmp_path / "ep"
+        ep.mkdir()
+        captured_env: dict[str, str] = {}
+
+        def fake_worker(compute, **kwargs):
+            captured_env.update(kwargs["env"])
+            return ExecResult(0, json.dumps({"ok": True, "stop": "lower_finished"}) + "\n", "", 0.1)
+
+        monkeypatch.setattr("multivac_rsi.agent_worker.run_agent_cpu_worker", fake_worker)
+        monkeypatch.setattr("multivac_rsi.agent_worker.bind_agent_runtime_authority", lambda h, e: None)
+        spec = AgentProcessSpec(
+            harness="dsh",
+            driver=AgentDriverSpec(base_url="http://127.0.0.1:9", api_key_env="", model="m", api_protocol="chat_completions"),
+            python="python3",
+            session_id="layer-sid",
+            timeout_s=600,
+            evidence=AgentEvidenceSpec(native_trace="disabled", native_checkpoint="required"),
+        )
+        worker_cfg = {
+            "role": "agent",
+            "workdir": "/workspace",
+            "image": TEST_RUNNER_IMAGE,
+            "gate": {"listen": "127.0.0.1:0", "advertise_host": "host.docker.internal"},
+            "resources": {},
+        }
+        _run_configured_worker(
+            host,
+            spec,
+            worker_cfg,
+            stage_dir=workdir,
+            opening_sent=True,
+            continuation={
+                "binding": {"session_id": "layer-sid"},
+                "prompt": "resume input prompt",
+                "episode": str(ep),
+                "checkpoint_sha256": "0" * 64,
+                "runtime_source_root": None,
+            },
+        )
+        runtime_out = json.loads(captured_env["RSI_AGENT_RUNTIME_CONFIG"])
+        assert runtime_out["opening_sent"] is False
+        assert runtime_out["native_resume_input"] == "resume input prompt"
+
+        # Feed that exact runtime env back into _start_config + _run_started against stale start.json(opening_sent=True).
+        monkeypatch.setenv("RSI_AGENT_RUNTIME_CONFIG", captured_env["RSI_AGENT_RUNTIME_CONFIG"])
+        monkeypatch.setenv("RSI_AGENT_GATE", "tcp://127.0.0.1:9")
+        monkeypatch.setenv("RSI_AGENT_GATE_TOKEN", "tok")
+        resumed_cfg = runner_main._start_config(args, workdir=workdir)
+        assert resumed_cfg["opening_sent"] is False
+
+        seen_prompts: list[str] = []
+
+        class _Harness:
+            def run_turn(self, prompt, session_id=None):
+                seen_prompts.append(prompt)
+                return SimpleNamespace(status="ok")
+
+            def stop(self):
+                pass
+
+        replies = iter([
+            {"ok": True, "result": {"state": "activation", "activation": "a001", "prompt": "brief 1", "round": 1}},
+            {"ok": True, "result": {"activation_open": False}},
+            {"ok": True, "result": {"state": "finished", "lower": {"state": "completed"}}},
+        ])
+        monkeypatch.setattr(runner_main, "_gate_call", lambda _req: next(replies))
+        monkeypatch.setattr(runner_main, "_at_rest_hooks", lambda *a, **k: None)
+        monkeypatch.setattr(runner_main, "_live_stream", lambda *a, **k: SimpleNamespace(stop=lambda: None))
+        monkeypatch.setattr(runner_main, "_with_snapshot_counts", lambda r, *a, **k: r)
+        rc = runner_main._run_started(
+            _Harness(),
+            SimpleNamespace(name="dsh"),
+            args,
+            workdir,
+            resumed_cfg,
+            evidence=AgentEvidenceSpec(native_trace="disabled"),
+            sensitive=(),
+        )
+        assert rc == 0
+        assert seen_prompts == ["resume input prompt\n\nbrief 1"]
+    finally:
+        host.close()
+
+    # Symlinked .rsi and start.json rejections in _start_config.
+    bad_start = tmp_path / "bad_start"
+    (bad_start / ".rsi").mkdir(parents=True)
+    decoy_file = tmp_path / "decoy_file"
+    decoy_file.write_text("{}", encoding="utf-8")
+    (bad_start / ".rsi" / "start.json").symlink_to(decoy_file)
+    with pytest.raises(ValueError, match="staged .rsi/start.json cannot be a symlink"):
+        runner_main._start_config(args, workdir=bad_start)
+
+    bad_rsi = tmp_path / "bad_rsi"
+    bad_rsi.mkdir()
+    decoy_dir = tmp_path / "decoy_dir"
+    decoy_dir.mkdir()
+    (bad_rsi / ".rsi").symlink_to(decoy_dir)
+    with pytest.raises(ValueError, match="staged .rsi directory cannot be a symlink"):
+        runner_main._start_config(args, workdir=bad_rsi)

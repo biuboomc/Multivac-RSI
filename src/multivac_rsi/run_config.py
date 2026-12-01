@@ -3479,6 +3479,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             startup: dict = {'inherited': None}
             worker_started_at = time.monotonic()
             replacement_state: dict = {}
+            active_session_wall: dict = {'timeout_s': spec.timeout_s, 'inherited_applied': False}
             def on_ready(compute, lease):
                 entered = time.monotonic()
                 startup['ready_at'] = entered
@@ -3641,18 +3642,54 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                            float(placement), role.value, cost - float(placement)))
                 compute.prepare_workspace_restore(_retained_workspace(), role)
 
+            def _validate_staged_start_paths(stage_dir) -> None:
+                if stage_dir is None:
+                    return
+                stage_root = Path(stage_dir)
+                if stage_root.is_symlink():
+                    raise ValueError('stage_dir cannot be a symlink')
+                rsi_dir = stage_root / '.rsi'
+                if rsi_dir.is_symlink():
+                    raise ValueError('staged .rsi directory cannot be a symlink')
+                if (rsi_dir / 'start.json').is_symlink():
+                    raise ValueError('staged .rsi/start.json cannot be a symlink')
+
+            def _archive_native_resume_receipt(retained_ws: Path, attempt: int) -> None:
+                retained_ws = Path(retained_ws)
+                if retained_ws.is_symlink():
+                    raise ValueError('retained workspace cannot be a symlink')
+                rsi_dir = retained_ws / '.rsi'
+                if rsi_dir.is_symlink():
+                    raise ValueError('retained workspace .rsi cannot be a symlink')
+                receipt = rsi_dir / 'native_resume_receipt.json'
+                if receipt.is_symlink():
+                    raise ValueError('native resume receipt cannot be a symlink')
+                if receipt.exists() and not receipt.is_file():
+                    raise ValueError('native resume receipt must be a regular file')
+                if receipt.is_file():
+                    archived = rsi_dir / f'native_resume_receipt.attempt-{attempt}.json'
+                    if archived.is_symlink():
+                        raise ValueError('archived native resume receipt cannot be a symlink')
+                    suffix = 1
+                    while archived.exists() or archived.is_symlink():
+                        if archived.is_symlink():
+                            raise ValueError('archived native resume receipt cannot be a symlink')
+                        archived = rsi_dir / f'native_resume_receipt.attempt-{attempt}-{suffix}.json'
+                        suffix += 1
+                    os.replace(receipt, archived)
+
             def _sync_checkpoint_to_workspace(archive: Path, retained_ws: Path, *, verified: dict) -> None:
                 from pathlib import PurePosixPath
                 import hashlib
                 import tarfile
+                from multivac_rsi.loop_patch import atomic_write
+                retained_ws = Path(retained_ws)
+                if retained_ws.is_symlink():
+                    raise ValueError('retained workspace cannot be a symlink')
                 rel = PurePosixPath(verified['session_relative_path'])
-                profile = Path(retained_ws) / 'harness' / spec.harness / 'profile'
-                if profile.is_symlink():
-                    raise ValueError('retained harness profile cannot be a symlink')
-                profile.mkdir(parents=True, exist_ok=True)
-                cursor = profile
-                for part in rel.parts[:-1]:
-                    cursor = cursor / part
+                cursor = retained_ws
+                for segment in ('harness', spec.harness, 'profile', *rel.parts[:-1]):
+                    cursor = cursor / segment
                     if cursor.is_symlink():
                         raise ValueError('retained checkpoint path cannot traverse symlinks')
                     cursor.mkdir(exist_ok=True)
@@ -3665,11 +3702,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     raw = tar.extractfile(rel.as_posix()).read()
                 if hashlib.sha256(raw).hexdigest() != verified['session_sha256']:
                     raise ValueError('checkpoint archive content changed after validation')
-                tmp = dest.with_suffix('.partial')
-                with tmp.open('wb') as out:
-                    os.chmod(tmp, 0o600)
-                    out.write(raw)
-                os.replace(tmp, dest)
+                atomic_write(dest, raw, mode=0o600)
 
             def _on_session_replacing(compute, info):
                 """Validate layer-session recovery invariants and prepare a replacement lease."""
@@ -3705,7 +3738,10 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     raise ValueError('remaining session wall is too small for replacement')
                 failed_lease = getattr(info.get('error'), 'rsi_worker_lost_lease', None)
                 if not had_turns:
+                    _validate_staged_start_paths(info.get('stage_dir'))
                     _on_replacing(compute)
+                    active_session_wall['timeout_s'] = new_timeout_s
+                    active_session_wall['inherited_applied'] = True
                     replacement_state.clear()
                     replacement_state.update(
                         stage='session',
@@ -3745,8 +3781,12 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 if accepted.get('cwd') != expected_workdir:
                     raise ValueError('native checkpoint working directory differs from configured worker workdir')
                 retained_ws = _retained_workspace()
-                _on_replacing(compute)
+                _validate_staged_start_paths(info.get('stage_dir'))
                 _sync_checkpoint_to_workspace(target, retained_ws, verified=accepted)
+                _archive_native_resume_receipt(retained_ws, int(info.get('attempt') or 1))
+                _on_replacing(compute)
+                active_session_wall['timeout_s'] = new_timeout_s
+                active_session_wall['inherited_applied'] = True
                 replacement_state.clear()
                 replacement_state.update(
                     stage='session',
@@ -3779,9 +3819,10 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     reason = 'the worker lease was lost during the layer session'
                 else:
                     spent = _session_spent_with_reserve(
-                        timeout_s=spec.timeout_s, grace_s=0, elapsed_s=0.0,
+                        timeout_s=active_session_wall['timeout_s'], grace_s=0, elapsed_s=0.0,
                         remaining_wall_s=None if left is None else float(left) - float(grace),
-                        reserve_s=reserve, inherited=startup['inherited'])
+                        reserve_s=reserve,
+                        inherited=None if active_session_wall['inherited_applied'] else startup['inherited'])
                     reason = 'the worker was lost before the session was staged'
                 event_fields = {
                     'session_id': spec.session_id,

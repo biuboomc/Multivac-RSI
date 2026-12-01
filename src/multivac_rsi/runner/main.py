@@ -648,12 +648,21 @@ def _start_config(args, *, workdir: Path | None = None) -> dict:
         driver_env = {**os.environ, "RSI_AGENT_TIMEOUT_S": os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")}
         start_cfg["agent_driver"] = AgentDriverSpec.from_env(driver_env).to_dict()
     if workdir is not None:
-        staged_start = Path(workdir) / ".rsi" / "start.json"
-        if staged_start.is_file() and not staged_start.is_symlink():
+        rsi_dir = Path(workdir) / ".rsi"
+        if rsi_dir.is_symlink():
+            raise ValueError("staged .rsi directory cannot be a symlink")
+        staged_start = rsi_dir / "start.json"
+        if staged_start.is_symlink():
+            raise ValueError("staged .rsi/start.json cannot be a symlink")
+        if staged_start.is_file():
             staged_doc = json.loads(staged_start.read_text(encoding="utf-8"))
             if not isinstance(staged_doc, dict):
                 raise ValueError("staged .rsi/start.json must be an object")
-            if "opening_sent" in staged_doc and "opening_sent" not in start_cfg:
+            if (
+                "opening_sent" in staged_doc
+                and "opening_sent" not in start_cfg
+                and not start_cfg.get("native_resume_input")
+            ):
                 start_cfg["opening_sent"] = bool(staged_doc["opening_sent"])
             if staged_doc.get("native_session_restore") is not None and "native_session_restore" not in start_cfg:
                 start_cfg["native_session_restore"] = staged_doc["native_session_restore"]

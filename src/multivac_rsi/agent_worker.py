@@ -54,6 +54,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
         runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])
         runtime['native_session_restore']=continuation['binding']
         runtime['native_resume_input']=continuation['prompt']
+        runtime['opening_sent']=False
         env['RSI_AGENT_RUNTIME_CONFIG']=json.dumps(runtime)
     elif opening_sent:
         runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])
