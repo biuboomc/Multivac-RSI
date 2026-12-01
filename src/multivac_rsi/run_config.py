@@ -3898,7 +3898,12 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         return LAYER_IDLE_UNRESPONSIVE_S
                     return LAYER_ACTIVE_UNRESPONSIVE_S
                 return None
-            zombie_watch = {'unresponsive_timeout_s': _unresponsive_timeout_s, 'is_worker_live': _is_worker_live}
+            zombie_watch = (
+                {'unresponsive_timeout_s': _unresponsive_timeout_s, 'is_worker_live': _is_worker_live}
+                if ((is_layer_run and resume is None and not (zombie_env_overridden and zombie_env_limit is None))
+                    or (zombie_env_overridden and zombie_env_limit is not None))
+                else {}
+            )
             replacement = (
                 {
                     'on_replacing': _on_replacing,
