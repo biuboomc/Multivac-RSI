@@ -176,6 +176,17 @@ def runtime_read_roots():
               sysconfig.get_config_var("LIBDIR"), "/lib", "/lib64", "/usr/lib", "/usr/lib64"]
     wanted += [sysconfig.get_paths().get(name) for name in
                ("stdlib", "platstdlib", "purelib", "platlib")]
+    if sys.executable:
+        # Under -S, site.venv() is skipped so sys.prefix stays at base_prefix;
+        # inspect the unresolved executable directory (and parent) for pyvenv.cfg.
+        exe_dir = Path(os.path.abspath(sys.executable)).parent
+        for candidate in (exe_dir, exe_dir.parent):
+            try:
+                if (candidate / "pyvenv.cfg").is_file():
+                    wanted.append(str(candidate))
+                    break
+            except OSError:
+                continue
     roots = []
     for value in wanted:
         if not value:

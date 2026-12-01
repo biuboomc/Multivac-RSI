@@ -13,6 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
+import venv
 
 import pytest
 
@@ -328,3 +329,86 @@ def test_writable_devices_grant_truncate_only_when_abi_supports_it(monkeypatch, 
                                      "writable_devices": ["/dev/null"]})
     worker_rules = rules_of(recorded_worker)
     assert bool(worker_rules["/dev/null"] & (1 << 14)) is expect_truncate, (abi, worker_rules["/dev/null"])
+
+
+def test_runtime_read_roots_includes_venv_root_under_dash_S(tmp_path):
+    v = tmp_path / "venv"
+    venv.create(v, with_pip=False)
+    src_root = str(Path(process_boundary.__file__).resolve().parents[2])
+    code = (
+        "import json, sys; "
+        "sys.path.insert(0, sys.argv[1]); "
+        "from multivac_rsi.compute import process_boundary; "
+        "print(json.dumps([str(p) for p in process_boundary.runtime_read_roots()]))"
+    )
+    finished = subprocess.run(
+        [str(v / "bin" / "python"), "-I", "-S", "-c", code, src_root],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert finished.returncode == 0, finished.stderr
+    roots = [Path(p) for p in json.loads(finished.stdout)]
+    assert v.resolve() in roots, roots
+
+
+def test_runtime_read_roots_detects_exe_dir_pyvenv_cfg_and_skips_non_venv(tmp_path, monkeypatch):
+    exe_dir = tmp_path / "exe_venv"
+    exe_dir.mkdir()
+    (exe_dir / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (exe_dir / "python").write_text("", encoding="utf-8")
+    monkeypatch.setattr(process_boundary.sys, "executable", str(exe_dir / "python"))
+    assert exe_dir.resolve() in process_boundary.runtime_read_roots()
+
+    plain_bin = tmp_path / "plain" / "bin"
+    plain_bin.mkdir(parents=True)
+    (plain_bin / "python").write_text("", encoding="utf-8")
+    monkeypatch.setattr(process_boundary.sys, "executable", str(plain_bin / "python"))
+    plain_roots = process_boundary.runtime_read_roots()
+    assert plain_bin.resolve() not in plain_roots
+    assert plain_bin.parent.resolve() not in plain_roots
+
+    dir_cfg_bin = tmp_path / "dir_cfg" / "bin"
+    dir_cfg_bin.mkdir(parents=True)
+    (dir_cfg_bin.parent / "pyvenv.cfg").mkdir()
+    (dir_cfg_bin / "python").write_text("", encoding="utf-8")
+    monkeypatch.setattr(process_boundary.sys, "executable", str(dir_cfg_bin / "python"))
+    dir_roots = process_boundary.runtime_read_roots()
+    assert dir_cfg_bin.resolve() not in dir_roots
+    assert dir_cfg_bin.parent.resolve() not in dir_roots
+
+    bad_bin = tmp_path / "bad_cfg" / "bin"
+    bad_bin.mkdir(parents=True)
+    (bad_bin / "python").write_text("", encoding="utf-8")
+    (bad_bin.parent / "pyvenv.cfg").symlink_to(tmp_path / "missing_target")
+    monkeypatch.setattr(process_boundary.sys, "executable", str(bad_bin / "python"))
+    bad_roots = process_boundary.runtime_read_roots()
+    assert bad_bin.resolve() not in bad_roots
+    assert bad_bin.parent.resolve() not in bad_roots
+
+    real_is_file = Path.is_file
+    def raise_on_cfg(self):
+        if self.name == "pyvenv.cfg":
+            raise PermissionError("denied")
+        return real_is_file(self)
+    monkeypatch.setattr(process_boundary.Path, "is_file", raise_on_cfg)
+    (bad_bin.parent / "pyvenv.cfg").unlink()
+    (bad_bin.parent / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    assert bad_bin.parent.resolve() not in process_boundary.runtime_read_roots()
+
+
+def test_tighten_argv_allows_venv_child_site_init(tmp_path):
+    abi = landlock_abi()
+    if abi < 0:
+        pytest.skip("landlock unavailable on this kernel (errno %d); the denial itself is "
+                    "measured inside an evaluation lease instead" % -abi)
+    v = tmp_path / "venv"
+    venv.create(v, with_pip=False)
+    writable = tmp_path / "writable"
+    writable.mkdir()
+    venv_py = str(v / "bin" / "python")
+    argv = process_boundary.tighten_argv([], [str(writable)], python=venv_py)
+    finished = subprocess.run(
+        argv + [venv_py, "-I", "-c", "import sys, site; print(sys.prefix)"],
+        cwd=str(writable), capture_output=True, text=True, timeout=120,
+    )
+    assert finished.returncode == 0, finished.stderr
+    assert finished.stdout.strip() == str(v)
