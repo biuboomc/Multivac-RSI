@@ -18,6 +18,7 @@ when the unit stayed unreachable past the session's whole wall plus a grace.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -42,6 +43,38 @@ RECORD_NAME = "detached_session.json"
 #: not conclude from a unit it cannot read (an empty scheduler listing is not
 #: a deletion), so past this bound someone has to look; the poll goes on.
 UNREADABLE_SURFACE_S = 1800.0
+#: Optional controller override for zombie RUNNING detection ("0" disables, else >= 600 s).
+ZOMBIE_TIMEOUT_ENV = "MULTIVAC_RSI_DETACHED_ZOMBIE_S"
+ZOMBIE_MIN_FAILURES = 10
+ZOMBIE_MIN_TIMEOUT_S = 600.0
+LAYER_IDLE_UNRESPONSIVE_S = 1800.0
+LAYER_ACTIVE_UNRESPONSIVE_S = 3600.0
+
+
+def parse_zombie_timeout_env() -> tuple[bool, float | None]:
+    """Return ``(overridden, timeout_s)`` from :data:`ZOMBIE_TIMEOUT_ENV`."""
+    raw = os.environ.get(ZOMBIE_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return (False, None)
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{ZOMBIE_TIMEOUT_ENV} must be 0 or >= {ZOMBIE_MIN_TIMEOUT_S:g}") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{ZOMBIE_TIMEOUT_ENV} must be 0 or >= {ZOMBIE_MIN_TIMEOUT_S:g}")
+    if value == 0.0:
+        return (True, None)
+    if value < ZOMBIE_MIN_TIMEOUT_S:
+        raise ValueError(f"{ZOMBIE_TIMEOUT_ENV} must be 0 or >= {ZOMBIE_MIN_TIMEOUT_S:g}")
+    return (True, float(value))
+
+
+class UnitUnresponsiveError(LeaseRejected):
+    """Detached execution stayed in scheduler running state with zero worker liveness."""
+
+    def __init__(self, message: str, *, evidence: dict[str, Any]) -> None:
+        super().__init__(message, "unresponsive")
+        self.evidence = dict(evidence)
 
 
 def detached_supported(compute: Any) -> bool:
@@ -113,7 +146,9 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                          unreachable_grace_s: float = DEFAULT_UNREACHABLE_GRACE_S,
                          sleep: Callable[[float], None] = time.sleep,
                          clock: Callable[[], float] = time.monotonic,
-                         active: dict | None = None) -> ExecResult:
+                         active: dict | None = None,
+                         unresponsive_timeout_s: float | Callable[[], float | None] | None = None,
+                         is_worker_live: Callable[[float], bool] | None = None) -> ExecResult:
     """Start ``argv`` detached on ``lease`` and return its result as ``exec`` would.
 
     ``active``, when given, carries ``request_id`` out to the caller while the
@@ -167,6 +202,8 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
 
     failures = 0
     outage_from: float | None = None
+    unresponsive_from: float | None = None
+    running_failures = 0
     terminal_peeks: list[float] = []
     while True:
         sleep(poll if failures == 0 else _backoff(failures, poll))
@@ -211,6 +248,49 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                     f"execution lease is terminal: {TERMINAL_PEEKS} terminal backend readings "
                     f"({seen_state}) at least {TERMINAL_PEEK_SPACING_S:g} s apart while the session "
                     "could not be observed", "state")
+            if seen_state == "running":
+                running_failures += 1
+                if unresponsive_from is None:
+                    unresponsive_from = clock()
+            else:
+                unresponsive_from = None
+                running_failures = 0
+            if unresponsive_from is not None and is_worker_live is not None:
+                from multivac_rsi.controller_stop import stop_requested
+                if not stop_requested():
+                    limit = unresponsive_timeout_s() if callable(unresponsive_timeout_s) else unresponsive_timeout_s
+                    if limit is not None and float(limit) > 0:
+                        silence_s = max(0.0, clock() - unresponsive_from)
+                        try:
+                            live = bool(is_worker_live(silence_s))
+                        except Exception:  # noqa: BLE001 - fail-safe: probe failure never triggers kill
+                            live = True
+                        if live:
+                            unresponsive_from = clock()
+                            running_failures = 0
+                        elif silence_s >= float(limit) and running_failures >= ZOMBIE_MIN_FAILURES:
+                            try:
+                                compute.cancel_execution(lease, request_id)
+                            except Exception:
+                                pass
+                            evidence = {
+                                "since_s": round(unresponsive_from - started, 3),
+                                "outage_s": round(silence_s, 3),
+                                "failures": running_failures,
+                                "total_failures": failures,
+                                "peek_state": seen_state,
+                                "error": type(error).__name__,
+                            }
+                            record["state"] = "unit_unresponsive"
+                            record["unit_unresponsive"] = evidence
+                            if active is not None:
+                                active.pop("request_id", None)
+                            save()
+                            raise UnitUnresponsiveError(
+                                f"execution unit unresponsive for {silence_s:.0f} s "
+                                f"({running_failures} consecutive failed observations while scheduler reported {seen_state})",
+                                evidence=evidence,
+                            )
             save()
             if clock() >= give_up_at:
                 record["state"] = "unreachable"
@@ -234,6 +314,8 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                 record.setdefault("unreadable_cleared", []).append(
                     {**unreadable, "to_s": round(clock() - started, 3)})
         failures = 0
+        unresponsive_from = None
+        running_failures = 0
         # A unit that answered is alive: readings from an earlier outage say
         # nothing about the next one (E.2 counts consecutive readings only).
         terminal_peeks.clear()

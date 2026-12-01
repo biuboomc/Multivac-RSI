@@ -27,18 +27,21 @@ def compute_worker_engine_env(harness, env):
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,
                           on_reacquired=None, on_replacing=None, on_session_replacing=None,
-                          continuation=None, finalize_context=None, opening_sent: bool = False):
+                          continuation=None, finalize_context=None, opening_sent: bool = False,
+                          unresponsive_timeout_s=None, is_worker_live=None):
     from multivac_rsi.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
         return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
             on_reacquired=on_reacquired,on_replacing=on_replacing,on_session_replacing=on_session_replacing,
             finalize_context=finalize_context,continuation=continuation,credential_override=binding.credential,
-            opening_sent=opening_sent)
+            opening_sent=opening_sent,unresponsive_timeout_s=unresponsive_timeout_s,
+            is_worker_live=is_worker_live)
 
 
 def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,
                            on_reacquired=None,on_replacing=None,on_session_replacing=None,continuation=None,
-                           credential_override=None,finalize_context=None,opening_sent: bool = False):
+                           credential_override=None,finalize_context=None,opening_sent: bool = False,
+                           unresponsive_timeout_s=None,is_worker_live=None):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -103,6 +106,8 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             on_reacquired=on_reacquired, on_replacing=on_replacing,
             on_session_replacing=on_session_replacing,
             finalize_context=finalize_context,
+            unresponsive_timeout_s=unresponsive_timeout_s,
+            is_worker_live=is_worker_live,
             **continuation_args,
             **worker["resources"],
         )

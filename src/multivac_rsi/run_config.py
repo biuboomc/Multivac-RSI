@@ -3736,7 +3736,10 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 new_timeout_s = int(min(remaining_spec_s, allowed)) if allowed is not None else int(remaining_spec_s)
                 if new_timeout_s < 1:
                     raise ValueError('remaining session wall is too small for replacement')
-                failed_lease = getattr(info.get('error'), 'rsi_worker_lost_lease', None)
+                from multivac_rsi.detached_session import UnitUnresponsiveError
+                err = info.get('error')
+                unresponsive = dict(err.evidence) if isinstance(err, UnitUnresponsiveError) else None
+                failed_lease = getattr(err, 'rsi_worker_lost_lease', None)
                 if not had_turns:
                     _validate_staged_start_paths(info.get('stage_dir'))
                     _on_replacing(compute)
@@ -3748,6 +3751,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         timeout_s=new_timeout_s,
                         failed_lease=failed_lease,
                         restored_checkpoint=False,
+                        unresponsive=unresponsive,
                     )
                     return {
                         'timeout_s': new_timeout_s,
@@ -3793,6 +3797,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     timeout_s=new_timeout_s,
                     failed_lease=failed_lease,
                     restored_checkpoint=accepted.get('archive_sha256') or accepted.get('session_sha256'),
+                    unresponsive=unresponsive,
                 )
                 return {
                     'timeout_s': new_timeout_s,
@@ -3811,12 +3816,15 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 setup.rebind_worker(host, package, compute, lease)
                 left, reserve, grace, _allowed = _replacement_wall()
                 stage_name = replacement_state.get('stage') or 'staging'
+                unresponsive = replacement_state.get('unresponsive')
                 if stage_name == 'session':
                     spent = _session_spent_with_reserve(
                         timeout_s=replacement_state['timeout_s'], grace_s=0, elapsed_s=0.0,
                         remaining_wall_s=None if left is None else float(left) - float(grace),
                         reserve_s=reserve, inherited=None)
-                    reason = 'the worker lease was lost during the layer session'
+                    reason = ('the worker unit became unresponsive while scheduler reported running'
+                              if unresponsive is not None
+                              else 'the worker lease was lost during the layer session')
                 else:
                     spent = _session_spent_with_reserve(
                         timeout_s=active_session_wall['timeout_s'], grace_s=0, elapsed_s=0.0,
@@ -3836,6 +3844,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 if stage_name == 'session':
                     event_fields['failed_lease'] = replacement_state.get('failed_lease')
                     event_fields['restored_checkpoint'] = replacement_state.get('restored_checkpoint')
+                    if unresponsive is not None:
+                        event_fields['unresponsive_outage_s'] = unresponsive.get('outage_s')
                 host.trajectory_journal().append('agent_worker_replaced', **event_fields)
                 return spent
 
@@ -3844,6 +3854,51 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             # the task setup has to say that lease is this run's. Otherwise
             # agent_cpu refuses the replacement and records why.
             is_layer_run = getattr(getattr(setup, 'plugin', None), 'is_layer', False) is True
+            def _agent_llm_count() -> int:
+                ledger = getattr(host, 'ledger', None)
+                if ledger is None:
+                    return 0
+                from multivac_rsi.budget import LedgerKind
+                total = 0
+                for kind in (LedgerKind.LLM, LedgerKind.LLM_REQUEST):
+                    for entry in ledger.of_kind(kind):
+                        if isinstance(entry.data, dict) and entry.data.get('purpose') == 'agent':
+                            total += 1
+                return total
+            from multivac_rsi.detached_session import (
+                LAYER_ACTIVE_UNRESPONSIVE_S,
+                LAYER_IDLE_UNRESPONSIVE_S,
+                parse_zombie_timeout_env,
+            )
+            zombie_env_overridden, zombie_env_limit = parse_zombie_timeout_env()
+            llm_baseline = {'count': _agent_llm_count()}
+            def _is_worker_live(silence_s: float) -> bool:
+                current_llm = _agent_llm_count()
+                if float(silence_s) <= 0.0:
+                    llm_baseline['count'] = current_llm
+                elif current_llm > llm_baseline['count']:
+                    llm_baseline['count'] = current_llm
+                    return True
+                gate = getattr(host, '_agent_gate', None)
+                if gate is not None and callable(getattr(gate, 'activity', None)):
+                    act = gate.activity()
+                    if act.get('evaluations_in_flight', 0) > 0:
+                        return True
+                    age = act.get('last_call_age_s')
+                    # Require last_call_age_s < silence_s (even when calls_open > 0) so stale half-open sockets cannot blind detection.
+                    if age is not None and float(age) < float(silence_s):
+                        return True
+                return False
+            def _unresponsive_timeout_s():
+                if zombie_env_overridden:
+                    return zombie_env_limit
+                if is_layer_run and resume is None:
+                    coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
+                    if coordinator is not None and callable(getattr(coordinator, 'recovery_state', None)) and coordinator.recovery_state() != 'active':
+                        return LAYER_IDLE_UNRESPONSIVE_S
+                    return LAYER_ACTIVE_UNRESPONSIVE_S
+                return None
+            zombie_watch = {'unresponsive_timeout_s': _unresponsive_timeout_s, 'is_worker_live': _is_worker_live}
             replacement = (
                 {
                     'on_replacing': _on_replacing,
@@ -3882,16 +3937,17 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 elif resume is None:
                     report = run_configured_worker(host, spec, thaw_json(config.worker), stage_dir=stage,
                                                    on_ready=on_ready, finalize_context=_finalize_context,
-                                                   **replacement)
+                                                   **zombie_watch, **replacement)
                 else:
                     if resume.workspace is not None:
                         host.host_compute().prepare_workspace_restore(resume.workspace,config.worker.get('role','agent'))
                     if restored.get("worker_continuation", True):
                         report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
-                            continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored})
+                            continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored},
+                            **zombie_watch)
                     else:
                         report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
-                            finalize_context=_finalize_context,**replacement)
+                            finalize_context=_finalize_context,**zombie_watch,**replacement)
             finally:
                 if mixed["loop"] is not None:
                     mixed["loop"].session.session_ended()

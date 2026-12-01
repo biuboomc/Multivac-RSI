@@ -1125,12 +1125,46 @@ def _mark_session_lease_ended(error: BaseException, compute: Any, lease: Any) ->
     error (an evaluator's) is the more exact one.
     """
     from multivac_rsi.compute.lease import LeaseRejected, LeaseState
+    from multivac_rsi.controller_stop import stop_requested
+    from multivac_rsi.detached_session import UnitUnresponsiveError
     if getattr(error, "infrastructure_failure", None) is not None:
         return
     try:
         observed = compute.state(lease)
     except Exception:
         observed = None
+    is_unresponsive = isinstance(error, UnitUnresponsiveError) and not stop_requested()
+    if is_unresponsive:
+        if observed in (LeaseState.TIMEOUT, LeaseState.KILLED, LeaseState.REJECTED):
+            detail = {"kind": SESSION_LEASE_EXPIRED if observed is LeaseState.TIMEOUT else WORKER_LEASE_LOST,
+                      "stage": "session", "role": "agent_session", "lease_id": str(lease), "lease_state": observed.value,
+                      "retryable": False, "error_type": type(error).__name__}
+            try:
+                setattr(error, "infrastructure_failure", detail)
+            except (AttributeError, TypeError):
+                pass
+            return
+        if observed in (LeaseState.FAILED, LeaseState.RUNNING, LeaseState.READY):
+            detail = {"kind": WORKER_LEASE_LOST, "reason": "unit_unresponsive", "stage": "session",
+                      "role": "agent_session", "lease_id": str(lease), "lease_state": observed.value,
+                      "retryable": False, "error_type": type(error).__name__,
+                      "unresponsive": dict(error.evidence)}
+            try:
+                setattr(error, "infrastructure_failure", detail)
+            except (AttributeError, TypeError):
+                pass
+            _set_worker_lost_attrs(error, lease, "session")
+            return
+        if observed is None:
+            detail = {"kind": WORKER_LEASE_LOST, "reason": "unit_unresponsive", "stage": "session",
+                      "role": "agent_session", "lease_id": str(lease), "lease_state": "unknown",
+                      "retryable": False, "error_type": type(error).__name__,
+                      "unresponsive": dict(error.evidence)}
+            try:
+                setattr(error, "infrastructure_failure", detail)
+            except (AttributeError, TypeError):
+                pass
+        return
     if observed is not None and not getattr(observed, "terminal", False):
         return
     if observed is None and not (isinstance(error, LeaseRejected) and getattr(error, "code", None) == "state"):
@@ -1347,18 +1381,25 @@ def _apply_session_replacement_patch(run_options: dict[str, Any], patch: Mapping
 
 
 def _session_loss_eligible(error: BaseException, on_session_replacing: Any) -> bool:
-    """True only when a layer session died via unit_ended/FAILED without stop."""
+    """True when a layer session died via unit_ended/FAILED or corroborated UnitUnresponsiveError without stop."""
     if on_session_replacing is None or worker_lost(error) != "session":
         return False
+    from multivac_rsi.compute.lease import LeaseState
+    from multivac_rsi.controller_stop import stop_requested
+    from multivac_rsi.detached_session import UnitUnresponsiveError
+    detail = getattr(error, "infrastructure_failure", None)
+    if not isinstance(detail, Mapping) or detail.get("kind") != WORKER_LEASE_LOST:
+        return False
+    if (
+        isinstance(error, UnitUnresponsiveError)
+        and not stop_requested()
+        and detail.get("reason") == "unit_unresponsive"
+        and detail.get("lease_state") in (LeaseState.FAILED.value, LeaseState.RUNNING.value, LeaseState.READY.value)
+    ):
+        return True
     if not _is_session_lease_loss_error(error):
         return False
-    from multivac_rsi.compute.lease import LeaseState
-    detail = getattr(error, "infrastructure_failure", None)
-    return (
-        isinstance(detail, Mapping)
-        and detail.get("kind") == WORKER_LEASE_LOST
-        and detail.get("lease_state") == LeaseState.FAILED.value
-    )
+    return detail.get("lease_state") == LeaseState.FAILED.value
 
 
 def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
@@ -1487,6 +1528,8 @@ def _run_agent_cpu_worker(
     session_inactivity_timeout_s: int = 0,
     inactivity_required: bool = True,
     on_session_deadline: Callable[[float], None] | None = None,
+    unresponsive_timeout_s: Any = None,
+    is_worker_live: Any = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -1664,7 +1707,8 @@ def _run_agent_cpu_worker(
                     result = run_detached_session(
                         compute, lid, session_argv, timeout_s=session_s, env=merged or None,
                         inactivity_timeout_s=quiet, session_id=session_id, evidence_dir=evid,
-                        active=detached)
+                        active=detached, unresponsive_timeout_s=unresponsive_timeout_s,
+                        is_worker_live=is_worker_live)
                 else:
                     result = compute.exec(lid, session_argv, timeout_s=session_s, env=merged or None,
                                           inactivity_timeout_s=quiet)
