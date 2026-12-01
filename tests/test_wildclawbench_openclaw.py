@@ -972,7 +972,10 @@ def test_warmup_bound_is_a_declared_option_used_by_warmups_and_grader_installs(t
         with pytest.raises(ValueError, match="warmup_timeout_s"):
             runner_module.RunnerSettings(image=image, proxy_advertise_host="control.test", warmup_timeout_s=bad)
     runner = runner_module.WildClawOpenClawRunner.__new__(runner_module.WildClawOpenClawRunner)
-    runner.settings = raised
+    runner.settings = runner_module.RunnerSettings(
+        image=image, proxy_advertise_host="control.test", warmup_timeout_s=1200,
+        egress={"proxy": "http://192.0.2.10:3128"},
+    )
     seen = []
 
     def _seen(name, argv, **options):
@@ -985,6 +988,12 @@ def test_warmup_bound_is_a_declared_option_used_by_warmups_and_grader_installs(t
     runner._run_warmup("target", task, secrets=())
     runner._install_grader_dependencies("verifier", task, proxy, secrets=())
     assert seen == [1200, 1200, 1200]
+    # Offline (egress=None) skips the pip warmup while still applying the bound to remaining warmups + grader deps.
+    seen.clear()
+    runner.settings = raised
+    runner._run_warmup("target", task, secrets=())
+    runner._install_grader_dependencies("verifier", task, proxy, secrets=())
+    assert seen == [1200, 1200]
 
 
 def test_the_proxy_warmup_fragment_only_raises_the_warmup_bound():
@@ -1957,3 +1966,199 @@ def test_freezing_the_split_registers_it_with_the_training_guard(tmp_path):
     # What a pass does and does not say, in the words the run records.
     assert "is not evidence that the data carries no held-out content" in guard.describe()["compares"]
     assert "reworded" in _runner_module().held_out_fingerprints.__doc__
+
+
+# ------------------------------------------------------------------ offline warmup package-install skip
+def test_offline_warmup_skips_foreground_package_installs_without_calling_exec(tmp_path):
+    from multivac_rsi.compute.containers import LeaseContainers
+
+    runner_module = _runner_module()
+    source, _ = _source(tmp_path)
+    calls = []
+
+    def call(capability_id, **arguments):
+        calls.append((capability_id, arguments))
+        return {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False}
+
+    runner = runner_module.WildClawOpenClawRunner(
+        runner_module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test"),
+        source_root=source,
+        containers=LeaseContainers(call, label="test"),
+    )
+    installers = (
+        "npm install -g agent-browser",
+        "~/miniconda3/envs/eval/bin/pip install numpy==1.26.4 opencv-python==4.9.0.80",
+        "pip install -q fastapi uvicorn 2>/dev/null",
+        "pip3 install requests",
+        "python3 -m pip install ortools>=9.0",
+        "apt update",
+        "apt install poppler-utils -y",
+        "apt-get update && apt-get install -y ffmpeg",
+    )
+    non_installers = (
+        "playwright install chromium",
+        "python3 -m playwright install chromium",
+        "rm -f -r /tmp_workspace/tmp",
+        "sleep 2",
+        "export SLACK_FIXTURES=/tmp_workspace/tmp/messages.json && python3 /tmp_workspace/mock_services/slack/server.py &",
+    )
+    task = SimpleNamespace(env_names=(), warmup=installers + non_installers)
+    skipped = runner._run_warmup("target", task, secrets=())
+    assert skipped == installers
+    exec_calls = [args for cap, args in calls if cap == "compute.container.exec"]
+    assert len(exec_calls) == len(non_installers)
+    executed_payloads = [args["argv"][-1] for args in exec_calls]
+    assert executed_payloads == [
+        "playwright install chromium",
+        "python3 -m playwright install chromium",
+        "rm -f -r /tmp_workspace/tmp",
+        "sleep 2",
+        "export SLACK_FIXTURES=/tmp_workspace/tmp/messages.json && python3 /tmp_workspace/mock_services/slack/server.py",
+    ]
+
+
+def test_offline_warmup_still_runs_non_installers_fail_closed(tmp_path):
+    from multivac_rsi.compute.containers import ContainerCommandError, LeaseContainers
+
+    runner_module = _runner_module()
+    source, _ = _source(tmp_path)
+
+    def failing_call(capability_id, **arguments):
+        return {"exit_code": 1, "stdout": "", "stderr": "playwright failed", "timed_out": False}
+
+    runner = runner_module.WildClawOpenClawRunner(
+        runner_module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test"),
+        source_root=source,
+        containers=LeaseContainers(failing_call, label="test"),
+    )
+    for cmd in ("playwright install chromium", "./local_setup.sh", "python3 /tmp_workspace/server.py &"):
+        with pytest.raises(ContainerCommandError):
+            runner._run_warmup("target", SimpleNamespace(env_names=(), warmup=(cmd,)), secrets=())
+
+    def timeout_call(capability_id, **arguments):
+        return {"exit_code": 124, "stdout": "", "stderr": "", "timed_out": True}
+
+    runner_timeout = runner_module.WildClawOpenClawRunner(
+        runner_module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test"),
+        source_root=source,
+        containers=LeaseContainers(timeout_call, label="test"),
+    )
+    with pytest.raises(ContainerCommandError):
+        runner_timeout._run_warmup(
+            "target",
+            SimpleNamespace(env_names=(), warmup=("playwright install chromium",)),
+            secrets=(),
+        )
+
+
+def test_online_warmup_runs_package_installs_when_egress_is_configured(tmp_path):
+    from multivac_rsi.compute.containers import LeaseContainers
+
+    runner_module = _runner_module()
+    source, _ = _source(tmp_path)
+    calls = []
+
+    def call(capability_id, **arguments):
+        calls.append((capability_id, arguments))
+        return {"exit_code": 0, "stdout": "", "stderr": "", "timed_out": False}
+
+    runner = runner_module.WildClawOpenClawRunner(
+        runner_module.RunnerSettings(
+            image="img@sha256:" + "0" * 64,
+            proxy_advertise_host="control.test",
+            egress={"proxy": "http://192.0.2.10:3128"},
+        ),
+        source_root=source,
+        containers=LeaseContainers(call, label="test"),
+    )
+    warmup = (
+        "npm install -g agent-browser",
+        "~/miniconda3/envs/eval/bin/pip install numpy==1.26.4 opencv-python==4.9.0.80",
+        "apt-get update && apt-get install -y ffmpeg",
+        "playwright install chromium",
+    )
+    skipped = runner._run_warmup("target", SimpleNamespace(env_names=(), warmup=warmup), secrets=())
+    assert skipped == ()
+    exec_calls = [args for cap, args in calls if cap == "compute.container.exec"]
+    assert [args["argv"][-1] for args in exec_calls] == list(warmup)
+
+    from multivac_rsi.compute.containers import ContainerCommandError
+
+    failing_runner = runner_module.WildClawOpenClawRunner(
+        runner_module.RunnerSettings(
+            image="img@sha256:" + "0" * 64,
+            proxy_advertise_host="control.test",
+            egress={"proxy": "http://192.0.2.10:3128"},
+        ),
+        source_root=source,
+        containers=LeaseContainers(
+            lambda cap, **args: {"exit_code": 1, "stdout": "", "stderr": "pip failed", "timed_out": False},
+            label="test",
+        ),
+    )
+    with pytest.raises(ContainerCommandError):
+        failing_runner._run_warmup(
+            "target",
+            SimpleNamespace(env_names=(), warmup=("npm install -g agent-browser",)),
+            secrets=(),
+        )
+
+
+def test_offline_package_install_predicate_edge_cases():
+    runner_module = _runner_module()
+    pred = runner_module.is_offline_package_install_warmup
+
+    should_skip = (
+        "  pip install requests",
+        "PIP_NO_CACHE_DIR=1 ~/miniconda3/envs/eval/bin/pip install numpy==1.26.4 opencv-python==4.9.0.80",
+        "/usr/local/bin/npm install -g agent-browser",
+        "/opt/conda/bin/python3 -m pip install ortools>=9.0",
+        "cd /tmp_workspace && npm install -g agent-browser",
+        "apt-get update && apt-get install -y ffmpeg",
+        "apt update",
+        "apt install poppler-utils -y",
+        "pip install -q fastapi uvicorn 2>/dev/null",
+    )
+    for cmd in should_skip:
+        assert pred(cmd), f"expected skip for {cmd!r}"
+
+    must_run = (
+        "playwright install chromium",
+        "python3 -m playwright install chromium",
+        "export CALENDAR_FIXTURES=/tmp_workspace/fixtures/calendar/events.json && python3 /tmp_workspace/mock_services/calendar/server.py &",
+        "npm install -g agent-browser &",
+        "pip install requests &",
+        "make build && pip install foo",
+        "cd /tmp_workspace && playwright install chromium",
+        "rm -rf /tmp_workspace/fixtures",
+        "sleep 3",
+        "echo \"pip install foo\"",
+    )
+    for cmd in must_run:
+        assert not pred(cmd), f"must NOT skip {cmd!r}"
+
+
+def test_skipped_warmup_lines_are_recorded_in_evidence_only_when_present(tmp_path):
+    runner_module = _runner_module()
+    source, _ = _source(tmp_path)
+    runner = runner_module.WildClawOpenClawRunner(
+        runner_module.RunnerSettings(image="img@sha256:" + "0" * 64, proxy_advertise_host="control.test"),
+        source_root=source,
+        containers=object(),
+    )
+    clean_result = runner_module.TaskResult("task-clean", 1.0, True, 0, False, None, 1.0)
+    assert "skipped_warmup" not in clean_result.summary()
+    runner._write_evidence(tmp_path / "clean", result=clean_result, transcript_text=None,
+                           agent_output=None, gateway_output=None)
+    assert not (tmp_path / "clean/warmup-skipped.log").exists()
+
+    skipped = ("npm install -g agent-browser", "apt update")
+    skipped_result = runner_module.TaskResult(
+        "task-skipped", 1.0, True, 0, False, None, 1.0, skipped_warmup=skipped
+    )
+    assert skipped_result.summary()["skipped_warmup"] == list(skipped)
+    runner._write_evidence(tmp_path / "skipped", result=skipped_result, transcript_text=None,
+                           agent_output=None, gateway_output=None)
+    assert (tmp_path / "skipped/warmup-skipped.log").read_text(encoding="utf-8") == (
+        "npm install -g agent-browser\napt update\n"
+    )

@@ -59,6 +59,72 @@ _MAX_TREE_FILES = 65_536
 #: The warmup lines the checker's dependency install covers (and that the
 #: lease-wall requirement counts attempts for).
 PIP_WARMUP = re.compile(r"\s*(pip3?|python3? -m pip) install\b")
+_ENV_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*\Z", re.DOTALL)
+_PYTHON_BIN = re.compile(r"python3?(?:\.\d+)?\Z")
+
+
+def _split_and_or_semicolon(command: str) -> list[list[str]] | None:
+    """Split a shell command on top-level ``&&`` and ``;`` into token lists."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    segments: list[list[str]] = []
+    current: list[str] = []
+    try:
+        for token in lexer:
+            if token in ("&&", ";"):
+                if not current:
+                    return None
+                segments.append(current)
+                current = []
+            elif token in ("&", "|", "||"):
+                return None
+            else:
+                current.append(token)
+    except ValueError:
+        return None
+    if current:
+        segments.append(current)
+    return segments or None
+
+
+def _is_package_install_tokens(tokens: list[str]) -> bool:
+    idx = 0
+    while idx < len(tokens) and _ENV_ASSIGN.fullmatch(tokens[idx]):
+        idx += 1
+    if idx < len(tokens) and tokens[idx] == "sudo":
+        idx += 1
+    if idx >= len(tokens):
+        return False
+    cmd = tokens[idx].rsplit("/", 1)[-1]
+    rest = tokens[idx + 1:]
+    if cmd in ("pip", "pip3", "npm", "conda", "mamba"):
+        return bool(rest) and rest[0] == "install"
+    if cmd in ("apt", "apt-get"):
+        return bool(rest) and rest[0] in ("update", "install")
+    if cmd == "uv":
+        return len(rest) >= 2 and rest[0] == "pip" and rest[1] == "install"
+    if _PYTHON_BIN.fullmatch(cmd):
+        return len(rest) >= 3 and rest[0] == "-m" and rest[1] == "pip" and rest[2] == "install"
+    return False
+
+
+def is_offline_package_install_warmup(command: str) -> bool:
+    """Return True for foreground online package-installer warmup commands."""
+    stripped = command.strip()
+    if not stripped or stripped.endswith("&"):
+        return False
+    segments = _split_and_or_semicolon(stripped)
+    if segments is None:
+        return False
+    saw_installer = False
+    for tokens in segments:
+        if _is_package_install_tokens(tokens):
+            saw_installer = True
+        elif tokens[0] == "cd" and len(tokens) <= 2:
+            continue
+        else:
+            return False
+    return saw_installer
 GRADER_DEPS_ATTEMPTS = 3
 GRADER_DEPS_BACKOFF_S = (5.0, 15.0)
 #: pip output that will say the same thing on every attempt: the index has no
@@ -502,9 +568,10 @@ class TaskResult:
     score: Mapping[str, object] = field(default_factory=dict, repr=False)
     delta: Mapping[str, object] = field(default_factory=dict, repr=False)
     transcript_sha256: str | None = None
+    skipped_warmup: tuple[str, ...] = field(default=(), repr=False)
 
     def summary(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "task_id": self.task_id,
             "overall_score": self.overall_score,
             "scored": self.scored,
@@ -514,6 +581,9 @@ class TaskResult:
             "elapsed_s": round(self.elapsed_s, 3),
             "transcript_sha256": self.transcript_sha256,
         }
+        if self.skipped_warmup:
+            payload["skipped_warmup"] = list(self.skipped_warmup)
+        return payload
 
 
 def aggregate_task_results(results: Sequence[TaskResult]) -> dict[str, float]:
@@ -1098,9 +1168,14 @@ class WildClawOpenClawRunner:
             self._exec(name, ["mkdir", "-p", destination], timeout_s=30, secrets=secrets)
             self._copy_to(name, source, destination, secrets=secrets)
 
-    def _run_warmup(self, name: str, task: TaskSpec, *, secrets: Iterable[str]) -> None:
+    def _run_warmup(self, name: str, task: TaskSpec, *, secrets: Iterable[str]) -> tuple[str, ...]:
+        skipped: list[str] = []
+        offline = self.settings.egress is None
         for index, command in enumerate(task.warmup, start=1):
             background = command.rstrip().endswith("&")
+            if offline and not background and is_offline_package_install_warmup(command):
+                skipped.append(command)
+                continue
             payload = command.rstrip()[:-1].strip() if background else command
             if background:
                 script = ('set -a; . "$1"; set +a; export PATH="$HOME/.local/bin:$PATH"; cd ' + _WORKSPACE_PATH
@@ -1111,6 +1186,7 @@ class WildClawOpenClawRunner:
                           + '; eval "$2"')
             self._exec(name, ["/bin/bash", "-lc", script, "rsi-wildclaw-warmup", _TASK_ENV_PATH, payload],
                        timeout_s=self.settings.warmup_timeout_s, secrets=secrets)
+        return tuple(skipped)
 
     def _run_agent(self, name: str, task: TaskSpec, *, secrets: Iterable[str]) -> CommandResult:
         gateway = (
@@ -1196,6 +1272,10 @@ class WildClawOpenClawRunner:
             (directory / "agent-output.log").write_text(_tail(agent_output) + "\n", encoding="utf-8")
         if gateway_output:
             (directory / "gateway-output.log").write_text(_tail(gateway_output) + "\n", encoding="utf-8")
+        if result.skipped_warmup:
+            (directory / "warmup-skipped.log").write_text(
+                "\n".join(result.skipped_warmup) + "\n", encoding="utf-8"
+            )
 
     def evaluate(self, candidate: str | Path, tasks: Sequence[TaskSpec], proxy: ProxyEndpoint, *,
                  evidence_dir: str | Path, judge: ProxyEndpoint | None = None) -> list[TaskResult]:
@@ -1241,6 +1321,7 @@ class WildClawOpenClawRunner:
             transcript_text: str | None = None
             agent_output: str | None = None
             gateway_output: str | None = None
+            skipped_warmup: tuple[str, ...] = ()
             try:
                 with tempfile.TemporaryDirectory(prefix="rsi-wildclaw-task-") as temporary, ExitStack() as containers:
                     root = Path(temporary)
@@ -1265,7 +1346,7 @@ class WildClawOpenClawRunner:
                     self._inject_models(target, target_proxy, secrets=secrets)
                     self._configure_model_timeout(target, self._effective_model_timeout_s(task), secrets=secrets)
                     self._start_file_relay(target, proxy, task, secrets=secrets)
-                    self._run_warmup(target, task, secrets=secrets)
+                    skipped_warmup = tuple(self._run_warmup(target, task, secrets=secrets) or ())
                     agent_result = self._run_agent(target, task, secrets=secrets)
                     agent_output = (agent_result.stdout + "\n" + agent_result.stderr).strip() or None
                     gateway_output = self._gateway_output(target, secrets=secrets)
@@ -1377,7 +1458,8 @@ class WildClawOpenClawRunner:
                 score = {"overall_score": 0.0, "error": error}
                 overall, scored = 0.0, False
             result = TaskResult(task.id, overall, scored, None if agent_result.timed_out else agent_result.returncode,
-                                timed_out, error, time.monotonic() - started, score, delta, transcript_sha)
+                                timed_out, error, time.monotonic() - started, score, delta, transcript_sha,
+                                skipped_warmup=skipped_warmup)
             self._write_evidence(task_evidence, result=result, transcript_text=transcript_text,
                                  agent_output=agent_output, gateway_output=gateway_output)
             results.append(result)
