@@ -1314,16 +1314,15 @@ class BaseLayerAction:
             self._idle_tracker()
             completed, last = self._completed()
             if completed > self.link.released_round and not last:
-                # The finished round is progress: the idle count starts from this turn.
-                self._observe_progress()
                 opened = self.link.open_boundary(completed)
+                if opened.get("kind") != "idle":
+                    # The finished round is progress: the idle count starts from this turn.
+                    self._observe_progress()
                 self._save_seq()
-                return {"hold": True, "round": opened["round"]}
+                return _hold_reply(opened)
             boundary = self.link.boundary
             if boundary and boundary["state"] == "held":
-                if boundary.get("kind") == "idle":
-                    return {"hold": True, "round": boundary["round"], "seq": boundary["seq"], "kind": "idle"}
-                return {"hold": True, "round": boundary["round"]}
+                return _hold_reply(boundary)
             stated = payload.get("stated") if isinstance(payload, Mapping) else None
             return self._idle(stated) or {"hold": False}
         if op == "resume":
@@ -1342,7 +1341,7 @@ class BaseLayerAction:
             tracker = self._idle_tracker()
             if tracker is not None:
                 tracker.hand_down(self._marker())
-            if seq is not None and released.get("kind") == "idle":
+            if seq is not None:
                 # Kept by the release; whichever of a gate reply and this
                 # resume comes first carries it, once.
                 notice = self._take_message(seq) or ""
@@ -1350,6 +1349,12 @@ class BaseLayerAction:
                 notice = base_notice(released)
             return {"released": True, "round": round_, **named, "notice": notice}
         raise LayerError("unknown layer operation", "invalid")
+
+
+def _hold_reply(boundary: Mapping) -> dict:
+    if boundary.get("kind") == "idle":
+        return {"hold": True, "round": boundary["round"], "seq": boundary["seq"], "kind": "idle"}
+    return {"hold": True, "round": boundary["round"]}
 
 
 def base_notice(released: Mapping) -> str:

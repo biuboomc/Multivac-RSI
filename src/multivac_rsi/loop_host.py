@@ -432,7 +432,14 @@ def await_the_layer_above(host: Any, journal: Any, round_: int) -> bool:
     if link is None:
         return {}
     from multivac_rsi.controller_stop import stop_requested
-    link.open_boundary(round_)
+    opened = link.open_boundary(round_)
+    while isinstance(opened, Mapping) and opened.get("kind") == "idle" and opened.get("state") == "held":
+        while link.wait_release(int(opened.get("round") or 0), 30.0, seq=int(opened["seq"])) is None:
+            if stop_requested():
+                journal.append("loop_boundary_abandoned", round=round_,
+                               reason="controller_stop")
+                return None
+        opened = link.open_boundary(round_)
     journal.append("loop_boundary_held", round=round_)
     while True:
         released = link.wait_release(round_, 30.0)

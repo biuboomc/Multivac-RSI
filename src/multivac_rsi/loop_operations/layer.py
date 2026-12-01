@@ -1557,7 +1557,12 @@ class LayerCoordinator:
         """Hold for the layer above; what it released, ``{}`` at the top, None if given up."""
         if self.link is None:
             return {}
-        self.link.open_boundary(round_)
+        opened = self.link.open_boundary(round_)
+        while isinstance(opened, Mapping) and opened.get("kind") == "idle" and opened.get("state") == "held":
+            while self.link.wait_release(int(opened.get("round") or 0), 30.0, seq=int(opened["seq"])) is None:
+                if self._stop.is_set() or self.service.get(self.lower_id).state != "running":
+                    return None
+            opened = self.link.open_boundary(round_)
         while True:
             released = self.link.wait_release(round_, 30.0)
             if released is not None:
