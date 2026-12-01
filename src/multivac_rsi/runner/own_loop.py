@@ -678,6 +678,7 @@ def run_layer_session(
     after_turn: Callable[[int], None] | None = None,
     wall_clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    opening_sent: bool = False,
 ) -> dict[str, Any]:
     """An upper layer Agent's session: turns happen only inside activations.
 
@@ -704,7 +705,7 @@ def run_layer_session(
     """
     clock = wall_clock or time.time
     turns = activations = stalled = 0
-    opening = prompt
+    opening: str | None = None if opening_sent else prompt
     while True:
         if session_deadline_at is not None and clock() >= session_deadline_at:
             return {"stop": "session_time", "turns": turns, "activations": activations}

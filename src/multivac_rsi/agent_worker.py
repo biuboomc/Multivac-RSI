@@ -26,18 +26,19 @@ def compute_worker_engine_env(harness, env):
 
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,
-                          on_reacquired=None, on_replacing=None, continuation=None,
-                          finalize_context=None):
+                          on_reacquired=None, on_replacing=None, on_session_replacing=None,
+                          continuation=None, finalize_context=None, opening_sent: bool = False):
     from multivac_rsi.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
         return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
-            on_reacquired=on_reacquired,on_replacing=on_replacing,finalize_context=finalize_context,
-            continuation=continuation,credential_override=binding.credential)
+            on_reacquired=on_reacquired,on_replacing=on_replacing,on_session_replacing=on_session_replacing,
+            finalize_context=finalize_context,continuation=continuation,credential_override=binding.credential,
+            opening_sent=opening_sent)
 
 
 def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,
-                           on_reacquired=None,on_replacing=None,continuation=None,credential_override=None,
-                           finalize_context=None):
+                           on_reacquired=None,on_replacing=None,on_session_replacing=None,continuation=None,
+                           credential_override=None,finalize_context=None,opening_sent: bool = False):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -53,6 +54,10 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
         runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])
         runtime['native_session_restore']=continuation['binding']
         runtime['native_resume_input']=continuation['prompt']
+        env['RSI_AGENT_RUNTIME_CONFIG']=json.dumps(runtime)
+    elif opening_sent:
+        runtime=json.loads(env['RSI_AGENT_RUNTIME_CONFIG'])
+        runtime['opening_sent']=True
         env['RSI_AGENT_RUNTIME_CONFIG']=json.dumps(runtime)
     env["RSI_AGENT_TOOL_GATE_TRANSPORT"] = worker.get("tool_gate_transport", "unix_relay")
     token = secrets.token_urlsafe(32)
@@ -95,6 +100,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             # once, and only when these two say the run can take a fresh lease
             # (agent_cpu._ReadyOnce).
             on_reacquired=on_reacquired, on_replacing=on_replacing,
+            on_session_replacing=on_session_replacing,
             finalize_context=finalize_context,
             **continuation_args,
             **worker["resources"],

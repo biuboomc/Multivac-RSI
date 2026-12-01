@@ -607,7 +607,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
         print(json.dumps({"ok": False, "error": "harness not open source", "name": caps.name}), file=sys.stderr)
         return startup_exit("configuration_error", "harness not open source", caps.name)
     try:
-        start_cfg = _start_config(args)
+        start_cfg = _start_config(args, workdir=workdir)
     except Exception as error:
         return startup_exit("configuration_error", _redacted(str(error), sensitive), caps.name,
                             error_type=type(error).__name__)
@@ -623,7 +623,7 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     return _run_started(harness, caps, args, workdir, start_cfg, evidence=evidence, sensitive=sensitive)
 
 
-def _start_config(args) -> dict:
+def _start_config(args, *, workdir: Path | None = None) -> dict:
     """The harness start configuration from the runner's environment."""
     gate = os.environ.get("RSI_AGENT_GATE")
     # Production default mount root. If absent, HarnessSurface falls back to workdir/harness.
@@ -647,6 +647,16 @@ def _start_config(args) -> dict:
         from multivac_rsi.agent_driver import AgentDriverSpec
         driver_env = {**os.environ, "RSI_AGENT_TIMEOUT_S": os.environ.get("RSI_AGENT_TIMEOUT_S", "7200")}
         start_cfg["agent_driver"] = AgentDriverSpec.from_env(driver_env).to_dict()
+    if workdir is not None:
+        staged_start = Path(workdir) / ".rsi" / "start.json"
+        if staged_start.is_file() and not staged_start.is_symlink():
+            staged_doc = json.loads(staged_start.read_text(encoding="utf-8"))
+            if not isinstance(staged_doc, dict):
+                raise ValueError("staged .rsi/start.json must be an object")
+            if "opening_sent" in staged_doc and "opening_sent" not in start_cfg:
+                start_cfg["opening_sent"] = bool(staged_doc["opening_sent"])
+            if staged_doc.get("native_session_restore") is not None and "native_session_restore" not in start_cfg:
+                start_cfg["native_session_restore"] = staged_doc["native_session_restore"]
     return start_cfg
 
 
@@ -670,11 +680,6 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
         if load_opening_brief(workdir) is None:
             write_opening_brief(workdir, engine_id=args.harness)
         raw_prompt = args.prompt if args.prompt is not None else os.environ.get("RSI_PROMPT")
-        if start_cfg.get('native_session_restore') is not None:
-            prompt=start_cfg.get('native_resume_input')
-            if not isinstance(prompt,str) or not prompt.strip():raise ValueError('native continuation requires its original recorded input')
-        else:
-            prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
         inventory_path = workdir / ".rsi" / "inventory.json"
         inventory = {}
         if inventory_path.is_file():
@@ -684,6 +689,16 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 inventory = {}
         iteration_raw = start_cfg.get("iteration_stop", inventory.get("iteration_stop") if isinstance(inventory, dict) else None)
         layer_role = (inventory.get("layer") or {}).get("role") if isinstance(inventory, dict) else None
+        layer_opening_sent = bool(start_cfg.get("opening_sent", False))
+        if start_cfg.get('native_session_restore') is not None:
+            prompt = start_cfg.get('native_resume_input')
+            if not isinstance(prompt, str) or not prompt.strip():
+                if layer_role == "layer" and layer_opening_sent:
+                    prompt = ""
+                else:
+                    raise ValueError('native continuation requires its original recorded input')
+        else:
+            prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
         if layer_role == "layer":
             from multivac_rsi.runner.own_loop import run_layer_session
             _layer_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
@@ -698,6 +713,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
                 driver_stall_activations=_retry_bound("RSI_DRIVER_STALL_ACTIVATIONS"),
+                opening_sent=layer_opening_sent,
             )
             ok = report.get("stop") == "lower_finished"
             report = _with_snapshot_counts(report, _layer_snapshot, live=live, harness=harness)

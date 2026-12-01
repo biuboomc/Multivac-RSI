@@ -86,7 +86,7 @@ import shutil
 import threading
 import time
 import uuid
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Literal, Mapping, Sequence
 
 from multivac_rsi.improvement_object import (Decision, DecisionOutcome, ImprovementObjectError,
                                         ObjectDeclaration, ObjectKind, ObjectPart, PartRole,
@@ -3417,6 +3417,15 @@ class LayerCoordinator:
             act = self.current
             if act is not None and act.get("state") == "open":
                 act["agent_ops"] = act.get("agent_ops", 0) + 1
+
+    def recovery_state(self) -> Literal["idle_initial", "idle_between", "active"]:
+        """Whether the upper session is idle before any activation, idle between activations, or active."""
+        with self._cond:
+            if self.current is not None:
+                return "active"
+            if self._delivered or self.activations:
+                return "idle_between"
+            return "idle_initial"
 
     def turn_end(self, answered: bool = True, error_kind=None, error=None) -> dict:
         """End one turn of the open activation; answered is whether it produced a reply.

@@ -919,8 +919,11 @@ def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workd
 #: were complete and were recorded ``ok=False`` / ``candidate=null``.
 LOST_WORKER_RELEASE_RETRIES = 1
 
+#: Bounded replacements for a layer session whose worker lease died mid-session.
+SESSION_WORKER_LOST_RETRIES = 2
+
 #: The stage a lost worker was found in, set on the exception (see
-#: :func:`_mark_worker_lost`). Only ``"staging"`` is retried.
+#: :func:`_mark_worker_lost`). ``"staging"`` and opted-in ``"session"`` are retried.
 WORKER_LOST_ATTR = "rsi_worker_lost_in"
 
 
@@ -1050,6 +1053,24 @@ def replacement_is_affordable(*, allowance_s, attempt_cost_s) -> bool:
     return allowance_s is None or float(allowance_s) > float(attempt_cost_s)
 
 
+def _set_worker_lost_attrs(error: BaseException, lease: Any, stage: str) -> None:
+    try:
+        setattr(error, WORKER_LOST_ATTR, stage)
+        setattr(error, "rsi_worker_lost_lease", str(lease))
+    except (AttributeError, TypeError):
+        pass
+
+
+def _is_session_lease_loss_error(error: BaseException) -> bool:
+    from multivac_rsi.compute.lease import LeaseRejected
+    from multivac_rsi.controller_stop import stop_requested
+    return (
+        isinstance(error, LeaseRejected)
+        and getattr(error, "code", None) == "state"
+        and not stop_requested()
+    )
+
+
 def _mark_worker_lost(error: BaseException, compute: Any, lease: Any, stage: str) -> None:
     """Mark ``error`` when the lease's own unit is gone, naming the stage.
 
@@ -1060,19 +1081,18 @@ def _mark_worker_lost(error: BaseException, compute: Any, lease: Any, stage: str
     and FAILED is the one state ``request_ready`` replaces: KILLED, TIMEOUT and
     REJECTED mean somebody ended it on purpose, and replacing one of those would
     undo that rather than recover. An observation that cannot be made is not a
-    lost worker.
+    lost worker. During ``"session"``, only a terminal-state ``LeaseRejected``
+    without an operator stop is eligible.
     """
     from multivac_rsi.compute.lease import LeaseState
+    if stage == "session" and not _is_session_lease_loss_error(error):
+        return
     try:
         observed = compute.state(lease)
     except Exception:
         return
     if observed is LeaseState.FAILED:
-        try:
-            setattr(error, WORKER_LOST_ATTR, stage)
-            setattr(error, "rsi_worker_lost_lease", str(lease))
-        except (AttributeError, TypeError):
-            pass
+        _set_worker_lost_attrs(error, lease, stage)
 
 
 #: ``infrastructure_failure.kind`` of a session lease that reached its own wall
@@ -1123,6 +1143,8 @@ def _mark_session_lease_ended(error: BaseException, compute: Any, lease: Any) ->
         setattr(error, "infrastructure_failure", detail)
     except (AttributeError, TypeError):
         pass
+    if observed is LeaseState.FAILED and _is_session_lease_loss_error(error):
+        _set_worker_lost_attrs(error, lease, "session")
 
 
 class _ReadyOnce:
@@ -1209,13 +1231,15 @@ def _note_worker_not_replaced(compute: Any, error: BaseException, *,
         return
     from multivac_rsi.budget import LedgerKind
     failed = getattr(error, "rsi_worker_lost_lease", None)
+    lost_stage = worker_lost(error)
+    where = "during the layer session" if lost_stage == "session" else "before the session was staged"
     why = ("the task setup bound this lease and the caller gave no re-binding"
            if because is None else "the caller refused or could not prepare a fresh lease: "
            + (str(because)[:300] or type(because).__name__))
     ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
-                  note="worker lost before the session was staged and not replaced: " + why,
+                  note=f"worker lost {where} and not replaced: " + why,
                   data={"operation": "lost_worker_not_replaced", "failed_lease": failed,
-                        "stage": worker_lost(error), "error_type": type(error).__name__,
+                        "stage": lost_stage, "error_type": type(error).__name__,
                         "unprepared_type": None if because is None else type(because).__name__,
                         "unprepared_reason": None if because is None else str(because)[:300]})
 
@@ -1233,13 +1257,104 @@ def _note_lost_worker(compute: Any, error: BaseException, *, attempt: int, attem
         return
     from multivac_rsi.budget import LedgerKind
     failed = getattr(error, "rsi_worker_lost_lease", None)
+    lost_stage = worker_lost(error)
+    where = "during the layer session" if lost_stage == "session" else "before the session was staged"
     ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
-                  note="worker lost before the session was staged; requesting a fresh lease",
+                  note=f"worker lost {where}; requesting a fresh lease",
                   data={"operation": "lost_worker_release_retry", "failed_lease": failed,
                         "attempt": attempt, "attempts": attempts,
-                        "stage": worker_lost(error),
+                        "stage": lost_stage,
                         "role": getattr(Role(role), "value", str(role)),
                         "error_type": type(error).__name__})
+
+
+def _resolve_evidence_dir(options: Mapping[str, Any]) -> Path | None:
+    evidence_dir = options.get("evidence_dir")
+    stage_dir = options.get("stage_dir")
+    evid = Path(evidence_dir) if evidence_dir is not None else None
+    if evid is None and stage_dir is not None:
+        evid = Path(stage_dir) / "artifacts"
+    return evid
+
+
+def _reset_detached_session_record(evid: Path | None, attempt: int) -> None:
+    """Archive any prior lease's detached_session.json so the replacement starts fresh."""
+    if evid is None:
+        return
+    from multivac_rsi.detached_session import RECORD_NAME
+    path = Path(evid) / RECORD_NAME
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_symlink():
+        path.unlink()
+        return
+    archived = Path(evid) / f"detached_session.attempt-{attempt}.json"
+    if archived.exists() or archived.is_symlink():
+        path.unlink()
+        return
+    os.replace(path, archived)
+
+
+def _apply_session_replacement_patch(run_options: dict[str, Any], patch: Mapping[str, Any] | None) -> None:
+    """Apply a host-validated session recovery patch onto a copy of worker options."""
+    if not isinstance(patch, Mapping):
+        raise ValueError("session replacement hook must return a patch mapping")
+    if "timeout_s" in patch and patch["timeout_s"] is not None:
+        new_timeout = int(patch["timeout_s"])
+        orig_timeout = int(run_options.get("timeout_s", 3600))
+        if new_timeout < 1 or new_timeout > orig_timeout:
+            raise ValueError("session replacement timeout_s must stay within remaining session wall")
+        run_options["timeout_s"] = new_timeout
+    if "stage_metadata_only" in patch:
+        run_options["stage_metadata_only"] = bool(patch["stage_metadata_only"])
+    env = dict(run_options.get("env") or {})
+    runtime_raw = env.get("RSI_AGENT_RUNTIME_CONFIG")
+    runtime = json.loads(runtime_raw) if runtime_raw else {}
+    if not isinstance(runtime, dict):
+        raise ValueError("RSI_AGENT_RUNTIME_CONFIG must be an object")
+    if "opening_sent" in patch:
+        runtime["opening_sent"] = bool(patch["opening_sent"])
+    if "native_session_restore" in patch:
+        if patch["native_session_restore"] is not None:
+            runtime["native_session_restore"] = dict(patch["native_session_restore"])
+        else:
+            runtime.pop("native_session_restore", None)
+    if "native_resume_input" in patch:
+        if patch["native_resume_input"] is not None:
+            runtime["native_resume_input"] = str(patch["native_resume_input"])
+        else:
+            runtime.pop("native_resume_input", None)
+    env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps(runtime)
+    run_options["env"] = env
+    stage_dir = run_options.get("stage_dir")
+    if stage_dir is not None:
+        rsi_dir = Path(stage_dir) / ".rsi"
+        if rsi_dir.is_dir():
+            start_path = rsi_dir / "start.json"
+            if start_path.is_symlink():
+                raise ValueError("staged .rsi/start.json cannot be a symlink")
+            payload = {
+                "opening_sent": bool(runtime.get("opening_sent", False)),
+                "native_session_restore": runtime.get("native_session_restore"),
+            }
+            tmp = start_path.with_suffix(".partial")
+            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(tmp, start_path)
+
+
+def _session_loss_eligible(error: BaseException, on_session_replacing: Any) -> bool:
+    """True only when a layer session died via unit_ended/FAILED without stop."""
+    if on_session_replacing is None or worker_lost(error) != "session":
+        return False
+    if not _is_session_lease_loss_error(error):
+        return False
+    from multivac_rsi.compute.lease import LeaseState
+    detail = getattr(error, "infrastructure_failure", None)
+    return (
+        isinstance(detail, Mapping)
+        and detail.get("kind") == WORKER_LEASE_LOST
+        and detail.get("lease_state") == LeaseState.FAILED.value
+    )
 
 
 def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
@@ -1249,24 +1364,25 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     on the exception as ``rsi_failure_stage`` (one of
     :data:`SESSION_FAILURE_STOPS`) and the exception is re-raised unchanged.
 
-    A worker lost between the task setup and the session is the one failure that
-    is not raised at once: the session is tried again on a fresh lease, at most
-    ``finalize_context`` is the caller's answer to "had this run's own laps
-    already closed before this session", and a staging failure that comes after
-    they did is named for that (:func:`_mark_finalize_staging`).
-
-    :data:`LOST_WORKER_RELEASE_RETRIES` times. :func:`_mark_worker_lost` says
-    what counts as lost and :class:`_ReadyOnce` why the task setup is not run
-    again.
+    A worker lost between the task setup and the session is retried on a fresh
+    lease at most :data:`LOST_WORKER_RELEASE_RETRIES` times. An opted-in layer
+    session whose worker lease fails mid-session is retried on a fresh lease at
+    most :data:`SESSION_WORKER_LOST_RETRIES` times when ``on_session_replacing``
+    validates recovery invariants fail-closed.
     """
-    stage = _Stage()
-    ready = _ReadyOnce(options.pop("on_ready", None), options.pop("on_reacquired", None),
-                       options.pop("on_replacing", None))
-    finalize = options.pop("finalize_context", None)
-    attempts = 1 + LOST_WORKER_RELEASE_RETRIES
-    for attempt in range(1, attempts + 1):
+    run_options = dict(options)
+    ready = _ReadyOnce(run_options.pop("on_ready", None), run_options.pop("on_reacquired", None),
+                       run_options.pop("on_replacing", None))
+    on_session_replacing = run_options.pop("on_session_replacing", None)
+    finalize = run_options.pop("finalize_context", None)
+    staging_attempts = 1 + LOST_WORKER_RELEASE_RETRIES
+    session_attempts = 1 + SESSION_WORKER_LOST_RETRIES
+    staging_recoveries = 0
+    session_recoveries = 0
+    while True:
+        stage = _Stage()
         try:
-            return _run_agent_cpu_worker(compute, stage=stage, on_ready=ready.hook, **options)
+            return _run_agent_cpu_worker(compute, stage=stage, on_ready=ready.hook, **run_options)
         except Exception as error:
             if failure_stage(error) is None:
                 # A stage the code it escaped from already named (``mark_failure_stage``,
@@ -1276,30 +1392,51 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
             # carries the same ending: the refusal, the exhausted bound and the
             # replacement that failed again are one ending, not three.
             _mark_finalize_staging(error, finalize)
-            # Both evidences, or this is the caller's failure to see: the unit of
-            # this lease is gone (``_mark_worker_lost``) **and** it was found in
-            # staging, before the session ran. A session that has already started
-            # has nothing to gain from a fresh worker.
-            if worker_lost(error) != "staging" or attempt >= attempts:
-                raise
-            if not ready.replaceable:
-                _note_worker_not_replaced(compute, error)
-                raise
-            try:
-                ready.replacing(compute)
-            except Exception as unprepared:
-                # The caller cannot make a fresh lease usable for this run --
-                # a backend that does not retain workspaces, or a run whose
-                # retained one is not on record. Raising the original failure is
-                # the honest ending; this one says why there was no second try.
-                _note_worker_not_replaced(compute, error, because=unprepared)
-                raise error from unprepared
-            _note_lost_worker(compute, error, attempt=attempt, attempts=attempts,
-                              role=options.get("lease_role", Role.WORKER))
-    # Unreachable while the fence and the clause above agree: the last attempt
-    # re-raises. It is here so a widened fence cannot turn this into a function
-    # that returns None.
-    raise AssertionError("the bounded re-lease returns a session or raises")
+            lost_stage = worker_lost(error)
+            if lost_stage == "staging":
+                if staging_recoveries >= LOST_WORKER_RELEASE_RETRIES:
+                    raise
+                if not ready.replaceable:
+                    _note_worker_not_replaced(compute, error)
+                    raise
+                try:
+                    ready.replacing(compute)
+                except Exception as unprepared:
+                    _note_worker_not_replaced(compute, error, because=unprepared)
+                    raise error from unprepared
+                staging_recoveries += 1
+                _note_lost_worker(compute, error, attempt=staging_recoveries, attempts=staging_attempts,
+                                  role=run_options.get("lease_role", Role.WORKER))
+                continue
+            if _session_loss_eligible(error, on_session_replacing):
+                if session_recoveries >= SESSION_WORKER_LOST_RETRIES:
+                    raise
+                if not ready.replaceable:
+                    _note_worker_not_replaced(compute, error)
+                    raise
+                evid = _resolve_evidence_dir(run_options)
+                info = {
+                    "attempt": session_recoveries + 1,
+                    "max_attempts": SESSION_WORKER_LOST_RETRIES,
+                    "error": error,
+                    "evidence_dir": evid,
+                    "stage_dir": run_options.get("stage_dir"),
+                    "harness": run_options.get("harness"),
+                    "session_id": run_options.get("session_id"),
+                    "env": dict(run_options.get("env") or {}),
+                }
+                try:
+                    patch = on_session_replacing(compute, info)
+                    _apply_session_replacement_patch(run_options, patch)
+                except Exception as unprepared:
+                    _note_worker_not_replaced(compute, error, because=unprepared)
+                    raise error from unprepared
+                session_recoveries += 1
+                _reset_detached_session_record(evid, session_recoveries)
+                _note_lost_worker(compute, error, attempt=session_recoveries, attempts=session_attempts,
+                                  role=run_options.get("lease_role", Role.WORKER))
+                continue
+            raise
 
 
 def mark_failure_stage(error: BaseException, stage: str) -> BaseException:

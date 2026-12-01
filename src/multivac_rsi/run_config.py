@@ -3477,8 +3477,11 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             #: bound was folded into them. A replacement recomputes the bound
             #: against the wall as it is then, from this same base.
             startup: dict = {'inherited': None}
+            worker_started_at = time.monotonic()
+            replacement_state: dict = {}
             def on_ready(compute, lease):
                 entered = time.monotonic()
+                startup['ready_at'] = entered
                 inherited = _on_ready(compute, lease)
                 startup['inherited'] = inherited
                 reserve = config.loop_deadline_reserve_s()
@@ -3616,6 +3619,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 from multivac_rsi.agent_cpu import (replacement_attempt_cost_s,
                                                      replacement_is_affordable)
                 from multivac_rsi.compute.lease import Role
+                replacement_state.clear()
+                replacement_state['stage'] = 'staging'
                 role = Role(config.worker.get('role', 'agent'))
                 left, reserve, grace, allowed = _replacement_wall()
                 # This run's own resolved bound, asked of the gateway rather
@@ -3636,28 +3641,178 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                            float(placement), role.value, cost - float(placement)))
                 compute.prepare_workspace_restore(_retained_workspace(), role)
 
+            def _sync_checkpoint_to_workspace(archive: Path, retained_ws: Path, *, verified: dict) -> None:
+                from pathlib import PurePosixPath
+                import hashlib
+                import tarfile
+                rel = PurePosixPath(verified['session_relative_path'])
+                profile = Path(retained_ws) / 'harness' / spec.harness / 'profile'
+                if profile.is_symlink():
+                    raise ValueError('retained harness profile cannot be a symlink')
+                profile.mkdir(parents=True, exist_ok=True)
+                cursor = profile
+                for part in rel.parts[:-1]:
+                    cursor = cursor / part
+                    if cursor.is_symlink():
+                        raise ValueError('retained checkpoint path cannot traverse symlinks')
+                    cursor.mkdir(exist_ok=True)
+                dest = cursor / rel.name
+                if dest.is_symlink():
+                    raise ValueError('retained checkpoint file cannot be a symlink')
+                if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == verified['session_sha256']:
+                    return
+                with tarfile.open(archive, 'r:gz') as tar:
+                    raw = tar.extractfile(rel.as_posix()).read()
+                if hashlib.sha256(raw).hexdigest() != verified['session_sha256']:
+                    raise ValueError('checkpoint archive content changed after validation')
+                tmp = dest.with_suffix('.partial')
+                with tmp.open('wb') as out:
+                    os.chmod(tmp, 0o600)
+                    out.write(raw)
+                os.replace(tmp, dest)
+
+            def _on_session_replacing(compute, info):
+                """Validate layer-session recovery invariants and prepare a replacement lease."""
+                from multivac_rsi.budget import LedgerKind
+                from multivac_rsi.controller_stop import stop_requested
+                from multivac_rsi.harness_engine import exports_native_checkpoint
+                from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
+                from multivac_rsi.runner.trace_evidence import credential_values
+                from multivac_rsi.trace_retention import CHECKPOINT_SNAPSHOT_REL, accept_native_checkpoint_snapshot
+                if stop_requested():
+                    raise RuntimeError('controller stop requested; refusing session lease replacement')
+                coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
+                if coordinator is None or not callable(getattr(coordinator, 'recovery_state', None)):
+                    raise RuntimeError('layer coordinator is unavailable; refusing session lease replacement')
+                coord_state = coordinator.recovery_state()
+                if coord_state == 'active':
+                    raise ValueError('layer coordinator has an active open activation; refusing session lease replacement')
+                had_turns = (coord_state == 'idle_between')
+                if not had_turns and getattr(host, 'ledger', None) is not None:
+                    for kind in (LedgerKind.LLM, LedgerKind.LLM_REQUEST):
+                        if any(isinstance(entry.data, dict) and entry.data.get('purpose') == 'agent'
+                               for entry in host.ledger.of_kind(kind)):
+                            had_turns = True
+                            break
+                elapsed_s = max(0.0, time.monotonic() - (startup.get('ready_at') or worker_started_at))
+                inherited_s = float(startup['inherited']) if type(startup.get('inherited')) in (int, float) and startup['inherited'] > 0 else 0.0
+                remaining_spec_s = float(spec.timeout_s) - elapsed_s - inherited_s
+                _left, _reserve, _grace, allowed = _replacement_wall()
+                if remaining_spec_s <= 0:
+                    raise ValueError('session timeout_s has no remaining time for replacement')
+                new_timeout_s = int(min(remaining_spec_s, allowed)) if allowed is not None else int(remaining_spec_s)
+                if new_timeout_s < 1:
+                    raise ValueError('remaining session wall is too small for replacement')
+                failed_lease = getattr(info.get('error'), 'rsi_worker_lost_lease', None)
+                if not had_turns:
+                    _on_replacing(compute)
+                    replacement_state.clear()
+                    replacement_state.update(
+                        stage='session',
+                        timeout_s=new_timeout_s,
+                        failed_lease=failed_lease,
+                        restored_checkpoint=False,
+                    )
+                    return {
+                        'timeout_s': new_timeout_s,
+                        'stage_metadata_only': True,
+                        'opening_sent': False,
+                        'native_session_restore': None,
+                    }
+                if spec.evidence.native_checkpoint == 'disabled' or not exports_native_checkpoint(spec.harness):
+                    raise ValueError(f'harness {spec.harness!r} lacks native checkpoint export for mid-session recovery after turns > 0')
+                evid = Path(info.get('evidence_dir') or (host.run_dir / 'agent_process'))
+                ckpt_dir = evid / 'native_checkpoint'
+                secrets = credential_values(info.get('env') or {})
+                snapshot = ckpt_dir / CHECKPOINT_SNAPSHOT_REL
+                target = ckpt_dir / 'native_checkpoint.tar.gz'
+                if snapshot.is_symlink():
+                    raise ValueError('native checkpoint snapshot cannot be a symlink')
+                if snapshot.is_file() and not snapshot.is_symlink():
+                    validate_native_checkpoint(snapshot, session_id=spec.session_id, max_bytes=spec.evidence.max_bytes, secrets=secrets)
+                    if target.is_symlink():
+                        raise ValueError('native checkpoint target cannot be a symlink')
+                    if target.exists():
+                        target.unlink()
+                    accepted = accept_native_checkpoint_snapshot(ckpt_dir, session_id=spec.session_id, spec=spec.evidence, secrets=secrets)
+                    if accepted is None:
+                        raise ValueError('native checkpoint snapshot could not be accepted for session recovery')
+                elif target.is_file() and not target.is_symlink():
+                    accepted = validate_native_checkpoint(target, session_id=spec.session_id, max_bytes=spec.evidence.max_bytes, secrets=secrets)
+                else:
+                    raise ValueError('session had completed turns but no verified native checkpoint is available for recovery')
+                expected_workdir = str(config.worker.get('workdir') or '/workspace')
+                if accepted.get('cwd') != expected_workdir:
+                    raise ValueError('native checkpoint working directory differs from configured worker workdir')
+                retained_ws = _retained_workspace()
+                _on_replacing(compute)
+                _sync_checkpoint_to_workspace(target, retained_ws, verified=accepted)
+                replacement_state.clear()
+                replacement_state.update(
+                    stage='session',
+                    timeout_s=new_timeout_s,
+                    failed_lease=failed_lease,
+                    restored_checkpoint=accepted.get('archive_sha256') or accepted.get('session_sha256'),
+                )
+                return {
+                    'timeout_s': new_timeout_s,
+                    'stage_metadata_only': True,
+                    'opening_sent': True,
+                    'native_session_restore': {
+                        'session_id': accepted['session_id'],
+                        'session_relative_path': accepted['session_relative_path'],
+                        'session_sha256': accepted['session_sha256'],
+                        'minimum_seq': accepted['minimum_seq'],
+                    },
+                }
+
             def _on_reacquired(compute, lease):
                 """Adopt the replacement, and bound its session by the wall now left."""
                 setup.rebind_worker(host, package, compute, lease)
                 left, reserve, grace, _allowed = _replacement_wall()
-                spent = _session_spent_with_reserve(
-                    timeout_s=spec.timeout_s, grace_s=0, elapsed_s=0.0,
-                    remaining_wall_s=None if left is None else float(left) - float(grace),
-                    reserve_s=reserve, inherited=startup['inherited'])
-                host.trajectory_journal().append(
-                    'agent_worker_replaced', session_id=spec.session_id, lease_id=str(lease),
-                    workspace_retained=True, session_spent_s=spent,
-                    wall_left_s=None if left is None else round(float(left), 3),
-                    reason='the worker was lost before the session was staged')
+                stage_name = replacement_state.get('stage') or 'staging'
+                if stage_name == 'session':
+                    spent = _session_spent_with_reserve(
+                        timeout_s=replacement_state['timeout_s'], grace_s=0, elapsed_s=0.0,
+                        remaining_wall_s=None if left is None else float(left) - float(grace),
+                        reserve_s=reserve, inherited=None)
+                    reason = 'the worker lease was lost during the layer session'
+                else:
+                    spent = _session_spent_with_reserve(
+                        timeout_s=spec.timeout_s, grace_s=0, elapsed_s=0.0,
+                        remaining_wall_s=None if left is None else float(left) - float(grace),
+                        reserve_s=reserve, inherited=startup['inherited'])
+                    reason = 'the worker was lost before the session was staged'
+                event_fields = {
+                    'session_id': spec.session_id,
+                    'lease_id': str(lease),
+                    'workspace_retained': True,
+                    'session_spent_s': spent,
+                    'wall_left_s': None if left is None else round(float(left), 3),
+                    'stage': stage_name,
+                    'reason': reason,
+                }
+                if stage_name == 'session':
+                    event_fields['failed_lease'] = replacement_state.get('failed_lease')
+                    event_fields['restored_checkpoint'] = replacement_state.get('restored_checkpoint')
+                host.trajectory_journal().append('agent_worker_replaced', **event_fields)
                 return spent
 
             # Only where a replacement can be made to mean the same run: the
             # backend has to bind a fresh lease to the retained workspace, and
             # the task setup has to say that lease is this run's. Otherwise
             # agent_cpu refuses the replacement and records why.
-            replacement = ({'on_replacing': _on_replacing, 'on_reacquired': _on_reacquired}
-                           if callable(getattr(setup, 'rebind_worker', None))
-                           and backend.capabilities().retained_workspace_restore else {})
+            is_layer_run = getattr(getattr(setup, 'plugin', None), 'is_layer', False) is True
+            replacement = (
+                {
+                    'on_replacing': _on_replacing,
+                    'on_reacquired': _on_reacquired,
+                    **({'on_session_replacing': _on_session_replacing} if is_layer_run and resume is None else {}),
+                }
+                if callable(getattr(setup, 'rebind_worker', None))
+                and backend.capabilities().retained_workspace_restore
+                else {}
+            )
             def _finalize_context():
                 """What this session had left to do, when the laps closed before it.
 
