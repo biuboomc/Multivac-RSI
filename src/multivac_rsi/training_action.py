@@ -1,6 +1,6 @@
 """Agent-requested training jobs under frozen startup authority."""
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout,Future
+from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError as FutureTimeout,Future
 from dataclasses import replace,asdict
 import hashlib
 import json
@@ -10,7 +10,7 @@ import threading
 import traceback
 
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
-from multivac_rsi.controller_stop import close_pool
+from multivac_rsi.controller_stop import stop_requested
 from multivac_rsi.task_actions import TaskActionCapabilities, TaskActionError
 from multivac_rsi.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
 from multivac_rsi.workspace_inputs import workspace_relative, snapshot_workspace_input
@@ -471,6 +471,7 @@ class TrainingAction:
                                 data_sha256=data.sha256,performed=False,reason=NO_RECORD)
         with self._lock:
             if self._closed:raise TaskActionError('training service is closed')
+            if stop_requested():raise TaskActionError('training service is stopping')
             model=self.model;parent=None
             if body.get('base_job_id') is not None:
                 if not self.allow_model_evolution:raise TaskActionError('model evolution is not configured')
@@ -523,15 +524,48 @@ class TrainingAction:
             entry['failure_feedback']={'exit_code':body['exit_code'],'timed_out':body['timed_out'],
                                        'stderr_tail':redact_provider_text(body['stderr_tail'])}
 
+    def _aborted_feedback(self):
+        reason='training service is stopping' if stop_requested() else 'training service is closed'
+        return {'cancelled':True,'reason':reason}
+
+    def _prestart_aborted(self,entry):
+        with self._lock:
+            if not (self._closed or stop_requested()):return False
+            if not entry.get('failure_feedback'):entry['failure_feedback']=self._aborted_feedback()
+            return True
+
+    def _finalize_terminal(self,entry,*,state,candidate=None,capture=None,failure_feedback=None):
+        """Seal terminal state, evidence, and journal once per job."""
+        with self._lock:
+            if entry.get('terminal_sha256') is not None:return
+            if failure_feedback is not None and not entry.get('failure_feedback'):
+                entry['failure_feedback']=failure_feedback
+            projected=capture.project() if capture is not None else {'usage':None,'resource_receipts':[]}
+            terminal={**entry,**projected,'state':state,'candidate':candidate}
+            self._persist(terminal);entry.update(terminal)
+            if capture is not None:capture.note(self.journal,'training',entry['id'])
+            self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
+                                terminal_sha256=entry['terminal_sha256'],
+                                adapter=entry['plan'].adapter,adapter_image=entry['plan'].lease.image,
+                                plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
+
     def _run(self,entry,restored=None):
-        if restored is None:service,capture=self.service.with_receipt_capture()
+        if restored is None:
+            if self._prestart_aborted(entry):
+                self._finalize_terminal(entry,state='failed')
+                return
+            service,capture=self.service.with_receipt_capture()
         else:service,capture,lid,request_id=restored
         candidate=None;state='failed'
         try:
-            with self._lock:entry['state']='running';self._persist(entry)
+            with self._lock:
+                if restored is None and self._prestart_aborted(entry):return
+                entry['state']='running';self._persist(entry)
             adapter=self._adapter_for(entry['plan'].adapter)
             if restored is None:
+                if self._prestart_aborted(entry):return
                 capture.bind_operation(self.evidence,entry['id'],entry['manifest_sha256'],self.journal)
+                if self._prestart_aborted(entry):return
                 result=adapter.train(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'])
             else:
                 try:result=adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
@@ -564,14 +598,7 @@ class TrainingAction:
                 note=getattr(service,'last_data_filter',None)
                 if note is not None and entry.get('data_filter') is None:entry['data_filter']=note
         finally:
-            with self._lock:
-                terminal={**entry,**capture.project(),'state':state,'candidate':candidate}
-                self._persist(terminal);entry.update(terminal)
-                capture.note(self.journal,'training',entry['id'])
-                self.journal.append('training_finished',job_id=entry['id'],state=entry['state'],
-                                    terminal_sha256=entry['terminal_sha256'],
-                                    adapter=entry['plan'].adapter,adapter_image=entry['plan'].lease.image,
-                                    plan_sha256=entry['plan'].sha256,usage=entry['usage'],research_owner='agent')
+            self._finalize_terminal(entry,state=state,candidate=candidate,capture=capture)
 
     def call(self,operation,payload):
         if operation not in OPERATIONS:raise TaskActionError('unsupported training operation or fields')
@@ -592,11 +619,29 @@ class TrainingAction:
             try:future.result(timeout=timeout)
             except FutureTimeout:
                 with self._lock:return {**self._agent_view(entry),'observation_timed_out':True}
+            except CancelledError:
+                pass
         with self._lock:return self._agent_view(entry)
 
+    def _disk_still_queued(self,identifier):
+        folder=self.root/identifier
+        if (folder/'terminal.json').exists():return False
+        state_path=folder/'state.json'
+        if not state_path.is_file():return False
+        try:body=json.loads(state_path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):return False
+        return isinstance(body,dict) and body.get('state')=='queued'
+
     def close(self):
-        with self._lock:self._closed=True
-        close_pool(self._pool)
+        with self._lock:
+            self._closed=True
+            feedback=self._aborted_feedback()
+            for entry in self._jobs.values():
+                if entry.get('terminal_sha256') is not None or entry.get('state')!='queued':continue
+                future=entry.get('future')
+                if future is not None and future.cancel() and self._disk_still_queued(entry['id']):
+                    self._finalize_terminal(entry,state='failed',failure_feedback=feedback)
+        self._pool.shutdown(wait=not stop_requested(),cancel_futures=True)
 
     def candidate_for_job(self,identifier):
         """Trusted source resolver for completed, run-owned training outputs.
