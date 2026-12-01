@@ -10,7 +10,7 @@ import threading
 import traceback
 
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
-from multivac_rsi.controller_stop import stop_requested
+from multivac_rsi.controller_stop import close_pool, stop_requested
 from multivac_rsi.task_actions import TaskActionCapabilities, TaskActionError
 from multivac_rsi.training import TrainingInputError, TrainingRecipePolicy, prepare_training_request
 from multivac_rsi.workspace_inputs import workspace_relative, snapshot_workspace_input
@@ -404,7 +404,7 @@ class TrainingAction:
         result['compute_bindings']=entry.get('compute_bindings',[])
         if entry['state']=='failed':result['failure']={'code':'training_failed','retryable':False}
         future=entry.get('future')
-        if entry['state']=='running' and future is not None and future.done() and future.exception() is not None:
+        if entry['state']=='running' and future is not None and future.done() and not future.cancelled() and future.exception() is not None:
             result['state']='unresolved';result['failure']={'code':'evidence_unresolved','retryable':False}
         return result
 
@@ -641,7 +641,7 @@ class TrainingAction:
                 future=entry.get('future')
                 if future is not None and future.cancel() and self._disk_still_queued(entry['id']):
                     self._finalize_terminal(entry,state='failed',failure_feedback=feedback)
-        self._pool.shutdown(wait=not stop_requested(),cancel_futures=True)
+        close_pool(self._pool)
 
     def candidate_for_job(self,identifier):
         """Trusted source resolver for completed, run-owned training outputs.

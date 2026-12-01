@@ -361,3 +361,129 @@ def test_recovery_and_evidence_integrity_after_aborting_queued_jobs(prepared, mo
         release_first.set()
         controller_stop._STOP.clear()
         action.close()
+
+
+def test_normal_close_drains_pending_restored_running_and_projects_cancelled_future(prepared):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    host, action, write_request = _make_training_env(prepared, max_parallel=1)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    collected = []
+    released = []
+
+    class FakeCollectAdapter:
+        def capabilities(self):
+            return original_adapter.capabilities()
+
+        def prepare(self, **kwargs):
+            return original_adapter.prepare(**kwargs)
+
+        def train(self, plan, **kwargs):
+            first_started.set()
+            assert release_first.wait(60)
+            return original_adapter.train(plan, **kwargs)
+
+        def collect(self, plan, *, service, artifacts, parent, lease, request_id):
+            collected.append((request_id, lease))
+            return original_adapter.train(plan, service=service, artifacts=artifacts, parent=parent)
+
+    original_adapter = action.adapter
+    action.adapter = FakeCollectAdapter()
+    try:
+        # 1. _project() / status / wait must never raise CancelledError on a cancelled running future.
+        cancelled_fut = Future()
+        assert cancelled_fut.cancel()
+        fake_entry = {
+            "id": "restored-cancelled",
+            "state": "running",
+            "plan": SimpleNamespace(sha256="p" * 64, adapter=original_adapter.capabilities().name, lease=SimpleNamespace(image="img")),
+            "manifest_sha256": "m" * 64,
+            "data_filter": None,
+            "usage": None,
+            "resource_receipts": [],
+            "compute_bindings": [],
+            "future": cancelled_fut,
+        }
+        projected = TrainingAction._project(SimpleNamespace(), fake_entry)
+        assert projected["state"] == "running"
+
+        # 2. Normal close() drains a pending restored collect() future (and releases its lease)
+        #    while still cancelling unstarted queued jobs.
+        write_request("req1.json", lr=2e-5)
+        write_request("req2.json", lr=3e-5)
+        write_request("req3.json", lr=4e-5)
+
+        action.submit({"path": "req1.json", "request_id": "train-1"})
+        assert first_started.wait(30)
+
+        # Submit a queued new job AND a pending restored running collect() job behind train-1.
+        action.submit({"path": "req2.json", "request_id": "train-2"})
+        restored_plan = action._jobs["train-1"]["plan"]
+        service, capture = action.service.with_receipt_capture()
+        real_release = capture.compute.release
+
+        def track_release(lid):
+            released.append(lid)
+            if lid != "lease-restored-2":
+                real_release(lid)
+
+        capture.compute.release = track_release
+        restored_manifest = action.evidence.commit(
+            "restored-2",
+            action._jobs["train-1"]["binding"],
+            {"request": {"data_path": "data/round1", "changes": {"/learning_rate": 4e-5}},
+             "plan": restored_plan.to_dict(), "parent": None},
+            {"plan." + name: ref for name, ref in restored_plan.input_refs().items()},
+        )
+        restored_entry = {
+            **action._jobs["train-1"],
+            "id": "restored-2",
+            "state": "running",
+            "manifest_sha256": restored_manifest,
+            "terminal_sha256": None,
+            "candidate": None,
+            "plan": restored_plan,
+        }
+        (action.root / "restored-2").mkdir(exist_ok=True)
+        with action._lock:
+            action._jobs["restored-2"] = restored_entry
+            restored_entry["future"] = action._pool.submit(
+                action._run, restored_entry, (service, capture, "lease-restored-2", "restored-2")
+            )
+
+        close_done = threading.Event()
+        close_errors = []
+
+        def _do_close():
+            try:
+                action.close()
+            except Exception as exc:  # pragma: no cover
+                close_errors.append(exc)
+            finally:
+                close_done.set()
+
+        t_close = threading.Thread(target=_do_close)
+        t_close.start()
+        wait_ev = threading.Event()
+        for _ in range(200):
+            if action.call("status", {"job_id": "train-2"})["state"] == "failed":
+                break
+            wait_ev.wait(0.02)
+        release_first.set()
+        assert close_done.wait(60)
+        t_close.join(timeout=10)
+        assert not close_errors
+
+        assert action.call("status", {"job_id": "train-1"})["state"] == "completed"
+        assert action.call("status", {"job_id": "train-2"})["state"] == "failed"
+        assert action.call("status", {"job_id": "train-2"})["failure"].get("cancelled") is True
+        assert collected == [("restored-2", "lease-restored-2")]
+        assert "lease-restored-2" in released
+        assert action.call("status", {"job_id": "restored-2"})["state"] == "completed"
+        _ = real_release
+    finally:
+        release_first.set()
+        action.adapter = original_adapter
+        action.close()
