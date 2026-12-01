@@ -94,6 +94,21 @@ from multivac_rsi.compute.direct_ssh import (
 )
 from multivac_rsi.compute.transport import CommandTransport, LocalTransport
 
+_BOUNDARY_PROBE_TIMEOUT_S = 90
+
+
+def _probe_failure_detail(result: ExecResult) -> str:
+    """Return bounded transport/exit diagnostics without leaking remote probe stderr."""
+    if not result.timed_out and not result.exit_code:
+        return ""
+    err = (result.stderr or "").strip()
+    tail = err[-240:] if len(err) > 240 else err
+    if result.timed_out:
+        return f" (timed out: {tail})" if tail else " (timed out)"
+    if result.exit_code == 255:
+        return f" (exit 255: {tail})" if tail else " (exit 255)"
+    return f" (exit {result.exit_code})"
+
 
 _NO_SERVICE_ACCOUNT_SUBMIT = """
 OFFLINE_LOOPBACK = False
@@ -1173,28 +1188,35 @@ class RjobRlaunchBackend:
             try:
                 python = self._worker_python_by_image.get(getattr(job, 'image', self._default_image), self._worker_python)
                 if python is None:
-                    located = channel.run(['bash','-lc','command -v python3'],30)
+                    located = channel.run(['bash', '-lc', 'command -v python3'], _BOUNDARY_PROBE_TIMEOUT_S)
                     python = located.stdout.strip().splitlines()[-1] if located.stdout.strip() else ''
                     if located.exit_code or not python.startswith('/'):
-                        raise BackendError('cannot resolve trusted worker interpreter; configure worker_python for this image')
+                        raise BackendError(
+                            'cannot resolve trusted worker interpreter; configure worker_python for this image'
+                            + _probe_failure_detail(located)
+                        )
                 if any(PurePosixPath(python).is_relative_to(PurePosixPath(root)) for root in self._process_boundary_policy['writable_roots']):
                     raise BackendError('boundary interpreter must be outside research writable roots')
                 # Resolve symlinks before executing Python: a protected-looking
                 # path must not launch an executable inside the research tree.
-                resolved = channel.run(['readlink', '-f', '--', python], 30)
+                resolved = channel.run(['readlink', '-f', '--', python], _BOUNDARY_PROBE_TIMEOUT_S)
                 physical = resolved.stdout.strip().splitlines()[-1] if resolved.stdout.strip() else ''
                 if (resolved.exit_code or not physical.startswith('/') or physical.startswith('//')
                         or physical != PurePosixPath(physical).as_posix() or '..' in PurePosixPath(physical).parts):
-                    raise BackendError('cannot resolve physical worker interpreter')
+                    raise BackendError(
+                        'cannot resolve physical worker interpreter' + _probe_failure_detail(resolved)
+                    )
                 if any(PurePosixPath(physical).is_relative_to(PurePosixPath(root)) for root in self._process_boundary_policy['writable_roots']):
                     raise BackendError('boundary interpreter resolves inside research writable roots')
                 python = physical
                 probe = channel.run([python, '-I', '-S', '-c',
-                    "import os,sys; print('RSI_WORKER_PYTHON='+os.path.realpath(sys.executable))"], 30)
+                    "import os,sys; print('RSI_WORKER_PYTHON='+os.path.realpath(sys.executable))"], _BOUNDARY_PROBE_TIMEOUT_S)
                 matches = [line.removeprefix('RSI_WORKER_PYTHON=') for line in probe.stdout.splitlines()
                            if line.startswith('RSI_WORKER_PYTHON=')]
                 if probe.exit_code or matches != [python]:
-                    raise BackendError('trusted worker interpreter validation failed')
+                    raise BackendError(
+                        'trusted worker interpreter validation failed' + _probe_failure_detail(probe)
+                    )
                 job.boundary_python = python
             except BaseException:
                 channel.close()

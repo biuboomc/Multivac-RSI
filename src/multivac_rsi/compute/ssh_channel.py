@@ -56,6 +56,7 @@ _CONNECT_PHASE_FAILURES = (
     "kex_exchange_identification",
     "banner exchange",
     "temporary failure in name resolution",
+    "ssh: handshake failed",
 )
 
 
@@ -64,7 +65,11 @@ def _never_reached_the_remote_command(result: ExecResult) -> bool:
     if result.exit_code != 255 or result.stdout:
         return False
     lowered = result.stderr.lower()
-    return any(signature in lowered for signature in _CONNECT_PHASE_FAILURES)
+    if any(signature in lowered for signature in _CONNECT_PHASE_FAILURES):
+        return True
+    return "i/o timeout" in lowered and any(
+        marker in lowered for marker in ("dial ", "connection failed", "handshake", "ssh:")
+    )
 
 
 @dataclass
@@ -373,24 +378,54 @@ class SshSessionChannel:
 
         With ``control`` (``TransferControl``) bytes are reported as they pass and a
         cancellation stops the stream; ``TransferCancelled`` is raised after ssh exits.
+        Connect-phase failures before any output is written are retried within ``timeout_s``.
         """
         if self._closed or not argv:
             raise RuntimeError("SSH binary stream requires an open channel and command")
         command = " ".join(shlex.quote(arg) for arg in argv)
+        wall = max(1, int(timeout_s))
+        deadline = time.monotonic() + wall
+        result = self._attempt_io(command, wall, input_path, output_path, control)
+        for attempt in range(1, max(0, int(self.target.connect_retries)) + 1):
+            output_written = output_path is not None and output_path.exists() and output_path.stat().st_size > 0
+            if not _never_reached_the_remote_command(result) or result.timed_out or output_written:
+                return result
+            if control is not None:
+                control.check()
+            pause = min(2.0 * attempt, max(0.0, deadline - time.monotonic()))
+            if pause:
+                time.sleep(pause)
+            left = int(deadline - time.monotonic())
+            if left < 1:
+                return result
+            result = self._attempt_io(command, left, input_path, output_path, control)
+        return result
+
+    def _attempt_io(self, command: str, timeout_s: int, input_path: Path | None,
+                    output_path: Path | None, control) -> ExecResult:
+        """Run one binary stream attempt."""
         started = time.monotonic()
         if control is not None:
             return self._run_io_controlled(command, timeout_s, input_path, output_path, control, started)
-        incoming = input_path.open("rb") if input_path is not None else subprocess.DEVNULL
-        outgoing = output_path.open("wb") if output_path is not None else subprocess.DEVNULL
+        incoming = subprocess.DEVNULL
+        outgoing = subprocess.DEVNULL
         try:
+            if input_path is not None:
+                incoming = input_path.open("rb")
+            if output_path is not None:
+                outgoing = output_path.open("wb")
             result = subprocess.run(self._ssh_base() + [command], stdin=incoming, stdout=outgoing,
-                stderr=subprocess.PIPE, timeout=max(1,timeout_s), env=_transport_environment())
-            return ExecResult(result.returncode,"",(result.stderr or b"").decode("utf-8","replace"),time.monotonic()-started)
+                stderr=subprocess.PIPE, timeout=max(1, int(timeout_s)), env=_transport_environment())
+            return ExecResult(result.returncode, "", (result.stderr or b"").decode("utf-8", "replace"),
+                              time.monotonic() - started)
         except subprocess.TimeoutExpired:
-            return ExecResult(124,"","artifact stream observation timed out",time.monotonic()-started,timed_out=True)
+            return ExecResult(124, "", "artifact stream observation timed out", time.monotonic() - started,
+                              timed_out=True)
         finally:
-            if input_path is not None: incoming.close()
-            if output_path is not None: outgoing.close()
+            if input_path is not None and incoming is not subprocess.DEVNULL:
+                incoming.close()
+            if output_path is not None and outgoing is not subprocess.DEVNULL:
+                outgoing.close()
 
     def _run_io_controlled(self, command, timeout_s, input_path, output_path, control, started) -> ExecResult:
         import threading

@@ -245,3 +245,285 @@ def test_without_an_inactivity_timeout_the_wall_stays_the_only_deadline():
     result = channel.run(["sh", "-c", "sleep 30"], timeout_s=2)
     assert result.timed_out and result.exit_code == 124
     assert "timed out after 2s" in result.stderr
+
+
+# ── transient handshake / dial retries & run_io retries ──────────────────────
+
+
+def test_run_retries_on_bastion_handshake_timeout():
+    from multivac_rsi.compute.ssh_channel import ExecResult
+
+    handshake = ExecResult(
+        exit_code=255,
+        stdout="",
+        stderr="Connection failed: New subject SSH conn 10.0.0.1:22: ssh: handshake failed: read tcp 10.0.0.2:41234->10.0.0.1:22: i/o timeout",
+        duration_s=15.0,
+    )
+    ok = ExecResult(exit_code=0, stdout="ok\n", stderr="", duration_s=0.1)
+    outcomes = [handshake, ok]
+    seen = []
+
+    def attempt(self, argv, timeout_s, stdin_text):
+        seen.append(timeout_s)
+        return outcomes[len(seen) - 1]
+
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    with patch.object(SshSessionChannel, "_attempt", attempt), \
+         patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        result = ch.run(["true"], 90)
+    assert result is ok
+    assert len(seen) == 2
+
+
+def test_run_retries_on_bastion_dial_timeout():
+    from multivac_rsi.compute.ssh_channel import ExecResult
+
+    dial = ExecResult(
+        exit_code=255,
+        stdout="",
+        stderr="Dial subject 10.0.0.1:22: i/o timeout",
+        duration_s=15.0,
+    )
+    ok = ExecResult(exit_code=0, stdout="ok\n", stderr="", duration_s=0.1)
+    outcomes = [dial, ok]
+    seen = []
+
+    def attempt(self, argv, timeout_s, stdin_text):
+        seen.append(timeout_s)
+        return outcomes[len(seen) - 1]
+
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    with patch.object(SshSessionChannel, "_attempt", attempt), \
+         patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        result = ch.run(["true"], 90)
+    assert result is ok
+    assert len(seen) == 2
+
+
+def test_run_does_not_retry_bare_io_timeout_or_auth_or_stdout_or_non_255():
+    from multivac_rsi.compute.ssh_channel import ExecResult
+
+    for outcome in (
+        ExecResult(exit_code=255, stdout="", stderr="read tcp 10.0.0.2:12345->10.0.0.1:8080: i/o timeout", duration_s=0.2),
+        ExecResult(exit_code=255, stdout="", stderr="Permission denied (publickey).", duration_s=0.2),
+        ExecResult(exit_code=255, stdout="", stderr="Host key verification failed.", duration_s=0.2),
+        ExecResult(exit_code=255, stdout="partial", stderr="ssh: handshake failed: EOF", duration_s=0.2),
+        ExecResult(exit_code=1, stdout="", stderr="ssh: handshake failed: remote failure", duration_s=0.2),
+    ):
+        seen = []
+
+        def attempt(self, argv, timeout_s, stdin_text, _outcome=outcome):
+            seen.append(timeout_s)
+            return _outcome
+
+        ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+        with patch.object(SshSessionChannel, "_attempt", attempt), \
+             patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+            assert ch.run(["true"], 90) is outcome
+        assert seen == [90], f"unexpectedly retried {outcome!r}"
+
+
+def test_run_io_uncontrolled_retries_when_no_bytes_written_and_preserves_handles(tmp_path):
+    in_file = tmp_path / "in.bin"
+    out_file = tmp_path / "out.bin"
+    in_file.write_bytes(b"payload-bytes")
+
+    seen_inputs = []
+    calls = 0
+
+    def fake_run(cmd, *, stdin, stdout, stderr, timeout, env):
+        nonlocal calls
+        calls += 1
+        seen_inputs.append(stdin.read())
+        if calls == 1:
+            return SimpleNamespace(
+                returncode=255,
+                stderr=b"Connection failed: New subject SSH conn 10.0.0.1:22: ssh: handshake failed: i/o timeout",
+            )
+        stdout.write(b"downloaded-bytes")
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    with patch("multivac_rsi.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"), \
+         patch("multivac_rsi.compute.ssh_channel.subprocess.run", side_effect=fake_run), \
+         patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        res = ch.run_io(["cat"], 90, input_path=in_file, output_path=out_file)
+
+    assert res.exit_code == 0
+    assert calls == 2
+    assert seen_inputs == [b"payload-bytes", b"payload-bytes"]
+    assert out_file.read_bytes() == b"downloaded-bytes"
+
+
+def test_run_io_uncontrolled_does_not_retry_if_output_written_or_auth_or_non_255(tmp_path):
+    for scenario in ("partial_output", "permission_denied", "non_255"):
+        out_file = tmp_path / f"out-{scenario}.bin"
+        calls = 0
+
+        def fake_run(cmd, *, stdin, stdout, stderr, timeout, env, _scenario=scenario):
+            nonlocal calls
+            calls += 1
+            if _scenario == "partial_output":
+                stdout.write(b"partial")
+                return SimpleNamespace(returncode=255, stderr=b"Dial subject 10.0.0.1:22: i/o timeout")
+            if _scenario == "permission_denied":
+                return SimpleNamespace(returncode=255, stderr=b"Permission denied (publickey).")
+            return SimpleNamespace(returncode=1, stderr=b"ssh: handshake failed")
+
+        ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+        with patch("multivac_rsi.compute.ssh_channel.shutil.which", return_value="/usr/bin/ssh"), \
+             patch("multivac_rsi.compute.ssh_channel.subprocess.run", side_effect=fake_run), \
+             patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+            res = ch.run_io(["cat"], 90, output_path=out_file)
+
+        assert calls == 1, f"unexpectedly retried {scenario}"
+        assert res.exit_code == (1 if scenario == "non_255" else 255)
+
+
+def test_run_io_controlled_retries_on_connect_failure_and_stops_when_bytes_moved(tmp_path):
+    import sys
+    from multivac_rsi.compute.backend import TransferControl
+
+    counter = tmp_path / "count.txt"
+    out_ok = tmp_path / "ok.bin"
+    script_ok = (
+        "import pathlib, sys\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+        "p.write_text(str(n))\n"
+        "if n == 1:\n"
+        "    sys.stderr.write('Dial subject 10.0.0.1:22: i/o timeout\\n')\n"
+        "    sys.exit(255)\n"
+        "sys.stdout.buffer.write(b'streamed-ok')\n"
+    )
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    ch._ssh_base = lambda: [sys.executable, "-c", script_ok]  # type: ignore[method-assign]
+    with patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        res = ch.run_io(["pack"], 90, output_path=out_ok, control=TransferControl())
+    assert res.exit_code == 0
+    assert int(counter.read_text()) == 2
+    assert out_ok.read_bytes() == b"streamed-ok"
+
+    # Must NOT retry once any byte has moved
+    counter_partial = tmp_path / "count_partial.txt"
+    out_partial = tmp_path / "partial.bin"
+    script_partial = (
+        "import pathlib, sys\n"
+        f"p = pathlib.Path({str(counter_partial)!r})\n"
+        "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+        "p.write_text(str(n))\n"
+        "sys.stdout.buffer.write(b'x')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.stderr.write('Dial subject 10.0.0.1:22: i/o timeout\\n')\n"
+        "sys.exit(255)\n"
+    )
+    ch2 = SshSessionChannel(SshTarget(host="pod", user="root"))
+    ch2._ssh_base = lambda: [sys.executable, "-c", script_partial]  # type: ignore[method-assign]
+    with patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        res2 = ch2.run_io(["pack"], 90, output_path=out_partial, control=TransferControl())
+    assert res2.exit_code == 255
+    assert int(counter_partial.read_text()) == 1
+
+    # Must NOT retry on Permission denied or non-255 exit
+    for err_msg, code in (("Permission denied (publickey).", 255), ("ssh: handshake failed", 1)):
+        c_no = tmp_path / f"count_no_{code}.txt"
+        out_no = tmp_path / f"no_{code}.bin"
+        script_no = (
+            "import pathlib, sys\n"
+            f"p = pathlib.Path({str(c_no)!r})\n"
+            "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+            "p.write_text(str(n))\n"
+            f"sys.stderr.write({err_msg!r})\n"
+            f"sys.exit({code})\n"
+        )
+        ch3 = SshSessionChannel(SshTarget(host="pod", user="root"))
+        ch3._ssh_base = lambda _s=script_no: [sys.executable, "-c", _s]  # type: ignore[method-assign]
+        with patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+            res3 = ch3.run_io(["pack"], 90, output_path=out_no, control=TransferControl())
+        assert res3.exit_code == code
+        assert int(c_no.read_text()) == 1
+
+
+def test_run_io_controlled_retries_input_path_after_pipe_write_and_stops_on_output(tmp_path):
+    import sys
+    from multivac_rsi.compute.backend import TransferCancelled, TransferControl
+
+    small_file = tmp_path / "payload.bin"
+    small_file.write_bytes(b"small-upload-payload")
+    counter = tmp_path / "upload_count.txt"
+    received = tmp_path / "received.bin"
+    progress_events: list[tuple[int, int | None]] = []
+
+    script_upload = (
+        "import pathlib, sys, time\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        f"out = pathlib.Path({str(received)!r})\n"
+        "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+        "p.write_text(str(n))\n"
+        "if n == 1:\n"
+        "    # Give parent time to flush small_file into the local OS pipe buffer (moved > 0) before ssh exits 255.\n"
+        "    time.sleep(0.15)\n"
+        "    sys.stderr.write('Connection failed: New subject SSH conn 10.0.0.1:22: ssh: handshake failed: read tcp 10.0.0.2:41234->10.0.0.1:22: i/o timeout\\n')\n"
+        "    sys.exit(255)\n"
+        "out.write_bytes(sys.stdin.buffer.read())\n"
+    )
+    ch = SshSessionChannel(SshTarget(host="pod", user="root"))
+    ch._ssh_base = lambda: [sys.executable, "-c", script_upload]  # type: ignore[method-assign]
+    ctrl = TransferControl(progress=lambda moved, total: progress_events.append((moved, total)))
+    with patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        res = ch.run_io(["unpack"], 90, input_path=small_file, control=ctrl)
+    assert res.exit_code == 0
+    assert int(counter.read_text()) == 2
+    assert received.read_bytes() == b"small-upload-payload"
+    assert progress_events.count((len(b"small-upload-payload"), len(b"small-upload-payload"))) == 2
+
+    # Output written before exit 255 must still NOT retry.
+    out_counter = tmp_path / "out_count.txt"
+    out_file = tmp_path / "partial_out.bin"
+    script_out = (
+        "import pathlib, sys\n"
+        f"p = pathlib.Path({str(out_counter)!r})\n"
+        "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+        "p.write_text(str(n))\n"
+        "sys.stdout.buffer.write(b'partial-byte')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.stderr.write('Connection failed: New subject SSH conn 10.0.0.1:22: ssh: handshake failed: read tcp 10.0.0.2:41234->10.0.0.1:22: i/o timeout\\n')\n"
+        "sys.exit(255)\n"
+    )
+    ch2 = SshSessionChannel(SshTarget(host="pod", user="root"))
+    ch2._ssh_base = lambda: [sys.executable, "-c", script_out]  # type: ignore[method-assign]
+    with patch("multivac_rsi.compute.ssh_channel.time.sleep"):
+        res2 = ch2.run_io(["pack"], 90, output_path=out_file, control=TransferControl())
+    assert res2.exit_code == 255
+    assert int(out_counter.read_text()) == 1
+    assert out_file.read_bytes() == b"partial-byte"
+
+    # Cancellation checked before sleeping/retrying on connect-phase failure.
+    cancel_counter = tmp_path / "cancel_count.txt"
+    script_cancel = (
+        "import pathlib, sys, time\n"
+        f"p = pathlib.Path({str(cancel_counter)!r})\n"
+        "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+        "p.write_text(str(n))\n"
+        "time.sleep(0.15)\n"
+        "sys.stderr.write('Dial subject 10.0.0.1:22: i/o timeout\\n')\n"
+        "sys.exit(255)\n"
+    )
+    checks = 0
+
+    def cancel_after_first():
+        nonlocal checks
+        checks += 1
+        return checks >= 1
+
+    ch3 = SshSessionChannel(SshTarget(host="pod", user="root"))
+    ch3._ssh_base = lambda: [sys.executable, "-c", script_cancel]  # type: ignore[method-assign]
+    ctrl_cancel = TransferControl(cancelled=cancel_after_first)
+    try:
+        with patch("multivac_rsi.compute.ssh_channel.time.sleep") as sleep_mock:
+            ch3.run_io(["unpack"], 90, input_path=small_file, control=ctrl_cancel)
+        assert False, "expected TransferCancelled"
+    except TransferCancelled:
+        pass
+    assert int(cancel_counter.read_text()) == 1
+    sleep_mock.assert_not_called()

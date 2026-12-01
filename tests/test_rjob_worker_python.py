@@ -83,3 +83,95 @@ def test_missing_default_lookup_requires_configuration_not_silent_image_guess(tm
     with pytest.raises(BackendError, match='configure worker_python'):
         instance._channel_for(job)
     assert len(channel.calls) == 1 and channel.closed == 1
+
+
+def test_channel_for_gives_boundary_probes_at_least_90s_budget(tmp_path, monkeypatch):
+    timeouts = []
+
+    class RecordingChannel(Channel):
+        def run(self, argv, timeout):
+            timeouts.append(timeout)
+            return super().run(argv, timeout)
+
+    channel = RecordingChannel()
+    instance, job = backend(tmp_path, monkeypatch, channel)
+    confined = instance._channel_for(job)
+    assert confined.python == '/opt/conda/bin/python3.11'
+    assert len(timeouts) == 3
+    assert all(t >= 90 for t in timeouts)
+
+
+@pytest.mark.parametrize(
+    "stage,match_prefix,worker_python,timed_out",
+    [
+        ("bash", "cannot resolve trusted worker interpreter", None, False),
+        ("readlink", "cannot resolve physical worker interpreter", "/opt/conda/bin/python3", False),
+        ("probe", "trusted worker interpreter validation failed", "/opt/conda/bin/python3", False),
+        ("bash", "cannot resolve trusted worker interpreter", None, True),
+    ],
+)
+def test_channel_for_includes_ssh_transport_diagnostic_on_failure(
+    tmp_path, monkeypatch, stage, match_prefix, worker_python, timed_out
+):
+    err = "Connection failed: New subject SSH conn 10.0.0.1:22: ssh: handshake failed: i/o timeout"
+
+    class FailingTransportChannel(Channel):
+        def run(self, argv, timeout):
+            self.calls.append(argv)
+            res = ExecResult(124 if timed_out else 255, "", err, 15.0, timed_out=timed_out)
+            if stage == "bash" and argv[0] == "bash":
+                return res
+            if stage == "readlink" and argv[0] == "readlink":
+                return res
+            if stage == "probe" and argv[0] not in ("bash", "readlink"):
+                return res
+            return super().run(argv, timeout)
+
+    channel = FailingTransportChannel()
+    instance, job = backend(tmp_path, monkeypatch, channel, worker_python=worker_python)
+    with pytest.raises(BackendError, match=match_prefix) as raised:
+        instance._channel_for(job)
+    msg = str(raised.value)
+    assert ("timed out" if timed_out else "exit 255") in msg
+    assert "ssh: handshake failed" in msg
+    assert channel.closed == 1
+
+
+def test_channel_for_recovers_from_transient_ssh_handshake_failure_end_to_end(tmp_path, monkeypatch):
+    from multivac_rsi.compute.ssh_channel import SshSessionChannel
+
+    key = tmp_path / "identity"
+    key.write_bytes(b"fixture-key")
+    instance = RjobRlaunchBackend(**rjob_site(identity_file=key))
+    job = SimpleNamespace(
+        ssh_host="owned-worker",
+        ssh_user="operator",
+        replica="owned-replica",
+        boundary_python=None,
+    )
+
+    attempts = []
+
+    def fake_attempt(self, argv, timeout_s, stdin_text):
+        attempts.append((argv, timeout_s))
+        if len(attempts) == 1:
+            return ExecResult(
+                255,
+                "",
+                "Connection failed: New subject SSH conn 10.0.0.1:22: ssh: handshake failed: read tcp 10.0.0.2:123->10.0.0.1:22: i/o timeout",
+                15.0,
+            )
+        if argv[0] == "bash":
+            return ExecResult(0, "/opt/conda/bin/python3\n", "", 0.2)
+        if argv[0] == "readlink":
+            return ExecResult(0, "/opt/conda/bin/python3.11\n", "", 0.1)
+        return ExecResult(0, "RSI_WORKER_PYTHON=/opt/conda/bin/python3.11\n", "", 0.2)
+
+    monkeypatch.setattr(SshSessionChannel, "_attempt", fake_attempt)
+    monkeypatch.setattr("multivac_rsi.compute.ssh_channel.time.sleep", lambda _: None)
+
+    confined = instance._channel_for(job)
+    assert confined.python == job.boundary_python == "/opt/conda/bin/python3.11"
+    assert len(attempts) == 4
+    assert attempts[0][1] >= 90 and attempts[2][1] >= 90 and attempts[3][1] >= 90
+    assert 0 < attempts[1][1] <= attempts[0][1]
