@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-algo-flashrsi"
+version = "0.1.0"
+description = "External algorithm library bridge for upstream RUC-NLPIR/FlashRSI."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "multivac-rsi" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.algorithm_libraries"]
+flashrsi-upstream = "multivac_rsi_algo_flashrsi:FlashRSIUpstreamLibrary"
+
+[tool.setuptools.packages.find]
+where = ["src"]
