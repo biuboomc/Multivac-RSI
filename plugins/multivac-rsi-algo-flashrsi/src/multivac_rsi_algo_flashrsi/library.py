@@ -6,6 +6,7 @@ from collections.abc import Mapping
 import importlib
 from importlib import metadata
 import inspect
+import math
 import pkgutil
 import re
 import threading
@@ -61,7 +62,6 @@ FLASHRSI_UPSTREAM_OP_SCHEMA = OperationOptionSchema(
             "max_edit_bytes",
             "max_tokens",
             "max_context_chars",
-            "edit_handler",
         }
     ),
     required_keys=frozenset(),
@@ -170,6 +170,90 @@ def _discover_upstream() -> tuple[bool, str | None, dict[str, type[Any]]]:
     return True, version, dict(sorted(discovered.items()))
 
 
+_FORBIDDEN_ALGO_CONFIG_KEYS = frozenset(
+    {"working_dir", "output_dir", "target", "worker", "benchmark"}
+)
+
+
+def _opt_int(
+    opts: Mapping[str, Any],
+    name: str,
+    default: int,
+    *,
+    min_value: int,
+) -> int:
+    raw = opts.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or isinstance(raw, float) or not isinstance(raw, int):
+        raise AlgorithmLibraryError(f"options.{name} must be an integer, got {raw!r}")
+    if raw < min_value:
+        raise AlgorithmLibraryError(f"options.{name} must be >= {min_value}, got {raw!r}")
+    return raw
+
+
+def _opt_float(
+    opts: Mapping[str, Any],
+    name: str,
+    default: float,
+    *,
+    gt: float | None = None,
+    lt: float | None = None,
+) -> float:
+    raw = opts.get(name)
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise AlgorithmLibraryError(f"options.{name} must be a finite number, got {raw!r}")
+    val = float(raw)
+    if not math.isfinite(val):
+        raise AlgorithmLibraryError(f"options.{name} must be finite, got {raw!r}")
+    if gt is not None and not (val > gt):
+        raise AlgorithmLibraryError(f"options.{name} must be > {gt}, got {raw!r}")
+    if lt is not None and not (val < lt):
+        raise AlgorithmLibraryError(f"options.{name} must be < {lt}, got {raw!r}")
+    return val
+
+
+def _sanitize_json_primitive(value: Any, *, path: str) -> Any:
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise AlgorithmLibraryError(f"{path} must be a finite float, got {value!r}")
+        return value
+    if isinstance(value, list):
+        return [
+            _sanitize_json_primitive(item, path=f"{path}[{idx}]")
+            for idx, item in enumerate(value)
+        ]
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise AlgorithmLibraryError(
+                    f"{path} keys must be strings, got {type(k).__name__}"
+                )
+            if not k or k.startswith("_") or k.strip().lower() in _FORBIDDEN_ALGO_CONFIG_KEYS:
+                raise AlgorithmLibraryError(f"{path} contains forbidden/reserved key {k!r}")
+            out[k] = _sanitize_json_primitive(v, path=f"{path}.{k}")
+        return out
+    raise AlgorithmLibraryError(
+        f"{path} must contain only JSON primitives (None, bool, int, finite float, str, list, dict), "
+        f"got {type(value).__name__}"
+    )
+
+
+def _validate_algorithm_config(raw_cfg: Any) -> dict[str, Any]:
+    if raw_cfg is None:
+        return {}
+    if not isinstance(raw_cfg, Mapping):
+        raise AlgorithmLibraryError("options.algorithm_config must be a mapping")
+    return _sanitize_json_primitive(raw_cfg, path="options.algorithm_config")
+
+
 def _make_bridged_operation(algo_name: str, compiled_options: Mapping[str, Any]):
     """Build the bridged OperationCall callable for flashrsi_upstream.<algo_name>."""
 
@@ -182,6 +266,11 @@ def _make_bridged_operation(algo_name: str, compiled_options: Mapping[str, Any])
         algo_cls = discovered[algo_name]
 
         merged_opts = {**dict(compiled_options), **dict(call.get("options") or {})}
+        unknown_opts = sorted(set(merged_opts) - FLASHRSI_UPSTREAM_OP_SCHEMA.accepted_keys)
+        if unknown_opts:
+            raise AlgorithmLibraryError(
+                f"unsupported option(s) for {algo_name}: {', '.join(unknown_opts)}"
+            )
         metric = str(merged_opts.get("metric") or "").strip()
         objective = str(merged_opts.get("objective") or "").strip().lower()
         if not metric:
@@ -192,31 +281,14 @@ def _make_bridged_operation(algo_name: str, compiled_options: Mapping[str, Any])
             )
 
         score_transform = merged_opts.get("score_transform")
-        dev_fraction = float(
-            0.25 if merged_opts.get("dev_fraction") is None else merged_opts["dev_fraction"]
-        )
-        max_probe_evals = int(
-            64 if merged_opts.get("max_probe_evaluations") is None else merged_opts["max_probe_evaluations"]
-        )
-        max_model_calls = int(
-            64 if merged_opts.get("max_model_calls") is None else merged_opts["max_model_calls"]
-        )
-        max_edit_turns = int(
-            4 if merged_opts.get("max_edit_turns") is None else merged_opts["max_edit_turns"]
-        )
-        max_edited_files = int(
-            16 if merged_opts.get("max_edited_files") is None else merged_opts["max_edited_files"]
-        )
-        max_edit_bytes = int(
-            512_000 if merged_opts.get("max_edit_bytes") is None else merged_opts["max_edit_bytes"]
-        )
-        max_tokens = int(
-            4096 if merged_opts.get("max_tokens") is None else merged_opts["max_tokens"]
-        )
-        max_context_chars = int(
-            32_000 if merged_opts.get("max_context_chars") is None else merged_opts["max_context_chars"]
-        )
-        edit_handler = merged_opts.get("edit_handler")
+        dev_fraction = _opt_float(merged_opts, "dev_fraction", 0.25, gt=0.0, lt=1.0)
+        max_probe_evals = _opt_int(merged_opts, "max_probe_evaluations", 64, min_value=1)
+        max_model_calls = _opt_int(merged_opts, "max_model_calls", 64, min_value=1)
+        max_edit_turns = _opt_int(merged_opts, "max_edit_turns", 4, min_value=1)
+        max_edited_files = _opt_int(merged_opts, "max_edited_files", 16, min_value=0)
+        max_edit_bytes = _opt_int(merged_opts, "max_edit_bytes", 512_000, min_value=0)
+        max_tokens = _opt_int(merged_opts, "max_tokens", 4096, min_value=1)
+        max_context_chars = _opt_int(merged_opts, "max_context_chars", 32_000, min_value=0)
 
         # Validate unbilled level(s) strictly BEFORE probing or calling evaluate().
         train_level, dev_level = resolve_probe_levels(call, merged_opts)
@@ -245,10 +317,21 @@ def _make_bridged_operation(algo_name: str, compiled_options: Mapping[str, Any])
             dev_fraction=dev_fraction,
         )
 
+        snap_mod = importlib.import_module("flashrsi.core.snapshot")
+
         def _writable(rel_path: str) -> bool:
-            snap_mod = importlib.import_module("flashrsi.core.snapshot")
-            comp = snap_mod._classify(rel_path, target_agent.snapshot.component_rules)
+            try:
+                comp = snap_mod._classify(rel_path, target_agent.snapshot.component_rules)
+            except ValueError:
+                return False
             return target_agent.snapshot._permission(comp) == "rw"
+
+        def _readable(rel_path: str) -> bool:
+            try:
+                comp = snap_mod._classify(rel_path, target_agent.snapshot.component_rules)
+            except ValueError:
+                return False
+            return target_agent.snapshot._permission(comp) in ("r", "rw")
 
         worker_agent = make_platform_worker_agent(
             model=call["model"],
@@ -259,17 +342,11 @@ def _make_bridged_operation(algo_name: str, compiled_options: Mapping[str, Any])
             max_edit_bytes=max_edit_bytes,
             max_tokens=max_tokens,
             max_context_chars=max_context_chars,
-            edit_handler=edit_handler,
             writable_predicate=_writable,
+            readable_predicate=_readable,
         )
 
-        raw_algo_cfg = merged_opts.get("algorithm_config")
-        if raw_algo_cfg is None:
-            algo_cfg: dict[str, Any] = {}
-        elif isinstance(raw_algo_cfg, Mapping):
-            algo_cfg = dict(raw_algo_cfg)
-        else:
-            raise AlgorithmLibraryError("options.algorithm_config must be a mapping")
+        algo_cfg = _validate_algorithm_config(merged_opts.get("algorithm_config"))
 
         try:
             algo_inst = algo_cls(
@@ -285,24 +362,31 @@ def _make_bridged_operation(algo_name: str, compiled_options: Mapping[str, Any])
 
         winning_snapshot = run_async(algo_inst.evolve())
 
-        base_row = session.cache.get((train_level, baseline_snapshot.id))
-        win_row = session.cache.get((dev_level or train_level, winning_snapshot.id))
-        if win_row is None:
-            win_row = session.cache.get((train_level, winning_snapshot.id))
+        compare_level = dev_level or train_level
+        base_row = session.cache.get((compare_level, baseline_snapshot.id))
+        win_row = session.cache.get((compare_level, winning_snapshot.id))
+        if win_row is None and dev_level is not None:
+            train_win = session.cache.get((train_level, winning_snapshot.id))
+            train_base = session.cache.get((train_level, baseline_snapshot.id))
+            if train_win is not None and train_base is not None:
+                base_row = train_base
+                win_row = train_win
 
         def _raw_metric(row: Mapping[str, Any] | None) -> float | None:
             if not row:
                 return None
             val = (row.get("metrics") or {}).get(metric)
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
                 return float(val)
             pt = row.get("per_task")
             if isinstance(pt, Mapping) and pt:
-                vals = [
-                    float(entry["measured_value"])
-                    for entry in pt.values()
-                    if isinstance(entry, Mapping) and isinstance(entry.get("measured_value"), (int, float))
-                ]
+                vals: list[float] = []
+                for entry in pt.values():
+                    if not isinstance(entry, Mapping):
+                        continue
+                    raw = entry.get("measured_value")
+                    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
+                        vals.append(float(raw))
                 if vals:
                     return sum(vals) / len(vals)
             return None
@@ -441,6 +525,11 @@ class FlashRSIUpstreamLibrary:
             )
 
         opts = dict(options or {})
+        unknown_opts = sorted(set(opts) - FLASHRSI_UPSTREAM_OP_SCHEMA.accepted_keys)
+        if unknown_opts:
+            raise AlgorithmLibraryError(
+                f"unsupported option(s) for {OP_PREFIX}{algo_name}: {', '.join(unknown_opts)}"
+            )
         overrides = dict(position_overrides or {})
         if overrides:
             validate_position_overrides(overrides)

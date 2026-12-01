@@ -96,6 +96,58 @@ def _existing_part_files(working_dir: Path) -> set[str]:
     return files
 
 
+
+def _check_prefix_collisions(paths: Iterable[str]) -> None:
+    """Reject any pair of relative paths where one is a directory prefix of another."""
+    path_set = set(paths)
+    for rel in sorted(path_set):
+        parts = rel.split("/")
+        for idx in range(1, len(parts)):
+            prefix = "/".join(parts[:idx])
+            if prefix in path_set:
+                raise AlgorithmLibraryError(
+                    f"path collision between file {prefix!r} and descendant {rel!r}"
+                )
+
+
+def _reject_symlinks_in_tree(root: Path) -> None:
+    """Fail closed with AlgorithmLibraryError if *root* or any entry inside it is a symlink."""
+    try:
+        root_st = root.lstat()
+    except OSError as exc:
+        raise AlgorithmLibraryError(f"cannot stat source path {root}: {exc}") from exc
+    if stat.S_ISLNK(root_st.st_mode):
+        raise AlgorithmLibraryError(f"refusing symlink source path: {root}")
+    if not stat.S_ISDIR(root_st.st_mode):
+        return
+    for cur_root, dirs, files in os.walk(root, followlinks=False):
+        cur_path = Path(cur_root)
+        for name in dirs:
+            entry = cur_path / name
+            try:
+                st = entry.lstat()
+            except OSError as exc:
+                raise AlgorithmLibraryError(f"cannot stat source entry {entry}: {exc}") from exc
+            if stat.S_ISLNK(st.st_mode):
+                rel = entry.relative_to(root).as_posix()
+                raise AlgorithmLibraryError(f"refusing symlink in source directory: {rel!r}")
+            if not stat.S_ISDIR(st.st_mode):
+                rel = entry.relative_to(root).as_posix()
+                raise AlgorithmLibraryError(f"refusing non-directory entry in source: {rel!r}")
+        for name in files:
+            entry = cur_path / name
+            try:
+                st = entry.lstat()
+            except OSError as exc:
+                raise AlgorithmLibraryError(f"cannot stat source entry {entry}: {exc}") from exc
+            if stat.S_ISLNK(st.st_mode):
+                rel = entry.relative_to(root).as_posix()
+                raise AlgorithmLibraryError(f"refusing symlink in source directory: {rel!r}")
+            if not stat.S_ISREG(st.st_mode):
+                rel = entry.relative_to(root).as_posix()
+                raise AlgorithmLibraryError(f"refusing non-regular file in source: {rel!r}")
+
+
 def apply_file_edits(
     working_dir: Path,
     *,
@@ -141,6 +193,8 @@ def apply_file_edits(
         if target.exists() and not (target.lstat().st_mode & 0o200):
             raise AlgorithmLibraryError(f"target file is read-only: {rel!r}")
         resolved_deletes[rel] = target
+
+    _check_prefix_collisions(resolved_writes)
 
     if len(resolved_writes) + len(resolved_deletes) > max_edited_files:
         raise AlgorithmLibraryError(
@@ -202,12 +256,18 @@ def derive_component_rules(
     part_role: Any,
     algo_cls: type[Any],
     explicit_rules: Any = None,
+    *,
+    single_file_name: str | None = None,
 ) -> dict[str, tuple[str, ...]]:
     """Derive Snapshot component_rules from flashrsi_role(part.role) or explicit options."""
     if explicit_rules is not None:
         return normalize_component_rules(explicit_rules)
     primary = flashrsi_role(part_role)
-    rules: dict[str, tuple[str, ...]] = {primary: ("**/*",)}
+    if single_file_name is not None:
+        scoped_file = validate_relative_path(single_file_name, field="part filename")
+        rules: dict[str, tuple[str, ...]] = {primary: (scoped_file,)}
+    else:
+        rules = {primary: ("**/*",)}
     obs_scope = getattr(algo_cls, "observation_scope", frozenset()) or frozenset()
     for comp in sorted(str(c) for c in obs_scope if str(c) != "*"):
         if comp not in rules:
@@ -243,10 +303,23 @@ def build_initial_snapshot(
     classify = snap_mod._classify
 
     declaration, part, source = resolve_mutable_part(call, options)
-    rules = derive_component_rules(part.role, algo_cls, options.get("component_rules"))
+    try:
+        src_st = source.lstat()
+    except OSError as exc:
+        raise AlgorithmLibraryError(f"cannot stat mutable part path {source}: {exc}") from exc
+    if stat.S_ISLNK(src_st.st_mode):
+        raise AlgorithmLibraryError(f"refusing symlink mutable part path: {source}")
+    is_dir = source.is_dir()
+    rules = derive_component_rules(
+        part.role,
+        algo_cls,
+        options.get("component_rules"),
+        single_file_name=None if is_dir else source.name,
+    )
     named_file = str(options.get("file") or "").strip()
 
-    if source.is_dir():
+    if is_dir:
+        _reject_symlinks_in_tree(source)
         snapshot = Snapshot.from_directory(source, agent_type=agent_type, component_rules=rules)
         if named_file:
             rel = validate_relative_path(named_file, field="options.file")
@@ -309,34 +382,65 @@ def write_snapshot_to_workspace(
     if staged_resolved_parent != ws_resolved and not staged_resolved_parent.is_relative_to(ws_resolved):
         raise AlgorithmLibraryError(f"staged path escapes workspace: {scoped_name!r}")
 
-    staged.parent.mkdir(parents=True, exist_ok=True)
-    if staged.exists() or staged.is_symlink():
-        if staged.is_dir() and not staged.is_symlink():
-            shutil.rmtree(staged)
-        else:
-            staged.unlink()
-
     files = dict(snapshot.files)
     if not files:
         raise AlgorithmLibraryError("cannot stage an empty snapshot")
+
+    clean_entries: list[tuple[str, Any]] = []
+    for rel, entry in sorted(files.items()):
+        clean_rel = validate_relative_path(rel, field="snapshot file path")
+        clean_entries.append((clean_rel, entry))
+    _check_prefix_collisions(rel for rel, _entry in clean_entries)
 
     if not source.is_dir():
         if len(files) != 1 or source.name not in files:
             raise AlgorithmLibraryError(
                 f"single-file part {source.name!r} cannot stage multi-file snapshot {sorted(files)}"
             )
+
+    # Verify existing ancestors under workspace are not symlinks before creating parent dirs.
+    cursor = workspace
+    for seg in scoped_name.split("/")[:-1]:
+        cursor = cursor / seg
+        try:
+            st = cursor.lstat()
+        except FileNotFoundError:
+            cursor.mkdir(exist_ok=True)
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise AlgorithmLibraryError(f"unsafe staged parent path in workspace: {scoped_name!r}")
+
+    if staged.exists() or staged.is_symlink():
+        if staged.is_dir() and not staged.is_symlink():
+            shutil.rmtree(staged)
+        else:
+            staged.unlink()
+
+    if not source.is_dir():
         entry = files[source.name]
+        if staged.is_symlink():
+            raise AlgorithmLibraryError(f"refusing symlink staged target: {scoped_name!r}")
         staged.write_bytes(entry.content)
         mode = 0o755 if entry.executable else 0o644
         staged.chmod(mode)
         return scoped_name
 
     staged.mkdir(parents=True, exist_ok=True)
+    if staged.is_symlink() or not staged.is_dir():
+        raise AlgorithmLibraryError(f"staged dir must be a real directory: {scoped_name!r}")
     staged_root = staged.resolve()
-    for rel, entry in sorted(files.items()):
-        clean_rel = validate_relative_path(rel, field="snapshot file path")
-        dest = staged / clean_rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
+    for clean_rel, entry in clean_entries:
+        dest = resolve_jailed_path(staged, clean_rel, field="snapshot file path")
+        dir_cursor = staged
+        for seg in clean_rel.split("/")[:-1]:
+            dir_cursor = dir_cursor / seg
+            if dir_cursor.exists() or dir_cursor.is_symlink():
+                if dir_cursor.is_symlink() or not dir_cursor.is_dir():
+                    raise AlgorithmLibraryError(f"unsafe parent directory in staged dir: {clean_rel!r}")
+            else:
+                dir_cursor.mkdir(exist_ok=True)
+        if dest.is_symlink():
+            raise AlgorithmLibraryError(f"refusing symlink destination in staged dir: {clean_rel!r}")
         resolved = dest.resolve()
         if resolved == staged_root or not resolved.is_relative_to(staged_root):
             raise AlgorithmLibraryError(f"snapshot path escapes staged dir: {clean_rel!r}")

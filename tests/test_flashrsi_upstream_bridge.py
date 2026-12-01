@@ -849,22 +849,22 @@ def test_guardrail2_unbilled_only_caps_objective_normalization_and_zero_fabricat
 
     lib = FlashRSIUpstreamLibrary()
 
-    # 1. Billed / gate / sealed levels refused BEFORE call["evaluate"]
+    # 1. Billed / gate / sealed / non-Mapping / identical train==dev levels refused BEFORE call["evaluate"]
+    class _FakeSealedLevel:
+        name = "sealed_like"
+        access = AccessVolume(billed=False)
+        openness = Openness(purpose=ProfilePurpose.SEALED)
+
     for bad_level_name, levels in [
         ("gate", {"gate": _probe_level("gate", billed=False)}),
         ("custom_billed", {"custom_billed": _probe_level("custom_billed", billed=True)}),
-        ("sealed_like", {"sealed_like": _probe_level("sealed_like", billed=False, purpose=ProfilePurpose.GATE)}),
+        ("gate_purpose", {"gate_purpose": _probe_level("gate_purpose", billed=False, purpose=ProfilePurpose.GATE)}),
+        ("sealed_like", {"sealed_like": _FakeSealedLevel()}),
+        ("non_mapping", ["non_mapping"]),
     ]:
-        # Make sealed_like actually have purpose SEALED via non-validating object if needed
         w = _make_world(tmp_path / f"lvl_{bad_level_name}", role=PartRole.PROMPT, files={"__single__": "base prompt"})
         called = []
         comp = lib.compile_loop("opro", options={"metric": "m", "objective": "maximize", "level": bad_level_name})
-        if bad_level_name == "sealed_like":
-            class _FakeLevel:
-                name = "sealed_like"
-                access = AccessVolume(billed=False)
-                openness = Openness(purpose=ProfilePurpose.SEALED)
-            levels = {"sealed_like": _FakeLevel()}
         srv = _services(w, model=_StubModel(lambda i, p: "x"), evaluate=lambda **kw: called.append(kw) or {}, levels=levels)
         runner = LoopRunner(comp.structure, operations=comp.operations, run_dir=tmp_path / f"run_{bad_level_name}", services=srv)
         with pytest.raises(Exception):
@@ -931,7 +931,7 @@ def test_guardrail2_unbilled_only_caps_objective_normalization_and_zero_fabricat
             "candidates": [
                 {
                     "path": c,
-                    "metrics": {"acc": 0.9 if "probe" in c and not any(True for _ in []) else 0.8},
+                    "metrics": {"acc": 0.9 if "probe" in c else 0.8},
                     "per_task": {"t1": {"measured_value": 0.9}, "t2": {"measured_value": 0.9}},
                     "usage": {"total_tokens": 50},
                 }
@@ -967,3 +967,471 @@ def test_guardrail3_no_scheduler_or_task_tokens_and_clean_layout():
             for m in forbidden.finditer(text):
                 hits.append(f"{path.relative_to(PLUGIN_DIR)}:{m.group(0)}")
     assert not hits, hits
+
+
+def test_polish_edit_handler_removed_from_schema_and_metered_when_internal(tmp_path, monkeypatch):
+    _ensure_plugin_on_path()
+    _install_flashrsi_shim(monkeypatch)
+    from multivac_rsi_algo_flashrsi import FlashRSIUpstreamLibrary
+    from multivac_rsi_algo_flashrsi.library import FLASHRSI_UPSTREAM_OP_SCHEMA
+    from multivac_rsi_algo_flashrsi.worker_bridge import make_platform_worker_agent
+
+    assert "edit_handler" not in FLASHRSI_UPSTREAM_OP_SCHEMA.accepted_keys
+
+    lib = FlashRSIUpstreamLibrary()
+    with pytest.raises(AlgorithmLibraryError, match="edit_handler"):
+        lib.compile_loop(
+            "adas",
+            options={"metric": "m", "objective": "maximize", "edit_handler": lambda **kw: {}},
+        )
+
+    comp = lib.compile_loop("adas", options={"metric": "m", "objective": "maximize"})
+    w = _make_world(tmp_path / "eh_opt", role=PartRole.SOLVER)
+    srv = _services(w, model=_StubModel(lambda i, p: "x"), evaluate=lambda **kw: {})
+    with pytest.raises(AlgorithmLibraryError, match="edit_handler"):
+        comp.operations["flashrsi_upstream.adas"](
+            {**srv, "options": {"edit_handler": lambda **kw: {}}}
+        )
+
+    with pytest.raises(AlgorithmLibraryError, match="callable"):
+        make_platform_worker_agent(
+            model=_StubModel(lambda i, p: "x"),
+            algo_name="adas",
+            max_model_calls=2,
+            max_edit_turns=2,
+            max_edited_files=4,
+            max_edit_bytes=1024,
+            max_tokens=256,
+            max_context_chars=1024,
+            edit_handler="not-callable",  # type: ignore[arg-type]
+        )
+
+    wdir = tmp_path / "wdir_eh"
+    wdir.mkdir()
+    (wdir / "run.sh").write_text("echo 1\n", encoding="utf-8")
+    stub = _StubModel(
+        lambda i, p: "ok",
+        usage={"prompt_tokens": 10, "completion_tokens": 5},
+    )
+
+    def _greedy_handler(*, working_dir, prompt, model):
+        model.session("custom").complete("call 1")
+        model.complete("call 2")
+        return {"writes": {"run.sh": "echo 2\n"}, "deletes": [], "response": "done"}
+
+    worker = make_platform_worker_agent(
+        model=stub,
+        algo_name="adas",
+        max_model_calls=1,
+        max_edit_turns=2,
+        max_edited_files=4,
+        max_edit_bytes=1024,
+        max_tokens=256,
+        max_context_chars=1024,
+        edit_handler=_greedy_handler,
+    )
+    with pytest.raises(AlgorithmLibraryError, match="max_model_calls"):
+        asyncio.run(worker._run("edit", wdir))
+    assert worker.model_calls == 1
+
+    def _single_handler(*, working_dir, prompt, model):
+        model.session("s1").complete("call 1")
+        return {"writes": {"run.sh": "echo 3\n"}, "deletes": [], "response": "ok"}
+
+    worker2 = make_platform_worker_agent(
+        model=stub,
+        algo_name="adas",
+        max_model_calls=2,
+        max_edit_turns=2,
+        max_edited_files=4,
+        max_edit_bytes=1024,
+        max_tokens=256,
+        max_context_chars=1024,
+        edit_handler=_single_handler,
+    )
+    traj = asyncio.run(worker2._run("edit", wdir))
+    assert worker2.model_calls == 1
+    assert traj.usage == {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+
+def test_polish_none_component_not_leaked_writable_valueerror_and_single_file_rules(tmp_path, monkeypatch):
+    _ensure_plugin_on_path()
+    _install_flashrsi_shim(monkeypatch)
+    from multivac_rsi_algo_flashrsi import FlashRSIUpstreamLibrary
+    from multivac_rsi_algo_flashrsi.snapshot_bridge import build_initial_snapshot, derive_component_rules
+    from multivac_rsi_algo_flashrsi.worker_bridge import make_platform_worker_agent
+
+    class _DummyAlgo:
+        observation_scope = frozenset()
+
+    rules = derive_component_rules(PartRole.PROMPT, _DummyAlgo, single_file_name="prompt.txt")
+    assert rules == {"prompt": ("prompt.txt",)}
+
+    w_single = _make_world(tmp_path / "single_rule", role=PartRole.PROMPT, files={"__single__": "hello"})
+    _d, _p, _s, snap, instr = build_initial_snapshot(
+        _services(w_single, model=_StubModel(lambda i, p: "x"), evaluate=lambda **kw: {}),
+        {},
+        _DummyAlgo,
+    )
+    assert snap.component_rules == {"prompt": ("prompt.txt",)}
+    assert instr == "prompt.txt"
+
+    # Verify "none"-permission files and unclassified paths are hidden from edit prompt & fail closed cleanly
+    wdir = tmp_path / "wdir_vis"
+    wdir.mkdir()
+    (wdir / "visible_rw.txt").write_text("PUBLIC_RW_CONTENT", encoding="utf-8")
+    (wdir / "visible_r.txt").write_text("PUBLIC_R_CONTENT", encoding="utf-8")
+    (wdir / "hidden_none.txt").write_text("TOP_SECRET_NONE_CONTENT", encoding="utf-8")
+    (wdir / "unclassified.txt").write_text("UNCLASSIFIED_SECRET", encoding="utf-8")
+
+    perms = {"visible_rw.txt": "rw", "visible_r.txt": "r", "hidden_none.txt": "none"}
+    seen_prompts: list[str] = []
+
+    def _model_reply(idx, p):
+        seen_prompts.append(p)
+        if idx == 1:
+            return json.dumps({"writes": {"unclassified.txt": "pwn"}, "deletes": []})
+        return json.dumps({"writes": {"visible_rw.txt": "updated"}, "deletes": []})
+
+    def _writable(rel):
+        if rel not in perms:
+            return False
+        return perms[rel] == "rw"
+
+    def _readable(rel):
+        if rel not in perms:
+            return False
+        return perms[rel] in ("r", "rw")
+
+    worker = make_platform_worker_agent(
+        model=_StubModel(_model_reply),
+        algo_name="adas",
+        max_model_calls=4,
+        max_edit_turns=2,
+        max_edited_files=4,
+        max_edit_bytes=4096,
+        max_tokens=256,
+        max_context_chars=8192,
+        writable_predicate=_writable,
+        readable_predicate=_readable,
+    )
+    with pytest.raises(AlgorithmLibraryError, match="writable component scope"):
+        asyncio.run(worker._run("edit", wdir))
+    assert "PUBLIC_RW_CONTENT" in seen_prompts[0]
+    assert "PUBLIC_R_CONTENT" in seen_prompts[0]
+    assert "TOP_SECRET_NONE_CONTENT" not in seen_prompts[0]
+    assert "hidden_none.txt" not in seen_prompts[0]
+    assert "UNCLASSIFIED_SECRET" not in seen_prompts[0]
+
+    # Also test end-to-end _writable catching ValueError from snap_mod._classify & _readable hiding "none" files
+    w_multi = _make_world(
+        tmp_path / "multi_unclass",
+        role=PartRole.SKILL,
+        files={"SKILL.md": "# skill\n", "secret.env": "SECRET_TOKEN_XYZ\n"},
+    )
+    lib = FlashRSIUpstreamLibrary()
+    comp = lib.compile_loop(
+        "evo_harness",
+        options={
+            "metric": "score",
+            "objective": "maximize",
+            "component_rules": {"skill": ["SKILL.md"], "hidden": ["secret.env"]},
+        },
+    )
+    seen_e2e_prompts: list[str] = []
+
+    def _e2e_model(idx, p):
+        seen_e2e_prompts.append(p)
+        return json.dumps({"writes": {"other_unclassified.txt": "bad"}, "deletes": []})
+
+    srv = _services(
+        w_multi,
+        model=_StubModel(_e2e_model),
+        evaluate=lambda **kw: {
+            "billed": False,
+            "candidates": [
+                {
+                    "path": c,
+                    "metrics": {"score": 0.5},
+                    "per_task": {"t1": {"measured_value": 0.5}, "t2": {"measured_value": 0.5}},
+                }
+                for c in kw["candidates"]
+            ],
+        },
+    )
+    with pytest.raises(AlgorithmLibraryError, match="writable component scope"):
+        LoopRunner(comp.structure, operations=comp.operations, run_dir=tmp_path / "run_unclass", services=srv).lap(1)
+    assert all("SECRET_TOKEN_XYZ" not in p for p in seen_e2e_prompts)
+
+
+def test_polish_prefix_collisions_and_source_symlinks_rejected(tmp_path, monkeypatch):
+    _ensure_plugin_on_path()
+    _install_flashrsi_shim(monkeypatch)
+    from multivac_rsi_algo_flashrsi.snapshot_bridge import (
+        apply_file_edits,
+        build_initial_snapshot,
+        write_snapshot_to_workspace,
+    )
+
+    # 1. Intra-batch file-vs-dir prefix collision in apply_file_edits BEFORE writing any bytes
+    wdir = tmp_path / "wdir_col"
+    wdir.mkdir()
+    (wdir / "keep.txt").write_text("keep", encoding="utf-8")
+    with pytest.raises(AlgorithmLibraryError, match="collision"):
+        apply_file_edits(
+            wdir,
+            writes={"a": "file", "a/b": "nested"},
+            deletes=[],
+            max_edited_files=8,
+            max_edit_bytes=4096,
+        )
+    assert not (wdir / "a").exists()
+    assert not (wdir / "a" / "b").exists()
+
+    # 2. Symlink inside directory source rejected by build_initial_snapshot BEFORE Snapshot.from_directory
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    w_sym = _make_world(tmp_path / "sym_dir", role=PartRole.SOLVER, files={"run.sh": "echo ok\n"})
+    (w_sym["root"] / "partdir" / "sub").mkdir()
+    os.symlink(outside, w_sym["root"] / "partdir" / "sub" / "leak.txt")
+
+    class _Algo:
+        observation_scope = frozenset()
+
+    with pytest.raises(AlgorithmLibraryError, match="symlink"):
+        build_initial_snapshot(
+            _services(w_sym, model=_StubModel(lambda i, p: "x"), evaluate=lambda **kw: {}),
+            {},
+            _Algo,
+        )
+
+    # 3. write_snapshot_to_workspace rejects prefix collision and symlink targets
+    class _FakeEntry:
+        def __init__(self, content: bytes, executable: bool = False):
+            self.content = content
+            self.executable = executable
+
+    class _FakeSnap:
+        files = {"a": _FakeEntry(b"1"), "a/b": _FakeEntry(b"2")}
+
+    src_dir = tmp_path / "src_dir"
+    src_dir.mkdir()
+    ws = tmp_path / "ws_stage"
+    ws.mkdir()
+    with pytest.raises(AlgorithmLibraryError, match="collision"):
+        write_snapshot_to_workspace(
+            {"workspace": ws},
+            source=src_dir,
+            snapshot=_FakeSnap(),
+            rel_name="cand-col",
+        )
+
+    # Symlink parent inside workspace refused (both escaping and intra-workspace symlink)
+    (ws / "other_dir").mkdir()
+    os.symlink(ws / "other_dir", ws / "branch-1")
+    class _ValidSnap:
+        files = {"run.sh": _FakeEntry(b"echo ok\n")}
+    with pytest.raises(AlgorithmLibraryError, match="unsafe staged parent|symlink"):
+        write_snapshot_to_workspace(
+            {"workspace": ws, "branch": 1},
+            source=src_dir,
+            snapshot=_ValidSnap(),
+            rel_name="cand-sym",
+        )
+
+
+def test_polish_option_bool_bounds_algo_config_and_train_eq_dev_refused(tmp_path, monkeypatch):
+    _ensure_plugin_on_path()
+    _install_flashrsi_shim(monkeypatch)
+    from multivac_rsi_algo_flashrsi import FlashRSIUpstreamLibrary
+
+    lib = FlashRSIUpstreamLibrary()
+    w = _make_world(tmp_path / "opts", role=PartRole.PROMPT, files={"__single__": "base"})
+    eval_calls = []
+
+    def _run_with_opts(opts):
+        comp = lib.compile_loop("opro", options={"metric": "m", "objective": "maximize", **opts})
+        srv = _services(
+            w,
+            model=_StubModel(lambda i, p: "v"),
+            evaluate=lambda **kw: eval_calls.append(kw) or {"billed": False, "candidates": []},
+        )
+        return LoopRunner(comp.structure, operations=comp.operations, run_dir=tmp_path / f"r_{len(eval_calls)}_{abs(hash(str(opts)))}", services=srv).lap(1)
+
+    bad_options = [
+        {"max_probe_evaluations": True},
+        {"max_probe_evaluations": 0},
+        {"max_model_calls": False},
+        {"max_model_calls": 0},
+        {"max_edit_turns": True},
+        {"max_edit_turns": 0},
+        {"max_edited_files": True},
+        {"max_edited_files": -1},
+        {"max_edit_bytes": False},
+        {"max_edit_bytes": -1},
+        {"max_tokens": True},
+        {"max_tokens": 0},
+        {"max_context_chars": True},
+        {"max_context_chars": -1},
+        {"max_tokens": 1.5},
+        {"max_tokens": "16"},
+        {"dev_fraction": True},
+        {"dev_fraction": False},
+        {"dev_fraction": 0.0},
+        {"dev_fraction": 1.0},
+        {"dev_fraction": float("nan")},
+        {"dev_fraction": float("inf")},
+        {"train_level": "probe", "dev_level": "probe"},
+        {"algorithm_config": [1, 2]},
+        {"algorithm_config": {1: "bad_key"}},
+        {"algorithm_config": {"working_dir": "/tmp"}},
+        {"algorithm_config": {"output_dir": "/tmp"}},
+        {"algorithm_config": {"target": "x"}},
+        {"algorithm_config": {"worker": "x"}},
+        {"algorithm_config": {"benchmark": "x"}},
+        {"algorithm_config": {"_private": 1}},
+        {"algorithm_config": {"nested": {"_secret": 1}}},
+        {"algorithm_config": {"nested": {"bad_obj": object()}}},
+        {"algorithm_config": {"nested": {"bad_nan": float("nan")}}},
+        {"algorithm_config": {"nested": {"bad_tuple": (1, 2)}}},
+    ]
+    for bad in bad_options:
+        with pytest.raises(AlgorithmLibraryError):
+            _run_with_opts(bad)
+    assert eval_calls == []
+
+
+def test_polish_cross_split_beats_baseline_per_task_candidate_path_mro_and_fenced_json(tmp_path, monkeypatch):
+    _ensure_plugin_on_path()
+    pkg = _install_flashrsi_shim(monkeypatch)
+    from multivac_rsi_algo_flashrsi import FlashRSIUpstreamLibrary
+    from multivac_rsi_algo_flashrsi.eval_bridge import _inspect_algo_requirements
+    from multivac_rsi_algo_flashrsi.worker_bridge import _parse_edit_payload
+
+    # 1. Non-greedy _FENCED_JSON_RE with multiple fenced blocks
+    parsed, rem = _parse_edit_payload(
+        "```json\n{\"writes\": {\"a.txt\": \"hi\"}, \"deletes\": []}\n```\n"
+        "Notes here\n"
+        "```python\nprint({\"not_edit\": 1})\n```"
+    )
+    assert parsed == {"writes": {"a.txt": "hi"}, "deletes": []}
+    assert "Notes here" in rem
+
+    # 2. _inspect_algo_requirements walks __mro__
+    class _BaseAlgo:
+        async def _helper(self):
+            return (self.benchmark).dev, (self.results).per_task
+
+    class _ChildAlgo(_BaseAlgo):
+        async def evolve(self):
+            return None
+
+    reqs = _inspect_algo_requirements(_ChildAlgo)
+    assert reqs["needs_dev"] is True
+    assert reqs["needs_per_task"] is True
+
+    # 3. Cross-split beats_baseline compares SAME split (dev_level when set: base=0.4, cand=0.8 even if train base=0.9)
+    lib = FlashRSIUpstreamLibrary()
+    w_split = _make_world(tmp_path / "split_cmp", role=PartRole.SOLVER, files={"run.sh": "echo base\n"})
+    comp = lib.compile_loop(
+        "adas",
+        options={"metric": "acc", "objective": "maximize", "train_level": "train_probe", "dev_level": "dev_probe"},
+    )
+
+    def _eval_split(*, candidates, level, changed_surface=None, rationale=None):
+        rows = []
+        for path in candidates:
+            full = w_split["workspace"] / path / "run.sh"
+            text = full.read_text(encoding="utf-8") if full.is_file() else ""
+            is_cand = "improved" in text
+            if level == "train_probe":
+                val = 0.2 if is_cand else 0.9
+            else:
+                val = 0.8 if is_cand else 0.4
+            rows.append({
+                "path": path,
+                "metrics": {"acc": val},
+                "per_task": {"t1": {"measured_value": val}, "t2": {"measured_value": val}},
+            })
+        return {"billed": False, "level": level, "candidates": rows}
+
+    srv = _services(
+        w_split,
+        model=_StubModel(lambda i, p: json.dumps({"writes": {"run.sh": "echo improved\n"}, "deletes": []})),
+        evaluate=_eval_split,
+        levels={
+            "train_probe": _probe_level("train_probe"),
+            "dev_probe": _probe_level("dev_probe"),
+        },
+    )
+    lap = LoopRunner(comp.structure, operations=comp.operations, run_dir=tmp_path / "run_split", services=srv).lap(1)
+    assert lap.carried["selection"]["baseline_score"] == pytest.approx(0.4)
+    assert lap.carried["selection"]["score"] == pytest.approx(0.8)
+    assert lap.carried["selection"]["beats_baseline"] is True
+
+    # 4. Candidate path mismatch refused
+    w_bad_cand = _make_world(tmp_path / "bad_cand", role=PartRole.PROMPT, files={"__single__": "base"})
+    comp_opro = lib.compile_loop("opro", options={"metric": "m", "objective": "maximize"})
+    srv_bad_cand = _services(
+        w_bad_cand,
+        model=_StubModel(lambda i, p: "new"),
+        evaluate=lambda **kw: {
+            "billed": False,
+            "candidates": [{"path": "wrong/other/path", "metrics": {"m": 0.9}}],
+        },
+    )
+    with pytest.raises(AlgorithmLibraryError, match="no candidate row"):
+        LoopRunner(comp_opro.structure, operations=comp_opro.operations, run_dir=tmp_path / "run_bad_cand", services=srv_bad_cand).lap(1)
+
+    # 5. Missing expected raw_tid in per_task fails closed (no silent fallback to metrics[metric])
+    w_missing_pt = _make_world(tmp_path / "missing_pt", role=PartRole.PROMPT, files={"__single__": "base"})
+    call_idx = 0
+
+    def _eval_missing_pt(*, candidates, level, changed_surface=None, rationale=None):
+        nonlocal call_idx
+        call_idx += 1
+        rows = []
+        for path in candidates:
+            pt = (
+                {"t1": {"measured_value": 0.4}, "t2": {"measured_value": 0.4}}
+                if call_idx == 1
+                else {"t2": {"measured_value": 0.9}}  # missing t1 from train split!
+            )
+            rows.append({"path": path, "metrics": {"m": 0.9}, "per_task": pt})
+        return {"billed": False, "level": level, "candidates": rows}
+
+    srv_missing_pt = _services(
+        w_missing_pt,
+        model=_StubModel(lambda i, p: "cand"),
+        evaluate=_eval_missing_pt,
+    )
+    with pytest.raises(AlgorithmLibraryError, match="per_task row"):
+        LoopRunner(comp_opro.structure, operations=comp_opro.operations, run_dir=tmp_path / "run_missing_pt", services=srv_missing_pt).lap(1)
+
+    # 6. Missing dev_pt when needs_per_task and dev_level are set fails closed
+    w_dev_pt = _make_world(tmp_path / "missing_dev_pt", role=PartRole.PROMPT, files={"__single__": "base"})
+    comp_gepa = lib.compile_loop(
+        "gepa",
+        options={"metric": "acc", "objective": "maximize", "train_level": "train_probe", "dev_level": "dev_probe"},
+    )
+    srv_dev_pt = _services(
+        w_dev_pt,
+        model=_StubModel(lambda i, p: "cand"),
+        evaluate=lambda **kw: {
+            "billed": False,
+            "candidates": [
+                {
+                    "path": c,
+                    "metrics": {"acc": 0.5},
+                    **({"per_task": {"t1": {"measured_value": 0.5}}} if kw["level"] == "train_probe" else {}),
+                }
+                for c in kw["candidates"]
+            ],
+        },
+        levels={
+            "train_probe": _probe_level("train_probe"),
+            "dev_probe": _probe_level("dev_probe"),
+        },
+    )
+    with pytest.raises(AlgorithmLibraryError, match="per_task"):
+        LoopRunner(comp_gepa.structure, operations=comp_gepa.operations, run_dir=tmp_path / "run_dev_pt", services=srv_dev_pt).lap(1)

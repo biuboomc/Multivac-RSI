@@ -50,37 +50,39 @@ def normalize_objective_score(
 
 
 def _validate_unbilled_level(levels: Any, level_name: str) -> str:
-    """Strictly verify *level_name* exists and is unbilled (never 'gate' or sealed)."""
+    """Strictly verify *level_name* exists and is unbilled (never 'gate' or 'sealed')."""
     name = str(level_name or "").strip()
     if not name:
         raise AlgorithmLibraryError("probe level name must be non-empty")
     if name.lower() in ("gate", "sealed"):
         raise AlgorithmLibraryError(f"refusing billed/sealed level {name!r} for unbilled probing")
-    if isinstance(levels, Mapping):
-        if name not in levels:
-            raise AlgorithmLibraryError(
-                f"probe level {name!r} is not declared in run levels ({sorted(levels)})"
-            )
-        lvl = levels[name]
-        billed = getattr(getattr(lvl, "access", None), "billed", None)
-        if billed is None and isinstance(lvl, Mapping):
-            billed = (lvl.get("access") or {}).get("billed", lvl.get("billed"))
-        if billed is None:
-            billed = getattr(lvl, "billed", None)
-        if billed is not False:
-            raise AlgorithmLibraryError(
-                f"probe level {name!r} is not unbilled (access.billed={billed!r}); refusing billed evaluation"
-            )
-        purpose = getattr(getattr(lvl, "openness", None), "purpose", None)
-        if purpose is None and isinstance(lvl, Mapping):
-            purpose = (lvl.get("openness") or {}).get("purpose")
-        purpose_val = getattr(purpose, "value", purpose)
-        if str(purpose_val or "").strip().lower() == "sealed":
-            raise AlgorithmLibraryError(f"probe level {name!r} has sealed purpose; refusing")
-        return name
-    names = [str(item) for item in (levels or ())]
-    if name not in names:
-        raise AlgorithmLibraryError(f"probe level {name!r} is not in run levels {names}")
+    if not isinstance(levels, Mapping):
+        raise AlgorithmLibraryError(
+            "run levels must be a mapping of level definitions so access.billed=False can be verified"
+        )
+    if name not in levels:
+        raise AlgorithmLibraryError(
+            f"probe level {name!r} is not declared in run levels ({sorted(levels)})"
+        )
+    lvl = levels[name]
+    billed = getattr(getattr(lvl, "access", None), "billed", None)
+    if billed is None and isinstance(lvl, Mapping):
+        billed = (lvl.get("access") or {}).get("billed", lvl.get("billed"))
+    if billed is None:
+        billed = getattr(lvl, "billed", None)
+    if billed is not False:
+        raise AlgorithmLibraryError(
+            f"probe level {name!r} is not unbilled (access.billed={billed!r}); refusing billed evaluation"
+        )
+    purpose = getattr(getattr(lvl, "openness", None), "purpose", None)
+    if purpose is None and isinstance(lvl, Mapping):
+        purpose = (lvl.get("openness") or {}).get("purpose")
+    purpose_val = getattr(purpose, "value", purpose)
+    purpose_str = str(purpose_val or "").strip().lower()
+    if purpose_str.startswith("profilepurpose."):
+        purpose_str = purpose_str.split(".", 1)[1]
+    if purpose_str in {"sealed", "gate"}:
+        raise AlgorithmLibraryError(f"probe level {name!r} has {purpose_str!r} purpose; refusing")
     return name
 
 
@@ -97,22 +99,27 @@ def resolve_probe_levels(
     dev_opt = str(options.get("dev_level") or "").strip()
     single_opt = str(options.get("probe_level") or options.get("level") or "").strip()
 
+    if not isinstance(levels, Mapping):
+        raise AlgorithmLibraryError(
+            "run levels must be a mapping of level definitions so access.billed=False can be verified"
+        )
+
     if train_opt or dev_opt:
         if not (train_opt and dev_opt):
             raise AlgorithmLibraryError("train_level and dev_level must both be specified together")
-        return (
-            _validate_unbilled_level(levels, train_opt),
-            _validate_unbilled_level(levels, dev_opt),
-        )
+        validated_train = _validate_unbilled_level(levels, train_opt)
+        validated_dev = _validate_unbilled_level(levels, dev_opt)
+        if validated_train == validated_dev:
+            raise AlgorithmLibraryError(
+                f"train_level and dev_level must be distinct (both were {validated_train!r}); "
+                "use probe_level with dev_fraction to split a single unbilled level"
+            )
+        return validated_train, validated_dev
 
     if single_opt:
         return _validate_unbilled_level(levels, single_opt), None
 
-    pairs = (
-        list(levels.items())
-        if isinstance(levels, Mapping)
-        else [(str(n), None) for n in levels]
-    )
+    pairs = list(levels.items())
     for raw_name, _obj in pairs:
         candidate = str(raw_name).strip()
         if candidate.lower() in ("gate", "sealed"):
@@ -134,16 +141,24 @@ def _inspect_algo_requirements(algo_cls: type[Any]) -> dict[str, bool]:
         "needs_per_task": bool(getattr(algo_cls, "requires_per_task", False)),
     }
     sources: list[str] = []
-    try:
-        sources.append(inspect.getsource(algo_cls))
-    except (OSError, TypeError):
-        pass
-    for val in vars(algo_cls).values():
-        if inspect.isfunction(val):
-            try:
-                sources.append(inspect.getsource(val))
-            except (OSError, TypeError):
-                continue
+    for base in algo_cls.__mro__:
+        if base is object or getattr(base, "__module__", "") == "flashrsi.core.algorithm":
+            continue
+        try:
+            sources.append(inspect.getsource(base))
+        except (OSError, TypeError):
+            pass
+        for val in vars(base).values():
+            fn = val
+            if isinstance(val, (staticmethod, classmethod)):
+                fn = val.__func__
+            elif isinstance(val, property):
+                fn = val.fget
+            if inspect.isfunction(fn):
+                try:
+                    sources.append(inspect.getsource(fn))
+                except (OSError, TypeError):
+                    continue
     for src in sources:
         try:
             tree = ast.parse(textwrap.dedent(src))
@@ -232,7 +247,12 @@ class ProbeSession:
             if isinstance(row, Mapping) and str(row.get("path")) == staged_rel:
                 matched = dict(row)
                 break
-        if matched is None and len(candidates) == 1 and isinstance(candidates[0], Mapping):
+        if (
+            matched is None
+            and len(candidates) == 1
+            and isinstance(candidates[0], Mapping)
+            and candidates[0].get("path") in (None, "")
+        ):
             matched = dict(candidates[0])
         if matched is None:
             raise AlgorithmLibraryError(
@@ -263,8 +283,13 @@ def make_platform_target_and_benchmark(
     Task = bench_mod.Task
     Trajectory = traj_mod.Trajectory
 
-    if isinstance(dev_fraction, bool) or not isinstance(dev_fraction, (int, float)) or not (0.0 <= float(dev_fraction) < 1.0):
-        raise AlgorithmLibraryError(f"dev_fraction must be in [0.0, 1.0), got {dev_fraction!r}")
+    if (
+        isinstance(dev_fraction, bool)
+        or not isinstance(dev_fraction, (int, float))
+        or not math.isfinite(float(dev_fraction))
+        or not (0.0 < float(dev_fraction) < 1.0)
+    ):
+        raise AlgorithmLibraryError(f"dev_fraction must be in (0.0, 1.0), got {dev_fraction!r}")
 
     class PlatformTargetAgent(Agent):
         name = "platform-target"
@@ -294,7 +319,11 @@ def make_platform_target_and_benchmark(
                 per_task = row.get("per_task")
                 raw_tid = task.metadata.get("raw_task_id")
                 pt_row = None
-                if isinstance(per_task, Mapping) and raw_tid is not None and raw_tid in per_task:
+                if raw_tid is not None:
+                    if not isinstance(per_task, Mapping) or raw_tid not in per_task:
+                        raise AlgorithmLibraryError(
+                            f"probe result is missing per_task row for task {raw_tid!r}"
+                        )
                     pt_row = per_task[raw_tid]
                     if not isinstance(pt_row, Mapping) or "measured_value" not in pt_row:
                         raise AlgorithmLibraryError(
@@ -348,11 +377,17 @@ def make_platform_target_and_benchmark(
                 dev_row = session.probe_snapshot(baseline_snapshot, level_name=session.dev_level)
                 train_pt = train_row.get("per_task")
                 dev_pt = dev_row.get("per_task")
-                if algo_reqs["needs_per_task"] and (not isinstance(train_pt, Mapping) or not train_pt):
-                    raise AlgorithmLibraryError(
-                        f"algorithm {session.algo_name!r} requires per_task feedback, "
-                        f"which level {session.train_level!r} did not provide"
-                    )
+                if algo_reqs["needs_per_task"]:
+                    if not isinstance(train_pt, Mapping) or not train_pt:
+                        raise AlgorithmLibraryError(
+                            f"algorithm {session.algo_name!r} requires per_task feedback, "
+                            f"which level {session.train_level!r} did not provide"
+                        )
+                    if not isinstance(dev_pt, Mapping) or not dev_pt:
+                        raise AlgorithmLibraryError(
+                            f"algorithm {session.algo_name!r} requires per_task feedback, "
+                            f"which level {session.dev_level!r} did not provide"
+                        )
                 if isinstance(train_pt, Mapping) and train_pt:
                     train_tasks = tuple(
                         Task(

@@ -18,7 +18,7 @@ _EDIT_BLOCK_RE = re.compile(
     rf"<{EDIT_TAG}>\s*(.*?)\s*</{EDIT_TAG}>",
     re.DOTALL,
 )
-_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 
 def _extract_genuine_usage(reply_meta: Any) -> dict[str, Any]:
@@ -42,7 +42,12 @@ def _merge_usage(acc: dict[str, int], step_usage: Mapping[str, Any]) -> None:
             acc[key] = acc.get(key, 0) + val
 
 
-def _collect_working_dir_context(working_dir: Path, *, max_chars: int) -> str:
+def _collect_working_dir_context(
+    working_dir: Path,
+    *,
+    max_chars: int,
+    readable_predicate: Callable[[str], bool] | None = None,
+) -> str:
     """Render bounded, symlink-safe file listing of working_dir for edit prompts."""
     chunks: list[str] = []
     used = 0
@@ -61,6 +66,8 @@ def _collect_working_dir_context(working_dir: Path, *, max_chars: int) -> str:
             if not stat.S_ISREG(st.st_mode):
                 continue
             rel = candidate.relative_to(working_dir).as_posix()
+            if readable_predicate is not None and not readable_predicate(rel):
+                continue
             try:
                 text = candidate.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -85,12 +92,28 @@ def _parse_edit_payload(reply_text: str) -> tuple[dict[str, Any], str]:
         raw_json = match.group(1).strip()
         remainder = (reply_text[: match.start()] + reply_text[match.end() :]).strip()
     else:
-        fenced = _FENCED_JSON_RE.search(text)
-        if fenced:
-            raw_json = fenced.group(1).strip()
-            remainder = (text[: fenced.start()] + text[fenced.end() :]).strip()
-        else:
-            raw_json = text
+        fenced_matches = list(_FENCED_JSON_RE.finditer(text))
+        if fenced_matches:
+            last_exc: json.JSONDecodeError | None = None
+            non_dict_seen = False
+            for fenced in fenced_matches:
+                candidate_raw = fenced.group(1).strip()
+                try:
+                    candidate = json.loads(candidate_raw)
+                except json.JSONDecodeError as exc:
+                    last_exc = exc
+                    continue
+                if isinstance(candidate, dict):
+                    remainder = (text[: fenced.start()] + text[fenced.end() :]).strip()
+                    return candidate, remainder
+                non_dict_seen = True
+            if last_exc is not None:
+                raise AlgorithmLibraryError(
+                    f"worker.edit reply did not contain valid JSON: {last_exc}"
+                ) from last_exc
+            if non_dict_seen:
+                raise AlgorithmLibraryError("worker.edit JSON payload must be a JSON object")
+        raw_json = text
     try:
         parsed = json.loads(raw_json)
     except json.JSONDecodeError as exc:
@@ -112,6 +135,7 @@ def make_platform_worker_agent(
     max_context_chars: int,
     edit_handler: Callable[..., Any] | None = None,
     writable_predicate: Callable[[str], bool] | None = None,
+    readable_predicate: Callable[[str], bool] | None = None,
     worker_config: Mapping[str, Any] | None = None,
 ):
     """Dynamically construct a PlatformWorkerAgent subclassing flashrsi.core.Agent."""
@@ -124,6 +148,8 @@ def make_platform_worker_agent(
         raise AlgorithmLibraryError("max_model_calls must be a non-negative integer")
     if isinstance(max_edit_turns, bool) or not isinstance(max_edit_turns, int) or max_edit_turns < 1:
         raise AlgorithmLibraryError("max_edit_turns must be a positive integer")
+    if edit_handler is not None and not callable(edit_handler):
+        raise AlgorithmLibraryError("edit_handler must be callable when provided")
 
     session_slug = f"flashrsi-{algo_name}".replace("/", "-")
 
@@ -137,7 +163,7 @@ def make_platform_worker_agent(
             super().__init__(cfg)
             self.model_calls = 0
 
-        def _next_model_handle(self):
+        def _next_model_handle(self, session_name: str | None = None):
             if self.model_calls >= max_model_calls:
                 raise AlgorithmLibraryError(
                     f"worker model calls reached max_model_calls={max_model_calls}"
@@ -145,7 +171,7 @@ def make_platform_worker_agent(
             self.model_calls += 1
             session_fn = getattr(model, "session", None)
             if callable(session_fn):
-                return session_fn(session_slug)
+                return session_fn(session_name or session_slug)
             return model
 
         async def _run(self, prompt: str, working_dir: Path | None = None):
@@ -171,13 +197,14 @@ def make_platform_worker_agent(
 
             total_usage: dict[str, int] = {}
             if edit_handler is not None:
-                raw_result = edit_handler(working_dir=wdir, prompt=prompt, model=model)
+                bounded_model = _BoundedModelProxy(self, total_usage)
+                raw_result = edit_handler(working_dir=wdir, prompt=prompt, model=bounded_model)
                 if isinstance(raw_result, Mapping):
                     payload, remainder = dict(raw_result), ""
                 else:
                     payload, remainder = _parse_edit_payload(str(raw_result))
-                writes = payload.get("writes") or {}
-                deletes = payload.get("deletes") or []
+                writes = {} if payload.get("writes") is None else payload.get("writes")
+                deletes = [] if payload.get("deletes") is None else payload.get("deletes")
                 apply_file_edits(
                     wdir,
                     writes=writes,
@@ -189,7 +216,7 @@ def make_platform_worker_agent(
                 response_text = str(payload.get("response") or remainder or "")
                 return Trajectory(status="finished", output=response_text, usage=total_usage)
 
-            files_context = _collect_working_dir_context(wdir, max_chars=max_context_chars)
+            files_context = _collect_working_dir_context(wdir, max_chars=max_context_chars, readable_predicate=readable_predicate)
             edit_system = (
                 (str(system_prompt) + "\n\n" if system_prompt else "")
                 + f"You are editing files in a working directory. Reply with <{EDIT_TAG}>"
@@ -248,7 +275,7 @@ def make_platform_worker_agent(
                         output="\n".join(collected_responses),
                         usage=total_usage,
                     )
-                files_context = _collect_working_dir_context(wdir, max_chars=max_context_chars)
+                files_context = _collect_working_dir_context(wdir, max_chars=max_context_chars, readable_predicate=readable_predicate)
                 current_prompt = (
                     f"{prompt}\n\nContinue editing if needed, or set continue_editing=false.\n"
                     f"--- Current working directory files ---\n{files_context}\n"
@@ -260,5 +287,46 @@ def make_platform_worker_agent(
                 output="\n".join(collected_responses),
                 usage=total_usage,
             )
+
+    class _BoundedModelProxy:
+        """Metered proxy ensuring programmatic edit_handler calls go through _next_model_handle()."""
+
+        def __init__(
+            self,
+            worker_agent: PlatformWorkerAgent,
+            total_usage: dict[str, int],
+            *,
+            session_name: str | None = None,
+        ) -> None:
+            self._worker = worker_agent
+            self._total_usage = total_usage
+            self._session_name = session_name
+            self._last_handle: Any = None
+
+        def session(self, name: str) -> "_BoundedModelProxy":
+            return _BoundedModelProxy(
+                self._worker,
+                self._total_usage,
+                session_name=name,
+            )
+
+        def complete(self, *args: Any, **kwargs: Any) -> Any:
+            handle = self._worker._next_model_handle(self._session_name)
+            self._last_handle = handle
+            if "max_tokens" not in kwargs:
+                kwargs["max_tokens"] = max_tokens
+            reply = handle.complete(*args, **kwargs)
+            last_fn = getattr(handle, "last_reply", None)
+            _merge_usage(
+                self._total_usage,
+                _extract_genuine_usage(last_fn() if callable(last_fn) else None),
+            )
+            return reply
+
+        def last_reply(self) -> Any:
+            if self._last_handle is None:
+                return None
+            last_fn = getattr(self._last_handle, "last_reply", None)
+            return last_fn() if callable(last_fn) else None
 
     return PlatformWorkerAgent()
