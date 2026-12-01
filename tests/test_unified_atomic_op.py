@@ -979,3 +979,451 @@ def test_shared_file_model_bridge_reserve_external_calls_atomic_cap(tmp_path):
         assert bridge.reserve_external_calls(1) is True
         assert bridge.calls_used == 2
         assert bridge.reserve_external_calls(1) is False
+
+
+# ============================================================
+# Polish Regression Tests (Must-Change #1-#3 & Should-Change #1-#3)
+# ============================================================
+
+def test_shared_file_model_bridge_permissions_and_symlink_tamper(tmp_path):
+    import stat as stat_mod
+    from multivac_rsi.model_file_bridge import SharedFileModelBridge
+
+    class FakeModel:
+        def complete(self, prompt, *, system=None, max_tokens=4096):
+            return f"ok:{prompt}"
+
+    # 1. private=False: root=0o755, claims=0o700, requests/responses=0o777
+    pub_parent = tmp_path / "pub"
+    pub_parent.mkdir()
+    with SharedFileModelBridge(FakeModel(), root_parent=pub_parent, max_calls=2, private=False) as bridge:
+        assert stat_mod.S_IMODE(bridge.root.stat().st_mode) == 0o755
+        assert stat_mod.S_IMODE(bridge.claims.stat().st_mode) == 0o700
+        assert stat_mod.S_IMODE(bridge.requests.stat().st_mode) == 0o777
+        assert stat_mod.S_IMODE(bridge.responses.stat().st_mode) == 0o777
+
+    # 2. private=True: root/claims/requests/responses all 0o700
+    priv_parent = tmp_path / "priv"
+    priv_parent.mkdir()
+    with SharedFileModelBridge(FakeModel(), root_parent=priv_parent, max_calls=2, private=True) as bridge:
+        assert stat_mod.S_IMODE(bridge.root.stat().st_mode) == 0o700
+        assert stat_mod.S_IMODE(bridge.claims.stat().st_mode) == 0o700
+        assert stat_mod.S_IMODE(bridge.requests.stat().st_mode) == 0o700
+        assert stat_mod.S_IMODE(bridge.responses.stat().st_mode) == 0o700
+
+    # 3. Symlinked claims or responses fails closed on _write_response and _serve
+    tamper_parent = tmp_path / "tamper"
+    tamper_parent.mkdir()
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    with SharedFileModelBridge(FakeModel(), root_parent=tamper_parent, max_calls=2, private=False) as bridge:
+        bridge.claims.rmdir()
+        bridge.claims.symlink_to(outside)
+        with pytest.raises(OSError, match="symlink"):
+            bridge._write_response("deadbeef" * 4, {"ok": True, "text": "x"})
+        assert bridge.limit_breach is not None
+        assert bridge.limit_breach["reason"] == "bridge_symlink_tamper"
+        assert bridge.limit_breach["fault"] == "consumer"
+        assert (bridge.root / "stopped.json").is_file()
+
+    tamper_parent2 = tmp_path / "tamper2"
+    tamper_parent2.mkdir()
+    with SharedFileModelBridge(FakeModel(), root_parent=tamper_parent2, max_calls=2, private=False) as bridge2:
+        bridge2.responses.rmdir()
+        bridge2.responses.symlink_to(outside)
+        deadline = time.monotonic() + 2.0
+        while not (bridge2.root / "stopped.json").is_file() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert (bridge2.root / "stopped.json").is_file()
+        assert bridge2.limit_breach == {"reason": "bridge_symlink_tamper", "fault": "consumer"}
+        assert bridge2.stopped == {"reason": "bridge_symlink_tamper", "fault": "consumer"}
+
+
+def test_shared_file_model_bridge_isolates_value_error_from_model_complete(tmp_path):
+    from multivac_rsi.model_file_bridge import SANDBOX_HANDLES_SOURCE, SharedFileModelBridge
+
+    secret_msg = "https://secret.internal/api?token=XYZ-999"
+
+    class ValueErrorModel:
+        def complete(self, prompt, *, system=None, max_tokens=4096):
+            raise ValueError(secret_msg)
+
+    with SharedFileModelBridge(ValueErrorModel(), root_parent=tmp_path, max_calls=2) as bridge:
+        cfg_path = tmp_path / "model_bridge.json"
+        cfg_path.write_text(
+            json.dumps({"root": str(bridge.root), "token": bridge.token, "max_calls": 2, "max_tokens_cap": 4096}),
+            encoding="utf-8",
+        )
+        ns = {}
+        exec(compile(SANDBOX_HANDLES_SOURCE, "<handles>", "exec"), ns)
+        with pytest.raises(ns["ModelHandleError"]) as exc_info:
+            ns["model_complete"]("hello", max_tokens=32, config_path=cfg_path)
+        assert exc_info.value.code == "model_call_failed"
+        err_text = str(exc_info.value)
+        assert "ValueError" in err_text
+        assert "secret.internal" not in err_text
+        assert "XYZ-999" not in err_text
+
+
+def test_stage_candidate_files_collisions_missing_source_and_delete_max_files(tmp_path):
+    from multivac_rsi.loop_operations.part_edit import PartEditRefused, stage_candidate_files
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    call = {"workspace": ws}
+
+    # 1. Missing source raises recoverable PartEditRefused
+    missing_src = tmp_path / "does_not_exist"
+    with pytest.raises(PartEditRefused, match="does not exist") as exc_missing:
+        stage_candidate_files(call, missing_src, files={"a.py": "1"}, name="c_missing")
+    assert exc_missing.value.lap_recoverable is True
+
+    src = tmp_path / "part"
+    src.mkdir()
+    (src / "helper.txt").write_text("helper\n", encoding="utf-8")
+    (src / "keep.py").write_text("k = 1\n", encoding="utf-8")
+    (src / "obsolete.txt").write_text("del\n", encoding="utf-8")
+
+    # 2. File-vs-dir collision within norm_files
+    with pytest.raises(PartEditRefused, match="path collision") as exc_col1:
+        stage_candidate_files(call, src, files={"a": "1", "a/b": "2"}, name="c_col1")
+    assert exc_col1.value.lap_recoverable is True
+    assert not (ws / "c_col1").exists()
+
+    # 3. Collision with existing regular file in source
+    with pytest.raises(PartEditRefused, match="collides with an existing file") as exc_col2:
+        stage_candidate_files(call, src, files={"helper.txt/sub": "x"}, name="c_col2")
+    assert exc_col2.value.lap_recoverable is True
+    assert not (ws / "c_col2").exists()
+
+    # 4. Deletes count toward max_files
+    with pytest.raises(PartEditRefused, match="max_output_files") as exc_max:
+        stage_candidate_files(
+            call,
+            src,
+            files={"keep.py": "k = 2\n"},
+            deletes=["obsolete.txt"],
+            name="c_max_del",
+            max_files=1,
+        )
+    assert exc_max.value.lap_recoverable is True
+    assert not (ws / "c_max_del").exists()
+
+
+def test_atomic_chained_single_file_part_candidate(tmp_path):
+    from multivac_rsi.loop_operations.declared import atomic
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "solver.py").write_text("def solve():\n    return 1\n", encoding="utf-8")
+    declaration = ObjectDeclaration(
+        object_id="single-file-obj",
+        kind=ObjectKind.HARNESS,
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER, location="solver.py", mutable=True),),
+    )
+    broker_workroot = tmp_path / "workroot"
+    broker_workroot.mkdir()
+    single_world = {
+        "root": root,
+        "declaration": declaration,
+        "workspace": broker_workroot,
+        "ledger": VersionLedger(tmp_path / "versions"),
+    }
+
+    step_py = """
+import argparse, json, pathlib
+ap = argparse.ArgumentParser()
+ap.add_argument("--inputs"); ap.add_argument("--part"); ap.add_argument("--out")
+a = ap.parse_args()
+inputs = json.loads(pathlib.Path(a.inputs).read_text())
+cur = (pathlib.Path(a.part) / "solver.py").read_text()
+tag = inputs["round"]
+out = {
+    "candidate_files": {"solver.py": cur + f"# round {tag}\\n"},
+    "report": {"round": tag},
+}
+pathlib.Path(a.out).write_text(json.dumps(out))
+"""
+    defn = _base_atomic(
+        name="single_file_chain",
+        files={"main.py": step_py},
+        capabilities=["workspace_edit"],
+    )
+    ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(defn, author="L1", round_=1)
+    runner, _compute, _rows = _atomic_runner(tmp_path, with_shared_mount=False)
+    shared_state = {}
+
+    out1 = atomic({
+        "step": "round/1/change/0",
+        "round": 1,
+        "options": {"definition": ref, "file": "solver.py"},
+        "inputs": {},
+        "run_dir": tmp_path / "run",
+        **services(single_world),
+        "state": shared_state,
+        "script_leases": runner,
+    })
+    assert out1["atomic_meta"]["from"] == "part"
+    assert out1["atomic_meta"]["staged_files"] == ["solver.py"]
+
+    out2 = atomic({
+        "step": "round/2/change/0",
+        "round": 2,
+        "options": {"definition": ref, "file": "solver.py"},
+        "inputs": {"candidate": out1["candidate"]},
+        "run_dir": tmp_path / "run",
+        **services(single_world),
+        "state": shared_state,
+        "script_leases": runner,
+    })
+    assert out2["atomic_meta"]["from"].startswith("candidate:")
+    assert out2["atomic_meta"]["staged_files"] == ["solver.py"]
+    staged2 = broker_workroot / out2["candidate"]["path"]
+    assert "# round 1" in staged2.read_text(encoding="utf-8")
+    assert "# round 2" in staged2.read_text(encoding="utf-8")
+
+
+def test_atomic_validates_all_model_and_eval_requests_upfront_before_quota(world, tmp_path):  # noqa: F811
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, atomic
+
+    bad_mreq_py = """
+import argparse, json, pathlib
+ap = argparse.ArgumentParser()
+ap.add_argument("--inputs"); ap.add_argument("--part"); ap.add_argument("--out")
+a = ap.parse_args()
+out = {
+    "model_requests": [
+        {"prompt": "valid first", "max_tokens": 32},
+        {"prompt": 12345, "max_tokens": 32},
+    ],
+}
+pathlib.Path(a.out).write_text(json.dumps(out))
+"""
+    defn = _base_atomic(
+        name="bad_mreq_batch",
+        files={"main.py": bad_mreq_py},
+        outputs=["report"],
+        capabilities=["model"],
+        max_model_calls=4,
+    )
+
+    for shared_mount in (False, True):
+        run_dir = tmp_path / f"run_{shared_mount}"
+        (run_dir / "loop/opdefs").mkdir(parents=True, exist_ok=True)
+        ref, _ = OpDefStore(run_dir / "loop/opdefs").put(defn, author="L1", round_=1)
+        runner, _compute, rows = _atomic_runner(tmp_path / f"u_{shared_mount}", with_shared_mount=shared_mount)
+        orig_session = runner.session
+        sessions = []
+
+        def tracked_session(*args, **kwargs):
+            s = orig_session(*args, **kwargs)
+            sessions.append(s)
+            return s
+
+        runner.session = tracked_session
+        model = Model(answer="should-not-run")
+        with pytest.raises(DeclaredOpRefused, match="prompt must be a string"):
+            atomic({
+                "step": "round/1/change/0",
+                "round": 1,
+                "options": {"definition": ref},
+                "inputs": {},
+                "run_dir": run_dir,
+                **services(world, model=model),
+                "script_leases": runner,
+            })
+        assert model.prompts == []
+        assert sessions and (not shared_mount or sessions[-1].model_bridge.calls_used == 0)
+        finished = [r for r in rows if r["event"] == "script_lease_finished"]
+        assert finished and finished[-1]["ok"] is False
+
+    # Also test malformed 2nd evaluate_request spends 0 evaluations and 0 model calls
+    bad_ereq_py = """
+import argparse, json, pathlib
+ap = argparse.ArgumentParser()
+ap.add_argument("--inputs"); ap.add_argument("--part"); ap.add_argument("--out")
+a = ap.parse_args()
+out = {
+    "model_requests": [{"prompt": "ok", "max_tokens": 16}],
+    "evaluate_requests": [
+        {"files": {"run.sh": "#!/bin/sh\\necho ok\\n"}, "note": "first"},
+        {"files": {"../escape.sh": "bad"}, "note": "second"},
+    ],
+}
+pathlib.Path(a.out).write_text(json.dumps(out))
+"""
+    defn_e = _base_atomic(
+        name="bad_ereq_batch",
+        files={"main.py": bad_ereq_py},
+        outputs=["report"],
+        capabilities=["model", "probe_eval"],
+        max_model_calls=2,
+        max_evaluations=2,
+    )
+    ref_e, _ = OpDefStore(tmp_path / "run_e/loop/opdefs").put(defn_e, author="L1", round_=1)
+    runner_e, _compute_e, _rows_e = _atomic_runner(tmp_path / "u_e", with_shared_mount=False)
+    model_e = Model(answer="unused")
+    eval_e = Evaluator(lambda _n: 1.0)
+    with pytest.raises(DeclaredOpRefused, match="invalid path components"):
+        atomic({
+            "step": "round/1/change/0",
+            "round": 1,
+            "options": {"definition": ref_e, "evaluate_level": "probe"},
+            "inputs": {},
+            "run_dir": tmp_path / "run_e",
+            **services(world, model=model_e, evaluate=eval_e),
+            "script_leases": runner_e,
+        })
+    assert model_e.prompts == []
+    assert eval_e.calls == []
+
+
+def test_atomic_part_refusal_symlink_source_and_invalid_options_file_and_handles_unshared(tmp_path):
+    from multivac_rsi.artifacts import ObjectStore
+    from multivac_rsi.loop_host import atomic_part_refusal
+    from multivac_rsi.loop_operations.declared import DeclaredOpRefused, atomic
+    from multivac_rsi.script_lease import ScriptLeases
+    from multivac_rsi.spec import strict_role_table
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "run.sh").write_text("#!/bin/sh\necho x\n", encoding="utf-8")
+    (ws / "solver_link").symlink_to(outside)
+
+    sym_decl = ObjectDeclaration(
+        object_id="sym-obj",
+        kind=ObjectKind.HARNESS,
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER, location="solver_link", mutable=True),),
+    )
+    assert "symlink" in (atomic_part_refusal(sym_decl, {"sym-obj": ws}, {"file": "run.sh"}) or "")
+    assert "symlink" in (atomic_part_refusal(sym_decl, {"sym-obj": ws}, {}) or "")
+
+    real_dir = tmp_path / "real_ws"
+    (real_dir / "solver").mkdir(parents=True)
+    (real_dir / "solver" / "run.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    real_decl = ObjectDeclaration(
+        object_id="real-obj",
+        kind=ObjectKind.HARNESS,
+        parts=(ObjectPart(name="solver", role=PartRole.SOLVER, location="solver", mutable=True),),
+    )
+    for bad_file in (123, "", "   ", ["run.sh"]):
+        assert atomic_part_refusal(real_decl, {"real-obj": real_dir}, {"file": bad_file}) is not None
+
+    # declared.py:atomic also rejects non-string/whitespace options.file and "." input candidate
+    defn = _base_atomic(name="opt_check", capabilities=["workspace_edit"], outputs=["report"])
+    ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(defn, author="L1", round_=1)
+    runner, _compute, _rows = _atomic_runner(tmp_path, with_shared_mount=False)
+    real_world = {
+        "root": real_dir,
+        "declaration": real_decl,
+        "workspace": tmp_path / "workroot",
+        "ledger": VersionLedger(tmp_path / "versions"),
+    }
+    real_world["workspace"].mkdir()
+    for bad_file in (123, "   "):
+        with pytest.raises(DeclaredOpRefused):
+            atomic({
+                "step": "round/1/change/0",
+                "round": 1,
+                "options": {"definition": ref, "file": bad_file},
+                "inputs": {},
+                "run_dir": tmp_path / "run",
+                **services(real_world),
+                "script_leases": runner,
+            })
+
+    with pytest.raises(DeclaredOpRefused, match="outside the workspace"):
+        atomic({
+            "step": "round/1/change/0",
+            "round": 1,
+            "options": {"definition": ref},
+            "inputs": {"candidate": {"path": "."}},
+            "run_dir": tmp_path / "run",
+            **services(real_world),
+            "script_leases": runner,
+        })
+
+    # handles/ with model_bridge.json is staged with share=False (not adopted into object_store)
+    obj_store = ObjectStore(tmp_path / "objects")
+    artifacts = ArtifactStore(tmp_path / "shared_artifacts", object_store=obj_store)
+    compute = _FakeCompute(tmp_path / "unit_share", artifacts, with_shared_mount=True)
+    rows = []
+    journal = SimpleNamespace(append=lambda event, **kw: rows.append({"event": event, **kw}))
+    share_runner = ScriptLeases(
+        compute,
+        artifacts,
+        image="registry.example/agent-runner:1",
+        run_dir=tmp_path / "run_share",
+        journal=journal,
+        policy=strict_role_table()[Role.ENV],
+    )
+    handles_py = """
+import argparse, json, pathlib
+ap = argparse.ArgumentParser()
+ap.add_argument("--inputs"); ap.add_argument("--part"); ap.add_argument("--out")
+a = ap.parse_args()
+pathlib.Path(a.out).write_text(json.dumps({"report": {"ok": True}}))
+"""
+    defn_h = _base_atomic(
+        name="handles_unshared",
+        files={"main.py": handles_py},
+        outputs=["report"],
+        capabilities=["model"],
+        max_model_calls=2,
+    )
+    ref_h, _ = OpDefStore(tmp_path / "run_share/loop/opdefs").put(defn_h, author="L1", round_=1)
+    atomic({
+        "step": "round/1/change/0",
+        "round": 1,
+        "options": {"definition": ref_h},
+        "inputs": {},
+        "run_dir": tmp_path / "run_share",
+        **services(real_world),
+        "script_leases": share_runner,
+    })
+    handles_puts = [p for p in compute.puts if p[0] == "/job/handles"]
+    assert handles_puts
+    assert obj_store.lookup(handles_puts[0][1]) is None
+
+
+def test_atomic_mountless_supports_sequential_phases_above_16(world, tmp_path):  # noqa: F811
+    from multivac_rsi.loop_operations.declared import atomic
+
+    seq_py = """
+import argparse, json, pathlib
+ap = argparse.ArgumentParser()
+ap.add_argument("--inputs"); ap.add_argument("--part"); ap.add_argument("--out")
+a = ap.parse_args()
+inputs = json.loads(pathlib.Path(a.inputs).read_text())
+state_file = pathlib.Path(a.out).parent / "count.txt"
+n = int(state_file.read_text()) if state_file.exists() else 0
+if n < 18:
+    state_file.write_text(str(n + 1))
+    out = {"model_requests": [{"prompt": f"step-{n}", "max_tokens": 16}]}
+else:
+    out = {"report": {"steps": n}}
+pathlib.Path(a.out).write_text(json.dumps(out))
+"""
+    defn = _base_atomic(
+        name="seq_18_phases",
+        files={"main.py": seq_py},
+        outputs=["report"],
+        capabilities=["model"],
+        max_model_calls=32,
+    )
+    ref, _ = OpDefStore(tmp_path / "run/loop/opdefs").put(defn, author="L1", round_=1)
+    runner, _compute, _rows = _atomic_runner(tmp_path, with_shared_mount=False)
+    out = atomic({
+        "step": "round/1/change/0",
+        "round": 1,
+        "options": {"definition": ref},
+        "inputs": {},
+        "run_dir": tmp_path / "run",
+        **services(world, model=Model(answer="ok")),
+        "script_leases": runner,
+    })
+    assert out["report"] == {"steps": 18}
+    assert out["atomic_meta"]["phases"] == 19
+    assert out["atomic_meta"]["model_calls"] == 18

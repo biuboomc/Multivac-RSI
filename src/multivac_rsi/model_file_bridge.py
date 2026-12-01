@@ -280,15 +280,20 @@ class SharedFileModelBridge:
         self.limit_breach: dict[str, object] | None = None
         self.stopped: dict[str, object] | None = None
 
-        mode = 0o700 if private else 0o777
+        root_mode = 0o700 if private else 0o755
+        io_mode = 0o700 if private else 0o777
         self.root = Path(tempfile.mkdtemp(prefix="multivac-rsi-model-", dir=parent))
         self.requests = self.root / "requests"
         self.claims = self.root / "claims"
         self.responses = self.root / "responses"
-        for directory in (self.requests, self.claims, self.responses):
-            directory.mkdir(mode=mode)
-            directory.chmod(mode)
-        self.root.chmod(mode)
+        for directory, dir_mode in (
+            (self.requests, io_mode),
+            (self.claims, 0o700),
+            (self.responses, io_mode),
+        ):
+            directory.mkdir(mode=dir_mode)
+            directory.chmod(dir_mode)
+        self.root.chmod(root_mode)
 
         self._call_lock = Lock()
         self._calls = 0
@@ -321,7 +326,17 @@ class SharedFileModelBridge:
     def _safe_file(self, path: Path, *, limit: int) -> bytes:
         return SharedFileDriverBridge._safe_file(self, path, limit=limit)
 
+    def _has_symlink_dir(self) -> bool:
+        return (
+            self.claims.is_symlink()
+            or self.responses.is_symlink()
+            or self.requests.is_symlink()
+        )
+
     def _write_response(self, request_id: str, value: dict[str, object]) -> None:
+        if self._has_symlink_dir():
+            self._breach({"reason": "bridge_symlink_tamper", "fault": "consumer"})
+            raise OSError("bridge directory replaced with symlink")
         encoded = json.dumps(
             value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
@@ -340,6 +355,11 @@ class SharedFileModelBridge:
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
+        if self._has_symlink_dir():
+            with suppress(OSError):
+                temporary.unlink()
+            self._breach({"reason": "bridge_symlink_tamper", "fault": "consumer"})
+            raise OSError("bridge directory replaced with symlink")
         os.replace(temporary, self.responses / (request_id + ".json"))
 
     def _error(self, code: str, error: str) -> dict[str, object]:
@@ -379,10 +399,15 @@ class SharedFileModelBridge:
                         self._calls += 1
                         reserved = True
                 if reserved:
-                    text = self.model.complete(prompt, system=system, max_tokens=max_tokens)
-                    result = {"ok": True, "text": "" if text is None else str(text)}
-        except TokenBudgetRejected:
-            result = self._error("budget_exhausted", "run token budget exhausted")
+                    try:
+                        text = self.model.complete(prompt, system=system, max_tokens=max_tokens)
+                        result = {"ok": True, "text": "" if text is None else str(text)}
+                    except TokenBudgetRejected:
+                        result = self._error("budget_exhausted", "run token budget exhausted")
+                    except Exception as failure:  # noqa: BLE001 - sanitize without leaking upstream secrets
+                        result = self._error(
+                            "model_call_failed", f"model call failed ({type(failure).__name__})"
+                        )
         except ValueError as failure:
             result = self._error("invalid_request", str(failure)[:200] or "invalid request")
         except Exception as failure:  # noqa: BLE001 - sanitize without leaking upstream secrets
@@ -401,6 +426,8 @@ class SharedFileModelBridge:
         return SharedFileDriverBridge._census(self)
 
     def _sweep(self, ttl_s: float | None = None) -> None:
+        if self.responses.is_symlink():
+            return
         SharedFileDriverBridge._sweep(self, ttl_s)
 
     def _mark_stopped(self, breach: dict[str, object]) -> None:
@@ -416,7 +443,9 @@ class SharedFileModelBridge:
         while not self._closed.is_set():
             breach = None
             try:
-                if self._counting:
+                if self._has_symlink_dir():
+                    breach = {"reason": "bridge_symlink_tamper", "fault": "consumer"}
+                if breach is None and self._counting:
                     breach = self._census()
                 if breach is None and self.response_ttl_s is not None:
                     self._sweep()
@@ -449,6 +478,9 @@ class SharedFileModelBridge:
                             "limit": self.max_request_bytes,
                         }
                         break
+                if self._has_symlink_dir():
+                    breach = {"reason": "bridge_symlink_tamper", "fault": "consumer"}
+                    break
                 claimed = self.claims / path.name
                 try:
                     os.replace(path, claimed)

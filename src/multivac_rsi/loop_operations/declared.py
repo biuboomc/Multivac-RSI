@@ -61,6 +61,7 @@ from multivac_rsi.loop_operations.part_edit import (
     stage_candidate,
     stage_candidate_files,
     target_inside,
+    validate_candidate_edits,
     validate_relative_part_path,
 )
 from multivac_rsi.op_definitions import (
@@ -372,7 +373,7 @@ def _atomic_staged_base(call: Mapping[str, Any], source: Path) -> tuple[Path, st
     if isinstance(rel, str) and rel.strip():
         workspace = Path(call["workspace"]).resolve()
         staged = (workspace / rel).resolve()
-        if staged != workspace and workspace not in staged.parents:
+        if workspace not in staged.parents:
             raise DeclaredOpRefused("the input candidate names a path outside the workspace", recoverable=True)
         if staged.exists():
             return staged, "candidate:" + rel
@@ -432,6 +433,7 @@ def _extract_candidate_payload(
     files_key: str,
     deletes_key: str,
     text_key: str,
+    logical_name: str | None = None,
 ) -> tuple[Any, Any]:
     has_files = files_key in payload and payload[files_key] is not None
     has_deletes = deletes_key in payload and payload[deletes_key] is not None
@@ -450,15 +452,14 @@ def _extract_candidate_payload(
             if source is None:
                 raise DeclaredOpRefused(f"{prefix}: no mutable part to stage {text_key}", recoverable=True)
             if source.is_dir():
-                named = str(options.get("file") or "").strip()
-                if not named:
+                if "file" not in options or options["file"] is None:
                     raise DeclaredOpRefused(
                         f"{prefix}: {text_key} on a directory part requires options.file",
                         recoverable=True,
                     )
-                rel = validate_relative_part_path(named, source_is_dir=True)
+                rel = validate_relative_part_path(options["file"], source_is_dir=True)
             else:
-                rel = source.name
+                rel = logical_name or source.name
         except PartEditRefused as error:
             raise DeclaredOpRefused(
                 str(error), recoverable=getattr(error, "lap_recoverable", True)
@@ -513,19 +514,22 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
     part = None
     base: Path | None = None
     origin = "none"
+    logical_name: str | None = None
     if has_edit or has_probe:
         try:
             declaration = declaration_of(call)
             wanted = str(options.get("part_role") or "").strip() or None
             part = mutable_part(declaration, flashrsi_role_wanted=wanted)
             source = part_path(call, declaration, part)
-            named_file = str(options.get("file") or "").strip()
-            if named_file:
-                validate_relative_part_path(named_file, source_is_dir=source.is_dir())
-                if not source.is_dir() and named_file != source.name:
+            if source.is_symlink():
+                raise PartEditRefused("part source cannot be a symlink", recoverable=True)
+            logical_name = source.name if not source.is_dir() else None
+            if "file" in options and options["file"] is not None:
+                rel_file = validate_relative_part_path(options["file"], source_is_dir=source.is_dir())
+                if not source.is_dir() and rel_file != source.name:
                     raise PartEditRefused(
                         f"this part is the single file {source.name!r}, so options.file "
-                        f"{named_file!r} names something it does not contain",
+                        f"{rel_file!r} names something it does not contain",
                         recoverable=True,
                     )
             base, origin = _atomic_staged_base(call, source)
@@ -539,11 +543,14 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
             wanted = str(options.get("part_role") or "").strip() or None
             part = mutable_part(declaration, flashrsi_role_wanted=wanted)
             source = part_path(call, declaration, part)
+            if not source.is_symlink():
+                logical_name = source.name if not source.is_dir() else None
             base, origin = _atomic_staged_base(call, source)
         except PartEditRefused:
             part = None
             base = None
             origin = "none"
+            logical_name = None
 
     inputs = call.get("inputs") or {}
     given: dict[str, Any] = {
@@ -553,7 +560,7 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
         "inputs": {name: inputs.get(name) for name in definition["inputs"]},
         "capabilities": capabilities,
     }
-    max_phases = min(16, 1 + max_model_calls + max_evals)
+    max_phases = min(36, 1 + max_model_calls + max_evals)
     eval_allowance = float(getattr(leases, "evaluation_allowance_s", 300) or 300)
     deadline = time.monotonic() + float(definition["timeout_s"]) + max_evals * eval_allowance
 
@@ -576,7 +583,7 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
             model=(model if has_model else None),
         ) as session:
             transport = session.model_transport if has_model else "none"
-            session.stage(base)
+            session.stage(base, part_name=logical_name)
             phase_inputs = dict(given)
             while True:
                 if time.monotonic() > deadline:
@@ -612,27 +619,14 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
                         f"{ref}: empty continuation requests",
                         recoverable=True,
                     )
-                next_inputs = dict(given)
+                validated_mreqs: list[tuple[str, str | None, int]] | None = None
                 if mreqs is not None:
                     if not isinstance(mreqs, list) or not mreqs:
                         raise DeclaredOpRefused(
                             f"{ref}: model_requests must be a non-empty list",
                             recoverable=True,
                         )
-                    if session.model_bridge is not None:
-                        if not session.model_bridge.reserve_external_calls(len(mreqs)):
-                            rem = max(0, max_model_calls - session.model_bridge.calls_used)
-                            raise DeclaredOpRefused(
-                                f"{ref}: model_requests ({len(mreqs)}) exceeds remaining max_model_calls ({rem})",
-                                recoverable=True,
-                            )
-                    elif model_calls_used + len(mreqs) > max_model_calls:
-                        raise DeclaredOpRefused(
-                            f"{ref}: model_requests ({len(mreqs)}) exceeds remaining max_model_calls "
-                            f"({max(0, max_model_calls - model_calls_used)})",
-                            recoverable=True,
-                        )
-                    model_responses = []
+                    validated_mreqs = []
                     for req in mreqs:
                         if not isinstance(req, Mapping) or (set(req) - {"prompt", "system", "max_tokens"}):
                             raise DeclaredOpRefused(
@@ -657,16 +651,17 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
                                 f"{ref}: model_request max_tokens must be 1..{MAX_TOKENS_CAP}",
                                 recoverable=True,
                             )
-                        if time.monotonic() > deadline:
-                            raise DeclaredOpRefused(
-                                f"{ref}: atomic operation exceeded wall-clock deadline",
-                                recoverable=True,
-                            )
-                        reply_text = model.complete(prompt_text, system=sys_text, max_tokens=mt)
-                        model_calls_used += 1
-                        model_responses.append({"text": "" if reply_text is None else str(reply_text)})
-                    next_inputs["model_responses"] = model_responses
+                        validated_mreqs.append((prompt_text, sys_text, mt))
 
+                validated_ereqs: list[tuple[Mapping[str, Any], Any, Any]] | None = None
+                kept_ereqs: list[tuple[Mapping[str, Any], Any, Any]] = []
+                dropped_evals = 0
+                probe_max_files = (
+                    int(definition["max_output_files"]) if has_edit else ATOMIC_MAX_OUTPUT_FILES_CAP
+                )
+                probe_max_bytes = (
+                    int(definition["max_output_bytes"]) if has_edit else ATOMIC_MAX_OUTPUT_BYTES_CAP
+                )
                 if ereqs is not None:
                     if not isinstance(ereqs, list) or not ereqs:
                         raise DeclaredOpRefused(
@@ -679,27 +674,13 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
                             f"{ref}: evaluate_requests exceeded max_evaluations ({max_evals})",
                             recoverable=True,
                         )
-                    kept = ereqs[:remaining_evals]
-                    eval_dropped += max(0, len(ereqs) - remaining_evals)
-                    evaluations = []
-                    probe_max_files = (
-                        int(definition["max_output_files"]) if has_edit else ATOMIC_MAX_OUTPUT_FILES_CAP
-                    )
-                    probe_max_bytes = (
-                        int(definition["max_output_bytes"]) if has_edit else ATOMIC_MAX_OUTPUT_BYTES_CAP
-                    )
-                    for item in kept:
+                    validated_ereqs = []
+                    for item in ereqs:
                         if not isinstance(item, Mapping):
                             raise DeclaredOpRefused(
                                 f"{ref}: evaluate_request must be an object",
                                 recoverable=True,
                             )
-                        eval_num = evals_used + 1
-                        eval_name = "atomic-%s-r%d-e%d" % (
-                            definition["name"],
-                            int(call.get("round") or 0),
-                            eval_num,
-                        )
                         req_files, req_deletes = _extract_candidate_payload(
                             item,
                             source=base,
@@ -708,6 +689,34 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
                             files_key="files",
                             deletes_key="deletes",
                             text_key="text",
+                            logical_name=logical_name,
+                        )
+                        try:
+                            validate_candidate_edits(
+                                base,
+                                files=req_files,
+                                deletes=req_deletes,
+                                max_files=probe_max_files,
+                                max_bytes=probe_max_bytes,
+                                logical_name=logical_name,
+                            )
+                        except PartEditRefused as error:
+                            raise DeclaredOpRefused(
+                                f"{ref}: {error}",
+                                recoverable=getattr(error, "lap_recoverable", True),
+                            ) from None
+                        validated_ereqs.append((item, req_files, req_deletes))
+                    kept_ereqs = validated_ereqs[:remaining_evals]
+                    dropped_evals = max(0, len(validated_ereqs) - remaining_evals)
+
+                staged_evals: list[tuple[Mapping[str, Any], int, str]] = []
+                if validated_ereqs is not None:
+                    for offset, (item, req_files, req_deletes) in enumerate(kept_ereqs):
+                        eval_num = evals_used + 1 + offset
+                        eval_name = "atomic-%s-r%d-e%d" % (
+                            definition["name"],
+                            int(call.get("round") or 0),
+                            eval_num,
                         )
                         try:
                             _staged_path, info = stage_candidate_files(
@@ -718,15 +727,49 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
                                 name=eval_name,
                                 max_files=probe_max_files,
                                 max_bytes=probe_max_bytes,
+                                logical_name=logical_name,
                             )
                         except PartEditRefused as error:
                             raise DeclaredOpRefused(
                                 f"{ref}: {error}",
                                 recoverable=getattr(error, "lap_recoverable", True),
                             ) from None
-                        staged_paths.append(info["path"])
+                        staged_evals.append((item, eval_num, info["path"]))
+
+                next_inputs = dict(given)
+                if validated_mreqs is not None:
+                    if session.model_bridge is not None:
+                        if not session.model_bridge.reserve_external_calls(len(validated_mreqs)):
+                            rem = max(0, max_model_calls - session.model_bridge.calls_used)
+                            raise DeclaredOpRefused(
+                                f"{ref}: model_requests ({len(validated_mreqs)}) exceeds remaining max_model_calls ({rem})",
+                                recoverable=True,
+                            )
+                    elif model_calls_used + len(validated_mreqs) > max_model_calls:
+                        raise DeclaredOpRefused(
+                            f"{ref}: model_requests ({len(validated_mreqs)}) exceeds remaining max_model_calls "
+                            f"({max(0, max_model_calls - model_calls_used)})",
+                            recoverable=True,
+                        )
+                    model_responses = []
+                    for prompt_text, sys_text, mt in validated_mreqs:
+                        if time.monotonic() > deadline:
+                            raise DeclaredOpRefused(
+                                f"{ref}: atomic operation exceeded wall-clock deadline",
+                                recoverable=True,
+                            )
+                        reply_text = model.complete(prompt_text, system=sys_text, max_tokens=mt)
+                        model_calls_used += 1
+                        model_responses.append({"text": "" if reply_text is None else str(reply_text)})
+                    next_inputs["model_responses"] = model_responses
+
+                if validated_ereqs is not None:
+                    eval_dropped += dropped_evals
+                    evaluations = []
+                    for item, eval_num, staged_rel in staged_evals:
+                        staged_paths.append(staged_rel)
                         out_eval = call["evaluate"](
-                            path=info["path"],
+                            path=staged_rel,
                             level=level,
                             changed_surface=part.role.value,
                             rationale=f"atomic {definition['name']}: evaluation {eval_num}"
@@ -779,6 +822,7 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
             files_key="candidate_files",
             deletes_key="candidate_deletes",
             text_key="candidate_text",
+            logical_name=logical_name,
         )
         cand_name = "atomic-%s-r%d" % (definition["name"], int(call.get("round") or 0))
         try:
@@ -790,6 +834,7 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
                 name=cand_name,
                 max_files=int(definition["max_output_files"]),
                 max_bytes=int(definition["max_output_bytes"]),
+                logical_name=logical_name,
             )
         except PartEditRefused as error:
             raise DeclaredOpRefused(

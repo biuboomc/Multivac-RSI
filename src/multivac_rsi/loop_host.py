@@ -1240,6 +1240,8 @@ def atomic_part_refusal(declaration: Any, roots: Mapping[str, Any],
         source = part_path(call, declaration, part)
     except PartEditRefused:
         source = None
+    if source is not None and source.is_symlink():
+        return "part source cannot be a symlink"
     if "file" in opts and opts["file"] is not None:
         source_is_dir = source.is_dir() if source is not None and source.exists() else True
         try:

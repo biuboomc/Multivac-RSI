@@ -28,6 +28,7 @@ checkable from the run's records rather than asserted.
 
 from __future__ import annotations
 
+import inspect
 import json
 import shlex
 import shutil
@@ -177,12 +178,23 @@ class ScriptSession:
         shutil.rmtree(self._scratch, ignore_errors=True)
 
     # ------------------------------------------------------------ I/O
-    def _put(self, local: Path, destination: str) -> None:
-        ref = self.owner.artifacts.add_path(local)
+    def _put(self, local: Path, destination: str, *, share: bool = True) -> None:
+        add_path = self.owner.artifacts.add_path
+        kwargs: dict[str, Any] = {}
+        try:
+            sig = inspect.signature(add_path)
+        except (TypeError, ValueError):
+            sig = None
+        if sig is not None and (
+            "share" in sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        ):
+            kwargs["share"] = share
+        ref = add_path(local, **kwargs)
         self.owner.compute.put(self.lease, ref, destination)
         self.puts.append({"to": destination, "sha256": ref.sha256})
 
-    def stage(self, part: Path | None) -> None:
+    def stage(self, part: Path | None, *, part_name: str | None = None) -> None:
         """The code, a copy of the candidate part, and (for atomic) read-only handles."""
         code = self._scratch / "code"
         code.mkdir()
@@ -196,7 +208,7 @@ class ScriptSession:
             shutil.copytree(part, copy, symlinks=False)
         else:
             copy.mkdir()
-            shutil.copyfile(part, copy / part.name)
+            shutil.copyfile(part, copy / (part_name or part.name))
         self._put(copy, f"{JOB}/part")
         if self.definition.get("kind") == "atomic":
             from multivac_rsi.model_file_bridge import SANDBOX_HANDLES_SOURCE
@@ -216,7 +228,7 @@ class ScriptSession:
                     ),
                     encoding="utf-8",
                 )
-            self._put(handles, f"{JOB}/handles")
+            self._put(handles, f"{JOB}/handles", share=False)
 
     def run(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """One phase: write the inputs, run the entry, read back its outputs JSON."""

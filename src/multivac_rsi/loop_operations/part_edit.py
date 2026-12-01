@@ -426,7 +426,7 @@ def _verify_no_symlinks_along(staged: Path, rel: str, staged_res: Path) -> Path:
             raise PartEditRefused(f"part path {rel!r} traverses a symlink", recoverable=True)
         try:
             st = cur.lstat()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         if stat.S_ISLNK(st.st_mode):
             raise PartEditRefused(f"part path {rel!r} traverses a symlink", recoverable=True)
@@ -437,20 +437,26 @@ def _verify_no_symlinks_along(staged: Path, rel: str, staged_res: Path) -> Path:
     return target
 
 
-def stage_candidate_files(
-    call: Mapping[str, Any],
-    source: Path,
+def validate_candidate_edits(
+    source: Path | None,
     *,
     files: Mapping[str, str] | None = None,
     deletes: Sequence[str] | None = None,
-    name: str,
     max_files: int | None = None,
     max_bytes: int | None = None,
-) -> tuple[Path, dict[str, Any]]:
-    """Stage multi-file edits and deletes confined strictly inside a mutable part."""
-    if source.is_symlink() or (source.exists() and stat.S_ISLNK(source.lstat().st_mode)):
-        raise PartEditRefused("part source cannot be a symlink", recoverable=True)
-    source_is_dir = source.is_dir()
+    logical_name: str | None = None,
+) -> tuple[dict[str, str], list[str], int, str]:
+    """Validate candidate file edits and deletes before staging or spending quota."""
+    if source is not None:
+        if source.is_symlink() or (source.exists() and stat.S_ISLNK(source.lstat().st_mode)):
+            raise PartEditRefused("part source cannot be a symlink", recoverable=True)
+        if not source.exists():
+            raise PartEditRefused(f"part source {source.name!r} does not exist", recoverable=True)
+        source_is_dir = source.is_dir()
+        raw_name = source.name
+    else:
+        source_is_dir = True
+        raw_name = ""
 
     if files is None:
         norm_files: dict[str, str] = {}
@@ -484,9 +490,21 @@ def stage_candidate_files(
             f"overlap between candidate files and deletes: {', '.join(overlap)}", recoverable=True
         )
 
-    if max_files is not None and len(norm_files) > max_files:
+    parent_dirs: set[str] = set()
+    for rel in norm_files:
+        parts = rel.split("/")
+        for idx in range(1, len(parts)):
+            parent_dirs.add("/".join(parts[:idx]))
+    for rel in sorted(norm_files):
+        if rel in parent_dirs:
+            raise PartEditRefused(
+                f"path collision between file and directory at {rel!r}", recoverable=True
+            )
+
+    total_ops = len(norm_files) + len(norm_deletes)
+    if max_files is not None and total_ops > max_files:
         raise PartEditRefused(
-            f"candidate writes {len(norm_files)} files, exceeding max_output_files ({max_files})",
+            f"candidate modifies {total_ops} files, exceeding max_output_files ({max_files})",
             recoverable=True,
         )
     total_bytes = sum(len(body.encode("utf-8")) for body in norm_files.values())
@@ -496,14 +514,45 @@ def stage_candidate_files(
             recoverable=True,
         )
 
+    expected_name = raw_name
     if not source_is_dir:
+        expected_name = (
+            validate_relative_part_path(logical_name, source_is_dir=False)
+            if logical_name is not None
+            else raw_name
+        )
         if norm_deletes:
             raise PartEditRefused("cannot delete files from a single-file part", recoverable=True)
-        bad_names = [k for k in norm_files if k != source.name]
+        bad_names = [k for k in norm_files if k != expected_name]
         if bad_names:
             raise PartEditRefused(
-                f"this part is the single file {source.name!r}, not {bad_names[0]!r}", recoverable=True
+                f"this part is the single file {expected_name!r}, not {bad_names[0]!r}", recoverable=True
             )
+
+    return norm_files, norm_deletes, total_bytes, expected_name
+
+
+def stage_candidate_files(
+    call: Mapping[str, Any],
+    source: Path,
+    *,
+    files: Mapping[str, str] | None = None,
+    deletes: Sequence[str] | None = None,
+    name: str,
+    max_files: int | None = None,
+    max_bytes: int | None = None,
+    logical_name: str | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Stage multi-file edits and deletes confined strictly inside a mutable part."""
+    norm_files, norm_deletes, total_bytes, expected_name = validate_candidate_edits(
+        source,
+        files=files,
+        deletes=deletes,
+        max_files=max_files,
+        max_bytes=max_bytes,
+        logical_name=logical_name,
+    )
+    source_is_dir = source.is_dir()
 
     workspace = Path(call["workspace"])
     ws_res = workspace.resolve()
@@ -547,7 +596,13 @@ def stage_candidate_files(
                 target = _verify_no_symlinks_along(staged, rel, staged_res)
                 if target.exists() and target.is_dir():
                     raise PartEditRefused(f"cannot overwrite directory {rel!r} with a file", recoverable=True)
-                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                except (FileExistsError, NotADirectoryError):
+                    raise PartEditRefused(
+                        f"cannot create parent directory for {rel!r}: collides with an existing file",
+                        recoverable=True,
+                    ) from None
                 _verify_no_symlinks_along(staged, rel, staged_res)
                 mode = target.stat().st_mode if target.exists() else None
                 target.write_text(body, encoding="utf-8")
@@ -557,8 +612,8 @@ def stage_candidate_files(
             if not remaining:
                 raise PartEditRefused("cannot delete all files in the part", recoverable=True)
         else:
-            if source.name in norm_files:
-                staged.write_text(norm_files[source.name], encoding="utf-8")
+            if expected_name in norm_files:
+                staged.write_text(norm_files[expected_name], encoding="utf-8")
             else:
                 shutil.copyfile(source, staged)
             if source.exists():
@@ -583,4 +638,4 @@ __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
            "commit_staged_version", "declaration_of", "digest", "full_target_text",
            "last_reply", "mutable_part", "part_path", "read_target", "remember_staged",
            "require_text", "stage_candidate", "stage_candidate_files", "state_lock",
-           "target_inside", "tree_digest", "validate_relative_part_path"]
+           "target_inside", "tree_digest", "validate_candidate_edits", "validate_relative_part_path"]
