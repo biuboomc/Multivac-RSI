@@ -2411,3 +2411,75 @@ def test_cover_argv_always_passes_an_empty_deny_list_to_tighten_argv():
     all_calls = [node for node in ast.walk(tree) if is_tighten_argv_call(node)]
     for call in all_calls:
         assert call.args and isinstance(call.args[0], ast.List) and not call.args[0].elts, ast.unparse(call)
+
+
+def test_cover_probe_and_sidecar_skip_site_and_probe_uses_writable_cwd(bridge, tmp_path, monkeypatch):
+    seen = []
+
+    class Done:
+        returncode = 0
+        stderr = b""
+
+    def fake_run(cmd, **kwargs):
+        seen.append((cmd, kwargs))
+        return Done()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(bridge.subprocess, "run", fake_run)
+        probe = bridge.cover_probe()
+    assert probe["ok"] is True
+    assert len(seen) == 1
+    cmd, kwargs = seen[0]
+    assert cmd[-5:] == [sys.executable, "-I", "-S", "-c", "pass"], cmd
+    # cwd must be the temporary writable sandbox dir, never the caller's cwd
+    assert kwargs.get("cwd") is not None
+    assert Path(kwargs["cwd"]).name == "sandbox"
+
+    mod_path = tmp_path / "tool_protocol.py"
+    mod_path.write_text(
+        "def instructions(system_prompt, tools):\n    return system_prompt\n"
+        "def parse(delta_text, state):\n    return [], state\n"
+        "def format_result(call_id, result, is_error):\n    return {'result': result}\n",
+        encoding="utf-8",
+    )
+    inst = bridge.Bridge(mod_path, sidecar=PACKAGE / "adapters/candidate_sidecar.py", sandbox=tmp_path / "sb", require_cover=False)
+    for covered in (False, True):
+        argv = inst._argv(covered)
+        idx = len(argv) - 1 - argv[::-1].index(sys.executable)
+        assert argv[idx:idx + 3] == [sys.executable, "-I", "-S"], argv
+
+    # Verify the sidecar runs cleanly end-to-end under -I -S.
+    inst.start()
+    try:
+        assert inst.instructions("hello", []) == "hello"
+        events, state = inst.parse("plain text", {"n": 1})
+        assert events == [] and state == {"n": 1}
+        assert inst.format_result("c1", {"ok": True}, False) == {"result": {"ok": True}}
+    finally:
+        inst.close()
+
+
+def test_cover_refusal_truncation_keeps_tail_exception_and_scrubs_across_cut(runner_module, tmp_path):
+    long_traceback = (
+        "Traceback (most recent call last):\n"
+        + "  File \"/tmp/sidecar.py\", line 10, in <module>\n" * 12
+        + "ModuleNotFoundError: No module named 'site_pkg'"
+    )
+    assert len(long_traceback) > runner_module.REFUSAL_CHARS
+    answer = isolation_part(runner_module, tmp_path / "tb", long_traceback)
+    assert "ModuleNotFoundError: No module named 'site_pkg'" in answer["cover_refusal"], answer
+    assert not answer["cover_refusal"].startswith("Traceback"), answer
+
+    # When escaping pushes the JSON record over ISOLATION_LIMIT, shrinking also keeps the tail.
+    escaped_long = "head_prefix " + "\"" * (runner_module.REFUSAL_CHARS - 25) + " EndException"
+    escaped_answer = isolation_part(runner_module, tmp_path / "esc", escaped_long)
+    assert escaped_answer["cover_refusal"].endswith("EndException"), escaped_answer
+
+    # A secret spanning the left boundary of the tail cut leaks zero fragments and leaves no broken marker.
+    token = "Tk" + "9x" * 20 + "z"
+    refusal = "p" * 50 + token + "q" * (runner_module.REFUSAL_CHARS - 10)
+    secret_answer = isolation_part(runner_module, tmp_path / "sec", refusal, secrets={"gateway_key": token})
+    for n in range(8, len(token) + 1):
+        assert token[:n] not in secret_answer["cover_refusal"]
+        assert token[-n:] not in secret_answer["cover_refusal"]
+    assert "redacted:gateway_key>" not in secret_answer["cover_refusal"] or "<redacted:gateway_key>" in secret_answer["cover_refusal"]

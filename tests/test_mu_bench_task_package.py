@@ -510,3 +510,164 @@ def test_all_800_hashes_match_git_blobs_not_checkout_conversion():
         assert stream.read(1)==b'\n'
         assert hashlib.sha256(raw).hexdigest()==case['sha256'],case['id']
     assert stream.read()==b''
+
+
+def test_every_mu_bench_eval_driver_transport_admits_response_format():
+    from multivac_rsi.declared_driver_bounds import create as create_bound
+    from multivac_rsi.agent_driver import AgentDriverSpec
+
+    configs = sorted((ROOT / "examples/run_configs").glob("*mu*bench*.json"))
+    assert configs
+    checked = []
+    for path in configs:
+        data = read(path)
+        ev = data.get("task_setup", {}).get("options", {}).get("evaluation", {})
+        ev_opts = ev.get("options", {})
+        if "driver_transport" not in ev_opts:
+            # Layer configs must inherit from a base_config that defines it.
+            assert ev.get("plugin") == "layer" and "base_config" in ev_opts, path.name
+            continue
+        transport = ev_opts["driver_transport"]
+        options = transport["options"]
+        assert options.get("admit_response_format") is True, path.name
+        td = ev_opts["text_driver"]
+        driver = AgentDriverSpec(
+            kind=td["kind"],
+            base_url="http://127.0.0.1:9999/v1",
+            model=td["model"],
+            api_key_env=td["api_key_env"],
+            api_protocol=td["api_protocol"],
+            output_limit_parameter=td["output_limit_parameter"],
+        )
+        bound = create_bound(driver=driver, **options)
+        payload = json.dumps({
+            "model": td["model"],
+            "messages": [{"role": "user", "content": "grade this"}],
+            "max_tokens": 128,
+            "response_format": {"type": "json_object"},
+        }).encode("utf-8")
+        assert bound.bound_request("/chat/completions", payload) > len(payload), path.name
+        checked.append(path.name)
+    assert set(checked) == {
+        "mu_bench_minicpmo45_base.json",
+        "mu_bench_minicpmo45_weights_accept.json",
+        "smoke_mu_bench_minicpmo45_timing_pilot.json",
+    }
+
+
+def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tmp_path, monkeypatch):
+    import types
+
+    model_dir = tmp_path / "sealed_base"
+    (model_dir / "assets").mkdir(parents=True)
+    (model_dir / "config.json").write_text(json.dumps({"arch": "minicpmo"}), encoding="utf-8")
+    (model_dir / "model.safetensors").write_bytes(b"base-weights")
+    (model_dir / "configuration_minicpmo.py").write_text("# base config code\n", encoding="utf-8")
+    (model_dir / "tokenizer_config.json").write_text(json.dumps({"tok": True}), encoding="utf-8")
+    (model_dir / "assets" / "ref.wav").write_bytes(b"RIFFdata")
+    readonly_files = [
+        model_dir / "configuration_minicpmo.py",
+        model_dir / "tokenizer_config.json",
+        model_dir / "assets" / "ref.wav",
+    ]
+    for p in readonly_files:
+        p.chmod(0o444)
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "data.jsonl").write_text(
+        json.dumps({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]}) + "\n",
+        encoding="utf-8",
+    )
+    recipe = tmp_path / "recipe.json"
+    recipe.write_text(json.dumps({"steps": 1, "rank": 4, "learning_rate": 1e-4, "max_length": 64, "seed": 7}), encoding="utf-8")
+    output_dir = tmp_path / "trained_out"
+
+    class FakeTensor:
+        def __init__(self, data):
+            self.data = data
+        def clone(self):
+            return FakeTensor(list(self.data))
+        def __setitem__(self, idx, val):
+            pass
+        def item(self):
+            return 0.25
+
+    class FakeLoss:
+        def detach(self):
+            return FakeTensor([0.25])
+        def backward(self):
+            pass
+
+    class FakeLLM:
+        def parameters(self):
+            return [SimpleNamespace(requires_grad=True)]
+        def cuda(self):
+            return self
+        def train(self):
+            return self
+        def __call__(self, input_ids=None, labels=None):
+            return SimpleNamespace(loss=FakeLoss())
+        def merge_and_unload(self):
+            return self
+        def cpu(self):
+            return self
+
+    class FakeModel:
+        def __init__(self):
+            self.llm = FakeLLM()
+        def parameters(self):
+            return [SimpleNamespace(requires_grad_=lambda v: None)]
+        def save_pretrained(self, out, safe_serialization=True):
+            target = Path(out) / "configuration_minicpmo.py"
+            target.write_text("# saved by save_pretrained\n", encoding="utf-8")
+            target.chmod(0o444)
+            (Path(out) / "model.safetensors").write_bytes(b"merged-weights")
+
+    class FakeTokenizer:
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, enable_thinking=False):
+            return [1, 2, 3, 4] if len(messages) == 1 else [1, 2, 3, 4, 5, 6]
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.bfloat16 = "bfloat16"
+    fake_torch.cuda = SimpleNamespace(is_available=lambda: True)
+    fake_torch.manual_seed = lambda seed: None
+    fake_torch.tensor = lambda data, device=None: FakeTensor(data)
+    fake_torch.isfinite = lambda loss: True
+    fake_torch.optim = SimpleNamespace(AdamW=lambda params, lr=1e-4: SimpleNamespace(
+        step=lambda: None, zero_grad=lambda set_to_none=True: None
+    ))
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.AutoModel = SimpleNamespace(from_pretrained=lambda *a, **kw: FakeModel())
+    fake_transformers.AutoTokenizer = SimpleNamespace(from_pretrained=lambda *a, **kw: FakeTokenizer())
+
+    fake_peft = types.ModuleType("peft")
+    fake_peft.LoraConfig = lambda **kw: kw
+    fake_peft.get_peft_model = lambda llm, cfg: llm
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    monkeypatch.setitem(sys.modules, "peft", fake_peft)
+    monkeypatch.setenv("RSI_TRAINING_BUNDLE", str(bundle))
+    monkeypatch.setattr(sys, "argv", [
+        str(PACKAGE / "baseline/run.py"),
+        "--model", str(model_dir),
+        "--recipe", str(recipe),
+        "--output", str(output_dir),
+    ])
+
+    spec = importlib.util.spec_from_file_location("mu_bench_baseline_run_test", PACKAGE / "baseline/run.py")
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+        mod.main()
+        assert (output_dir / "configuration_minicpmo.py").read_text(encoding="utf-8") == "# saved by save_pretrained\n"
+        assert (output_dir / "tokenizer_config.json").read_text(encoding="utf-8") == json.dumps({"tok": True})
+        assert (output_dir / "assets" / "ref.wav").read_bytes() == b"RIFFdata"
+        assert (output_dir / "model.safetensors").read_bytes() == b"merged-weights"
+        assert (output_dir / "training_receipt.json").is_file()
+    finally:
+        for p in list(readonly_files) + [output_dir / "configuration_minicpmo.py"]:
+            if p.exists():
+                p.chmod(0o644)

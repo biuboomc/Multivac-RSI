@@ -82,6 +82,8 @@ def main():
                 (source.name.endswith(".safetensors") or source.name.endswith(".bin")
                  or source.name.endswith(".index.json"))):
             destination = args.output / source.relative_to(args.model)
+            if destination.exists():
+                continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
     (args.output / "training_receipt.json").write_text(json.dumps({

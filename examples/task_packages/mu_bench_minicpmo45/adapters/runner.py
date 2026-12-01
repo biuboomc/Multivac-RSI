@@ -164,7 +164,7 @@ def lease_work_so_far(run_dir, secrets):
                     text = text.replace(form, marker)
         return text
 
-    def whole_markers(text, cut):
+    def whole_markers(text, cut, tail=False):
         """``cut`` without a redaction marker the cut left half of, and nothing else.
 
         Half a marker carries no secret -- the value was replaced before the
@@ -179,9 +179,17 @@ def lease_work_so_far(run_dir, secrets):
         uid"``. unshare's own stderr is free text and may hold any of that. So
         this strips only where a marker can have been broken: the text was
         actually shortened, and what is left dangling is a prefix of
-        ``MARKER_PREFIX`` or begins with it.
+        ``MARKER_PREFIX`` or begins with it (or, for a tail cut, starts mid-marker).
         """
         if len(cut) == len(text):
+            return cut
+        if tail:
+            offset = len(text) - len(cut)
+            start = text.rfind("<", 0, offset)
+            if start != -1 and ">" not in text[start:offset] and text[start:].startswith(MARKER_PREFIX):
+                close = cut.find(">")
+                if close != -1:
+                    return cut[close + 1:]
             return cut
         head, bracket, rest = cut.rpartition("<")
         if bracket and ">" not in rest:
@@ -273,15 +281,17 @@ def lease_work_so_far(run_dir, secrets):
                 # load this part rather than eyeball it. Scrubbed first, for
                 # the reason ``kept`` gives.
                 scrubbed = scrub(refusal)
-                answer["cover_refusal"] = whole_markers(scrubbed, scrubbed[:REFUSAL_CHARS])
+                answer["cover_refusal"] = whole_markers(scrubbed, scrubbed[-REFUSAL_CHARS:], tail=True)
             text = json.dumps(answer, ensure_ascii=False)
             # The backstop below cuts characters, which would cut the JSON. A
             # sentence that escapes to more than its own length (quotes,
             # backslashes) is shortened on its own field until the record fits,
             # so what arrives still parses.
             while len(text) > ISOLATION_LIMIT and answer.get("cover_refusal"):
-                shorter = answer["cover_refusal"][:len(answer["cover_refusal"]) // 2]
-                answer["cover_refusal"] = whole_markers(answer["cover_refusal"], shorter)
+                cur = answer["cover_refusal"]
+                half = len(cur) // 2
+                shorter = cur[-half:] if half else ""
+                answer["cover_refusal"] = whole_markers(cur, shorter, tail=True)
                 text = json.dumps(answer, ensure_ascii=False)
             answer = text
         else:

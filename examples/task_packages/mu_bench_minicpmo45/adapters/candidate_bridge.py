@@ -345,8 +345,8 @@ def cover_probe():
         writable = Path(scratch) / "sandbox"
         writable.mkdir()
         argv = boundary.tighten_argv([], [str(writable)])
-        done = subprocess.run(argv + [sys.executable, "-c", "pass"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+        done = subprocess.run(argv + [sys.executable, "-I", "-S", "-c", "pass"],
+                              cwd=str(writable), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
         text = (done.stderr or b"").decode("utf-8", "replace").strip()
         unavailable = done.returncode == getattr(boundary, "EXIT_NO_LANDLOCK", 126)
         return {"ok": done.returncode == 0, "mechanism": COVER_MECHANISM,
@@ -482,7 +482,7 @@ class Bridge:
                 "parent_environ": self.parent_environ}
 
     def _argv(self, covered):
-        inner = [sys.executable, "-I", str(self.sandbox / self.sidecar.name),
+        inner = [sys.executable, "-I", "-S", str(self.sandbox / self.sidecar.name),
                  str(self.sandbox / self.module_path.name), json.dumps(LIMITS),
                  json.dumps(self._probe_request())]
         if covered:

@@ -99,7 +99,8 @@
             "kind": "budgeted_proxy",
             "bounds_plugin": "declared-api-limits",
             "options": {
-              "max_output_tokens": 65536
+              "max_output_tokens": 65536,
+              "admit_response_format": true
             },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",
