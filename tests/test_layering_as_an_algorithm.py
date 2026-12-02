@@ -130,7 +130,8 @@ def test_a_declaration_refuses_a_layer_setting_nothing_reads():
         declare([])
     assert set(LAYER_SETTINGS) == {"activation", "max_turns_per_activation",
                                    "activation_timeout_s", "lower_object",
-                                   "upper_write_gap", "see_upper", "configure_upper"}
+                                   "upper_write_gap", "see_upper", "configure_upper",
+                                   "on_upper_exhausted"}
     # Read, and refused rather than clamped when it cannot be: at 0 the bound on
     # how often the layer above may write would exist in the design page and
     # nowhere else.
