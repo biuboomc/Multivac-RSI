@@ -248,10 +248,11 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                     f"execution lease is terminal: {TERMINAL_PEEKS} terminal backend readings "
                     f"({seen_state}) at least {TERMINAL_PEEK_SPACING_S:g} s apart while the session "
                     "could not be observed", "state")
+            poll_now = clock()
             if seen_state == "running":
                 running_failures += 1
                 if unresponsive_from is None:
-                    unresponsive_from = clock()
+                    unresponsive_from = poll_now
             else:
                 unresponsive_from = None
                 running_failures = 0
@@ -260,7 +261,7 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                 if not stop_requested():
                     limit = unresponsive_timeout_s() if callable(unresponsive_timeout_s) else unresponsive_timeout_s
                     if limit is not None and float(limit) > 0:
-                        silence_s = max(0.0, clock() - unresponsive_from)
+                        silence_s = max(0.0, poll_now - unresponsive_from)
                         try:
                             live = bool(is_worker_live(silence_s))
                         except Exception:  # noqa: BLE001 - fail-safe: probe failure never triggers kill

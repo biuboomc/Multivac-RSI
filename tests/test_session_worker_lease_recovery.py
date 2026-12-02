@@ -1347,3 +1347,771 @@ def test_start_config_and_agent_worker_continuation_precedence(tmp_path, monkeyp
     (bad_rsi / ".rsi").symlink_to(decoy_dir)
     with pytest.raises(ValueError, match="staged .rsi directory cannot be a symlink"):
         runner_main._start_config(args, workdir=bad_rsi)
+
+
+# ---------------------------------------------------------------------------
+# Batch 58 Track 58-A: sliding-window budget, active_uncommitted, on_recovery_exhausted
+# ---------------------------------------------------------------------------
+
+
+def test_session_recovery_constants_and_option_validation(tmp_path):
+    assert agent_cpu.SESSION_RECOVERY_WINDOW_LIMIT == 2
+    assert agent_cpu.SESSION_RECOVERY_WINDOW_S == 3600.0
+    assert agent_cpu.SESSION_RECOVERY_MAX_TOTAL == 20
+    assert agent_cpu.SESSION_ACTIVATION_MAX_RETRIES == 2
+    assert agent_cpu.SESSION_WORKER_LOST_RETRIES == agent_cpu.SESSION_RECOVERY_WINDOW_LIMIT == 2
+
+    backend = _RetainedLayerBackend(tmp_path)
+    host = Host.create(make_task(strict=False), backend, tmp_path / "run")
+    try:
+        compute = host.host_compute()
+        base = {
+            "harness": "dsh",
+            "prompt": "task",
+            "timeout_s": 60,
+            "image": TEST_RUNNER_IMAGE,
+        }
+        bad_cases = [
+            {"session_recovery_window_limit": -1},
+            {"session_recovery_window_limit": True},
+            {"session_recovery_window_limit": 1.5},
+            {"session_recovery_window_s": 0},
+            {"session_recovery_window_s": -10.0},
+            {"session_recovery_window_s": float("nan")},
+            {"session_recovery_window_s": float("inf")},
+            {"session_recovery_window_s": True},
+            {"session_recovery_max_total": -1},
+            {"session_recovery_max_total": True},
+            {"session_activation_max_retries": -1},
+            {"session_activation_max_retries": True},
+            {"recovery_clock": "not-callable"},
+            {"on_recovery_exhausted": "not-callable"},
+        ]
+        for extra in bad_cases:
+            with pytest.raises(ValueError):
+                run_agent_cpu_worker(compute, **{**base, **extra})
+        assert len(backend.provisioned) == 0
+    finally:
+        host.close()
+
+
+def test_session_recovery_sliding_window_and_total_cap(tmp_path, monkeypatch):
+    # A. 2 replacements within 3600s succeed; 3rd within 3600s fails with window_budget_exhausted.
+    backend = _RetainedLayerBackend(tmp_path / "win")
+    host = Host.create(make_task(strict=False), backend, tmp_path / "win_run")
+    host.gateway.lease_retry_backoff_s = 0
+    try:
+        compute = host.host_compute()
+        rec_clock = Clock()
+        seen_info: list[dict] = []
+
+        def fake_exec(self, lease, argv, **kwargs):
+            rec_clock.sleep(100.0)
+            raise LeaseRejected("execution lease is terminal", "state")
+
+        monkeypatch.setattr(type(compute), "exec", fake_exec)
+        monkeypatch.setattr(type(compute), "state", lambda self, lease: LeaseState.FAILED)
+        for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+            monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+        def on_replacing(_c, info):
+            seen_info.append(dict(info))
+            return {"stage_metadata_only": True, "opening_sent": False}
+
+        with pytest.raises(LeaseRejected) as exc_info:
+            run_agent_cpu_worker(
+                compute,
+                harness="dsh",
+                prompt="task",
+                timeout_s=60,
+                image=TEST_RUNNER_IMAGE,
+                stage_dir=_staged(tmp_path / "win"),
+                evidence_dir=tmp_path / "win_evid",
+                on_ready=lambda c, l: None,
+                on_reacquired=lambda c, l: None,
+                on_session_replacing=on_replacing,
+                recovery_clock=rec_clock,
+            )
+
+        assert len(backend.provisioned) == 3
+        assert len(seen_info) == 2
+        assert seen_info[0]["attempt"] == 1
+        assert seen_info[0]["max_attempts"] == agent_cpu.SESSION_RECOVERY_MAX_TOTAL == 20
+        assert seen_info[0]["recovery_budget"] == {
+            "replacements_in_window": 1,
+            "window_limit": 2,
+            "window_s": 3600.0,
+            "total_replacements": 1,
+            "max_total_replacements": 20,
+        }
+        assert seen_info[1]["recovery_budget"]["replacements_in_window"] == 2
+        assert seen_info[1]["recovery_budget"]["total_replacements"] == 2
+        detail = exc_info.value.infrastructure_failure
+        assert detail["replacements_in_window"] == 2
+        assert detail["window_s"] == 3600.0
+        assert detail["total_replacements"] == 2
+        assert detail["max_total_replacements"] == 20
+        assert detail["exhausted_reason"] == "window_budget_exhausted"
+
+        retry_notes = _notes(host, "lost_worker_release_retry")
+        assert len(retry_notes) == 2
+        assert retry_notes[1].data["replacements_in_window"] == 2
+        assert retry_notes[1].data["total_replacements"] == 2
+        [not_rep] = _notes(host, "lost_worker_not_replaced")
+        assert not_rep.data["exhausted_reason"] == "window_budget_exhausted"
+        assert not_rep.data["replacements_in_window"] == 2
+    finally:
+        host.close()
+
+    # B. Advancing recovery_clock > 3600s allows 5+ spaced replacements across windows.
+    backend_b = _RetainedLayerBackend(tmp_path / "spaced")
+    host_b = Host.create(make_task(strict=False), backend_b, tmp_path / "spaced_run")
+    host_b.gateway.lease_retry_backoff_s = 0
+    try:
+        compute_b = host_b.host_compute()
+        rec_clock_b = Clock()
+        calls = {"n": 0}
+        spaced_budgets: list[dict] = []
+
+        def fake_exec_b(self, lease, argv, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= 5:
+                rec_clock_b.sleep(3601.0)
+                raise LeaseRejected("execution lease is terminal", "state")
+            return ExecResult(0, json.dumps({"ok": True, "stop": "lower_finished"}) + "\n", "", 0.1)
+
+        monkeypatch.setattr(type(compute_b), "exec", fake_exec_b)
+        monkeypatch.setattr(type(compute_b), "state", lambda self, lease: LeaseState.FAILED)
+
+        result = run_agent_cpu_worker(
+            compute_b,
+            harness="dsh",
+            prompt="task",
+            timeout_s=60,
+            image=TEST_RUNNER_IMAGE,
+            stage_dir=_staged(tmp_path / "spaced"),
+            evidence_dir=tmp_path / "spaced_evid",
+            on_ready=lambda c, l: None,
+            on_reacquired=lambda c, l: None,
+            on_session_replacing=lambda _c, info: (spaced_budgets.append(dict(info["recovery_budget"])) or {"stage_metadata_only": True}),
+            recovery_clock=rec_clock_b,
+        )
+        assert result.exit_code == 0
+        assert len(backend_b.provisioned) == 6
+        assert [b["replacements_in_window"] for b in spaced_budgets] == [1, 1, 1, 1, 1]
+        assert [b["total_replacements"] for b in spaced_budgets] == [1, 2, 3, 4, 5]
+    finally:
+        host_b.close()
+
+    # C. Explicit session_recovery_max_total=3 and default SESSION_RECOVERY_MAX_TOTAL=20 stop with total_budget_exhausted.
+    for max_total in (3, None):
+        sub = tmp_path / f"cap_{max_total}"
+        sub.mkdir()
+        backend_c = _RetainedLayerBackend(sub)
+        host_c = Host.create(make_task(strict=False), backend_c, sub / "run")
+        host_c.gateway.lease_retry_backoff_s = 0
+        try:
+            compute_c = host_c.host_compute()
+            rec_clock_c = Clock()
+            expected_cap = 20 if max_total is None else max_total
+
+            def fake_exec_c(self, lease, argv, **kwargs):
+                rec_clock_c.sleep(3601.0)
+                raise LeaseRejected("execution lease is terminal", "state")
+
+            monkeypatch.setattr(type(compute_c), "exec", fake_exec_c)
+            monkeypatch.setattr(type(compute_c), "state", lambda self, lease: LeaseState.FAILED)
+
+            kw = {}
+            if max_total is not None:
+                kw["session_recovery_max_total"] = max_total
+            with pytest.raises(LeaseRejected) as exc_c:
+                run_agent_cpu_worker(
+                    compute_c,
+                    harness="dsh",
+                    prompt="task",
+                    timeout_s=60,
+                    image=TEST_RUNNER_IMAGE,
+                    stage_dir=_staged(sub),
+                    evidence_dir=sub / "evid",
+                    on_ready=lambda c, l: None,
+                    on_reacquired=lambda c, l: None,
+                    on_session_replacing=lambda _c, _info: {"stage_metadata_only": True},
+                    recovery_clock=rec_clock_c,
+                    **kw,
+                )
+            assert len(backend_c.provisioned) == expected_cap + 1
+            detail_c = exc_c.value.infrastructure_failure
+            assert detail_c["exhausted_reason"] == "total_budget_exhausted"
+            assert detail_c["total_replacements"] == expected_cap
+            assert detail_c["max_total_replacements"] == expected_cap
+        finally:
+            host_c.close()
+
+
+def test_session_recovery_active_uncommitted_per_activation_cap_and_guards(tmp_path, monkeypatch):
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    # 1. Per-activation cap <= 2: attempts 1 & 2 call prepare_active_retry; 3rd refuses BEFORE patch or prepare_active_retry.
+    sub1 = tmp_path / "cap2"
+    sub1.mkdir()
+    stage1 = _staged(sub1)
+    (stage1 / ".rsi" / "start.json").write_text(json.dumps({"opening_sent": False}) + "\n", encoding="utf-8")
+    backend1 = _RetainedLayerBackend(sub1)
+    host1 = Host.create(make_task(strict=False), backend1, sub1 / "run")
+    host1.gateway.lease_retry_backoff_s = 0
+    try:
+        compute1 = host1.host_compute()
+        clock1 = Clock()
+        prep_calls = {"n": 0}
+        seen_retries: list[dict] = []
+
+        def fake_exec1(self, lease, argv, **kwargs):
+            clock1.sleep(3601.0)
+            raise LeaseRejected("execution lease is terminal", "state")
+
+        monkeypatch.setattr(type(compute1), "exec", fake_exec1)
+        monkeypatch.setattr(type(compute1), "state", lambda self, lease: LeaseState.FAILED)
+
+        def prepare_cb():
+            prep_calls["n"] += 1
+
+        def on_replacing1(_c, info):
+            seen_retries.append(dict(info["activation_retries"]))
+            assert info["activation_max_retries"] == 2
+            return {
+                "activation_key": "a002:1",
+                "prepare_active_retry": prepare_cb,
+                "stage_metadata_only": True,
+                "opening_sent": True,
+                "native_session_restore": {"session_id": "layer-sid"},
+            }
+
+        with pytest.raises(LeaseRejected) as exc1:
+            run_agent_cpu_worker(
+                compute1,
+                harness="dsh",
+                prompt="task",
+                timeout_s=60,
+                image=TEST_RUNNER_IMAGE,
+                stage_dir=stage1,
+                evidence_dir=sub1 / "evid",
+                on_ready=lambda c, l: None,
+                on_reacquired=lambda c, l: None,
+                on_session_replacing=on_replacing1,
+                recovery_clock=clock1,
+            )
+        assert prep_calls["n"] == 2
+        assert seen_retries == [{}, {"a002:1": 1}, {"a002:1": 2}]
+        assert len(backend1.provisioned) == 3
+        assert exc1.value.infrastructure_failure["exhausted_reason"] == "activation_retry_exhausted"
+        assert exc1.value.infrastructure_failure["activation_key"] == "a002:1"
+        start_doc = json.loads((stage1 / ".rsi" / "start.json").read_text(encoding="utf-8"))
+        assert "activation_key" not in start_doc
+        assert "prepare_active_retry" not in start_doc
+        [not_rep] = _notes(host1, "lost_worker_not_replaced")
+        assert not_rep.data["exhausted_reason"] == "activation_retry_exhausted"
+        assert not_rep.data["activation_key"] == "a002:1"
+    finally:
+        host1.close()
+
+    # 2. Fresh activation_key gets its own 2 retries; a001 lossless fresh restart works too.
+    sub2 = tmp_path / "fresh_key"
+    sub2.mkdir()
+    backend2 = _RetainedLayerBackend(sub2)
+    host2 = Host.create(make_task(strict=False), backend2, sub2 / "run")
+    host2.gateway.lease_retry_backoff_s = 0
+    try:
+        compute2 = host2.host_compute()
+        clock2 = Clock()
+        exec_n = {"n": 0}
+        prep_log: list[str] = []
+
+        def fake_exec2(self, lease, argv, env=None, **kwargs):
+            exec_n["n"] += 1
+            if exec_n["n"] <= 4:
+                clock2.sleep(3601.0)
+                raise LeaseRejected("execution lease is terminal", "state")
+            runtime = json.loads((env or {}).get("RSI_AGENT_RUNTIME_CONFIG") or "{}")
+            assert "activation_key" not in runtime
+            assert "prepare_active_retry" not in runtime
+            return ExecResult(0, json.dumps({"ok": True, "stop": "lower_finished"}) + "\n", "", 0.1)
+
+        monkeypatch.setattr(type(compute2), "exec", fake_exec2)
+        monkeypatch.setattr(type(compute2), "state", lambda self, lease: LeaseState.FAILED)
+
+        def on_replacing2(_c, info):
+            key = "a001:1" if info["attempt"] <= 2 else "a002:2"
+            return {
+                "activation_key": key,
+                "prepare_active_retry": lambda k=key: prep_log.append(k),
+                "stage_metadata_only": True,
+                "opening_sent": key != "a001:1",
+                "native_session_restore": None if key == "a001:1" else {"session_id": "layer-sid"},
+            }
+
+        res2 = run_agent_cpu_worker(
+            compute2,
+            harness="dsh",
+            prompt="task",
+            timeout_s=60,
+            image=TEST_RUNNER_IMAGE,
+            stage_dir=_staged(sub2),
+            evidence_dir=sub2 / "evid",
+            on_ready=lambda c, l: None,
+            on_reacquired=lambda c, l: None,
+            on_session_replacing=on_replacing2,
+            recovery_clock=clock2,
+        )
+        assert res2.exit_code == 0
+        assert prep_log == ["a001:1", "a001:1", "a002:2", "a002:2"]
+    finally:
+        host2.close()
+
+    # 3. Failing prepare_active_retry, hook-raised recovery_reason, and non-recoverable "active" all fail closed without mutating options.
+    for mode in ("prep_fails", "hook_cap_err", "active_refused"):
+        sub3 = tmp_path / mode
+        sub3.mkdir()
+        stage3 = _staged(sub3)
+        initial_start = json.dumps({"opening_sent": False, "native_session_restore": None}) + "\n"
+        (stage3 / ".rsi" / "start.json").write_text(initial_start, encoding="utf-8")
+        backend3 = _RetainedLayerBackend(sub3)
+        host3 = Host.create(make_task(strict=False), backend3, sub3 / "run")
+        host3.gateway.lease_retry_backoff_s = 0
+        try:
+            compute3 = host3.host_compute()
+            seen_exhaust: list[dict] = []
+
+            def fake_exec3(self, lease, argv, **kwargs):
+                raise LeaseRejected("execution lease is terminal", "state")
+
+            monkeypatch.setattr(type(compute3), "exec", fake_exec3)
+            monkeypatch.setattr(type(compute3), "state", lambda self, lease: LeaseState.FAILED)
+
+            def on_replacing3(_c, _info):
+                if mode == "hook_cap_err":
+                    err = ValueError("cap reached in hook")
+                    err.recovery_reason = "activation_retry_exhausted"
+                    err.activation_key = "a004:3"
+                    raise err
+                if mode == "active_refused":
+                    raise ValueError("layer coordinator has an active open activation")
+                return {
+                    "activation_key": "a002:1",
+                    "timeout_s": 30,
+                    "opening_sent": True,
+                    "native_session_restore": {"session_id": "should-not-write"},
+                    "prepare_active_retry": lambda: (_ for _ in ()).throw(RuntimeError("rollback failed")),
+                }
+
+            with pytest.raises(LeaseRejected) as exc3:
+                run_agent_cpu_worker(
+                    compute3,
+                    harness="dsh",
+                    prompt="task",
+                    timeout_s=60,
+                    image=TEST_RUNNER_IMAGE,
+                    stage_dir=stage3,
+                    evidence_dir=sub3 / "evid",
+                    on_ready=lambda c, l: None,
+                    on_reacquired=lambda c, l: None,
+                    on_session_replacing=on_replacing3,
+                    on_recovery_exhausted=lambda _c, info: (seen_exhaust.append(info) or None),
+                )
+            assert len(backend3.provisioned) == 1
+            assert len(seen_exhaust) == 1
+            if mode == "hook_cap_err":
+                assert seen_exhaust[0]["reason"] == "activation_retry_exhausted"
+                assert seen_exhaust[0]["activation_key"] == "a004:3"
+                assert exc3.value.infrastructure_failure["exhausted_reason"] == "activation_retry_exhausted"
+            elif mode == "prep_fails":
+                assert seen_exhaust[0]["reason"] == "non_recoverable"
+                assert seen_exhaust[0]["activation_key"] == "a002:1"
+                assert seen_exhaust[0]["total_replacements"] == 0
+                assert (stage3 / ".rsi" / "start.json").read_text(encoding="utf-8") == initial_start
+            else:
+                assert seen_exhaust[0]["reason"] == "non_recoverable"
+        finally:
+            host3.close()
+
+
+@pytest.mark.parametrize(
+    "exhaust_case",
+    [
+        "total_budget_exhausted",
+        "window_budget_exhausted",
+        "activation_retry_exhausted",
+        "not_replaceable",
+        "non_recoverable",
+        "timeout",
+        "killed",
+        "rejected",
+        "unknown",
+    ],
+)
+def test_session_recovery_on_recovery_exhausted_returns_synthetic_result_and_never_replaces_terminal(
+    tmp_path, monkeypatch, exhaust_case
+):
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    backend = _RetainedLayerBackend(tmp_path)
+    host = Host.create(make_task(strict=False), backend, tmp_path / "run")
+    host.gateway.lease_retry_backoff_s = 0
+    _STOP.clear()
+    try:
+        compute = host.host_compute()
+        clock = Clock()
+        seen_exhaust: list[dict] = []
+
+        def fake_exec(self, lease, argv, **kwargs):
+            clock.sleep(10.0)
+            raise LeaseRejected("execution lease is terminal", "state")
+
+        monkeypatch.setattr(type(compute), "exec", fake_exec)
+        if exhaust_case == "timeout":
+            monkeypatch.setattr(type(compute), "state", lambda self, lease: LeaseState.TIMEOUT)
+        elif exhaust_case == "killed":
+            monkeypatch.setattr(type(compute), "state", lambda self, lease: LeaseState.KILLED)
+        elif exhaust_case == "rejected":
+            monkeypatch.setattr(type(compute), "state", lambda self, lease: LeaseState.REJECTED)
+        elif exhaust_case == "unknown":
+            monkeypatch.setattr(type(compute), "state", lambda self, lease: (_ for _ in ()).throw(KeyError(lease)))
+        else:
+            monkeypatch.setattr(type(compute), "state", lambda self, lease: LeaseState.FAILED)
+
+        def on_replacing(_c, _info):
+            if exhaust_case == "non_recoverable":
+                raise ValueError("active activation")
+            if exhaust_case == "activation_retry_exhausted":
+                return {"activation_key": "a002:1", "stage_metadata_only": True}
+            return {"stage_metadata_only": True}
+
+        synthetic = ExecResult(0, json.dumps({"ok": True, "stop": "graceful_finish"}) + "\n", "", 0.2)
+
+        def on_exhausted(_c, info):
+            seen_exhaust.append(info)
+            return synthetic
+
+        kwargs = {
+            "harness": "dsh",
+            "prompt": "task",
+            "timeout_s": 60,
+            "image": TEST_RUNNER_IMAGE,
+            "stage_dir": _staged(tmp_path),
+            "evidence_dir": tmp_path / "evid",
+            "on_ready": lambda c, l: None,
+            "on_session_replacing": on_replacing,
+            "on_recovery_exhausted": on_exhausted,
+            "recovery_clock": clock,
+        }
+        if exhaust_case != "not_replaceable":
+            kwargs["on_reacquired"] = lambda c, l: None
+        if exhaust_case == "total_budget_exhausted":
+            kwargs["session_recovery_max_total"] = 0
+        elif exhaust_case == "window_budget_exhausted":
+            kwargs["session_recovery_window_limit"] = 0
+        elif exhaust_case == "activation_retry_exhausted":
+            kwargs["session_activation_max_retries"] = 0
+
+        res = run_agent_cpu_worker(compute, **kwargs)
+        assert res is synthetic
+        assert len(backend.provisioned) == 1
+        assert len(seen_exhaust) == 1
+        expected_reason = (
+            "non_recoverable"
+            if exhaust_case in ("timeout", "killed", "rejected", "unknown")
+            else exhaust_case
+        )
+        assert seen_exhaust[0]["reason"] == expected_reason
+        assert seen_exhaust[0]["evidence_dir"] == tmp_path / "evid"
+        assert isinstance(seen_exhaust[0]["error"], LeaseRejected)
+    finally:
+        _STOP.clear()
+        host.close()
+
+
+def test_session_recovery_on_recovery_exhausted_none_raise_and_stop_guards(tmp_path, monkeypatch):
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    # 1. Returning None re-raises original error; raising callback notes error & re-raises original error.
+    for cb_mode in ("returns_none", "raises_cb", "bad_return"):
+        sub = tmp_path / cb_mode
+        sub.mkdir()
+        backend = _RetainedLayerBackend(sub)
+        host = Host.create(make_task(strict=False), backend, sub / "run")
+        host.gateway.lease_retry_backoff_s = 0
+        try:
+            compute = host.host_compute()
+            monkeypatch.setattr(type(compute), "exec", lambda *a, **k: (_ for _ in ()).throw(LeaseRejected("execution lease is terminal", "state")))
+            monkeypatch.setattr(type(compute), "state", lambda self, lease: LeaseState.FAILED)
+
+            def on_exhausted(_c, _info):
+                if cb_mode == "returns_none":
+                    return None
+                if cb_mode == "bad_return":
+                    return "not-an-exec-result"
+                raise RuntimeError("exhaust callback failed")
+
+            with pytest.raises(LeaseRejected) as exc:
+                run_agent_cpu_worker(
+                    compute,
+                    harness="dsh",
+                    prompt="task",
+                    timeout_s=60,
+                    image=TEST_RUNNER_IMAGE,
+                    stage_dir=_staged(sub),
+                    evidence_dir=sub / "evid",
+                    on_ready=lambda c, l: None,
+                    on_reacquired=lambda c, l: None,
+                    on_session_replacing=lambda _c, _i: {},
+                    on_recovery_exhausted=on_exhausted,
+                    session_recovery_max_total=0,
+                )
+            if cb_mode == "raises_cb":
+                assert isinstance(exc.value.__cause__, RuntimeError)
+                assert len(_notes(host, "lost_worker_not_replaced")) == 2
+            elif cb_mode == "bad_return":
+                assert isinstance(exc.value.__cause__, TypeError)
+                assert len(_notes(host, "lost_worker_not_replaced")) == 2
+            else:
+                assert exc.value.__cause__ is None
+                assert len(_notes(host, "lost_worker_not_replaced")) == 1
+        finally:
+            host.close()
+
+    # 2. stop_requested() NEVER invokes on_recovery_exhausted (for both FAILED and TIMEOUT).
+    for lease_state in (LeaseState.FAILED, LeaseState.TIMEOUT):
+        sub_stop = tmp_path / f"stop_{lease_state.value}"
+        sub_stop.mkdir()
+        backend_s = _RetainedLayerBackend(sub_stop)
+        host_s = Host.create(make_task(strict=False), backend_s, sub_stop / "run")
+        host_s.gateway.lease_retry_backoff_s = 0
+        _STOP.clear()
+        try:
+            compute_s = host_s.host_compute()
+            exhaust_calls = {"n": 0}
+
+            def fake_exec_stop(self, lease, argv, **kwargs):
+                _STOP.set()
+                raise LeaseRejected("execution lease is terminal", "state")
+
+            monkeypatch.setattr(type(compute_s), "exec", fake_exec_stop)
+            monkeypatch.setattr(type(compute_s), "state", lambda self, lease: lease_state)
+            with pytest.raises(LeaseRejected):
+                run_agent_cpu_worker(
+                    compute_s,
+                    harness="dsh",
+                    prompt="task",
+                    timeout_s=60,
+                    image=TEST_RUNNER_IMAGE,
+                    stage_dir=_staged(sub_stop),
+                    evidence_dir=sub_stop / "evid",
+                    on_ready=lambda c, l: None,
+                    on_reacquired=lambda c, l: None,
+                    on_session_replacing=lambda _c, _i: {},
+                    on_recovery_exhausted=lambda _c, _i: exhaust_calls.__setitem__("n", exhaust_calls["n"] + 1),
+                )
+            assert exhaust_calls["n"] == 0
+            assert len(backend_s.provisioned) == 1
+        finally:
+            _STOP.clear()
+            host_s.close()
+
+
+def test_agent_worker_forwards_recovery_options_and_exhaust_result(tmp_path, monkeypatch):
+    from multivac_rsi.agent_driver import AgentDriverSpec
+    from multivac_rsi.agent_process import AgentProcessSpec
+    from multivac_rsi.agent_worker import _run_configured_worker
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
+
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    # 1. Non-None overrides forwarded; None numeric overrides omitted so agent_cpu defaults stay authoritative.
+    backend = _RetainedLayerBackend(tmp_path / "fwd")
+    host = Host.create(make_task(strict=False), backend, tmp_path / "fwd_run")
+    try:
+        seen_kwargs: dict = {}
+
+        def spy_worker(compute, **kwargs):
+            seen_kwargs.update(kwargs)
+            return ExecResult(0, json.dumps({"ok": True, "stop": "lower_finished"}) + "\n", "", 0.1)
+
+        from multivac_rsi import agent_worker as _aw
+        orig_worker = _aw.run_agent_cpu_worker
+        monkeypatch.setattr("multivac_rsi.agent_worker.run_agent_cpu_worker", spy_worker)
+        monkeypatch.setattr("multivac_rsi.agent_worker.bind_agent_runtime_authority", lambda h, e: None)
+        spec = AgentProcessSpec(
+            harness="dsh",
+            driver=AgentDriverSpec(base_url="http://127.0.0.1:9", api_key_env="", model="m", api_protocol="chat_completions"),
+            python="python3",
+            session_id="layer-sid",
+            timeout_s=600,
+            evidence=AgentEvidenceSpec(native_trace="disabled", native_checkpoint="required"),
+        )
+        worker_cfg = {
+            "role": "agent",
+            "workdir": "/workspace",
+            "image": TEST_RUNNER_IMAGE,
+            "gate": {"listen": "127.0.0.1:0", "advertise_host": "host.docker.internal"},
+            "resources": {},
+        }
+        exhaust_cb = lambda _c, _i: None
+        clk = Clock()
+        _run_configured_worker(
+            host,
+            spec,
+            worker_cfg,
+            stage_dir=_staged(tmp_path / "fwd"),
+            on_recovery_exhausted=exhaust_cb,
+            recovery_clock=clk,
+            session_recovery_window_limit=4,
+            session_recovery_window_s=None,
+            session_recovery_max_total=12,
+            session_activation_max_retries=None,
+        )
+        assert seen_kwargs["on_recovery_exhausted"] is exhaust_cb
+        assert seen_kwargs["recovery_clock"] is clk
+        assert seen_kwargs["session_recovery_window_limit"] == 4
+        assert seen_kwargs["session_recovery_max_total"] == 12
+        assert "session_recovery_window_s" not in seen_kwargs
+        assert "session_activation_max_retries" not in seen_kwargs
+    finally:
+        host.close()
+
+    monkeypatch.setattr("multivac_rsi.agent_worker.run_agent_cpu_worker", orig_worker)
+
+    # 2. End-to-end through agent_worker._run_configured_worker returning synthetic ExecResult on exhaustion.
+    backend2 = _RetainedLayerBackend(tmp_path / "e2e")
+    host2 = Host.create(make_task(strict=False), backend2, tmp_path / "e2e_run")
+    host2.gateway.lease_retry_backoff_s = 0
+    try:
+        monkeypatch.setattr("multivac_rsi.agent_worker.bind_agent_runtime_authority", lambda h, e: None)
+        def _die_exec(self, handle, argv, env, timeout_s, *, inactivity_timeout_s=0):
+            self.units[handle].state = BackendState.GONE
+            raise LeaseRejected("execution lease is terminal", "state")
+
+        monkeypatch.setattr(_RetainedLayerBackend, "exec", _die_exec)
+        spec2 = AgentProcessSpec(
+            harness="dsh",
+            driver=AgentDriverSpec(base_url="http://127.0.0.1:9", api_key_env="", model="m", api_protocol="chat_completions"),
+            python="python3",
+            session_id="layer-sid",
+            timeout_s=600,
+            evidence=AgentEvidenceSpec(native_trace="disabled", native_checkpoint="disabled"),
+        )
+        worker_cfg2 = {
+            "role": "agent",
+            "workdir": "/workspace",
+            "image": TEST_RUNNER_IMAGE,
+            "gate": {"listen": "127.0.0.1:0", "advertise_host": "host.docker.internal"},
+            "resources": {},
+        }
+        report = _run_configured_worker(
+            host2,
+            spec2,
+            worker_cfg2,
+            stage_dir=_staged(tmp_path / "e2e"),
+            on_ready=lambda c, l: None,
+            on_reacquired=lambda c, l: None,
+            on_session_replacing=lambda _c, _i: {"stage_metadata_only": True},
+            session_recovery_max_total=0,
+            on_recovery_exhausted=lambda _c, info: ExecResult(
+                0,
+                json.dumps({"ok": True, "stop": "graceful_finish", "exhausted_reason": info["reason"], "session_id": "layer-sid", "harness": "dsh"}) + "\n",
+                "",
+                0.1,
+            ),
+        )
+        assert report["ok"] is True
+        assert report["stop"] == "graceful_finish"
+        assert report["exhausted_reason"] == "total_budget_exhausted"
+    finally:
+        host2.close()
+
+    # 3. Host-authored upper_graceful_finish / upper_degraded stay ok=True even when native_trace/native_checkpoint are required.
+    for stop_name in ("upper_graceful_finish", "upper_degraded"):
+        sub_req = tmp_path / f"req_{stop_name}"
+        sub_req.mkdir()
+        backend3 = _RetainedLayerBackend(sub_req)
+        host3 = Host.create(make_task(strict=False), backend3, sub_req / "run")
+        host3.gateway.lease_retry_backoff_s = 0
+        try:
+            monkeypatch.setattr("multivac_rsi.agent_worker.bind_agent_runtime_authority", lambda h, e: None)
+            spec3 = AgentProcessSpec(
+                harness="dsh",
+                driver=AgentDriverSpec(base_url="http://127.0.0.1:9", api_key_env="", model="m", api_protocol="chat_completions"),
+                python="python3",
+                session_id="layer-sid",
+                timeout_s=600,
+                evidence=AgentEvidenceSpec(native_trace="required", native_checkpoint="required"),
+            )
+            worker_cfg3 = {
+                "role": "agent",
+                "workdir": "/workspace",
+                "image": TEST_RUNNER_IMAGE,
+                "gate": {"listen": "127.0.0.1:0", "advertise_host": "host.docker.internal"},
+                "resources": {},
+            }
+            report3 = _run_configured_worker(
+                host3,
+                spec3,
+                worker_cfg3,
+                stage_dir=_staged(sub_req),
+                on_ready=lambda c, l: None,
+                on_reacquired=lambda c, l: None,
+                on_session_replacing=lambda _c, _i: {"stage_metadata_only": True},
+                session_recovery_max_total=0,
+                on_recovery_exhausted=lambda _c, info: ExecResult(
+                    0,
+                    json.dumps({
+                        "ok": True,
+                        "stop": stop_name,
+                        "host_authored": True,
+                        "exhausted_reason": info["reason"],
+                        "session_id": "layer-sid",
+                        "harness": "dsh",
+                    }) + "\n",
+                    "",
+                    0.1,
+                ),
+            )
+            assert report3["ok"] is True
+            assert report3["stop"] == stop_name
+            assert report3["host_authored"] is True
+        finally:
+            host3.close()
+
+
+def test_reset_detached_session_record_preserves_archives_and_refuses_symlinks(tmp_path):
+    evid = tmp_path / "evid"
+    evid.mkdir()
+    rec = evid / "detached_session.json"
+
+    # Existing detached_session.attempt-1.json is preserved; new records land at -1, -2.
+    (evid / "detached_session.attempt-1.json").write_text(json.dumps({"n": 0}), encoding="utf-8")
+    rec.write_text(json.dumps({"n": 1}), encoding="utf-8")
+    agent_cpu._reset_detached_session_record(evid, 1)
+    assert json.loads((evid / "detached_session.attempt-1.json").read_text()) == {"n": 0}
+    assert json.loads((evid / "detached_session.attempt-1-1.json").read_text()) == {"n": 1}
+    assert not rec.exists()
+
+    rec.write_text(json.dumps({"n": 2}), encoding="utf-8")
+    agent_cpu._reset_detached_session_record(evid, 1)
+    assert json.loads((evid / "detached_session.attempt-1-2.json").read_text()) == {"n": 2}
+
+    # Symlinked archive target is refused/skipped without touching decoy target.
+    evid2 = tmp_path / "evid_sym"
+    evid2.mkdir()
+    decoy = tmp_path / "decoy.json"
+    decoy.write_text("KEEP_ME", encoding="utf-8")
+    (evid2 / "detached_session.attempt-1.json").symlink_to(decoy)
+    rec2 = evid2 / "detached_session.json"
+    rec2.write_text(json.dumps({"n": 9}), encoding="utf-8")
+    agent_cpu._reset_detached_session_record(evid2, 1)
+    assert (evid2 / "detached_session.attempt-1.json").is_symlink()
+    assert decoy.read_text(encoding="utf-8") == "KEEP_ME"
+    assert json.loads((evid2 / "detached_session.attempt-1-1.json").read_text()) == {"n": 9}

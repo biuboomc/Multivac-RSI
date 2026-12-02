@@ -11,6 +11,7 @@ and the host home directory are refused.
 from __future__ import annotations
 
 import json
+import math
 import hashlib
 import os
 import re
@@ -919,8 +920,16 @@ def retain_native_trace_on_stop(compute: Any, lease: Any, *, harness: str, workd
 #: were complete and were recorded ``ok=False`` / ``candidate=null``.
 LOST_WORKER_RELEASE_RETRIES = 1
 
-#: Bounded replacements for a layer session whose worker lease died mid-session.
-SESSION_WORKER_LOST_RETRIES = 2
+#: Maximum session replacements allowed within any sliding :data:`SESSION_RECOVERY_WINDOW_S` window.
+SESSION_RECOVERY_WINDOW_LIMIT = 2
+#: Length of the sliding window (seconds) bounding burst session replacements.
+SESSION_RECOVERY_WINDOW_S = 3600.0
+#: Total cap on session replacements over a single long-running layer session.
+SESSION_RECOVERY_MAX_TOTAL = 20
+#: Maximum retries allowed for a single uncommitted activation before failing closed.
+SESSION_ACTIVATION_MAX_RETRIES = 2
+#: Backwards-compatible alias for :data:`SESSION_RECOVERY_WINDOW_LIMIT`.
+SESSION_WORKER_LOST_RETRIES = SESSION_RECOVERY_WINDOW_LIMIT
 
 #: The stage a lost worker was found in, set on the exception (see
 #: :func:`_mark_worker_lost`). ``"staging"`` and opted-in ``"session"`` are retried.
@@ -1253,7 +1262,8 @@ class _ReadyOnce:
 
 
 def _note_worker_not_replaced(compute: Any, error: BaseException, *,
-                              because: BaseException | None = None) -> None:
+                              because: BaseException | None = None,
+                              extra_data: Mapping[str, Any] | None = None) -> None:
     """Say why a lost worker was *not* replaced, where the replacements are counted.
 
     A refusal that is not written down is indistinguishable from the defect it
@@ -1264,22 +1274,32 @@ def _note_worker_not_replaced(compute: Any, error: BaseException, *,
     if ledger is None:
         return
     from multivac_rsi.budget import LedgerKind
-    failed = getattr(error, "rsi_worker_lost_lease", None)
+    detail = getattr(error, "infrastructure_failure", None)
+    failed = getattr(error, "rsi_worker_lost_lease", None) or (
+        detail.get("lease_id") if isinstance(detail, Mapping) else None
+    )
     lost_stage = worker_lost(error)
-    where = "during the layer session" if lost_stage == "session" else "before the session was staged"
+    where = "during the layer session" if lost_stage == "session" or failure_stage(error) == "session" else "before the session was staged"
     why = ("the task setup bound this lease and the caller gave no re-binding"
            if because is None else "the caller refused or could not prepare a fresh lease: "
            + (str(because)[:300] or type(because).__name__))
-    ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
+    data: dict[str, Any] = {
+        "operation": "lost_worker_not_replaced", "failed_lease": failed,
+        "stage": lost_stage or failure_stage(error), "error_type": type(error).__name__,
+        "unprepared_type": None if because is None else type(because).__name__,
+        "unprepared_reason": None if because is None else str(because)[:300],
+    }
+    if extra_data:
+        for key, value in extra_data.items():
+            if key not in data:
+                data[key] = value
+    ledger.record(LedgerKind.NOTE, ref=str(failed or ""), charged=False,
                   note=f"worker lost {where} and not replaced: " + why,
-                  data={"operation": "lost_worker_not_replaced", "failed_lease": failed,
-                        "stage": lost_stage, "error_type": type(error).__name__,
-                        "unprepared_type": None if because is None else type(because).__name__,
-                        "unprepared_reason": None if because is None else str(because)[:300]})
+                  data=data)
 
 
 def _note_lost_worker(compute: Any, error: BaseException, *, attempt: int, attempts: int,
-                      role: Any) -> None:
+                      role: Any, extra_data: Mapping[str, Any] | None = None) -> None:
     """Say in the ledger that this run quietly used more than one worker.
 
     Where leases are counted, in the shape ``request_ready`` uses for the
@@ -1290,16 +1310,26 @@ def _note_lost_worker(compute: Any, error: BaseException, *, attempt: int, attem
     if ledger is None:
         return
     from multivac_rsi.budget import LedgerKind
-    failed = getattr(error, "rsi_worker_lost_lease", None)
+    detail = getattr(error, "infrastructure_failure", None)
+    failed = getattr(error, "rsi_worker_lost_lease", None) or (
+        detail.get("lease_id") if isinstance(detail, Mapping) else None
+    )
     lost_stage = worker_lost(error)
     where = "during the layer session" if lost_stage == "session" else "before the session was staged"
-    ledger.record(LedgerKind.NOTE, ref=failed, charged=False,
+    data: dict[str, Any] = {
+        "operation": "lost_worker_release_retry", "failed_lease": failed,
+        "attempt": attempt, "attempts": attempts,
+        "stage": lost_stage,
+        "role": getattr(Role(role), "value", str(role)),
+        "error_type": type(error).__name__,
+    }
+    if extra_data:
+        for key, value in extra_data.items():
+            if key not in data:
+                data[key] = value
+    ledger.record(LedgerKind.NOTE, ref=str(failed or ""), charged=False,
                   note=f"worker lost {where}; requesting a fresh lease",
-                  data={"operation": "lost_worker_release_retry", "failed_lease": failed,
-                        "attempt": attempt, "attempts": attempts,
-                        "stage": lost_stage,
-                        "role": getattr(Role(role), "value", str(role)),
-                        "error_type": type(error).__name__})
+                  data=data)
 
 
 def _resolve_evidence_dir(options: Mapping[str, Any]) -> Path | None:
@@ -1323,14 +1353,25 @@ def _reset_detached_session_record(evid: Path | None, attempt: int) -> None:
         path.unlink()
         return
     archived = Path(evid) / f"detached_session.attempt-{attempt}.json"
-    if archived.exists() or archived.is_symlink():
-        path.unlink()
-        return
+    suffix = 1
+    while archived.exists() or archived.is_symlink():
+        archived = Path(evid) / f"detached_session.attempt-{attempt}-{suffix}.json"
+        suffix += 1
     os.replace(path, archived)
 
 
-def _apply_session_replacement_patch(run_options: dict[str, Any], patch: Mapping[str, Any] | None) -> None:
-    """Apply a host-validated session recovery patch onto a copy of worker options."""
+def _apply_session_replacement_patch(
+    run_options: dict[str, Any],
+    patch: Mapping[str, Any] | None,
+    *,
+    write_start: bool = True,
+) -> tuple[Path, str] | None:
+    """Validate and apply a host-validated session recovery patch onto worker options.
+
+    When ``write_start`` is False, validates ``stage_dir``/``.rsi``/``start.json``
+    symlink invariants and returns ``(start_path, payload_text)`` without writing
+    so the caller can commit ``start.json`` atomically after ``prepare_active_retry``.
+    """
     if not isinstance(patch, Mapping):
         raise ValueError("session replacement hook must return a patch mapping")
     if "timeout_s" in patch and patch["timeout_s"] is not None:
@@ -1376,8 +1417,12 @@ def _apply_session_replacement_patch(run_options: dict[str, Any], patch: Mapping
                 "opening_sent": bool(runtime.get("opening_sent", False)),
                 "native_session_restore": runtime.get("native_session_restore"),
             }
-            from multivac_rsi.loop_patch import atomic_write
-            atomic_write(start_path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            payload_text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+            if write_start:
+                from multivac_rsi.loop_patch import atomic_write
+                atomic_write(start_path, payload_text)
+            return (start_path, payload_text)
+    return None
 
 
 def _session_loss_eligible(error: BaseException, on_session_replacing: Any) -> bool:
@@ -1402,6 +1447,43 @@ def _session_loss_eligible(error: BaseException, on_session_replacing: Any) -> b
     return detail.get("lease_state") == LeaseState.FAILED.value
 
 
+def _validate_nonneg_int(name: str, value: Any) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+    return value
+
+
+def _validate_pos_float(name: str, value: Any) -> float:
+    if type(value) not in (int, float) or not math.isfinite(float(value)) or float(value) <= 0.0:
+        raise ValueError(f"{name} must be a positive finite number")
+    return float(value)
+
+
+def _stamp_recovery_metrics(
+    error: BaseException,
+    metrics: Mapping[str, Any],
+    *,
+    exhausted_reason: str | None = None,
+    activation_key: str | None = None,
+) -> None:
+    """Attach scheduler-agnostic recovery budget metrics to ``error.infrastructure_failure``."""
+    existing = getattr(error, "infrastructure_failure", None)
+    if not isinstance(existing, Mapping):
+        return
+    updated = dict(existing)
+    for key in ("replacements_in_window", "window_s", "total_replacements", "max_total_replacements"):
+        if key in metrics:
+            updated[key] = metrics[key]
+    if exhausted_reason is not None:
+        updated["exhausted_reason"] = exhausted_reason
+    if activation_key is not None:
+        updated["activation_key"] = activation_key
+    try:
+        setattr(error, "infrastructure_failure", updated)
+    except (AttributeError, TypeError):
+        pass
+
+
 def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
     """Run one worker session; an exception leaving it names its stage.
 
@@ -1411,19 +1493,101 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
 
     A worker lost between the task setup and the session is retried on a fresh
     lease at most :data:`LOST_WORKER_RELEASE_RETRIES` times. An opted-in layer
-    session whose worker lease fails mid-session is retried on a fresh lease at
-    most :data:`SESSION_WORKER_LOST_RETRIES` times when ``on_session_replacing``
-    validates recovery invariants fail-closed.
+    session whose worker lease fails mid-session is retried on a fresh lease
+    under a sliding-window eviction budget (:data:`SESSION_RECOVERY_WINDOW_LIMIT`
+    per :data:`SESSION_RECOVERY_WINDOW_S`, total cap :data:`SESSION_RECOVERY_MAX_TOTAL`,
+    and per-activation cap :data:`SESSION_ACTIVATION_MAX_RETRIES`) when
+    ``on_session_replacing`` validates recovery invariants fail-closed.
     """
     run_options = dict(options)
     ready = _ReadyOnce(run_options.pop("on_ready", None), run_options.pop("on_reacquired", None),
                        run_options.pop("on_replacing", None))
     on_session_replacing = run_options.pop("on_session_replacing", None)
+    if on_session_replacing is not None and not callable(on_session_replacing):
+        raise ValueError("on_session_replacing must be callable")
+    on_recovery_exhausted = run_options.pop("on_recovery_exhausted", None)
+    if on_recovery_exhausted is not None and not callable(on_recovery_exhausted):
+        raise ValueError("on_recovery_exhausted must be callable")
+    recovery_clock = run_options.pop("recovery_clock", None)
+    if recovery_clock is not None and not callable(recovery_clock):
+        raise ValueError("recovery_clock must be callable")
+    window_limit = _validate_nonneg_int(
+        "session_recovery_window_limit",
+        run_options.pop("session_recovery_window_limit", SESSION_RECOVERY_WINDOW_LIMIT),
+    )
+    window_s = _validate_pos_float(
+        "session_recovery_window_s",
+        run_options.pop("session_recovery_window_s", SESSION_RECOVERY_WINDOW_S),
+    )
+    max_total = _validate_nonneg_int(
+        "session_recovery_max_total",
+        run_options.pop("session_recovery_max_total", SESSION_RECOVERY_MAX_TOTAL),
+    )
+    activation_max_retries = _validate_nonneg_int(
+        "session_activation_max_retries",
+        run_options.pop("session_activation_max_retries", SESSION_ACTIVATION_MAX_RETRIES),
+    )
     finalize = run_options.pop("finalize_context", None)
+    clock_fn = recovery_clock if recovery_clock is not None else time.monotonic
     staging_attempts = 1 + LOST_WORKER_RELEASE_RETRIES
-    session_attempts = 1 + SESSION_WORKER_LOST_RETRIES
+    session_attempts = 1 + max_total
     staging_recoveries = 0
-    session_recoveries = 0
+    session_recovery_timestamps: list[float] = []
+    activation_retries: dict[str, int] = {}
+
+    def _window_snapshot(now_ts: float) -> tuple[list[float], dict[str, Any]]:
+        in_window = [ts for ts in session_recovery_timestamps if (now_ts - ts) < window_s]
+        total_so_far = len(session_recovery_timestamps)
+        return in_window, {
+            "replacements_in_window": len(in_window),
+            "window_limit": window_limit,
+            "window_s": window_s,
+            "total_replacements": total_so_far,
+            "max_total_replacements": max_total,
+        }
+
+    def _handle_exhausted(
+        error: BaseException,
+        reason: str,
+        *,
+        metrics: Mapping[str, Any],
+        evid: Path | None,
+        unprepared: BaseException | None = None,
+        note_because: BaseException | None = None,
+        activation_key: str | None = None,
+    ) -> ExecResult:
+        from multivac_rsi.controller_stop import stop_requested
+        _stamp_recovery_metrics(error, metrics, exhausted_reason=reason, activation_key=activation_key)
+        extra: dict[str, Any] = {**metrics, "exhausted_reason": reason}
+        if activation_key is not None:
+            extra["activation_key"] = activation_key
+        _note_worker_not_replaced(
+            compute, error,
+            because=unprepared if unprepared is not None else note_because,
+            extra_data=extra,
+        )
+        if on_recovery_exhausted is not None and not stop_requested():
+            exhaust_info = {
+                "reason": reason,
+                "error": error,
+                "unprepared": unprepared,
+                "activation_key": activation_key,
+                **metrics,
+                "evidence_dir": evid,
+            }
+            try:
+                outcome = on_recovery_exhausted(compute, exhaust_info)
+                if outcome is not None and not isinstance(outcome, ExecResult):
+                    raise TypeError("on_recovery_exhausted must return ExecResult or None")
+            except Exception as cb_err:
+                _note_worker_not_replaced(compute, error, because=cb_err, extra_data=extra)
+                raise error from cb_err
+            if isinstance(outcome, ExecResult):
+                return outcome
+        if unprepared is not None:
+            raise error from unprepared
+        raise error
+
     while True:
         stage = _Stage()
         try:
@@ -1453,34 +1617,114 @@ def run_agent_cpu_worker(compute: Any, **options: Any) -> ExecResult:
                 _note_lost_worker(compute, error, attempt=staging_recoveries, attempts=staging_attempts,
                                   role=run_options.get("lease_role", Role.WORKER))
                 continue
+            evid = _resolve_evidence_dir(run_options)
             if _session_loss_eligible(error, on_session_replacing):
-                if session_recoveries >= SESSION_WORKER_LOST_RETRIES:
-                    raise
+                now_ts = float(clock_fn())
+                in_window, current_metrics = _window_snapshot(now_ts)
+                total_so_far = current_metrics["total_replacements"]
+                if total_so_far >= max_total:
+                    return _handle_exhausted(
+                        error, "total_budget_exhausted",
+                        metrics=current_metrics, evid=evid,
+                        note_because=ValueError(f"session recovery total budget exhausted ({total_so_far}/{max_total})"),
+                    )
+                if len(in_window) >= window_limit:
+                    return _handle_exhausted(
+                        error, "window_budget_exhausted",
+                        metrics=current_metrics, evid=evid,
+                        note_because=ValueError(
+                            f"session recovery window budget exhausted ({len(in_window)}/{window_limit} within {window_s:g}s)"
+                        ),
+                    )
                 if not ready.replaceable:
-                    _note_worker_not_replaced(compute, error)
-                    raise
-                evid = _resolve_evidence_dir(run_options)
+                    return _handle_exhausted(
+                        error, "not_replaceable",
+                        metrics=current_metrics, evid=evid,
+                    )
+                next_metrics = {
+                    **current_metrics,
+                    "replacements_in_window": len(in_window) + 1,
+                    "total_replacements": total_so_far + 1,
+                }
                 info = {
-                    "attempt": session_recoveries + 1,
-                    "max_attempts": SESSION_WORKER_LOST_RETRIES,
+                    "attempt": total_so_far + 1,
+                    "max_attempts": max_total,
                     "error": error,
                     "evidence_dir": evid,
                     "stage_dir": run_options.get("stage_dir"),
                     "harness": run_options.get("harness"),
                     "session_id": run_options.get("session_id"),
                     "env": dict(run_options.get("env") or {}),
+                    "recovery_budget": dict(next_metrics),
+                    "activation_retries": dict(activation_retries),
+                    "activation_max_retries": activation_max_retries,
                 }
+                act_key: str | None = None
+                exhaust_reason_override: str | None = None
                 try:
                     patch = on_session_replacing(compute, info)
-                    _apply_session_replacement_patch(run_options, patch)
+                    if not isinstance(patch, Mapping):
+                        raise ValueError("session replacement hook must return a patch mapping")
+                    patch_copy = dict(patch)
+                    raw_act_key = patch_copy.pop("activation_key", None)
+                    prepare_cb = patch_copy.pop("prepare_active_retry", None)
+                    if raw_act_key is not None:
+                        if not isinstance(raw_act_key, str) or not raw_act_key.strip():
+                            raise ValueError("activation_key must be a non-empty string when provided")
+                        act_key = raw_act_key.strip()
+                        if activation_retries.get(act_key, 0) >= activation_max_retries:
+                            exhaust_reason_override = "activation_retry_exhausted"
+                            raise ValueError(
+                                f"per-activation retry cap ({activation_max_retries}) exhausted for {act_key}"
+                            )
+                    if prepare_cb is not None and not callable(prepare_cb):
+                        raise ValueError("prepare_active_retry must be callable")
+                    candidate_options = dict(run_options)
+                    pending_start = _apply_session_replacement_patch(candidate_options, patch_copy, write_start=False)
+                    if prepare_cb is not None:
+                        prepare_cb()
+                    if pending_start is not None:
+                        from multivac_rsi.loop_patch import atomic_write
+                        atomic_write(pending_start[0], pending_start[1])
+                    run_options = candidate_options
                 except Exception as unprepared:
-                    _note_worker_not_replaced(compute, error, because=unprepared)
-                    raise error from unprepared
-                session_recoveries += 1
+                    reason = (
+                        exhaust_reason_override
+                        or getattr(unprepared, "recovery_reason", None)
+                        or "non_recoverable"
+                    )
+                    err_act_key = getattr(unprepared, "activation_key", None) or act_key
+                    return _handle_exhausted(
+                        error, str(reason),
+                        metrics=current_metrics, evid=evid,
+                        unprepared=unprepared, activation_key=err_act_key,
+                    )
+                session_recovery_timestamps.append(now_ts)
+                session_recoveries = len(session_recovery_timestamps)
+                extra_retry: dict[str, Any] = dict(next_metrics)
+                if act_key is not None:
+                    activation_retries[act_key] = activation_retries.get(act_key, 0) + 1
+                    extra_retry["activation_key"] = act_key
+                    extra_retry["activation_retry"] = activation_retries[act_key]
                 _reset_detached_session_record(evid, session_recoveries)
                 _note_lost_worker(compute, error, attempt=session_recoveries, attempts=session_attempts,
-                                  role=run_options.get("lease_role", Role.WORKER))
+                                  role=run_options.get("lease_role", Role.WORKER), extra_data=extra_retry)
                 continue
+            detail = getattr(error, "infrastructure_failure", None)
+            from multivac_rsi.controller_stop import stop_requested
+            if (
+                on_recovery_exhausted is not None
+                and not stop_requested()
+                and failure_stage(error) == "session"
+                and isinstance(detail, Mapping)
+                and detail.get("kind") in (WORKER_LEASE_LOST, SESSION_LEASE_EXPIRED)
+            ):
+                now_ts = float(clock_fn())
+                _, current_metrics = _window_snapshot(now_ts)
+                return _handle_exhausted(
+                    error, "non_recoverable",
+                    metrics=current_metrics, evid=evid,
+                )
             raise
 
 

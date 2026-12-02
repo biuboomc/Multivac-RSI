@@ -799,3 +799,275 @@ def test_run_from_config_non_layer_default_disabled_and_env_override(tmp_path, m
     with pytest.raises(ValueError, match=ZOMBIE_TIMEOUT_ENV):
         run_from_config(RunConfig.load(path3))
     assert len(holder3["backend"].provisioned) == 0
+
+
+# ---------------------------------------------------------------------------
+# Batch 58 Track 58-A: poll #1 silence_s==0.0, zombie sliding-window & callbacks
+# ---------------------------------------------------------------------------
+
+
+def test_detached_session_poll_1_silence_is_strictly_zero_under_real_monotonic(tmp_path):
+    import time as _time
+
+    compute = _ZombieCompute(observe_script=[BackendObservationError("cut"), "completed"])
+    seen_silence: list[float] = []
+    res = run_detached_session(
+        compute,
+        "lease-mono",
+        ["runner"],
+        timeout_s=600,
+        env=None,
+        session_id="mono-1",
+        evidence_dir=tmp_path / "mono",
+        poll_s=0.001,
+        sleep=lambda _s: None,
+        clock=_time.monotonic,
+        unresponsive_timeout_s=100.0,
+        is_worker_live=lambda s: (seen_silence.append(s) or True),
+    )
+    assert res.exit_code == 0
+    assert seen_silence == [0.0]
+
+
+def test_zombie_unit_sliding_window_and_spaced_recovery(tmp_path, monkeypatch):
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    # 1. Two zombie replacements within 3600s succeed; 3rd fails with window_budget_exhausted.
+    backend = _DetachedRetainedLayerBackend(
+        tmp_path / "zwin",
+        observe_fn=lambda _b, _h, _eh: (_ for _ in ()).throw(BackendObservationError("ssh dead")),
+    )
+    host = Host.create(make_task(strict=False), backend, tmp_path / "zwin_run")
+    host.gateway.lease_retry_backoff_s = 0
+    try:
+        compute = host.host_compute()
+        poll_clock = Clock()
+        rec_clock = Clock()
+        monkeypatch.setattr(type(compute), "state", lambda self, lid: LeaseState.RUNNING)
+        from multivac_rsi import detached_session as _ds
+        orig_detached = _ds.run_detached_session
+        monkeypatch.setattr(
+            "multivac_rsi.detached_session.run_detached_session",
+            lambda *a, **kw: orig_detached(*a, **{**kw, "sleep": poll_clock.sleep, "clock": poll_clock, "poll_s": 10}),
+        )
+
+        with pytest.raises(UnitUnresponsiveError) as exc_info:
+            run_agent_cpu_worker(
+                compute,
+                harness="dsh",
+                prompt="task",
+                timeout_s=3600,
+                image=TEST_RUNNER_IMAGE,
+                stage_dir=_staged(tmp_path / "zwin"),
+                evidence_dir=tmp_path / "zwin_evid",
+                on_ready=lambda c, l: None,
+                on_reacquired=lambda c, l: None,
+                on_session_replacing=lambda _c, _i: (rec_clock.sleep(100.0) or {"stage_metadata_only": True}),
+                recovery_clock=rec_clock,
+                unresponsive_timeout_s=100.0,
+                is_worker_live=lambda _s: False,
+            )
+        assert len(backend.provisioned) == 3
+        detail = exc_info.value.infrastructure_failure
+        assert detail["exhausted_reason"] == "window_budget_exhausted"
+        assert detail["replacements_in_window"] == 2
+        assert detail["total_replacements"] == 2
+    finally:
+        host.close()
+
+    # 2. Spaced > 3600s allows 3+ zombie replacements across windows.
+    sub2 = tmp_path / "zspaced"
+    sub2.mkdir()
+    backend2 = _DetachedRetainedLayerBackend(sub2)
+    host2 = Host.create(make_task(strict=False), backend2, sub2 / "run")
+    host2.gateway.lease_retry_backoff_s = 0
+    try:
+        compute2 = host2.host_compute()
+        poll_clock2 = Clock()
+        rec_clock2 = Clock()
+
+        def observe_spaced(b, handle, exec_handle):
+            if len(b.provisioned) <= 3:
+                raise BackendObservationError("ssh dead")
+            return ExecutionObservation(
+                exec_handle,
+                "completed",
+                ExecResult(0, json.dumps({"ok": True, "stop": "lower_finished"}) + "\n", "", 0.1, False),
+            )
+
+        backend2.observe_fn = observe_spaced
+        orig_state2 = type(compute2).state
+        monkeypatch.setattr(
+            type(compute2),
+            "state",
+            lambda self, lid: LeaseState.RUNNING if len(backend2.provisioned) <= 3 else orig_state2(self, lid),
+        )
+        from multivac_rsi import detached_session as _ds
+        orig_detached2 = _ds.run_detached_session
+        monkeypatch.setattr(
+            "multivac_rsi.detached_session.run_detached_session",
+            lambda *a, **kw: orig_detached2(*a, **{**kw, "sleep": poll_clock2.sleep, "clock": poll_clock2, "poll_s": 10}),
+        )
+
+        def on_rep2(_c, _i):
+            rec_clock2.sleep(3601.0)
+            return {"stage_metadata_only": True}
+
+        res2 = run_agent_cpu_worker(
+            compute2,
+            harness="dsh",
+            prompt="task",
+            timeout_s=3600,
+            image=TEST_RUNNER_IMAGE,
+            stage_dir=_staged(sub2),
+            evidence_dir=sub2 / "evid",
+            on_ready=lambda c, l: None,
+            on_reacquired=lambda c, l: None,
+            on_session_replacing=on_rep2,
+            recovery_clock=rec_clock2,
+            unresponsive_timeout_s=100.0,
+            is_worker_live=lambda _s: False,
+        )
+        assert res2.exit_code == 0
+        assert len(backend2.provisioned) == 4
+    finally:
+        host2.close()
+
+
+def test_zombie_unit_active_uncommitted_and_on_recovery_exhausted(tmp_path, monkeypatch):
+    from multivac_rsi import detached_session as _ds
+    orig_detached = _ds.run_detached_session
+    for name in ("ensure_workspace_git_for_codex_sandbox", "ensure_workspace_agents_for_codex_sandbox", "_pull_worker_live_env"):
+        monkeypatch.setattr("multivac_rsi.agent_cpu." + name, lambda *a, **k: None)
+
+    # 1. active_uncommitted per-activation cap <= 2 on zombie UnitUnresponsiveError + on_recovery_exhausted.
+    sub1 = tmp_path / "zact"
+    sub1.mkdir()
+    backend1 = _DetachedRetainedLayerBackend(
+        sub1,
+        observe_fn=lambda _b, _h, _eh: (_ for _ in ()).throw(BackendObservationError("ssh dead")),
+    )
+    host1 = Host.create(make_task(strict=False), backend1, sub1 / "run")
+    host1.gateway.lease_retry_backoff_s = 0
+    try:
+        compute1 = host1.host_compute()
+        poll_clock1 = Clock()
+        rec_clock1 = Clock()
+        prep_calls = {"n": 0}
+        seen_exhaust: list[dict] = []
+        monkeypatch.setattr(type(compute1), "state", lambda self, lid: LeaseState.RUNNING)
+        monkeypatch.setattr(
+            "multivac_rsi.detached_session.run_detached_session",
+            lambda *a, **kw: orig_detached(*a, **{**kw, "sleep": poll_clock1.sleep, "clock": poll_clock1, "poll_s": 10}),
+        )
+
+        def on_replacing1(_c, _i):
+            rec_clock1.sleep(3601.0)
+            return {
+                "activation_key": "a002:1",
+                "prepare_active_retry": lambda: prep_calls.__setitem__("n", prep_calls["n"] + 1),
+                "stage_metadata_only": True,
+            }
+
+        synthetic = ExecResult(0, json.dumps({"ok": True, "stop": "degrade_continue"}) + "\n", "", 0.1)
+        res1 = run_agent_cpu_worker(
+            compute1,
+            harness="dsh",
+            prompt="task",
+            timeout_s=3600,
+            image=TEST_RUNNER_IMAGE,
+            stage_dir=_staged(sub1),
+            evidence_dir=sub1 / "evid",
+            on_ready=lambda c, l: None,
+            on_reacquired=lambda c, l: None,
+            on_session_replacing=on_replacing1,
+            on_recovery_exhausted=lambda _c, info: (seen_exhaust.append(info) or synthetic),
+            recovery_clock=rec_clock1,
+            unresponsive_timeout_s=100.0,
+            is_worker_live=lambda _s: False,
+        )
+        assert res1 is synthetic
+        assert prep_calls["n"] == 2
+        assert len(backend1.provisioned) == 3
+        assert len(seen_exhaust) == 1
+        assert seen_exhaust[0]["reason"] == "activation_retry_exhausted"
+        assert seen_exhaust[0]["activation_key"] == "a002:1"
+        assert isinstance(seen_exhaust[0]["error"], UnitUnresponsiveError)
+    finally:
+        host1.close()
+
+    # 2. TIMEOUT/KILLED/REJECTED zombie NEVER replaces (provisioned==1) AND invokes on_recovery_exhausted(non_recoverable); stop_requested() never invokes it.
+    for state_case in (LeaseState.TIMEOUT, LeaseState.KILLED, LeaseState.REJECTED, "stop"):
+        sub2 = tmp_path / f"z_{state_case}"
+        sub2.mkdir()
+        backend2 = _DetachedRetainedLayerBackend(
+            sub2,
+            observe_fn=lambda _b, _h, _eh: (_ for _ in ()).throw(BackendObservationError("ssh dead")),
+        )
+        host2 = Host.create(make_task(strict=False), backend2, sub2 / "run")
+        host2.gateway.lease_retry_backoff_s = 0
+        _STOP.clear()
+        try:
+            compute2 = host2.host_compute()
+            poll_clock2 = Clock()
+            seen_exhaust2: list[dict] = []
+            if state_case == "stop":
+                monkeypatch.setattr(type(compute2), "state", lambda self, lid: LeaseState.RUNNING)
+            else:
+                monkeypatch.setattr(type(compute2), "state", lambda self, lid: state_case)
+            monkeypatch.setattr(
+                "multivac_rsi.detached_session.run_detached_session",
+                lambda *a, _clk=poll_clock2, **kw: orig_detached(*a, **{**kw, "sleep": _clk.sleep, "clock": _clk, "poll_s": 10}),
+            )
+
+            # When stop_requested() is set before zombie threshold, detached_session suppresses UnitUnresponsiveError and goes unreachable.
+            # Set _STOP inside _mark_session_lease_ended only when testing post-UnitUnresponsiveError stop guard:
+            if state_case == "stop":
+                orig_mark = agent_cpu._mark_session_lease_ended
+                def mark_and_stop(err, comp, lid):
+                    orig_mark(err, comp, lid)
+                    _STOP.set()
+                monkeypatch.setattr(agent_cpu, "_mark_session_lease_ended", mark_and_stop)
+                live_cb = lambda _s: False
+                with pytest.raises(UnitUnresponsiveError):
+                    run_agent_cpu_worker(
+                        compute2,
+                        harness="dsh",
+                        prompt="task",
+                        timeout_s=3600,
+                        image=TEST_RUNNER_IMAGE,
+                        stage_dir=_staged(sub2),
+                        evidence_dir=sub2 / "evid",
+                        on_ready=lambda c, l: None,
+                        on_reacquired=lambda c, l: None,
+                        on_session_replacing=lambda _c, _i: {},
+                        on_recovery_exhausted=lambda _c, info: (seen_exhaust2.append(info) or None),
+                        unresponsive_timeout_s=100.0,
+                        is_worker_live=live_cb,
+                    )
+                assert seen_exhaust2 == []
+            else:
+                syn = ExecResult(0, json.dumps({"ok": True, "stop": "graceful_finish"}) + "\n", "", 0.1)
+                res = run_agent_cpu_worker(
+                    compute2,
+                    harness="dsh",
+                    prompt="task",
+                    timeout_s=3600,
+                    image=TEST_RUNNER_IMAGE,
+                    stage_dir=_staged(sub2),
+                    evidence_dir=sub2 / "evid",
+                    on_ready=lambda c, l: None,
+                    on_reacquired=lambda c, l: None,
+                    on_session_replacing=lambda _c, _i: {},
+                    on_recovery_exhausted=lambda _c, info: (seen_exhaust2.append(info) or syn),
+                    unresponsive_timeout_s=100.0,
+                    is_worker_live=lambda _s: False,
+                )
+                assert res is syn
+                assert len(seen_exhaust2) == 1
+                assert seen_exhaust2[0]["reason"] == "non_recoverable"
+            assert len(backend2.provisioned) == 1
+        finally:
+            _STOP.clear()
+            host2.close()
