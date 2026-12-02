@@ -529,6 +529,9 @@ def test_every_mu_bench_eval_driver_transport_admits_response_format():
             continue
         transport = ev_opts["driver_transport"]
         options = transport["options"]
+        assert options.get("max_output_tokens") == 65536, path.name
+        assert options.get("fill_output_tokens") == 65536, path.name
+        assert options.get("accept_output_alias") is True, path.name
         assert options.get("admit_response_format") is True, path.name
         td = ev_opts["text_driver"]
         driver = AgentDriverSpec(
@@ -547,6 +550,27 @@ def test_every_mu_bench_eval_driver_transport_admits_response_format():
             "response_format": {"type": "json_object"},
         }).encode("utf-8")
         assert bound.bound_request("/chat/completions", payload) > len(payload), path.name
+
+        # Upstream mu-Bench grader payload omitting max_tokens gets fill_output_tokens=65536.
+        no_limit_payload = json.dumps({
+            "model": td["model"],
+            "messages": [{"role": "user", "content": "grade this"}],
+            "response_format": {"type": "json_object"},
+        }).encode("utf-8")
+        prepared_no_limit = bound.prepare_request("/chat/completions", no_limit_payload)
+        assert json.loads(prepared_no_limit)["max_tokens"] == 65536, path.name
+        assert bound.bound_request("/chat/completions", prepared_no_limit) >= 65536, path.name
+
+        # Alias payload using max_completion_tokens is accepted and renamed to max_tokens.
+        alias_payload = json.dumps({
+            "model": td["model"],
+            "messages": [{"role": "user", "content": "grade this"}],
+            "max_completion_tokens": 256,
+            "response_format": {"type": "json_object"},
+        }).encode("utf-8")
+        prepared_alias = bound.prepare_request("/chat/completions", alias_payload)
+        assert json.loads(prepared_alias).get("max_tokens") == 256, path.name
+        assert bound.bound_request("/chat/completions", prepared_alias) > len(alias_payload), path.name
         checked.append(path.name)
     assert set(checked) == {
         "mu_bench_minicpmo45_base.json",

@@ -2483,3 +2483,197 @@ def test_cover_refusal_truncation_keeps_tail_exception_and_scrubs_across_cut(run
         assert token[:n] not in secret_answer["cover_refusal"]
         assert token[-n:] not in secret_answer["cover_refusal"]
     assert "redacted:gateway_key>" not in secret_answer["cover_refusal"] or "<redacted:gateway_key>" in secret_answer["cover_refusal"]
+
+
+def test_bridge_loads_process_boundary_fallback_when_pythonpath_wiped(
+        runner_module, bridge, tmp_path):
+    """mubench/config.py:58 overwrites PYTHONPATH, dropping src/ from sys.path.
+
+    candidate_bridge must fall back to MULTIVAC_PROCESS_BOUNDARY_MODULE from
+    tool_protocol_env(), still confine the sidecar via Landlock, write
+    cover_measured.json, and scrub MULTIVAC_PROCESS_BOUNDARY_MODULE from the
+    sidecar environment.
+    """
+    import subprocess
+
+    harness = {
+        "require_cover": True,
+        "module": tmp_path / "m.py",
+        "sidecar": SIDECAR,
+        "sandbox": tmp_path / "s",
+        "errors": tmp_path / "e.jsonl",
+        "deny_listing": True,
+        "cover_probes": [],
+        "cover_record": tmp_path / "c.json",
+        "denied_roots": [str(denied_tree(tmp_path))],
+    }
+    tool_env = runner_module.tool_protocol_env(harness)
+    boundary_path = tool_env.get(bridge.PROCESS_BOUNDARY_ENV)
+    assert boundary_path and Path(boundary_path).is_absolute() and Path(boundary_path).is_file()
+
+    isolated_code = tmp_path / "isolated_code"
+    isolated_code.mkdir()
+    shutil.copyfile(PACKAGE / "adapters/candidate_bridge.py", isolated_code / "candidate_bridge.py")
+    sidecar_copy = isolated_code / "candidate_sidecar.py"
+    shutil.copyfile(SIDECAR, sidecar_copy)
+
+    cand_dir = tmp_path / "cand"
+    cand_dir.mkdir()
+    default_mod = cand_dir / "tool_protocol.py"
+    shutil.copyfile(DEFAULT, default_mod)
+    env_probe_mod = cand_dir / "env_probe.py"
+    env_probe_mod.write_text(GOES_FOR_ITS_OWN_ENVIRONMENT, encoding="utf-8")
+
+    denied = denied_tree(tmp_path)
+    probe_file = denied / "case.json"
+    probe_file.write_text('{"case_id": "c1"}', encoding="utf-8")
+    cover_record = tmp_path / "cover_measured.json"
+
+    script = textwrap.dedent(f"""
+        import json
+        from pathlib import Path
+        try:
+            import multivac_rsi  # noqa: F401
+        except ModuleNotFoundError:
+            pass
+        else:
+            raise AssertionError("multivac_rsi must not be importable when PYTHONPATH is wiped")
+
+        import candidate_bridge
+
+        # cover_argv must resolve process_boundary via MULTIVAC_PROCESS_BOUNDARY_MODULE.
+        argv = candidate_bridge.cover_argv([{str(tmp_path / "sb1")!r}])
+        assert len(argv) >= 5 and Path(argv[3]).resolve() == Path({boundary_path!r}).resolve(), argv
+
+        probe = candidate_bridge.cover_probe()
+        assert probe["mechanism"] == "landlock", probe
+        assert "ModuleNotFoundError" not in (probe.get("refusal") or ""), probe
+        if not probe["ok"]:
+            assert probe["available"] is False and probe["returncode"] == 126, probe
+            assert "landlock is unavailable" in probe["refusal"], probe
+        require_cover = bool(probe["ok"])
+
+        handle = candidate_bridge.load(
+            {str(default_mod)!r},
+            sandbox={str(tmp_path / "sb1")!r},
+            sidecar={str(sidecar_copy)!r},
+            denied_roots=[{str(denied)!r}],
+            cover_probes=[["up", {str(denied)!r}, {str(probe_file)!r}]],
+            require_cover=require_cover,
+        )
+        try:
+            assert handle.covered is require_cover
+            assert isinstance(handle.instructions("prompt", []), str)
+            events, state = handle.parse("plain text", None)
+            assert events == [] and isinstance(state, dict) and "buffer" in state, state
+            assert handle.format_result("c1", {{"ok": True}}, False) == {{"result": {{"ok": True}}}}
+        finally:
+            handle.close()
+
+        rec = json.loads(Path({str(cover_record)!r}).read_text(encoding="utf-8"))
+        assert rec["covered"] is require_cover, rec
+        if require_cover:
+            assert rec["reachable"] == [] and rec["unmeasured"] == [], rec
+
+        env_handle = candidate_bridge.load(
+            {str(env_probe_mod)!r},
+            sandbox={str(tmp_path / "sb2")!r},
+            sidecar={str(sidecar_copy)!r},
+            gate=False,
+            denied_roots=[{str(denied)!r}],
+            cover_probes=[["up", {str(denied)!r}, {str(probe_file)!r}]],
+            require_cover=require_cover,
+        )
+        try:
+            names = env_handle.instructions("p", []).split()
+            assert candidate_bridge.PROCESS_BOUNDARY_ENV not in names, names
+            assert names == ["HOME", "LC_ALL", "PATH", "PYTHONDONTWRITEBYTECODE"], names
+        finally:
+            env_handle.close()
+    """)
+
+    clean_env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "LC_ALL": "C.UTF-8",
+        "PYTHONPATH": str(isolated_code),
+        bridge.PROCESS_BOUNDARY_ENV: boundary_path,
+        "MULTIVAC_TOOL_PROTOCOL_COVER_RECORD": str(cover_record),
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(tmp_path),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, f"stdout:\n{done.stdout}\nstderr:\n{done.stderr}"
+
+
+def test_launcher_fallback_refuses_invalid_process_boundary_env(bridge, tmp_path, monkeypatch):
+    assert bridge.PROCESS_BOUNDARY_ENV == "MULTIVAC_PROCESS_BOUNDARY_MODULE"
+    monkeypatch.setitem(sys.modules, "multivac_rsi", None)
+    monkeypatch.setitem(sys.modules, "multivac_rsi.compute", None)
+    monkeypatch.setitem(sys.modules, "multivac_rsi.compute.process_boundary", None)
+
+    for bad in ("relative/process_boundary.py", str(tmp_path / "missing.py"), str(tmp_path), ""):
+        monkeypatch.setenv(bridge.PROCESS_BOUNDARY_ENV, bad)
+        boundary, reason = bridge._launcher()
+        assert boundary is None, (bad, boundary)
+        assert isinstance(reason, str) and reason, (bad, reason)
+
+    real_boundary = ROOT / "src/multivac_rsi/compute/process_boundary.py"
+    monkeypatch.setenv(bridge.PROCESS_BOUNDARY_ENV, str(real_boundary))
+    boundary, reason = bridge._launcher()
+    assert boundary is not None and reason is None, reason
+    assert hasattr(boundary, "tighten_argv")
+
+
+def test_lease_work_so_far_surfaces_candidate_errors_preserving_isolation_and_scrubbing(
+        runner_module, tmp_path):
+    token = "Tk" + "9x" * 12 + "z"
+    run = tmp_path / "output"
+    (run / "episodes").mkdir(parents=True)
+    (run / "phases.jsonl").write_text(
+        json.dumps({"phase": "copy_upstream", "seconds": 12.3}) + "\n"
+        + json.dumps({"phase": "episodes:tool_augmented", "seconds": 44.1}) + "\n",
+        encoding="utf-8",
+    )
+    (run / "isolation.json").write_text(
+        json.dumps(runner_module.isolation_record(
+            "evaluation_dir",
+            lease_harness(cover_refusal="landlock unavailable: errno=38; extra=" + "x" * 100),
+        )),
+        encoding="utf-8",
+    )
+
+    errors_file = tmp_path / "cand_root" / "candidate_failures.jsonl"
+    errors_file.parent.mkdir(parents=True)
+    rows = [
+        {"case_id": "c1", "reason": "CandidateProtocolError: first failure"},
+        {"case_id": "c2", "reason": f"CandidateProtocolError: ModuleNotFoundError: multivac_rsi token={token}"},
+        {"case_id": "c3", "reason": f"CandidateProtocolError: ModuleNotFoundError: multivac_rsi token={token}"},
+    ]
+    errors_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    record = runner_module.lease_work_so_far(run, {"gateway_key": token}, errors_path=errors_file)
+    assert len(record) <= runner_module.RECORD_LIMIT, len(record)
+    assert "--- candidate_errors ---" in record, record
+    assert "ModuleNotFoundError" in record, record
+    assert token not in record and "<redacted:gateway_key>" in record, record
+    assert record.index("--- candidate_errors ---") < record.index("--- isolation.json ---"), record
+    iso_part = json.loads(record.split("--- isolation.json ---\n", 1)[1])
+    assert iso_part["cover_available"] is False
+    assert iso_part["cover"] == "evaluation_dir"
+
+    # Backwards-compatible 2-arg call picks up harness/errors.jsonl under run_dir if present.
+    harness_errors = run / "harness" / "errors.jsonl"
+    harness_errors.parent.mkdir(parents=True)
+    harness_errors.write_text(
+        json.dumps({"case_id": "c9", "reason": "CandidateProtocolError: fallback-in-run-dir"}) + "\n",
+        encoding="utf-8",
+    )
+    compat = runner_module.lease_work_so_far(run, {"gateway_key": token})
+    assert "fallback-in-run-dir" in compat, compat
+    assert "--- isolation.json ---" in compat, compat

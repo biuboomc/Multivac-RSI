@@ -68,6 +68,7 @@ import ast
 import ctypes
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -292,6 +293,34 @@ PERMISSION_DENIED_ERRORS = frozenset({
 })
 
 
+#: Fallback path to ``multivac_rsi/compute/process_boundary.py`` when
+#: an upstream episode subprocess overwrites ``PYTHONPATH`` (e.g. mubench).
+PROCESS_BOUNDARY_ENV = "MULTIVAC_PROCESS_BOUNDARY_MODULE"
+
+
+def _load_process_boundary_from_env(import_error):
+    """Load ``process_boundary`` from ``PROCESS_BOUNDARY_ENV`` after ImportError."""
+    raw = os.environ.get(PROCESS_BOUNDARY_ENV)
+    if not raw:
+        return None, type(import_error).__name__ + ": " + str(import_error)[:200]
+    if "\0" in raw:
+        return None, "%s must be a valid absolute file path" % PROCESS_BOUNDARY_ENV
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        return None, "%s must be an absolute path, got %r" % (PROCESS_BOUNDARY_ENV, raw[:200])
+    if not candidate.is_file():
+        return None, "%s must point to an existing regular file: %s" % (PROCESS_BOUNDARY_ENV, raw[:200])
+    try:
+        spec = importlib.util.spec_from_file_location("multivac_rsi_process_boundary", str(candidate))
+        if spec is None or spec.loader is None:
+            return None, "%s could not build module spec for %s" % (PROCESS_BOUNDARY_ENV, raw[:200])
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except Exception as refused:
+        return None, type(refused).__name__ + ": " + str(refused)[:200]
+    return module, None
+
+
 def _launcher():
     """The platform's trusted launcher, or why this host has none.
 
@@ -301,12 +330,27 @@ def _launcher():
     """
     try:
         from multivac_rsi.compute import process_boundary
+    except ImportError as import_error:
+        process_boundary, env_refusal = _load_process_boundary_from_env(import_error)
+        if process_boundary is None:
+            return None, env_refusal
     except Exception as refused:  # pragma: no cover - platform runtime always has it
         return None, type(refused).__name__ + ": " + str(refused)[:200]
     if not hasattr(process_boundary, "tighten_argv"):
         return None, ("this platform runtime's process boundary cannot be tightened for a "
                       "child; the evaluation needs one with tighten_argv")
     return process_boundary, None
+
+
+def process_boundary_module_path():
+    """Resolved file path for ``process_boundary``, or None if unavailable."""
+    boundary, _ = _launcher()
+    if boundary is None:
+        return None
+    module_file = getattr(boundary, "__file__", None)
+    if not module_file:
+        return None
+    return str(Path(module_file).resolve())
 
 
 def cover_argv(writable_roots):
@@ -625,7 +669,7 @@ class Bridge:
 
     def _launch(self, masked):
         # A scrubbed environment: nothing naming the upstream tree, no
-        # PYTHONPATH, no proxy or credential variables to reach outward with.
+        # PYTHONPATH, no PROCESS_BOUNDARY_ENV, no proxy or credential variables.
         environment = {"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8",
                        "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(self.sandbox)}
         self._stderr = (self.sandbox / "sidecar.err").open("ab")

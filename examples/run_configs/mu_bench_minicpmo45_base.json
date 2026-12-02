@@ -100,7 +100,9 @@
             "bounds_plugin": "declared-api-limits",
             "options": {
               "max_output_tokens": 65536,
-              "admit_response_format": true
+              "admit_response_format": true,
+              "fill_output_tokens": 65536,
+              "accept_output_alias": true
             },
             "listen_host": "0.0.0.0",
             "advertise_host": "{site:control_host}",

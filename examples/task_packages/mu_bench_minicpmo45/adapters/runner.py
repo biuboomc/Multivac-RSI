@@ -122,11 +122,12 @@ PHASES_TAIL = 120
 REFUSAL_CHARS = 140
 #: What a scrubbed value leaves behind, and the only thing a cut may strip.
 MARKER_PREFIX = "<redacted:"
+CANDIDATE_ERRORS_LIMIT = 140
 ISOLATION_LIMIT = 300
 RECORD_LIMIT = 500
 
 
-def lease_work_so_far(run_dir, secrets):
+def lease_work_so_far(run_dir, secrets, errors_path=None):
     """The spans and the episodes this evaluation finished before it failed.
 
     The same loss as the logs, and the measurement this configuration exists
@@ -238,6 +239,51 @@ def lease_work_so_far(run_dir, secrets):
         # The count, and not the names: a mu-Bench case id is sixty characters
         # and four of them would take the budget the answer below needs.
         parts.append("--- episodes finished: %d ---" % len(finished))
+    candidate_err_file = None
+    if errors_path is not None and Path(errors_path).is_file():
+        candidate_err_file = Path(errors_path)
+    else:
+        for candidate_path in (
+            Path(run_dir).joinpath("harness", "errors.jsonl"),
+            Path(run_dir).joinpath("candidate_failures.jsonl"),
+            Path(run_dir).joinpath("errors.jsonl"),
+        ):
+            if candidate_path.is_file():
+                candidate_err_file = candidate_path
+                break
+    if candidate_err_file is not None:
+        err_text = candidate_err_file.read_text(encoding="utf-8", errors="replace")
+        seen_errors = []
+        seen_keys = set()
+        for raw_line in reversed(err_text.splitlines()):
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                err_row = json.loads(raw_line)
+            except ValueError:
+                err_row = None
+            if isinstance(err_row, dict) and err_row.get("reason"):
+                reason_s = scrub(" ".join(str(err_row["reason"]).split()))
+                case_id = scrub(" ".join(str(err_row.get("case_id") or "").split()))
+                entry = "%s: %s" % (case_id, reason_s) if case_id and len(case_id) <= 24 else reason_s
+                dedup_key = reason_s
+            else:
+                entry = scrub(" ".join(raw_line.split()))
+                dedup_key = entry
+            if dedup_key not in seen_keys:
+                seen_keys.add(dedup_key)
+                seen_errors.append(entry)
+                if len(seen_errors) >= 2:
+                    break
+        if seen_errors:
+            seen_errors.reverse()
+            snippet = seen_errors[-1]
+            if len(seen_errors) >= 2 and len(seen_errors[0]) + 1 + len(seen_errors[-1]) <= CANDIDATE_ERRORS_LIMIT:
+                snippet = seen_errors[0] + "\n" + seen_errors[-1]
+            if len(snippet) > CANDIDATE_ERRORS_LIMIT:
+                snippet = whole_markers(snippet, snippet[-CANDIDATE_ERRORS_LIMIT:], tail=True)
+            parts.append("--- candidate_errors ---\n" + snippet)
     # Last, and by field rather than by byte. ``isolation_record`` writes
     # ``denied_roots`` in front of the fields that answer whether the cover was
     # applied, so where the answer starts depends on a list this module does
@@ -577,7 +623,8 @@ def stage_tool_protocol(candidate, options, root, denied_roots, override, errors
             "from_candidate": from_candidate, "module_sha256": sha(module),
             "source": "candidate" if from_candidate else "package_default",
             "override": override,
-            "errors": Path(errors)}
+            "errors": Path(errors),
+            "process_boundary_module": bridge.process_boundary_module_path()}
 
 
 #: What the controller writes for the run it owns, in the run's own directory.
@@ -790,22 +837,31 @@ def refuse_unreachable(tree, paths):
 
 
 def tool_protocol_env(harness):
-    return {"MULTIVAC_TOOL_PROTOCOL_REQUIRE_COVER": "1" if harness["require_cover"] else "0",
-            "MULTIVAC_TOOL_PROTOCOL_MODULE": str(harness["module"]),
-            "MULTIVAC_TOOL_PROTOCOL_SIDECAR": str(harness["sidecar"]),
-            "MULTIVAC_TOOL_PROTOCOL_SANDBOX": str(harness["sandbox"]),
-            # A list, not one string joined on os.pathsep: a run directory whose
-            # name contains a colon would have been split into two paths, and
-            # each half denied -- or refused -- as if it were a directory.
-            "MULTIVAC_TOOL_PROTOCOL_DENIED_ROOTS":
-                json.dumps([str(p) for p in harness["denied_roots"]]),
-            "MULTIVAC_TOOL_PROTOCOL_DENY_LISTING": "1" if harness["deny_listing"] else "0",
-            # What to measure the cover on, and whose environment must already
-            # be closed. The side process is launched inside the upstream run,
-            # so these travel by environment like everything else it needs.
-            "MULTIVAC_TOOL_PROTOCOL_COVER_PROBES": json.dumps(harness["cover_probes"]),
-            "MULTIVAC_TOOL_PROTOCOL_COVER_RECORD": str(harness["cover_record"]),
-            "MULTIVAC_CANDIDATE_HARNESS_ERRORS": str(harness["errors"])}
+    if "process_boundary_module" in harness:
+        boundary_module = harness["process_boundary_module"]
+    else:
+        boundary_module = load_bridge(
+            Path(__file__).with_name("candidate_bridge.py")
+        ).process_boundary_module_path()
+    env = {"MULTIVAC_TOOL_PROTOCOL_REQUIRE_COVER": "1" if harness["require_cover"] else "0",
+           "MULTIVAC_TOOL_PROTOCOL_MODULE": str(harness["module"]),
+           "MULTIVAC_TOOL_PROTOCOL_SIDECAR": str(harness["sidecar"]),
+           "MULTIVAC_TOOL_PROTOCOL_SANDBOX": str(harness["sandbox"]),
+           # A list, not one string joined on os.pathsep: a run directory whose
+           # name contains a colon would have been split into two paths, and
+           # each half denied -- or refused -- as if it were a directory.
+           "MULTIVAC_TOOL_PROTOCOL_DENIED_ROOTS":
+               json.dumps([str(p) for p in harness["denied_roots"]]),
+           "MULTIVAC_TOOL_PROTOCOL_DENY_LISTING": "1" if harness["deny_listing"] else "0",
+           # What to measure the cover on, and whose environment must already
+           # be closed. The side process is launched inside the upstream run,
+           # so these travel by environment like everything else it needs.
+           "MULTIVAC_TOOL_PROTOCOL_COVER_PROBES": json.dumps(harness["cover_probes"]),
+           "MULTIVAC_TOOL_PROTOCOL_COVER_RECORD": str(harness["cover_record"]),
+           "MULTIVAC_CANDIDATE_HARNESS_ERRORS": str(harness["errors"])}
+    if boundary_module:
+        env["MULTIVAC_PROCESS_BOUNDARY_MODULE"] = str(boundary_module)
+    return env
 
 
 def candidate_failures(path):
@@ -1224,7 +1280,7 @@ def evaluate(candidate, target, run_dir):
                                 % (type(failure).__name__, subset,
                                    lease_log_tails(run_dir, scrub),
                                    lease_failure_causes(run_dir, scrub),
-                                   lease_work_so_far(run_dir, scrub))
+                                   lease_work_so_far(run_dir, scrub, errors_path=harness["errors"]))
                             ) from failure
         spec = importlib.util.spec_from_file_location("mu_metrics", source / "mubench/metrics.py")
         module = importlib.util.module_from_spec(spec)
