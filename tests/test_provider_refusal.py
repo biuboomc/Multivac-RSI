@@ -127,3 +127,247 @@ def test_driver_retry_backoff_is_configured(tmp_path,monkeypatch):
     monkeypatch.setenv('RSI_DRIVER_RETRY_BACKOFF_S','-1')
     with pytest.raises(ValueError,match='between 0 and 3600'):
         _seconds('RSI_DRIVER_RETRY_BACKOFF_S',5)
+
+
+def test_owned_session_rotates_session_on_refusal_with_clean_notice(tmp_path):
+    import json
+    from multivac_rsi.runner.own_loop import PROVIDER_REFUSAL_FRESH_SESSION_NOTICE
+
+    prompts, rotations = [], []
+
+    class RotatingHarness:
+        def __init__(self):
+            self.epoch = 0
+
+        def reset_session_for_refusal(self, session_id=None):
+            self.epoch += 1
+            rotations.append((session_id, self.epoch))
+            return self.epoch
+
+        def run_turn(self, prompt, session_id=None):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return HarnessTurnResult(
+                    (),
+                    status='error',
+                    error='RAW_REFUSAL_PAYLOAD_DO_NOT_ECHO',
+                    error_kind='provider_refusal',
+                )
+            (tmp_path / '.rsi').mkdir(exist_ok=True)
+            (tmp_path / '.rsi' / 'agent_next.json').write_text('{"stop": true}')
+            return HarnessTurnResult((), status='ok')
+
+    report = run_owned_session(
+        RotatingHarness(),
+        prompt='original objective',
+        workdir=tmp_path,
+        session_id='s',
+        stop=IterationStop.from_mapping({'mode': 'attempts', 'min_attempts': 1, 'max_attempts': 3}),
+        progress_reader=lambda: {'completed_attempts': 0},
+        provider_refusal_retries=2,
+    )
+    assert report['stop'] == 'agent' and report['turns'] == 2
+    assert rotations == [('s', 1)]
+    assert prompts[0] == 'original objective'
+    assert prompts[1] == f'original objective\n\n{PROVIDER_REFUSAL_FRESH_SESSION_NOTICE}'
+    assert 'RAW_REFUSAL_PAYLOAD_DO_NOT_ECHO' not in prompts[1]
+    trace = [json.loads(line) for line in (tmp_path / '.rsi' / 'harness_trajectory.jsonl').read_text().splitlines()]
+    assert trace == [
+        {
+            'event': 'provider_refusal_retry',
+            'session_id': 's',
+            'turn': 1,
+            'retry': 1,
+            'error': 'RAW_REFUSAL_PAYLOAD_DO_NOT_ECHO',
+            'session_rotated': True,
+            'session_epoch': 1,
+        }
+    ]
+
+
+def test_owned_session_resets_consecutive_refusals_on_ok_and_enforces_total_cap(tmp_path):
+    class AlternatingHarness:
+        def __init__(self):
+            self.epoch = 0
+            self.turn = 0
+
+        def reset_session_for_refusal(self, session_id=None):
+            self.epoch += 1
+            return self.epoch
+
+        def run_turn(self, prompt, session_id=None):
+            self.turn += 1
+            if self.turn % 2 == 1:
+                return HarnessTurnResult((), status='error', error='refused', error_kind='provider_refusal')
+            (tmp_path / '.rsi').mkdir(exist_ok=True)
+            (tmp_path / '.rsi' / 'agent_next.json').write_text('{"prompt": "continue"}')
+            return HarnessTurnResult((), status='ok')
+
+    # provider_refusal_retries=1 -> max_total_refusals = 4.
+    # Turns 1,3,5,7 refuse (retried -> turns 2,4,6,8 ok); turn 9 refuses and stops on total cap.
+    report = run_owned_session(
+        AlternatingHarness(),
+        prompt='objective',
+        workdir=tmp_path,
+        session_id='s',
+        max_turns=20,
+        stop=IterationStop.from_mapping({'mode': 'attempts', 'min_attempts': 1, 'max_attempts': 5}),
+        progress_reader=lambda: {'completed_attempts': 0},
+        provider_refusal_retries=1,
+    )
+    assert report['stop'] == 'provider_refusal'
+    assert report['turns'] == 9
+    assert report['provider_refusal_retries'] == 4
+
+    class ConsecutiveHarness:
+        def __init__(self):
+            self.epoch = 0
+
+        def reset_session_for_refusal(self, session_id=None):
+            self.epoch += 1
+            return self.epoch
+
+        def run_turn(self, prompt, session_id=None):
+            return HarnessTurnResult((), status='error', error='refused', error_kind='provider_refusal')
+
+    consec_dir = tmp_path / 'consec'
+    consec_dir.mkdir()
+    report2 = run_owned_session(
+        ConsecutiveHarness(),
+        prompt='objective',
+        workdir=consec_dir,
+        session_id='s',
+        stop=IterationStop.from_mapping({'mode': 'attempts', 'min_attempts': 1, 'max_attempts': 5}),
+        progress_reader=lambda: {'completed_attempts': 0},
+        provider_refusal_retries=2,
+    )
+    assert report2['stop'] == 'provider_refusal'
+    assert report2['turns'] == 3
+    assert report2['provider_refusal_retries'] == 2
+
+
+def test_layer_session_rotates_on_activation_2_and_calls_turn_end_when_exhausted(tmp_path):
+    from multivac_rsi.runner.own_loop import PROVIDER_REFUSAL_FRESH_SESSION_NOTICE, run_layer_session
+
+    with pytest.raises(ValueError):
+        run_layer_session(
+            object(),
+            prompt='opening',
+            workdir=tmp_path,
+            call=lambda _req: {},
+            provider_refusal_retries=-1,
+        )
+
+    prompts, calls = [], []
+
+    class LayerRotatingHarness:
+        def __init__(self):
+            self.epoch = 0
+            self.calls = 0
+
+        def reset_session_for_refusal(self, session_id=None):
+            self.epoch += 1
+            return self.epoch
+
+        def run_turn(self, prompt, session_id=None):
+            self.calls += 1
+            prompts.append(prompt)
+            # Activation 1 succeeds; Activation 2 refuses once then succeeds.
+            if self.calls == 2:
+                return HarnessTurnResult((), status='error', error='RAW_LAYER_REFUSAL', error_kind='provider_refusal')
+            return HarnessTurnResult((), status='ok')
+
+    replies = iter([
+        {'ok': True, 'result': {'state': 'activation', 'activation': 'a001', 'prompt': 'brief 1', 'round': 1}},
+        {'ok': True, 'result': {'activation_open': False}},
+        {'ok': True, 'result': {'state': 'activation', 'activation': 'a002', 'prompt': 'brief 2', 'round': 2}},
+        {'ok': True, 'result': {'activation_open': False}},
+        {'ok': True, 'result': {'state': 'finished', 'lower': {'state': 'completed'}}},
+    ])
+
+    def gate_call(req):
+        calls.append(req)
+        return next(replies)
+
+    report = run_layer_session(
+        LayerRotatingHarness(),
+        prompt='opening',
+        workdir=tmp_path,
+        call=gate_call,
+        sleep=lambda _s: None,
+        provider_refusal_retries=1,
+    )
+    assert report['stop'] == 'lower_finished'
+    assert report['turns'] == 3
+    assert prompts == [
+        'opening\n\nbrief 1',
+        'brief 2',
+        f'opening\n\nbrief 2\n\n{PROVIDER_REFUSAL_FRESH_SESSION_NOTICE}',
+    ]
+    turn_ends = [c for c in calls if c.get('op') == 'layer.turn_end']
+    assert turn_ends == [
+        {'op': 'layer.turn_end', 'answered': True},
+        {'op': 'layer.turn_end', 'answered': True},
+    ]
+
+    # Empty prompt (e.g. native restore with opening_sent=True) omits blank prefix.
+    prompts.clear()
+    calls.clear()
+    replies_empty = iter([
+        {'ok': True, 'result': {'state': 'activation', 'activation': 'a002', 'prompt': 'brief 2', 'round': 2}},
+        {'ok': True, 'result': {'activation_open': False}},
+        {'ok': True, 'result': {'state': 'finished', 'lower': {'state': 'completed'}}},
+    ])
+
+    class SingleRefusalHarness(LayerRotatingHarness):
+        def run_turn(self, prompt, session_id=None):
+            self.calls += 1
+            prompts.append(prompt)
+            if self.calls == 1:
+                return HarnessTurnResult((), status='error', error='refused', error_kind='provider_refusal')
+            return HarnessTurnResult((), status='ok')
+
+    empty_dir = tmp_path / 'empty'
+    empty_dir.mkdir()
+    report_empty = run_layer_session(
+        SingleRefusalHarness(),
+        prompt='',
+        workdir=empty_dir,
+        call=lambda req: (calls.append(req) or next(replies_empty)),
+        sleep=lambda _s: None,
+        opening_sent=True,
+        provider_refusal_retries=1,
+    )
+    assert report_empty['stop'] == 'lower_finished'
+    assert prompts[1] == f'brief 2\n\n{PROVIDER_REFUSAL_FRESH_SESSION_NOTICE}'
+
+    # Exhausted retries fall through cleanly to layer.turn_end(answered=False, error_kind='provider_refusal').
+    exhaust_calls = []
+    replies_exhaust = iter([
+        {'ok': True, 'result': {'state': 'activation', 'activation': 'a001', 'prompt': 'brief 1', 'round': 1}},
+        {'ok': True, 'result': {'activation_open': False}},
+        {'ok': True, 'result': {'state': 'finished', 'lower': {'state': 'completed'}}},
+    ])
+
+    class AlwaysRefuseHarness:
+        def reset_session_for_refusal(self, session_id=None):
+            return 1
+
+        def run_turn(self, prompt, session_id=None):
+            return HarnessTurnResult((), status='error', error='still refused', error_kind='provider_refusal')
+
+    exhaust_dir = tmp_path / 'exhaust'
+    exhaust_dir.mkdir()
+    report_exhaust = run_layer_session(
+        AlwaysRefuseHarness(),
+        prompt='opening',
+        workdir=exhaust_dir,
+        call=lambda req: (exhaust_calls.append(req) or next(replies_exhaust)),
+        sleep=lambda _s: None,
+        provider_refusal_retries=1,
+    )
+    assert report_exhaust['stop'] == 'lower_finished'
+    assert report_exhaust['turns'] == 2
+    assert [c for c in exhaust_calls if c.get('op') == 'layer.turn_end'] == [
+        {'op': 'layer.turn_end', 'answered': False, 'error_kind': 'provider_refusal', 'error': 'still refused'}
+    ]

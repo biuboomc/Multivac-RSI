@@ -1387,3 +1387,212 @@ def test_the_runner_puts_the_engine_it_resolved_back_in_the_environment(monkeypa
     monkeypatch.delenv(HARNESS_ENV, raising=False)
     run("--harness", "pi", "--list")
     assert os.environ[HARNESS_ENV] == "pi"
+
+
+def _start_claude_code_for_rotation_test(tmp_path: Path, monkeypatch):
+    from multivac_rsi.runner.engines import ClaudeCodeHarness
+
+    monkeypatch.setenv("RSI_ACCEPTED_PROPRIETARY_HARNESSES", "claude-code")
+    monkeypatch.setenv("RSI_AGENT_BASE_URL", "http://gateway.test/v1")
+    monkeypatch.setenv("RSI_AGENT_MODEL", "the-configured-model")
+    monkeypatch.setenv("RSI_AGENT_API_PROTOCOL", "messages")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    engine = ClaudeCodeHarness()
+    monkeypatch.setattr(engine, "resolve_binary", lambda: "/opt/harness/bin/claude")
+    engine.start(workdir=tmp_path, config={})
+    return engine
+
+
+def test_claude_code_refusal_detection_and_epoch_rotation_persistence(tmp_path: Path, monkeypatch):
+    import json
+    import subprocess
+    from multivac_rsi.runner.engines import ClaudeCodeHarness
+
+    engine = _start_claude_code_for_rotation_test(tmp_path, monkeypatch)
+    uuid0 = engine._session_uuid_for_epoch("agent", 0)
+    uuid1 = engine._session_uuid_for_epoch("agent", 1)
+    assert uuid0 == engine._session_uuid("agent")
+    assert uuid1 != uuid0
+
+    calls = []
+    project_dir = tmp_path / ".home" / ".claude" / "projects" / "-work"
+    project_dir.mkdir(parents=True)
+
+    def invoke(argv, **kwargs):
+        calls.append(list(argv))
+        step = len(calls)
+        if step == 1:
+            (project_dir / f"{uuid0}.jsonl").write_text(
+                json.dumps({"type": "assistant", "message": {"stop_reason": "end_turn"}}) + "\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"result": "ok", "is_error": False}) + "\n", "")
+        if step == 2:
+            # Refusal followed by a trailing synthetic non-refusal assistant wrapper (no atis-latch).
+            with (project_dir / f"{uuid0}.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"type": "assistant", "message": {"stop_reason": "refusal"}}) + "\n")
+                stream.write(json.dumps({"type": "assistant", "message": {"stop_reason": "end_turn"}}) + "\n")
+            return subprocess.CompletedProcess(argv, 1, json.dumps({"result": "API Error", "is_error": True}) + "\n", "")
+        if step == 3:
+            (project_dir / f"{uuid1}.jsonl").write_text(
+                json.dumps({"type": "assistant", "message": {"stop_reason": "end_turn"}}) + "\n",
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"result": "recovered", "is_error": False}) + "\n", "")
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"result": "continued", "is_error": False}) + "\n", "")
+
+    monkeypatch.setattr(engine, "invoke", invoke)
+
+    # Turn 1: --session-id uuid0
+    r1 = engine.run_turn("first", session_id="agent")
+    assert r1.status == "ok"
+    assert "--session-id" in calls[0] and "--resume" not in calls[0]
+    assert calls[0][calls[0].index("--session-id") + 1] == uuid0
+
+    # Turn 2: --resume uuid0 hits refusal despite trailing non-refusal assistant wrapper
+    r2 = engine.run_turn("second", session_id="agent")
+    assert r2.status == "error" and r2.error_kind == "provider_refusal"
+    assert "--resume" in calls[1] and calls[1][calls[1].index("--resume") + 1] == uuid0
+
+    # Rotate epoch atomically
+    epoch = engine.reset_session_for_refusal("agent")
+    assert epoch == 1
+    epochs_file = tmp_path / ".home" / ".claude" / "multivac_session_epochs.json"
+    assert epochs_file.is_file()
+    assert json.loads(epochs_file.read_text(encoding="utf-8")) == {"agent": 1}
+    assert (epochs_file.stat().st_mode & 0o777) == 0o600
+
+    # Turn 3: fresh --session-id uuid1 (NO --resume!)
+    r3 = engine.run_turn("third", session_id="agent")
+    assert r3.status == "ok"
+    assert "--session-id" in calls[2] and "--resume" not in calls[2]
+    assert calls[2][calls[2].index("--session-id") + 1] == uuid1
+
+    # Turn 4: --resume uuid1
+    r4 = engine.run_turn("fourth", session_id="agent")
+    assert r4.status == "ok"
+    assert "--resume" in calls[3] and calls[3][calls[3].index("--resume") + 1] == uuid1
+
+    # Fresh instance restarted on same workdir discovers epoch 1 from disk and from transcripts
+    restarted = _start_claude_code_for_rotation_test(tmp_path, monkeypatch)
+    assert restarted._current_epoch("agent") == 1
+    assert restarted._session_uuid("agent") == uuid1
+    epochs_file.unlink()
+    restarted_no_file = _start_claude_code_for_rotation_test(tmp_path, monkeypatch)
+    assert restarted_no_file._current_epoch("agent") == 1
+    assert restarted_no_file._session_uuid("agent") == uuid1
+
+    # Transcript atis-latch alone (with trailing non-refusal assistant record) also classifies as provider_refusal.
+    latch_dir = tmp_path / "latch_case"
+    latch_engine = _start_claude_code_for_rotation_test(latch_dir, monkeypatch)
+    latch_uuid = latch_engine._session_uuid("agent")
+    latch_proj = latch_dir / ".home" / ".claude" / "projects" / "-work"
+    latch_proj.mkdir(parents=True)
+    def invoke_latch(argv, **kwargs):
+        (latch_proj / f"{latch_uuid}.jsonl").write_text(
+            json.dumps({"type": "atis-latch"}) + "\n"
+            + json.dumps({"type": "assistant", "message": {"stop_reason": "end_turn"}}) + "\n",
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(argv, 1, json.dumps({"result": "latched", "is_error": True}) + "\n", "")
+    monkeypatch.setattr(latch_engine, "invoke", invoke_latch)
+    r_latch = latch_engine.run_turn("hello", session_id="agent")
+    assert r_latch.status == "error" and r_latch.error_kind == "provider_refusal"
+
+    # Stdout JSON stop_reason == "refusal" also classifies as provider_refusal without transcript records.
+    engine_stdout = _start_claude_code_for_rotation_test(tmp_path / "stdout_case", monkeypatch)
+    monkeypatch.setattr(
+        engine_stdout,
+        "invoke",
+        lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 0, json.dumps({"result": "refused", "is_error": True, "stop_reason": "refusal"}) + "\n", ""
+        ),
+    )
+    r_stdout = engine_stdout.run_turn("hello", session_id="agent")
+    assert r_stdout.status == "error" and r_stdout.error_kind == "provider_refusal"
+
+    # Symlink refusal on multivac_session_epochs.json and .home/.claude
+    sym_dir = tmp_path / "sym_file_case"
+    sym_engine = _start_claude_code_for_rotation_test(sym_dir, monkeypatch)
+    cfg = sym_dir / ".home" / ".claude"
+    cfg.mkdir(parents=True, exist_ok=True)
+    target_file = sym_dir / "target.json"
+    target_file.write_text('{"agent": 0}\n', encoding="utf-8")
+    (cfg / "multivac_session_epochs.json").symlink_to(target_file)
+    with pytest.raises(ValueError, match="symlink"):
+        sym_engine.reset_session_for_refusal("agent")
+
+    sym_cfg_dir = tmp_path / "sym_cfg_case"
+    sym_cfg_engine = _start_claude_code_for_rotation_test(sym_cfg_dir, monkeypatch)
+    real_cfg = sym_cfg_dir / ".home" / ".claude"
+    if real_cfg.exists():
+        import shutil
+        shutil.rmtree(real_cfg)
+    real_cfg.parent.mkdir(parents=True, exist_ok=True)
+    alt_dir = sym_cfg_dir / "alt_cfg"
+    alt_dir.mkdir(parents=True)
+    real_cfg.symlink_to(alt_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        sym_cfg_engine.reset_session_for_refusal("agent")
+
+    sym_home_dir = tmp_path / "sym_home_case"
+    sym_home_engine = _start_claude_code_for_rotation_test(sym_home_dir, monkeypatch)
+    real_home = sym_home_dir / ".home"
+    if real_home.exists():
+        import shutil
+        shutil.rmtree(real_home)
+    alt_home = sym_home_dir / "alt_home"
+    alt_home.mkdir(parents=True)
+    real_home.symlink_to(alt_home)
+    with pytest.raises(ValueError, match="symlink"):
+        sym_home_engine.reset_session_for_refusal("agent")
+
+
+def test_claude_code_multi_epoch_trace_sources_and_export(tmp_path: Path, monkeypatch):
+    import json
+    import tarfile
+    from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec, export_native_trace
+
+    engine = _start_claude_code_for_rotation_test(tmp_path, monkeypatch)
+    uuid0 = engine._session_uuid_for_epoch("agent", 0)
+    p0_a = tmp_path / ".home" / ".claude" / "projects" / "-work-a"
+    p0_b = tmp_path / ".home" / ".claude" / "projects" / "-work-b"
+    p0_a.mkdir(parents=True)
+    p0_b.mkdir(parents=True)
+    (p0_a / f"{uuid0}.jsonl").write_text(json.dumps({"type": "assistant", "epoch": 0}) + "\n", encoding="utf-8")
+
+    assert engine.reset_session_for_refusal("agent") == 1
+    uuid1 = engine._session_uuid_for_epoch("agent", 1)
+    (p0_a / f"{uuid1}.jsonl").write_text(json.dumps({"type": "assistant", "epoch": 1, "proj": "a"}) + "\n", encoding="utf-8")
+
+    labels = [source.label for source in engine.trace_sources("agent")]
+    assert labels == ["native/session.jsonl", "native/session-r1.jsonl"]
+
+    # Disambiguation when multiple project dirs match one epoch
+    (p0_b / f"{uuid1}.jsonl").write_text(json.dumps({"type": "assistant", "epoch": 1, "proj": "b"}) + "\n", encoding="utf-8")
+    labels_multi = [source.label for source in engine.trace_sources("agent")]
+    assert labels_multi == ["native/session.jsonl", "native/session-r1.jsonl", "native/session-r1-p1.jsonl"]
+
+    archive = tmp_path / ".rsi" / "session_evidence.tar.gz"
+    receipt = export_native_trace(
+        engine,
+        session_id="agent",
+        destination=archive,
+        spec=AgentEvidenceSpec(native_trace="required"),
+    )
+    assert receipt["ok"] is True and receipt["files"] == 3
+    with tarfile.open(archive, "r:gz") as tf:
+        names = set(tf.getnames())
+        assert {"manifest.json", "native/session.jsonl", "native/session-r1.jsonl", "native/session-r1-p1.jsonl"} <= names
+
+
+def test_harness_adapter_bridge_forwards_reset_session_for_refusal(tmp_path: Path, monkeypatch):
+    from multivac_rsi.runner.engines import DshHarness
+    from multivac_rsi.runner.harness import HarnessAdapterBridge
+
+    claude_engine = _start_claude_code_for_rotation_test(tmp_path / "claude", monkeypatch)
+    claude_bridge = HarnessAdapterBridge(claude_engine)
+    assert claude_bridge.reset_session_for_refusal("agent") == 1
+
+    dsh_bridge = HarnessAdapterBridge(DshHarness())
+    assert dsh_bridge.reset_session_for_refusal("agent") is None
