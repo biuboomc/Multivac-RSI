@@ -14,7 +14,7 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def apply(root, native_tools_path=None, bridge_path=None):
+def apply(root, native_tools_path=None, bridge_path=None, sage_duplex_path=None):
     root = Path(root)
     changes = {}
 
@@ -79,6 +79,10 @@ def apply(root, native_tools_path=None, bridge_path=None):
 _original_build_native_backend = build_native_backend
 def build_native_backend(config):
     backend = _original_build_native_backend(config)
+    if config.get("model") == "minicpm":
+        from multivac_sage_duplex import maybe_wrap_sage_backend
+        backend = maybe_wrap_sage_backend(
+            backend, allow_delegate=bool(config.get("multivac_native_tools")))
     if config.get("multivac_native_tools"):
         if config.get("model") != "minicpm":
             raise SessionProtocolError("native tool overlay is for MiniCPM-o only")
@@ -91,5 +95,14 @@ def build_native_backend(config):
     # by name, so it has to be in the tree the episode runs from.
     (root / "multivac_candidate_bridge.py").write_bytes(
         Path(bridge_path or Path(__file__).with_name("candidate_bridge.py")).read_bytes())
+    sage_bytes = Path(sage_duplex_path or Path(__file__).with_name("sage_duplex.py")).read_bytes()
+    sage_dest = root / "multivac_sage_duplex.py"
+    sage_tmp = sage_dest.with_suffix(sage_dest.suffix + ".multivac-tmp")
+    sage_tmp.write_bytes(sage_bytes)
+    sage_tmp.replace(sage_dest)
+    changes["multivac_sage_duplex.py"] = {
+        "upstream_sha256": None,
+        "adapted_sha256": hashlib.sha256(sage_bytes).hexdigest(),
+    }
     (root / "multivac_transport_overlay.json").write_text(json.dumps(changes, indent=2) + "\n", encoding="utf-8")
     return changes

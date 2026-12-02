@@ -178,8 +178,8 @@ class MuBenchWeightsEvaluation:
         # instrument changes the fingerprint rather than the score.
         assets = {name: {"source": str(PACKAGE / "adapters" / (name + ".py")),
                          "sha256": asset_identity(PACKAGE / "adapters" / (name + ".py"))}
-                  for name in ("runner", "overlay", "native_tools", "candidate_bridge",
-                               "candidate_sidecar", "tool_protocol_default")}
+                  for name in ("runner", "overlay", "native_tools", "sage_duplex",
+                               "candidate_bridge", "candidate_sidecar", "tool_protocol_default")}
         assets["base"] = {"source": str(self.base), "sha256": asset_identity(self.base)}
         tts = json.loads(Path(self.tts_endpoint).read_text(encoding="utf-8"))
         tts.pop("api_key_file", None)
@@ -216,6 +216,7 @@ class MuBenchWeightsEvaluation:
                     "timeout_s": self.timeout_s, "execution": execution,
                     "mu_bench": {**protocol, "base": "{asset:base}", "overlay": "{asset:overlay}",
                                  "native_tools": "{asset:native_tools}",
+                                 "sage_duplex": "{asset:sage_duplex}",
                                  "candidate_bridge": "{asset:candidate_bridge}",
                                  "candidate_sidecar": "{asset:candidate_sidecar}",
                                  "tool_protocol_default": "{asset:tool_protocol_default}",
