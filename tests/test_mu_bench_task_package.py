@@ -579,12 +579,13 @@ def test_every_mu_bench_eval_driver_transport_admits_response_format():
     }
 
 
-def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tmp_path, monkeypatch):
+def _setup_baseline_run_fixture(tmp_path, monkeypatch, *, base_config, save_pretrained_hook=None):
+    """Create a sealed base checkpoint and mocked torch/transformers/peft modules for baseline/run.py."""
     import types
 
     model_dir = tmp_path / "sealed_base"
     (model_dir / "assets").mkdir(parents=True)
-    (model_dir / "config.json").write_text(json.dumps({"arch": "minicpmo"}), encoding="utf-8")
+    (model_dir / "config.json").write_text(json.dumps(base_config), encoding="utf-8")
     (model_dir / "model.safetensors").write_bytes(b"base-weights")
     (model_dir / "configuration_minicpmo.py").write_text("# base config code\n", encoding="utf-8")
     (model_dir / "tokenizer_config.json").write_text(json.dumps({"tok": True}), encoding="utf-8")
@@ -647,6 +648,8 @@ def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tm
             target.write_text("# saved by save_pretrained\n", encoding="utf-8")
             target.chmod(0o444)
             (Path(out) / "model.safetensors").write_bytes(b"merged-weights")
+            if save_pretrained_hook is not None:
+                save_pretrained_hook(Path(out))
 
     class FakeTokenizer:
         def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, enable_thinking=False):
@@ -683,6 +686,13 @@ def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tm
 
     spec = importlib.util.spec_from_file_location("mu_bench_baseline_run_test", PACKAGE / "baseline/run.py")
     mod = importlib.util.module_from_spec(spec)
+    return mod, spec, model_dir, output_dir, readonly_files
+
+
+def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tmp_path, monkeypatch):
+    mod, spec, _model_dir, output_dir, readonly_files = _setup_baseline_run_fixture(
+        tmp_path, monkeypatch, base_config={"arch": "minicpmo"}
+    )
     try:
         spec.loader.exec_module(mod)
         mod.main()
@@ -693,5 +703,47 @@ def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tm
         assert (output_dir / "training_receipt.json").is_file()
     finally:
         for p in list(readonly_files) + [output_dir / "configuration_minicpmo.py"]:
+            if p.exists():
+                p.chmod(0o644)
+
+
+def test_baseline_run_preserves_base_config_json_for_hydrate_checkpoint(tmp_path, monkeypatch):
+    runner = module("runner")
+    base_config = {
+        "model_type": "minicpmo",
+        "tts_config": {"attn_implementation": "flash_attention_2"},
+    }
+
+    def write_mutated_readonly_config(out):
+        cfg_out = out / "config.json"
+        cfg_out.write_text(
+            json.dumps({
+                "model_type": "minicpmo",
+                "tts_config": {"attn_implementation": "eager"},
+            }),
+            encoding="utf-8",
+        )
+        cfg_out.chmod(0o444)
+
+    mod, spec, model_dir, output_dir, readonly_files = _setup_baseline_run_fixture(
+        tmp_path,
+        monkeypatch,
+        base_config=base_config,
+        save_pretrained_hook=write_mutated_readonly_config,
+    )
+    hydrated_dir = tmp_path / "hydrated"
+    try:
+        spec.loader.exec_module(mod)
+        mod.main()
+        assert (output_dir / "config.json").read_bytes() == (model_dir / "config.json").read_bytes()
+        assert runner.hydrate_checkpoint(model_dir, output_dir, hydrated_dir) == hydrated_dir
+        assert (output_dir / "configuration_minicpmo.py").read_text(encoding="utf-8") == "# saved by save_pretrained\n"
+        assert (hydrated_dir / "model.safetensors").read_bytes() == b"merged-weights"
+        assert (hydrated_dir / "config.json").read_bytes() == (model_dir / "config.json").read_bytes()
+    finally:
+        for p in list(readonly_files) + [
+            output_dir / "configuration_minicpmo.py",
+            output_dir / "config.json",
+        ]:
             if p.exists():
                 p.chmod(0o644)

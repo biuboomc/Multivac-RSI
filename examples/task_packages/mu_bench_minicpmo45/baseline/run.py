@@ -81,8 +81,15 @@ def main():
         if source.is_file() and not (source.parent == args.model and
                 (source.name.endswith(".safetensors") or source.name.endswith(".bin")
                  or source.name.endswith(".index.json"))):
-            destination = args.output / source.relative_to(args.model)
-            if destination.exists():
+            rel = source.relative_to(args.model)
+            destination = args.output / rel
+            # from_pretrained() can mutate tts_config.attn_implementation in-place
+            # before save_pretrained() writes config.json; hydrate_checkpoint
+            # requires exact base config.json parity.
+            if rel == Path("config.json"):
+                if destination.is_symlink() or destination.exists():
+                    destination.unlink()
+            elif destination.exists():
                 continue
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
