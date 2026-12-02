@@ -1150,7 +1150,7 @@ def evaluate(candidate, target, run_dir):
         shutil.copytree(original, source, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv*", "outputs", "external"))
     with phase(run_dir, "apply_overlay"):
         overlay = runpy.run_path(options["overlay"])["apply"](
-            source, options["native_tools"], options["candidate_bridge"])
+            source, options["native_tools"], options["candidate_bridge"], options.get("sage_duplex"))
     with phase(run_dir, "hydrate_checkpoint"):
         model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
     # One root -- the run's own directory -- rather than a list of the places

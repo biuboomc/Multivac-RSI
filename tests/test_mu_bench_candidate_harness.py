@@ -107,7 +107,7 @@ def test_the_default_arrives_through_the_same_loader(bridge, tmp_path):
         assert events == [{"type": "native_tool_call", "id": "native-call-000001",
                            "name": "book", "arguments": {"id": 1}}]
         assert handle.format_result("native-call-000001", {"ok": True}, False) == {
-            "result": {"ok": True}}
+            "type": "delegate_result", "status": "ok", "result": {"ok": True}}
         assert state == {"buffer": " done"}
     finally:
         handle.close()
@@ -2566,7 +2566,7 @@ def test_bridge_loads_process_boundary_fallback_when_pythonpath_wiped(
             assert isinstance(handle.instructions("prompt", []), str)
             events, state = handle.parse("plain text", None)
             assert events == [] and isinstance(state, dict) and "buffer" in state, state
-            assert handle.format_result("c1", {{"ok": True}}, False) == {{"result": {{"ok": True}}}}
+            assert handle.format_result("c1", {{"ok": True}}, False) == {{"type": "delegate_result", "status": "ok", "result": {{"ok": True}}}}
         finally:
             handle.close()
 

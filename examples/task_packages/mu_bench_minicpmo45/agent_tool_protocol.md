@@ -242,18 +242,34 @@ The evaluation receipt carries `tool_protocol_source` and
 evaluator fingerprint nor the candidate digest can say which protocol produced
 a number when an arm overrides it.
 
-## The default is a candidate
+## Sage-Interaction native duplex harness and the default candidate
 
-`adapters/tool_protocol_default.py` is the package's own implementation of
-these three functions. The original arm loads it through the same loader, the
-same gate and the same side process as a submitted module, so the two arms
-differ in which file was staged and in nothing else — including the cost of
-the process boundary, which both of them pay.
+When the loaded MiniCPM-o checkpoint supports the `<|delegate|>` control token
+(`InternLM/Sage-Interaction`), the fixed duplex transport (`adapters/sage_duplex.py`)
+wraps the native backend automatically:
+
+- Audio prefills are aligned with `align_voice_prefill`
+  (`<unit><|audio_start|><audio_emb><|audio_end|>`) and speech completion / turn
+  resets are handled without disturbing LLM KV history.
+- `tool_free` prepares Sage's official default `frontend.txt` prompt and masks
+  `<|delegate|>` logits so tool delegation is never sampled into TTS.
+- `tool_augmented` prepares `instructions(system_prompt, tools)` at `step == 0`,
+  decodes `<|delegate|>` payloads silently (`audio_waveform=None`, no TTS) up
+  to balanced JSON closure / control termination, and injects tool results via
+  `<|im_start|>tool\n<compact_json><|im_end|>`.
+
+`adapters/tool_protocol_default.py` is the package's own default candidate for
+these three functions: it pairs Sage's 3-action `<|listen|>`/`<|speak|>`/`<|delegate|>`
+contract with `system_prompt` and compact tool signatures, parses both
+`<|delegate|>{...}` and `[[tool_call]]{...}[[/tool_call]]` frames cleanly
+across streaming chunks, and returns `{"type": "delegate_result", "status": ..., "result": ...}`
+from `format_result`. The original arm loads it through the same loader, static
+gate and side process as a submitted `harness/tool_protocol.py`.
 
 ## What is not in the candidate surface
 
 `adapters/runner.py`, `adapters/evaluation.py`, `adapters/overlay.py`,
-`adapters/candidate_bridge.py`, `adapters/candidate_sidecar.py` and
-`eval/catalog.json`. The overlay in particular is no longer the Agent's: it
-patches upstream source in the process that holds the cases, which is the thing
-this interface exists to end.
+`adapters/sage_duplex.py`, `adapters/candidate_bridge.py`,
+`adapters/candidate_sidecar.py` and `eval/catalog.json`. The overlay and fixed
+duplex transport stay Host-owned so a candidate cannot alter scoring, cases, or
+native action gating.

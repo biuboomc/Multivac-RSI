@@ -417,7 +417,7 @@ def test_prepare_freeze_and_training_provenance(tmp_path):
     assert fields['candidate_kind']=='weights'
     assert fields['evaluator_runtime']['execution']['lease']['gpu']==1
     assert set(fields['evaluator_runtime']['execution']['assets'])=={
-        'base','runner','overlay','native_tools',
+        'base','runner','overlay','native_tools','sage_duplex',
         'candidate_bridge','candidate_sidecar','tool_protocol_default'}
     evaluator.freeze(context)
     assert sorted(p.name for p in (private/'development/tool_free').iterdir())==['dev.json']
@@ -486,7 +486,7 @@ def test_overlay_on_actual_pinned_release(tmp_path):
         data=subprocess.check_output(['git','-C',source,'show',revision+':'+relative])
         path=tmp_path/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
     changed=module('overlay').apply(tmp_path)
-    assert set(changed)==set(paths)
+    assert set(changed)==set(paths) | {'multivac_sage_duplex.py'}
     for relative in paths:
         text=(tmp_path/relative).read_text(encoding='utf-8')
         compile(text,relative,'exec')
@@ -579,12 +579,13 @@ def test_every_mu_bench_eval_driver_transport_admits_response_format():
     }
 
 
-def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tmp_path, monkeypatch):
+def _setup_baseline_run_fixture(tmp_path, monkeypatch, *, base_config, save_pretrained_hook=None):
+    """Create a sealed base checkpoint and mocked torch/transformers/peft modules for baseline/run.py."""
     import types
 
     model_dir = tmp_path / "sealed_base"
     (model_dir / "assets").mkdir(parents=True)
-    (model_dir / "config.json").write_text(json.dumps({"arch": "minicpmo"}), encoding="utf-8")
+    (model_dir / "config.json").write_text(json.dumps(base_config), encoding="utf-8")
     (model_dir / "model.safetensors").write_bytes(b"base-weights")
     (model_dir / "configuration_minicpmo.py").write_text("# base config code\n", encoding="utf-8")
     (model_dir / "tokenizer_config.json").write_text(json.dumps({"tok": True}), encoding="utf-8")
@@ -647,6 +648,8 @@ def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tm
             target.write_text("# saved by save_pretrained\n", encoding="utf-8")
             target.chmod(0o444)
             (Path(out) / "model.safetensors").write_bytes(b"merged-weights")
+            if save_pretrained_hook is not None:
+                save_pretrained_hook(Path(out))
 
     class FakeTokenizer:
         def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=False, enable_thinking=False):
@@ -683,6 +686,13 @@ def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tm
 
     spec = importlib.util.spec_from_file_location("mu_bench_baseline_run_test", PACKAGE / "baseline/run.py")
     mod = importlib.util.module_from_spec(spec)
+    return mod, spec, model_dir, output_dir, readonly_files
+
+
+def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tmp_path, monkeypatch):
+    mod, spec, _model_dir, output_dir, readonly_files = _setup_baseline_run_fixture(
+        tmp_path, monkeypatch, base_config={"arch": "minicpmo"}
+    )
     try:
         spec.loader.exec_module(mod)
         mod.main()
@@ -695,3 +705,452 @@ def test_baseline_run_skips_readonly_files_already_written_by_save_pretrained(tm
         for p in list(readonly_files) + [output_dir / "configuration_minicpmo.py"]:
             if p.exists():
                 p.chmod(0o644)
+
+
+def test_baseline_run_preserves_base_config_json_for_hydrate_checkpoint(tmp_path, monkeypatch):
+    runner = module("runner")
+    base_config = {
+        "model_type": "minicpmo",
+        "tts_config": {"attn_implementation": "flash_attention_2"},
+    }
+
+    def write_mutated_readonly_config(out):
+        cfg_out = out / "config.json"
+        cfg_out.write_text(
+            json.dumps({
+                "model_type": "minicpmo",
+                "tts_config": {"attn_implementation": "eager"},
+            }),
+            encoding="utf-8",
+        )
+        cfg_out.chmod(0o444)
+
+    mod, spec, model_dir, output_dir, readonly_files = _setup_baseline_run_fixture(
+        tmp_path,
+        monkeypatch,
+        base_config=base_config,
+        save_pretrained_hook=write_mutated_readonly_config,
+    )
+    hydrated_dir = tmp_path / "hydrated"
+    try:
+        spec.loader.exec_module(mod)
+        mod.main()
+        assert (output_dir / "config.json").read_bytes() == (model_dir / "config.json").read_bytes()
+        assert runner.hydrate_checkpoint(model_dir, output_dir, hydrated_dir) == hydrated_dir
+        assert (output_dir / "configuration_minicpmo.py").read_text(encoding="utf-8") == "# saved by save_pretrained\n"
+        assert (hydrated_dir / "model.safetensors").read_bytes() == b"merged-weights"
+        assert (hydrated_dir / "config.json").read_bytes() == (model_dir / "config.json").read_bytes()
+    finally:
+        for p in list(readonly_files) + [
+            output_dir / "configuration_minicpmo.py",
+            output_dir / "config.json",
+        ]:
+            if p.exists():
+                p.chmod(0o644)
+
+
+# -------------------------------------- Sage-Interaction native duplex baseline
+def _make_sage_harness_fixture(
+    *,
+    has_delegate=True,
+    action="speak",
+    delegate_tokens=None,
+    current_turn_ended=True,
+    force_listen_count=0,
+    audio_waveform=None,
+):
+    import numpy as np
+
+    vocab = {
+        "<unk>": 0,
+        "<unit>": 10,
+        "</unit>": 11,
+        "<|audio_start|>": 12,
+        "<|audio_end|>": 13,
+        "<|listen|>": 14,
+        "<|speak|>": 15,
+        "<|chunk_eos|>": 16,
+        "<|turn_eos|>": 17,
+        "<|tts_bos|>": 18,
+        "<|im_end|>": 19,
+    }
+    if has_delegate:
+        vocab["<|delegate|>"] = 151748
+
+    class FakeTensor:
+        def __init__(self, data):
+            self._arr = np.array(data, dtype=np.float32)
+
+        @property
+        def shape(self):
+            return self._arr.shape
+
+        def clone(self):
+            return FakeTensor(self._arr.copy())
+
+        def reshape(self, *shape):
+            return FakeTensor(self._arr.reshape(*shape))
+
+        def __getitem__(self, idx):
+            val = self._arr[idx]
+            if isinstance(val, np.ndarray):
+                return FakeTensor(val)
+            return SimpleNamespace(item=lambda v=val: float(v))
+
+        def __setitem__(self, idx, value):
+            self._arr[idx] = value
+
+        def item(self):
+            return float(self._arr.reshape(-1)[0])
+
+        def max(self):
+            return float(np.max(self._arr))
+
+    class FakeTokenId:
+        def __init__(self, value):
+            self._value = int(value)
+
+        def item(self):
+            return self._value
+
+    id_to_piece = {}
+    extra_id = 100
+    for tok in (delegate_tokens or []):
+        if tok not in vocab:
+            vocab[tok] = extra_id
+            id_to_piece[extra_id] = tok
+            extra_id += 1
+    for k, v in vocab.items():
+        id_to_piece[v] = k
+
+    class FakeTokenizer:
+        unk_token_id = 0
+
+        def get_vocab(self):
+            return dict(vocab)
+
+        def convert_tokens_to_ids(self, tok):
+            return vocab.get(tok, self.unk_token_id)
+
+        def encode(self, text, add_special_tokens=False):
+            return [200 + (ord(c) % 50) for c in text]
+
+        def decode(self, ids, skip_special_tokens=False):
+            specials = {0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 151748}
+            out = []
+            for tid in ids:
+                if skip_special_tokens and tid in specials:
+                    continue
+                out.append(id_to_piece.get(tid, f"<{tid}>"))
+            return "".join(out)
+
+    class FakeDecoder:
+        def __init__(self):
+            self.feeds = []
+            self.unit_ends = []
+            self._idx = 0
+
+        def embed_token(self, token_id):
+            return ("tok", int(token_id))
+
+        def embed_tokens(self, ids):
+            return ("toks", [int(i) for i in ids])
+
+        def feed(self, embeddings, return_logits=False):
+            self.feeds.append((embeddings, return_logits))
+            if return_logits:
+                return FakeTensor([[0.0] * 300]), FakeTensor([[[0.0]]])
+            return None
+
+        def decode(self, **kwargs):
+            if self._idx == 0:
+                self._idx += 1
+                return FakeTokenId(vocab[f"<|{action}|>"])
+            if action == "delegate" and delegate_tokens:
+                tok_pos = self._idx - 1
+                if tok_pos < len(delegate_tokens):
+                    self._idx += 1
+                    return FakeTokenId(vocab[delegate_tokens[tok_pos]])
+            return FakeTokenId(vocab["<|chunk_eos|>"])
+
+        def register_unit_end(self, **kwargs):
+            self.unit_ends.append(kwargs)
+
+    class FakeTTS:
+        def __init__(self):
+            self.calls = 0
+            self.audio_tokenizer = SimpleNamespace(cache="c", stream_cache="s", hift_cache_dict={"k": 1})
+
+        def generate_chunk(self, *args, **kwargs):
+            self.calls += 1
+            return "tts_tokens", kwargs
+
+    class FakeModel:
+        def __init__(self):
+            self.audio_past_key_values = "stale_kv"
+            self.tts = FakeTTS()
+
+    class FakeDuplex:
+        def __init__(self):
+            self.tokenizer = FakeTokenizer()
+            self.decoder = FakeDecoder()
+            self.model = FakeModel()
+            self.unit_token_id = vocab["<unit>"]
+            self.speak_token_id = vocab["<|speak|>"]
+            self.listen_token_id = vocab["<|listen|>"]
+            self.chunk_eos_token_id = vocab["<|chunk_eos|>"]
+            self.turn_eos_token_id = vocab["<|turn_eos|>"]
+            self.tts_bos_token_id = vocab["<|tts_bos|>"]
+            self.current_turn_ended = current_turn_ended
+            self.current_mode = "AUDIO"
+            self.force_listen_count = force_listen_count
+            self._streaming_generate_count = 0
+            self.total_ids = []
+            self.total_hidden = []
+            self.prefill_calls = []
+            self.prepare_calls = []
+            self.generate_calls = []
+            self.stopped = 0
+            self.token2wav_resets = 0
+            self.pending_logits = None
+            self._current_unit_prefill_tokens = []
+
+        def is_session_stop_set(self):
+            return False
+
+        def is_break_set(self):
+            return False
+
+        def _reset_token2wav_for_new_turn(self):
+            self.token2wav_resets += 1
+
+        def prepare(self, **kwargs):
+            self.prepare_calls.append(kwargs)
+            self.model.audio_past_key_values = "prepare_dirty"
+
+        def streaming_prefill(self, audio_waveform=None, text_list=None, **kwargs):
+            self.prefill_calls.append({"audio_waveform": audio_waveform, "text_list": text_list, **kwargs})
+            if audio_waveform is not None:
+                self.decoder.feed(("unit_tok", self.unit_token_id))
+                self.decoder.feed(("audio_emb", len(audio_waveform)), return_logits=True)
+                self._current_unit_prefill_tokens = [self.unit_token_id, "audio_emb"]
+                row = [0.0] * (151750 if has_delegate else 30)
+                row[vocab["<|listen|>"]] = 1.0
+                row[vocab["<|speak|>"]] = 2.0
+                if has_delegate:
+                    row[vocab["<|delegate|>"]] = 5.0 if action == "delegate" else 0.5
+                self.pending_logits = FakeTensor([row])
+            return {"success": True}
+
+        def streaming_generate(self, **kwargs):
+            self.generate_calls.append({"pending_logits": self.pending_logits, **kwargs})
+            self.model.tts.generate_chunk(max_new_token=20)
+            wf = np.array([0.25, -0.25], dtype=np.float32) if audio_waveform is None else audio_waveform
+            return {"is_listen": action == "listen", "text": "hello", "audio_waveform": wf, "end_of_turn": True}
+
+        def set_session_stop(self):
+            self.stopped += 1
+
+    class FakeTorch:
+        class _Ctx:
+            def __enter__(self): return None
+            def __exit__(self, *a): return False
+        def inference_mode(self): return self._Ctx()
+        def manual_seed(self, seed): pass
+        class cuda:
+            @staticmethod
+            def is_available(): return False
+            @staticmethod
+            def manual_seed_all(seed): pass
+
+    duplex = FakeDuplex()
+    owner = SimpleNamespace(duplex=duplex, model=duplex.model, torch=FakeTorch(),
+                            ref_audio=np.array([0.1, 0.2], dtype=np.float32),
+                            prompt_wav_path="/tmp/ref.wav")
+    backend = SimpleNamespace(owner=owner, input_sample_rate=16000, output_sample_rate=24000,
+                              native_quantum_ms=1000, start=lambda **kw: None,
+                              queue_context=lambda p: None, step=lambda pcm: None, finish=lambda: None)
+    return backend, owner, duplex
+
+
+def test_sage_duplex_autodetect_vs_vanilla():
+    sage = module("sage_duplex")
+    sage_backend, _, sage_duplex = _make_sage_harness_fixture(has_delegate=True)
+    vanilla_backend, _, vanilla_duplex = _make_sage_harness_fixture(has_delegate=False)
+    assert sage.is_sage_duplex(sage_duplex) is True
+    assert sage.is_sage_duplex(vanilla_duplex) is False
+    assert sage.maybe_wrap_sage_backend(vanilla_backend, allow_delegate=True) is vanilla_backend
+    wrapped = sage.maybe_wrap_sage_backend(sage_backend, allow_delegate=True)
+    assert isinstance(wrapped, sage.SageDuplexBackend)
+    assert wrapped.input_sample_rate == 16000
+
+
+def test_sage_align_voice_prefill_and_idempotent_speech_completion():
+    import numpy as np
+
+    sage = module("sage_duplex")
+    _, _, duplex = _make_sage_harness_fixture(has_delegate=True)
+    sage.configure_speech_completion(duplex, 128)
+    first_fn = duplex.model.tts.generate_chunk
+    sage.configure_speech_completion(duplex, 128)
+    assert duplex.model.tts.generate_chunk is first_fn
+
+    orig_prefill, orig_feed = sage.align_voice_prefill(duplex, duplex.tokenizer, add_timestamps=False)
+    assert callable(orig_prefill) and callable(orig_feed)
+    res = duplex.streaming_prefill(audio_waveform=np.zeros(160, dtype=np.float32))
+    assert res["success"] is True
+    assert duplex._current_unit_prefill_tokens == [10, 12, "audio_emb", 13]
+    fed_tokens = [f[0] for f in duplex.decoder.feeds]
+    assert fed_tokens == [("unit_tok", 10), ("tok", 12), ("audio_emb", 160), ("tok", 13)]
+    assert duplex.decoder.feeds[-1][1] is True
+
+    duplex.current_turn_ended = False
+    sage.reset_speech_turn(duplex, close_language_turn=True)
+    assert duplex.current_turn_ended is True
+    assert duplex.token2wav_resets == 1
+    assert len(duplex.decoder.unit_ends) == 1
+
+
+def test_sage_tool_free_uses_frontend_prompt_and_masks_delegate():
+    import numpy as np
+
+    sage = module("sage_duplex")
+    backend, _, duplex = _make_sage_harness_fixture(has_delegate=True, action="speak")
+    wrapped = sage.maybe_wrap_sage_backend(backend, allow_delegate=False)
+    wrapped.start(seed=7, max_media_ms=5000)
+    assert duplex.prepare_calls[0]["prefix_system_prompt"] == sage.FRONTEND_PROMPT
+    assert duplex.model.audio_past_key_values is None
+    assert duplex.model.tts.audio_tokenizer.cache is None
+
+    pcm = np.zeros(160, dtype=np.int16).tobytes()
+    out = wrapped.step(pcm)
+    assert len(duplex.generate_calls) == 1
+    masked_logits = duplex.generate_calls[0]["pending_logits"]
+    assert masked_logits[0, 151748].item() == float("-inf")
+    assert out.pcm16 != b""
+    assert any(ev.get("sage_native_harness") is True and ev.get("action") == "speak" for ev in out.events)
+    wrapped.finish()
+    assert duplex.stopped == 1
+
+
+def test_sage_tool_augmented_contract_silent_delegate_and_tool_result():
+    import numpy as np
+
+    sage = module("sage_duplex")
+    tokens = ["{", '"name":', '"set_timer",', '"arguments":', '{"note":"hi } there",', '"seconds":5}', "}"]
+    backend, owner, duplex = _make_sage_harness_fixture(has_delegate=True, action="delegate", delegate_tokens=tokens)
+    wrapped = sage.maybe_wrap_sage_backend(backend, allow_delegate=True)
+    tools_wrapped = module("native_tools").ToolNative(wrapped)
+    tools_wrapped.start(seed=11, max_media_ms=5000)
+    assert len(duplex.prepare_calls) == 1
+
+    tools_wrapped.queue_context({"kind": "tool_contract", "protocol": "minicpmo-native-text-tool-v1",
+                                 "instructions": "CUSTOM_CONTRACT", "tools": []})
+    pcm = np.zeros(160, dtype=np.int16).tobytes()
+    out0 = tools_wrapped.step(pcm)
+    assert len(duplex.prepare_calls) == 2
+    assert duplex.prepare_calls[1]["prefix_system_prompt"] == "CUSTOM_CONTRACT"
+    assert duplex.prepare_calls[1]["ref_audio"] is owner.ref_audio
+    assert duplex.model.tts.calls == 0
+    assert out0.pcm16 == b""
+    assert out0.diagnostic_text == '<|delegate|>{"name":"set_timer","arguments":{"note":"hi } there","seconds":5}}'
+    assert any(ev.get("type") == "native_text_delta" for ev in out0.events)
+    assert any(ev.get("action") == "delegate" and ev.get("sage_native_harness") is True for ev in out0.events)
+    assert duplex.current_turn_ended is True
+
+    tools_wrapped.queue_context({"kind": "tool_contract", "instructions": "MID_CONTRACT"})
+    tools_wrapped.queue_context({"kind": "tool_result", "call_id": "native-call-000001", "type": "delegate_result", "status": "ok", "result": {"ok": True}})
+    tools_wrapped.step(pcm)
+    assert len(duplex.prepare_calls) == 2
+    assert any(c.get("text_list") == ["MID_CONTRACT"] for c in duplex.prefill_calls)
+    batch_feeds = [f[0] for f in duplex.decoder.feeds if isinstance(f[0], tuple) and f[0][0] == "toks"]
+    assert len(batch_feeds) == 1
+
+
+def test_sage_tool_protocol_default_delegate_and_sidecar(monkeypatch, tmp_path):
+    default = module("tool_protocol_default")
+    assert default.DELEGATE == "<|delegate|>"
+    instr = default.instructions("public prompt", [{"type": "function", "function": {"name": "set_timer", "parameters": {"properties": {"seconds": {"type": "integer"}}}}}])
+    assert instr.startswith("public prompt\n")
+    assert "set_timer" in instr and "<|delegate|>" in instr
+
+    ev, st = default.parse('prefix <|delegate|>{"name":"send",', None)
+    assert ev == []
+    ev, st = default.parse(r'"arguments":{"msg":"a } \"b\"", "meta":{"k":1}}}', st)
+    assert ev == [{"type": "tool_call", "name": "send", "arguments": {"msg": 'a } "b"', "meta": {"k": 1}}}]
+
+    mixed = '<|delegate|>{"name":"a","arguments":{}} mid [[tool_call]]{"name":"b","arguments":{"x":1}}[[/tool_call]]'
+    ev, _ = default.parse(mixed, None)
+    assert [e["name"] for e in ev] == ["a", "b"]
+
+    assert default.parse('<|delegate|>{"query":"weather"}', None)[0][0]["reason"] == "invalid_json_call"
+    assert default.parse("<|delegate|>not json", None)[0][0]["reason"] == "invalid_json_call"
+
+    orig_limit = default.LIMIT
+    monkeypatch.setattr(default, "LIMIT", 20)
+    ev, _ = default.parse('<|delegate|>{"name":"x","arguments":{"data":"' + "x" * 30, None)
+    assert ev[0]["reason"] == "frame_size"
+    monkeypatch.setattr(default, "LIMIT", orig_limit)
+
+    assert default.format_result("c1", {"ok": True}, False) == {"type": "delegate_result", "status": "ok", "result": {"ok": True}}
+    assert default.format_result("c2", {"err": "x"}, True) == {"type": "delegate_result", "status": "error", "result": {"err": "x"}}
+
+    bridge = module("candidate_bridge")
+    adapters = PACKAGE / "adapters"
+    denied = tmp_path / "denied"
+    denied.mkdir()
+    handle = bridge.load(adapters / "tool_protocol_default.py", sandbox=tmp_path / "sb",
+                         sidecar=adapters / "candidate_sidecar.py", denied_roots=[denied],
+                         cover=False, require_cover=False)
+    try:
+        parsed, _ = handle.parse('<|delegate|>{"name":"book","arguments":{"n":2}}', None)
+        assert parsed == [{"type": "native_tool_call", "id": "native-call-000001", "name": "book", "arguments": {"n": 2}}]
+        assert handle.format_result("native-call-000001", {"ok": True}, False) == {
+            "type": "delegate_result", "status": "ok", "result": {"ok": True}}
+    finally:
+        handle.close()
+
+
+def test_overlay_records_sage_duplex_and_baseline_data_validates(tmp_path):
+    native = "adapters/native/minicpm/src/experiments/mu_bench/logical_time/openweight/"
+    for rel, content in [
+        ("runtime/runners/tool_augmented_audio/run_mu_logical_voice.py",
+         'openweight = getattr(args, "openweight_endpoint", None) is not None\n'
+         'verify_transport(case, openweight=openweight)\n'
+         'if not openweight:\n        from experiments.tau_multiuser_voice.spoken_protocol import with_spoken_session_rules\n'
+         'separate_session_protocol=not openweight,\n'
+         'if not openweight:\n        from experiments.tau_multiuser_voice.spoken_protocol import receipt\n'
+         'if openweight and tool_names:\n'
+         'if tool_names and not openweight:\n'
+         'tools = create_tools(environment, tool_names) if not openweight else []\n'
+         'build_system_prompt(case, environment, enrollment, tool_names) if not openweight else ""\n'
+         '"policy": "native_official_defaults_only" if openweight else "closed_source_attribution_alias_revision_v4_20261114",\n'
+         '"custom_system_prompt_sent": not openweight,\n'
+         'from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n        adapter =\n'
+         'if not openweight:\n        enforce_hybrid_rule_assertions(case, trace)\n'
+         'if openweight:\n        # Keep the previous openweight eligibility policy\n'
+         '"task_contract_supported": True, "attribution_supported": not openweight,\n'
+         'if openweight:\n        for key in ("speaker_attribution_accuracy",\n'),
+        ("services/gateway.py", "x = KEY if kind=='asr' else TEXT_KEY\n"),
+        (native + "session.py", "kinds = ['trusted_routing','structured_user_input','ablation_protocol']\n"),
+        (native + "native.py", "def build_native_backend(config):\n    return object()\n"),
+    ]:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    changes = module("overlay").apply(tmp_path)
+    assert "multivac_sage_duplex.py" in changes
+    staged = tmp_path / "multivac_sage_duplex.py"
+    assert staged.is_file()
+    assert changes["multivac_sage_duplex.py"]["adapted_sha256"] == hashlib.sha256(staged.read_bytes()).hexdigest()
+    manifest = json.loads((tmp_path / "multivac_transport_overlay.json").read_text(encoding="utf-8"))
+    assert "multivac_sage_duplex.py" in manifest
+    assert "maybe_wrap_sage_backend" in (tmp_path / (native + "native.py")).read_text(encoding="utf-8")
+
+    spec = importlib.util.spec_from_file_location("mu_baseline_run_load", PACKAGE / "baseline/run.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = mod.load_data(PACKAGE / "baseline/data.jsonl")
+    assert len(rows) == 2
+    assert any("<|delegate|>" in row["messages"][-1]["content"] for row in rows)
