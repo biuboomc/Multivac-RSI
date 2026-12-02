@@ -21,7 +21,7 @@ def protected(tmp_path):
 
 
 @pytest.mark.parametrize('operation',['exec','put','get','wait','state','logs','release','open_session','connect_exec','machine_entry',
-    'begin_execution','observe_execution','cancel_execution','execution_poll_delay'])
+    'begin_execution','observe_execution','cancel_execution','execution_poll_delay','lease_readiness_timeout_s'])
 def test_raw_agent_cannot_operate_known_service_lease(protected,operation):
     host,backend,service,lease=protected
     raw=host.agent_context().compute;ref=host.artifacts.add_text('data','input.txt')
@@ -35,7 +35,8 @@ def test_raw_agent_cannot_operate_known_service_lease(protected,operation):
         'begin_execution':lambda:raw.begin_execution(lease,'one',['echo','x'],10),
         'observe_execution':lambda:raw.observe_execution(lease,'one'),
         'cancel_execution':lambda:raw.cancel_execution(lease,'one'),
-        'execution_poll_delay':lambda:raw.execution_poll_delay(lease,1)}
+        'execution_poll_delay':lambda:raw.execution_poll_delay(lease,1),
+        'lease_readiness_timeout_s':lambda:raw.lease_readiness_timeout_s(lease)}
     with pytest.raises(LeaseRejected,match='owning service'):calls[operation]()
     assert service.state(lease).value=='READY' and backend.starts==0
 
