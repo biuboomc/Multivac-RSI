@@ -979,6 +979,15 @@ class PolicyGateway:
         default = GPU_ROLE_PLACEMENT_TIMEOUT_S if wants_card else DEFAULT_PLACEMENT_TIMEOUT_S
         return placement_timeout_for(self._placement_levels, role, default)
 
+    def lease_readiness_timeout_s(self, lid: LeaseId, requester: Requester = Requester.HOST) -> float:
+        """Configured readiness window (placement + provisioning) for ``lid``, or 0.0 when disabled."""
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="wait")
+        placement = self.placement_timeout_s(live.rec.spec.role, gpu=live.rec.spec.gpu)
+        if placement <= 0:
+            return 0.0
+        return float(placement + self._provisioning_timeout_s)
+
     def _scheduler_reason(self, live: _Live) -> str | None:
         """The scheduler's own last word on why the unit is not placed, when the backend has one.
 

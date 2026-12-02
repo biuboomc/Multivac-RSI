@@ -76,6 +76,10 @@ class ComputeClient:
         """``until`` is ``"READY"`` (usable) or ``"DONE"`` (unit exited on its own)."""
         return self._gw.wait(lease, until, timeout_s, requester=self._requester)
 
+    def lease_readiness_timeout_s(self, lease: LeaseId) -> float:
+        """Configured readiness window (placement + provisioning) for ``lease``."""
+        return self._gw.lease_readiness_timeout_s(lease, requester=self._requester)
+
     def release(self, lease: LeaseId) -> LeaseReceipt:
         return self._gw.release(lease, requester=self._requester)
 

@@ -42,10 +42,20 @@ class ServiceExecutionPolicy:
             policies[key]=cls(**thaw_json(freeze_json(body)))
         return policies.get(role,cls())
 
+    def _effective_ready_timeout_s(self,compute,lease,execution_timeout_s):
+        """Resolve readiness timeout: explicit override wins; else max(execution_timeout_s, lease budget)."""
+        if self.ready_timeout_s is not None:
+            return self.ready_timeout_s
+        budget_of=getattr(compute,'lease_readiness_timeout_s',None)
+        if callable(budget_of):
+            budget=budget_of(lease)
+            if type(budget) in (int,float) and math.isfinite(budget) and budget>0:
+                return max(execution_timeout_s,budget)
+        return execution_timeout_s
+
     def wait_ready(self,compute,lease,execution_timeout_s):
         from multivac_rsi.compute.readiness import wait_compute_ready
-        return wait_compute_ready(compute,lease,
-            self.ready_timeout_s if self.ready_timeout_s is not None else execution_timeout_s)
+        return wait_compute_ready(compute,lease,self._effective_ready_timeout_s(compute,lease,execution_timeout_s))
 
     def preflight(self,compute):
         if self.mode=='tracked':compute.require_tracked_execution()
