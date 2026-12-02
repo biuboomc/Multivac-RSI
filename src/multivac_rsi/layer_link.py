@@ -578,22 +578,27 @@ class LayerLink:
             return dict(self.boundary or {})
 
     def release_for_finish(self) -> bool:
-        """An operator's finish releases a held idle boundary: research is closing, not waiting.
+        """An operator's finish releases a held boundary (idle or round): research is closing, not waiting.
 
         The layer above may release the same boundary afterwards; that second
         release is answered as already done (:meth:`release`), not refused.
         """
         with self._cond:
             boundary = self.boundary
-            if boundary is None or boundary.get("kind") != "idle" or boundary["state"] != "held":
+            if boundary is None or boundary["state"] != "held":
+                return False
+            kind = boundary.get("kind", "round")
+            if kind not in {"idle", "round"}:
                 return False
             self.boundary = {**boundary, "state": "released", "released_at": _now(),
                              "released_by": "operator_finish", "notice": "operator finish", "harness": None,
                              "loop": None, "observation": None}
-            self.released_seq = boundary["seq"]
+            self.released_seq = max(self.released_seq, int(boundary.get("seq") or 0))
+            if kind == "round":
+                self.released_round = max(self.released_round, int(boundary.get("round") or 0))
             self._cond.notify_all()
         self.host.trajectory_journal().append("layer_boundary_released", round=boundary["round"],
-                                              seq=boundary["seq"], kind="idle", released_by="operator_finish")
+                                              seq=boundary.get("seq"), kind=kind, released_by="operator_finish")
         return True
 
     def release_for_progress(self) -> bool:
@@ -641,14 +646,15 @@ class LayerLink:
     def release(self, round_: int, notice: str | None, seq: int | None = None) -> dict:
         with self._cond:
             boundary = self.boundary
-            if (seq and boundary is not None and boundary.get("seq") == seq and boundary["state"] == "released"
-                    and boundary.get("released_by") in {"operator_finish", "progress", "withdrawn"}):
+            if (boundary is not None and boundary["state"] == "released"
+                    and boundary.get("released_by") in {"operator_finish", "progress", "withdrawn"}
+                    and (boundary.get("seq") == seq if seq else boundary.get("round") == round_)):
                 # The operator's finish, or the Agent's own submit, released it
                 # first; nothing is lost by saying so, and a message written for
                 # an Agent that has already moved on is moot.
-                if boundary["released_by"] == "progress" and str(notice or "").strip():
+                if boundary["released_by"] == "progress" and seq and str(notice or "").strip():
                     self.host.trajectory_journal().append("idle_message_moot", seq=seq)
-                return {"released": round_, "seq": seq, "already": boundary["released_by"]}
+                return {"released": round_, **({"seq": seq} if seq else {}), "already": boundary["released_by"]}
             if (boundary is None or boundary["state"] != "held"
                     or (boundary.get("seq") != seq if seq else boundary["round"] != round_)):
                 raise LayerError("no held boundary for that round", "invalid")
@@ -1331,7 +1337,7 @@ class BaseLayerAction:
             seq = int(seq) if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else None
             broker = self.host.evaluation_session()
             finish = getattr(broker, "finish_request", None)
-            if seq is not None and callable(finish) and finish() is not None:
+            if callable(finish) and finish() is not None:
                 self.link.release_for_finish()
             released = self.link.wait_release(round_, min(float(payload.get("timeout") or 30), _POLL_CAP_S),
                                               seq=seq)
@@ -1624,6 +1630,8 @@ class LayerAction:
         from multivac_rsi.child_runs import _note_kind
         c = self.coordinator
         if op == "ssh_grant":
+            if callable(getattr(c, "mark_side_effect_mutated", None)):
+                c.mark_side_effect_mutated()
             grant = self._lower_control().call("ssh_grant", lease=str(payload.get("lease") or ""),
                                                public_key=str(payload.get("public_key") or ""))
             c.host.ledger.record(_note_kind(), ref="layer:" + str(c.lower_id), charged=False, note="layer_ssh_grant",

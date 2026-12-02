@@ -120,8 +120,12 @@ _MOOT = object()
 #: The per-layer settings a declaration carries in its boundary operation's
 #: ``options``. A layer's own algorithm settings and nothing else: the stack's
 #: wiring (child-run budget, ssh, poll interval) is the run's, not the layer's.
+UPPER_EXHAUSTED_POLICIES = ("graceful_finish", "degrade_continue", "abort")
+DEFAULT_ON_UPPER_EXHAUSTED = "graceful_finish"
+
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
-                  "lower_object", "upper_write_gap", "see_upper", "configure_upper")
+                  "lower_object", "upper_write_gap", "see_upper", "configure_upper",
+                  "on_upper_exhausted")
 
 #: Whether this layer may see a projection of the layer above it (§二 of the
 #: layers design page). Declared per layer, default off, and off means nothing
@@ -327,6 +331,11 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
         if not isinstance(name, str) or not name.strip():
             raise ValueError("lower_object names the improvement object of the cycle below "
                              "this layer, so it is a non-empty name")
+    exhausted_policy = settings.get("on_upper_exhausted", DEFAULT_ON_UPPER_EXHAUSTED)
+    if not isinstance(exhausted_policy, str) or exhausted_policy not in UPPER_EXHAUSTED_POLICIES:
+        raise ValueError(
+            "on_upper_exhausted must be one of %s, got %r"
+            % (", ".join(UPPER_EXHAUSTED_POLICIES), exhausted_policy))
     return dict(settings)
 
 
@@ -899,6 +908,23 @@ def harness_diff(old: Path | None, new: Path, *, limit: int = 20000) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n... [{len(text) - limit} more chars]"
 
 
+def _assert_no_symlink_chain(base: Path, rel: PurePosixPath | str | None = None) -> Path:
+    """Resolve ``base / rel`` while refusing any symlink along the chain."""
+    cursor = Path(base)
+    if cursor.is_symlink():
+        raise ValueError(f"path cannot be a symlink: {cursor}")
+    if rel is None:
+        return cursor
+    rel_path = PurePosixPath(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        raise ValueError(f"invalid relative workdir: {rel}")
+    for part in rel_path.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise ValueError(f"path component cannot be a symlink: {cursor}")
+    return cursor
+
+
 class HarnessVersions:
     """Append-only versions of the harness this layer gives its lower layer."""
 
@@ -1057,6 +1083,7 @@ class LayerCoordinator:
         self.max_turns = int(self.settings.get("max_turns_per_activation", DEFAULT_MAX_TURNS))
         self.activation_timeout_s = float(self.settings.get("activation_timeout_s",
                                                             DEFAULT_ACTIVATION_TIMEOUT_S))
+        self.on_upper_exhausted = str(self.settings.get("on_upper_exhausted", DEFAULT_ON_UPPER_EXHAUSTED))
         self.lower_harness = Path(lower_harness)
         self.workspace, self.profile, self.link = Path(workspace), profile, link
         self.propagate_up, self.lower_ssh = propagate_up, lower_ssh
@@ -1131,9 +1158,20 @@ class LayerCoordinator:
         #: ``legacy`` (root-is-top: this layer is the top) or ``platform``
         #: (a stack host above the top layer, with no Agent).
         self.host_mode = "legacy"
+        self._current_boundary_seq: int | None = None
+        self._finish_interrupt = threading.Event()
+        self._degraded = False
+        self._degraded_reason: str | None = None
+        self._checkpoint_pinner: Callable[[], dict[str, Any] | None] | None = None
+        self._pre_activation_checkpoint: dict[str, Any] | None = None
         if link is not None:
             link.index = index
             link.rounds_source = lambda: list(self.rounds)
+
+    def set_checkpoint_pinner(self, pinner: Callable[[], dict[str, Any] | None] | None) -> None:
+        """Register the callback that pins and verifies the pre-activation native checkpoint."""
+        with self._cond:
+            self._checkpoint_pinner = pinner
 
     @property
     def lower_has_loop_object(self) -> bool:
@@ -1254,8 +1292,10 @@ class LayerCoordinator:
                 boundary = status.get("boundary") or {}
                 if (boundary.get("state") == "held" and boundary.get("kind") == "idle"
                         and int(boundary.get("seq") or 0) > self.handled_seq):
+                    self._current_boundary_seq = int(boundary.get("seq") or 0) or None
                     self._idle_boundary(boundary)
                 elif boundary.get("state") == "held" and int(boundary.get("round") or 0) > self.handled_round:
+                    self._current_boundary_seq = int(boundary.get("seq") or 0) or None
                     self._boundary(int(boundary["round"]))
             except LayerDriverSyncError as error:
                 self._fail_closed(error)
@@ -1365,6 +1405,17 @@ class LayerCoordinator:
         """
         seq, round_ = int(boundary["seq"]), int(boundary.get("round") or 0)
         self._claim_driver(round_)
+        if self._finish_requested() or self._degraded:
+            from multivac_rsi.layer_link import PLATFORM_CONTINUE
+            finish_req = self._finish_requested()
+            self.host.trajectory_journal().append(
+                "layer_idle_boundary", index=self.index, round=round_, seq=seq,
+                idle=dict(boundary.get("idle") or {}),
+                skipped=("finish_requested" if finish_req else "degraded"))
+            self._release_idle(round_, seq, "operator finish" if finish_req else PLATFORM_CONTINUE)
+            self.handled_seq = seq
+            self._write_history()
+            return
         self._idle = {"seq": seq, "facts": dict(boundary.get("idle") or {}),
                       "agent_stated_reason": boundary.get("agent_stated_reason")}
         self.host.trajectory_journal().append("layer_idle_boundary", index=self.index, round=round_, seq=seq,
@@ -1375,7 +1426,11 @@ class LayerCoordinator:
         before = len(self.activations)
         try:
             self._lap(round_)
-            if not self.abandoned:
+            if self._finish_requested() or self._degraded:
+                if self.handled_seq < seq:
+                    from multivac_rsi.layer_link import PLATFORM_CONTINUE
+                    self._release_idle(round_, seq, "operator finish" if self._finish_requested() else PLATFORM_CONTINUE)
+            elif not self.abandoned:
                 if self._released_seq != seq:
                     self.release_lower(round_)
                 message = self._idle_answer(seq, before)
@@ -1458,10 +1513,16 @@ class LayerCoordinator:
                                         or self.activation_timeout_s + ESCALATION_MARGIN_S)
         upper_seq = int(boundary["seq"])
         while True:
-            left = max(0.05, min(getattr(self, "escalation_poll_s", 15.0), deadline - time.monotonic()))
+            if self._finish_requested() or self._degraded:
+                self.link.withdraw_idle(upper_seq)
+                return _MOOT
+            left = max(0.05, min(getattr(self, "escalation_poll_s", 15.0), 0.5, deadline - time.monotonic()))
             released = self.link.wait_release(int(boundary.get("round") or 0), left, seq=upper_seq)
             if released is not None:
                 break
+            if self._finish_requested() or self._degraded:
+                self.link.withdraw_idle(upper_seq)
+                return _MOOT
             if self._lower_moved_on(seq):
                 # The run below submitted: nothing to answer, and this thread
                 # must be free for its next round boundary.
@@ -1542,12 +1603,18 @@ class LayerCoordinator:
             self._write_history()
             return
         self._sync_driver_selection(round_)
+        if self._finish_requested() or self._degraded:
+            self.release_lower(round_)
+            if self.handled_round != round_:
+                self.handled_round = round_
+                self._write_history()
+            return
         self.abandoned = False
         self._released_round = None
         self._lap(round_)
         if self.abandoned:
             return
-        if self._released_round != round_:
+        if self._released_round != round_ and self.handled_round < round_:
             self.release_lower(round_)
         if self.handled_round != round_:
             self.handled_round = round_
@@ -1559,11 +1626,17 @@ class LayerCoordinator:
             return {}
         opened = self.link.open_boundary(round_)
         while isinstance(opened, Mapping) and opened.get("kind") == "idle" and opened.get("state") == "held":
+            if self._finish_requested():
+                self.link.release_for_finish()
             while self.link.wait_release(int(opened.get("round") or 0), 30.0, seq=int(opened["seq"])) is None:
+                if self._finish_requested():
+                    self.link.release_for_finish()
                 if self._stop.is_set() or self.service.get(self.lower_id).state != "running":
                     return None
             opened = self.link.open_boundary(round_)
         while True:
+            if self._finish_requested():
+                self.link.release_for_finish()
             released = self.link.wait_release(round_, 30.0)
             if released is not None:
                 break
@@ -1895,6 +1968,9 @@ class LayerCoordinator:
             return {"answered": False, "accepted": False, "code": "invalid",
                     "reason": "no proposal with that id is waiting for this layer"}
         self.pending_proposal = None
+        with self._cond:
+            if self.current is not None and self.current.get("state") == "open":
+                self.current["side_effect_mutated"] = True
         round_ = int(pending.get("collected_at_round") or 0)
         by = f"L{self.level} agent"
         if not accept:
@@ -2034,6 +2110,7 @@ class LayerCoordinator:
                     "note": str(message or ""), "patch": read,
                     "base_version": read.get("base_version"),
                     "ops": ops_text(read.get("ops") or ())}
+        self.mark_side_effect_mutated()
         self.link.hold_proposal(proposal)
         self.host.trajectory_journal().append(
             "proposed_to_upper", index=self.index, id=proposal["id"], to=f"L{self.level + 1}",
@@ -2158,6 +2235,8 @@ class LayerCoordinator:
 
     def release_lower(self, round_: int) -> None:
         """Let the run below start its next round."""
+        if self._idle is None and self._released_round == round_:
+            return
         self._released_round = round_
         idle = self._idle
         if idle is not None:
@@ -2571,6 +2650,8 @@ class LayerCoordinator:
 
     def consult(self, view: Mapping[str, Any], options: Mapping[str, Any]) -> bool:
         """``layer.activation``: whether the policy activates this layer now."""
+        if self._finish_requested() or self._degraded:
+            return False
         if view.get("idle"):
             # The run below stopped making progress and this layer was woken
             # for it; a schedule written for rounds has nothing to say here.
@@ -2648,13 +2729,25 @@ class LayerCoordinator:
         act = {"id": f"a{number:03d}", "round": round_, "kind": kind, "state": "open", "opened_at": _now(),
                "turns": 0, "answered_turns": 0, "agent_ops": 0,
                "decision": None, "lower_version": current["version"],
-               "workdir": str(work) if kind == "round" else None}
+               "workdir": str(work) if kind == "round" else None,
+               "committed": False,
+               "side_effect_mutated": False,
+               "boundary_seq": self._current_boundary_seq if self._current_boundary_seq is not None else round_,
+               "retry_count": 0,
+               "deadline_mono": time.monotonic() + self.activation_timeout_s}
         if self._idle is not None and kind == "round":
             act["idle"] = {"seq": self._idle["seq"], **self._idle["facts"]}
             act["agent_stated_reason"] = self._idle.get("agent_stated_reason")
         updates, self.own_updates = self.own_updates, []
         act["brief"] = self._brief(act, updates)
         act["harness_updates"] = [update.get("version") for update in updates if update.get("version")]
+        if len(self.activations) > 0 and self._checkpoint_pinner is not None:
+            try:
+                self._pre_activation_checkpoint = self._checkpoint_pinner()
+            except Exception:  # noqa: BLE001 - fail closed to "active"
+                self._pre_activation_checkpoint = None
+        elif len(self.activations) == 0:
+            self._pre_activation_checkpoint = None
         # History is on disk, this activation in it, before the Agent can see the activation; and no other
         # writer can put an older snapshot over it in between, because the history lock is held until the
         # activation is published. The file is written outside ``_cond``, which the Agent waits on.
@@ -2679,18 +2772,24 @@ class LayerCoordinator:
         # that is merely slow to answer. That is a policy number, it changes
         # every run's behaviour, and it belongs to whoever runs the platform:
         # ``docs/KNOWN_ISSUES.md``.
-        deadline = time.monotonic() + self.activation_timeout_s
+        deadline = float(act["deadline_mono"])
         gone = ""
         with self._cond:
             while act["state"] == "open" and not self._stop.is_set():
-                left = deadline - time.monotonic()
+                if self._finish_requested():
+                    gone = "finish requested while this activation was open"
+                    break
+                if self._degraded:
+                    gone = f"layer degraded ({self._degraded_reason or 'upper worker exhausted'})"
+                    break
+                left = float(act.get("deadline_mono", deadline)) - time.monotonic()
                 if left <= 0:
                     break
                 if kind == "round" and not self._lower_running():
                     gone = ("the lower run ended while this activation was open; no harness change "
                             "can reach a run that has gone")
                     break
-                self._cond.wait(min(left, self._watch_s))
+                self._cond.wait(min(left, self._watch_s, 0.5))
         if act["state"] == "open":
             self._close(act, self._no_decision(act, gone or "activation timed out without a decision"))
         return act
@@ -2796,11 +2895,18 @@ class LayerCoordinator:
                 # A failed ledger write must not wedge the stack, and must not
                 # read as a recorded decision either.
                 decision = {**decision, "decision_record_error": type(error).__name__}
+            if decision.get("kind") != "no_decision":
+                act["committed"] = True
             act.update(state="closed", decision=decision, closed_at=_now())
             closed = {key: value for key, value in act.items() if key != "brief"}
             self.activations.append(closed)
             self.current = None
             self._cond.notify_all()
+        if self._checkpoint_pinner is not None:
+            try:
+                self._pre_activation_checkpoint = self._checkpoint_pinner()
+            except Exception:  # noqa: BLE001 - fail closed if checkpoint missing/corrupt
+                self._pre_activation_checkpoint = None
         # The record closed here, not ``self.activations[-1]`` read after the lock: by then another
         # activation may have been closed after this one, and this one would be lost from the file.
         with (self.root / "activations.jsonl").open("a", encoding="utf-8") as stream:
@@ -2857,13 +2963,16 @@ class LayerCoordinator:
         last_round = max(self.handled_round, len(self.rounds))
         # A review needs at least one round to look back on, and a lower run
         # that can still be acted on at all.
-        if self.final_review and last_round and completed and not self._stop.is_set():
+        if (self.final_review and last_round and completed and not self._stop.is_set()
+                and not self._finish_requested() and not self._degraded):
             self._activate(last_round, "final")
-        elif self.final_review and last_round and not completed:
+        elif self.final_review and last_round and (not completed or self._finish_requested() or self._degraded):
+            skip_reason = ("finish requested before final review" if self._finish_requested()
+                           else "upper layer degraded before final review" if self._degraded
+                           else "the lower run did not complete, so a review of it cannot decide anything")
             self.host.trajectory_journal().append(
                 "layer_final_review_skipped", index=self.index, round=last_round, lower_state=state,
-                returncode=record.get("returncode"),
-                reason="the lower run did not complete, so a review of it cannot decide anything")
+                returncode=record.get("returncode"), reason=skip_reason)
         with self._cond:
             self.finished = True
             self._cond.notify_all()
@@ -3097,12 +3206,16 @@ class LayerCoordinator:
         note = scrub(note)[:4000]
 
         def apply(path, version):
+            with self._cond:
+                act["side_effect_mutated"] = True
             self.service.control(self.lower_id).call("layer_apply_harness", path=str(path), version=version, note=note)
         try:
             record = self.versions.add(source, round_=act["round"], kind=kind, note=note,
                                        author=f"L{self.level}", reverts=reverts, apply=apply)
         except (ValueError, OSError) as error:
             raise LayerError("harness rejected: " + scrub(str(error))[:400], "invalid") from None
+        with self._cond:
+            act["committed"] = True
         path = self.versions.path(record["version"])
         self._mirror(record)
         if self.propagate_up and self.lower_is_layer:
@@ -3166,15 +3279,22 @@ class LayerCoordinator:
             note=f"the cycle L{self.level - 1} runs, as L{self.level} declares it",
             parts=(ObjectPart(name="declaration", role=PartRole.CONFIG,
                               location="loop.json", mutable=True),))
+        with self._cond:
+            prev_mutated = bool(act.get("side_effect_mutated", False))
+            act["side_effect_mutated"] = True
         try:
             version = self.ledger.commit_boundary(
                 declaration, root, produced_by=f"L{self.level}/a{number:03d}",
                 author=f"L{self.level}", note=note)
         except ImprovementObjectError as error:
+            with self._cond:
+                act["side_effect_mutated"] = prev_mutated
             raise LayerError("loop rejected: " + scrub(str(error))[:400], "invalid") from None
         self.service.control(self.lower_id).call(
             "layer_apply_loop", loop=structure.to_dict(), version=version.version_id, note=note,
             author=f"L{self.level}")
+        with self._cond:
+            act["committed"] = True
         self._close(act, {"kind": "loop", "version": version.version_id, "note": note})
         return {"committed": version.version_id, "depth": structure.depth,
                 "object": declaration.object_id, "inner_object": self.lower_object}
@@ -3211,14 +3331,21 @@ class LayerCoordinator:
                            reason=scrub(error.describe())[:600], source="layer")
             raise LayerError("patch rejected: " + scrub(error.describe())[:1500], error.code) from None
         note = scrub(note)[:4000]
+        with self._cond:
+            prev_mutated = bool(act.get("side_effect_mutated", False))
+            act["side_effect_mutated"] = True
         try:
             applied = self.service.control(self.lower_id).call(
                 "layer_apply_patch", patch=patch, note=note, author=f"L{self.level}")
         except ChildRunError as error:
+            with self._cond:
+                act["side_effect_mutated"] = prev_mutated
             journal.append("loop_patch_refused", index=self.index, round=act["round"],
                            author=f"L{self.level}", op_index=None, code=error.code,
                            reason=scrub(str(error))[:600], source="layer")
             raise LayerError(scrub(str(error))[:2000], error.code) from None
+        with self._cond:
+            act["committed"] = True
         number = len(self.activations)
         root = Path(self.workspace) / "layer" / f"a{number:03d}" / "lower_loop"
         root.mkdir(parents=True, exist_ok=True)
@@ -3257,14 +3384,21 @@ class LayerCoordinator:
         """
         journal = self.host.trajectory_journal()
         note = scrub(note)[:4000]
+        with self._cond:
+            prev_mutated = bool(act.get("side_effect_mutated", False))
+            act["side_effect_mutated"] = True
         try:
             applied = self.service.control(self.lower_id).call(
                 "layer_apply_patch", patch=dict(patch), note=note, author=f"L{self.level}")
         except ChildRunError as error:
+            with self._cond:
+                act["side_effect_mutated"] = prev_mutated
             journal.append("observation_channel_refused", index=self.index, round=act["round"],
                            author=f"L{self.level}", code=error.code, reason=scrub(str(error))[:600],
                            source="layer")
             raise LayerError(scrub(str(error))[:2000], error.code) from None
+        with self._cond:
+            act["committed"] = True
         number = len(self.activations)
         root = Path(self.workspace) / "layer" / f"a{number:03d}" / "lower_observation"
         root.mkdir(parents=True, exist_ok=True)
@@ -3408,6 +3542,12 @@ class LayerCoordinator:
             "layer_turn_failed", index=self.index, activation=act["id"],
             turn=act["turns"], reported_error_kind=kind, reported_error=reason["error"])
 
+    def mark_side_effect_mutated(self) -> None:
+        """Mark the open activation as having performed an irreversible side effect."""
+        with self._cond:
+            if self.current is not None and self.current.get("state") == "open":
+                self.current["side_effect_mutated"] = True
+
     def note_agent_operation(self, op: str) -> None:
         """Count one operation that only the layer's own shell can issue.
 
@@ -3423,14 +3563,327 @@ class LayerCoordinator:
             if act is not None and act.get("state") == "open":
                 act["agent_ops"] = act.get("agent_ops", 0) + 1
 
-    def recovery_state(self) -> Literal["idle_initial", "idle_between", "active"]:
-        """Whether the upper session is idle before any activation, idle between activations, or active."""
+    def _child_run_dir(self) -> Path | None:
+        if self.lower_id is None:
+            return None
+        get_fn = getattr(self.service, "get", None)
+        if not callable(get_fn):
+            return None
+        try:
+            child = get_fn(self.lower_id)
+        except (ChildRunError, KeyError, AttributeError):
+            return None
+        run_dir = getattr(child, "run_dir", None)
+        return Path(run_dir) if run_dir is not None else None
+
+    def _finish_requested(self) -> bool:
+        if self._finish_interrupt.is_set():
+            return True
+        try:
+            if (Path(self.host.run_dir) / "control" / "finish_request.json").is_file():
+                return True
+            child_dir = self._child_run_dir()
+            if child_dir is not None and (child_dir / "control" / "finish_request.json").is_file():
+                return True
+        except OSError:
+            return False
+        return False
+
+    def interrupt_for_finish(self, reason: str = "finish requested") -> None:
+        """Wake any open activation wait and release a held link boundary for finish."""
+        self._finish_interrupt.set()
         with self._cond:
-            if self.current is not None:
-                return "active"
-            if self._delivered or self.activations:
-                return "idle_between"
-            return "idle_initial"
+            self._cond.notify_all()
+        if self.link is not None:
+            self.link.release_for_finish()
+
+    def _wait_for_lower_finish(self, wait_timeout_s: float | None) -> dict:
+        if self.lower_id is None:
+            return self.lower_record()
+        from multivac_rsi.controller_stop import stop_requested
+        deadline = (time.monotonic() + max(0.0, float(wait_timeout_s))) if wait_timeout_s is not None else None
+        while not stop_requested():
+            with self._cond:
+                if self.finished or self._stop.is_set():
+                    break
+                left = 5.0 if deadline is None else max(0.0, deadline - time.monotonic())
+                if deadline is not None and left <= 0:
+                    break
+                self._cond.wait(min(5.0, left))
+            if self.lower_id is not None:
+                get_fn = getattr(self.service, "get", None)
+                if callable(get_fn):
+                    try:
+                        child = get_fn(self.lower_id)
+                        if getattr(child, "state", "running") != "running":
+                            with self._cond:
+                                if self.finished:
+                                    break
+                            if self._thread is None or not self._thread.is_alive():
+                                rec = child.record()
+                                self.lower_result = {
+                                    key: rec.get(key)
+                                    for key in ("state", "returncode", "result", "usage", "run_dir")
+                                }
+                                with self._cond:
+                                    self.finished = True
+                                    self._cond.notify_all()
+                                break
+                    except (ChildRunError, KeyError, AttributeError):
+                        pass
+        return self.lower_record()
+
+    @staticmethod
+    def _exhaust_journal_fields(exhaust_info: Mapping[str, Any] | None) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if isinstance(exhaust_info, Mapping):
+            for key in ("reason", "activation_key", "replacements_in_window", "total_replacements"):
+                if exhaust_info.get(key) is not None:
+                    extra[f"exhaust_{key}" if key == "reason" else key] = exhaust_info.get(key)
+        return extra
+
+    def enter_graceful_finish(
+        self,
+        reason: str,
+        *,
+        exhaust_info: Mapping[str, Any] | None = None,
+        wait_timeout_s: float | None = None,
+    ) -> dict:
+        """Signal finish down the stack, release any held boundary, and wait for L0 to seal."""
+        from multivac_rsi.child_runs import child_runs
+        from multivac_rsi.loop_patch import atomic_write
+        from multivac_rsi.run_facts import FINISH_REQUEST
+
+        extra = self._exhaust_journal_fields(exhaust_info)
+        self.host.trajectory_journal().append(
+            "layer_upper_exhausted",
+            index=self.index,
+            level=self.level,
+            policy="graceful_finish",
+            reason=reason,
+            **extra,
+        )
+        body = {
+            "schema_version": "multivac_rsi.finish_request.v1",
+            "reason": "upper_layer_exhausted",
+            "via": "upper_layer_exhausted",
+            "at": time.time(),
+            "grace_s": 60.0,
+        }
+        payload = (json.dumps(body, indent=2) + "\n").encode("utf-8")
+        targets: list[Path] = []
+        seen: set[str] = set()
+        roots = [Path(self.host.run_dir), *child_runs(self.host.run_dir)]
+        child_dir = self._child_run_dir()
+        if child_dir is not None:
+            roots.extend([child_dir, *child_runs(child_dir)])
+        for directory in roots:
+            key = str(directory)
+            if key in seen:
+                continue
+            seen.add(key)
+            if directory.is_symlink():
+                raise ValueError(f"refusing symlinked run directory: {directory}")
+            targets.append(directory)
+        for directory in targets:
+            if not directory.is_dir():
+                continue
+            req_path = directory / FINISH_REQUEST
+            ctrl_dir = req_path.parent
+            if ctrl_dir.is_symlink():
+                raise ValueError(f"refusing symlinked control directory: {ctrl_dir}")
+            ctrl_dir.mkdir(exist_ok=True)
+            if req_path.is_symlink():
+                raise ValueError(f"refusing symlinked finish_request path: {req_path}")
+            atomic_write(req_path, payload, mode=0o644)
+
+        if self.lower_id is not None:
+            try:
+                ctrl = self.service.control(self.lower_id)
+                status = ctrl.call("status").get("layer") or {}
+                boundary = status.get("boundary") or {}
+                if boundary.get("state") == "held":
+                    b_round = int(boundary.get("round") or 0)
+                    b_kind = boundary.get("kind", "round")
+                    b_seq = int(boundary["seq"]) if b_kind == "idle" and boundary.get("seq") else None
+                    if b_kind == "round":
+                        self._released_round = b_round
+                        if self.handled_round < b_round:
+                            self.handled_round = b_round
+                    elif b_kind == "idle" and b_seq is not None:
+                        self._released_seq = b_seq
+                        if self.handled_seq < b_seq:
+                            self.handled_seq = b_seq
+                    ctrl.call(
+                        "layer_release",
+                        round=b_round,
+                        notice="operator finish",
+                        **({"seq": b_seq} if b_seq is not None else {}),
+                    )
+                    self._write_history()
+            except (ChildRunError, OSError, KeyError, TypeError, ValueError, AttributeError):
+                pass
+        self._finish_interrupt.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self.link is not None:
+            self.link.release_for_finish()
+        return self._wait_for_lower_finish(wait_timeout_s)
+
+    def enter_degrade_continue(
+        self,
+        reason: str,
+        *,
+        exhaust_info: Mapping[str, Any] | None = None,
+        wait_timeout_s: float | None = None,
+    ) -> dict:
+        """Mark the upper layer degraded and keep auto-releasing boundaries until L0 finishes."""
+        extra = self._exhaust_journal_fields(exhaust_info)
+        with self._cond:
+            self._degraded = True
+            self._degraded_reason = reason
+            self._cond.notify_all()
+        self.host.trajectory_journal().append(
+            "layer_degraded",
+            index=self.index,
+            level=self.level,
+            policy="degrade_continue",
+            reason=reason,
+            last_version=(self.versions.current() or {}).get("version"),
+            **extra,
+        )
+        return self._wait_for_lower_finish(wait_timeout_s)
+
+    def recovery_context(self) -> dict[str, Any]:
+        """Structured recovery state for upper session lease replacement and retry."""
+        with self._cond:
+            completed = len(self.activations)
+            act = self.current
+            if act is None:
+                state: Literal["idle_initial", "idle_between", "active_uncommitted", "active"] = (
+                    "idle_between" if (self._delivered or completed > 0) else "idle_initial"
+                )
+                return {
+                    "state": state,
+                    "activation_id": None,
+                    "boundary_seq": self._current_boundary_seq,
+                    "round": self.handled_round,
+                    "completed_activations": completed,
+                    "committed": False,
+                    "side_effect_mutated": False,
+                    "pre_activation_checkpoint": (
+                        dict(self._pre_activation_checkpoint)
+                        if isinstance(self._pre_activation_checkpoint, Mapping)
+                        else None
+                    ),
+                }
+            committed = bool(act.get("committed") or act.get("decision") is not None)
+            mutated = bool(act.get("side_effect_mutated"))
+            tracked = ("committed" in act and "side_effect_mutated" in act)
+            pre_ckpt = self._pre_activation_checkpoint
+            ckpt_path = Path(str(pre_ckpt["path"])) if isinstance(pre_ckpt, Mapping) and pre_ckpt.get("path") else None
+            has_pre_ckpt = (completed == 0) or (
+                ckpt_path is not None and ckpt_path.is_file() and not ckpt_path.is_symlink()
+            )
+            if tracked and act.get("state") == "open" and not committed and not mutated and has_pre_ckpt:
+                state = "active_uncommitted"
+            else:
+                state = "active"
+            return {
+                "state": state,
+                "activation_id": act.get("id"),
+                "boundary_seq": act.get("boundary_seq"),
+                "round": act.get("round"),
+                "completed_activations": completed,
+                "committed": committed,
+                "side_effect_mutated": mutated,
+                "pre_activation_checkpoint": dict(pre_ckpt) if isinstance(pre_ckpt, Mapping) else None,
+            }
+
+    def recovery_state(self) -> Literal["idle_initial", "idle_between", "active_uncommitted", "active"]:
+        """Whether the upper session is idle initial, idle between, active uncommitted, or active."""
+        return self.recovery_context()["state"]
+
+    def _validate_active_retry_locked(self, activation_id: str | None = None) -> tuple[dict, Path | None, Path | None]:
+        act = self.current
+        if act is None or act.get("state") != "open":
+            raise ValueError("cannot prepare active retry: no open activation")
+        if activation_id is not None and act.get("id") != activation_id:
+            raise ValueError(
+                f"cannot prepare active retry: open activation {act.get('id')!r} != {activation_id!r}"
+            )
+        if "committed" not in act or "side_effect_mutated" not in act:
+            raise ValueError("cannot prepare active retry: activation lacks rollback tracking")
+        if act.get("committed") or act.get("decision") is not None:
+            raise ValueError("cannot prepare active retry: activation already committed or decided")
+        if act.get("side_effect_mutated"):
+            raise ValueError("cannot prepare active retry: activation already mutated lower state")
+        target = None
+        source = None
+        if act.get("workdir"):
+            target = _assert_no_symlink_chain(self.workspace, act["workdir"])
+            if self.workspace.resolve() not in target.resolve().parents:
+                raise ValueError(f"activation workdir escapes workspace: {target}")
+            source = self.versions.path(str(act["lower_version"]))
+        return act, target, source
+
+    def validate_active_retry(self, activation_id: str | None = None) -> None:
+        """Validate that the open activation and its workdir can be retried safely before replacing."""
+        with self._cond:
+            self._validate_active_retry_locked(activation_id)
+
+    def prepare_active_retry(self, activation_id: str | None = None, *, retry_number: int | None = None) -> dict:
+        """Reset an open uncommitted activation so a replacement worker receives a clean retry."""
+        with self._history_lock:
+            with self._cond:
+                act, target, source = self._validate_active_retry_locked(activation_id)
+                if target is not None and source is not None:
+                    if target.exists():
+                        shutil.rmtree(target)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.parent.chmod(0o777)
+                    shutil.copytree(source, target, symlinks=False)
+                    for path in [target, *target.rglob("*")]:
+                        path.chmod(0o777 if path.is_dir() else 0o666)
+                act.setdefault("retried_attempts", []).append({
+                    "turns": act.get("turns", 0),
+                    "answered_turns": act.get("answered_turns", 0),
+                    "agent_ops": act.get("agent_ops", 0),
+                    "turn_errors": list(act.get("turn_errors") or ()),
+                    "at": _now(),
+                })
+                act["retry_count"] = int(act.get("retry_count") or 0) + 1
+                act["turns"] = 0
+                act["answered_turns"] = 0
+                act["agent_ops"] = 0
+                act["turn_errors"] = []
+                self._delivered.discard(act["id"])
+                act["deadline_mono"] = time.monotonic() + self.activation_timeout_s
+                act_id = act["id"]
+                act_round = act.get("round")
+                boundary_seq = act.get("boundary_seq")
+                retry_count = int(act["retry_count"])
+                history_val = self.history(act)
+                self._cond.notify_all()
+            _atomic_json(self.root / "history.json", history_val)
+            try:
+                _atomic_json(self.workspace / "layer/history.json", history_val)
+            except OSError:
+                pass
+        self.host.trajectory_journal().append(
+            "layer_activation_retry_scheduled",
+            index=self.index,
+            activation=act_id,
+            round=act_round,
+            boundary_seq=boundary_seq,
+            retry=retry_number if retry_number is not None else retry_count,
+        )
+        return {
+            "activation_id": act_id,
+            "round": act_round,
+            "boundary_seq": boundary_seq,
+            "retry": retry_count,
+        }
 
     def turn_end(self, answered: bool = True, error_kind=None, error=None) -> dict:
         """End one turn of the open activation; answered is whether it produced a reply.
@@ -3489,6 +3942,7 @@ __all__ = [
     "CARRIED",
     "DEFAULT_ACTIVATION_TIMEOUT_S",
     "DEFAULT_MAX_TURNS",
+    "DEFAULT_ON_UPPER_EXHAUSTED",
     "HarnessVersions",
     "LAYER_OPERATION",
     "LAYER_SETTINGS",
@@ -3497,6 +3951,7 @@ __all__ = [
     "ScheduleActivation",
     "StackService",
     "StalledActivation",
+    "UPPER_EXHAUSTED_POLICIES",
     "boundary_operation",
     "check_settings",
     "declare",

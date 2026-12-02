@@ -3480,6 +3480,66 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             worker_started_at = time.monotonic()
             replacement_state: dict = {}
             active_session_wall: dict = {'timeout_s': spec.timeout_s, 'inherited_applied': False}
+            is_layer_run = getattr(getattr(setup, 'plugin', None), 'is_layer', False) is True
+
+            def _pin_pre_activation_checkpoint():
+                import tempfile
+                from multivac_rsi.harness_engine import exports_native_checkpoint
+                from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
+                from multivac_rsi.runner.trace_evidence import credential_values
+                from multivac_rsi.trace_retention import CHECKPOINT_SNAPSHOT_REL
+                if spec.evidence.native_checkpoint == 'disabled' or not exports_native_checkpoint(spec.harness):
+                    return None
+                evid = host.run_dir / 'agent_process'
+                ckpt_dir = evid / 'native_checkpoint'
+                if evid.is_symlink() or ckpt_dir.is_symlink() or not ckpt_dir.is_dir():
+                    return None
+                snapshot = ckpt_dir / CHECKPOINT_SNAPSHOT_REL
+                target = ckpt_dir / 'native_checkpoint.tar.gz'
+                pinned = ckpt_dir / 'pre_activation.tar.gz'
+                if pinned.is_symlink():
+                    return None
+                worker_env = {**(config.worker.get('env') or {}), **(spec.env or {})}
+                secrets = credential_values(worker_env)
+                expected_workdir = str(config.worker.get('workdir') or '/workspace')
+                for candidate in (snapshot, target):
+                    if not candidate.is_file() or candidate.is_symlink():
+                        continue
+                    tmp_path = None
+                    try:
+                        raw = candidate.read_bytes()
+                        fd, tmp_name = tempfile.mkstemp(
+                            prefix='.pre_activation.', suffix='.tar.gz.tmp', dir=ckpt_dir,
+                        )
+                        tmp_path = Path(tmp_name)
+                        os.fchmod(fd, 0o600)
+                        with os.fdopen(fd, 'wb') as stream:
+                            stream.write(raw)
+                        accepted = validate_native_checkpoint(
+                            tmp_path,
+                            session_id=spec.session_id,
+                            max_bytes=spec.evidence.max_bytes,
+                            secrets=secrets,
+                        )
+                        if accepted.get('cwd') != expected_workdir:
+                            tmp_path.unlink(missing_ok=True)
+                            continue
+                        if pinned.is_symlink():
+                            tmp_path.unlink(missing_ok=True)
+                            return None
+                        os.replace(tmp_path, pinned)
+                        return {'path': str(pinned), 'accepted': accepted}
+                    except Exception:  # noqa: BLE001 - clean temp and fall back to target
+                        if tmp_path is not None:
+                            tmp_path.unlink(missing_ok=True)
+                        continue
+                return None
+
+            def _wire_checkpoint_pinner():
+                if is_layer_run and resume is None:
+                    coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
+                    if coordinator is not None and callable(getattr(coordinator, 'set_checkpoint_pinner', None)):
+                        coordinator.set_checkpoint_pinner(_pin_pre_activation_checkpoint)
             def on_ready(compute, lease):
                 entered = time.monotonic()
                 startup['ready_at'] = entered
@@ -3510,6 +3570,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         from multivac_rsi.self_iteration import install_harness
                         install_harness(config.harness_profile, Path(compute.host_mount_path(lease)), spec.harness)
                     setup.bind_worker(host, package, compute, lease)
+                    _wire_checkpoint_pinner()
                 else:
                     if resume.workspace is not None and Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
                         raise ValueError('restored Compute workspace differs')
@@ -3717,16 +3778,17 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
                 if coordinator is None or not callable(getattr(coordinator, 'recovery_state', None)):
                     raise RuntimeError('layer coordinator is unavailable; refusing session lease replacement')
-                coord_state = coordinator.recovery_state()
+                coord_ctx = (
+                    coordinator.recovery_context()
+                    if callable(getattr(coordinator, 'recovery_context', None))
+                    else {
+                        'state': coordinator.recovery_state(),
+                        'completed_activations': 1 if coordinator.recovery_state() == 'idle_between' else 0,
+                    }
+                )
+                coord_state = coord_ctx['state']
                 if coord_state == 'active':
                     raise ValueError('layer coordinator has an active open activation; refusing session lease replacement')
-                had_turns = (coord_state == 'idle_between')
-                if not had_turns and getattr(host, 'ledger', None) is not None:
-                    for kind in (LedgerKind.LLM, LedgerKind.LLM_REQUEST):
-                        if any(isinstance(entry.data, dict) and entry.data.get('purpose') == 'agent'
-                               for entry in host.ledger.of_kind(kind)):
-                            had_turns = True
-                            break
                 elapsed_s = max(0.0, time.monotonic() - (startup.get('ready_at') or worker_started_at))
                 inherited_s = float(startup['inherited']) if type(startup.get('inherited')) in (int, float) and startup['inherited'] > 0 else 0.0
                 remaining_spec_s = float(spec.timeout_s) - elapsed_s - inherited_s
@@ -3740,6 +3802,120 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 err = info.get('error')
                 unresponsive = dict(err.evidence) if isinstance(err, UnitUnresponsiveError) else None
                 failed_lease = getattr(err, 'rsi_worker_lost_lease', None)
+                recovery_budget = (
+                    dict(info['recovery_budget'])
+                    if isinstance(info.get('recovery_budget'), Mapping)
+                    else None
+                )
+                if coord_state == 'active_uncommitted':
+                    act_id = str(coord_ctx.get('activation_id') or '').strip()
+                    b_seq = coord_ctx.get('boundary_seq')
+                    act_key = f"{act_id}:{b_seq if b_seq is not None else coord_ctx.get('round')}"
+                    act_retries = int((info.get('activation_retries') or {}).get(act_key, 0))
+                    act_max = info.get('activation_max_retries')
+                    if act_max is not None and act_retries >= int(act_max):
+                        cap_err = ValueError(
+                            f'activation {act_key} exhausted per-activation retry limit ({act_retries}/{act_max})'
+                        )
+                        cap_err.recovery_reason = 'activation_retry_exhausted'
+                        cap_err.activation_key = act_key
+                        raise cap_err
+                    completed_acts = int(coord_ctx.get('completed_activations') or 0)
+                    if completed_acts == 0:
+                        if callable(getattr(coordinator, 'validate_active_retry', None)):
+                            coordinator.validate_active_retry(act_id)
+                        _validate_staged_start_paths(info.get('stage_dir'))
+                        _on_replacing(compute)
+                        active_session_wall['timeout_s'] = new_timeout_s
+                        active_session_wall['inherited_applied'] = True
+                        replacement_state.clear()
+                        replacement_state.update(
+                            stage='session',
+                            timeout_s=new_timeout_s,
+                            failed_lease=failed_lease,
+                            restored_checkpoint=False,
+                            unresponsive=unresponsive,
+                            recovery_budget=recovery_budget,
+                            activation_key=act_key,
+                        )
+                        return {
+                            'timeout_s': new_timeout_s,
+                            'stage_metadata_only': True,
+                            'opening_sent': False,
+                            'native_session_restore': None,
+                            'activation_key': act_key,
+                            'prepare_active_retry': lambda: coordinator.prepare_active_retry(
+                                act_id, retry_number=act_retries + 1
+                            ),
+                        }
+                    if spec.evidence.native_checkpoint == 'disabled' or not exports_native_checkpoint(spec.harness):
+                        raise ValueError(
+                            f'harness {spec.harness!r} lacks native checkpoint export for active_uncommitted recovery after completed activations'
+                        )
+                    evid = Path(info.get('evidence_dir') or (host.run_dir / 'agent_process'))
+                    ckpt_dir = evid / 'native_checkpoint'
+                    if evid.is_symlink() or ckpt_dir.is_symlink() or not ckpt_dir.is_dir():
+                        raise ValueError('native checkpoint directory is missing or symlinked')
+                    pre_ckpt = coord_ctx.get('pre_activation_checkpoint')
+                    pinned_raw = pre_ckpt.get('path') if isinstance(pre_ckpt, Mapping) else None
+                    if not pinned_raw:
+                        raise ValueError('pinned pre-activation checkpoint is missing for active_uncommitted recovery')
+                    pinned_path = Path(str(pinned_raw))
+                    if pinned_path.parent.is_symlink() or pinned_path.is_symlink() or not pinned_path.is_file():
+                        raise ValueError('pinned pre-activation checkpoint is missing or symlinked')
+                    if pinned_path.resolve().parent != ckpt_dir.resolve():
+                        raise ValueError('pinned pre-activation checkpoint does not reside in expected native_checkpoint directory')
+                    secrets = credential_values(info.get('env') or {**(config.worker.get('env') or {}), **(spec.env or {})})
+                    accepted = validate_native_checkpoint(
+                        pinned_path,
+                        session_id=spec.session_id,
+                        max_bytes=spec.evidence.max_bytes,
+                        secrets=secrets,
+                    )
+                    expected_workdir = str(config.worker.get('workdir') or '/workspace')
+                    if accepted.get('cwd') != expected_workdir:
+                        raise ValueError('pinned pre-activation checkpoint working directory differs from configured worker workdir')
+                    if callable(getattr(coordinator, 'validate_active_retry', None)):
+                        coordinator.validate_active_retry(act_id)
+                    retained_ws = _retained_workspace()
+                    _validate_staged_start_paths(info.get('stage_dir'))
+                    _sync_checkpoint_to_workspace(pinned_path, retained_ws, verified=accepted)
+                    _archive_native_resume_receipt(retained_ws, int(info.get('attempt') or 1))
+                    _on_replacing(compute)
+                    active_session_wall['timeout_s'] = new_timeout_s
+                    active_session_wall['inherited_applied'] = True
+                    replacement_state.clear()
+                    replacement_state.update(
+                        stage='session',
+                        timeout_s=new_timeout_s,
+                        failed_lease=failed_lease,
+                        restored_checkpoint=accepted.get('archive_sha256') or accepted.get('session_sha256'),
+                        unresponsive=unresponsive,
+                        recovery_budget=recovery_budget,
+                        activation_key=act_key,
+                    )
+                    return {
+                        'timeout_s': new_timeout_s,
+                        'stage_metadata_only': True,
+                        'opening_sent': True,
+                        'activation_key': act_key,
+                        'prepare_active_retry': lambda: coordinator.prepare_active_retry(
+                            act_id, retry_number=act_retries + 1
+                        ),
+                        'native_session_restore': {
+                            'session_id': accepted['session_id'],
+                            'session_relative_path': accepted['session_relative_path'],
+                            'session_sha256': accepted['session_sha256'],
+                            'minimum_seq': accepted['minimum_seq'],
+                        },
+                    }
+                had_turns = (coord_state == 'idle_between')
+                if not had_turns and getattr(host, 'ledger', None) is not None:
+                    for kind in (LedgerKind.LLM, LedgerKind.LLM_REQUEST):
+                        if any(isinstance(entry.data, dict) and entry.data.get('purpose') == 'agent'
+                               for entry in host.ledger.of_kind(kind)):
+                            had_turns = True
+                            break
                 if not had_turns:
                     _validate_staged_start_paths(info.get('stage_dir'))
                     _on_replacing(compute)
@@ -3752,6 +3928,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         failed_lease=failed_lease,
                         restored_checkpoint=False,
                         unresponsive=unresponsive,
+                        recovery_budget=recovery_budget,
+                        activation_key=None,
                     )
                     return {
                         'timeout_s': new_timeout_s,
@@ -3798,6 +3976,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     failed_lease=failed_lease,
                     restored_checkpoint=accepted.get('archive_sha256') or accepted.get('session_sha256'),
                     unresponsive=unresponsive,
+                    recovery_budget=recovery_budget,
+                    activation_key=None,
                 )
                 return {
                     'timeout_s': new_timeout_s,
@@ -3846,14 +4026,63 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     event_fields['restored_checkpoint'] = replacement_state.get('restored_checkpoint')
                     if unresponsive is not None:
                         event_fields['unresponsive_outage_s'] = unresponsive.get('outage_s')
+                    budget = replacement_state.get('recovery_budget')
+                    if isinstance(budget, Mapping):
+                        for k in ('replacements_in_window', 'window_s', 'total_replacements', 'max_total_replacements'):
+                            if k in budget:
+                                event_fields[k] = budget[k]
+                    if replacement_state.get('activation_key') is not None:
+                        event_fields['activation_key'] = replacement_state['activation_key']
                 host.trajectory_journal().append('agent_worker_replaced', **event_fields)
                 return spent
 
-            # Only where a replacement can be made to mean the same run: the
-            # backend has to bind a fresh lease to the retained workspace, and
-            # the task setup has to say that lease is this run's. Otherwise
-            # agent_cpu refuses the replacement and records why.
-            is_layer_run = getattr(getattr(setup, 'plugin', None), 'is_layer', False) is True
+            def _on_recovery_exhausted(compute, exhaust_info):
+                """Handle exhausted upper-layer worker recovery via graceful_finish, degrade_continue, or abort."""
+                coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
+                policy = getattr(coordinator, 'on_upper_exhausted', 'graceful_finish')
+                if coordinator is None or getattr(coordinator, 'lower_id', None) is None or policy == 'abort':
+                    return None
+                left, _reserve, _grace, _allowed = _replacement_wall()
+                raw_info = dict(exhaust_info) if isinstance(exhaust_info, Mapping) else {}
+                err_obj = raw_info.get('error')
+                infra = getattr(err_obj, 'infrastructure_failure', None)
+                safe_info = {
+                    'reason': raw_info.get('reason'),
+                    'activation_key': raw_info.get('activation_key'),
+                    'replacements_in_window': raw_info.get('replacements_in_window'),
+                    'window_limit': raw_info.get('window_limit'),
+                    'window_s': raw_info.get('window_s'),
+                    'total_replacements': raw_info.get('total_replacements'),
+                    'max_total_replacements': raw_info.get('max_total_replacements'),
+                    'error_type': type(err_obj).__name__ if err_obj is not None else None,
+                    'infrastructure_failure': dict(infra) if isinstance(infra, Mapping) else None,
+                }
+                reason_text = str(safe_info.get('reason') or 'upper_layer_exhausted')
+                policy_handlers = {
+                    'graceful_finish': (coordinator.enter_graceful_finish, 'upper_graceful_finish'),
+                    'degrade_continue': (coordinator.enter_degrade_continue, 'upper_degraded'),
+                }
+                handler = policy_handlers.get(policy)
+                if handler is None:
+                    return None
+                enter_fn, stop_name = handler
+                lower = enter_fn(reason=reason_text, exhaust_info=safe_info, wait_timeout_s=left)
+                from multivac_rsi.compute.lease import ExecResult
+                return ExecResult(
+                    exit_code=0,
+                    stdout=json.dumps({
+                        'ok': True,
+                        'stop': stop_name,
+                        'session_id': spec.session_id,
+                        'harness': spec.harness,
+                        'host_authored': True,
+                        'upper_exhausted': {'policy': policy, **safe_info},
+                        'lower_state': (lower or {}).get('state'),
+                    }, default=str) + '\n',
+                    stderr='',
+                    duration_s=0.0,
+                    timed_out=False,
+                )
             def _agent_llm_count() -> int:
                 ledger = getattr(host, 'ledger', None)
                 if ledger is None:
@@ -3894,7 +4123,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     return zombie_env_limit
                 if is_layer_run and resume is None:
                     coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
-                    if coordinator is not None and callable(getattr(coordinator, 'recovery_state', None)) and coordinator.recovery_state() != 'active':
+                    if (coordinator is not None and callable(getattr(coordinator, 'recovery_state', None))
+                            and coordinator.recovery_state() in ('idle_initial', 'idle_between')):
                         return LAYER_IDLE_UNRESPONSIVE_S
                     return LAYER_ACTIVE_UNRESPONSIVE_S
                 return None
@@ -3903,6 +4133,11 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 if ((is_layer_run and resume is None and not (zombie_env_overridden and zombie_env_limit is None))
                     or (zombie_env_overridden and zombie_env_limit is not None))
                 else {}
+            )
+            _worker_params = inspect.signature(run_configured_worker).parameters
+            _supports_recovery_exhausted = (
+                'on_recovery_exhausted' in _worker_params
+                or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in _worker_params.values())
             )
             replacement = (
                 {
@@ -3914,6 +4149,9 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 and backend.capabilities().retained_workspace_restore
                 else {}
             )
+            if is_layer_run and resume is None and _supports_recovery_exhausted:
+                replacement['on_recovery_exhausted'] = _on_recovery_exhausted
+            _wire_checkpoint_pinner()
             def _finalize_context():
                 """What this session had left to do, when the laps closed before it.
 
