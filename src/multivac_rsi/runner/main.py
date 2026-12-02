@@ -718,6 +718,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 call=_gate_call,
                 session_deadline_at=_session_deadline_at(),
                 after_turn=_layer_snapshot,
+                provider_refusal_retries=_provider_refusal_retries(),
                 driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),

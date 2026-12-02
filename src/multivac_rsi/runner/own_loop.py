@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 from multivac_rsi.iteration_stop import IterationStop
 
@@ -29,6 +29,13 @@ PROVIDER_REFUSAL_NOTICE = (
     "[platform notice] The previous model request ended with a provider refusal "
     "finish ({error}) before your turn completed. No platform state was changed. "
     "Continue from where you left off."
+)
+
+PROVIDER_REFUSAL_FRESH_SESSION_NOTICE = (
+    "[platform notice] The previous model turn ended with a provider refusal and the "
+    "platform rotated to a fresh model session so the run can continue. No platform "
+    "state or workspace files were lost. Inspect the current workspace and platform "
+    "status via the CLI tools and continue from where you left off."
 )
 
 # Infrastructure status only: one upstream model request failed (gateway or
@@ -233,14 +240,56 @@ def _record_wait(workdir: Path, session_id: str, turn: int, planned_s: float, wa
         pass
 
 
-def _record_retry(workdir: Path, event: str, session_id: str, turn: int, retry: int, error: Any) -> None:
+def _rotate_session_on_refusal(harness: Any, session_id: str | None) -> int | None:
+    """Rotate to a fresh engine session when the harness supports refusal rotation."""
+    rotator = getattr(harness, "reset_session_for_refusal", None)
+    return rotator(session_id) if callable(rotator) else None
+
+
+def _retry_on_provider_refusal(
+    *,
+    harness: Any,
+    workdir: Path,
+    session_id: str,
+    turn: int,
+    retry_count: int,
+    error: Any,
+    fresh_parts: Sequence[str],
+) -> str:
+    """Rotate the session when supported, record the retry, and return the next prompt."""
+    new_epoch = _rotate_session_on_refusal(harness, session_id)
+    _record_retry(
+        workdir,
+        "provider_refusal_retry",
+        session_id,
+        turn,
+        retry_count,
+        error,
+        **({"session_rotated": True, "session_epoch": new_epoch} if new_epoch is not None else {}),
+    )
+    if new_epoch is not None:
+        return "\n\n".join([*(part for part in fresh_parts if part), PROVIDER_REFUSAL_FRESH_SESSION_NOTICE])
+    return PROVIDER_REFUSAL_NOTICE.format(error=error or "unknown")
+
+
+def _record_retry(workdir: Path, event: str, session_id: str, turn: int, retry: int, error: Any,
+                  **extra: Any) -> None:
     """Append an observational record; failure to record never alters control flow."""
     try:
         trace = Path(workdir) / ".rsi" / "harness_trajectory.jsonl"
         trace.parent.mkdir(exist_ok=True)
+        payload: dict[str, Any] = {
+            "event": event,
+            "session_id": session_id,
+            "turn": turn,
+            "retry": retry,
+            "error": str(error)[:500],
+        }
+        for key, value in extra.items():
+            if value is not None:
+                payload[key] = value
         with trace.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"event": event, "session_id": session_id,
-                                     "turn": turn, "retry": retry, "error": str(error)[:500]}) + "\n")
+            stream.write(json.dumps(payload) + "\n")
     except OSError:
         pass
 
@@ -412,7 +461,9 @@ def run_owned_session(
     current = prompt
     turn = 0
     safety_cap = max_turns
+    consecutive_refusals = 0
     refusals_retried = 0
+    max_total_refusals = provider_refusal_retries * 4 if provider_refusal_retries > 0 else 0
     continuations_retried = 0
     driver_retried = 0
     early_stops = 0
@@ -459,13 +510,21 @@ def run_owned_session(
         if after_turn is not None:
             after_turn(turn)
 
-        if getattr(result,"error_kind",None)=="provider_refusal":
-            if refusals_retried < provider_refusal_retries:
+        if getattr(result, "error_kind", None) == "provider_refusal":
+            if consecutive_refusals < provider_refusal_retries and refusals_retried < max_total_refusals:
+                consecutive_refusals += 1
                 refusals_retried += 1
-                _record_retry(workdir, "provider_refusal_retry", session_id, turn, refusals_retried, getattr(result, "error", None))
-                current = PROVIDER_REFUSAL_NOTICE.format(error=getattr(result, "error", None) or "unknown")
+                current = _retry_on_provider_refusal(
+                    harness=harness,
+                    workdir=workdir,
+                    session_id=session_id,
+                    turn=turn,
+                    retry_count=refusals_retried,
+                    error=getattr(result, "error", None),
+                    fresh_parts=(prompt,),
+                )
                 continue
-            report = {"stop":"provider_refusal","turns":turn,"error":getattr(result,"error",None)}
+            report = {"stop": "provider_refusal", "turns": turn, "error": getattr(result, "error", None)}
             if refusals_retried:
                 report["provider_refusal_retries"] = refusals_retried
             try:
@@ -480,6 +539,9 @@ def run_owned_session(
             sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
             current = DRIVER_RETRY_NOTICE
             continue
+
+        if getattr(result, "status", None) == "ok":
+            consecutive_refusals = 0
 
         try:
             state = progress()
@@ -602,7 +664,7 @@ def run_owned_session(
                 report = {"stop": "agent", "turns": turn}
                 report["completed_attempts"] = completed
                 return report
-        refusals_retried = continuations_retried = driver_retried = 0
+        continuations_retried = driver_retried = 0
         if decision.prompt is not None:
             early_stops = 0
         current = next_prompt
@@ -671,6 +733,7 @@ def run_layer_session(
     call: Callable[[Mapping[str, Any]], Mapping[str, Any]],
     session_id: str = "agent",
     session_deadline_at: float | None = None,
+    provider_refusal_retries: int = 0,
     driver_retries: int = 0,
     driver_backoff_s: float = 5,
     driver_backoff_cap_s: float = 60,
@@ -703,8 +766,12 @@ def run_layer_session(
     then finalizes on its own rather than holding its controllers and leases
     until an operator ends it.
     """
+    if type(provider_refusal_retries) is not int or provider_refusal_retries < 0:
+        raise ValueError("provider refusal retries must be a non-negative integer")
     clock = wall_clock or time.time
     turns = activations = stalled = 0
+    refusals_retried = 0
+    max_total_refusals = provider_refusal_retries * 4 if provider_refusal_retries > 0 else 0
     opening: str | None = None if opening_sent else prompt
     while True:
         if session_deadline_at is not None and clock() >= session_deadline_at:
@@ -724,6 +791,7 @@ def run_layer_session(
         activations += 1
         current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
         opening = None
+        consecutive_refusals = 0
         driver_retried = 0
         answered = False
         while True:
@@ -733,6 +801,25 @@ def run_layer_session(
                 after_turn(turns)
             this_turn_answered = getattr(result, "status", None) == "ok"
             answered = answered or this_turn_answered
+            if this_turn_answered:
+                consecutive_refusals = 0
+            if (
+                getattr(result, "error_kind", None) == "provider_refusal"
+                and consecutive_refusals < provider_refusal_retries
+                and refusals_retried < max_total_refusals
+            ):
+                consecutive_refusals += 1
+                refusals_retried += 1
+                current = _retry_on_provider_refusal(
+                    harness=harness,
+                    workdir=workdir,
+                    session_id=session_id,
+                    turn=turns,
+                    retry_count=refusals_retried,
+                    error=getattr(result, "error", None),
+                    fresh_parts=(prompt, state["prompt"]),
+                )
+                continue
             if getattr(result, "error_kind", None) == "harness_not_installed":
                 # The engine is absent from this worker's image. That is true
                 # at the first turn and no later turn can change it, so the

@@ -137,6 +137,10 @@ class HarnessAdapterBridge:
         exporter = getattr(self.harness, "trace_sources", None)
         return tuple(exporter(session_id)) if callable(exporter) else ()
 
+    def reset_session_for_refusal(self, session_id: str | None = None) -> int | None:
+        rotator = getattr(self.harness, "reset_session_for_refusal", None)
+        return rotator(session_id) if callable(rotator) else None
+
 
 # Comma-separated harness names whose non-open-source licence the run
 # configuration explicitly accepts; the capability itself stays honest.

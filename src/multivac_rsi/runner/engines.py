@@ -12,6 +12,8 @@ import hashlib
 import json
 import math
 import re
+import tempfile
+import uuid
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -1848,9 +1850,12 @@ class ClaudeCodeHarness(CliHarnessGlue):
     # surface, so the packaged platform skills were never seeded for it.
     platform_skills = False
 
+    _SESSION_EPOCHS_FILE = "multivac_session_epochs.json"
+
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
         assert self._surface is not None
+        self._session_epochs: dict[str, int] = {}
         seed_platform_skills(self._surface)
         gate = config.get("agent_gate") if config else None
         if gate:
@@ -1899,9 +1904,114 @@ class ClaudeCodeHarness(CliHarnessGlue):
         self._config_dir().mkdir(parents=True, exist_ok=True)
         (self._config_dir() / "settings.json").write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 
-    def _session_uuid(self, session_id: str | None) -> str:
-        import uuid
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, "multivac-rsi-claude-code:" + (session_id or "default")))
+    def _epochs_path(self) -> Path:
+        cfg = self._config_dir()
+        if cfg.parent.is_symlink() or cfg.is_symlink():
+            raise ValueError("claude-code config directory must not be a symlink")
+        path = cfg / self._SESSION_EPOCHS_FILE
+        if path.is_symlink():
+            raise ValueError("claude-code session epochs file must not be a symlink")
+        return path
+
+    def _read_session_epochs(self) -> dict[str, int]:
+        if self._workdir is None:
+            return {}
+        path = self._epochs_path()
+        if not path.exists():
+            return {}
+        if not path.is_file():
+            raise ValueError("claude-code session epochs path must be a regular file")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError(f"invalid claude-code session epochs file: {error}") from error
+        if not isinstance(raw, dict):
+            raise ValueError("claude-code session epochs file must contain a JSON object")
+        epochs: dict[str, int] = {}
+        for key, value in raw.items():
+            if not isinstance(key, str) or type(value) is not int or value < 0:
+                raise ValueError("claude-code session epochs file contains invalid entry")
+            epochs[key] = value
+        return epochs
+
+    def _write_session_epochs(self, epochs: Mapping[str, int]) -> None:
+        path = self._epochs_path()
+        cfg = path.parent
+        cfg.mkdir(parents=True, exist_ok=True)
+        if cfg.is_symlink() or path.is_symlink():
+            raise ValueError("claude-code session epochs path must not be a symlink")
+        payload = (json.dumps(dict(epochs), sort_keys=True) + "\n").encode("utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=".multivac_session_epochs.", dir=cfg)
+        tmp_path = Path(tmp_name)
+        fd_owned = True
+        stream = None
+        try:
+            os.fchmod(fd, 0o600)
+            stream = os.fdopen(fd, "wb")
+            fd_owned = False
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+            stream.close()
+            stream = None
+            os.replace(tmp_path, path)
+        except BaseException:
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            elif fd_owned:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _session_uuid_for_epoch(session_id: str | None, epoch: int) -> str:
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError("session epoch must be a non-negative integer")
+        key = session_id or "default"
+        name = f"multivac-rsi-claude-code:{key}" if epoch == 0 else f"multivac-rsi-claude-code:{key}:r{epoch}"
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+    def _current_epoch(self, session_id: str | None) -> int:
+        key = session_id or "default"
+        memory_epochs = getattr(self, "_session_epochs", None)
+        if not isinstance(memory_epochs, dict):
+            memory_epochs = {}
+            self._session_epochs = memory_epochs
+        epoch = max(memory_epochs.get(key, 0), self._read_session_epochs().get(key, 0))
+        if self._workdir is not None:
+            while self._transcripts(self._session_uuid_for_epoch(session_id, epoch + 1)):
+                epoch += 1
+        memory_epochs[key] = epoch
+        return epoch
+
+    def _session_uuid(self, session_id: str | None, *, epoch: int | None = None) -> str:
+        target_epoch = self._current_epoch(session_id) if epoch is None else epoch
+        return self._session_uuid_for_epoch(session_id, target_epoch)
+
+    def reset_session_for_refusal(self, session_id: str | None = None) -> int:
+        """Advance and persist the session epoch so the next turn starts a fresh native session."""
+        key = session_id or "default"
+        new_epoch = self._current_epoch(session_id) + 1
+        epochs = self._read_session_epochs()
+        memory_epochs = getattr(self, "_session_epochs", None)
+        if isinstance(memory_epochs, dict):
+            for existing_key, existing_epoch in memory_epochs.items():
+                epochs[existing_key] = max(epochs.get(existing_key, 0), existing_epoch)
+        else:
+            self._session_epochs = {}
+        epochs[key] = new_epoch
+        self._write_session_epochs(epochs)
+        self._session_epochs[key] = new_epoch
+        return new_epoch
 
     def _transcripts(self, session_uuid: str) -> list[Path]:
         return sorted((self._config_dir() / "projects").glob(f"*/{session_uuid}.jsonl"))
@@ -1911,15 +2021,20 @@ class ClaudeCodeHarness(CliHarnessGlue):
                 for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
 
     def _refused(self, session_uuid: str, seen: int) -> bool:
-        """Whether the last model reply this turn wrote is a provider refusal (``stop_reason`` ``refusal``)."""
-        for line in reversed(self._records(session_uuid)[seen:]):
+        """Whether any transcript record written this turn indicates a provider refusal or latch."""
+        for line in self._records(session_uuid)[seen:]:
             try:
                 record = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(record, dict) and record.get("type") == "assistant":
+            if not isinstance(record, dict):
+                continue
+            if record.get("type") == "atis-latch":
+                return True
+            if record.get("type") == "assistant":
                 message = record.get("message")
-                return isinstance(message, dict) and message.get("stop_reason") == "refusal"
+                if isinstance(message, dict) and message.get("stop_reason") == "refusal":
+                    return True
         return False
 
     def trace_sources(self, session_id: str) -> tuple:
@@ -1927,8 +2042,23 @@ class ClaudeCodeHarness(CliHarnessGlue):
         if self._workdir is None:
             return ()
         root = self._config_dir()
-        return tuple(TraceSource(root, path.relative_to(root).as_posix(), "native/session.jsonl")
-                     for path in self._transcripts(self._session_uuid(session_id)))
+        sources = []
+        used_labels: set[str] = set()
+        for epoch in range(self._current_epoch(session_id) + 1):
+            for idx, path in enumerate(self._transcripts(self._session_uuid(session_id, epoch=epoch))):
+                if epoch == 0:
+                    label = "native/session.jsonl" if idx == 0 else f"native/session-p{idx}.jsonl"
+                else:
+                    label = f"native/session-r{epoch}.jsonl" if idx == 0 else f"native/session-r{epoch}-p{idx}.jsonl"
+                if label in used_labels:
+                    suffix = 1
+                    stem, ext = label.rsplit(".", 1)
+                    while f"{stem}-{suffix}.{ext}" in used_labels:
+                        suffix += 1
+                    label = f"{stem}-{suffix}.{ext}"
+                used_labels.add(label)
+                sources.append(TraceSource(root, path.relative_to(root).as_posix(), label))
+        return tuple(sources)
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1980,9 +2110,11 @@ class ClaudeCodeHarness(CliHarnessGlue):
         except Exception as e:  # noqa: BLE001
             return HarnessTurnResult(messages=(), status="error", error=str(e))
         reply = None
+        parsed_result = None
         try:
             result = json.loads((proc.stdout or "").strip().splitlines()[-1])
             if isinstance(result, dict):
+                parsed_result = result
                 reply = str(result.get("result") or "")
                 if result.get("is_error") and proc.returncode == 0:
                     proc = subprocess.CompletedProcess(proc.args, 1, proc.stdout, proc.stderr or reply)
@@ -1994,8 +2126,10 @@ class ClaudeCodeHarness(CliHarnessGlue):
             from multivac_rsi.runner.driver_errors import proxy_error_kind_from_text
             kind = proxy_error_kind_from_text(f"{reply or ''} {turn.error or ''}",
                                               self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
-            # The CLI exits 1 on a refusal; its transcript keeps the reply's stop reason.
-            if self._refused(session, seen):
+            # The CLI exits 1 on a refusal; its transcript or result JSON keeps the stop reason.
+            if self._refused(session, seen) or (
+                isinstance(parsed_result, dict) and parsed_result.get("stop_reason") == "refusal"
+            ):
                 kind = "provider_refusal"
             if kind is not None:
                 turn = replace(turn, error_kind=kind)
