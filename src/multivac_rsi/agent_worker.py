@@ -27,21 +27,32 @@ def compute_worker_engine_env(harness, env):
 
 def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path, on_ready=None,
                           on_reacquired=None, on_replacing=None, on_session_replacing=None,
+                          on_recovery_exhausted=None, recovery_clock=None,
+                          session_recovery_window_limit=None, session_recovery_window_s=None,
+                          session_recovery_max_total=None, session_activation_max_retries=None,
                           continuation=None, finalize_context=None, opening_sent: bool = False,
                           unresponsive_timeout_s=None, is_worker_live=None):
     from multivac_rsi.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
         return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
             on_reacquired=on_reacquired,on_replacing=on_replacing,on_session_replacing=on_session_replacing,
+            on_recovery_exhausted=on_recovery_exhausted,recovery_clock=recovery_clock,
+            session_recovery_window_limit=session_recovery_window_limit,
+            session_recovery_window_s=session_recovery_window_s,
+            session_recovery_max_total=session_recovery_max_total,
+            session_activation_max_retries=session_activation_max_retries,
             finalize_context=finalize_context,continuation=continuation,credential_override=binding.credential,
             opening_sent=opening_sent,unresponsive_timeout_s=unresponsive_timeout_s,
             is_worker_live=is_worker_live)
 
 
 def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,
-                           on_reacquired=None,on_replacing=None,on_session_replacing=None,continuation=None,
-                           credential_override=None,finalize_context=None,opening_sent: bool = False,
-                           unresponsive_timeout_s=None,is_worker_live=None):
+                           on_reacquired=None,on_replacing=None,on_session_replacing=None,
+                           on_recovery_exhausted=None,recovery_clock=None,
+                           session_recovery_window_limit=None,session_recovery_window_s=None,
+                           session_recovery_max_total=None,session_activation_max_retries=None,
+                           continuation=None,credential_override=None,finalize_context=None,
+                           opening_sent: bool = False,unresponsive_timeout_s=None,is_worker_live=None):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -105,6 +116,12 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             # (agent_cpu._ReadyOnce).
             on_reacquired=on_reacquired, on_replacing=on_replacing,
             on_session_replacing=on_session_replacing,
+            **({'on_recovery_exhausted': on_recovery_exhausted} if on_recovery_exhausted is not None else {}),
+            **({'recovery_clock': recovery_clock} if recovery_clock is not None else {}),
+            **({'session_recovery_window_limit': session_recovery_window_limit} if session_recovery_window_limit is not None else {}),
+            **({'session_recovery_window_s': session_recovery_window_s} if session_recovery_window_s is not None else {}),
+            **({'session_recovery_max_total': session_recovery_max_total} if session_recovery_max_total is not None else {}),
+            **({'session_activation_max_retries': session_activation_max_retries} if session_activation_max_retries is not None else {}),
             finalize_context=finalize_context,
             unresponsive_timeout_s=unresponsive_timeout_s,
             is_worker_live=is_worker_live,
@@ -142,7 +159,22 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     report = session_report(stdout, result.exit_code, session_id=spec.session_id, timed_out=result.timed_out)
     # agent_cpu retrieved the evidence before releasing the lease; its receipts are here.
     native, snapshot, checkpoint = retained_evidence(evidence, spec)
-    return finish_session(journal, evidence, spec, report, trace=native, snapshot=snapshot, checkpoint=checkpoint)
+    effective_spec = spec
+    if (
+        report.get("host_authored") is True
+        and report.get("ok") is True
+        and report.get("stop") in ("upper_graceful_finish", "upper_degraded")
+    ):
+        ev = spec.evidence
+        effective_spec = replace(
+            spec,
+            evidence=replace(
+                ev,
+                native_trace="optional" if ev.native_trace == "required" else ev.native_trace,
+                native_checkpoint="optional" if ev.native_checkpoint == "required" else ev.native_checkpoint,
+            ),
+        )
+    return finish_session(journal, evidence, effective_spec, report, trace=native, snapshot=snapshot, checkpoint=checkpoint)
 
 
 def retained_evidence(evidence: Path, spec: AgentProcessSpec):
