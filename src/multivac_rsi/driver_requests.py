@@ -25,6 +25,21 @@ class DriverUsageUnavailable(RuntimeError):
     """A sent request has no trustworthy terminal token receipt."""
 
 
+class DriverUpstreamStreamError(RuntimeError):
+    """An upstream SSE stream reported a provider error event."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        provider_error_code: str | None = None,
+        provider_error_type: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.provider_error_code = provider_error_code
+        self.provider_error_type = provider_error_type
+
+
 class DriverRequestAlreadySent(RuntimeError):
     """A persisted request identity must not dispatch another upstream call."""
 

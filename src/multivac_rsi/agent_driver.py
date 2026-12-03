@@ -166,14 +166,19 @@ def upstream_error_facts(error: BaseException) -> dict[str, str]:
     A 403 alone does not say whether the gateway refused the model, the
     endpoint, the size or the key; these two fields usually do.
     """
-    if not isinstance(error, HTTPError):
-        return {}
-    try:
-        raw = error.read(1 << 16)
-        parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else None
-    except Exception:  # noqa: BLE001 - an unreadable body states nothing
-        return {}
-    code, kind, _ = _error_body_fields(parsed)
+    from multivac_rsi.driver_requests import DriverUpstreamStreamError
+
+    if isinstance(error, DriverUpstreamStreamError):
+        code, kind = error.provider_error_code, error.provider_error_type
+    else:
+        if not isinstance(error, HTTPError):
+            return {}
+        try:
+            raw = error.read(1 << 16)
+            parsed = json.loads(raw.decode("utf-8", errors="replace")) if raw else None
+        except Exception:  # noqa: BLE001 - an unreadable body states nothing
+            return {}
+        code, kind, _ = _error_body_fields(parsed)
     facts = {}
     for name, value in (("provider_error_code", code), ("provider_error_type", kind)):
         if isinstance(value, (str, int)) and not isinstance(value, bool) and _ERROR_TOKEN.fullmatch(str(value)):
