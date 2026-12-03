@@ -100,6 +100,37 @@ LAYER_DECISION_NOTICE = (
     "`multivac-rsi layer pass -m \"<why no change>\"`."
 )
 
+LAYER_FRESH_SESSION_RECOVERY_NOTICE = (
+    "[platform notice] The previous layer worker session was replaced, so this worker "
+    "is resuming in a fresh native conversation. Your `/workspace` files and host-side "
+    "layer history remain intact."
+)
+
+
+def layer_fresh_session_recovery_notice(recovery: Mapping[str, Any] | None = None) -> str:
+    """Pure infrastructure-status notice when an upper layer resumes in a fresh conversation."""
+    info = recovery if isinstance(recovery, Mapping) else {}
+    raw_completed = info.get("completed_activations")
+    try:
+        completed = max(0, int(raw_completed)) if raw_completed is not None else 0
+    except (TypeError, ValueError):
+        completed = 0
+    handled_round = info.get("handled_round")
+    if completed > 0:
+        round_clause = f" (last handled round: {handled_round})" if handled_round is not None else ""
+        return (
+            f"{LAYER_FRESH_SESSION_RECOVERY_NOTICE} "
+            f"This layer already has {completed} prior completed activation(s){round_clause}. "
+            "Do not assume you are starting at round 0 or overwrite prior artifacts without checking first: "
+            "inspect `layer/history.json`, `multivac-rsi layer describe`, and `multivac-rsi layer read` "
+            "to review prior rounds, versions, and decisions before acting."
+        )
+    return (
+        f"{LAYER_FRESH_SESSION_RECOVERY_NOTICE} "
+        "The initial activation was interrupted before completion, and any retained files in "
+        "`/workspace` remain on disk. Inspect `/workspace` and `layer/history.json` before acting."
+    )
+
 
 def layer_decision_notice(turns_left) -> str:
     """The still-open notice, saying how many turns are left when the Host knows.

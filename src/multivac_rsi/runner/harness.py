@@ -141,6 +141,11 @@ class HarnessAdapterBridge:
         rotator = getattr(self.harness, "reset_session_for_refusal", None)
         return rotator(session_id) if callable(rotator) else None
 
+    def prepare_fresh_session(self, session_id: str | None = None) -> None:
+        prep = getattr(self.harness, "prepare_fresh_session", None)
+        if callable(prep):
+            prep(session_id)
+
 
 # Comma-separated harness names whose non-open-source licence the run
 # configuration explicitly accepts; the capability itself stays honest.

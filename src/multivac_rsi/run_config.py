@@ -3042,6 +3042,42 @@ def _session_handover_completed(report, finalization):
             and "session_time" in (report.get("stop"), report.get("session_stop")))
 
 
+def _archive_prior_native_trace(evid: Path, attempt: int) -> None:
+    """Move any prior retained/snapshot trace files out of the way before a replacement runs."""
+    evid = Path(evid)
+    if evid.is_symlink():
+        raise ValueError("evidence directory cannot be a symlink")
+    trace_dir = evid / "native_trace"
+    if trace_dir.is_symlink():
+        raise ValueError("native_trace directory cannot be a symlink")
+    if not trace_dir.exists():
+        return
+    if not trace_dir.is_dir():
+        raise ValueError("native_trace path must be a directory")
+    for src_name, stem, ext in (
+        ("session_evidence.tar.gz", "session_evidence", ".tar.gz"),
+        ("session_evidence_snapshot.tar.gz", "session_evidence_snapshot", ".tar.gz"),
+        ("snapshot.json", "snapshot", ".json"),
+    ):
+        src = trace_dir / src_name
+        if src.is_symlink():
+            raise ValueError(f"prior native trace file cannot be a symlink: {src_name}")
+        if not src.exists():
+            continue
+        if not src.is_file():
+            raise ValueError(f"prior native trace path must be a regular file: {src_name}")
+        archived = trace_dir / f"{stem}.attempt-{attempt}{ext}"
+        if archived.is_symlink():
+            raise ValueError(f"archived native trace target cannot be a symlink: {archived.name}")
+        suffix = 1
+        while archived.exists() or archived.is_symlink():
+            if archived.is_symlink():
+                raise ValueError(f"archived native trace target cannot be a symlink: {archived.name}")
+            archived = trace_dir / f"{stem}.attempt-{attempt}-{suffix}{ext}"
+            suffix += 1
+        os.replace(src, archived)
+
+
 def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall_s, reserve_s, inherited):
     """Seconds of the session's exec limit to count as spent, keeping the loop's reserve.
 
@@ -3537,9 +3573,17 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
 
             def _wire_checkpoint_pinner():
                 if is_layer_run and resume is None:
+                    from multivac_rsi.harness_engine import exports_native_checkpoint
+                    requires_native_checkpoint = (
+                        exports_native_checkpoint(spec.harness)
+                        and spec.evidence.native_checkpoint != 'disabled'
+                    )
                     coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
-                    if coordinator is not None and callable(getattr(coordinator, 'set_checkpoint_pinner', None)):
-                        coordinator.set_checkpoint_pinner(_pin_pre_activation_checkpoint)
+                    if coordinator is not None:
+                        if callable(getattr(coordinator, 'set_checkpoint_pinner', None)):
+                            coordinator.set_checkpoint_pinner(_pin_pre_activation_checkpoint)
+                        if callable(getattr(coordinator, 'set_fresh_session_recovery', None)):
+                            coordinator.set_fresh_session_recovery(not requires_native_checkpoint)
             def on_ready(compute, lease):
                 entered = time.monotonic()
                 startup['ready_at'] = entered
@@ -3807,6 +3851,64 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     if isinstance(info.get('recovery_budget'), Mapping)
                     else None
                 )
+                requires_native_checkpoint = (
+                    exports_native_checkpoint(spec.harness)
+                    and spec.evidence.native_checkpoint != 'disabled'
+                )
+                evid = Path(info.get('evidence_dir') or (host.run_dir / 'agent_process'))
+                attempt = int(info.get('attempt') or 1)
+                completed_acts = int(coord_ctx.get('completed_activations') or 0)
+                handled_round = coord_ctx.get('handled_round')
+
+                def _prepare_no_checkpoint_replacement(
+                    *,
+                    fresh_session: bool,
+                    activation_key: str | None = None,
+                    prepare_active_retry=None,
+                ) -> dict:
+                    _validate_staged_start_paths(info.get('stage_dir'))
+                    if fresh_session:
+                        _archive_prior_native_trace(evid, attempt)
+                    _on_replacing(compute)
+                    active_session_wall['timeout_s'] = new_timeout_s
+                    active_session_wall['inherited_applied'] = True
+                    recovery_mode = 'fresh_session' if fresh_session else 'initial'
+                    fresh_recovery = (
+                        {
+                            'attempt': attempt,
+                            'completed_activations': completed_acts,
+                            'handled_round': handled_round,
+                            'coord_state': coord_state,
+                        }
+                        if fresh_session
+                        else None
+                    )
+                    replacement_state.clear()
+                    replacement_state.update(
+                        stage='session',
+                        timeout_s=new_timeout_s,
+                        failed_lease=failed_lease,
+                        restored_checkpoint=False,
+                        recovery_mode=recovery_mode,
+                        completed_activations=completed_acts,
+                        unresponsive=unresponsive,
+                        recovery_budget=recovery_budget,
+                        activation_key=activation_key,
+                    )
+                    patch = {
+                        'timeout_s': new_timeout_s,
+                        'stage_metadata_only': True,
+                        'opening_sent': False,
+                        'native_session_restore': None,
+                        'fresh_session': fresh_session,
+                        'fresh_session_recovery': fresh_recovery,
+                    }
+                    if activation_key is not None:
+                        patch['activation_key'] = activation_key
+                    if prepare_active_retry is not None:
+                        patch['prepare_active_retry'] = prepare_active_retry
+                    return patch
+
                 if coord_state == 'active_uncommitted':
                     act_id = str(coord_ctx.get('activation_id') or '').strip()
                     b_seq = coord_ctx.get('boundary_seq')
@@ -3820,39 +3922,16 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         cap_err.recovery_reason = 'activation_retry_exhausted'
                         cap_err.activation_key = act_key
                         raise cap_err
-                    completed_acts = int(coord_ctx.get('completed_activations') or 0)
-                    if completed_acts == 0:
+                    if completed_acts == 0 or not requires_native_checkpoint:
                         if callable(getattr(coordinator, 'validate_active_retry', None)):
                             coordinator.validate_active_retry(act_id)
-                        _validate_staged_start_paths(info.get('stage_dir'))
-                        _on_replacing(compute)
-                        active_session_wall['timeout_s'] = new_timeout_s
-                        active_session_wall['inherited_applied'] = True
-                        replacement_state.clear()
-                        replacement_state.update(
-                            stage='session',
-                            timeout_s=new_timeout_s,
-                            failed_lease=failed_lease,
-                            restored_checkpoint=False,
-                            unresponsive=unresponsive,
-                            recovery_budget=recovery_budget,
+                        return _prepare_no_checkpoint_replacement(
+                            fresh_session=not requires_native_checkpoint,
                             activation_key=act_key,
-                        )
-                        return {
-                            'timeout_s': new_timeout_s,
-                            'stage_metadata_only': True,
-                            'opening_sent': False,
-                            'native_session_restore': None,
-                            'activation_key': act_key,
-                            'prepare_active_retry': lambda: coordinator.prepare_active_retry(
+                            prepare_active_retry=lambda: coordinator.prepare_active_retry(
                                 act_id, retry_number=act_retries + 1
                             ),
-                        }
-                    if spec.evidence.native_checkpoint == 'disabled' or not exports_native_checkpoint(spec.harness):
-                        raise ValueError(
-                            f'harness {spec.harness!r} lacks native checkpoint export for active_uncommitted recovery after completed activations'
                         )
-                    evid = Path(info.get('evidence_dir') or (host.run_dir / 'agent_process'))
                     ckpt_dir = evid / 'native_checkpoint'
                     if evid.is_symlink() or ckpt_dir.is_symlink() or not ckpt_dir.is_dir():
                         raise ValueError('native checkpoint directory is missing or symlinked')
@@ -3880,7 +3959,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     retained_ws = _retained_workspace()
                     _validate_staged_start_paths(info.get('stage_dir'))
                     _sync_checkpoint_to_workspace(pinned_path, retained_ws, verified=accepted)
-                    _archive_native_resume_receipt(retained_ws, int(info.get('attempt') or 1))
+                    _archive_native_resume_receipt(retained_ws, attempt)
                     _on_replacing(compute)
                     active_session_wall['timeout_s'] = new_timeout_s
                     active_session_wall['inherited_applied'] = True
@@ -3890,6 +3969,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         timeout_s=new_timeout_s,
                         failed_lease=failed_lease,
                         restored_checkpoint=accepted.get('archive_sha256') or accepted.get('session_sha256'),
+                        recovery_mode='native_checkpoint',
                         unresponsive=unresponsive,
                         recovery_budget=recovery_budget,
                         activation_key=act_key,
@@ -3908,6 +3988,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                             'session_sha256': accepted['session_sha256'],
                             'minimum_seq': accepted['minimum_seq'],
                         },
+                        'fresh_session': False,
+                        'fresh_session_recovery': None,
                     }
                 had_turns = (coord_state == 'idle_between')
                 if not had_turns and getattr(host, 'ledger', None) is not None:
@@ -3917,29 +3999,13 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                             had_turns = True
                             break
                 if not had_turns:
-                    _validate_staged_start_paths(info.get('stage_dir'))
-                    _on_replacing(compute)
-                    active_session_wall['timeout_s'] = new_timeout_s
-                    active_session_wall['inherited_applied'] = True
-                    replacement_state.clear()
-                    replacement_state.update(
-                        stage='session',
-                        timeout_s=new_timeout_s,
-                        failed_lease=failed_lease,
-                        restored_checkpoint=False,
-                        unresponsive=unresponsive,
-                        recovery_budget=recovery_budget,
-                        activation_key=None,
-                    )
-                    return {
-                        'timeout_s': new_timeout_s,
-                        'stage_metadata_only': True,
-                        'opening_sent': False,
-                        'native_session_restore': None,
-                    }
-                if spec.evidence.native_checkpoint == 'disabled' or not exports_native_checkpoint(spec.harness):
-                    raise ValueError(f'harness {spec.harness!r} lacks native checkpoint export for mid-session recovery after turns > 0')
-                evid = Path(info.get('evidence_dir') or (host.run_dir / 'agent_process'))
+                    return _prepare_no_checkpoint_replacement(fresh_session=False)
+                if not requires_native_checkpoint:
+                    if coord_state != 'idle_between':
+                        raise ValueError(
+                            f'harness {spec.harness!r} cannot recover mid-session after billed upper turns in state {coord_state!r}'
+                        )
+                    return _prepare_no_checkpoint_replacement(fresh_session=True)
                 ckpt_dir = evid / 'native_checkpoint'
                 secrets = credential_values(info.get('env') or {})
                 snapshot = ckpt_dir / CHECKPOINT_SNAPSHOT_REL
@@ -3965,7 +4031,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 retained_ws = _retained_workspace()
                 _validate_staged_start_paths(info.get('stage_dir'))
                 _sync_checkpoint_to_workspace(target, retained_ws, verified=accepted)
-                _archive_native_resume_receipt(retained_ws, int(info.get('attempt') or 1))
+                _archive_native_resume_receipt(retained_ws, attempt)
                 _on_replacing(compute)
                 active_session_wall['timeout_s'] = new_timeout_s
                 active_session_wall['inherited_applied'] = True
@@ -3975,6 +4041,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     timeout_s=new_timeout_s,
                     failed_lease=failed_lease,
                     restored_checkpoint=accepted.get('archive_sha256') or accepted.get('session_sha256'),
+                    recovery_mode='native_checkpoint',
                     unresponsive=unresponsive,
                     recovery_budget=recovery_budget,
                     activation_key=None,
@@ -3989,6 +4056,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         'session_sha256': accepted['session_sha256'],
                         'minimum_seq': accepted['minimum_seq'],
                     },
+                    'fresh_session': False,
+                    'fresh_session_recovery': None,
                 }
 
             def _on_reacquired(compute, lease):
@@ -4024,6 +4093,11 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 if stage_name == 'session':
                     event_fields['failed_lease'] = replacement_state.get('failed_lease')
                     event_fields['restored_checkpoint'] = replacement_state.get('restored_checkpoint')
+                    recovery_mode = replacement_state.get('recovery_mode')
+                    if recovery_mode is not None:
+                        event_fields['recovery_mode'] = recovery_mode
+                    if recovery_mode == 'fresh_session' and 'completed_activations' in replacement_state:
+                        event_fields['completed_activations'] = replacement_state.get('completed_activations')
                     if unresponsive is not None:
                         event_fields['unresponsive_outage_s'] = unresponsive.get('outage_s')
                     budget = replacement_state.get('recovery_budget')

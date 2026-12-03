@@ -1164,6 +1164,7 @@ class LayerCoordinator:
         self._degraded_reason: str | None = None
         self._checkpoint_pinner: Callable[[], dict[str, Any] | None] | None = None
         self._pre_activation_checkpoint: dict[str, Any] | None = None
+        self._fresh_session_recovery: bool = False
         if link is not None:
             link.index = index
             link.rounds_source = lambda: list(self.rounds)
@@ -1172,6 +1173,11 @@ class LayerCoordinator:
         """Register the callback that pins and verifies the pre-activation native checkpoint."""
         with self._cond:
             self._checkpoint_pinner = pinner
+
+    def set_fresh_session_recovery(self, enabled: bool) -> None:
+        """Allow open uncommitted activations beyond the first to recover via a fresh session."""
+        with self._cond:
+            self._fresh_session_recovery = bool(enabled)
 
     @property
     def lower_has_loop_object(self) -> bool:
@@ -3758,6 +3764,9 @@ class LayerCoordinator:
         """Structured recovery state for upper session lease replacement and retry."""
         with self._cond:
             completed = len(self.activations)
+            last_completed_round = self.activations[-1].get("round") if self.activations else None
+            if last_completed_round is None and self.handled_round:
+                last_completed_round = self.handled_round
             act = self.current
             if act is None:
                 state: Literal["idle_initial", "idle_between", "active_uncommitted", "active"] = (
@@ -3768,6 +3777,7 @@ class LayerCoordinator:
                     "activation_id": None,
                     "boundary_seq": self._current_boundary_seq,
                     "round": self.handled_round,
+                    "handled_round": last_completed_round,
                     "completed_activations": completed,
                     "committed": False,
                     "side_effect_mutated": False,
@@ -3782,8 +3792,10 @@ class LayerCoordinator:
             tracked = ("committed" in act and "side_effect_mutated" in act)
             pre_ckpt = self._pre_activation_checkpoint
             ckpt_path = Path(str(pre_ckpt["path"])) if isinstance(pre_ckpt, Mapping) and pre_ckpt.get("path") else None
-            has_pre_ckpt = (completed == 0) or (
-                ckpt_path is not None and ckpt_path.is_file() and not ckpt_path.is_symlink()
+            has_pre_ckpt = (
+                (completed == 0)
+                or self._fresh_session_recovery
+                or (ckpt_path is not None and ckpt_path.is_file() and not ckpt_path.is_symlink())
             )
             if tracked and act.get("state") == "open" and not committed and not mutated and has_pre_ckpt:
                 state = "active_uncommitted"
@@ -3794,6 +3806,7 @@ class LayerCoordinator:
                 "activation_id": act.get("id"),
                 "boundary_seq": act.get("boundary_seq"),
                 "round": act.get("round"),
+                "handled_round": last_completed_round,
                 "completed_activations": completed,
                 "committed": committed,
                 "side_effect_mutated": mutated,

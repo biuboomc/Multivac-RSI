@@ -786,6 +786,83 @@ def pi_resume_enabled(environ=None) -> bool:
     return _on_unless_off("RSI_PI_RESUME", environ)
 
 
+def _dedup_trace_label(label: str, used_labels: set[str]) -> str:
+    """Return a collision-free trace archive label and record it in ``used_labels``."""
+    if label in used_labels:
+        suffix = 1
+        stem, ext = label.rsplit(".", 1) if "." in label else (label, "")
+        candidate = f"{stem}-{suffix}.{ext}" if ext else f"{stem}-{suffix}"
+        while candidate in used_labels:
+            suffix += 1
+            candidate = f"{stem}-{suffix}.{ext}" if ext else f"{stem}-{suffix}"
+        label = candidate
+    used_labels.add(label)
+    return label
+
+
+def _read_session_epochs_file(path: Path, *, label: str) -> dict[str, int]:
+    """Read a validated session-epoch mapping from ``path`` (must not be a symlink)."""
+    if path.is_symlink():
+        raise ValueError(f"{label} session epochs file must not be a symlink")
+    if not path.exists():
+        return {}
+    if not path.is_file():
+        raise ValueError(f"{label} session epochs path must be a regular file")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(f"invalid {label} session epochs file: {error}") from error
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} session epochs file must contain a JSON object")
+    epochs: dict[str, int] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or type(value) is not int or value < 0:
+            raise ValueError(f"{label} session epochs file contains invalid entry")
+        epochs[key] = value
+    return epochs
+
+
+def _write_session_epochs_file(path: Path, epochs: Mapping[str, int], *, label: str) -> None:
+    """Atomically write ``epochs`` to ``path`` with 0o600 permissions and symlink checks."""
+    import tempfile
+
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if parent.is_symlink() or path.is_symlink():
+        raise ValueError(f"{label} session epochs path must not be a symlink")
+    payload = (json.dumps(dict(epochs), sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".multivac_session_epochs.", dir=parent)
+    tmp_path = Path(tmp_name)
+    fd_owned = True
+    stream = None
+    try:
+        os.fchmod(fd, 0o600)
+        stream = os.fdopen(fd, "wb")
+        fd_owned = False
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+        stream.close()
+        stream = None
+        os.replace(tmp_path, path)
+    except BaseException:
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+        elif fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 class CodexHarness(CliHarnessGlue):
     engine_id = "codex"
     #: This engine speaks one wire protocol and cannot be asked for another, so
@@ -945,6 +1022,13 @@ class CodexHarness(CliHarnessGlue):
         net = (os.environ.get("RSI_CODEX_NETWORK_ACCESS") or "1").strip().lower()
         return net not in {"0", "false", "no", "off"}
 
+    def prepare_fresh_session(self, session_id: str | None = None) -> None:
+        """Mark turn 0 to start a fresh Codex rollout while retaining prior rollouts on disk."""
+        self._fresh_session = True
+        ignored = set(getattr(self, "_ignored_rollouts", ()) or ())
+        ignored.update(p.resolve() for p in self._rollouts())
+        self._ignored_rollouts = ignored
+
     def _rollouts(self) -> list[Path]:
         if self._workdir is None:
             return []
@@ -953,8 +1037,12 @@ class CodexHarness(CliHarnessGlue):
     def trace_sources(self, session_id: str) -> tuple:
         # One CODEX_HOME per Agent workdir, so its rollouts are this Agent's native session.
         from multivac_rsi.runner.trace_evidence import TraceSource
-        return tuple(TraceSource(self._codex_home(), path.relative_to(self._codex_home()).as_posix(),
-                                 f"native/{path.name}") for path in self._rollouts())
+        sources = []
+        used_labels: set[str] = set()
+        for path in self._rollouts():
+            label = _dedup_trace_label(f"native/{path.name}", used_labels)
+            sources.append(TraceSource(self._codex_home(), path.relative_to(self._codex_home()).as_posix(), label))
+        return tuple(sources)
 
     def _install_profile(self) -> None:
         """Render the harness profile as Codex's global ``AGENTS.md`` and user skills, every turn."""
@@ -1069,8 +1157,16 @@ class CodexHarness(CliHarnessGlue):
         # continuation_missing. RSI_CODEX_RESUME=0 keeps the old per-turn session.
         resume_mode = codex_resume_enabled()
         turn_i = int(getattr(self, "_codex_turn_count", 0) or 0)
-        # A restarted runner continues the session its CODEX_HOME already holds.
-        resuming = resume_mode and (turn_i > 0 or bool(self._rollouts()))
+        ignored_rollouts = getattr(self, "_ignored_rollouts", None)
+        # A restarted runner continues the session its CODEX_HOME already holds unless
+        # fresh-session recovery explicitly requests a new rollout (and refuses to resume
+        # an old rollout if turn 0 failed before creating a new one).
+        if getattr(self, "_fresh_session", False):
+            resuming = False
+        elif ignored_rollouts:
+            resuming = resume_mode and any(p.resolve() not in ignored_rollouts for p in self._rollouts())
+        else:
+            resuming = resume_mode and (turn_i > 0 or bool(self._rollouts()))
         if resuming:
             # `exec resume` takes no --sandbox; the mode is a config value there.
             argv = [binary, "-a", "never", "exec", "resume", "--last", "--skip-git-repo-check",
@@ -1116,6 +1212,7 @@ class CodexHarness(CliHarnessGlue):
         argv.append("-")
         try:
             proc = self.invoke_with_prompt(argv, text)
+            self._fresh_session = False
             self._codex_turn_count = int(getattr(self, "_codex_turn_count", 0) or 0) + 1
             reply = out.read_text(encoding="utf-8").strip() if out.exists() else None
             turn = self._codex_result_from_process(
@@ -1339,6 +1436,11 @@ class OpenCodeHarness(CliHarnessGlue):
             mine.append(row)
         return sorted(mine, key=lambda row: (row.get("created") or 0, str(row["id"])))
 
+    def prepare_fresh_session(self, session_id: str | None = None) -> None:
+        """Mark turn 0 to start a fresh OpenCode session while keeping prior exports."""
+        self._fresh_session = True
+        self._opencode_session = None
+
     def _pinned_session(self, binary: str | None = None) -> str | None:
         """The OpenCode session this Agent session continues, once one exists.
 
@@ -1348,7 +1450,8 @@ class OpenCodeHarness(CliHarnessGlue):
         """
         pinned = getattr(self, "_opencode_session", None)
         if not pinned:
-            sessions = self._sessions(binary)
+            ignored = set(getattr(self, "_ignored_sessions", ()) or ())
+            sessions = [row for row in self._sessions(binary) if str(row["id"]) not in ignored]
             pinned = str(sessions[0]["id"]) if sessions else None
             self._opencode_session = pinned
         return pinned
@@ -1393,8 +1496,11 @@ class OpenCodeHarness(CliHarnessGlue):
             for session in self._sessions(self._binary):
                 self._export_session(self._binary, str(session["id"]))
         folder = self._trace_dir()
-        return tuple(TraceSource(folder, path.name, f"native/opencode-{path.name}")
-                     for path in sorted(folder.glob("*.jsonl")))
+        used_labels: set[str] = set()
+        return tuple(
+            TraceSource(folder, path.name, _dedup_trace_label(f"native/opencode-{path.name}", used_labels))
+            for path in sorted(folder.glob("*.jsonl"))
+        )
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1511,14 +1617,21 @@ class OpenCodeHarness(CliHarnessGlue):
         # the one OpenCode itself created in this workdir.
         resume = opencode_resume_enabled()
         turns = int(getattr(self, "_opencode_turn_count", 0) or 0)
-        if resume:
+        fresh_session = bool(getattr(self, "_fresh_session", False))
+        if fresh_session:
+            ignored = set(getattr(self, "_ignored_sessions", ()) or ())
+            ignored.update(str(row["id"]) for row in self._sessions(binary))
+            self._ignored_sessions = ignored
+            self._opencode_session = None
+        if resume and not fresh_session:
             native = str(session_id) if str(session_id or "").startswith("ses_") else self._pinned_session(binary)
             if native:
                 argv.extend(["--session", native])
-            elif turns > 0:
+            elif turns > 0 and not getattr(self, "_ignored_sessions", None):
                 argv.append("--continue")
         try:
             proc = self.invoke_with_prompt(argv, prompt)
+            self._fresh_session = False
             self._opencode_turn_count = turns + 1
             if resume:
                 self._pinned_session(binary)
@@ -1623,10 +1736,75 @@ class PiHarness(CliHarnessGlue):
         if self._surface is not None:
             _render_profile(self._surface.paths.profile, self._agent_dir(), "AGENTS.md")
 
+    _SESSION_EPOCHS_FILE = "multivac_session_epochs.json"
+
     def _session_dir(self) -> Path:
         """Where Pi keeps this Agent's sessions: one directory per Agent workdir."""
         assert self._workdir is not None
         return Path(self._workdir) / ".rsi" / "pi-sessions"
+
+    def _epochs_path(self) -> Path:
+        folder = self._session_dir()
+        if folder.parent.is_symlink() or folder.is_symlink():
+            raise ValueError("pi session directory must not be a symlink")
+        path = folder / self._SESSION_EPOCHS_FILE
+        if path.is_symlink():
+            raise ValueError("pi session epochs file must not be a symlink")
+        return path
+
+    def _read_session_epochs(self) -> dict[str, int]:
+        if self._workdir is None:
+            return {}
+        return _read_session_epochs_file(self._epochs_path(), label="pi")
+
+    def _write_session_epochs(self, epochs: Mapping[str, int]) -> None:
+        _write_session_epochs_file(self._epochs_path(), epochs, label="pi")
+
+    def _session_files(self, session_uuid: str) -> list[Path]:
+        if self._workdir is None:
+            return []
+        folder = self._session_dir()
+        if not folder.is_dir():
+            return []
+        return sorted(folder.glob(f"*{session_uuid}.jsonl"))
+
+    @staticmethod
+    def _session_uuid_for_epoch(session_id: str | None, epoch: int, *, turn: int | None = None) -> str:
+        import uuid
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError("session epoch must be a non-negative integer")
+        key = session_id or "default"
+        base = f"multivac-rsi-pi:{key}" if epoch == 0 else f"multivac-rsi-pi:{key}:r{epoch}"
+        name = base if turn is None else f"{base}:turn-{turn}"
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+    def _current_epoch(self, session_id: str | None) -> int:
+        key = session_id or "default"
+        memory_epochs = getattr(self, "_session_epochs", None)
+        if not isinstance(memory_epochs, dict):
+            memory_epochs = {}
+            self._session_epochs = memory_epochs
+        epoch = max(memory_epochs.get(key, 0), self._read_session_epochs().get(key, 0))
+        if self._workdir is not None:
+            while self._session_files(self._session_uuid_for_epoch(session_id, epoch + 1)):
+                epoch += 1
+        memory_epochs[key] = epoch
+        return epoch
+
+    def prepare_fresh_session(self, session_id: str | None = None) -> None:
+        """Advance and persist the Pi session epoch so turn 0 starts a fresh native session."""
+        key = session_id or "default"
+        new_epoch = self._current_epoch(session_id) + 1
+        epochs = self._read_session_epochs()
+        memory_epochs = getattr(self, "_session_epochs", None)
+        if isinstance(memory_epochs, dict):
+            for existing_key, existing_epoch in memory_epochs.items():
+                epochs[existing_key] = max(epochs.get(existing_key, 0), existing_epoch)
+        else:
+            self._session_epochs = {}
+        epochs[key] = new_epoch
+        self._write_session_epochs(epochs)
+        self._session_epochs[key] = new_epoch
 
     def trace_sources(self, session_id: str) -> tuple:
         """Pi's session files: one session directory per Agent workdir, as Codex's CODEX_HOME."""
@@ -1634,19 +1812,21 @@ class PiHarness(CliHarnessGlue):
         if self._workdir is None:
             return ()
         folder = self._session_dir()
-        return tuple(TraceSource(folder, path.name, f"native/pi-{path.name}")
-                     for path in sorted(folder.glob("*.jsonl")))
+        used_labels: set[str] = set()
+        return tuple(
+            TraceSource(folder, path.name, _dedup_trace_label(f"native/pi-{path.name}", used_labels))
+            for path in sorted(folder.glob("*.jsonl"))
+        )
 
     def live_trace_sources(self, session_id: str) -> tuple:
         """What runner.live_stream reads while a turn runs: Pi's session files, which it appends to as it goes
         by the comment on its session directory above -- not yet observed in the middle of a turn."""
         return self.trace_sources(session_id)
 
-    def _session_uuid(self, session_id: str | None, turn: int | None = None) -> str:
+    def _session_uuid(self, session_id: str | None, turn: int | None = None, *, epoch: int | None = None) -> str:
         """Pi's session id for an Agent session; per turn when continuation is off."""
-        import uuid
-        name = "multivac-rsi-pi:" + (session_id or "default") + ("" if turn is None else f":turn-{turn}")
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+        target_epoch = self._current_epoch(session_id) if epoch is None else epoch
+        return self._session_uuid_for_epoch(session_id, target_epoch, turn=turn)
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
@@ -1916,61 +2096,10 @@ class ClaudeCodeHarness(CliHarnessGlue):
     def _read_session_epochs(self) -> dict[str, int]:
         if self._workdir is None:
             return {}
-        path = self._epochs_path()
-        if not path.exists():
-            return {}
-        if not path.is_file():
-            raise ValueError("claude-code session epochs path must be a regular file")
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as error:
-            raise ValueError(f"invalid claude-code session epochs file: {error}") from error
-        if not isinstance(raw, dict):
-            raise ValueError("claude-code session epochs file must contain a JSON object")
-        epochs: dict[str, int] = {}
-        for key, value in raw.items():
-            if not isinstance(key, str) or type(value) is not int or value < 0:
-                raise ValueError("claude-code session epochs file contains invalid entry")
-            epochs[key] = value
-        return epochs
+        return _read_session_epochs_file(self._epochs_path(), label="claude-code")
 
     def _write_session_epochs(self, epochs: Mapping[str, int]) -> None:
-        path = self._epochs_path()
-        cfg = path.parent
-        cfg.mkdir(parents=True, exist_ok=True)
-        if cfg.is_symlink() or path.is_symlink():
-            raise ValueError("claude-code session epochs path must not be a symlink")
-        payload = (json.dumps(dict(epochs), sort_keys=True) + "\n").encode("utf-8")
-        fd, tmp_name = tempfile.mkstemp(prefix=".multivac_session_epochs.", dir=cfg)
-        tmp_path = Path(tmp_name)
-        fd_owned = True
-        stream = None
-        try:
-            os.fchmod(fd, 0o600)
-            stream = os.fdopen(fd, "wb")
-            fd_owned = False
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
-            stream.close()
-            stream = None
-            os.replace(tmp_path, path)
-        except BaseException:
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-            elif fd_owned:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
+        _write_session_epochs_file(self._epochs_path(), epochs, label="claude-code")
 
     @staticmethod
     def _session_uuid_for_epoch(session_id: str | None, epoch: int) -> str:
@@ -2013,6 +2142,10 @@ class ClaudeCodeHarness(CliHarnessGlue):
         self._session_epochs[key] = new_epoch
         return new_epoch
 
+    def prepare_fresh_session(self, session_id: str | None = None) -> None:
+        """Advance to a fresh Claude session epoch while keeping prior transcripts."""
+        self.reset_session_for_refusal(session_id)
+
     def _transcripts(self, session_uuid: str) -> list[Path]:
         return sorted((self._config_dir() / "projects").glob(f"*/{session_uuid}.jsonl"))
 
@@ -2050,13 +2183,7 @@ class ClaudeCodeHarness(CliHarnessGlue):
                     label = "native/session.jsonl" if idx == 0 else f"native/session-p{idx}.jsonl"
                 else:
                     label = f"native/session-r{epoch}.jsonl" if idx == 0 else f"native/session-r{epoch}-p{idx}.jsonl"
-                if label in used_labels:
-                    suffix = 1
-                    stem, ext = label.rsplit(".", 1)
-                    while f"{stem}-{suffix}.{ext}" in used_labels:
-                        suffix += 1
-                    label = f"{stem}-{suffix}.{ext}"
-                used_labels.add(label)
+                label = _dedup_trace_label(label, used_labels)
                 sources.append(TraceSource(root, path.relative_to(root).as_posix(), label))
         return tuple(sources)
 

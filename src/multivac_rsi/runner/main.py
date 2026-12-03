@@ -666,10 +666,44 @@ def _start_config(args, *, workdir: Path | None = None) -> dict:
                 start_cfg["opening_sent"] = bool(staged_doc["opening_sent"])
             if staged_doc.get("native_session_restore") is not None and "native_session_restore" not in start_cfg:
                 start_cfg["native_session_restore"] = staged_doc["native_session_restore"]
+            if (
+                "fresh_session" in staged_doc
+                and "fresh_session" not in start_cfg
+                and not start_cfg.get("native_session_restore")
+            ):
+                start_cfg["fresh_session"] = bool(staged_doc["fresh_session"])
+            if (
+                staged_doc.get("fresh_session_recovery") is not None
+                and "fresh_session_recovery" not in start_cfg
+                and start_cfg.get("fresh_session")
+            ):
+                if not isinstance(staged_doc["fresh_session_recovery"], dict):
+                    raise ValueError("staged .rsi/start.json fresh_session_recovery must be an object")
+                start_cfg["fresh_session_recovery"] = staged_doc["fresh_session_recovery"]
     return start_cfg
 
 
 def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive):
+    # Prepare fresh native session before wrapping with turn_watch so the
+    # harness rotates/resets prior state before turn 0 begins.
+    if start_cfg.get("fresh_session") and start_cfg.get("native_session_restore") is None:
+        prep = getattr(harness, "prepare_fresh_session", None)
+        if callable(prep):
+            try:
+                prep(args.session_id)
+            except Exception as error:
+                try:
+                    harness.stop()
+                except Exception:
+                    pass
+                return _startup_exit(
+                    Path(workdir),
+                    session_id=getattr(args, "session_id", None),
+                    harness=caps.name,
+                    stop="harness_start_error",
+                    error=_redacted(str(error), sensitive),
+                    error_type=type(error).__name__,
+                )
     # Every turn runs under the configured turn bound (multivac_rsi.runner.turn_watch):
     # a turn whose processes go silent ends with a report instead of holding
     # the lease until the wall, as v02acc-g2-pi-epfl6-20261112a did for ten hours.
@@ -709,7 +743,13 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
         else:
             prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
         if layer_role == "layer":
-            from multivac_rsi.runner.own_loop import run_layer_session
+            from multivac_rsi.runner.own_loop import (
+                layer_fresh_session_recovery_notice,
+                run_layer_session,
+            )
+            if start_cfg.get("native_session_restore") is None and start_cfg.get("fresh_session"):
+                notice = layer_fresh_session_recovery_notice(start_cfg.get("fresh_session_recovery"))
+                prompt = f"{prompt}\n\n{notice}" if prompt else notice
             _layer_snapshot = _at_rest_hooks(harness, session_id=args.session_id,
                                              workdir=workdir, evidence=evidence,
                                              sensitive=sensitive)
