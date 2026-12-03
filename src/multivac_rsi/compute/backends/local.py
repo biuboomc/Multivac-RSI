@@ -20,6 +20,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -66,27 +67,46 @@ class _Unit:
 _CHUNK = 1 << 20
 
 
-def _copy_tree(src: Path, dst: Path, control: TransferControl | None) -> None:
-    """Copy a file or directory; with ``control``, report bytes and stop on cancellation."""
-    if control is None:
-        if src.is_dir():
-            shutil.copytree(src, dst)
-        else:
-            shutil.copy2(src, dst)
+def _rmtree_readonly(root: Path) -> None:
+    """Remove ``root`` even with read-only files or subdirs, without following symlinks."""
+    if root.is_symlink():
+        raise PermissionError(f"refusing to remove symlink {root}")
+    if not root.exists():
         return
-    if src.is_file() and dst.is_dir():  # same target as shutil.copy2
-        dst = dst / src.name
-    files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())
-    total, done = sum(p.stat().st_size for p in files), 0
-    control.progress(0, total)
+    if root.is_dir():
+        os.chmod(root, stat.S_IMODE(root.lstat().st_mode) | 0o700)
+        for dirpath, dirnames, _filenames in os.walk(root, topdown=True, followlinks=False):
+            kept: list[str] = []
+            for name in dirnames:
+                sub = Path(dirpath) / name
+                if sub.is_symlink():
+                    continue
+                os.chmod(sub, stat.S_IMODE(sub.lstat().st_mode) | 0o700)
+                kept.append(name)
+            dirnames[:] = kept
+    shutil.rmtree(root)
+
+
+def _copy_file_atomic(
+    src: Path,
+    target: Path,
+    control: TransferControl | None = None,
+    done: int = 0,
+    total: int = 0,
+) -> int:
+    """Atomically copy ``src`` to ``target`` via a sibling temp file, preserving metadata."""
+    if target.is_symlink():
+        raise PermissionError(f"refusing to overwrite symlink {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".rsi-part-")
+    tmp_path = Path(tmp_name)
+    fd_owned = True
     try:
-        if src.is_dir():
-            dst.mkdir(parents=True, exist_ok=True)
-            for folder in sorted(p for p in src.rglob("*") if p.is_dir()):
-                (dst / folder.relative_to(src)).mkdir(parents=True, exist_ok=True)
-        for path in files:
-            target = dst if src.is_file() else dst / path.relative_to(src)
-            with path.open("rb") as reader, target.open("wb") as writer:
+        with src.open("rb") as reader, os.fdopen(fd, "wb") as writer:
+            fd_owned = False
+            if control is None:
+                shutil.copyfileobj(reader, writer)
+            else:
                 while True:
                     control.check()
                     chunk = reader.read(_CHUNK)
@@ -95,12 +115,55 @@ def _copy_tree(src: Path, dst: Path, control: TransferControl | None) -> None:
                     writer.write(chunk)
                     done += len(chunk)
                     control.progress(done, total)
-            shutil.copystat(path, target)
+        shutil.copystat(src, tmp_path)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return done
+
+
+def _copy_tree(src: Path, dst: Path, control: TransferControl | None) -> None:
+    """Copy a file or directory; with ``control``, report bytes and stop on cancellation."""
+    if src.is_file():
+        if dst.is_symlink():
+            raise PermissionError(f"refusing to overwrite symlink {dst}")
+        target = dst / src.name if dst.is_dir() else dst
+        if control is None:
+            _copy_file_atomic(src, target)
+            return
+        total = src.stat().st_size
+        control.progress(0, total)
+        _copy_file_atomic(src, target, control=control, done=0, total=total)
+        return
+    if dst.is_symlink():
+        raise PermissionError(f"refusing to overwrite symlink {dst}")
+    if control is None:
+        shutil.copytree(src, dst)
+        return
+    files = sorted(p for p in src.rglob("*") if p.is_file())
+    total, done = sum(p.stat().st_size for p in files), 0
+    control.progress(0, total)
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for folder in sorted(p for p in src.rglob("*") if p.is_dir()):
+            (dst / folder.relative_to(src)).mkdir(parents=True, exist_ok=True)
+        for path in files:
+            target = dst / path.relative_to(src)
+            done = _copy_file_atomic(path, target, control=control, done=done, total=total)
     except TransferCancelled:
-        if dst.is_dir():
-            shutil.rmtree(dst, ignore_errors=True)
-        else:
-            dst.unlink(missing_ok=True)
+        try:
+            _rmtree_readonly(dst)
+        except OSError:
+            pass
         raise
 
 
@@ -287,9 +350,20 @@ class LocalProcessBackend:
         s, d = Path(src), self._map(u, dst)
         if not s.exists():
             raise BackendError(f"copy_in: {src} missing")
+        p = Path(dst)
+        rel_parts = (
+            [part for part in Path(dst.replace("\\", "/")).parts if part not in ("/", "\\", p.anchor)]
+            if (p.is_absolute() or dst.startswith("/"))
+            else list(p.parts)
+        )
+        cur = u.dir
+        for part in rel_parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise PermissionError(f"refusing to overwrite symlink {cur}")
         d.parent.mkdir(parents=True, exist_ok=True)
-        if s.is_dir() and d.exists():
-            shutil.rmtree(d)
+        if s.is_dir() and (d.exists() or d.is_symlink()):
+            _rmtree_readonly(d)
         _copy_tree(s, d, control)
 
     def copy_out(self, h: Handle, src: str, dst: str, control: TransferControl | None = None) -> None:
