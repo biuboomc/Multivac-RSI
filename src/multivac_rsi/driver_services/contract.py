@@ -163,6 +163,24 @@ PROBE_OUTPUT = '/job/service_bounds'
 #: managed service per run, so this is fixed rather than configured.
 SERVICE_BINDING = 'configured-driver'
 
+_UNLOCK_TREE = """
+import os, pathlib, stat, sys
+root = pathlib.Path(sys.argv[1])
+if root.is_symlink():
+    raise PermissionError('refusing to unlock symlink target')
+if root.exists() and root.is_dir():
+    os.chmod(root, stat.S_IMODE(root.lstat().st_mode) | 0o700)
+    for dirpath, dirnames, _filenames in os.walk(root, topdown=True, followlinks=False):
+        kept = []
+        for name in dirnames:
+            sub = pathlib.Path(dirpath) / name
+            if sub.is_symlink():
+                continue
+            os.chmod(sub, stat.S_IMODE(sub.lstat().st_mode) | 0o700)
+            kept.append(name)
+        dirnames[:] = kept
+"""
+
 
 def _bypass_entries(saved, address):
     """The hosts to reach directly: what was already bypassed, plus this one.
@@ -525,6 +543,20 @@ class ManagedModelService:
                 raise RuntimeError('the deployment did not release its device memory')
             time.sleep(5)
 
+    def _remove_tree(self, target):
+        """Remove a deployment tree, unlocking read-only non-symlink dirs on failure."""
+        result = self.compute.connect_exec(self.lease, ['rm', '-rf', target], timeout_s=600)
+        if getattr(result, 'exit_code', 0) == 0 and not getattr(result, 'timed_out', False):
+            return
+        unlock = self.compute.connect_exec(
+            self.lease, [self.python, '-c', _UNLOCK_TREE, target], timeout_s=600
+        )
+        if getattr(unlock, 'exit_code', 0) != 0 or getattr(unlock, 'timed_out', False):
+            raise RuntimeError('failed to unlock tree before removal: %s' % target)
+        retry = self.compute.connect_exec(self.lease, ['rm', '-rf', target], timeout_s=600)
+        if getattr(retry, 'exit_code', 0) != 0 or getattr(retry, 'timed_out', False):
+            raise RuntimeError('failed to remove tree after unlock: %s' % target)
+
     def _reload_pin_path(self, host):
         return host.run_dir/'control/driver_service/reload_pin.json'
 
@@ -621,13 +653,13 @@ class ManagedModelService:
             if self.merged is not None:
                 # The merged tree belongs to the weights that are going away.
                 stage='removing_merged_tree'
-                self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+                self._remove_tree(MERGED_TARGET)
                 self.merged=None
             self.adapter_source=incoming_path
             self.adapter=incoming_adapter
-            if self.adapter_source is None:
+            if previous_path is not None or self.adapter_source is None:
                 stage='removing_adapter'
-                self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
+                self._remove_tree(ADAPTER_TARGET)
             # Back to what __init__ left them: resolve_adapter_serving decides again
             # for the adapter that is about to be served, or for the bare base.
             self.adapter_serving,self.adapter_serving_reason=None,None
@@ -686,12 +718,11 @@ class ManagedModelService:
                                 expect_identity=expect,identity_profile=self.identity_profile)
                             self.await_device_release(host)
                     if self.merged is not None:
-                        self.compute.connect_exec(self.lease,['rm','-rf',MERGED_TARGET],timeout_s=600)
+                        self._remove_tree(MERGED_TARGET)
                         self.merged=None
                     self.adapter_source=previous_path
                     self.adapter=previous_adapter
-                    if self.adapter_source is None:
-                        self.compute.connect_exec(self.lease,['rm','-rf',ADAPTER_TARGET],timeout_s=600)
+                    self._remove_tree(ADAPTER_TARGET)
                     self.adapter_serving,self.adapter_serving_reason=None,None
                     self.serve(host, driver)
                 except Exception as rollback_error:

@@ -963,3 +963,255 @@ def test_a_reload_is_allowed_when_nothing_below_is_served_by_it(tmp_path, monkey
     _started, finished = _reload_pair(calls)
     assert finished['ok'] is True
     assert len(calls['stop']) == 1
+
+
+
+# -- Batch 61: read-only overwrite, adapter cleanup & symlink-safe _remove_tree
+
+
+def test_reload_adapter_to_adapter_and_rollback_clear_adapter_target_first(tmp_path, monkeypatch):
+    base = base_dir(tmp_path / 'base')
+    first = adapter_dir(tmp_path / 'a1', weights=b'first-adapter')
+    second = adapter_dir(tmp_path / 'a2', weights=b'second-adapter')
+    service = service_for(tmp_path, base=base, adapter=first, base_revision='r1')
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+
+    service.prepare(host, driver)
+
+    events = []
+    inner_put = service.compute.put
+    inner_exec = service.compute.connect_exec
+
+    def record_put(lease, source, target):
+        events.append(('put', str(source), target))
+        return inner_put(lease, source, target)
+
+    def record_exec(lease, argv, timeout_s=None):
+        events.append(('exec', list(argv)))
+        return inner_exec(lease, argv, timeout_s=timeout_s)
+
+    service.compute.put = record_put
+    service.compute.connect_exec = record_exec
+    events.clear()
+
+    service.reload(host, driver, adapter_source=second)
+    rm_idx = events.index(('exec', ['rm', '-rf', ADAPTER_TARGET]))
+    put_idx = events.index(('put', str(second), ADAPTER_TARGET))
+    assert rm_idx < put_idx, events
+
+    # Now test rollback after a failed serve(): ADAPTER_TARGET must be cleared before re-serving second.
+    events.clear()
+    third = adapter_dir(tmp_path / 'a3', weights=b'third-adapter')
+    orig_serve = type(service).serve
+    attempts = []
+
+    def fail_on_third(self, h, d):
+        attempts.append(str(self.adapter_source))
+        if len(attempts) == 1:
+            raise RuntimeError('serve failed after partial adapter upload')
+        return orig_serve(self, h, d)
+
+    monkeypatch.setattr(type(service), 'serve', fail_on_third)
+    from multivac_rsi.driver_services.contract import DriverReloadDeferredError
+    with pytest.raises(DriverReloadDeferredError, match='rolled back'):
+        service.reload(host, driver, adapter_source=third)
+
+    rm_indices = [i for i, e in enumerate(events) if e == ('exec', ['rm', '-rf', ADAPTER_TARGET])]
+    assert len(rm_indices) >= 2, events
+    put_rollback_idx = events.index(('put', str(second), ADAPTER_TARGET))
+    assert rm_indices[-1] < put_rollback_idx, events
+
+
+def test_remove_tree_unlocks_readonly_subdirs_without_following_symlinks(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from multivac_rsi.driver_services.contract import _UNLOCK_TREE
+
+    base = base_dir(tmp_path / 'base')
+    service = service_for(tmp_path, base=base, adapter=adapter_dir(tmp_path / 'a1'))
+    driver = spec()
+    host, _calls = doubles(monkeypatch, tmp_path, service, driver)
+    service.prepare(host, driver)
+
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'keep.txt').write_text('keep')
+    target_tree = tmp_path / 'ro_tree'
+    (target_tree / 'sub').mkdir(parents=True)
+    (target_tree / 'sub' / 'weights.bin').write_bytes(b'ro')
+    (target_tree / 'link_sub').symlink_to(outside)
+    os.chmod(target_tree / 'sub' / 'weights.bin', 0o444)
+    os.chmod(target_tree / 'sub', 0o555)
+    os.chmod(target_tree, 0o555)
+
+    recorded = []
+    rm_calls = []
+
+    def exec_with_fallback(lease, argv, timeout_s=None):
+        recorded.append(list(argv))
+        if argv[:2] == ['rm', '-rf']:
+            rm_calls.append(list(argv))
+            if len(rm_calls) == 1:
+                return SimpleNamespace(exit_code=1, timed_out=False, stdout='', stderr='Permission denied')
+            res = subprocess.run(['rm', '-rf', str(target_tree)], capture_output=True, text=True)
+            return SimpleNamespace(exit_code=res.returncode, timed_out=False, stdout=res.stdout, stderr=res.stderr)
+        if argv[:2] == [service.python, '-c'] and argv[2] == _UNLOCK_TREE:
+            res = subprocess.run([sys.executable, '-c', _UNLOCK_TREE, str(target_tree)], capture_output=True, text=True)
+            return SimpleNamespace(exit_code=res.returncode, timed_out=False, stdout=res.stdout, stderr=res.stderr)
+        raise AssertionError(f'unexpected argv: {argv}')
+
+    service.compute.connect_exec = exec_with_fallback
+    service._remove_tree(ADAPTER_TARGET)
+    assert len(rm_calls) == 2
+    assert any(a[:2] == [service.python, '-c'] and a[2] == _UNLOCK_TREE for a in recorded)
+    assert not target_tree.exists()
+    assert (outside / 'keep.txt').read_text() == 'keep'
+
+    # Symlink target must be refused by _UNLOCK_TREE and _remove_tree raises RuntimeError.
+    sym_target = tmp_path / 'sym_target'
+    sym_target.symlink_to(outside)
+    res = subprocess.run([sys.executable, '-c', _UNLOCK_TREE, str(sym_target)], capture_output=True, text=True)
+    assert res.returncode != 0
+    assert 'symlink' in res.stderr.lower()
+
+    def exec_symlink_fail(lease, argv, timeout_s=None):
+        if argv[:2] == ['rm', '-rf']:
+            return SimpleNamespace(exit_code=1, timed_out=False, stdout='', stderr='Permission denied')
+        if argv[:2] == [service.python, '-c']:
+            r = subprocess.run([sys.executable, '-c', _UNLOCK_TREE, str(sym_target)], capture_output=True, text=True)
+            return SimpleNamespace(exit_code=r.returncode, timed_out=False, stdout=r.stdout, stderr=r.stderr)
+        raise AssertionError(f'unexpected argv: {argv}')
+
+    service.compute.connect_exec = exec_symlink_fail
+    with pytest.raises(RuntimeError, match='unlock|remove'):
+        service._remove_tree(ADAPTER_TARGET)
+
+
+def test_real_local_backend_reload_overwrites_readonly_probe_and_adapters(tmp_path, monkeypatch):
+    import stat
+    from multivac_rsi.compute.backends.local import LocalProcessBackend
+    from multivac_rsi.compute.backend import NetworkMode, Policy, ResolvedLease
+    from multivac_rsi.compute.lease import LeaseSpec, Requester, Role, new_lease_id
+    from multivac_rsi.driver_services.contract import PROBE_TARGET
+
+    base = base_dir(tmp_path / 'base')
+    os.chmod(base / 'model.safetensors', 0o444)
+    os.chmod(base / 'config.json', 0o444)
+
+    a1 = adapter_dir(tmp_path / 'a1', weights=b'adapter-one')
+    (a1 / 'stale_only_in_a1.txt').write_text('stale')
+    (a1 / 'ro_sub').mkdir()
+    (a1 / 'ro_sub' / 'nested.bin').write_bytes(b'nested')
+    os.chmod(a1 / 'adapter_config.json', 0o444)
+    os.chmod(a1 / 'adapter_model.safetensors', 0o444)
+    os.chmod(a1 / 'stale_only_in_a1.txt', 0o444)
+    os.chmod(a1 / 'ro_sub' / 'nested.bin', 0o444)
+    os.chmod(a1 / 'ro_sub', 0o555)
+
+    a2 = adapter_dir(tmp_path / 'a2', weights=b'adapter-two')
+    os.chmod(a2 / 'adapter_config.json', 0o444)
+    os.chmod(a2 / 'adapter_model.safetensors', 0o444)
+
+    probe_v1 = tmp_path / 'probe_v1.py'
+    probe_v1.write_text(
+        'import json, pathlib, sys\n'
+        'out = pathlib.Path(sys.argv[6]); out.mkdir(parents=True, exist_ok=True)\n'
+        '(out / "implementation.json").write_text(json.dumps({"probe": "v1"}) + "\\n")\n'
+        '(out / "negative_test.json").write_text(json.dumps({"probe": "v1"}) + "\\n")\n'
+        'print(json.dumps({"ok": True, "version": 1}))\n'
+    )
+    os.chmod(probe_v1, 0o444)
+    probe_v2 = tmp_path / 'probe_v2.py'
+    probe_v2.write_text(
+        'import json, pathlib, sys\n'
+        'out = pathlib.Path(sys.argv[6]); out.mkdir(parents=True, exist_ok=True)\n'
+        '(out / "implementation.json").write_text(json.dumps({"probe": "v2"}) + "\\n")\n'
+        '(out / "negative_test.json").write_text(json.dumps({"probe": "v2"}) + "\\n")\n'
+        'print(json.dumps({"ok": True, "version": 2}))\n'
+    )
+    os.chmod(probe_v2, 0o444)
+    probe_sources = [probe_v1, probe_v2, probe_v2]
+
+    class LocalProbeLibrary(Library):
+        def bound_probe_source(self):
+            return probe_sources[min(self.servings - 1, len(probe_sources) - 1)]
+
+    import sys
+    service = LocalProbeLibrary(
+        image=IMAGE, model_source=base, runtime_source_root=tmp_path,
+        context=4096, output_allowance=256, ttl_s=900, gpu=0,
+        cpu=2, mem_gb=8, ready_timeout_s=30, port=8111, adapter_source=None,
+        python=sys.executable,
+    )
+    driver = spec()
+    host, calls = doubles(monkeypatch, tmp_path, service, driver)
+
+    backend = LocalProcessBackend(tmp_path / 'units')
+    handles = {}
+
+    class RealCompute:
+        def request(self, lease_spec):
+            calls['leases'].append(lease_spec)
+            lid = new_lease_id()
+            req = ResolvedLease(
+                id=lid, spec=lease_spec, requester=Requester.HOST,
+                task_id='t', run_id='r', policy=Policy(network=NetworkMode.OPEN),
+            )
+            handles[lid] = backend.provision(req)
+            return lid
+
+        def put(self, lease, source, target):
+            calls['put'].append((str(source), target))
+            backend.copy_in(handles[lease], str(source), target)
+
+        def get(self, lease, path):
+            calls['get'].append(path)
+            out_dir = tmp_path / 'fetched'
+            backend.copy_out(handles[lease], path, str(out_dir))
+            return out_dir / Path(path).name
+
+        def connect_exec(self, lease, argv, timeout_s=600):
+            calls['exec'].append(list(argv))
+            return backend.exec(handles[lease], list(argv), {}, timeout_s)
+
+    real_compute = RealCompute()
+    host.host_compute = lambda: real_compute
+    host.artifacts = SimpleNamespace(resolve=lambda value: value)
+
+    try:
+        service.prepare(host, driver)
+        unit_dir = backend._unit(handles[service.lease]).dir
+        probe_in_unit = unit_dir / PROBE_TARGET.lstrip('/')
+        assert stat.S_IMODE(probe_in_unit.stat().st_mode) == 0o444
+        assert 'version": 1' in probe_in_unit.read_text()
+
+        service.reload(host, driver, adapter_source=a1)
+        assert stat.S_IMODE(probe_in_unit.stat().st_mode) == 0o444
+        assert 'version": 2' in probe_in_unit.read_text()
+        adapter_in_unit = unit_dir / ADAPTER_TARGET.lstrip('/')
+        assert (adapter_in_unit / 'stale_only_in_a1.txt').is_file()
+
+        service.reload(host, driver, adapter_source=a2)
+        assert not (adapter_in_unit / 'stale_only_in_a1.txt').exists()
+        assert not (adapter_in_unit / 'ro_sub').exists()
+        assert (adapter_in_unit / 'adapter_model.safetensors').read_bytes() == b'adapter-two'
+        assert stat.S_IMODE((adapter_in_unit / 'adapter_model.safetensors').stat().st_mode) == 0o444
+    finally:
+        if service.lease in handles:
+            unit_root = backend._unit(handles[service.lease]).dir
+            for root, _dirs, files in os.walk(unit_root):
+                os.chmod(root, 0o755)
+                for name in files:
+                    fp = Path(root) / name
+                    if not fp.is_symlink():
+                        os.chmod(fp, 0o644)
+        for p in (base / 'model.safetensors', base / 'config.json',
+                  a1 / 'ro_sub', a1 / 'ro_sub' / 'nested.bin',
+                  a1 / 'adapter_config.json', a1 / 'adapter_model.safetensors', a1 / 'stale_only_in_a1.txt',
+                  a2 / 'adapter_config.json', a2 / 'adapter_model.safetensors',
+                  probe_v1, probe_v2):
+            if p.exists():
+                os.chmod(p, 0o755 if p.is_dir() else 0o644)
+        for h in list(handles.values()):
+            backend.destroy(h)

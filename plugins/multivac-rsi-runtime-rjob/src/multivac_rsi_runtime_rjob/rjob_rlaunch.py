@@ -190,23 +190,45 @@ with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as archive:
 """
 
 _RECEIVE_FILE = """
-import pathlib,sys,tarfile
+import os,pathlib,shutil,sys,tarfile,tempfile
 destination=pathlib.Path(sys.argv[1])
+if destination.is_symlink():
+    raise PermissionError('unsafe artifact symlink')
 with tarfile.open(fileobj=sys.stdin.buffer,mode='r|') as archive:
     for member in archive:
         parts=pathlib.PurePosixPath(member.name).parts
         if not (member.isfile() or member.isdir()) or not parts or parts[0]!='payload' or '..' in parts:
             raise PermissionError('unsafe artifact member')
-        path=destination.joinpath(*parts[1:])
-        if member.isdir():path.mkdir(parents=True,exist_ok=True)
+        cur=destination
+        for part in parts[1:]:
+            cur=cur/part
+            if cur.is_symlink():
+                raise PermissionError('unsafe artifact symlink')
+        path=cur
+        if member.isdir():
+            path.mkdir(parents=True,exist_ok=True)
         else:
             path.parent.mkdir(parents=True,exist_ok=True)
             source=archive.extractfile(member)
-            with path.open('wb') as output:
-                import shutil
-                shutil.copyfileobj(source,output)
-            import os
-            os.chmod(path,member.mode & 0o777)
+            fd,tmp_name=tempfile.mkstemp(dir=str(path.parent),prefix='.rsi-part-')
+            fd_owned=True
+            try:
+                with os.fdopen(fd,'wb') as output:
+                    fd_owned=False
+                    shutil.copyfileobj(source,output)
+                os.chmod(tmp_name,member.mode & 0o777)
+                os.replace(tmp_name,path)
+            except BaseException:
+                if fd_owned:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
 """
 
 RSI_MOUNT_DST = "/workspace/mount_space"
