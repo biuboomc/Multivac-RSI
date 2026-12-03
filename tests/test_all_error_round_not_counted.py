@@ -125,7 +125,7 @@ def test_a_round_with_every_unit_in_error_is_failed_and_not_counted(tmp_path):
         written = json.loads((tmp_path / "eval").glob("**/finalization_error.json").__next__()
                              .read_text(encoding="utf-8"))
         assert written["public_status"] == "failed" and written["retryable"] is True
-        assert "none of its 10 units was scored" in written["error"]
+        assert "lacked an error-free non-timeout completion" in written["error"]
         # Nothing about it is final: once the units run, the same candidate is measured.
         backend.outcomes = classes(9, scored=1)
         again = submit(broker)

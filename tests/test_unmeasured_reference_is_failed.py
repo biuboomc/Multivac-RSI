@@ -49,7 +49,7 @@ def test_a_reference_whose_every_unit_erred_is_failed_and_not_completed(tmp_path
         assert status["status"] == "failed"
         assert _events(journal, "reference_completed") == []
         written = json.loads(next((tmp_path / "eval").glob("**/finalization_error.json")).read_text(encoding="utf-8"))
-        assert "none of its 4 units was scored" in written["error"]
+        assert "lacked an error-free non-timeout completion" in written["error"]
         # A failed reference is one the Agent may ask for again.
         assert broker.submit_reference({"reference_id": "base"})["status"] == "failed"
     finally:
