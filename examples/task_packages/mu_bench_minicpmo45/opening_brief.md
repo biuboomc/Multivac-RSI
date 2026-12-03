@@ -9,7 +9,11 @@ At inference time, the fixed duplex transport aligns audio units via
 `<|delegate|>` payloads silently without TTS in `tool_augmented`, and injects
 tool results via `<|im_start|>tool\n...<|im_end|>`. Your submitted artifact may
 evolve model weights alongside `harness/tool_protocol.py` (`instructions`,
-`parse`, `format_result`; see `agent_tool_protocol.md`).
+`parse`, `format_result`; see `agent_tool_protocol.md`). Text-dialogue LoRA
+(`baseline/run.py`) remains the lightweight default starter; if
+`$RSI_AGENT_TTS_URL` is configured in the environment, you may optionally
+synthesize generic multi-speaker `.wav` utterances into your `methods/<bundle>/`
+directory for audio/multimodal training (see `agent_protocol.md`).
 
 Design experiments, submit training, evaluate the resulting candidate, learn
 from feedback and select your final candidate yourself. Read `.rsi/inventory.json`,
