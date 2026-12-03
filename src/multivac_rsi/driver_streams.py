@@ -2,9 +2,34 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Mapping
 
-from multivac_rsi.driver_requests import DriverUsageUnavailable, openai_usage_tokens
+from multivac_rsi.driver_requests import (
+    DriverUpstreamStreamError,
+    DriverUsageUnavailable,
+    openai_usage_tokens,
+)
+
+_ERROR_TOKEN = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+
+
+def _sanitize_error_token(raw: object) -> str | None:
+    if isinstance(raw, (str, int)) and not isinstance(raw, bool) and _ERROR_TOKEN.fullmatch(str(raw)):
+        return str(raw)
+    return None
+
+
+def _stream_error_fields(value: Mapping) -> tuple[str | None, str | None]:
+    """Extract sanitized ``(provider_error_code, provider_error_type)`` from an SSE error object."""
+    inner = value.get("error") if isinstance(value.get("error"), Mapping) else {}
+    raw_code = inner.get("code") if inner.get("code") is not None else value.get("code")
+    raw_type = inner.get("type")
+    if raw_type is None:
+        top_type = value.get("type")
+        if isinstance(top_type, str) and top_type != "error":
+            raw_type = top_type
+    return _sanitize_error_token(raw_code), _sanitize_error_token(raw_type)
 
 
 class OpenAIStreamUsage:
@@ -35,6 +60,15 @@ class OpenAIStreamUsage:
     def _fail(self, message):
         self._invalid=True
         raise DriverUsageUnavailable(message)
+
+    def _fail_upstream(self, message: str, value: Mapping) -> None:
+        self._invalid = True
+        code, kind = _stream_error_fields(value)
+        raise DriverUpstreamStreamError(
+            message,
+            provider_error_code=code,
+            provider_error_type=kind,
+        )
 
     def _bind_id(self, identity):
         if identity is None:return
@@ -85,6 +119,8 @@ class OpenAIStreamUsage:
             if (value.get('id')=='' and value.get('choices')==[] and value.get('usage') is None
                     and 'prompt_filter_results' in value):
                 return
+            if value.get('error') is not None and 'choices' not in value:
+                self._fail_upstream('Chat completions stream reported an error', value)
             self._bind_id(value.get('id'))
             usage=value.get('usage')
             # Some providers (MiniMax) attach an all-zero placeholder to every
@@ -106,7 +142,7 @@ class OpenAIStreamUsage:
             # message_start carries input counters; each message_delta carries
             # cumulative counters; message_stop ends the stream.
             kind=value.get('type')
-            if kind=='error':self._fail('Messages stream reported an error')
+            if kind=='error':self._fail_upstream('Messages stream reported an error',value)
             if kind=='message_start':
                 message=value.get('message')
                 if not isinstance(message,Mapping) or not isinstance(message.get('usage'),Mapping):
@@ -126,6 +162,7 @@ class OpenAIStreamUsage:
                 self._usage({'usage':self._messages_usage});self._terminal=True
             return
         kind=value.get('type')
+        if kind=='error':self._fail_upstream('Responses stream reported an error',value)
         response=value.get('response')
         if isinstance(response,Mapping):self._bind_id(response.get('id'))
         if kind in {'response.completed','response.failed','response.incomplete'}:
