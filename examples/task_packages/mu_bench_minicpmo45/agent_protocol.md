@@ -2,9 +2,12 @@
 
 1. Inspect the task inventory and training service. Start from `methods/starter/`.
    Its two examples demonstrate input syntax, not an effective training dataset.
-2. Write or revise independent training examples. You may adapt the method bundle
-   for audio/multimodal training; the starting method trains the LLM backbone from
-   text dialogues. Keep the target architecture and native audio components.
+2. Write or revise independent training examples. `baseline/run.py` remains
+   100% backwards-compatible as the lightweight text-dialogue LoRA starter. You
+   may also adapt or replace `methods/<bundle>/run.py` for audio/multimodal
+   training; keep the target architecture, native audio components, and the
+   full-checkpoint output contract—specifically verbatim base `config.json`
+   parity required by `hydrate_checkpoint` (as `baseline/run.py` preserves).
 3. Use `multivac-rsi train submit` with a bundle under `methods/` and the declared
    mutable recipe fields. Use `train describe` for this run's exact CLI/schema.
    Query the original job on a timeout before submitting another training job.
@@ -27,11 +30,49 @@ nothing else. The interface and its bounds are frozen in
 reaches outside those arguments is refused rather than scored, and a module
 that fails at run time costs that case its score.
 
-For Tool-Augmented, the fixed wrapper accepts MiniCPM's generated
-`[[tool_call]]{"name":"...","arguments":{...}}[[/tool_call]]` text frames, executes
-them through the official engine, then supplies public `tool_result` records to
-the same session. Your training data can teach this syntax. Preserve the actual
-speaker's public caller_id; no external model selects the target's actions.
+For Tool-Augmented, `InternLM/Sage-Interaction` uses a native 3-action
+`<|listen|>`, `<|speak|>`, and silent `<|delegate|>` duplex transport. By
+default (unless overridden via `harness/tool_protocol.py`), the fixed wrapper
+accepts `<|delegate|>{"name":"...","arguments":{...}}` silently without TTS
+(and also `[[tool_call]]{"name":"...","arguments":{...}}[[/tool_call]]` for
+compatibility), executes accepted calls through the official engine, and
+injects public `delegate_result` records via
+`<|im_start|>tool\n...<|im_end|>`. Your training data can teach this native
+syntax. Preserve the actual speaker's public `caller_id`; no external model
+selects the target's actions.
+
+## Optional Agent Speech Synthesis (`$RSI_AGENT_TTS_URL`)
+
+If a deployment provides `RSI_AGENT_TTS_URL` in the environment, you may use it
+to synthesize multi-speaker `.wav` utterances for audio/multimodal training.
+This service is **optional** and may be unset in offline or portable runs—always
+check `os.environ.get("RSI_AGENT_TTS_URL")` before calling it, and treat it as
+unavailable if unset.
+
+The service exposes a pure HTTP JSON API callable with Python's stdlib
+`urllib.request` (no third-party dependencies needed):
+
+- `GET $RSI_AGENT_TTS_URL/health` — readiness check.
+- `GET $RSI_AGENT_TTS_URL/v1/tts/voices` — returns generic, non-benchmark
+  allowlisted voices and supported sample rates (`16000` / `24000`).
+- `POST $RSI_AGENT_TTS_URL/v1/tts/synthesize` — JSON body
+  `{"text": "...", "voice": "<voice_id>", "instruct": "<optional style>", "sample_rate": 16000}`;
+  returns mono 16-bit PCM WAV (`audio/wav`).
+
+Practical bounds: keep `text <= 1000` chars and `instruct <= 300` chars.
+Requests are rate- and concurrency-limited; bursts may receive `HTTP 429` with
+a `Retry-After` header, so back off cleanly.
+
+### Air-gapped training workflow
+
+Because the `train` GPU container runs with `network: "none"`, synthesize `.wav`
+audio inside the Agent container into your bundle under `methods/<bundle>/`
+(for example, `methods/<bundle>/audio/`). Keep bundles concise (`16 kHz` mono
+PCM16 is ~`32 KB/s`, ~`16 MB` per 100 × 5s clips, so upload stays fast), and
+load those `.wav` files in a custom `methods/<bundle>/run.py` if you choose to
+run multimodal audio+text post-training on `Sage-Interaction` (preserving the
+full-checkpoint output contract and verbatim base `config.json` parity for
+`hydrate_checkpoint`).
 
 Do not modify the fixed transport, speech bindings, judges or split membership.
 Validation/test case content is Host-private. Final evaluation compares pristine
