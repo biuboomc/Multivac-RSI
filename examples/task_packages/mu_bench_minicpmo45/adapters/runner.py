@@ -374,6 +374,14 @@ def lease_failure_causes(run_dir, secrets, limit=400):
     a refusal, a transport failure. The newest distinct ones come first,
     because the bound cuts the end.
     """
+    cause_re = re.compile(r"Error|Exception|refus|timed out|HTTP")
+    secret_values_list = [v for v in (secrets.values() if isinstance(secrets, dict) else secrets) if v]
+
+    def scrub_line(line):
+        for value in secret_values_list:
+            line = line.replace(value, "[scrubbed]")
+        return line
+
     pairs, causes = {}, []
     for log in sorted(Path(run_dir).glob("*.episodes.log")):
         try:
@@ -396,23 +404,34 @@ def lease_failure_causes(run_dir, secrets, limit=400):
                         key += "/" + str(row["error_type"])
                     pairs[key] = pairs.get(key, 0) + 1
                 continue
-            if not re.search(r"Error|Exception|refus|timed out|HTTP", line):
+            if not cause_re.search(line):
                 # A traceback's header names nothing and would take one of the
                 # three slots from the line below it, which names the class and
                 # the message.
                 continue
+            line = scrub_line(line)
+            if line not in causes:
+                causes.append(line)
+    for case_log in sorted(Path(run_dir).glob("episodes/**/case.log")):
+        try:
+            text = case_log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        matched = [scrub_line(raw.strip()) for raw in text.splitlines()
+                   if raw.strip() and cause_re.search(raw)]
+        for line in matched[-2:]:
             if line not in causes:
                 causes.append(line)
     out = ["cases: " + ", ".join("%d %s" % (count, key) for key, count in
                                 sorted(pairs.items(), key=lambda item: -item[1]))] if pairs else []
     out += ["causes: " + " | ".join(line[:160] for line in reversed(causes[-3:]))] if causes else []
     text = "\n".join(out) or "no episode log named a cause"
-    for value in secrets:
+    for value in secret_values_list:
         text = text.replace(value, "[scrubbed]")
     return text[:limit]
 
 
-def lease_log_tails(run_dir, secrets, limit=6000):
+def lease_log_tails(run_dir, secrets, limit=6000, priority_prefix=None):
     """The tails of the logs this evaluation wrote, scrubbed, for its failure.
 
     Nothing the worker writes under its own run directory leaves the lease
@@ -429,7 +448,11 @@ def lease_log_tails(run_dir, secrets, limit=6000):
     evaluation's own isolation exists to prevent.
     """
     parts = []
-    for path in sorted(Path(run_dir).glob("**/*.log")):
+    logs = sorted(
+        Path(run_dir).glob("**/*.log"),
+        key=lambda path: (bool(priority_prefix and path.name.startswith(priority_prefix)), path),
+    )
+    for path in logs:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as unreadable:
@@ -1278,7 +1301,7 @@ def evaluate(candidate, target, run_dir):
                                 "evaluation wrote leaves the lease once it fails, so its logs, "
                                 "then what named the failure, then its records follow:\n%s\n%s\n%s"
                                 % (type(failure).__name__, subset,
-                                   lease_log_tails(run_dir, scrub),
+                                   lease_log_tails(run_dir, scrub, priority_prefix=subset),
                                    lease_failure_causes(run_dir, scrub),
                                    lease_work_so_far(run_dir, scrub, errors_path=harness["errors"]))
                             ) from failure
