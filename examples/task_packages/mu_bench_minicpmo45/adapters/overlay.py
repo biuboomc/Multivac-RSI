@@ -52,7 +52,7 @@ def apply(root, native_tools_path=None, bridge_path=None, sage_duplex_path=None)
              # bind_case: a candidate tool protocol failure is charged to the
              # case it happened in, and the episode process is the only place
              # that knows which case that is.
-             'from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n        if native_tools:\n            from multivac_native_tools import adapter_class, bind_case\n            bind_case(case["case_id"])\n            OpenweightLogicalAdapter = adapter_class(OpenweightLogicalAdapter)\n        adapter ='),
+             'from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n        if native_tools:\n            from multivac_native_tools import adapter_class, bind_case\n            bind_case(case_id)\n            OpenweightLogicalAdapter = adapter_class(OpenweightLogicalAdapter)\n        adapter ='),
             ('if not openweight:\n        enforce_hybrid_rule_assertions(case, trace)',
              'if not openweight or native_tools:\n        enforce_hybrid_rule_assertions(case, trace)'),
             ('if openweight:\n        # Keep the previous openweight eligibility policy',

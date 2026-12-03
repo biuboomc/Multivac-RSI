@@ -136,11 +136,13 @@ def adapter_class(base):
             super().connect("", [], modality)
             schemas = [dict(t.openai_schema) for t in tools]
             self.calls, self.results = {}, {}
-            if self.protocol is not None:
-                self.protocol.close()
-            self.protocol = open_protocol(self.client.session_id)
+            protocol = self.protocol
+            self.protocol = None
+            if protocol is not None:
+                protocol.close()
             self.protocol_state, self.delta_seen = None, 0
             try:
+                self.protocol = open_protocol(self.client.session_id)
                 text = self.protocol.instructions(system_prompt, schemas)
             except CandidateProtocolError as error:
                 self._protocol_failed(error)
@@ -207,4 +209,13 @@ def adapter_class(base):
             self.results[call_id] = payload
             self.audit_records.append({"type": "native_tool_result_queued", "call_id": call_id,
                                        "receipt": receipt, "applied": False})
+
+        def disconnect(self):
+            try:
+                return super().disconnect()
+            finally:
+                protocol = self.protocol
+                self.protocol = None
+                if protocol is not None:
+                    protocol.close()
     return NativeToolAdapter

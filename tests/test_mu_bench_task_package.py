@@ -1154,3 +1154,165 @@ def test_overlay_records_sage_duplex_and_baseline_data_validates(tmp_path):
     rows = mod.load_data(PACKAGE / "baseline/data.jsonl")
     assert len(rows) == 2
     assert any("<|delegate|>" in row["messages"][-1]["content"] for row in rows)
+
+
+def test_overlay_bind_case_uses_case_id_on_non_subscriptable_case(tmp_path, monkeypatch):
+    native = "adapters/native/minicpm/src/experiments/mu_bench/logical_time/openweight/"
+    episode_src = (
+        'def run_case(args, case_id, bridge, values):\n'
+        '    openweight = getattr(args, "openweight_endpoint", None) is not None\n'
+        '    verify_transport(case, openweight=openweight)\n'
+        '    if not openweight:\n'
+        '        from experiments.tau_multiuser_voice.spoken_protocol import with_spoken_session_rules\n'
+        '    separate_session_protocol=not openweight,\n'
+        '    if not openweight:\n'
+        '        from experiments.tau_multiuser_voice.spoken_protocol import receipt\n'
+        '    if openweight and tool_names:\n'
+        '        pass\n'
+        '    if tool_names and not openweight:\n'
+        '        pass\n'
+        '    tools = create_tools(environment, tool_names) if not openweight else []\n'
+        '    _prompt = build_system_prompt(case, environment, enrollment, tool_names) if not openweight else ""\n'
+        '    _cfg = {"policy": "native_official_defaults_only" if openweight else "closed_source_attribution_alias_revision_v4_20261114",\n'
+        '            "custom_system_prompt_sent": not openweight,}\n'
+        '    if openweight:\n'
+        '        from experiments.mu_bench.logical_time.openweight_bridge import OpenweightLogicalAdapter\n'
+        '        adapter = OpenweightLogicalAdapter(seed=case.seed)\n'
+        '    if not openweight:\n'
+        '        enforce_hybrid_rule_assertions(case, trace)\n'
+        '    if openweight:\n'
+        '        # Keep the previous openweight eligibility policy\n'
+        '        pass\n'
+        '    _summary = {"task_contract_supported": True, "attribution_supported": not openweight,}\n'
+        '    if openweight:\n'
+        '        for key in ("speaker_attribution_accuracy",):\n'
+        '            pass\n'
+        '    return adapter\n'
+    )
+    for rel, content in [
+        ("runtime/runners/tool_augmented_audio/run_mu_logical_voice.py", episode_src),
+        ("services/gateway.py", "x = KEY if kind=='asr' else TEXT_KEY\n"),
+        (native + "session.py", "kinds = ['trusted_routing','structured_user_input','ablation_protocol']\n"),
+        (native + "native.py", "def build_native_backend(config):\n    return object()\n"),
+    ]:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+
+    module("overlay").apply(tmp_path)
+    overlaid = (tmp_path / "runtime/runners/tool_augmented_audio/run_mu_logical_voice.py").read_text(encoding="utf-8")
+    assert "bind_case(case_id)" in overlaid
+    assert 'case["case_id"]' not in overlaid
+
+    # Execute the overlaid OpenweightLogicalAdapter selection block against a
+    # non-subscriptable Pydantic-like CaseSpec to prove bind_case(case_id) works.
+    marker = "    if openweight:\n        from experiments.mu_bench.logical_time.openweight_bridge"
+    block_start = overlaid.index(marker)
+    block_end = overlaid.index("    if not openweight or native_tools:", block_start)
+    snippet = "\n".join(line[4:] for line in overlaid[block_start:block_end].splitlines())
+
+    bound = []
+
+    class FakeBaseAdapter:
+        def __init__(self, *, seed):
+            self.seed = seed
+
+    fake_bridge_pkg = SimpleNamespace(OpenweightLogicalAdapter=FakeBaseAdapter)
+    fake_native_tools = SimpleNamespace(
+        bind_case=lambda cid: bound.append(cid),
+        adapter_class=lambda cls: cls,
+    )
+    monkeypatch.setitem(sys.modules, "experiments", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "experiments.mu_bench", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "experiments.mu_bench.logical_time", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "experiments.mu_bench.logical_time.openweight_bridge", fake_bridge_pkg)
+    monkeypatch.setitem(sys.modules, "multivac_native_tools", fake_native_tools)
+
+    ns = {
+        "openweight": True,
+        "native_tools": True,
+        "case": SimpleNamespace(case_id="c1", seed=7),
+        "case_id": "c1",
+    }
+    exec(compile(snippet, "overlaid_snippet.py", "exec"), ns)
+    assert bound == ["c1"]
+    assert ns["adapter"].seed == 7
+
+
+def test_native_tool_adapter_connect_records_load_failure_and_disconnect_closes_protocol(monkeypatch, tmp_path):
+    bad_source = tmp_path / "missing_symbols.py"
+    bad_source.write_text("def only_one():\n    return 1\n", encoding="utf-8")
+    tool_protocol_environment(monkeypatch, tmp_path, bad_source)
+    native = module("native_tools")
+    native.bind_case("load_fail_case")
+
+    disconnect_calls = []
+
+    class Base:
+        def connect(self, prompt, tools, modality):
+            self._status = {"logical_ms": 0}
+            self.audit_records = []
+            self.client = SimpleNamespace(session_id="load-fail-session", _post=lambda path, payload: {"queued": True})
+
+        def disconnect(self):
+            disconnect_calls.append("super")
+            raise RuntimeError("base disconnect failed")
+
+    adapter = native.adapter_class(Base)()
+    with pytest.raises(native.CandidateProtocolError):
+        adapter.connect("public contract", [])
+    assert adapter.protocol is None
+    rows = [json.loads(line) for line in
+            (tmp_path / "failures.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["case_id"] for row in rows] == ["load_fail_case"]
+
+    closed = []
+    adapter.protocol = SimpleNamespace(close=lambda: closed.append(True))
+    with pytest.raises(RuntimeError, match="base disconnect failed"):
+        adapter.disconnect()
+    assert disconnect_calls == ["super"]
+    assert closed == [True]
+    assert adapter.protocol is None
+
+
+def test_lease_failure_causes_surfaces_scrubbed_case_log_errors(tmp_path):
+    runner = module("runner")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    secret = "tok-" + "s" * 20
+    (run_dir / "tool_augmented.episodes.log").write_text(
+        '{"case_id": "c1", "status": "technical_error", "error_type": "RuntimeError"}\n',
+        encoding="utf-8",
+    )
+    case_dir = run_dir / "episodes" / "c1"
+    case_dir.mkdir(parents=True)
+    (case_dir / "case.log").write_text(
+        "starting episode\n"
+        "Traceback (most recent call last):\n"
+        f"TypeError: 'CaseSpec' object is not subscriptable ({secret})\n",
+        encoding="utf-8",
+    )
+    # Unreadable case.log entries (e.g. directories) are skipped deterministically.
+    (run_dir / "episodes" / "c2" / "case.log").mkdir(parents=True)
+
+    text = runner.lease_failure_causes(run_dir, {"API_KEY": secret})
+    assert "1 technical_error/RuntimeError" in text
+    assert "causes:" in text
+    assert "TypeError: 'CaseSpec' object is not subscriptable ([scrubbed])" in text
+    assert secret not in text
+
+
+def test_lease_log_tails_places_priority_prefix_last(tmp_path):
+    runner = module("runner")
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "tool_free.native.log").write_text("tool-free-ok\n", encoding="utf-8")
+    (run_dir / "tool_augmented.episodes.log").write_text("tool-aug-ep\n", encoding="utf-8")
+    (run_dir / "tool_augmented.native.log").write_text("tool-aug-native\n", encoding="utf-8")
+
+    default_report = runner.lease_log_tails(run_dir, {})
+    assert default_report.index("tool_augmented.episodes.log") < default_report.index("tool_free.native.log")
+
+    prioritized = runner.lease_log_tails(run_dir, {}, priority_prefix="tool_augmented")
+    assert prioritized.index("tool_free.native.log") < prioritized.index("tool_augmented.episodes.log")
+    assert prioritized.index("tool_free.native.log") < prioritized.index("tool_augmented.native.log")
