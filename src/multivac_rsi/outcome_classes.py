@@ -36,12 +36,17 @@ read it, and the Agent's feedback projection does not carry it. A receipt
 without the record is ``unclassified``: readers say so instead of inferring
 classes from scores.
 
-Two readers act on it, on one condition: a measurement whose record says
-that **no** item was ``scored`` measured nothing (:func:`unmeasured`). The
-Broker does not complete such a candidate round
+Two readers act on it, on one condition: an evaluation whose record says
+that no item was ``scored`` and that it lacked an error-free non-timeout
+completion measured nothing (:func:`unmeasured`). When ``scored == 0``, at
+least one ``rejected`` or ``no_submission`` unit with ``error == 0`` is a
+valid zero/penalty measurement, while all-timeout, ``error > 0`` with
+``scored == 0``, or all-error evaluations are refused. The Broker does not
+complete such a candidate round or reference
 (``EvalBroker._refuse_unmeasured_round``) and does not report such a final
 evaluation as a score (``EvalBroker._submit_designated``). Their metrics are
-still not changed, and a partial measurement is a measurement.
+still not changed, and a partial measurement (``scored > 0``) is a
+measurement.
 """
 
 from __future__ import annotations
@@ -143,25 +148,22 @@ def read(metadata) -> dict | None:
 
 
 def unmeasured(record) -> bool:
-    """Whether a checked record (:func:`read`) says no unit of it was measured.
+    """Whether a checked record (:func:`read`) says an evaluation was unmeasured.
 
-    The one condition the Broker acts on, on both of its paths: at least one
-    item and none of them ``scored``. The other four classes are units with no
-    measured value -- an answer the checker rejected, a session that submitted
-    none, one that ran out of time, one that crashed -- and an evaluation of
-    only those reports the task's values for units that produced no answer. In
-    ``pkasmoke08-20261125zc`` that was ``max_abs_pka_error 14.0``, the package's
-    penalty for a missing answer, carried into promotion as a score.
+    An evaluation with ``items > 0`` is measured when:
+    - at least one item was ``scored`` (``scored > 0``, partial measurement), or
+    - ``scored == 0``, at least one item completed cleanly without timing out
+      (``rejected + no_submission >= 1``), and ``error == 0`` (valid
+      zero/penalty score).
 
-    Why not "every item errored", which is what this rule first said: that run's
-    own gate round was ``2 timeout + 2 error``, so ``error != items`` left it a
-    round, and its sealed arm was ``1 rejected + 1 no_submission``. The classes
-    differ in *why* nothing was measured, not in whether anything was.
+    Otherwise -- all-timeout, timeout+error, all-error, or ``scored == 0`` with
+    ``error > 0`` -- the evaluation is unmeasured (returns ``True``) and refused
+    by the Broker.
 
-    A partial measurement is a measurement: one scored unit of two is a score
-    over one unit, and the denominator belongs in the record beside it rather
-    than in a refusal. Nothing to judge -- no record, no items -- is False: an
-    evaluation that reports no classes is ``unclassified``, never a refusal.
+    Missing or malformed inputs (non-mapping record, ``items <= 0``, non-mapping
+    ``counts``, or any missing/non-int/bool/negative count among ``scored``,
+    ``rejected``, ``no_submission``, and ``error``) return ``False`` so an
+    ``unclassified`` or malformed record is never treated as a refusal here.
     """
     if not isinstance(record, Mapping):
         return False
@@ -170,10 +172,17 @@ def unmeasured(record) -> bool:
         return False
     if not isinstance(counts, Mapping):
         return False
-    scored = counts.get(SCORED)
-    if not isinstance(scored, int) or isinstance(scored, bool):
+    parsed = {}
+    for name in (SCORED, REJECTED, NO_SUBMISSION, ERROR):
+        value = counts.get(name)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return False
+        parsed[name] = value
+    if parsed[SCORED] > 0:
         return False
-    return scored == 0
+    if (parsed[REJECTED] + parsed[NO_SUBMISSION]) >= 1 and parsed[ERROR] == 0:
+        return False
+    return True
 
 
 def counts_text(record) -> str:

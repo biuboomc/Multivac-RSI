@@ -106,8 +106,12 @@ def test_every_fixture_here_is_a_valid_outcome_record():
 # --------------------------------------------------------------------------
 def test_no_unit_scored_is_the_judgement_and_a_partial_measurement_is_not():
     assert outcome_classes.unmeasured(GATE_ROUND) is True
-    assert outcome_classes.unmeasured(SEALED_SELECTED) is True
-    assert outcome_classes.unmeasured(REPORT_TARGET) is True
+    assert outcome_classes.unmeasured(
+        _record({"a": outcome_classes.REJECTED, "b": outcome_classes.ERROR})
+    ) is True
+    # Clean non-timeout completion with zero errors is accepted as a valid zero/penalty score.
+    assert outcome_classes.unmeasured(SEALED_SELECTED) is False
+    assert outcome_classes.unmeasured(REPORT_TARGET) is False
     # One scored unit of two is a measurement, as it has always been.
     assert outcome_classes.unmeasured(SEALED_REFERENCE) is False
     # Nothing to judge: no record, an empty one, a malformed one.
@@ -154,7 +158,7 @@ def test_a_round_whose_units_timed_out_and_erred_measured_nothing_either(tmp_pat
         assert submitted(journal) == []
         written = json.loads(next((tmp_path / "eval").glob("**/finalization_error.json"))
                              .read_text(encoding="utf-8"))
-        assert "none of its 4 units was scored" in written["error"]
+        assert "lacked an error-free non-timeout completion" in written["error"]
         # The counts are in the refusal: a reader sees which classes they were.
         assert "timeout 2, error 2" in written["error"]
     finally:
@@ -210,11 +214,41 @@ def _completed(tmp_path):
     return [row for row in _journal(tmp_path) if row["event"] == "final_evaluation_completed"]
 
 
+ALL_TIMEOUT = _record({"aisle-pka-1ul": outcome_classes.TIMEOUT,
+                       "aisle-pka-2ul": outcome_classes.TIMEOUT,
+                       "aisle-pka-3ul": outcome_classes.TIMEOUT,
+                       "aisle-pka-4ul": outcome_classes.TIMEOUT})
+REJECTED_AND_ERROR = _record({"aisle-pka-1ul": outcome_classes.REJECTED,
+                              "aisle-pka-2ul": outcome_classes.ERROR})
+
+
 @pytest.mark.parametrize("outcomes, root, split", [
     (SEALED_SELECTED, "final_evaluation", "held_out"),
     # The same path writes a report target's receipts, under its own root.
     (REPORT_TARGET, "report_targets/test/final_evaluation", "test"),
 ], ids=["sealed", "report_target"])
+def test_a_final_evaluation_with_clean_non_timeout_completion_is_accepted(tmp_path, outcomes, root, split):
+    path, digest = _candidate(tmp_path)
+    final = _final(tmp_path, UNSCORED_METRICS, outcomes, root=root, split=split)
+    try:
+        answer = final.submit_attempt({"kind": KIND}, designated=_designated(path, digest))
+    finally:
+        final.close()
+    assert answer["accepted"] is True and answer["metrics"] == UNSCORED_METRICS
+    assert answer["outcomes"]["counts"] == outcomes["counts"]
+    rows = _completed(tmp_path)
+    assert len(rows) == 1 and rows[0]["ok"] is True
+    assert "unmeasured" not in rows[0]
+    assert rows[0]["outcomes"] == outcome_classes.counts_row(outcomes)
+    assert rows[0]["split"] == split
+    assert rows[0]["evaluation_handle"]
+
+
+@pytest.mark.parametrize("outcomes, root, split", [
+    (GATE_ROUND, "final_evaluation", "held_out"),
+    (ALL_TIMEOUT, "final_evaluation", "held_out"),
+    (REJECTED_AND_ERROR, "report_targets/test/final_evaluation", "test"),
+], ids=["gate_round", "all_timeout", "report_target_rejected_and_error"])
 def test_a_final_evaluation_that_scored_nothing_is_refused_and_says_why(tmp_path, outcomes, root, split):
     path, digest = _candidate(tmp_path)
     final = _final(tmp_path, UNSCORED_METRICS, outcomes, root=root, split=split)
@@ -229,10 +263,12 @@ def test_a_final_evaluation_that_scored_nothing_is_refused_and_says_why(tmp_path
     # (``event_outcome.VALUES``), and this row is ``failed`` in that vocabulary.
     assert rows[0]["unmeasured"] is True
     assert rows[0]["outcome"] == "failed"
-    # One clause in the row: ``error`` is kept by its tail over 240 characters,
-    # so the whole sentence would lose its subject. It is in the refusal.
-    assert rows[0]["error"] == "no unit of %d was scored (%s)" % (
-        outcomes["items"], outcome_classes.counts_text(outcomes))
+    # Concise clause in the row (< 240 chars so tail-keeping never truncates the subject).
+    assert len(rows[0]["error"]) < 240
+    assert rows[0]["error"] == (
+        "unmeasured across %d units: no scored unit and no error-free non-timeout completion (%s)"
+        % (outcomes["items"], outcome_classes.counts_text(outcomes))
+    )
     # Flat, because a row keeps a mapping one level deep and scalar.
     assert rows[0]["outcomes"] == outcome_classes.counts_row(outcomes)
     assert rows[0]["outcomes"]["scored"] == 0

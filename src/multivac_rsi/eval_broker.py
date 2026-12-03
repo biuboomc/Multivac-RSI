@@ -2511,12 +2511,12 @@ class EvalBroker:
             split = (str(self.evaluation_target.get("split"))
                      if self.evaluation_target.get("split") is not None else None)
             if outcome_classes.unmeasured(outcomes):
-                why = ("this final evaluation measured no unit: none of the %d units of the %r "
-                       "candidate was scored (%s in the receipt's outcome record), so its metrics "
-                       "are the task's values for units that produced no answer; a measurement "
-                       "that measured nothing is not this run's score"
-                       % (outcomes["items"], designated.label,
-                          outcome_classes.counts_text(outcomes)))
+                counts = outcome_classes.counts_text(outcomes)
+                why = ("final evaluation %r (%s) measured no unit cleanly: across %d units "
+                       "(%s in the receipt's outcome record), none was scored and the evaluation "
+                       "lacked an error-free non-timeout completion, so its metrics do not "
+                       "represent a valid measurement"
+                       % (designated.label, split or "unspecified", outcomes["items"], counts))
                 # The record first, then the refusal, so the one event name a
                 # final measurement writes carries this ending too.
                 # ``unmeasured`` rather than ``outcome``: ``outcome`` is the
@@ -2533,8 +2533,8 @@ class EvalBroker:
                     # One clause, not the sentence: ``error`` is a tail-kept
                     # field (``monitor._TAIL_KEYS``), so over 240 characters a
                     # row keeps the END of the text and loses what it is about.
-                    error="no unit of %d was scored (%s)" % (
-                        outcomes["items"], outcome_classes.counts_text(outcomes)),
+                    error="unmeasured across %d units: no scored unit and no error-free non-timeout completion (%s)" % (
+                        outcomes["items"], counts),
                     outcomes=outcome_classes.counts_row(outcomes))
                 raise EvalBrokerError(why, "runtime")
         except (EvalBrokerError, EvaluationBackendError) as exc:
@@ -3086,40 +3086,30 @@ class EvalBroker:
             return None
 
     def _refuse_unmeasured_round(self, receipt: Any, *, reference_id: str | None = None) -> None:
-        """Refuse to complete a candidate round or a reference in which no unit was measured.
+        """Refuse to complete a candidate round or a reference that was unmeasured.
 
         The evaluation's outcome record (``multivac_rsi.outcome_classes``) is
         the one place a plugin says, per unit, whether anything was measured.
-        When it says no unit was scored (``outcome_classes.unmeasured``), the
-        receipt's metrics are the values of units that produced no answer: in
-        the OSWorld acceptance smoke of 2026-11-23 ten tasks each had their
-        first model request refused, the receipt read ``overall_score 0.0``
-        (with ``agent_error_rate 1.0``, which nothing reads), and the round was
-        completed, counted as an attempt and handed to the layer above, which
-        committed a change on it.
-
-        The condition was "every unit ended in ``error``" until 2026-11-26, and
-        that is narrower than the thing it was for: the pKa smoke
-        ``pkasmoke08-20261125zc`` lost a round to ``2 timeout + 2 error``, where
-        ``error`` is not every unit, so the round was completed with the
-        package's penalty value 14.0 as its score.
+        When :func:`outcome_classes.unmeasured` returns ``True`` -- no unit was
+        ``scored`` AND the evaluation lacked an error-free non-timeout
+        completion (covering all-timeout, timeout+error, all-error, and
+        ``scored == 0`` with ``error > 0``) -- the receipt's metrics do not
+        reflect a valid measurement. By contrast, when ``scored == 0`` with
+        ``rejected + no_submission >= 1`` and ``error == 0``, the evaluation
+        completed cleanly without infra/runtime error and is accepted as a
+        valid zero/penalty score.
 
         Raised as an evaluator failure, so it goes where every failed
         evaluation goes: written beside the receipt
         (``finalization_error.json``), never into ``_history`` -- so it counts
         towards neither ``min_attempts`` nor ``max_attempts``, opens no layer
-        boundary, and the same candidate may be submitted again. Only this
-        condition: one measured unit of many, a missing or malformed record all
-        leave the round as it was. A final protocol's measurement is judged
-        where it is made.
+        boundary, and the same candidate may be submitted again. Partial
+        measurements (``scored > 0``), clean zero/penalty completions, and
+        missing or malformed records all leave the round or reference accepted.
+        A final protocol's measurement is judged in :meth:`_submit_designated`.
 
-        A reference evaluation is judged the same way (``reference_id``) since
-        2026-11-30. Until then it was "not a round" and not judged, and in
-        ``pkasmoke07-20261129b`` the pristine reference, every request of which
-        the candidate transport had refused, was recorded ``reference_completed``
-        with ``feasible_rate 0.0`` -- the package's value for "nothing
-        answered" -- and the run compared its candidates against it. Refused,
-        it is a failed reference: written beside its receipt, keyed
+        A reference evaluation is judged the same way (``reference_id``):
+        refused, it is a failed reference written beside its receipt, keyed
         :data:`REFERENCE_UNMEASURED_KEY` (not retryable) for
         ``REFERENCE_FAILURE_CAP``, and the Agent may ask for it again until
         the cap stops it.
@@ -3138,14 +3128,16 @@ class EvalBroker:
         counts = (record["items"], outcome_classes.counts_text(record))
         if reference_id is not None:
             raise EvalBrokerError(
-                "reference %s was not measured: none of its %d units was scored (%s in the receipt's "
-                "outcome record), so its metrics measure no unit; the reference is not completed and "
-                "nothing is compared against it. Fix what made the units fail and request it again"
+                "reference %s was not measured cleanly: across %d units (%s in the receipt's "
+                "outcome record), none was scored and the evaluation lacked an error-free "
+                "non-timeout completion; the reference is not completed and nothing is compared "
+                "against it. Fix what made the units fail and request it again"
                 % ((reference_id,) + counts), "runtime")
         raise EvalBrokerError(
-            "this round was not measured: none of its %d units was scored (%s in the receipt's "
-            "outcome record), so its metrics measure no unit; the round is not completed and not "
-            "counted as an attempt. Fix what made the units fail and submit again" % counts, "runtime")
+            "this round was not measured cleanly: across %d units (%s in the receipt's "
+            "outcome record), none was scored and the evaluation lacked an error-free "
+            "non-timeout completion; the round is not completed and not counted as an attempt. "
+            "Fix what made the units fail and submit again" % counts, "runtime")
 
     def _certify_round(self, record: SubmitRecord, projected: Mapping[str, Any], *,
                        minimize: bool) -> None:
