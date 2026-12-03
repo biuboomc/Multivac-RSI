@@ -1399,6 +1399,19 @@ def _apply_session_replacement_patch(
             runtime["native_resume_input"] = str(patch["native_resume_input"])
         else:
             runtime.pop("native_resume_input", None)
+    fresh_session = bool(patch.get("fresh_session", False))
+    if fresh_session:
+        runtime["fresh_session"] = True
+        raw_recovery = patch.get("fresh_session_recovery")
+        if raw_recovery is not None:
+            if not isinstance(raw_recovery, Mapping):
+                raise ValueError("fresh_session_recovery must be a mapping or None")
+            runtime["fresh_session_recovery"] = dict(raw_recovery)
+        else:
+            runtime.pop("fresh_session_recovery", None)
+    else:
+        runtime.pop("fresh_session", None)
+        runtime.pop("fresh_session_recovery", None)
     env["RSI_AGENT_RUNTIME_CONFIG"] = json.dumps(runtime)
     run_options["env"] = env
     stage_dir = run_options.get("stage_dir")
@@ -1413,10 +1426,14 @@ def _apply_session_replacement_patch(
             start_path = rsi_dir / "start.json"
             if start_path.is_symlink():
                 raise ValueError("staged .rsi/start.json cannot be a symlink")
-            payload = {
+            payload: dict[str, Any] = {
                 "opening_sent": bool(runtime.get("opening_sent", False)),
                 "native_session_restore": runtime.get("native_session_restore"),
             }
+            if runtime.get("fresh_session"):
+                payload["fresh_session"] = True
+                if runtime.get("fresh_session_recovery") is not None:
+                    payload["fresh_session_recovery"] = dict(runtime["fresh_session_recovery"])
             payload_text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
             if write_start:
                 from multivac_rsi.loop_patch import atomic_write

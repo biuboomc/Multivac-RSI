@@ -441,9 +441,9 @@ def test_session_worker_lease_lost_idle_between_restores_dsh_checkpoint(tmp_path
     assert replaced["restored_checkpoint"]
 
 
-@pytest.mark.parametrize("case", ["non_dsh_turns", "missing_ckpt", "corrupt_ckpt", "active_activation", "billed_upper_llm"])
+@pytest.mark.parametrize("case", ["missing_ckpt", "corrupt_ckpt", "active_activation", "billed_upper_llm"])
 def test_session_worker_lease_lost_fail_closed_when_unsafe_or_missing_checkpoint(tmp_path, monkeypatch, case):
-    """Test 3: turns > 0 without valid checkpoint, non-dsh, or active activation MUST fail closed."""
+    """Test 3: DSH turns > 0 without valid checkpoint, active activation, or billed_upper_llm MUST fail closed."""
     monkeypatch.setattr("multivac_rsi.runner.native_checkpoint._decode", lambda raw, *a: raw)
     path, raw = setup_config(tmp_path)
     task_path = tmp_path / "package" / "task.json"
@@ -452,17 +452,15 @@ def test_session_worker_lease_lost_fail_closed_when_unsafe_or_missing_checkpoint
     task_spec.setdefault("extra", {})["placement_timeout_s"] = 60
     task_path.write_text(json.dumps(task_spec), encoding="utf-8")
 
-    harness = "codex" if case == "non_dsh_turns" else "dsh"
+    harness = "dsh"
     raw["agent"].update(
         harness=harness,
         session_id="layer-sid",
         timeout_s=3600,
         transport="compute_worker",
         worker=worker_settings(),
-        evidence={"native_trace": "disabled", "native_checkpoint": "disabled" if harness != "dsh" else "required", "max_bytes": 65536},
+        evidence={"native_trace": "disabled", "native_checkpoint": "required", "max_bytes": 65536},
     )
-    if harness == "codex":
-        raw["agent"]["driver"] = {**raw["agent"]["driver"], "api_protocol": "responses", "output_limit_parameter": "max_output_tokens"}
     plugin_name = f"layer-fail-{case}"
     raw["task_setup"] = {"plugin": plugin_name}
     path.write_text(json.dumps(raw), encoding="utf-8")
