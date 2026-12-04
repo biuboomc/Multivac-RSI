@@ -109,3 +109,34 @@ so training data can mirror evaluation formatting verbatim.
    Call `multivac-rsi eval request-final --attempt-id <best attempt>` only when
    you are ready to finalize your best verified candidate within the run's stop
    policy, then finish cleanly.
+
+## Bounded Offline Self-Rollouts (`cua_rollout`)
+
+To gather additional desktop-interaction trajectories beyond the fixed practice
+split, use the Host-bound `cua_rollout` task action (`multivac-rsi action list`
+to inspect capabilities):
+
+1. Write synthetic OSWorld task JSON files (each with `id`, `instruction`,
+   `evaluator`, and offline-only `config` -- no internet downloads) plus a batch
+   request JSON under `synthetic_tasks/`:
+   ```json
+   {
+     "schema_version": "multivac_rsi.osworld.self_rollout_request.v1",
+     "tasks": ["synthetic_tasks/task_01.json", "synthetic_tasks/task_02.json"],
+     "max_steps": 30,
+     "max_parallel": 2
+   }
+   ```
+   Omit `candidate_id` to roll out with the run's active shared driver at zero
+   extra GPU cost, or pass a completed training job ID as `candidate_id` to
+   collect on-policy rollouts from a trained adapter.
+2. Submit and run via the gate:
+   - `multivac-rsi action submit cua_rollout --path synthetic_tasks/batch.json`
+   - `multivac-rsi action execute cua_rollout <method_id>`
+   - `multivac-rsi action wait cua_rollout <method_id>` (or `status`)
+3. Every submission is frozen on the Host, screened against held-out
+   fingerprints before any VM starts, and executed inside an air-gapped
+   (`network="none"`) VM container through the metered proxy. Completed
+   trajectories (`step-NNN.png`, `step-NNN.json`, `trajectory.mp4`, and
+   `round.json`) are published under `data/self_rollouts/<method_id>/` and may
+   be used for training alongside practice trajectories.

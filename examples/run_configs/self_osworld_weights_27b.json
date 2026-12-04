@@ -39,7 +39,9 @@
         "--default-chat-template-kwargs",
         "{\"enable_thinking\": true}",
         "--gpu-memory-utilization",
-        "0.85"
+        "0.85",
+        "--limit-mm-per-prompt",
+        "{\"image\": 4}"
       ],
       "environment": {
         "HF_HUB_OFFLINE": "1",
@@ -70,7 +72,8 @@
       "model": "qwen3-8-27b-driver",
       "timeout_s": 7200,
       "api_protocol": "chat_completions",
-      "output_limit_parameter": "max_tokens"
+      "output_limit_parameter": "max_tokens",
+      "image_input": true
     },
     "env": {
       "NO_PROXY": "localhost,127.0.0.1",
@@ -286,7 +289,8 @@
           "base_model": "the generation's base checkpoint; the training service verifies it by digest",
           "fixed_harness": "the target harness is the Host's and does not change: only the weights behind the desktop Agent do",
           "submission": "multivac-rsi train submit --path <request> --request-id round-N, then multivac-rsi train evaluate <completed request id> --attempt-id eval-N --rationale <why> --changed-surface training_data; a weights attempt is scored only through its training job, because the evaluator checks the provenance of the checkpoint it is handed",
-          "eval_profile": "osworld_weights_practice_n1_v1"
+          "eval_profile": "osworld_weights_practice_n1_v1",
+          "self_rollout_action": "multivac-rsi action list / submit cua_rollout --path synthetic_tasks/<request>.json / execute / status / wait (bounded offline CUA rollouts on synthetic tasks into data/self_rollouts/<method_id>/)"
         }
       },
       "workspace": {
@@ -297,6 +301,10 @@
           },
           {
             "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "synthetic_tasks",
             "mode": "777"
           }
         ]
@@ -380,6 +388,20 @@
           "train": "{site:trl_peft_train_image}",
           "env": "{site:agent_runner_image}",
           "worker": "{site:agent_runner_image}"
+        }
+      },
+      "actions": {
+        "cua_rollout": {
+          "plugin": "package:adapters:create_self_rollout",
+          "options": {
+            "max_tasks": 8,
+            "max_steps": 30,
+            "max_parallel": 2,
+            "wall_s": 1800,
+            "task_timeout_s": 900,
+            "input_root": "synthetic_tasks",
+            "output_root": "data/self_rollouts"
+          }
         }
       }
     }
