@@ -32,4 +32,10 @@ instructions describe how to work.
 - Submit with the training interface and wait with the provided wait commands
   rather than polling in a tight loop: a round holds a GPU from the first
   training step to the last scored task.
+- Use offline `env` leases (`network: "none"`, mounting only your workspace and
+  never benchmark tasks) to execute synthetic browser/shell/media rollouts, run
+  local verifiers, and extract PNG keyframes via `ffmpeg` for visual inspection.
+- Use `multivac-rsi infer` (`queries/`, base checkpoint and trained adapters)
+  when you need on-policy or rejection-sampled completions for grounded
+  trajectory construction.
 - The evaluation leases are offline. Anything a row refers to has to be in it.
