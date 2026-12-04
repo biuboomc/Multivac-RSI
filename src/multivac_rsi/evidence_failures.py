@@ -92,11 +92,15 @@ def _write(record: Path, key: str, outcome: str, error, count: bool, said, mode)
         failure = {"outcome": outcome, "error_type": type(error).__name__, "at": now,
                    "message": redact_provider_text(error)[-300:]}
         entry["failed"] = int(entry.get("failed", 0)) + 1
+        entry["consecutive_failures"] = int(entry.get("consecutive_failures", 0)) + 1
         entry.setdefault("first_failure", failure)
         entry["last_failure"] = failure
         types = entry.setdefault("error_types", {})
         types[failure["error_type"]] = int(types.get(failure["error_type"], 0)) + 1
     elif said is not None:
         entry["recovered_at"] = now
+        entry.pop("consecutive_failures", None)
+    elif count and "consecutive_failures" in entry:
+        entry.pop("consecutive_failures", None)
     record.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(record, json.dumps(body, sort_keys=True) + "\n", mode=mode)

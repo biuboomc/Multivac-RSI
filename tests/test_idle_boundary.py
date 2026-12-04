@@ -117,7 +117,7 @@ def _base(tmp_path, monkeypatch, *, broker=None, training=None):
     link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "h0")), index=0)
     action = BaseLayerAction(link, host)
     if broker.completed:
-        assert action.call("turn_end", {}) == {"hold": True, "round": broker.completed}
+        assert action.call("turn_end", {}) == {"hold": True, "round": broker.completed, "kind": "round", "seq": 1}
         link.release(broker.completed, None)
     return clock, broker, host, link, action
 
@@ -176,7 +176,7 @@ def test_a_submit_after_a_report_clears_the_reports(tmp_path, monkeypatch):
     broker.submitted, broker.running = 11, 1
     _idle_turns(action, clock, 1)
     broker.completed, broker.running = 11, 0
-    assert action.call("turn_end", {}) == {"hold": True, "round": 11}, "a finished round is still a round"
+    assert action.call("turn_end", {}) == {"hold": True, "round": 11, "kind": "round", "seq": 3}, "a finished round is still a round"
     link.release(11, None)
     again = _idle_turns(action, clock, 5)[-1]
     assert again["kind"] == "idle" and link.status()["boundary"]["idle"]["reports"] == 1

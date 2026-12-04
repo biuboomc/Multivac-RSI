@@ -31,7 +31,7 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
                           session_recovery_window_limit=None, session_recovery_window_s=None,
                           session_recovery_max_total=None, session_activation_max_retries=None,
                           continuation=None, finalize_context=None, opening_sent: bool = False,
-                          unresponsive_timeout_s=None, is_worker_live=None):
+                          unresponsive_timeout_s=None, is_worker_live=None, fast_fail_probe=None):
     from multivac_rsi.driver_transport import configured_driver_transport
     with configured_driver_transport(host,spec,worker=worker) as binding:
         return _run_configured_worker(host,binding.spec,worker,stage_dir=stage_dir,on_ready=on_ready,
@@ -43,7 +43,7 @@ def run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Pa
             session_activation_max_retries=session_activation_max_retries,
             finalize_context=finalize_context,continuation=continuation,credential_override=binding.credential,
             opening_sent=opening_sent,unresponsive_timeout_s=unresponsive_timeout_s,
-            is_worker_live=is_worker_live)
+            is_worker_live=is_worker_live, fast_fail_probe=fast_fail_probe)
 
 
 def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: Path,on_ready=None,
@@ -52,7 +52,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
                            session_recovery_window_limit=None,session_recovery_window_s=None,
                            session_recovery_max_total=None,session_activation_max_retries=None,
                            continuation=None,credential_override=None,finalize_context=None,
-                           opening_sent: bool = False,unresponsive_timeout_s=None,is_worker_live=None):
+                           opening_sent: bool = False,unresponsive_timeout_s=None,is_worker_live=None,fast_fail_probe=None):
     if continuation is not None:
         # An explicit recovery episode must retain its successor state too.
         spec=replace(spec,evidence=replace(spec.evidence,native_checkpoint='required'))
@@ -125,6 +125,7 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
             finalize_context=finalize_context,
             unresponsive_timeout_s=unresponsive_timeout_s,
             is_worker_live=is_worker_live,
+            fast_fail_probe=fast_fail_probe,
             **continuation_args,
             **worker["resources"],
         )

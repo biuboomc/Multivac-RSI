@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 import inspect
 import json
+import math
 import os
 import re
 import signal
@@ -3058,6 +3059,7 @@ def _archive_prior_native_trace(evid: Path, attempt: int) -> None:
         ("session_evidence.tar.gz", "session_evidence", ".tar.gz"),
         ("session_evidence_snapshot.tar.gz", "session_evidence_snapshot", ".tar.gz"),
         ("snapshot.json", "snapshot", ".json"),
+        ("snapshot_pulls.json", "snapshot_pulls", ".json"),
     ):
         src = trace_dir / src_name
         if src.is_symlink():
@@ -3512,7 +3514,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             #: The startup seconds the first lease inherited, before any wall
             #: bound was folded into them. A replacement recomputes the bound
             #: against the wall as it is then, from this same base.
-            startup: dict = {'inherited': None}
+            startup: dict = {'inherited': None, 'lease_wall_at': None}
             worker_started_at = time.monotonic()
             replacement_state: dict = {}
             active_session_wall: dict = {'timeout_s': spec.timeout_s, 'inherited_applied': False}
@@ -3587,6 +3589,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
             def on_ready(compute, lease):
                 entered = time.monotonic()
                 startup['ready_at'] = entered
+                startup['lease_wall_at'] = time.time()
                 inherited = _on_ready(compute, lease)
                 startup['inherited'] = inherited
                 reserve = config.loop_deadline_reserve_s()
@@ -4062,6 +4065,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
 
             def _on_reacquired(compute, lease):
                 """Adopt the replacement, and bound its session by the wall now left."""
+                startup['lease_wall_at'] = time.time()
                 setup.rebind_worker(host, package, compute, lease)
                 left, reserve, grace, _allowed = _replacement_wall()
                 stage_name = replacement_state.get('stage') or 'staging'
@@ -4169,6 +4173,9 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                             total += 1
                 return total
             from multivac_rsi.detached_session import (
+                ACTIVATION_FAST_UNRESPONSIVE_S,
+                ACTIVATION_PROBE_FAILURES,
+                ACTIVATION_PULL_FAIL_MIN_SILENCE_S,
                 LAYER_ACTIVE_UNRESPONSIVE_S,
                 LAYER_IDLE_UNRESPONSIVE_S,
                 parse_zombie_timeout_env,
@@ -4202,13 +4209,133 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         return LAYER_IDLE_UNRESPONSIVE_S
                     return LAYER_ACTIVE_UNRESPONSIVE_S
                 return None
+            def _parse_wall_ts(value) -> float | None:
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                    return float(value)
+                if isinstance(value, str) and value.strip():
+                    from datetime import datetime, timezone
+                    try:
+                        dt = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+                    except ValueError:
+                        return None
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return dt.timestamp()
+                return None
+
+            def _trailing_snapshot_pull_failures(
+                evid: Path,
+                *,
+                since_wall_ts: float | None = None,
+                now_wall_ts: float | None = None,
+                max_age_s: float | None = None,
+            ) -> int:
+                try:
+                    if evid.is_symlink():
+                        return 0
+                    trace_dir = evid / 'native_trace'
+                    if trace_dir.is_symlink():
+                        return 0
+                    pulls_path = trace_dir / 'snapshot_pulls.json'
+                    if pulls_path.is_symlink() or not pulls_path.is_file():
+                        return 0
+                    if pulls_path.stat().st_size > 1_048_576:
+                        return 0
+                    data = json.loads(pulls_path.read_text(encoding='utf-8'))
+                except Exception:  # noqa: BLE001 - fail safe to 0
+                    return 0
+                ref_now = time.time() if now_wall_ts is None else float(now_wall_ts)
+                if isinstance(data, dict):
+                    best = 0
+                    for entry in data.values():
+                        if not isinstance(entry, dict):
+                            continue
+                        last_failure = entry.get('last_failure')
+                        last_at = _parse_wall_ts(last_failure.get('at')) if isinstance(last_failure, dict) else None
+                        if since_wall_ts is not None and (last_at is None or last_at < float(since_wall_ts)):
+                            continue
+                        if max_age_s is not None and (last_at is None or (ref_now - last_at) > float(max_age_s)):
+                            continue
+                        recovered_at = _parse_wall_ts(entry.get('recovered_at'))
+                        if recovered_at is not None and (last_at is None or recovered_at >= last_at):
+                            continue
+                        consec = entry.get('consecutive_failures')
+                        if isinstance(consec, int) and not isinstance(consec, bool):
+                            best = max(best, max(0, consec))
+                            continue
+                        failed = entry.get('failed')
+                        if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+                            best = max(best, failed)
+                    return best
+                if isinstance(data, list):
+                    trailing = 0
+                    for item in reversed(data):
+                        if not isinstance(item, dict):
+                            break
+                        if (
+                            item.get('ok') is False
+                            or item.get('error') is not None
+                            or item.get('outcome') in ('failed', 'raised', 'write_failed', 'record_unreadable', 'snapshot_unusable')
+                        ):
+                            item_at = _parse_wall_ts(item.get('at'))
+                            if since_wall_ts is not None and (item_at is None or item_at < float(since_wall_ts)):
+                                break
+                            if max_age_s is not None and (item_at is None or (ref_now - item_at) > float(max_age_s)):
+                                break
+                            trailing += 1
+                        else:
+                            break
+                    return trailing
+                return 0
+
+            def _activation_fast_fail_probe(running_failures: int, silence_s: float, seen_state: str | None):
+                if not (is_layer_run and resume is None):
+                    return None
+                coordinator = getattr(getattr(host, '_layer_action', None), 'coordinator', None)
+                state = (
+                    coordinator.recovery_state()
+                    if coordinator is not None and callable(getattr(coordinator, 'recovery_state', None))
+                    else None
+                )
+                if state != 'active_uncommitted':
+                    return None
+                max_age_s = max(600.0, float(silence_s) + 120.0)
+                pull_failures = _trailing_snapshot_pull_failures(
+                    host.run_dir / 'agent_process',
+                    since_wall_ts=startup.get('lease_wall_at'),
+                    max_age_s=max_age_s,
+                )
+                if (
+                    pull_failures >= ACTIVATION_PROBE_FAILURES
+                    and running_failures >= 2
+                    and silence_s >= ACTIVATION_PULL_FAIL_MIN_SILENCE_S
+                ) or (
+                    running_failures >= ACTIVATION_PROBE_FAILURES
+                    and silence_s >= ACTIVATION_FAST_UNRESPONSIVE_S
+                ):
+                    return {
+                        'fast_circuit_breaker': True,
+                        'snapshot_pull_failures': pull_failures,
+                        'activation_state': state,
+                    }
+                return None
+
+            _worker_params = inspect.signature(run_configured_worker).parameters
+            _supports_fast_fail_probe = (
+                'fast_fail_probe' in _worker_params
+                or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in _worker_params.values())
+            )
             zombie_watch = (
-                {'unresponsive_timeout_s': _unresponsive_timeout_s, 'is_worker_live': _is_worker_live}
+                {
+                    'unresponsive_timeout_s': _unresponsive_timeout_s,
+                    'is_worker_live': _is_worker_live,
+                    **({'fast_fail_probe': _activation_fast_fail_probe}
+                       if is_layer_run and resume is None and _supports_fast_fail_probe else {}),
+                }
                 if ((is_layer_run and resume is None and not (zombie_env_overridden and zombie_env_limit is None))
                     or (zombie_env_overridden and zombie_env_limit is not None))
                 else {}
             )
-            _worker_params = inspect.signature(run_configured_worker).parameters
             _supports_recovery_exhausted = (
                 'on_recovery_exhausted' in _worker_params
                 or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in _worker_params.values())

@@ -641,6 +641,45 @@ def run_owned_session(
                 continue
             return {"stop": "operator_finish", "turns": turn, "completed_attempts": completed,
                     "finish_notices": finish_notices}
+        reviewing = (
+            layer_hold is not None
+            and not finish_requested
+            and not state.get("selected_attempt_id")
+            and isinstance(state.get("layer_above"), Mapping)
+            and state["layer_above"].get("state") == "reviewing"
+        )
+        if reviewing:
+            decision = continuation_from_turn(result, workdir)
+            stated = decision.prompt if decision.state == "continue" and decision.prompt else None
+            notice = layer_hold(stated=stated) if hold_takes_reason else layer_hold()
+            if isinstance(notice, Mapping) and notice.get("stop"):
+                spent = notice.get("idle") if isinstance(notice.get("idle"), Mapping) else {}
+                _record_retry(workdir, "idle_plateau", session_id, turn, int(spent.get("reports") or 0), None)
+                return {"stop": str(notice["stop"]), "turns": turn, "completed_attempts": completed,
+                        "idle": notice.get("idle")}
+            reason = time_stop(finish_at)
+            if reason:
+                return {"stop": reason, "turns": turn, "completed_attempts": completed}
+            continuations_retried = driver_retried = 0
+            empty_wait = None
+            base_next = (
+                decision.prompt
+                if decision.state == "continue" and decision.prompt
+                else CONTINUATION_NOTICE.format(error=decision.error)
+                if decision.state in {"missing", "invalid"}
+                else "Continue research and submit a new candidate or select your final one."
+            )
+            if isinstance(notice, str) and notice:
+                current = notice + "\n\n[your own continuation]\n" + base_next
+            elif decision.state == "continue" and decision.prompt:
+                current = decision.prompt
+            else:
+                current = (
+                    "[platform notice] The layer above finished reviewing your run. "
+                    "Read the current evaluation status and continue by writing .rsi/agent_next.json "
+                    "with {\"prompt\": \"<your next step>\"}."
+                )
+            continue
         decision = continuation_from_turn(result, workdir)
         if decision.state in {"missing", "invalid"}:
             if continuations_retried < continuation_retries:
@@ -769,6 +808,7 @@ def run_layer_session(
     driver_backoff_s: float = 5,
     driver_backoff_cap_s: float = 60,
     driver_stall_activations: int = 0,
+    driver_retry_max_wall_s: float | None = None,
     after_turn: Callable[[int], None] | None = None,
     wall_clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -799,6 +839,13 @@ def run_layer_session(
     """
     if type(provider_refusal_retries) is not int or provider_refusal_retries < 0:
         raise ValueError("provider refusal retries must be a non-negative integer")
+    if driver_retry_max_wall_s is not None and (
+        isinstance(driver_retry_max_wall_s, bool)
+        or not isinstance(driver_retry_max_wall_s, (int, float))
+        or not math.isfinite(driver_retry_max_wall_s)
+        or driver_retry_max_wall_s < 0
+    ):
+        raise ValueError("driver_retry_max_wall_s must be a non-negative finite number")
     clock = wall_clock or time.time
     turns = activations = stalled = 0
     refusals_retried = 0
@@ -824,6 +871,19 @@ def run_layer_session(
         opening = None
         consecutive_refusals = 0
         driver_retried = 0
+        driver_retry_started: float | None = None
+        act_timeout = state.get("activation_timeout_s")
+        if driver_retry_max_wall_s is not None:
+            cap_wall_s = float(driver_retry_max_wall_s)
+        elif (
+            isinstance(act_timeout, (int, float))
+            and not isinstance(act_timeout, bool)
+            and math.isfinite(act_timeout)
+            and act_timeout > 0
+        ):
+            cap_wall_s = min(900.0, 0.25 * float(act_timeout))
+        else:
+            cap_wall_s = 900.0
         answered = False
         while True:
             result = harness.run_turn(current, session_id=session_id)
@@ -872,9 +932,42 @@ def run_layer_session(
                         "stalled_activations": stalled + 1, "harness_installed": False,
                         "error": getattr(result, "error", None)}
             if getattr(result, "error_kind", None) == "driver_upstream_failed" and driver_retried < driver_retries:
+                if driver_retry_started is None:
+                    driver_retry_started = clock()
+                wait_s = min(driver_backoff_cap_s, driver_backoff_s * (driver_retried + 1))
+                now_retry = clock()
+                elapsed_retry = max(0.0, now_retry - driver_retry_started)
+                if elapsed_retry + wait_s > cap_wall_s or (
+                    session_deadline_at is not None and now_retry + wait_s >= session_deadline_at
+                ):
+                    err_summary = str(getattr(result, "error", None) or "upstream error")[:200]
+                    _record_retry(workdir, "driver_retry_budget_pass", session_id, turns, driver_retried, err_summary)
+                    passed = False
+                    try:
+                        resp = call({
+                            "op": "layer.pass",
+                            "message": (
+                                f"auto-pass: upstream driver retry wall budget exhausted "
+                                f"({int(elapsed_retry)}s, {driver_retried} retries): {err_summary}"
+                            ),
+                        })
+                        passed = bool(isinstance(resp, Mapping) and resp.get("ok"))
+                    except Exception:
+                        passed = False
+                    if not passed:
+                        try:
+                            call({
+                                "op": "layer.turn_end",
+                                "answered": False,
+                                "error_kind": "driver_upstream_failed",
+                                "error": getattr(result, "error", None),
+                            })
+                        except Exception:
+                            pass
+                    break
                 driver_retried += 1
                 _record_retry(workdir, "driver_retry", session_id, turns, driver_retried, getattr(result, "error", None))
-                sleep(min(driver_backoff_cap_s, driver_backoff_s * driver_retried))
+                sleep(wait_s)
                 current = DRIVER_RETRY_NOTICE
                 continue
             # A turn that did not answer says why, because the Host has no other

@@ -161,8 +161,8 @@ def test_base_run_holds_after_each_round_until_released(tmp_path):
     assert review.value.code == "layer_review"
     action.check_round_start("eval.request_final")
     action.check_round_start("eval.wait")
-    assert action.call("turn_end", {}) == {"hold": True, "round": 1}
-    assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+    assert action.call("turn_end", {}) == {"hold": True, "round": 1, "kind": "round", "seq": 1}
+    assert action.call("turn_end", {}) == {"hold": True, "round": 1, "kind": "round", "seq": 1}
     assert action.call("resume", {"round": 1, "timeout": 0.05}) == {"released": False, "round": 1}
     with pytest.raises(LayerError):
         link.release(2, None)
@@ -317,7 +317,7 @@ class _Stack:
     def round(self, number, timeout=20):
         self.broker.completed = number
         held = self.base_action.call("turn_end", {})
-        assert held == {"hold": True, "round": number}
+        assert held == {"hold": True, "round": number, "kind": "round", "seq": held["seq"]}
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             released = self.base_action.call("resume", {"round": number, "timeout": 0.2})
@@ -1024,7 +1024,7 @@ def test_base_run_does_not_hold_the_round_that_reached_the_score_target(tmp_path
     broker.completed, broker.target = 1, "att-1"  # research is over: nothing follows to review
     assert action.call("turn_end", {}) == {"hold": False}
     broker.target = None
-    assert action.call("turn_end", {}) == {"hold": True, "round": 1}
+    assert action.call("turn_end", {}) == {"hold": True, "round": 1, "kind": "round", "seq": 1}
 
 
 def test_layer_runner_stops_at_the_first_turn_when_the_engine_is_absent(tmp_path):

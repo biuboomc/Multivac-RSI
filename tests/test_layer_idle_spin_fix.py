@@ -25,7 +25,7 @@ def _setup_round24_held_idle(tmp_path: Path, monkeypatch):
     host.layer_link = link
     link.boundary_seq = 23
     action = BaseLayerAction(link, host)
-    assert action.call("turn_end", {}) == {"hold": True, "round": 24}
+    assert action.call("turn_end", {}) == {"hold": True, "round": 24, "kind": "round", "seq": 24}
     assert link.boundary["seq"] == 24
     link.release(24, None)
     assert link.released_round == 24
@@ -130,7 +130,7 @@ def test_runner_layer_hold_blocks_on_idle_seq_then_opens_round_boundary(tmp_path
 
     resume_calls = [req for req, _res in calls if req["op"] == "layer.resume"]
     assert any(req.get("round") == 24 and req.get("seq") == 25 for req in resume_calls)
-    assert any(req.get("round") == 25 and "seq" not in req for req in resume_calls)
+    assert any(req.get("round") == 25 and req.get("seq") == 26 for req in resume_calls)
 
 
 def test_operator_finish_while_idle_held_and_completed_ahead_releases_cleanly(tmp_path, monkeypatch):

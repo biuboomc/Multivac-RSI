@@ -36,6 +36,7 @@ harness. The base task harness of L0 is never propagated.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -570,7 +571,18 @@ class LayerLink:
         """The release of ``round_`` (or of boundary ``seq``), or None while it is still held."""
         deadline = time.monotonic() + max(0.0, timeout_s)
         with self._cond:
-            while (self.released_seq < seq) if seq else (self.released_round < round_):
+            while (
+                (self.released_seq < seq)
+                if seq is not None
+                else (
+                    self.released_round < round_
+                    or (
+                        self.boundary is not None
+                        and self.boundary.get("state") == "held"
+                        and int(self.boundary.get("round") or 0) <= round_
+                    )
+                )
+            ):
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return None
@@ -1051,13 +1063,26 @@ class BaseLayerAction:
         read = getattr(broker, "rounds_since_best", None)
         return read() if callable(read) else None
 
+    def _workspace_root(self) -> Path | None:
+        root = getattr(self.host, "workspace", None)
+        if root is not None:
+            return Path(root)
+        broker = self.host.evaluation_session()
+        workroot = getattr(broker, "workroot", None) if broker is not None else None
+        return Path(workroot) if workroot is not None else None
+
     def _observe_progress(self) -> None:
         """Feed the idle count a turn that opens a round boundary; its verdict is moot."""
         tracker = self._idle_tracker()
         status = self._marks_status()
         if tracker is None or status is None:
             return
-        tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker())
+        tracker.observe(
+            status,
+            jobs=self._agent_jobs(),
+            marker=self._marker(),
+            workspace_fingerprint=_workspace_fingerprint(self._workspace_root()),
+        )
 
     def _marker(self) -> list:
         """What the layer above last handed down to this run: its harness and loop versions."""
@@ -1080,7 +1105,17 @@ class BaseLayerAction:
             status = self._marks_status()
             if status is None or status.get("finish_requested") or status.get("selected_attempt_id"):
                 return None
-            verdict = tracker.observe(status, jobs=self._agent_jobs(), marker=self._marker(), counts=counts)
+            if int(status.get("completed_attempts") or 0) > self.link.released_round:
+                # A finished round is already pending review; never mask it with an idle boundary.
+                return None
+            fp = _workspace_fingerprint(self._workspace_root()) if counts else None
+            verdict = tracker.observe(
+                status,
+                jobs=self._agent_jobs(),
+                marker=self._marker(),
+                counts=counts,
+                workspace_fingerprint=fp,
+            )
             if verdict["verdict"] != "plateau":
                 # Progress after a plateau starts it over: the next one is journaled again.
                 self._plateau_journaled = False
@@ -1259,12 +1294,9 @@ class BaseLayerAction:
                 # takes a reply whose client already gave up (Q8 A). Until
                 # then they ride on the next reply too.
                 extra["layer_message_ids"] = list(keys)
-            held = self._held()
-            if held is not None and held.get("kind") == "idle":
-                extra["layer_above"] = {"state": "reviewing", "seq": held["seq"],
-                                        "note": "you had stopped making progress, so the layer above is "
-                                                "reviewing your run; nothing changes until it answers or you "
-                                                "submit a new candidate"}
+            review = self.review_status()
+            if review is not None:
+                extra["layer_above"] = review
             if op == "eval.status":
                 status = self._marks_status()
                 if status is not None:
@@ -1279,6 +1311,38 @@ class BaseLayerAction:
         except Exception as error:  # noqa: BLE001 - the Agent's reply outranks the count
             self.host.trajectory_journal().append("idle_observe_error", error_type=type(error).__name__)
             return reply
+
+    def review_status(self) -> dict | None:
+        """Read-only view of any held or pending layer review boundary."""
+        held = self._held()
+        completed, last = self._completed()
+        if (held is not None and held.get("kind") == "round") or (
+            completed > self.link.released_round and not last
+        ):
+            info: dict[str, Any] = {
+                "state": "reviewing",
+                "kind": "round",
+                "round": held["round"] if held is not None and held.get("kind") == "round" else completed,
+                "note": (
+                    "the layer above is reviewing your finished round; submissions are blocked "
+                    "until the review completes — end this turn now (write .rsi/agent_next.json) "
+                    "and wait for the review"
+                ),
+            }
+            if held is not None and held.get("kind") == "round" and held.get("seq") is not None:
+                info["seq"] = held["seq"]
+            return info
+        if held is not None and held.get("kind") == "idle":
+            return {
+                "state": "reviewing",
+                "seq": held["seq"],
+                "kind": "idle",
+                "note": (
+                    "you had stopped making progress, so the layer above is reviewing your run; "
+                    "nothing changes until the review completes — end this turn now and wait for the review"
+                ),
+            }
+        return None
 
     def _completed(self) -> tuple[int, bool]:
         """Finished evaluations, and whether the stop policy admits no further one."""
@@ -1297,9 +1361,12 @@ class BaseLayerAction:
             return
         completed, _ = self._completed()
         if completed > self.link.released_round:
-            raise LayerError("the layers above review each finished round before the next one starts; end this "
-                             "turn now (write .rsi/agent_next.json with your next step) and continue after the "
-                             "review", "layer_review")
+            raise LayerError(
+                "the layers above review each finished round before the next one starts "
+                "(no candidate was claimed or queued); end this turn now (write .rsi/agent_next.json "
+                "with your next step) and resubmit after the review completes",
+                "layer_review",
+            )
 
     def describe(self):
         return {"role": "base", "operations": list(self.OPERATIONS), "index": 0}
@@ -1348,19 +1415,74 @@ class BaseLayerAction:
             if tracker is not None:
                 tracker.hand_down(self._marker())
             if seq is not None:
-                # Kept by the release; whichever of a gate reply and this
-                # resume comes first carries it, once.
-                notice = self._take_message(seq) or ""
+                # Kept by an idle release; whichever of a gate reply and this
+                # resume comes first carries it, once. When seq is for an idle
+                # release whose boundary later moved to a round boundary, still
+                # deliver its kept idle message rather than the new round's state.
+                taken = self._take_message(seq)
+                if taken is not None or released.get("kind") == "idle":
+                    notice = taken or ""
+                else:
+                    notice = base_notice(released)
             else:
                 notice = base_notice(released)
             return {"released": True, "round": round_, **named, "notice": notice}
         raise LayerError("unknown layer operation", "invalid")
 
 
+_WORKSPACE_FP_SKIP_DIRS = frozenset({
+    "eval", "layer", "harness", "mount_space", "adapters", "observations", ".git", "__pycache__",
+})
+
+
+def _workspace_fingerprint(workroot: Path | str | None, *, max_files: int = 2000) -> str | None:
+    """Fast, bounded, symlink-safe digest of mutable files under ``workroot``."""
+    if workroot is None:
+        return None
+    try:
+        root = Path(workroot)
+        if root.is_symlink() or not root.is_dir():
+            return None
+        digest = hashlib.sha256()
+        count = 0
+        stack = [root]
+        while stack and count < max_files:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                return None
+            subdirs = []
+            for entry in entries:
+                if (current == root and entry.name.startswith(".")) or entry.name in _WORKSPACE_FP_SKIP_DIRS:
+                    continue
+                try:
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        subdirs.append(Path(entry.path))
+                    elif entry.is_file(follow_symlinks=False):
+                        st = entry.stat(follow_symlinks=False)
+                        rel = os.path.relpath(entry.path, root)
+                        digest.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
+                        count += 1
+                        if count >= max_files:
+                            break
+                except OSError:
+                    continue
+            for sub in reversed(subdirs):
+                stack.append(sub)
+        return digest.hexdigest()[:16]
+    except OSError:
+        return None
+
+
 def _hold_reply(boundary: Mapping) -> dict:
-    if boundary.get("kind") == "idle":
-        return {"hold": True, "round": boundary["round"], "seq": boundary["seq"], "kind": "idle"}
-    return {"hold": True, "round": boundary["round"]}
+    reply = {"hold": True, "round": boundary["round"], "kind": boundary.get("kind", "round")}
+    if "seq" in boundary and boundary["seq"] is not None:
+        reply["seq"] = boundary["seq"]
+    return reply
 
 
 def base_notice(released: Mapping) -> str:
