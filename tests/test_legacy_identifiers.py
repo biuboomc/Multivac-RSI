@@ -80,6 +80,7 @@ NEW_SINCE_RENAME: frozenset = frozenset({
     # What a run that was served one wrote down about it, beside the holder's own
     # record (managed_driver.SERVED_RECORD_SCHEMA), 2026-11-26.
     "multivac_rsi.served_driver_record.v1",
+    "multivac_rsi.training_abandoned.v1",
 })
 
 
