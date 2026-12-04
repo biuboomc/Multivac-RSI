@@ -36,10 +36,17 @@ Two training adapters are available:
 
 After each round on the practice split, the Host publishes that round's
 trajectories under `data/trajectories/<round directory>/`: one directory per
-task containing `step-NNN.png` screenshots and `step-NNN.json` step records,
-plus a `round.json` naming the round, split, candidate, and serving protocol.
-Nothing from the held-out split is ever published there. A task whose export
-was refused simply has no directory; there is never a partly written one.
+task containing `step-NNN.png` screenshots, `step-NNN.json` step records, and
+a stitched H.264 rollout video `trajectory.mp4` (`<= 32 MiB`, 1 fps, declared
+in `observations.json` as the optional `practice_videos` channel), plus a
+`round.json` naming the round, split, candidate, and serving protocol. Nothing
+from the held-out split is ever published there (neither screenshots nor
+videos). A task whose export was refused simply has no directory; there is
+never a partly written one.
+
+To visually review a practice rollout quickly (for example from L0 or an upper
+layer), inspect `step-NNN.png` directly with image-reading tools or extract
+keyframe contact sheets from `trajectory.mp4` via `ffmpeg`.
 
 Scoring runs a desktop task per evaluated item: the target sees screenshots at
 every step and must answer with one JSON action object of the schema the Host

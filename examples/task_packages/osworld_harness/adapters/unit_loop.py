@@ -37,6 +37,9 @@ import collections
 import contextlib
 import hashlib
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 import re
 import signal
@@ -297,6 +300,21 @@ TRAJECTORY_SCHEMA = "multivac_rsi.osworld.trajectory.v1"
 #: shipped profile.
 MAX_TRAJECTORY_STEPS = 60
 MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
+TRAJECTORY_VIDEO_FILE = "trajectory.mp4"
+MAX_TRAJECTORY_VIDEO_BYTES = 32 * 1024 * 1024
+DEFAULT_VIDEO_FPS = 1.0
+DEFAULT_VIDEO_TIMEOUT_S = 30.0
+
+
+def _is_valid_mp4_header(path: Path) -> bool:
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        with path.open("rb") as handle:
+            header = handle.read(12)
+        return len(header) >= 12 and header[4:8] == b"ftyp"
+    except OSError:
+        return False
 
 
 class TrajectoryWriter:
@@ -315,6 +333,7 @@ class TrajectoryWriter:
         self.steps = 0
         self.bytes = 0
         self.truncated = False
+        self.video_written = False
 
     def step(self, *, instruction: str, harness: str, recent_actions: Sequence[str],
              screenshot: bytes, reply: str, past_replies: Sequence[str] | None = None) -> None:
@@ -354,6 +373,72 @@ class TrajectoryWriter:
             return
         self.steps += 1
         self.bytes += len(screenshot) + len(text.encode("utf-8"))
+
+    def finalize_video(self, *, fps: float = DEFAULT_VIDEO_FPS,
+                       max_bytes: int = MAX_TRAJECTORY_VIDEO_BYTES,
+                       timeout_s: float = DEFAULT_VIDEO_TIMEOUT_S,
+                       ffmpeg_bin: str = "ffmpeg") -> bool:
+        """Stitch ``step-NNN.png`` screenshots into a bounded H.264 ``trajectory.mp4``.
+
+        Best-effort and strictly non-fatal: never fails a scored task, always runs
+        ``ffmpeg`` with ``shell=False``, ``-nostdin``, and an explicit timeout,
+        and unlinks any temporary or partial output that fails ``ftyp`` header
+        validation or exceeds ``max_bytes`` / ``self.max_bytes``.
+        """
+        if self.steps < 1 or fps <= 0 or max_bytes <= 0 or timeout_s <= 0:
+            return False
+        if not (self.root / "step-000.png").is_file():
+            return False
+        ffmpeg_exe = ffmpeg_bin if "/" in ffmpeg_bin else shutil.which(ffmpeg_bin)
+        if not ffmpeg_exe or not Path(ffmpeg_exe).is_file():
+            return False
+        target = self.root / TRAJECTORY_VIDEO_FILE
+        tmp = self.root / ".trajectory.tmp.mp4"
+        for stale in (tmp, target):
+            try:
+                if stale.is_symlink() or stale.exists():
+                    stale.unlink()
+            except OSError:
+                return False
+        argv = [
+            ffmpeg_exe, "-nostdin", "-y", "-loglevel", "error",
+            "-framerate", str(float(fps)),
+            "-start_number", "0",
+            "-i", str(self.root / "step-%03d.png"),
+            "-vf", "scale=1280:-2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            "-f", "mp4", str(tmp),
+        ]
+        try:
+            proc = subprocess.run(
+                argv,
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=float(timeout_s),
+                check=False,
+            )
+            if proc.returncode != 0 or tmp.is_symlink() or not tmp.is_file():
+                return False
+            size = tmp.stat().st_size
+            if size < 12 or size > int(max_bytes) or self.bytes + size > self.max_bytes:
+                return False
+            if not _is_valid_mp4_header(tmp):
+                return False
+            os.replace(tmp, target)
+            self.bytes += size
+            self.video_written = True
+            return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+        finally:
+            try:
+                if tmp.is_symlink() or tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
 
     def facts(self) -> dict[str, object]:
         """Receipt-safe: counts and bytes, never a prompt or a reply."""
@@ -747,6 +832,11 @@ def run(request: Mapping[str, object]) -> dict[str, object]:
         # Attribution facts, never a reason to lose a score: a cache that cannot
         # be described leaves an empty manifest and the result stands.
         result["action_kinds"] = {kind: actions.count(kind) for kind in sorted(set(actions))}
+        if trajectory is not None:
+            try:
+                trajectory.finalize_video()
+            except Exception:
+                pass
         try:
             result["artifacts"] = cache_artifacts(request.get("cache_dir"))
             if trajectory is not None:

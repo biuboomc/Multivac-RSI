@@ -101,8 +101,9 @@ def test_a_v1_declaration_means_one_outer_agent_channel_with_its_implied_source(
 
 def test_osworld_declares_what_its_model_under_test_sees_and_the_agent_gets_no_index(tmp_path):
     plan = resolve_plan(osworld_declaration())
-    assert plan.channels(OUTER_AGENT) == [] and [c["id"] for c in plan.channels(INNER_MODEL)] == ["screen"]
-    assert plan.visible(INNER_MODEL) == ["screenshot", "a11y_tree"] and plan.visible(OUTER_AGENT) == []
+    assert ([c["id"] for c in plan.channels(OUTER_AGENT)] == ["practice_videos"]
+            and [c["id"] for c in plan.channels(INNER_MODEL)] == ["screen"])
+    assert plan.visible(INNER_MODEL) == ["screenshot", "a11y_tree"] and plan.visible(OUTER_AGENT) == ["practice_videos"]
     assert plan.feeds_evaluation() and plan.receipt_stamp()["digest"] == plan.digest
 
 
@@ -133,7 +134,7 @@ def test_the_osworld_adapter_still_sends_one_png_per_step_as_its_declaration_say
                           timeout_s=1)
     images = [part for message in sent["body"]["messages"] if isinstance(message["content"], list)
               for part in message["content"] if part["type"] == "image_url"]
-    screen, = osworld_declaration()["channels"]
+    screen, = [c for c in osworld_declaration()["channels"] if c["id"] == "screen"]
     assert len(images) == screen["max_images"] == 1
     assert images[0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert screen["media_types"] == ["image/png"]
@@ -592,7 +593,7 @@ def test_a_broker_stamps_the_digest_beside_a_receipt_only_when_a_channel_feeds_t
     assert EvalBroker._stamp_observation(stamped, "a1", run_dir) == {"observation_digest": plan.digest}
     written = json.loads((run_dir / "observation.json").read_text())
     assert written["digest"] == plan.digest and written["attempt_id"] == "a1"
-    assert written["channels"] == {"outer_agent": [], "inner_model": ["screen"]}
+    assert written["channels"] == {"outer_agent": ["practice_videos"], "inner_model": ["screen"]}
 
 
 def test_the_configured_setup_stamps_only_an_evaluation_a_channel_feeds():
@@ -623,7 +624,7 @@ def test_the_run_result_reports_the_digest_when_the_run_recorded_one(tmp_path):
     (run / RECORD_PATH).write_text(json.dumps(run_record(plan, {})))
     result = derive_result(run)
     assert result["observation"] == {"digest": plan.digest,
-                                     "channels": {"outer_agent": [], "inner_model": ["screen"]}}
+                                     "channels": {"outer_agent": ["practice_videos"], "inner_model": ["screen"]}}
     receipt = run / "heval/evaluation_runs/a1/receipt.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text(json.dumps({"metrics": {"score": 1.0}}))
