@@ -387,9 +387,11 @@ def read_records(run_dir) -> dict:
     """
     run_dir = Path(run_dir)
     records = {"selected": set(), "best": set(), "references": set(), "unsettled": set(),
+               "failed_evaluations": set(), "non_retryable_failed_evaluations": set(),
                "scored": set(), "served_digests": set(), "deploy_leases_open": False,
                "attempt_digests": {}, "artifact_digests": {}, "artifact_attempts": {},
                "training_inputs": set(), "training_outputs": set(),
+               "abandoned_outputs": set(),
                "unfinished_training": set(), "latest_training_outputs": set()}
     for root in run_roots(run_dir):
         _read_broker(root, records)
@@ -416,7 +418,7 @@ def _read_broker(root: Path, records: dict) -> None:
     state = _load(root / "heval/broker_state.json")
     if not isinstance(state, dict):
         return
-    for key in ("selected_attempt_id", "target_attempt_id"):
+    for key in ("selected_attempt_id", "target_attempt_id", "designated_attempt_id"):
         value = state.get(key)
         if isinstance(value, str) and value:
             records["selected"].add(value)
@@ -462,14 +464,95 @@ def _read_broker(root: Path, records: dict) -> None:
                     records["attempt_digests"].setdefault(item["candidate_sha256"], set()).add(
                         attempt or name)
     settled = set(state.get("scores") or {})
+    raw_outcomes = state.get("submission_outcomes")
+    outcomes = raw_outcomes if isinstance(raw_outcomes, dict) else {}
+    for attempt, outcome in outcomes.items():
+        if isinstance(attempt, str) and outcome in {"failed", "refused", "cancelled"}:
+            records["failed_evaluations"].add(attempt)
+            records["non_retryable_failed_evaluations"].add(attempt)
     for key in ("reference_evaluations", "candidate_evaluations"):
         entries = state.get(key)
         if isinstance(entries, dict):
             for attempt, item in entries.items():
-                if isinstance(item, dict) and isinstance(item.get("candidate_sha256"), str):
-                    records["attempt_digests"].setdefault(item["candidate_sha256"], set()).add(attempt)
+                if isinstance(item, dict):
+                    sha = item.get("candidate_sha256")
+                    if not isinstance(sha, str) and isinstance(item.get("record"), dict):
+                        sha = item["record"].get("candidate_sha256")
+                    if isinstance(sha, str) and sha:
+                        records["attempt_digests"].setdefault(sha, set()).add(attempt)
                 if attempt not in settled:
+                    if key == "candidate_evaluations":
+                        terminally_failed, non_retryable = _evaluation_failure_info(root, item, attempt, outcomes)
+                        if terminally_failed:
+                            records["failed_evaluations"].add(attempt)
+                            if non_retryable:
+                                records["non_retryable_failed_evaluations"].add(attempt)
+                            continue
                     records["unsettled"].add(attempt)
+
+
+def _read_backend_state(root: Path, item) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    handle = item.get("handle")
+    run_dir = handle.get("run_dir") if isinstance(handle, dict) else None
+    if not isinstance(run_dir, str) or not run_dir:
+        return None
+    heval_raw = Path(root) / "heval"
+    candidate_dir = Path(run_dir)
+    try:
+        if heval_raw.is_symlink() or candidate_dir.is_symlink() or getattr(candidate_dir, "is_junction", lambda: False)():
+            return None
+        heval_root = heval_raw.resolve()
+        resolved_dir = candidate_dir.resolve()
+    except OSError:
+        return None
+    if resolved_dir != heval_root and heval_root not in resolved_dir.parents:
+        return None
+    for base in (heval_raw, heval_root):
+        try:
+            rel = candidate_dir.relative_to(base)
+        except ValueError:
+            continue
+        cur = base
+        for part in rel.parts:
+            cur = cur / part
+            try:
+                if cur.is_symlink() or getattr(cur, "is_junction", lambda: False)():
+                    return None
+            except OSError:
+                return None
+        break
+    state_file = resolved_dir / "backend_state.json"
+    try:
+        if state_file.is_symlink() or getattr(state_file, "is_junction", lambda: False)():
+            return None
+    except OSError:
+        return None
+    loaded = _load(state_file)
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _evaluation_failure_info(root: Path, item, attempt: str, outcomes: dict) -> tuple[bool, bool]:
+    """Return ``(terminally_failed, non_retryable)`` for a candidate evaluation entry."""
+    if outcomes.get(attempt) in {"failed", "refused", "cancelled"}:
+        return True, True
+    backend_state = _read_backend_state(root, item)
+    if not isinstance(backend_state, dict):
+        return False, False
+    st = backend_state.get("state")
+    if st not in {"failed", "rejected", "cancelled"}:
+        return False, False
+    failure = backend_state.get("failure")
+    failure_dict = failure if isinstance(failure, dict) else {}
+    non_retryable = (failure_dict.get("retryable") is False) or (st in {"rejected", "cancelled"})
+    infra_ended = (failure_dict.get("kind") == "infrastructure") and (backend_state.get("ended_at") is not None)
+    return (non_retryable or infra_ended), non_retryable
+
+
+def _evaluation_terminally_failed(root: Path, item, attempt: str, outcomes: dict) -> bool:
+    """Whether an evaluation attempt failed terminally and should no longer hold ``unsettled_evaluation``."""
+    return _evaluation_failure_info(root, item, attempt, outcomes)[0]
 
 
 def _read_lineage(root: Path, records: dict) -> None:
@@ -599,11 +682,22 @@ def _read_training(root: Path, records: dict) -> None:
                 when = (job / "state.json").stat().st_mtime
             except OSError:
                 when = 0.0
+        abandoned_path = job / "abandoned.json"
+        abandoned_rec = (
+            None
+            if (job.is_symlink() or abandoned_path.is_symlink()
+                or getattr(abandoned_path, "is_junction", lambda: False)())
+            else _load(abandoned_path)
+        )
+        abandoned = ((isinstance(abandoned_rec, dict) and abandoned_rec.get("abandoned") is True)
+                     or (state.get("abandoned") is True))
+        if abandoned:
+            records["abandoned_outputs"].update(outputs)
         records["training_inputs"].update(inputs)
         records["training_outputs"].update(outputs)
         if state.get("state") not in TRAINING_TERMINAL:
             records["unfinished_training"].update(inputs | outputs)
-        if outputs and when >= newest[0]:
+        if not abandoned and outputs and when >= newest[0]:
             newest = (when, set(outputs))
     records["latest_training_outputs"].update(newest[1])
 
@@ -723,7 +817,15 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
     # records decide -- best, selected, a reference arm, an evaluation still
     # without a score -- and a candidate none of them holds is a generation the
     # run has moved past.
+    training_arts = [artifact for artifact in artifacts if artifact in records.get("training_outputs", ())]
+    abandoned = bool(training_arts) and all(artifact in records.get("abandoned_outputs", ()) for artifact in training_arts)
     settled = any(attempt in records.get("scored", ()) for attempt in attempts)
+    has_unsettled = any(attempt in records.get("unsettled", ()) for attempt in attempts)
+    failed_count = sum(1 for attempt in attempts if attempt in records.get("failed_evaluations", ()))
+    has_non_retryable_failure = any(
+        attempt in records.get("non_retryable_failed_evaluations", ()) for attempt in attempts
+    )
+    eval_deadlocked = (not has_unsettled) and (has_non_retryable_failure or failed_count >= 2)
     for attempt in sorted(attempts):
         if attempt in records.get("scored", ()):
             claimed.append("broker.scored")
@@ -742,6 +844,8 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
         if attempt in records.get("unsettled", ()):
             claimed.append("broker.evaluation")
             protected.append("unsettled_evaluation")
+        if attempt in records.get("failed_evaluations", ()):
+            claimed.append("broker.evaluation")
         if any(attempt in named for digest, named in records.get("attempt_digests", {}).items()
                if digest in records.get("served_digests", ())):
             claimed.append("lineage.served")
@@ -759,7 +863,10 @@ def _classify(one: WeightSet, records: dict) -> WeightSet:
             claimed.append("training.manifest")
         if artifact in records.get("unfinished_training", ()):
             protected.append("unfinished_training")
-        elif artifact in records.get("latest_training_outputs", ()) and not settled:
+        elif (artifact in records.get("latest_training_outputs", ())
+              and not settled
+              and not abandoned
+              and not eval_deadlocked):
             protected.append("training_candidate")
         # The base this run trains from, whatever its directory is called.
         # ``base_snapshot`` only recognises a Hugging Face cache name

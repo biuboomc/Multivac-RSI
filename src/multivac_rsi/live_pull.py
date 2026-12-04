@@ -40,6 +40,7 @@ anything out gets no manifest at its end either: an empty live view would stand 
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -135,6 +136,20 @@ class LivePull:
         ref = self.compute.get(self.lease, str(PurePosixPath(self.workdir) / STREAM_DIR_REL / rel))
         return _resolve(self.compute, ref, self.resolver)
 
+    @contextlib.contextmanager
+    def _pull_file(self, rel: str):
+        from multivac_rsi.trace_retention import _ephemeral_pull, _supports_ephemeral
+        if getattr(self._get, "__func__", None) is not LivePull._get or not _supports_ephemeral(self.compute):
+            yield self._get(rel)
+            return
+        with _ephemeral_pull(
+            self.compute,
+            self.lease,
+            str(PurePosixPath(self.workdir) / STREAM_DIR_REL / rel),
+            self.resolver,
+        ) as path:
+            yield path
+
     def pull(self) -> int | None:
         """Pull what is new: the number of chunks taken, or None when there is no stream to take from.
 
@@ -151,8 +166,9 @@ class LivePull:
             if self.stopped or self._closed.is_set():
                 return 0
             started = time.monotonic()
+            cm = self._pull_file(RECEIPT_NAME)
             try:
-                receipt_path = self._get(RECEIPT_NAME)
+                receipt_path = cm.__enter__()
             except Exception:  # noqa: BLE001 - no receipt (an older worker, or none written yet) is no stream
                 return None
             try:
@@ -166,6 +182,8 @@ class LivePull:
             except Exception:  # noqa: BLE001 - an unreachable worker this time; the next pull tries again
                 self._timed(started)
                 return 0
+            finally:
+                cm.__exit__(None, None, None)
 
     def close(self) -> None:
         """The session's end: write the manifest once more, so the times of the last pulls (which took no
@@ -264,9 +282,9 @@ class LivePull:
         declared = entry.get("sha256")
         if not isinstance(declared, str) or len(declared) != 64:
             raise _Stop(VERIFICATION)
-        path = self._get(chunk_name(entry["seq"]))
-        _regular(path, CHUNK_FILE_LIMIT)
-        packed = path.read_bytes()
+        with self._pull_file(chunk_name(entry["seq"])) as path:
+            _regular(path, CHUNK_FILE_LIMIT)
+            packed = path.read_bytes()
         if hashlib.sha256(packed).hexdigest() != declared:
             raise _Stop(VERIFICATION)
         if limit <= 0:

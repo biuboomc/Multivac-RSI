@@ -1,10 +1,12 @@
 """Host retention of worker-declared native evidence before lease release."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import tempfile
 import time
 
 from multivac_rsi.harness_engine import CHECKPOINT_NOT_APPLICABLE, exports_native_checkpoint
@@ -54,6 +56,54 @@ def _resolve(compute, ref, resolver):
     return Path(resolver(ref))
 
 
+def _supports_ephemeral(compute) -> bool:
+    if callable(getattr(compute, "copy_out_ephemeral", None)):
+        return True
+    gw = getattr(compute, "_gw", None)
+    return callable(getattr(gw, "copy_out_ephemeral", None))
+
+
+@contextlib.contextmanager
+def _ephemeral_pull(compute, lease, remote_path: str, resolver=None):
+    """Pull ``remote_path`` into a short-lived staging dir when supported, else fall back to ``get``."""
+    copy_out = getattr(compute, "copy_out_ephemeral", None)
+    if callable(copy_out):
+        with tempfile.TemporaryDirectory(prefix="rsi-ephemeral-") as staging:
+            yield Path(copy_out(lease, remote_path, staging))
+        return
+    gw = getattr(compute, "_gw", None)
+    gw_copy_out = getattr(gw, "copy_out_ephemeral", None)
+    if callable(gw_copy_out):
+        with tempfile.TemporaryDirectory(prefix="rsi-ephemeral-") as staging:
+            if hasattr(compute, "_requester"):
+                yield Path(gw_copy_out(lease, remote_path, staging, requester=compute._requester))
+            else:
+                yield Path(gw_copy_out(lease, remote_path, staging))
+        return
+    yield _resolve(compute, compute.get(lease, remote_path), resolver)
+
+
+def _existing_snapshot_record(destination: Path, record_rel: str, archive_rel: str,
+                              *, engine: str, session_id: str) -> dict | None:
+    record_path = Path(destination) / record_rel
+    archive_path = Path(destination) / archive_rel
+    if (not record_path.is_file() or record_path.is_symlink()
+            or not archive_path.is_file() or archive_path.is_symlink()):
+        return None
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    if record.get("engine") != engine or record.get("session_id") != session_id:
+        return None
+    sha = record.get("archive_sha256")
+    if not isinstance(sha, str) or not sha:
+        return None
+    return record
+
+
 def pull_native_trace_snapshot(compute, lease, *, workdir: str, destination: Path,
                                engine: str, session_id: str, spec: AgentEvidenceSpec,
                                secrets=(), resolver=None) -> dict | None:
@@ -93,29 +143,36 @@ class _Raised(Exception):
 
 def _pull_trace_snapshot(compute, lease, *, workdir, destination, engine, session_id, spec, secrets, resolver):
     try:
-        receipt_ref = compute.get(lease, str(PurePosixPath(workdir) / STREAM_RECEIPT_REL))
-        receipt_path = _resolve(compute, receipt_ref, resolver)
-        if receipt_path.stat().st_size > 512 * 1024:
-            return None
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        with _ephemeral_pull(compute, lease, str(PurePosixPath(workdir) / STREAM_RECEIPT_REL), resolver) as receipt_path:
+            if receipt_path.stat().st_size > 512 * 1024:
+                return None
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if (receipt.get("engine") != engine or receipt.get("session_id") != session_id
                 or receipt.get("ok") is not True):
             return None
-        artifact = compute.get(lease, str(PurePosixPath(workdir) / STREAM_ARCHIVE_REL))
-        path = _resolve(compute, artifact, resolver)
-        if path.stat().st_size > spec.max_bytes + 1024 * 1024:
-            return None
-        verified = validate_native_trace(path, engine=engine, session_id=session_id,
-                                         max_bytes=spec.max_bytes, secrets=secrets)
-        if verified["archive_sha256"] != receipt.get("archive_sha256"):
-            # The worker renamed a newer archive in before writing its receipt.
-            return None
+        existing = _existing_snapshot_record(
+            destination, SNAPSHOT_RECORD_REL, SNAPSHOT_REL, engine=engine, session_id=session_id
+        )
+        receipt_sha = receipt.get("archive_sha256")
+        if (existing is not None and isinstance(receipt_sha, str) and receipt_sha
+                and existing.get("archive_sha256") == receipt_sha):
+            return existing
+        with _ephemeral_pull(compute, lease, str(PurePosixPath(workdir) / STREAM_ARCHIVE_REL), resolver) as path:
+            if path.stat().st_size > spec.max_bytes + 1024 * 1024:
+                return None
+            verified = validate_native_trace(path, engine=engine, session_id=session_id,
+                                             max_bytes=spec.max_bytes, secrets=secrets)
+            if verified["archive_sha256"] != receipt_sha:
+                # The worker renamed a newer archive in before writing its receipt.
+                return None
+            try:
+                return _keep_trace_snapshot(destination, path, verified, engine=engine, session_id=session_id)
+            except Exception as error:
+                raise _Raised("write_failed", error) from None
+    except _Raised:
+        raise
     except Exception as error:
         raise _Raised("raised", error) from None
-    try:
-        return _keep_trace_snapshot(destination, path, verified, engine=engine, session_id=session_id)
-    except Exception as error:
-        raise _Raised("write_failed", error) from None
 
 
 def _keep_trace_snapshot(destination: Path, path: Path, verified: dict, *, engine: str, session_id: str) -> dict:
@@ -326,22 +383,32 @@ def _pull_checkpoint_snapshot(compute, lease, *, workdir, destination, engine, s
     from multivac_rsi.runner.native_checkpoint import (STREAM_ARCHIVE_REL as CP_ARCHIVE,
         STREAM_RECEIPT_REL as CP_RECEIPT, validate_native_checkpoint)
     try:
-        receipt_path = _resolve(compute, compute.get(lease, str(PurePosixPath(workdir) / CP_RECEIPT)), resolver)
-        if receipt_path.stat().st_size > 512 * 1024:
-            return None
-        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        with _ephemeral_pull(compute, lease, str(PurePosixPath(workdir) / CP_RECEIPT), resolver) as receipt_path:
+            if receipt_path.stat().st_size > 512 * 1024:
+                return None
+            receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
         if receipt.get("ok") is not True or receipt.get("engine") != engine or receipt.get("session_id") != session_id:
             return None
-        path = _resolve(compute, compute.get(lease, str(PurePosixPath(workdir) / CP_ARCHIVE)), resolver)
-        verified = validate_native_checkpoint(path, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
-        if any(receipt.get(key) != value for key, value in verified.items()):
-            return None
+        existing = _existing_snapshot_record(
+            destination, CHECKPOINT_SNAPSHOT_RECORD_REL, CHECKPOINT_SNAPSHOT_REL,
+            engine=engine, session_id=session_id,
+        )
+        receipt_sha = receipt.get("archive_sha256")
+        if (existing is not None and isinstance(receipt_sha, str) and receipt_sha
+                and existing.get("archive_sha256") == receipt_sha):
+            return existing
+        with _ephemeral_pull(compute, lease, str(PurePosixPath(workdir) / CP_ARCHIVE), resolver) as path:
+            verified = validate_native_checkpoint(path, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
+            if any(receipt.get(key) != value for key, value in verified.items()):
+                return None
+            try:
+                return _keep_checkpoint_snapshot(destination, path, verified)
+            except Exception as error:
+                raise _Raised("write_failed", error) from None
+    except _Raised:
+        raise
     except Exception as error:
         raise _Raised("raised", error) from None
-    try:
-        return _keep_checkpoint_snapshot(destination, path, verified)
-    except Exception as error:
-        raise _Raised("write_failed", error) from None
 
 
 def _keep_checkpoint_snapshot(destination: Path, path: Path, verified: dict) -> dict:
