@@ -108,6 +108,8 @@ NO_PLACE: dict[str, str] = {
     "layer.resume": "a hand-over to the next round",
     "observation.patch": ("changes what this run records, not what the Agent improves; "
                           "the ring's change block means the latter"),
+    "train.cancel": "cancels a queued or provisioning training job before execution begins",
+    "train.abandon": "releases a retained training candidate slot when no longer pursued",
 }
 
 #: The label a view shows beside a defined place.

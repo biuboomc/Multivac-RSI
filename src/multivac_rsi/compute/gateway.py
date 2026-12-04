@@ -14,7 +14,9 @@ Everything the agent is *not* allowed to choose is decided here.
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -66,6 +68,61 @@ from multivac_rsi.generation import GenerationRegistry
 from multivac_rsi.spec import PLATFORM_MAX_CONCURRENT_GPUS, RolePolicySpec, TaskSpec
 from multivac_rsi.compute.execution import ExecutionRequest,TrackedExecutions
 from multivac_rsi.compute.retention import checkpoint_lease,retained_record,resolved_fingerprint,ResourceAttachment
+
+
+def _cleanup_temp_tree(tmp: Path) -> None:
+    """Remove a temporary directory or file safely without following symlinks."""
+    if not tmp.exists() and not tmp.is_symlink():
+        return
+    if tmp.is_symlink():
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    if tmp.is_file():
+        try:
+            os.chmod(tmp, stat.S_IMODE(tmp.lstat().st_mode) | 0o600)
+        except OSError:
+            pass
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    try:
+        remove_tree(tmp)
+        return
+    except Exception:
+        pass
+    try:
+        os.chmod(tmp, stat.S_IMODE(tmp.lstat().st_mode) | 0o700)
+    except OSError:
+        pass
+    for root, dirs, files in os.walk(tmp, topdown=True, followlinks=False):
+        root_path = Path(root)
+        keep_dirs = []
+        for d in dirs:
+            dp = root_path / d
+            try:
+                st = dp.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    os.chmod(dp, stat.S_IMODE(st.st_mode) | 0o700)
+                    keep_dirs.append(d)
+            except OSError:
+                pass
+        dirs[:] = keep_dirs
+        for f in files:
+            fp = root_path / f
+            try:
+                st = fp.lstat()
+                if not stat.S_ISLNK(st.st_mode):
+                    os.chmod(fp, stat.S_IMODE(st.st_mode) | 0o600)
+            except OSError:
+                pass
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def lease_lookup_ids(lid: str) -> tuple[str, ...]:
@@ -1993,6 +2050,33 @@ class PolicyGateway:
                                             resend=lambda: self.backend.copy_in(h, str(host_path), dst),
                                             resend_if=self._not_dispatched)
 
+    def _copy_out_staged_item(
+        self, live: _Live, lid: LeaseId, h: Handle, src: str, tmp: Path, backend
+    ) -> Path:
+        try:
+            backend.copy_out(h, src, str(tmp))
+        except BackendError as e:
+            # While a tracked (detached) execution runs, the unit's state is
+            # what observe_execution reports; one transfer that could not
+            # reach it -- an evidence snapshot pulled during a cut -- must not
+            # destroy the lease the session is still running on.
+            if self._tracked_execution_running(live):
+                raise
+            def again():
+                _cleanup_temp_tree(tmp)
+                tmp.mkdir(parents=True, exist_ok=True)
+                backend.copy_out(h, src, str(tmp))
+            self._outlive_backend_error(live, "get", e, resend=again)
+        items = list(tmp.iterdir())
+        if len(items) != 1:
+            raise FileNotFoundError(f"{src} not found in lease {lid}")
+        # copy_out may preserve unit-authored links; never dereference them
+        # on Host where a relative target could resolve into control data.
+        for item in chain((items[0],), items[0].rglob("*")):
+            if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
+                raise LeaseRejected("downloaded artifacts must not contain filesystem links", "authz")
+        return items[0]
+
     def get(self, lid: LeaseId, src: str, requester: Requester = Requester.HOST, *,
             share: bool = True, seal: bool = False) -> ArtifactRef:
         live = self._live_of(lid)
@@ -2001,33 +2085,46 @@ class PolicyGateway:
             h = self._require_ready(live)
             tmp = Path(tempfile.mkdtemp(dir=self._scratch))
             try:
-                self.backend.copy_out(h, src, str(tmp))
-            except BackendError as e:
-                # While a tracked (detached) execution runs, the unit's state is
-                # what observe_execution reports; one transfer that could not
-                # reach it -- an evidence snapshot pulled during a cut -- must not
-                # destroy the lease the session is still running on.
-                if self._tracked_execution_running(live):
-                    raise
-                def again():
-                    shutil.rmtree(tmp, ignore_errors=True)
-                    tmp.mkdir()
-                    self.backend.copy_out(h, src, str(tmp))
-                self._outlive_backend_error(live, "get", e, resend=again)
-            items = list(tmp.iterdir())
-            if len(items) != 1:
-                raise FileNotFoundError(f"{src} not found in lease {lid}")
-            # copy_out may preserve unit-authored links; never dereference them
-            # on Host where a relative target could resolve into control data.
-            for item in chain((items[0],), items[0].rglob("*")):
-                if item.is_symlink() or getattr(item, "is_junction", lambda: False)():
-                    raise LeaseRejected("downloaded artifacts must not contain filesystem links", "authz")
-            ref = self.artifacts.add_path(items[0], share=share, seal=seal, move=True)
+                item = self._copy_out_staged_item(live, lid, h, src, tmp, self.backend)
+                return self.artifacts.add_path(item, share=share, seal=seal, move=True)
+            finally:
+                _cleanup_temp_tree(tmp)
+
+    def copy_out_ephemeral(
+        self,
+        lid: LeaseId,
+        src: str,
+        dest_dir: str | Path,
+        requester: Requester = Requester.HOST,
+        *,
+        record_device: bool = False,
+    ) -> Path:
+        """Pull ``src`` into ``dest_dir`` without minting an ArtifactStore entry."""
+        live = self._live_of(lid)
+        self._authorize(live, requester, op="get")
+        target_dir = Path(dest_dir)
+        if target_dir.is_symlink() or getattr(target_dir, "is_junction", lambda: False)():
+            raise LeaseRejected("ephemeral destination must not be a symlink", "authz")
+        backend = (
+            self.backend.backend
+            if (not record_device and isinstance(self.backend, RuntimeBackend))
+            else self.backend
+        )
+        with live.lock:
+            h = self._require_ready(live)
+            tmp = Path(tempfile.mkdtemp(dir=self._scratch))
             try:
-                remove_tree(tmp)
-            except Exception:
-                shutil.rmtree(tmp, ignore_errors=True)
-            return ref
+                item = self._copy_out_staged_item(live, lid, h, src, tmp, backend)
+                if target_dir.is_symlink() or getattr(target_dir, "is_junction", lambda: False)():
+                    raise LeaseRejected("ephemeral destination must not be a symlink", "authz")
+                target_dir.mkdir(parents=True, exist_ok=True)
+                moved = target_dir / item.name
+                if moved.exists() or moved.is_symlink():
+                    _cleanup_temp_tree(moved)
+                shutil.move(str(item), str(moved))
+                return moved
+            finally:
+                _cleanup_temp_tree(tmp)
 
     def logs(
         self, lid: LeaseId, since: float | None = None, requester: Requester = Requester.HOST

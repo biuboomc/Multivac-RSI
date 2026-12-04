@@ -218,7 +218,7 @@ def cmd_training(args):
     if args.train_cmd=='submit':
         payload={'path':args.path}
         if args.request_id:payload['request_id']=args.request_id
-    elif args.train_cmd in {'status','wait'}:payload={'job_id':args.job_id}
+    elif args.train_cmd in {'status','wait','cancel','abandon'}:payload={'job_id':args.job_id}
     if args.train_cmd=='wait':payload['timeout_s']=args.timeout
     if args.train_cmd=='evaluate':payload={'job_id':args.job_id,'attempt_id':args.attempt_id,
         'rationale':args.rationale,'changed_surface':args.changed_surface}
@@ -1131,12 +1131,12 @@ def build_parser() -> argparse.ArgumentParser:
         operation.set_defaults(func=cmd_training,operation_namespace='infer')
     train=sub.add_parser('train',help='configured Agent-requested training')
     train_sub=train.add_subparsers(dest='train_cmd',required=True)
-    for command in ('describe','submit','status','wait','evaluate'):
+    for command in ('describe','submit','status','wait','evaluate','cancel','abandon'):
         operation=train_sub.add_parser(command,allow_abbrev=False)
         if command=='submit':
             operation.add_argument('--path',required=True,help='request JSON file relative to submission workspace, not the dataset directory')
             operation.add_argument('--request-id',required=True,help='stable ID: 1-128 letters/digits/underscore/dot/hyphen, starting with a letter or digit; not JSON')
-        if command in {'status','wait','evaluate'}:operation.add_argument('job_id')
+        if command in {'status','wait','evaluate','cancel','abandon'}:operation.add_argument('job_id')
         if command=='evaluate':
             operation.add_argument('--attempt-id',required=True)
             operation.add_argument('--rationale',required=True)

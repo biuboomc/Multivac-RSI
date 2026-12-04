@@ -4,9 +4,13 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError 
 from dataclasses import replace,asdict
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import threading
+import time
 import traceback
 
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
@@ -20,7 +24,7 @@ from multivac_rsi.training import TrainingPlan
 from multivac_rsi.evaluation_handoff import EvaluationHandoffs
 from multivac_rsi.operation_jobs import OPERATION_ID_PATTERN, operation_submit_schema
 from multivac_rsi.provider_errors import redact_provider_text
-from multivac_rsi.compute.lease import lease_refusal
+from multivac_rsi.compute.lease import LeaseState, lease_refusal
 from multivac_rsi.adapters import permitted_adapters
 from multivac_rsi import gate_ops
 
@@ -42,6 +46,179 @@ def _heldout_no_record() -> str:
     """Why no held-out check was performed (``multivac_rsi.heldout_guard.NO_RECORD``)."""
     from multivac_rsi.heldout_guard import NO_RECORD
     return NO_RECORD
+
+
+_ABANDON_FORBIDDEN_PROTECTIONS = frozenset({
+    "selected", "best", "designated", "reference", "unsettled_evaluation",
+    "loaded_by_lease", "unfinished_training", "training_input", "base_snapshot",
+})
+
+
+class _TrainingCancelled(Exception):
+    """Raised inside a training worker when the job is cancelled before execution."""
+
+
+class _CancellableCompute:
+    """Compute proxy tracking lease provisioning/execution phase for ``train.cancel``."""
+
+    def __init__(self, inner, entry: dict, lock: threading.RLock):
+        self._inner = inner
+        self._entry = entry
+        self._lock = lock
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def _check_cancelled(self) -> None:
+        with self._lock:
+            if self._entry.get("cancel_requested"):
+                raise _TrainingCancelled()
+
+    def _mark_executing(self) -> None:
+        with self._lock:
+            if self._entry.get("cancel_requested"):
+                raise _TrainingCancelled()
+            self._entry["phase"] = "executing"
+
+    def _record_lease(self, lease):
+        release_now = False
+        with self._lock:
+            if self._entry.get("cancel_requested"):
+                release_now = True
+            else:
+                self._entry["active_lease"] = lease
+                self._entry["phase"] = "provisioning"
+                self._entry["cancel_compute"] = self._inner
+        if release_now:
+            try:
+                self._inner.release(lease)
+            except Exception:
+                pass
+            raise _TrainingCancelled()
+        return lease
+
+    def request(self, spec):
+        self._check_cancelled()
+        lease = self._inner.request(spec)
+        return self._record_lease(lease)
+
+    def request_observed(self, spec, observer):
+        self._check_cancelled()
+        lease = self._inner.request_observed(spec, observer)
+        return self._record_lease(lease)
+
+    def wait(self, lease, until="READY", timeout_s=3600):
+        self._check_cancelled()
+        result = self._inner.wait(lease, until, timeout_s)
+        self._check_cancelled()
+        return result
+
+    def request_ready(self, spec, timeout_s=3600, *, retries=None):
+        self._check_cancelled()
+        if callable(getattr(self._inner, "request", None)) and callable(getattr(self._inner, "wait", None)):
+            attempts = (int(retries) + 1) if retries is not None else 1
+            for attempt in range(attempts):
+                self._check_cancelled()
+                lease = self._inner.request(spec)
+                self._record_lease(lease)
+                try:
+                    self._inner.wait(lease, "READY", timeout_s)
+                    self._check_cancelled()
+                    return lease
+                except Exception:
+                    try:
+                        self._inner.release(lease)
+                    except Exception:
+                        pass
+                    self._check_cancelled()
+                    if attempt + 1 >= attempts:
+                        raise
+        with self._lock:
+            self._entry["phase"] = "provisioning"
+        lease = self._inner.request_ready(spec, timeout_s=timeout_s, retries=retries)
+        return self._record_lease(lease)
+
+    def put(self, *args, **kwargs):
+        self._mark_executing()
+        return self._inner.put(*args, **kwargs)
+
+    def exec(self, *args, **kwargs):
+        self._mark_executing()
+        return self._inner.exec(*args, **kwargs)
+
+    def begin_execution(self, *args, **kwargs):
+        self._mark_executing()
+        return self._inner.begin_execution(*args, **kwargs)
+
+    def begin_observed_execution(self, *args, **kwargs):
+        self._mark_executing()
+        return self._inner.begin_observed_execution(*args, **kwargs)
+
+    def open_session(self, *args, **kwargs):
+        self._mark_executing()
+        return self._inner.open_session(*args, **kwargs)
+
+    def session(self, *args, **kwargs):
+        self._mark_executing()
+        return self._inner.session(*args, **kwargs)
+
+
+def _refuse_run_tree_removal(run_dir: Path, path: Path) -> str | None:
+    """Verify ``path`` is a symlink-free direct product inside ``run_dir`` (not root or child run)."""
+    root = Path(run_dir).resolve()
+    target_path = Path(path)
+    try:
+        resolved = target_path.resolve()
+    except OSError:
+        return "the path cannot be resolved"
+    if resolved == root or root not in resolved.parents:
+        return "the path resolves outside this run directory"
+    if target_path == root or root not in target_path.parents:
+        return "the path is not under this run directory"
+    from multivac_rsi.child_runs import CHILDREN_DIR
+    if target_path.relative_to(root).parts[0] == CHILDREN_DIR:
+        return "the path belongs to a child run"
+    current = root
+    for part in target_path.relative_to(root).parts:
+        current = current / part
+        try:
+            if current.is_symlink() or getattr(current, "is_junction", lambda: False)():
+                return "a path component is a symbolic link"
+        except OSError:
+            return "a path component cannot be read"
+    return None
+
+
+def _remove_run_tree_safely(path: Path) -> None:
+    """Unlock ``0o555`` entries top-down without following symlinks and delete ``path``."""
+    target = Path(path)
+    if not target.exists() and not target.is_symlink():
+        return
+    if target.is_symlink():
+        raise ValueError("cannot remove symlinked weight path")
+    if target.is_file():
+        os.chmod(target, stat.S_IMODE(target.lstat().st_mode) | 0o600)
+        target.unlink()
+        return
+    os.chmod(target, stat.S_IMODE(target.lstat().st_mode) | 0o700)
+    for walk_root, dirs, files in os.walk(target, topdown=True, followlinks=False):
+        root_path = Path(walk_root)
+        keep_dirs = []
+        for d in dirs:
+            dp = root_path / d
+            st = dp.lstat()
+            if stat.S_ISLNK(st.st_mode):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                os.chmod(dp, stat.S_IMODE(st.st_mode) | 0o700)
+                keep_dirs.append(d)
+        dirs[:] = keep_dirs
+        for f in files:
+            fp = root_path / f
+            st = fp.lstat()
+            if not stat.S_ISLNK(st.st_mode):
+                os.chmod(fp, stat.S_IMODE(st.st_mode) | 0o600)
+    shutil.rmtree(target)
 
 
 class TrainingAction:
@@ -213,11 +390,27 @@ class TrainingAction:
             active.append((entry,recovered,lid,request_id))
         return jobs,active
 
+    def _load_abandoned_markers(self):
+        for entry in self._jobs.values():
+            job_dir=self.root/entry['id']
+            marker=job_dir/'abandoned.json'
+            if (job_dir.is_symlink() or marker.is_symlink()
+                    or getattr(marker,'is_junction',lambda:False)()):
+                raise ValueError('abandoned marker must not be a symbolic link')
+            if marker.is_file():
+                try:doc=json.loads(marker.read_text(encoding='utf-8'))
+                except (OSError,ValueError):continue
+                if isinstance(doc,dict) and doc.get('abandoned') is True:
+                    entry['abandoned']=True
+                    if isinstance(doc.get('abandoned_at'),(int,float)):
+                        entry['abandoned_at']=float(doc['abandoned_at'])
+
     def _restore_running(self,host,ledger):
         self._jobs,active=self.prepare_running_restore(evidence=self.evidence,adapter=self.adapter,adapters=self.adapters,
             policy=self.policy,policies=self.policies or None,
             model=self.model,artifacts=self.artifacts,fixed_inputs=self.fixed_inputs,data_roots=self.data_roots,
             allow_model_evolution=self.allow_model_evolution,ledger=ledger,retention_journal=host.gateway.retention_journal)
+        self._load_abandoned_markers()
         for entry,recovered,lid,request_id in active:
             compute=recovered.attach(host)[lid]
             service,capture=self.service.for_restored_compute(compute).with_receipt_capture()
@@ -231,6 +424,7 @@ class TrainingAction:
             given_up=self.released_outputs(self.evidence.root)),
             adapter=self.adapter,adapters=self.adapters,policy=self.policy,policies=self.policies or None,
             allow_model_evolution=self.allow_model_evolution)
+        self._load_abandoned_markers()
         for entry in self._jobs.values():self.journal.append('training_restored',job_id=entry['id'],
             state=entry['state'],terminal_sha256=entry['terminal_sha256'],research_owner='agent',
             outputs_given_up=list(entry['outputs_given_up']))
@@ -352,7 +546,7 @@ class TrainingAction:
             raise TaskActionError('training artifact handoff requires configured asynchronous evaluation')
         with self._lock:
             entry=self._jobs.get(payload['job_id'])
-            if entry is None or entry['state']!='completed' or entry['candidate'] is None:
+            if entry is None or entry['state']!='completed' or entry['candidate'] is None or entry.get('abandoned'):
                 raise TaskActionError('evaluation source is not a completed owned training job')
             candidate=entry['candidate']
             if len(candidate.artifacts)!=1:raise TaskActionError('training evaluation requires one complete artifact')
@@ -413,6 +607,10 @@ class TrainingAction:
         result=self._project(entry)
         if result.get('failure',{}).get('code')=='training_failed' and entry.get('failure_feedback'):
             result['failure']={**result['failure'],**entry['failure_feedback']}
+        if entry.get('abandoned'):
+            result['abandoned']=True
+            if entry.get('abandoned_at') is not None:
+                result['abandoned_at']=entry['abandoned_at']
         return result
 
     def _persist(self,entry):
@@ -551,21 +749,37 @@ class TrainingAction:
 
     def _run(self,entry,restored=None):
         if restored is None:
+            with self._lock:
+                if entry.get('cancel_requested'):
+                    if not entry.get('failure_feedback'):
+                        entry['failure_feedback']={'cancelled':True,'reason':'cancelled by Agent'}
+                    self._finalize_terminal(entry,state='failed')
+                    return
             if self._prestart_aborted(entry):
                 self._finalize_terminal(entry,state='failed')
                 return
             service,capture=self.service.with_receipt_capture()
-        else:service,capture,lid,request_id=restored
+            service._compute=_CancellableCompute(service._compute,entry,self._lock)
+        else:
+            service,capture,lid,request_id=restored
+            with self._lock:
+                entry['phase']='executing'
         candidate=None;state='failed'
         try:
             with self._lock:
-                if restored is None and self._prestart_aborted(entry):return
+                if restored is None:
+                    if entry.get('cancel_requested'):
+                        if not entry.get('failure_feedback'):
+                            entry['failure_feedback']={'cancelled':True,'reason':'cancelled by Agent'}
+                        return
+                    if self._prestart_aborted(entry):return
+                    entry.setdefault('phase','pending')
                 entry['state']='running';self._persist(entry)
             adapter=self._adapter_for(entry['plan'].adapter)
             if restored is None:
-                if self._prestart_aborted(entry):return
+                if entry.get('cancel_requested') or self._prestart_aborted(entry):return
                 capture.bind_operation(self.evidence,entry['id'],entry['manifest_sha256'],self.journal)
-                if self._prestart_aborted(entry):return
+                if entry.get('cancel_requested') or self._prestart_aborted(entry):return
                 result=adapter.train(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'])
             else:
                 try:result=adapter.collect(entry['plan'],service=service,artifacts=self.artifacts,parent=entry['parent'],lease=lid,request_id=request_id)
@@ -581,14 +795,22 @@ class TrainingAction:
             entry['data_filter']=result.data_filter
             state='completed' if result.ok else 'failed'
             if not result.ok:self._retain_failure(entry,result)
+        except _TrainingCancelled:
+            with self._lock:
+                if not entry.get('failure_feedback'):
+                    entry['failure_feedback']={'cancelled':True,'reason':'cancelled by Agent'}
         except Exception as error:
             with self._lock:
-                frames=[{'module':Path(frame.filename).name,'function':frame.name,'line':frame.lineno}
-                        for frame in traceback.extract_tb(error.__traceback__)[-12:]]
-                (self.root/entry['id']/'diagnostic.json').write_text(
-                    json.dumps({'error_type':type(error).__name__,'frames':frames}),encoding='utf-8')
-                refusal=lease_refusal(error)
-                if refusal:entry['failure_feedback']={**entry.get('failure_feedback',{}),**refusal}
+                if entry.get('cancel_requested'):
+                    if not entry.get('failure_feedback'):
+                        entry['failure_feedback']={'cancelled':True,'reason':'cancelled by Agent'}
+                else:
+                    frames=[{'module':Path(frame.filename).name,'function':frame.name,'line':frame.lineno}
+                            for frame in traceback.extract_tb(error.__traceback__)[-12:]]
+                    (self.root/entry['id']/'diagnostic.json').write_text(
+                        json.dumps({'error_type':type(error).__name__,'frames':frames}),encoding='utf-8')
+                    refusal=lease_refusal(error)
+                    if refusal:entry['failure_feedback']={**entry.get('failure_feedback',{}),**refusal}
                 # The count, for a job that raised instead of returning one.
                 # Read off the per-request service, which fetched it before the
                 # failure (``services.TrainService.last_data_filter``): the
@@ -598,11 +820,178 @@ class TrainingAction:
                 note=getattr(service,'last_data_filter',None)
                 if note is not None and entry.get('data_filter') is None:entry['data_filter']=note
         finally:
-            self._finalize_terminal(entry,state=state,candidate=candidate,capture=capture)
+            with self._lock:
+                entry['active_lease']=None
+                entry['cancel_compute']=None
+                feedback={'cancelled':True,'reason':'cancelled by Agent'} if entry.get('cancel_requested') else None
+            self._finalize_terminal(entry,state=state,candidate=candidate,capture=capture,failure_feedback=feedback)
+
+    def cancel(self,payload):
+        """Cancel a ``queued``, ``pending``, or ``provisioning`` training job cleanly."""
+        if not isinstance(payload,Mapping) or set(payload)!={'job_id'}:
+            raise TaskActionError('training cancel requires only job_id')
+        job_id=payload['job_id']
+        if not isinstance(job_id,str) or not job_id:
+            raise TaskActionError('training job_id must be a non-empty string')
+        lease=None;cancel_compute=None;future=None
+        with self._lock:
+            entry=self._jobs.get(job_id)
+            if entry is None:raise TaskActionError('training job is not registered')
+            state=entry['state']
+            if state=='completed':
+                raise TaskActionError('completed training job cannot be cancelled; use train abandon to release an unused candidate')
+            if state=='failed':
+                raise TaskActionError('training job is already in terminal state failed and cannot be cancelled')
+            if state=='queued':
+                future=entry.get('future')
+                if future is not None and future.cancel() and self._disk_still_queued(job_id):
+                    entry['cancel_requested']=True
+                    feedback={'cancelled':True,'reason':'cancelled by Agent'}
+                    self._finalize_terminal(entry,state='failed',failure_feedback=feedback)
+                    entry['_cancel_journaled']=True
+                    self.journal.append('training_cancelled',job_id=job_id,phase='queued',research_owner='agent')
+                    return {**self._agent_view(entry),'cancelled':True}
+            if entry.get('phase')=='executing':
+                raise TaskActionError('training job is already executing; only queued, pending, or provisioning jobs can be cancelled')
+            lease=entry.get('active_lease')
+            cancel_compute=entry.get('cancel_compute')
+            future=entry.get('future')
+        if lease is not None and cancel_compute is not None:
+            state_fn=getattr(cancel_compute,'state',None)
+            if callable(state_fn):
+                try:live_state=state_fn(lease)
+                except Exception:live_state=None
+                if live_state in (LeaseState.READY,LeaseState.RUNNING) or getattr(live_state,'value',live_state) in {'READY','RUNNING'}:
+                    raise TaskActionError('training job is already executing; only queued, pending, or provisioning jobs can be cancelled')
+        with self._lock:
+            entry=self._jobs.get(job_id)
+            if entry is None:raise TaskActionError('training job is not registered')
+            if entry['state']=='completed':
+                raise TaskActionError('completed training job cannot be cancelled; use train abandon to release an unused candidate')
+            if entry['state']=='failed' and not entry.get('cancel_requested'):
+                raise TaskActionError('training job is already in terminal state failed and cannot be cancelled')
+            if entry.get('phase')=='executing':
+                raise TaskActionError('training job is already executing; only queued, pending, or provisioning jobs can be cancelled')
+            entry['cancel_requested']=True
+            if not entry.get('failure_feedback'):
+                entry['failure_feedback']={'cancelled':True,'reason':'cancelled by Agent'}
+            lease=entry.get('active_lease')
+            cancel_compute=entry.get('cancel_compute')
+            future=entry.get('future')
+            phase=entry.get('phase','pending')
+        if lease is not None and cancel_compute is not None:
+            try:cancel_compute.release(lease)
+            except Exception:pass
+        if future is not None:
+            try:future.result(timeout=2.0)
+            except Exception:pass
+        with self._lock:
+            if not entry.get('_cancel_journaled'):
+                entry['_cancel_journaled']=True
+                self.journal.append('training_cancelled',job_id=job_id,phase=phase,research_owner='agent')
+            view=self._agent_view(entry)
+            return {**view,'cancelled':True}
+
+    def abandon(self,payload):
+        """Release a completed, unprotected candidate weight set so a slot can be reused."""
+        from multivac_rsi import weight_sets
+        from multivac_rsi.storage import EVICTION_RECORD
+        if not isinstance(payload,Mapping) or set(payload)!={'job_id'}:
+            raise TaskActionError('training abandon requires only job_id')
+        job_id=payload['job_id']
+        if not isinstance(job_id,str) or not job_id:
+            raise TaskActionError('training job_id must be a non-empty string')
+        with self._lock:
+            entry=self._jobs.get(job_id)
+            if entry is None:raise TaskActionError('training job is not registered')
+            job_dir=self.root/job_id
+            marker=job_dir/'abandoned.json'
+            tmp_marker=job_dir/'abandoned.tmp'
+            if (job_dir.is_symlink() or marker.is_symlink() or tmp_marker.is_symlink()
+                    or getattr(marker,'is_junction',lambda:False)()
+                    or getattr(tmp_marker,'is_junction',lambda:False)()):
+                raise TaskActionError('abandoned marker must not be a symbolic link')
+            if entry.get('abandoned') or marker.is_file():
+                raise TaskActionError('training job is already abandoned')
+            if entry['state']!='completed' or entry.get('candidate') is None:
+                raise TaskActionError('only completed training jobs with a retained candidate can be abandoned')
+            candidate=entry['candidate']
+            artifact_ids={ref.id for ref in candidate.artifacts}
+            run_dir=self.root.parent.parent
+            census=weight_sets.census(run_dir)
+            matching=[ws for ws in census.sets if set(weight_sets._artifact_ids(ws.paths))&artifact_ids]
+            if matching:
+                blocked=sorted({prot for ws in matching for prot in ws.protected if prot in _ABANDON_FORBIDDEN_PROTECTIONS})
+                if blocked:
+                    raise TaskActionError('cannot abandon protected training candidate: '+', '.join(blocked))
+                paths_to_remove=[Path(p) for ws in matching for p in ws.paths]
+                freed_bytes=sum(ws.frees_bytes for ws in matching)
+            else:
+                # Check if non-weight candidate artifacts still sit on disk
+                resolved_paths=[]
+                for ref in candidate.artifacts:
+                    try:
+                        resolved=self.artifacts.resolve(ref)
+                        if resolved.exists():resolved_paths.append(resolved)
+                    except (OSError,ValueError,KeyError):
+                        pass
+                if not resolved_paths:
+                    raise TaskActionError('training candidate is no longer on disk')
+                attempts=set()
+                for aid in artifact_ids:
+                    attempts.update(census.records.get('artifact_attempts',{}).get(aid,()))
+                protected_checks=[]
+                if any(a in census.records.get('selected',()) for a in attempts):protected_checks.append('selected')
+                if any(a in census.records.get('best',()) for a in attempts):protected_checks.append('best')
+                if any(a in census.records.get('references',()) for a in attempts):protected_checks.append('reference')
+                if any(a in census.records.get('unsettled',()) for a in attempts):protected_checks.append('unsettled_evaluation')
+                if any(aid in census.records.get('unfinished_training',()) for aid in artifact_ids):protected_checks.append('unfinished_training')
+                if any(aid in census.records.get('training_inputs',()) and aid not in census.records.get('training_outputs',()) for aid in artifact_ids):
+                    protected_checks.append('training_input')
+                if protected_checks:
+                    raise TaskActionError('cannot abandon protected training candidate: '+', '.join(sorted(protected_checks)))
+                paths_to_remove=resolved_paths
+                freed_bytes=0
+            for path in paths_to_remove:
+                reason=_refuse_run_tree_removal(run_dir,path)
+                if reason is not None:
+                    raise TaskActionError('cannot abandon training candidate path safely: '+reason)
+            started=time.monotonic()
+            for path in paths_to_remove:
+                _remove_run_tree_safely(path)
+            took_s=round(time.monotonic()-started,3)
+            removed_paths=[weight_sets._relative(p,run_dir) for p in paths_to_remove]
+            all_evicted_artifacts=sorted(artifact_ids|set(weight_sets._artifact_ids(paths_to_remove)))
+            abandoned_at=time.time()
+            abandoned_doc={'schema_version':'multivac_rsi.training_abandoned.v1','job_id':job_id,
+                           'abandoned':True,'abandoned_at':abandoned_at,'artifacts':all_evicted_artifacts}
+            if (job_dir.is_symlink() or marker.is_symlink() or tmp_marker.is_symlink()
+                    or getattr(marker,'is_junction',lambda:False)()
+                    or getattr(tmp_marker,'is_junction',lambda:False)()):
+                raise TaskActionError('abandoned marker must not be a symbolic link')
+            tmp_marker.write_text(json.dumps(abandoned_doc,indent=2,allow_nan=False)+'\n',encoding='utf-8')
+            tmp_marker.replace(marker)
+            entry['abandoned']=True
+            entry['abandoned_at']=abandoned_at
+            eviction_path=run_dir/EVICTION_RECORD
+            eviction_path.parent.mkdir(parents=True,exist_ok=True)
+            with eviction_path.open('a',encoding='utf-8') as stream:
+                stream.write(json.dumps({'schema_version':'multivac_rsi.weight_eviction.v1',
+                                         'paths':removed_paths,'artifacts':all_evicted_artifacts,
+                                         'frees_bytes':freed_bytes,'took_s':took_s,
+                                         'reason':'abandoned','job_id':job_id},sort_keys=True)+'\n')
+            self.journal.append('training_abandoned',job_id=job_id,artifacts=all_evicted_artifacts,
+                                freed_bytes=freed_bytes,removed_paths=removed_paths,took_s=took_s,
+                                research_owner='agent')
+            remaining=weight_sets.census(run_dir).count
+            return {'job_id':job_id,'abandoned':True,'freed_bytes':freed_bytes,
+                    'removed_paths':removed_paths,'weight_sets_remaining':remaining}
 
     def call(self,operation,payload):
         if operation not in OPERATIONS:raise TaskActionError('unsupported training operation or fields')
         if operation=='evaluate':return self.evaluate(payload)
+        if operation=='cancel':return self.cancel(payload)
+        if operation=='abandon':return self.abandon(payload)
         if operation=='describe':
             if payload:raise TaskActionError('training describe does not accept fields')
             return self.describe()

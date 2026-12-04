@@ -35,7 +35,7 @@ SEALED_PREFIX = "heval."
 
 #: Forwarded by prefix: the family, then the operation names the forwarded-to module answers.
 LOOP = ("describe", "await", "turn_end")
-TRAIN = ("describe", "evaluate", "submit", "status", "wait")
+TRAIN = ("describe", "evaluate", "submit", "status", "wait", "cancel", "abandon")
 INFER = ("describe", "submit", "status", "wait")
 #: A layer above the base run, and the base run (L0) of a stack; the gate forwards both under ``layer.``.
 LAYER_UPPER = ("describe", "status", "history", "trajectory", "trace", "files", "read", "diff", "commit", "commit_loop",
