@@ -12,6 +12,45 @@ from pathlib import Path
 import shutil
 
 
+AUDIO_MODULE_PREFIXES = ("apm", "audio_projection", "tts", "audio_encoder", "speech")
+
+
+def resolve_bundle_path(relative_or_abs, bundle_root=None):
+    """Resolve a dataset or WAV path against RSI_TRAINING_BUNDLE (never cwd)."""
+    candidate = Path(relative_or_abs)
+    if not candidate.is_absolute():
+        base = Path(bundle_root) if bundle_root is not None else Path(os.environ["RSI_TRAINING_BUNDLE"])
+        candidate = base / candidate
+    if not candidate.is_file():
+        raise FileNotFoundError(f"training bundle asset not found: {candidate}")
+    return candidate
+
+
+def summarize_trainable_modules(model):
+    """Derive audio_modules_trained truthfully from actual requires_grad params."""
+    named_parameters = getattr(model, "named_parameters", None)
+    if not callable(named_parameters):
+        return {
+            "audio_modules_trained": False,
+            "trainable_top_modules": ["llm"] if hasattr(model, "llm") else [],
+        }
+    top_modules = set()
+    audio_trained = False
+    for name, param in named_parameters():
+        if not getattr(param, "requires_grad", False):
+            continue
+        parts = [part for part in str(name).split(".") if part]
+        if parts:
+            top_modules.add(parts[0])
+        if any(seg == prefix or seg.startswith(prefix)
+               for seg in parts for prefix in AUDIO_MODULE_PREFIXES):
+            audio_trained = True
+    return {
+        "audio_modules_trained": audio_trained,
+        "trainable_top_modules": sorted(top_modules),
+    }
+
+
 def load_data(path):
     rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
     if not rows:
@@ -34,7 +73,7 @@ def main():
     recipe = json.loads(args.recipe.read_text())
     if recipe["steps"] < 1 or recipe["rank"] < 1 or recipe["learning_rate"] <= 0 or recipe["max_length"] < 32:
         raise ValueError("invalid training recipe")
-    dataset = Path(os.environ["RSI_TRAINING_BUNDLE"]) / "data.jsonl"
+    dataset = resolve_bundle_path("data.jsonl")
     rows = load_data(dataset)
     import torch
     from transformers import AutoModel, AutoTokenizer
@@ -69,6 +108,7 @@ def main():
         optimizer.step()
         optimizer.zero_grad(set_to_none=True)
         print(json.dumps({"step": step + 1, "loss": loss.detach().item()}), flush=True)
+    trainable_summary = summarize_trainable_modules(model)
     model.llm = model.llm.merge_and_unload().cpu()
     args.output.mkdir(parents=True, exist_ok=False)
     model.save_pretrained(args.output, safe_serialization=True)
@@ -95,7 +135,9 @@ def main():
             shutil.copyfile(source, destination)
     (args.output / "training_receipt.json").write_text(json.dumps({
         "method": "text_dialogue_llm_lora", "steps": recipe["steps"], "rows": len(rows),
-        "data_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(), "audio_modules_trained": False,
+        "data_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+        "audio_modules_trained": trainable_summary["audio_modules_trained"],
+        "trainable_top_modules": trainable_summary["trainable_top_modules"],
         "base_config_sha256": hashlib.sha256((args.model / "config.json").read_bytes()).hexdigest()
     }, indent=2) + "\n", encoding="utf-8")
 

@@ -30,16 +30,47 @@ nothing else. The interface and its bounds are frozen in
 reaches outside those arguments is refused rather than scored, and a module
 that fails at run time costs that case its score.
 
-For Tool-Augmented, `InternLM/Sage-Interaction` uses a native 3-action
-`<|listen|>`, `<|speak|>`, and silent `<|delegate|>` duplex transport. By
-default (unless overridden via `harness/tool_protocol.py`), the fixed wrapper
-accepts `<|delegate|>{"name":"...","arguments":{...}}` silently without TTS
-(and also `[[tool_call]]{"name":"...","arguments":{...}}[[/tool_call]]` for
-compatibility), executes accepted calls through the official engine, and
-injects public `delegate_result` records via
-`<|im_start|>tool\n...<|im_end|>`. Your training data can teach this native
-syntax. Preserve the actual speaker's public `caller_id`; no external model
-selects the target's actions.
+## Sage-Interaction Duplex Framing & Multimodal Training Contracts
+
+1. **Live Streaming Duplex Framing (`adapters/sage_duplex.py`)**:
+   - Each incoming audio unit is prefilled as
+     `<unit><|audio_start|><audio_emb><|audio_end|>` via `align_voice_prefill`.
+   - Each model action unit emits `<|listen|>` (stay silent),
+     `<|speak|>...<|turn_eos|>` (spoken response synthesized via TTS), or
+     silent `<|delegate|>{"name":"...","arguments":{...}}` without TTS
+     (plus `[[tool_call]]{"name":"...","arguments":{...}}[[/tool_call]]`
+     compatibility). `<|delegate|>` is logit-masked in `tool_free`.
+   - Accepted tool calls execute through the official engine and inject public
+     `delegate_result` records via `<|im_start|>tool\n...<|im_end|>`. Preserve
+     the actual speaker's public `caller_id`; no external model selects the
+     target's actions.
+   - Note that offline ChatML `<|im_start|>user\n<audio>./</audio><|im_end|>`
+     SFT does not automatically match the live streaming
+     `<unit><|audio_start|>...<|audio_end|>` / `<|listen|>` /
+     `<|speak|>...<|turn_eos|>` framing if you train audio-conditioned duplex
+     behavior.
+2. **`MiniCPMO` Processor Initialization**:
+   - `AutoModel.from_pretrained(args.model, trust_remote_code=True, local_files_only=True)`
+     does **not** populate `model.processor` in `MiniCPMO.__init__` (accessing
+     `model.processor` directly raises `AttributeError`). Call
+     `model.prepare_processor()` or
+     `AutoProcessor.from_pretrained(args.model, trust_remote_code=True, local_files_only=True)`
+     explicitly before using the processor.
+3. **Bundle Path Resolution (`RSI_TRAINING_BUNDLE`) & Fail-Fast Loading**:
+   - Training executes with `cwd=/job/training`, whereas your uploaded method
+     bundle is unpacked at `Path(os.environ["RSI_TRAINING_BUNDLE"])`
+     (`/job/training/inputs/data`). Always resolve relative `.jsonl` and `.wav`
+     paths against `Path(os.environ["RSI_TRAINING_BUNDLE"])` (see
+     `resolve_bundle_path` in `baseline/run.py`), never relative to `cwd`.
+   - Fail fast on missing audio files, empty usable examples, or
+     `max_length` truncation that masks all supervised assistant tokens to
+     `-100`; never silently swallow load failures with `except Exception: continue`.
+4. **Truthful `audio_modules_trained` Receipt**:
+   - Derive `audio_modules_trained` from actual `model.named_parameters()` with
+     `requires_grad=True` (checking `apm`, `audio_projection`, `tts`, or audio
+     encoder modules) before `merge_and_unload()` (see
+     `summarize_trainable_modules` in `baseline/run.py`), rather than
+     hardcoding a self-reported boolean.
 
 ## Optional Agent Speech Synthesis (`$RSI_AGENT_TTS_URL`)
 

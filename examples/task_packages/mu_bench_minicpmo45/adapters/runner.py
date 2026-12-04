@@ -1171,9 +1171,20 @@ def evaluate(candidate, target, run_dir):
     source = scratch / "upstream"
     with phase(run_dir, "copy_upstream"):
         shutil.copytree(original, source, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv*", "outputs", "external"))
+    patch_cli_timing = (
+        options.get("bilateral_silence_seconds") is not None
+        or options.get("logical_max_seconds") is not None
+    )
     with phase(run_dir, "apply_overlay"):
-        overlay = runpy.run_path(options["overlay"])["apply"](
-            source, options["native_tools"], options["candidate_bridge"], options.get("sage_duplex"))
+        apply_overlay = runpy.run_path(options["overlay"])["apply"]
+        if patch_cli_timing:
+            overlay = apply_overlay(
+                source, options["native_tools"], options["candidate_bridge"],
+                options.get("sage_duplex"), patch_cli_timing=True)
+        else:
+            overlay = apply_overlay(
+                source, options["native_tools"], options["candidate_bridge"],
+                options.get("sage_duplex"))
     with phase(run_dir, "hydrate_checkpoint"):
         model = hydrate_checkpoint(options["base"], candidate, scratch / "native-model")
     # One root -- the run's own directory -- rather than a list of the places
@@ -1273,6 +1284,10 @@ def evaluate(candidate, target, run_dir):
                                     "model": os.environ["MULTIVAC_EVAL_TEXT_MODEL"]},
                            "speech": {"tts_endpoint": str(private / "tts.json")},
                            "sut": {"provider": "native", "model": "minicpm", "transport": "audio", "endpoints": [str(endpoint)]}}
+                    if options.get("bilateral_silence_seconds") is not None:
+                        cfg["bilateral_silence_seconds"] = int(options["bilateral_silence_seconds"])
+                    if options.get("logical_max_seconds") is not None:
+                        cfg["logical_max_seconds"] = int(options["logical_max_seconds"])
                     write(private / "run.json", cfg)
                     # One lease, several episodes in flight: the card is shared by
                     # them, and a voice case spends much of its wall clock waiting
