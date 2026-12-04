@@ -236,3 +236,81 @@ class MsSwiftAdapter:
     def collect(self,plan,*,service,artifacts,lease,request_id,parent=None):
         self.validate_plan(plan,artifacts=artifacts)
         return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> MsSwiftAdapter:
+    allowed = {"adapter", "lease", "version", "dependencies", "python", "command", "env", "required_algorithms"}
+    if set(configuration) - allowed:
+        raise ValueError("unknown ms-swift configuration fields")
+    lease = configuration.get("lease")
+    if not isinstance(lease, Mapping) or "role" in lease:
+        raise ValueError("training lease contains resource fields; role is fixed")
+    kwargs = {name: configuration[name] for name in ("dependencies", "python", "command", "env") if name in configuration}
+    return MsSwiftAdapter(LeaseSpec(role=Role.TRAIN, **lease), configuration["version"], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("train", "ms_swift", "modelscope/ms-swift",
+                 "fine-tuning and post-training over a wide model range",
+                 status="smoke_verified", entrypoint="registered:multivac_rsi.trainers:ms_swift",
+                 notes="4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own "
+                       "swift sft CLI took the real 14B Qwen3 checkpoint through 6 steps fully offline, exit 0 in "
+                       "103s, and the checkpoint read back as a rank-8 LoRA of 10,485,760 saved parameters. The loss "
+                       "over those six steps is noise, not learning. 4.6.0 has no swift.llm and no train_type: the "
+                       "tuner selector is tuner_type (docs/evidence/2026-10-31-library-locks.json). A platform "
+                       "training adapter now exists, registered in default_training_registry beside llamafactory and "
+                       "built to the same contract, because ms-swift takes the same kind of input: swift sft "
+                       "<config.json> is a real entry point -- swift.cli.main reads a first positional argument "
+                       "ending in .json and expands every key into --key value before dispatching -- so the recipe is "
+                       "one JSON document the adapter writes and binds rather than an argument vector assembled per "
+                       "request. It binds model, dataset, output_dir and add_version. Three things it refuses before "
+                       "a unit is leased are ms-swift's own: the dataset is one JSON Lines file and not a directory, "
+                       "because by the directory path ms-swift hands it to datasets.load_dataset and renames any "
+                       "dataset_infos.json inside it, which mutates an input the executor hashes again after the run; "
+                       "the first record has to satisfy one of the three shapes AutoPreprocessor dispatches on; and "
+                       "add_version is pinned to false, because left at its default ms-swift appends a "
+                       "v<n>-<timestamp> directory and the checkpoint lands at a path chosen by a clock. "
+                       "validate_result reads <output>/checkpoint-<step> back and requires a model for tuner_type "
+                       "full and a PEFT adapter for every other tuner. One thing to know before a run selects it: a "
+                       "LoRA output is a checkpoint directory holding a PEFT adapter, and no inference adapter here "
+                       "consumes one of those yet. On 2026-11-02 the adapter itself ran end to end on one H200 "
+                       "through the real platform path rather than the library's CLI by hand: "
+                       "scripts/adapter_smoke_platform.py built the compute backend from the site profile, registered "
+                       "the checkpoint and the dataset as artifacts, called adapter.prepare and then adapter.train "
+                       "with the training service out of host.agent_context(), so the lease, the confined transfer, "
+                       "the frozen training bootstrap, the output download and the release are all the platform's own "
+                       "(artifacts/adapter-smoke/ms_swift.json). The checkpoint is Qwen3-4B-Instruct-2507, "
+                       "8,060,896,487 bytes, sha256 2c2a34fc, rather than the 14B the lock used, because the tree is "
+                       "read several times per run and 56 GB at the ~100 MB/s this storage gives is most of an hour "
+                       "of hashing alone. exit 0, the lease released and terminal, six steps in a 3.49s train_runtime "
+                       "at 1.718 steps/s and 7.67 GiB of device memory by ms-swift's own report, and the collected "
+                       "output is <output>/checkpoint-6 holding adapter_config.json and a 288-tensor "
+                       "adapter_model.safetensors of 5,898,240 parameters -- a rank-8 LoRA over q/k/v/o on 36 layers, "
+                       "which is what the recipe asked for and what validate_result required for a tuner_type that is "
+                       "not full. The loss over those six steps goes 5.69, 2.28, 4.98, 4.37, 3.64, 6.12: that is "
+                       "noise on 24 rows, not learning, exactly as the library lock's own six steps were. Two defects "
+                       "had to be fixed first, and neither could have been found without a real run, because the "
+                       "contract tests stub the swift CLI. ms-swift points <output_dir>/last-checkpoint at each "
+                       "checkpoint it saves, unconditionally, and a unit cannot hand a link back -- the confined "
+                       "download refuses any tar member that is not a regular file or a directory -- so the first "
+                       "attempt trained its six steps, wrote its adapter and then lost the entire output to \"artifact "
+                       "download cannot contain unsafe members\" (artifacts/adapter-smoke/ms_swift-link-refused.json). "
+                       "The configured command is now a prelude that runs swift.cli.main sft and then removes any "
+                       "symlink under the output, printing each one, so the run log carries \"removed output link "
+                       "last-checkpoint\" as the record that it happened. The second was in the smoke driver, not the "
+                       "adapter: it read TrainResult.logs, which does not exist, and threw after training had "
+                       "finished, the checkpoint had been collected and validate_result had accepted it. What one run "
+                       "does not show is still most of why ms-swift would be chosen: no RLHF trainer, no megatron "
+                       "backend, no sequence parallelism, no export or quantisation path, none of its own dataset "
+                       "hub, tuner_type full never exercised, and no inference adapter here consumes a PEFT adapter "
+                       "directory yet, so the candidate this produces cannot be fed to one. The six steps above are "
+                       "now the adapter's as well as the library's, but they are still six steps.")
+    )
+
+
+from multivac_rsi.training_runtime import TrainerRegistration  # noqa: E402
+
+registration = TrainerRegistration(factory=create, catalog_entry_fn=catalog_entry)

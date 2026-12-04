@@ -26,7 +26,7 @@ from multivac_rsi.runner.engines import (
 )
 from multivac_rsi.runner.harness import HarnessMessage, HarnessTurnResult
 from multivac_rsi.runner.own_loop import MAX_TOKENS_NUDGE_PROMPT, run_owned_session
-from multivac_rsi.trainers.trl import TrlSftAdapter
+from multivac_rsi_trainers_builtin.trl import TrlSftAdapter
 from multivac_rsi.training import LENGTH_FILTER_SOURCE, TrainingInputError
 
 
@@ -142,6 +142,10 @@ def _run_vlm_filter(tmp_path: Path, rows: list[dict], *, max_length: int,
     }
     if assistant_only_loss:
         spec["assistant_only_loss"] = True
+        spec["chat_template_resolvers"] = [
+            "trl.trainer.sft_trainer:get_training_chat_template",
+            "trl:get_training_chat_template",
+        ]
     completed = subprocess.run(
         [sys.executable, "-c", LENGTH_FILTER_SOURCE, json.dumps(spec), str(dataset),
          str(filtered), str(note), str(tmp_path / "model")],

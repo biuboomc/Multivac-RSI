@@ -1,13 +1,13 @@
-"""Applied in every interpreter a TRL training runs in, the launcher's children included.
+"""Applied in every interpreter a distributed training runs in, the launcher's children included.
 
-``trl sft`` does not train in the process that calls it. Measured by reading
-TRL 1.17.1's own source in the training image (2026-11-19):
-``trl.cli.main`` dispatches to ``TrainingCommand.run``, which calls
+Some training CLIs do not train in the process that calls them. Measured in
+the training image (2026-11-19):
+the CLI entry point dispatches to ``TrainingCommand.run``, which calls
 ``cli.accelerate_launcher.launch_training_script`` -> ``accelerate``'s
 ``launch_command`` -> ``simple_launcher``, and that is
 ``subprocess.Popen(cmd, env=current_env)``. The training script is a **separate
 interpreter**, so a compatibility shim applied by the program that calls
-``trl.cli.main`` never reaches the process that runs the backward pass.
+the launcher process never reaches the process that runs the backward pass.
 
 ``sitecustomize`` is imported by ``site`` at the start of every interpreter, and
 ``PYTHONPATH`` reaches the child because ``simple_launcher`` copies the
@@ -19,11 +19,11 @@ Two things it is careful about.
 * **It does not import torch unless the process is going to use it.** This
   module runs in *every* interpreter started inside the unit, including the
   training bootstrap's one-line dependency-version probe, and importing torch
-  costs about nine seconds. The TRL program sets ``RSI_TRL_FLA_SHIM`` before it
+  costs about nine seconds. The launcher program sets ``RSI_TRL_FLA_SHIM`` before it
   hands over, and ``accelerate`` passes the environment on, so the shim applies
   in the program and its training children and nowhere else.
 
-* **It does not take ``sitecustomize`` away from the image.** The TRL+PEFT
+* **It does not take ``sitecustomize`` away from the image.** The training
   image carries its own (``/usr/lib/python3.12/sitecustomize.py``, observed in
   the same probe), and a module of this name on ``PYTHONPATH`` shadows it. So
   the one it shadowed is found and executed first, whatever this process is
@@ -45,7 +45,7 @@ fixed, or a torch that defines ``torch.cpu.device`` again.
 import os
 import sys
 
-#: Set by the TRL program before it hands over to the CLI, and inherited by the
+#: Set by the launcher program before it hands over to the CLI, and inherited by the
 #: training process ``accelerate`` starts. Its absence means this interpreter is
 #: not a training one and has no reason to pay for importing torch.
 TRIGGER = "RSI_TRL_FLA_SHIM"

@@ -151,7 +151,7 @@ class TrainService:
     #: Agent's data that is fetched before anything downstream can fail, while
     #: the only path that carried it was the returned ``TrainResult``: an
     #: adapter validates that result and may raise *after* the service returned
-    #: (llamafactory.validate_result over a checkpoint that is not there), and
+    #: (adapter.validate_result over a checkpoint that is not there), and
     #: the count went with the discarded result. A failed job whose dataset was
     #: largely dropped is the case the count explains best.
     _last_data_filter=None

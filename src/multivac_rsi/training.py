@@ -85,8 +85,8 @@ class TrainingPlan:
     #:
     #: **Declaring it is the adapter's duty, not the platform's.** The platform
     #: cannot derive it: the recipe key that states a sequence length is part
-    #: of each library's own vocabulary -- ``max_length`` in TRL,
-    #: ``cutoff_len`` in llamafactory, and so on -- and a platform that guessed
+    #: of each library's own vocabulary -- ``max_length`` in one library,
+    #: ``cutoff_len`` in another, and so on -- and a platform that guessed
     #: at which key meant it would either miss one or refuse a recipe for
     #: naming a field it knows nothing about. So an adapter whose recipe
     #: vocabulary states a sequence length is the thing that must declare this,
@@ -166,6 +166,8 @@ class TrainingPlan:
                 raise ValueError('training length_filter text_field must be a column name')
             if 'assistant_only_loss' in spec and type(spec['assistant_only_loss']) is not bool:
                 raise ValueError('training length_filter assistant_only_loss must be a boolean')
+            if 'chat_template_resolvers' in spec:
+                _validate_chat_template_resolvers(spec['chat_template_resolvers'])
             object.__setattr__(self,'length_filter',freeze_json(spec))
         object.__setattr__(self,'executor_sha256',hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest())
         json.dumps(self.to_dict(),allow_nan=False)
@@ -507,7 +509,7 @@ def evaluation_training_bound(evaluation, *, plugin=None, package_root=None):
     return out
 
 
-def check_training_sequence_length(recipe,*,bound,where=''):
+def check_training_sequence_length(recipe,*,bound,where='',adapter=None):
     """``max_length`` has to hold one whole sample: prompt headroom + output cap.
 
     A lower bound, not a target. The Agent may raise its own sequence length and
@@ -525,7 +527,11 @@ def check_training_sequence_length(recipe,*,bound,where=''):
         raise TrainingInputError('the training sequence bound has to carry a positive floor; '
                                  'evaluation_training_bound builds it')
     floor=bound['floor']
-    value=recipe.get('max_length') if isinstance(recipe,Mapping) else None
+    hook=getattr(adapter,'sequence_length_from_recipe',None) if adapter is not None else None
+    if callable(hook):
+        value=hook(recipe)
+    else:
+        value=recipe.get('max_length') if isinstance(recipe,Mapping) else None
     if type(value) is not int or value<=0:
         raise TrainingInputError(
             (where+': ' if where else '')+'max_length has to be a positive integer to be compared '
@@ -546,13 +552,16 @@ def prepare_training_request(adapter,*,policy,changes,model,data,artifacts,seque
     """Compile Agent changes against startup authority, not a replacement recipe."""
     if not isinstance(policy,TrainingRecipePolicy):raise TypeError('training requires a typed recipe policy')
     recipe=policy.apply(changes)
-    if sequence_bound is not None and 'max_length' in recipe:
-        # The same function the launch check calls. This path is the one an
-        # Agent's own change takes -- mutable_fields is applied here, at
-        # submission time, and never passes through the launch check -- so
-        # without this the bound held only for the value the run started with.
-        check_training_sequence_length(recipe,bound=sequence_bound,
-                                       where='the requested recipe')
+    if sequence_bound is not None:
+        hook=getattr(adapter,'sequence_length_from_recipe',None)
+        has_length=(hook(recipe) is not None) if callable(hook) else ('max_length' in recipe)
+        if has_length:
+            # The same function the launch check calls. This path is the one an
+            # Agent's own change takes -- mutable_fields is applied here, at
+            # submission time, and never passes through the launch check -- so
+            # without this the bound held only for the value the run started with.
+            check_training_sequence_length(recipe,bound=sequence_bound,
+                                           where='the requested recipe',adapter=adapter)
     plan=adapter.prepare(model=model,data=data,recipe=recipe,artifacts=artifacts)
     if not isinstance(plan,TrainingPlan):raise TypeError('training adapter must return a typed plan')
     capabilities=adapter.capabilities()
@@ -569,7 +578,16 @@ _FILTERED_DIR='/job/training/filtered'
 _FILTER_NOTE='/job/training/length_filter.json'
 #: ``TrainingPlan.length_filter``'s accepted keys.
 _FILTER_REQUIRED=frozenset({'dataset_input','tokenizer_input','max_length'})
-_FILTER_FIELDS=_FILTER_REQUIRED|{'text_field','max_dropped_fraction','assistant_only_loss'}
+_FILTER_FIELDS=_FILTER_REQUIRED|{'text_field','max_dropped_fraction','assistant_only_loss','chat_template_resolvers'}
+_CHAT_TEMPLATE_RESOLVER_RE=re.compile(r'^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$')
+
+def _validate_chat_template_resolvers(resolvers):
+    if not isinstance(resolvers,(list,tuple)):
+        raise ValueError('training length_filter chat_template_resolvers must be a sequence of module:attribute strings')
+    for item in resolvers:
+        if not isinstance(item,str) or _CHAT_TEMPLATE_RESOLVER_RE.fullmatch(item) is None:
+            raise ValueError('training length_filter chat_template_resolvers entries must match module:attribute')
+    return tuple(resolvers)
 
 #: The sequence-length filter, as a program rather than as more of the
 #: bootstrap: it has to import transformers, load a tokenizer and sometimes an
@@ -612,6 +630,7 @@ a plain-text row under the column dataset_text_field names.
 """
 import copy
 import hashlib
+import importlib
 import io
 import json
 import pathlib
@@ -620,6 +639,18 @@ import sys
 from pathlib import Path
 
 SUFFIXES = (".jsonl", ".json")
+_CHAT_TEMPLATE_RESOLVER_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"
+)
+
+
+def validate_chat_template_resolvers(resolvers):
+    if not isinstance(resolvers, (list, tuple)):
+        fail("chat_template_resolvers must be a sequence of module:attribute strings")
+    for item in resolvers:
+        if not isinstance(item, str) or _CHAT_TEMPLATE_RESOLVER_RE.fullmatch(item) is None:
+            fail("chat_template_resolvers entry must match module:attribute")
+    return tuple(resolvers)
 
 
 #: Exit 3 is "the data does not fit the configured length" -- the one refusal
@@ -823,7 +854,8 @@ def carries_image(messages, row_top_images=None):
 class Measure:
     """The token count the trainer will see, by the row's own shape."""
 
-    def __init__(self, path, *, assistant_only_loss=False):
+    def __init__(self, path, *, assistant_only_loss=False, chat_template_resolvers=()):
+        self.chat_template_resolvers = validate_chat_template_resolvers(chat_template_resolvers)
         try:
             from transformers import AutoProcessor, AutoTokenizer
         except Exception as error:
@@ -954,17 +986,17 @@ class Measure:
             if isinstance(tpl, str) and re.search(r"\\{%-?\\s*generation\\b", tpl):
                 self._training_templates[key] = tpl
                 return tpl
-        getter = None
-        try:
-            from trl.trainer.sft_trainer import get_training_chat_template
-            getter = get_training_chat_template
-        except Exception:
+        for resolver_spec in self.chat_template_resolvers:
+            if not isinstance(resolver_spec, str) or _CHAT_TEMPLATE_RESOLVER_RE.fullmatch(resolver_spec) is None:
+                fail("chat_template_resolvers entry must match module:attribute")
+            mod_name, _, attr_name = resolver_spec.partition(":")
             try:
-                from trl import get_training_chat_template
-                getter = get_training_chat_template
+                mod = importlib.import_module(mod_name)
+                getter = getattr(mod, attr_name)
             except Exception:
-                getter = None
-        if getter is not None:
+                continue
+            if not callable(getter):
+                continue
             for obj in (target, getattr(target, "tokenizer", None)):
                 if obj is None:
                     continue
@@ -976,7 +1008,7 @@ class Measure:
                     self._training_templates[key] = tpl
                     return tpl
         fail("assistant_only_loss=True requires a chat_template with {% generation %} markers "
-             "or trl.trainer.sft_trainer.get_training_chat_template(), neither of which is available")
+             "or a configured chat_template_resolver, neither of which succeeded")
 
     def conversation(self, messages, *, row_top_images=None, dataset_root=None):
         if carries_image(messages, row_top_images=row_top_images):
@@ -1212,7 +1244,7 @@ def main():
         fail("max_dropped_fraction is a fraction between 0 and 1")
 
     # ``iterdir``, not ``rglob``: this is the set of files the adapter checked
-    # before the lease (``multivac_rsi.trainers.trl._data_files``) and the set
+    # before the lease (the adapter's directory data check) and the set
     # ``datasets.load_dataset`` reads from a directory. Walking into
     # subdirectories would measure files the trainer never sees and, worse,
     # write a flat copy of a nested tree.
@@ -1221,7 +1253,14 @@ def main():
     if not files:
         fail("the dataset directory holds no " + " or ".join(SUFFIXES) + " file")
 
-    measure = Measure(tokenizer_path, assistant_only_loss=bool(spec.get("assistant_only_loss")))
+    resolvers = spec.get("chat_template_resolvers", ())
+    if "chat_template_resolvers" in spec:
+        validate_chat_template_resolvers(resolvers)
+    measure = Measure(
+        tokenizer_path,
+        assistant_only_loss=bool(spec.get("assistant_only_loss")),
+        chat_template_resolvers=resolvers,
+    )
     per_file, dropped, longest, total = {}, [], 0, 0
     for path in files:
         keeping = []
@@ -1408,7 +1447,7 @@ def expand(value):
 # and a platform directory has to go in front of whatever the configuration put
 # there. Every other value is bound whole or not at all, because everywhere
 # else the text is not ours: a recipe's prompt template may hold {output} as a
-# brace field rather than a path -- an llamafactory template joins
+# brace field rather than a path -- a framework template may join
 # instruction, input and output as brace fields -- and an env value may carry
 # one for the same reason. Substituting inside those rewrote text that used to
 # come through untouched, which is the defect this function was written to fix

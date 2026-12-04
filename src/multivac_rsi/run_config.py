@@ -1952,7 +1952,7 @@ class RunConfig:
     #: Why a run has no bound to check. Both are legitimate and they are not
     #: the same thing, so neither is reported as a bare ``{}``.
     UNREADABLE_LENGTH = ("no training recipe whose sequence length the platform reads"
-                         " -- every adapter that declares a length filter, currently trl")
+                         " -- every adapter that declares a length filter")
     UNRESOLVED_EVALUATION = ("the evaluation declaration is not resolved here, so whether this run"
                              " declares the bound cannot be read; the controller path checks it"
                              " against the setup it builds")
@@ -1978,8 +1978,8 @@ class RunConfig:
 
         None when this run trains through no adapter whose sequence length the
         platform can read -- which is every adapter that declares a length
-        filter, currently trl. For the others the length lives under a key in
-        that library's own vocabulary (llamafactory's ``cutoff_len``), which
+        filter. For the others the length lives under a key in
+        that library's own vocabulary (e.g. ``cutoff_len``), which
         ``docs/DELIVERY_STATE.md`` records as the adapter's obligation rather
         than something the platform guesses at. Stated scope, not a skip.
 
@@ -2006,7 +2006,7 @@ class RunConfig:
         """Every permitted training recipe whose sequence length is readable here.
 
         ``problems`` collects ``{where: why}`` for a recipe the adapter refuses
-        outright -- a trl recipe naming ``max_length`` but no
+        outright -- a recipe naming ``max_length`` but no
         ``max_dropped_fraction``, say. Those used to be swallowed and left out
         of the result, so the launch report carried nothing about that
         configuration and the run went on to lease; the refusal arrived at the

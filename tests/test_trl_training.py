@@ -621,7 +621,7 @@ def test_a_recipe_field_that_changes_what_a_sample_measures_is_refused(prepared)
     truncated from the end, which is where the answer being learned sits. Both
     weights configurations target Qwen3.
     """
-    from multivac_rsi.trainers.trl import _REFUSED, _REFUSED_WHY
+    from multivac_rsi_trainers_builtin.trl import _REFUSED, _REFUSED_WHY
 
     host, adapter, refs, _ = prepared
     values = {"chat_template_path": "/tmp/template.jinja",
@@ -653,7 +653,7 @@ def test_the_refusal_says_which_fields_and_why(prepared):
 
 def test_the_refused_set_is_what_capabilities_publishes(prepared):
     """An author reads this list off capabilities, not off the adapter's source."""
-    from multivac_rsi.trainers.trl import _REFUSED
+    from multivac_rsi_trainers_builtin.trl import _REFUSED
 
     _host, adapter, _refs, _ = prepared
     published = adapter.capabilities().input_contract["refused_recipe_fields"]
@@ -670,7 +670,7 @@ def test_no_committed_configuration_sets_one_of_them():
     """
     from pathlib import Path
 
-    from multivac_rsi.trainers.trl import _REFUSED
+    from multivac_rsi_trainers_builtin.trl import _REFUSED
 
     import json
 
