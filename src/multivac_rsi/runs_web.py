@@ -21,6 +21,7 @@ them, so a page left open in a browser cannot delete a site's evidence.
 
 from __future__ import annotations
 
+import copy
 import hmac
 import ipaddress
 import json
@@ -130,6 +131,23 @@ def describe(facts, live: set, *, running: bool | None = None) -> dict:
 
 
 
+def _volume_report(store: Path) -> dict:
+    """Disk usage for ``store``, read with one ``statvfs`` and no directory walks."""
+    store = Path(store)
+    volume: dict = {"unreadable": ""}
+    try:
+        usage = shutil.disk_usage(store)
+    except OSError as problem:
+        # A shared network volume can refuse a statvfs outright. Saying so is
+        # not the same as reporting a volume with no free space on it.
+        volume["unreadable"] = type(problem).__name__
+    else:
+        volume.update(total_bytes=usage.total, used_bytes=usage.used, free_bytes=usage.free,
+                      total_human=human(usage.total), used_human=human(usage.used),
+                      free_human=human(usage.free))
+    return volume
+
+
 def storage_report(runs_root: Path, store: Path) -> dict:
     """What the volume holds, read without walking it.
 
@@ -148,17 +166,7 @@ def storage_report(runs_root: Path, store: Path) -> dict:
     then frees space.
     """
     runs_root, store = Path(runs_root), Path(store)
-    volume: dict = {"unreadable": ""}
-    try:
-        usage = shutil.disk_usage(store)
-    except OSError as problem:
-        # A shared network volume can refuse a statvfs outright. Saying so is
-        # not the same as reporting a volume with no free space on it.
-        volume["unreadable"] = type(problem).__name__
-    else:
-        volume.update(total_bytes=usage.total, used_bytes=usage.used, free_bytes=usage.free,
-                      total_human=human(usage.total), used_human=human(usage.used),
-                      free_human=human(usage.free))
+    volume = _volume_report(store)
 
     def count(path: Path) -> int:
         try:
@@ -259,6 +267,53 @@ def journal(path: Path, *, start: int = 0, limit: int = JOURNAL_ROWS, event: str
     }
 
 
+class _SingleFlight:
+    """Coalesce concurrent in-flight calls on the same key with zero post-completion TTL."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._inflight: dict = {}
+
+    def run(self, key, compute):
+        with self._lock:
+            slot = self._inflight.get(key)
+            if slot is None:
+                slot = {"event": threading.Event(), "result": None, "error": None, "waiters": 0}
+                self._inflight[key] = slot
+                leader = True
+            else:
+                slot["waiters"] += 1
+                leader = False
+        if not leader:
+            slot["event"].wait()
+            if slot["error"] is not None:
+                raise slot["error"]
+            return copy.deepcopy(slot["result"])
+        failed = False
+        result = None
+        try:
+            result = compute()
+        except BaseException as exc:
+            failed = True
+            slot["error"] = exc
+            raise
+        finally:
+            try:
+                with self._lock:
+                    if self._inflight.get(key) is slot:
+                        del self._inflight[key]
+                    has_waiters = slot["waiters"] > 0
+                if not failed:
+                    slot["result"] = result
+                    leader_out = copy.deepcopy(result) if has_waiters else result
+            except BaseException as exc:
+                slot["error"] = exc
+                raise
+            finally:
+                slot["event"].set()
+        return leader_out
+
+
 class Catalog:
     """The listing the page reads, refreshed on demand and shared by its requests.
 
@@ -311,6 +366,7 @@ class Catalog:
         self.passes = 0
         #: One pass at a time; it reads outside :attr:`lock`.
         self._passing = threading.Lock()
+        self._flight = _SingleFlight()
         self._refresher: threading.Thread | None = None
         self._asked = threading.Event()
         self._halt = threading.Event()
@@ -434,24 +490,35 @@ class Catalog:
         return self._site
 
     def listing(self) -> dict:
-        self.ensure()
-        with self.lock:
-            # What the summary worker has finished since the last pass; reads no file.
-            self.summaries.fill(self.facts)
+        def compute() -> dict:
+            self.ensure()
+            with self.lock:
+                # What the summary worker has finished since the last pass; reads no file.
+                self.summaries.fill(self.facts)
+                facts = list(self.facts)
+                live = set(self.live)
+                running = set(self.running)
+                show_sizes = self.show_sizes
+                scan_note = self.scan_note if show_sizes else ""
+                scan_progress = self.scan.progress() if self.scan else ""
+                scan_store = self.scan.summary() if self.scan else {}
             return {
-                "runs": [describe(item, self.live, running=item.path in self.running) for item in self.facts],
+                "runs": [describe(item, live, running=item.path in running) for item in facts],
                 "zone": ZONE,
                 "roots": {"runs": str(self.runs_root), "store": str(self.store)},
-                "sizes": {"on": self.show_sizes,
+                "sizes": {"on": show_sizes,
                           # Why no scan is running when one was asked for: another console holds
                           # the volume's scan, or the last one finished less than 10 minutes ago.
-                          "note": self.scan_note if self.show_sizes else "",
-                          "progress": self.scan.progress() if self.scan else "",
-                          "store": self.scan.summary() if self.scan else {}},
+                          "note": scan_note,
+                          "progress": scan_progress,
+                          "store": scan_store},
                 "quiet_s": self.quiet_s,
                 "can_launch": self.can_launch,
                 "can_release": self.can_release,
             }
+
+        flight = getattr(self, "_flight", None)
+        return flight.run("listing", compute) if flight is not None else compute()
 
     def find(self, name: str):
         """The run a request named, or ``None``; the name never builds a path by itself."""
@@ -1366,21 +1433,25 @@ def overview(catalog) -> dict:
     Only the runs a controller is working on now get a card, so the work done here is bounded by what is
     running, not by how many runs the root holds.
     """
-    catalog.ensure()
-    with catalog.lock:
-        found = list(catalog.facts)
-        live = set(catalog.running)
-        catalog.summaries.fill(found)
-    running = [item for item in found if item.path in live]
-    waiting = _desk_rows(found)
-    feeds = catalog.activity()
-    return {
-        "counts": {"running": len(running), "waiting": len(waiting), "runs": len(found),
-                   "tasks": len({item.task for item in found})},
-        "volume": storage_report(catalog.runs_root, catalog.store)["volume"],
-        "running": [card(item, feeds) for item in running],
-        "waiting": waiting,
-    }
+    def compute() -> dict:
+        catalog.ensure()
+        with catalog.lock:
+            found = list(catalog.facts)
+            live = set(catalog.running)
+            catalog.summaries.fill(found)
+        running = [item for item in found if item.path in live]
+        waiting = _desk_rows(found)
+        feeds = catalog.activity()
+        return {
+            "counts": {"running": len(running), "waiting": len(waiting), "runs": len(found),
+                       "tasks": len({item.task for item in found})},
+            "volume": _volume_report(catalog.store),
+            "running": [card(item, feeds) for item in running],
+            "waiting": waiting,
+        }
+
+    flight = getattr(catalog, "_flight", None)
+    return flight.run("overview", compute) if flight is not None else compute()
 
 
 def _desk_rows(found) -> list:
