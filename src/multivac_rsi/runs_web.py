@@ -883,86 +883,96 @@ def _handler(service: Service):
                 if facts is None:
                     self._json(404, {"error": "no such run"})
                     return
-                control = {"recorded": False, "alive": False}
-                inputs = None
-                try:
-                    _site_path, site = self.catalog.site()
-                    from multivac_rsi.run_control import controller, launch_inputs
-                    control, inputs = controller(site, name), launch_inputs(site, name)
-                except Exception:  # noqa: BLE001 - a console without a site still lists runs
-                    pass
-                # The detail draws the chart anyway, so its summary is read
-                # here rather than waited for: the header and the list then
-                # agree from the first time the panel opens.
-                from multivac_rsi.run_facts import attempt_summary
-                facts.attempts = attempt_summary(facts.path)
-                self._json(200, {
-                    "zone": ZONE,
-                    "facts": describe(facts, self.catalog.live, running=facts.path in self.catalog.running),
-                    # A layered run's work is in its children, and the ids here
-                    # are what /api/journal/<run>?child=<id> takes.
-                    "children": _child_rows(facts.path),
-                    "counts": counts(facts.path), "budget": budget(facts.path),
-                    "token_limit": token_limit(facts.path),
-                    "chart": shown_chart(chart(facts.path)),
-                    "controller": control,
-                    # Only the inputs, never the bound configuration: that one
-                    # carries the site's paths and endpoints.
-                    "launch_inputs": None if inputs is None else {
-                        "example": inputs.get("example"), "patches": inputs.get("patches") or [],
-                        "parent_run": inputs.get("parent_run"), "from_node": inputs.get("from_node"),
-                        "commit": inputs.get("commit")},
-                    "can_launch": service.allow_launch,
-                    # A point this run can be started again from, and a thing
-                    # that can be kept when the run is released. Both of those
-                    # are now reachable from the page, so what they are has to be.
-                    "nodes": recorded_nodes(facts.path),
-                    "rounds": [dict(item) for item in facts.rounds],
-                    "activations": [dict(item) for item in facts.activations],
-                    # The narrative, not the tail: of one layered run's 712
-                    # rows 619 were layer.await, and a 60-row tail of it held
-                    # 55 of those and neither row carrying a layer decision.
-                    # highlights() runs here so the page does not hold a second
-                    # opinion about what a row is about.
-                    "trajectory": [{
-                        "ts": entry.get("ts"), "event": entry.get("event"),
-                        # Formatted by the one formatter both consoles use, in
-                        # ZONE and with its date: a bare HH:MM:SS read
-                        # "12:27:44" after "23:03:29" with nothing to say a
-                        # day had passed.
-                        "when": clock(entry.get("ts"), "%m-%d %H:%M:%S"),
-                        "quiet": bool(entry.get("quiet")),
-                        "highlights": [list(pair) for pair in highlights(entry)],
-                    } for entry in narrative(
-                        facts.path / "monitor_trajectory.jsonl", TRAJECTORY_ENTRIES)],
-                    # Where the run is in the three blocks and the three
-                    # connections between them, and every atomic operation it
-                    # has performed. The shape is decided in run_facts so this
-                    # panel and the terminal console's screen read one run the
-                    # same way; the page below only lays it out.
-                    "cycle": cycle(facts.path),
-                    # How the loop and the stack changed: every layer's
-                    # structure versions with their diffs, the stack's edits
-                    # and topology, who drove whom, op definitions with their
-                    # review and script leases, and refused patches. Shaped in
-                    # run_facts.structure, as the cycle is.
-                    "structure": structure(facts.path),
-                    # What was measured, on what, at what scale. A score is
-                    # carried beside its split, its instance count and its kind
-                    # because none of the three is optional for reporting it.
-                    "receipts": receipts(facts.path),
-                    # Whether the final receipts are held out at all
-                    # (run_facts.split_reuse); measuredPanel prints its line.
-                    "split_reuse": split_reuse(facts.path),
-                    # The totals said what a run charged; these say what for.
-                    # A lease *outcome* is only in the ledger.
-                    # control/compute_leases/open lists what a running run
-                    # holds, for a successor controller to release, and says
-                    # nothing about cost.
-                    "spend": spend(facts.path, LEDGER_ENTRIES),
-                    "leases": leases(facts.path),
-                    "can_release": service.allow_release,
-                })
+
+                def compute() -> dict:
+                    control = {"recorded": False, "alive": False}
+                    inputs = None
+                    try:
+                        _site_path, site = self.catalog.site()
+                        from multivac_rsi.run_control import controller, launch_inputs
+                        control, inputs = controller(site, name), launch_inputs(site, name)
+                    except Exception:  # noqa: BLE001 - a console without a site still lists runs
+                        pass
+                    # The detail draws the chart anyway, so its summary is read
+                    # here rather than waited for: the header and the list then
+                    # agree from the first time the panel opens.
+                    from multivac_rsi.run_facts import attempt_summary_from_curve
+                    curve = chart(facts.path)
+                    facts.attempts = attempt_summary_from_curve(curve)
+                    with self.catalog.lock:
+                        live = set(self.catalog.live)
+                        is_running = facts.path in self.catalog.running
+                    return {
+                        "zone": ZONE,
+                        "facts": describe(facts, live, running=is_running),
+                        # A layered run's work is in its children, and the ids here
+                        # are what /api/journal/<run>?child=<id> takes.
+                        "children": _child_rows(facts.path),
+                        "counts": counts(facts.path), "budget": budget(facts.path),
+                        "token_limit": token_limit(facts.path),
+                        "chart": shown_chart(curve),
+                        "controller": control,
+                        # Only the inputs, never the bound configuration: that one
+                        # carries the site's paths and endpoints.
+                        "launch_inputs": None if inputs is None else {
+                            "example": inputs.get("example"), "patches": inputs.get("patches") or [],
+                            "parent_run": inputs.get("parent_run"), "from_node": inputs.get("from_node"),
+                            "commit": inputs.get("commit")},
+                        "can_launch": service.allow_launch,
+                        # A point this run can be started again from, and a thing
+                        # that can be kept when the run is released. Both of those
+                        # are now reachable from the page, so what they are has to be.
+                        "nodes": recorded_nodes(facts.path),
+                        "rounds": [dict(item) for item in facts.rounds],
+                        "activations": [dict(item) for item in facts.activations],
+                        # The narrative, not the tail: of one layered run's 712
+                        # rows 619 were layer.await, and a 60-row tail of it held
+                        # 55 of those and neither row carrying a layer decision.
+                        # highlights() runs here so the page does not hold a second
+                        # opinion about what a row is about.
+                        "trajectory": [{
+                            "ts": entry.get("ts"), "event": entry.get("event"),
+                            # Formatted by the one formatter both consoles use, in
+                            # ZONE and with its date: a bare HH:MM:SS read
+                            # "12:27:44" after "23:03:29" with nothing to say a
+                            # day had passed.
+                            "when": clock(entry.get("ts"), "%m-%d %H:%M:%S"),
+                            "quiet": bool(entry.get("quiet")),
+                            "highlights": [list(pair) for pair in highlights(entry)],
+                        } for entry in narrative(
+                            facts.path / "monitor_trajectory.jsonl", TRAJECTORY_ENTRIES)],
+                        # Where the run is in the three blocks and the three
+                        # connections between them, and every atomic operation it
+                        # has performed. The shape is decided in run_facts so this
+                        # panel and the terminal console's screen read one run the
+                        # same way; the page below only lays it out.
+                        "cycle": cycle(facts.path),
+                        # How the loop and the stack changed: every layer's
+                        # structure versions with their diffs, the stack's edits
+                        # and topology, who drove whom, op definitions with their
+                        # review and script leases, and refused patches. Shaped in
+                        # run_facts.structure, as the cycle is.
+                        "structure": structure(facts.path),
+                        # What was measured, on what, at what scale. A score is
+                        # carried beside its split, its instance count and its kind
+                        # because none of the three is optional for reporting it.
+                        "receipts": receipts(facts.path),
+                        # Whether the final receipts are held out at all
+                        # (run_facts.split_reuse); measuredPanel prints its line.
+                        "split_reuse": split_reuse(facts.path),
+                        # The totals said what a run charged; these say what for.
+                        # A lease *outcome* is only in the ledger.
+                        # control/compute_leases/open lists what a running run
+                        # holds, for a successor controller to release, and says
+                        # nothing about cost.
+                        "spend": spend(facts.path, LEDGER_ENTRIES),
+                        "leases": leases(facts.path),
+                        "can_release": service.allow_release,
+                    }
+
+                flight = getattr(self.catalog, "_flight", None)
+                payload = flight.run(("run_detail", name), compute) if flight is not None else compute()
+                self._json(200, payload)
                 return
             self._json(404, {"error": "not found"})
 

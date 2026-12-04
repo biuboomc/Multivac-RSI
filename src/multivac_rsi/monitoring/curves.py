@@ -19,7 +19,11 @@ import re
 # Weight tasks submit through train.evaluate, solver tasks through eval.submit_attempt.
 SUBMIT_OPS = {"train.evaluate", "eval.submit", "eval.submit_attempt"}
 # Large folders that never hold a run of the stack.
-SKIP = {"workspace", "agent_stage", "heval", "harness", "transfer_temp", "artifacts", "control"}
+SKIP = {
+    "workspace", "agent_stage", "heval", "harness", "transfer_temp", "artifacts", "control",
+    "scratch", "agent_process", "evaluator_host", "loop", "final_evaluation", "probe_evaluation",
+    "snapshots", ".rsi", ".git", "__pycache__",
+}
 COLUMNS = ("index", "attempt_id", "kind", "submitted_at", "completed_at", "hours", "score", "selected",
            "base_tokens", "stack_tokens", "stack_gpu_s")
 _ATTEMPT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -43,15 +47,35 @@ def _dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _jsonl(path: Path):
+def _has_charged(raw: bytes) -> bool:
+    if b"\\u" in raw:
+        return True
+    if b"charged" not in raw:
+        return False
+    if raw.count(b"charged") == 1 and (b'"charged": false' in raw or b'"charged":false' in raw):
+        return False
+    return True
+
+
+def _has_trajectory_event(raw: bytes) -> bool:
+    return b"submit" in raw or b"reference_completed" in raw or b"\\u" in raw
+
+
+def _has_submit_op(raw: bytes) -> bool:
+    return b"train.evaluate" in raw or b"eval.submit" in raw or b"\\u" in raw
+
+
+def _jsonl(path: Path, *, byte_filter=None):
     # Run records are never links; a linked one could point outside the run.
     if path.is_symlink():
         return
     try:
-        with open(path, encoding="utf-8") as stream:
-            for line in stream:
+        with open(path, "rb") as stream:
+            for raw in stream:
+                if byte_filter is not None and not byte_filter(raw):
+                    continue
                 try:
-                    record = json.loads(line)
+                    record = json.loads(raw.decode("utf-8", "replace"))
                 except ValueError:
                     continue
                 if isinstance(record, dict):
@@ -73,14 +97,17 @@ def runs_under(root: Path) -> list[Path]:
     for folder, dirs, files in os.walk(root, onerror=lambda error: None):
         if "ledger.jsonl" in files:
             found.append(Path(folder))
-        dirs[:] = [name for name in dirs if name not in SKIP]
+            # Inside a run directory, nested child runs live only under children/.
+            dirs[:] = [name for name in dirs if name == "children"]
+        else:
+            dirs[:] = [name for name in dirs if name not in SKIP and not name.startswith("rsi-")]
     return found
 
 
 def _usage(run: Path):
     """Times of a run's charged ledger entries with cumulative tokens and GPU seconds."""
     rows = sorted((_ts(e["ts"]), int(e.get("tokens") or 0), float(e.get("gpu_s") or 0))
-                  for e in _jsonl(run / "ledger.jsonl") if e.get("charged") and "ts" in e)
+                  for e in _jsonl(run / "ledger.jsonl", byte_filter=_has_charged) if e.get("charged") and "ts" in e)
     times, tokens, gpu, total_tokens, total_gpu = [], [], [], 0, 0.0
     for moment, used, gpu_s in rows:
         total_tokens += used
@@ -103,7 +130,7 @@ def _stack_tokens(usage: dict, moment: float) -> int:
 
 def _bases(runs: list[Path]) -> list[Path]:
     return [run for run in runs if any(e.get("event") in {"submit", "reference_completed"}
-                                       for e in _jsonl(run / "monitor_trajectory.jsonl"))]
+                                       for e in _jsonl(run / "monitor_trajectory.jsonl", byte_filter=_has_trajectory_event))]
 
 
 def _primary(base: Path, state: dict) -> tuple[str | None, str | None]:
@@ -130,11 +157,11 @@ def _compared_reference(base: Path) -> str | None:
 
 def _rows(runs: list[Path], base: Path, usage: dict, state: dict, primary: str | None) -> list[dict]:
     start = min((u[0][0] for u in usage.values() if u[0]), default=None)
-    submitted = {e["attempt_id"]: _ts(e["ts"]) for e in _jsonl(base / "gate_audit.jsonl")
+    submitted = {e["attempt_id"]: _ts(e["ts"]) for e in _jsonl(base / "gate_audit.jsonl", byte_filter=_has_submit_op)
                  if e.get("op") in SUBMIT_OPS and e.get("ok") and e.get("attempt_id")}
     compared = _compared_reference(base)
     points, seen = [], set()
-    for event in _jsonl(base / "monitor_trajectory.jsonl"):
+    for event in _jsonl(base / "monitor_trajectory.jsonl", byte_filter=_has_trajectory_event):
         aid = event.get("attempt_id")
         if aid in seen or not event.get("ok"):
             continue
@@ -233,7 +260,7 @@ def step_chart(root: Path, *, metrics: dict | None = None) -> dict:
 
     # Submitted but not scored: still in evaluation, or the evaluation ended without a score.
     pending, scored = [], {p["attempt_id"] for p in points}
-    for event in _jsonl(base / "gate_audit.jsonl"):
+    for event in _jsonl(base / "gate_audit.jsonl", byte_filter=_has_submit_op):
         aid = event.get("attempt_id")
         if (event.get("op") not in SUBMIT_OPS or not event.get("ok") or "ts" not in event or not isinstance(aid, str)
                 or not _ATTEMPT_ID.fullmatch(aid) or aid in scored):

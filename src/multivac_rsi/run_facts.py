@@ -822,18 +822,8 @@ def summary_steps(curve: dict, limit: int = SUMMARY_STEPS) -> list:
     return [corners[index] for index in picked]
 
 
-def attempt_summary(run: Path) -> dict:
-    """The list's score columns, read from the same step chart the detail draws.
-
-    The list took the larger of the history's round scores, which is the worse
-    one for a minimised metric, and for a layered run it counted the rounds the
-    layer recorded rather than the attempts the base made -- "2 scored, best
-    0.8516" beside a detail page with 4 attempts and a best of 0.8594. Both now
-    come from :func:`chart`: the same attempts, the declared direction, and
-    therefore the same best. A run whose direction is not declared has no
-    best, rather than one picked by guessing which way is better.
-    """
-    curve = chart(Path(run))
+def attempt_summary_from_curve(curve: dict) -> dict:
+    """Compute the attempt summary dict from an already-computed :func:`chart` dict."""
     points = [point for point in (curve.get("points") or ())
               if point.get("kind") != "reference" and _number(point.get("score")) is not None]
     direction = curve.get("direction") if curve.get("direction") in ("maximize", "minimize") else None
@@ -850,6 +840,20 @@ def attempt_summary(run: Path) -> dict:
             "status": curve.get("status") or "unavailable",
             # The best-so-far line, thinned, for the small step chart a list row or a card draws.
             "steps": summary_steps(curve)}
+
+
+def attempt_summary(run: Path) -> dict:
+    """The list's score columns, read from the same step chart the detail draws.
+
+    The list took the larger of the history's round scores, which is the worse
+    one for a minimised metric, and for a layered run it counted the rounds the
+    layer recorded rather than the attempts the base made -- "2 scored, best
+    0.8516" beside a detail page with 4 attempts and a best of 0.8594. Both now
+    come from :func:`chart`: the same attempts, the declared direction, and
+    therefore the same best. A run whose direction is not declared has no
+    best, rather than one picked by guessing which way is better.
+    """
+    return attempt_summary_from_curve(chart(Path(run)))
 
 
 class AttemptSummaries:
@@ -1802,7 +1806,7 @@ def ago(seconds: float) -> str:
 
 
 __all__ = ["AttemptSummaries", "FINISH_REQUEST", "OPERATOR_FINISH", "OPERATOR_STOP",
-           "STOP_REQUEST", "ZONE", "attempt_summary",
+           "STOP_REQUEST", "ZONE", "attempt_summary", "attempt_summary_from_curve",
            "verdict", "ACTIVITY", "CYCLE_LENGTH", "ENVELOPE", "FIELD_CHARS", "FRAMEWORK_STEP", "NOTABLE",
            "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
