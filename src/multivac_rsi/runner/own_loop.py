@@ -669,7 +669,14 @@ def run_owned_session(
                 if decision.state in {"missing", "invalid"}
                 else "Continue research and submit a new candidate or select your final one."
             )
-            if isinstance(notice, str) and notice:
+            if isinstance(notice, Mapping) and notice.get("reset_session"):
+                prep = getattr(harness, "prepare_fresh_session", None)
+                if callable(prep):
+                    prep(session_id)
+                _record_retry(workdir, "layer_session_reset", session_id, turn, 1, None)
+                notice_text = str(notice.get("notice") or "")
+                current = prompt + ("\n\n" + notice_text if notice_text else "")
+            elif isinstance(notice, str) and notice:
                 current = notice + "\n\n[your own continuation]\n" + base_next
             elif decision.state == "continue" and decision.prompt:
                 current = decision.prompt
@@ -787,7 +794,15 @@ def run_owned_session(
                 _record_retry(workdir, "idle_plateau", session_id, turn, int(spent.get("reports") or 0), None)
                 return {"stop": str(notice["stop"]), "turns": turn, "completed_attempts": completed,
                         "idle": notice.get("idle")}
-            if notice:
+            if isinstance(notice, Mapping) and notice.get("reset_session"):
+                prep = getattr(harness, "prepare_fresh_session", None)
+                if callable(prep):
+                    prep(session_id)
+                _record_retry(workdir, "layer_session_reset", session_id, turn, 1, None)
+                empty_wait = None
+                notice_text = str(notice.get("notice") or "")
+                current = prompt + ("\n\n" + notice_text if notice_text else "")
+            elif notice:
                 # What the layers above handed down is new; the next empty turn
                 # starts the ladder again.
                 empty_wait = None
@@ -867,7 +882,14 @@ def run_layer_session(
         if state.get("state") != "activation":
             continue
         activations += 1
-        current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
+        if state.get("reset_session"):
+            prep = getattr(harness, "prepare_fresh_session", None)
+            if callable(prep):
+                prep(session_id)
+            _record_retry(workdir, "layer_session_reset", session_id, turns, 1, None)
+            current = prompt + "\n\n" + state["prompt"]
+        else:
+            current = state["prompt"] if opening is None else opening + "\n\n" + state["prompt"]
         opening = None
         consecutive_refusals = 0
         driver_retried = 0

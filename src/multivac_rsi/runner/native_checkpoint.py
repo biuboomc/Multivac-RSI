@@ -68,16 +68,30 @@ def _session(raw,*,session_id,max_bytes,secrets=()):
     return {'minimum_seq':len(sequences),'cwd':header['cwd']}
 
 
+def _is_valid_epoch_session_id(candidate: object, base_session_id: str) -> bool:
+    if not isinstance(base_session_id, str) or not base_session_id:
+        return False
+    return isinstance(candidate, str) and (
+        candidate == base_session_id
+        or re.fullmatch(re.escape(base_session_id) + r"-r[1-9][0-9]*", candidate) is not None
+    )
+
+
 def export_native_checkpoint(harness,*,session_id,destination,max_bytes,secrets=()):
     if not getattr(harness.capabilities(),'native_checkpoint_export',False):raise TraceEvidenceError('native checkpoint is unsupported by this harness')
-    sources=[source for source in harness.trace_sources(session_id) if source.kind=='native_jsonl' and source.format=='zstd_jsonl']
+    active_fn=getattr(harness,'active_session_id',None)
+    active_sid=active_fn(session_id) if callable(active_fn) else session_id
+    if not _is_valid_epoch_session_id(active_sid,session_id):
+        raise TraceEvidenceError('native checkpoint session identity differs')
+    sources=[source for source in harness.trace_sources(session_id)
+        if source.kind=='native_jsonl' and source.format=='zstd_jsonl' and _relative(source.relative_path).parent.name==active_sid]
     if len(sources)!=1:raise TraceEvidenceError('native checkpoint source is missing or ambiguous')
     source=sources[0];relative=_relative(source.relative_path)
-    if relative.parts[0]!='sessions' or relative.parent.name!=session_id or relative.name!='session.v3.jsonl.zstd':
+    if relative.parts[0]!='sessions' or relative.parent.name!=active_sid or relative.name!='session.v3.jsonl.zstd':
         raise TraceEvidenceError('native checkpoint path identity differs')
     raw=_read_source(source,max_bytes)
-    state=_session(raw,session_id=session_id,max_bytes=max_bytes,secrets=secrets)
-    manifest={'schema_version':SCHEMA,'engine':'dsh','session_id':session_id,'format':'dsh_native_text',
+    state=_session(raw,session_id=active_sid,max_bytes=max_bytes,secrets=secrets)
+    manifest={'schema_version':SCHEMA,'engine':'dsh','session_id':active_sid,'format':'dsh_native_text',
         'session_relative_path':relative.as_posix(),'session_sha256':hashlib.sha256(raw).hexdigest(),
         'bytes':len(raw),**state}
     destination=Path(destination);destination.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -101,17 +115,20 @@ def validate_native_checkpoint(path,*,session_id,max_bytes,secrets=()):
         entry=archive.getmember('manifest.json')
         if entry.size>512*1024:raise TraceEvidenceError('checkpoint manifest exceeds limit')
         manifest=json.load(archive.extractfile(entry))
-        if not isinstance(manifest,dict) or (legacy_identifiers.current(manifest.get('schema_version')),manifest.get('engine'),manifest.get('session_id'),manifest.get('format'))!=(SCHEMA,'dsh',session_id,'dsh_native_text'):
+        if (not isinstance(manifest,dict)
+                or (legacy_identifiers.current(manifest.get('schema_version')),manifest.get('engine'),manifest.get('format'))!=(SCHEMA,'dsh','dsh_native_text')
+                or not _is_valid_epoch_session_id(manifest.get('session_id'),session_id)):
             raise TraceEvidenceError('checkpoint identity differs')
+        manifest_sid=manifest['session_id']
         relative=_relative(manifest['session_relative_path'])
-        if relative.parts[0]!='sessions' or relative.parent.name!=session_id or relative.name!='session.v3.jsonl.zstd':
+        if relative.parts[0]!='sessions' or relative.parent.name!=manifest_sid or relative.name!='session.v3.jsonl.zstd':
             raise TraceEvidenceError('checkpoint path identity differs')
         entry=archive.getmember(relative.as_posix())
         if entry.size>max_bytes:raise TraceEvidenceError('checkpoint member exceeds limit')
         raw=archive.extractfile(entry).read()
         if manifest.get('bytes')!=len(raw) or manifest.get('session_sha256')!=hashlib.sha256(raw).hexdigest():
             raise TraceEvidenceError('checkpoint content digest differs')
-        state=_session(raw,session_id=session_id,max_bytes=max_bytes,secrets=secrets)
+        state=_session(raw,session_id=manifest_sid,max_bytes=max_bytes,secrets=secrets)
         if any(manifest.get(key)!=value for key,value in state.items()):raise TraceEvidenceError('checkpoint native state metadata differs')
     return {'ok':True,**manifest,'archive_sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
 

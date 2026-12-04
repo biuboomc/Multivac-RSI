@@ -387,6 +387,8 @@ class DshHarness(CliHarnessGlue):
     # restores (runner/native_checkpoint.py, runner/dsh_restore.py).
     native_checkpoint_export = True
 
+    _SESSION_EPOCHS_FILE = "multivac_dsh_epochs.json"
+
     def __init__(self):
         super().__init__()
         self._sdk_context = None
@@ -394,6 +396,7 @@ class DshHarness(CliHarnessGlue):
         self._sdk_options = None
         self._native_restore = None
         self._native_restore_patch = None
+        self._session_epochs: dict[str, int] = {}
         from multivac_rsi.runner.dsh_live_events import new_counts
         #: Turns whose events file had to be rewritten at the turn's end, and exceptions the live callback
         #: swallowed (runner.dsh_live_events). Both 0 in a session that went as it should.
@@ -408,6 +411,7 @@ class DshHarness(CliHarnessGlue):
         else:
             self._native_restore = None
         self._native_restore_patch = None
+        self._session_epochs = {}
         super().start(workdir=workdir, config=config)
         assert self._surface is not None
         # DSH scans <dsh_home>/skills; dsh_home is the surface profile.
@@ -443,18 +447,109 @@ class DshHarness(CliHarnessGlue):
             return "deepseek_harness.sdk"
         return super().resolve_binary()
 
+    def _epochs_path(self) -> Path:
+        assert self._surface is not None
+        profile = self._surface.paths.profile
+        if profile.is_symlink():
+            raise ValueError("dsh profile directory must not be a symlink")
+        path = profile / self._SESSION_EPOCHS_FILE
+        if path.is_symlink():
+            raise ValueError("dsh session epochs file must not be a symlink")
+        return path
+
+    def _read_session_epochs(self) -> dict[str, int]:
+        if self._surface is None:
+            return {}
+        return _read_session_epochs_file(self._epochs_path(), label="dsh")
+
+    def _write_session_epochs(self, epochs: Mapping[str, int]) -> None:
+        if self._surface is None:
+            return
+        _write_session_epochs_file(self._epochs_path(), epochs, label="dsh")
+
+    @staticmethod
+    def _session_id_for_epoch(session_id: str | None, epoch: int) -> str | None:
+        if type(epoch) is not int or epoch < 0:
+            raise ValueError("session epoch must be a non-negative integer")
+        if session_id is None:
+            return None if epoch == 0 else f"default-r{epoch}"
+        return session_id if epoch == 0 else f"{session_id}-r{epoch}"
+
+    def _current_epoch(self, session_id: str | None) -> int:
+        key = session_id or "default"
+        memory_epochs = getattr(self, "_session_epochs", None)
+        if not isinstance(memory_epochs, dict):
+            memory_epochs = {}
+            self._session_epochs = memory_epochs
+        epoch = max(memory_epochs.get(key, 0), self._read_session_epochs().get(key, 0))
+        epoch_re = re.compile(re.escape(key) + r"-r([1-9][0-9]*)")
+        restore = getattr(self, "_native_restore", None)
+        if isinstance(restore, Mapping):
+            restored_sid = restore.get("session_id")
+            if isinstance(restored_sid, str):
+                match = epoch_re.fullmatch(restored_sid)
+                if match:
+                    epoch = max(epoch, int(match.group(1)))
+        if self._surface is not None and session_id is not None:
+            sessions_dir = self._surface.paths.profile / "sessions"
+            if sessions_dir.is_dir():
+                all_zstd = sorted(sessions_dir.rglob("session.v3.jsonl.zstd"))
+                for path in all_zstd:
+                    match = epoch_re.fullmatch(path.parent.name)
+                    if match:
+                        epoch = max(epoch, int(match.group(1)))
+        memory_epochs[key] = epoch
+        return epoch
+
+    def _effective_session_id(self, session_id: str | None, *, epoch: int | None = None) -> str | None:
+        target_epoch = self._current_epoch(session_id) if epoch is None else epoch
+        return self._session_id_for_epoch(session_id, target_epoch)
+
+    def active_session_id(self, session_id: str) -> str:
+        return self._effective_session_id(session_id) or session_id
+
+    def prepare_fresh_session(self, session_id: str | None = None) -> None:
+        """Advance and persist the DSH session epoch so the next turn starts a fresh SDK session."""
+        key = session_id or "default"
+        new_epoch = self._current_epoch(session_id) + 1
+        epochs = self._read_session_epochs()
+        memory_epochs = getattr(self, "_session_epochs", None)
+        if isinstance(memory_epochs, dict):
+            for existing_key, existing_epoch in memory_epochs.items():
+                epochs[existing_key] = max(epochs.get(existing_key, 0), existing_epoch)
+        else:
+            self._session_epochs = {}
+        epochs[key] = new_epoch
+        if self._surface is not None:
+            self._write_session_epochs(epochs)
+        self._session_epochs[key] = new_epoch
+        self._native_restore = None
+        self._native_restore_patch = None
+        context = self._sdk_context
+        self._sdk_context = self._sdk = self._sdk_options = None
+        if context is not None:
+            context.__exit__(None, None, None)
+
     def trace_sources(self, session_id: str) -> tuple:
         from multivac_rsi.runner.trace_evidence import TraceSource
         if self._workdir is None or self._surface is None:
             return ()
         sources = []
+        used_labels: set[str] = set()
         event_path = self._workdir / ".rsi/harness_trajectory.jsonl"
         if event_path.is_file():
             sources.append(TraceSource(self._workdir, ".rsi/harness_trajectory.jsonl", "harness_events.jsonl", kind="sdk_events"))
         profile = self._surface.paths.profile
-        for path in sorted((profile / "sessions").rglob("session.v3.jsonl.zstd")):
-            if path.parent.name == session_id:
-                sources.append(TraceSource(profile, path.relative_to(profile).as_posix(), "native/session.jsonl", format="zstd_jsonl"))
+        sessions_dir = profile / "sessions"
+        if sessions_dir.is_dir():
+            all_zstd = sorted(sessions_dir.rglob("session.v3.jsonl.zstd"))
+            for epoch in range(self._current_epoch(session_id) + 1):
+                expected_sid = self._session_id_for_epoch(session_id, epoch)
+                base_label = "native/session.jsonl" if epoch == 0 else f"native/session-r{epoch}.jsonl"
+                for path in all_zstd:
+                    if path.parent.name == expected_sid:
+                        label = _dedup_trace_label(base_label, used_labels)
+                        sources.append(TraceSource(profile, path.relative_to(profile).as_posix(), label, format="zstd_jsonl"))
         return tuple(sources)
 
     def live_trace_sources(self, session_id: str) -> tuple:
@@ -648,16 +743,26 @@ class DshHarness(CliHarnessGlue):
                     prompt=evaluation_tool_guide(runtime_config.get('submission_fields'))+prompt
         except (OSError, ValueError):
             return HarnessTurnResult(messages=(), status='error', error='DSH native Gate tool configuration is invalid or changed')
+        try:
+            effective_session_id = self._effective_session_id(session_id)
+        except ValueError as error:
+            return HarnessTurnResult(messages=(), status="error", error=str(error))
         if self._native_restore is not None:
-            if session_id != self._native_restore.get('session_id'):
-                return HarnessTurnResult(messages=(),status='error',error='native restored session identity differs')
+            from multivac_rsi.runner.native_checkpoint import _is_valid_epoch_session_id
+            restored_sid = self._native_restore.get('session_id')
+            if (
+                not isinstance(session_id, str)
+                or not _is_valid_epoch_session_id(restored_sid, session_id)
+                or effective_session_id != restored_sid
+            ):
+                return HarnessTurnResult(messages=(), status='error', error='native restored session identity differs')
             try:
                 if self._native_restore_patch is None:
                     from multivac_rsi.runner.dsh_restore import native_restore_patch
-                    self._native_restore_patch=native_restore_patch(self._surface.paths.profile,self._workdir,self._native_restore)
-                kwargs['patches']=(*kwargs.get('patches',()),str(self._native_restore_patch))
-            except (OSError,ValueError):
-                return HarnessTurnResult(messages=(),status='error',error='native restoration checkpoint is invalid or changed')
+                    self._native_restore_patch = native_restore_patch(self._surface.paths.profile, self._workdir, self._native_restore)
+                kwargs['patches'] = (*kwargs.get('patches', ()), str(self._native_restore_patch))
+            except (OSError, ValueError):
+                return HarnessTurnResult(messages=(), status='error', error='native restoration checkpoint is invalid or changed')
         from multivac_rsi.runner.turn_deadline import ERROR_KIND as DEADLINE_KIND, ProcessStop, TurnDeadline, raise_at_deadline
         try:
             if self._sdk_context is None:
@@ -675,14 +780,14 @@ class DshHarness(CliHarnessGlue):
             # it (runner.dsh_live_events).
             from multivac_rsi.runner.dsh_live_events import TurnEvents, takes_notifications
             header = json.dumps({"event": "run_turn", "requester": "agent",
-                "session_id": session_id, "engine": "dsh", "model": kwargs.get("model"),
+                "session_id": effective_session_id, "engine": "dsh", "model": kwargs.get("model"),
                 "provider": kwargs.get("provider") or "deepseek-official",
                 "max_tokens": kwargs["max_tokens"], "api_protocol": protocol,
                 "output_limit_parameter": parameter,
                 "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}) + "\n"
             notifies = takes_notifications(self._sdk.run)
             live = TurnEvents(self._workdir / ".rsi" / "harness_trajectory.jsonl", header=header,
-                              session_id=session_id, api_key=api_key, counts=self.harness_events_rewrites,
+                              session_id=effective_session_id, api_key=api_key, counts=self.harness_events_rewrites,
                               live=notifies)
             notify = {"on_notification": live.on_notification} if notifies else {}
             # The SDK turn has no wall bound of its own; it ends at the session
@@ -692,7 +797,7 @@ class DshHarness(CliHarnessGlue):
             stopper = ProcessStop()
             try:
                 with stopper, raise_at_deadline():
-                    result = self._sdk.run(prompt, session_id=session_id, **notify)
+                    result = self._sdk.run(prompt, session_id=effective_session_id, **notify)
             except TurnDeadline as error:
                 live.abandon(at_deadline=True)
                 return HarnessTurnResult(messages=(), status="error", error=str(error), error_kind=DEADLINE_KIND)

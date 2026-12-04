@@ -813,6 +813,9 @@ def cmd_layer(args: argparse.Namespace) -> int:
         payload["path"] = args.path
         if op == "read":
             payload.update(offset=args.offset, limit=args.limit)
+    elif op == "diff":
+        payload.update(round_a=args.round_a, round_b=args.round_b, stat=bool(args.stat),
+                       max_chars=args.max_chars)
     elif op in {"commit", "commit-loop", "commit-patch", "pass", "continue", "revert"}:
         payload["message"] = args.message
         if op == "revert":
@@ -821,6 +824,8 @@ def cmd_layer(args: argparse.Namespace) -> int:
             payload["loop"] = _layer_loop(args)
         if op == "commit-patch":
             payload["patch"] = _layer_patch(args)
+        if op == "commit" and getattr(args, "reset_session", False):
+            payload["reset_session"] = True
     # A subcommand is spelled with a hyphen and the gate operation it reaches
     # with an underscore (``layer_link.LayerAction.OPERATIONS``); that is the
     # only place the two names differ.
@@ -851,6 +856,42 @@ def _channel_patch(args: argparse.Namespace) -> dict[str, Any]:
             return {"error": status}
         patch["base_version"] = (status.get("result") or {}).get("digest")
     return patch
+
+
+def _workspace_root() -> Path:
+    return Path(os.environ.get("RSI_WORKDIR") or os.getcwd())
+
+
+def cmd_workspace(args: argparse.Namespace) -> int:
+    from multivac_rsi import workspace_snapshots
+
+    ws = _workspace_root()
+    cmd = args.workspace_cmd
+    try:
+        if cmd == "snapshot":
+            result = workspace_snapshots.create_snapshot(
+                ws,
+                args.name,
+                force=bool(args.force),
+                note=str(args.note or ""),
+            )
+        elif cmd == "list":
+            result = workspace_snapshots.list_snapshots(ws)
+        elif cmd == "checkout":
+            result = workspace_snapshots.checkout_snapshot(ws, args.name)
+        elif cmd == "delete":
+            result = workspace_snapshots.delete_snapshot(ws, args.name)
+        else:
+            return _emit_response(
+                {"ok": False, "error": {"type": "ValueError", "message": f"unknown workspace command: {cmd}"}},
+                raw=args.raw,
+            )
+    except (ValueError, FileNotFoundError, FileExistsError, PermissionError, OSError) as error:
+        return _emit_response(
+            {"ok": False, "error": {"type": type(error).__name__, "message": str(error)}},
+            raw=args.raw,
+        )
+    return _emit_response({"ok": True, "result": result}, raw=args.raw)
 
 
 def cmd_observation(args: argparse.Namespace) -> int:
@@ -1120,6 +1161,7 @@ def build_parser() -> argparse.ArgumentParser:
                           ("trace", "a lower layer Agent's harness events (reasoning, tool calls, results)"),
                           ("files", "list a directory of a lower layer's Agent workspace"),
                           ("read", "read a file of a lower layer's Agent workspace"),
+                          ("diff", "diff frozen candidate snapshots between two completed rounds"),
                           ("commit", "apply your edited lower harness and end this activation"),
                           ("commit-loop", "give the cycle below a different loop structure and end this "
                                           "activation (when that cycle is a configured loop)"),
@@ -1130,7 +1172,7 @@ def build_parser() -> argparse.ArgumentParser:
                                        "changing nothing, and end this activation"),
                           ("revert", "give the lower layer an earlier harness version and end this activation")):
         operation = layer_sub.add_parser(command, help=text)
-        if command in {"trajectory", "trace", "files", "read"}:
+        if command in {"trajectory", "trace", "files", "read", "diff"}:
             operation.add_argument("--layer", type=int, default=None,
                                    help="which layer below (default: the one directly below you)")
         if command == "trajectory":
@@ -1146,6 +1188,13 @@ def build_parser() -> argparse.ArgumentParser:
         if command == "read":
             operation.add_argument("--offset", type=int, default=0)
             operation.add_argument("--limit", type=int, default=65536)
+        if command == "diff":
+            operation.add_argument("round_a", help="first round (e.g. 1, R01) or attempt_id")
+            operation.add_argument("round_b", help="second round (e.g. 2, R02) or attempt_id")
+            operation.add_argument("--stat", action="store_true",
+                                   help="only return diff_stat without unified diff text")
+            operation.add_argument("--max-chars", type=int, default=32768,
+                                   help="max diff characters (clamped to [256, 131072])")
         if command == "revert":
             operation.add_argument("version", help="an earlier version such as v002 (multivac-rsi layer history)")
         if command == "commit-loop":
@@ -1165,6 +1214,9 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument("--base-version", metavar="DIGEST", default=None,
                                    help="the digest of the structure the patch is written against "
                                         "(sets base_version; see `multivac-rsi layer status`)")
+        if command == "commit":
+            operation.add_argument("--reset-session", action="store_true", default=False,
+                                   help="start a fresh native session for the lower Agent after applying this harness")
         if command in {"commit", "commit-loop", "commit-patch", "pass", "continue", "revert"}:
             operation.add_argument("-m", "--message", required=True,
                                    help=("the message the lower Agent receives" if command == "continue"
@@ -1224,6 +1276,24 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument("--request-id", default=None, help="reuse this ID only to retry the same frozen submission")
         operation.add_argument("--timeout", type=float, default=120)
         operation.set_defaults(func=cmd_task_action)
+    workspace = sub.add_parser("workspace", help="manage mutable workspace snapshots under .rsi/snapshots")
+    workspace_sub = workspace.add_subparsers(dest="workspace_cmd", required=True)
+    ws_snap = workspace_sub.add_parser("snapshot", help="save a mutable workspace snapshot")
+    ws_snap.add_argument("name", help="snapshot name (^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$)")
+    ws_snap.add_argument("-m", "--message", "--note", dest="note", default="", help="optional snapshot note")
+    ws_snap.add_argument("--force", action="store_true", help="overwrite an existing snapshot")
+    ws_snap.set_defaults(func=cmd_workspace)
+
+    ws_list = workspace_sub.add_parser("list", help="list workspace snapshots")
+    ws_list.set_defaults(func=cmd_workspace)
+
+    ws_checkout = workspace_sub.add_parser("checkout", help="restore a workspace snapshot")
+    ws_checkout.add_argument("name", help="snapshot name to restore")
+    ws_checkout.set_defaults(func=cmd_workspace)
+
+    ws_delete = workspace_sub.add_parser("delete", help="delete a workspace snapshot")
+    ws_delete.add_argument("name", help="snapshot name to delete")
+    ws_delete.set_defaults(func=cmd_workspace)
     return p
 
 

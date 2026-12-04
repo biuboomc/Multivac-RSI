@@ -413,7 +413,10 @@ def _layer_hold(sleep=time.sleep, *, session_deadline_at: float | None = None, c
             response = call({"op": "layer.resume", "round": round_, "timeout": 45,
                              **({"seq": seq} if seq is not None else {})})
             if response.get("ok") and response["result"].get("released"):
-                return response["result"].get("notice") or None
+                result = response["result"]
+                if result.get("reset_session"):
+                    return {"notice": result.get("notice") or "", "reset_session": True}
+                return result.get("notice") or None
             if not response.get("ok"):
                 if deadline is not None:
                     left = deadline - clock()
