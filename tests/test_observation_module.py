@@ -185,7 +185,7 @@ def test_a_text_source_may_be_declared_but_no_channel_delivers_it_yet():
                            "visible_to": ["inner_model"]})
     assert len(load_declaration(raw)["sources"]) == 2
     raw["channels"][0]["sources"] = ["tree"]
-    with pytest.raises(ObservationError, match="image channels only"):
+    with pytest.raises(ObservationError, match="has modality text, expected image"):
         load_declaration(raw)
 
 

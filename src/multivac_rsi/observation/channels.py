@@ -28,8 +28,8 @@ from multivac_rsi.observation.delivery import (DELIVERY_KINDS, SESSION_INLINE, S
                                           WORKSPACE_FILE)
 from multivac_rsi.observation.errors import ObservationError
 from multivac_rsi.observation.roles import OUTER_AGENT, ROLES
-from multivac_rsi.observation.sources import (ENVIRONMENT_STEP, ID, INSTANCE_FILES, MEDIA_TYPES, WORKSPACE_FILES, Source,
-                                         load_source, workspace_glob)
+from multivac_rsi.observation.sources import (ENVIRONMENT_STEP, ID, INSTANCE_FILES, MEDIA_TYPES, MEDIA_TYPES_BY_MODALITY,
+                                         STREAM_ONLY_MEDIA_TYPES, WORKSPACE_FILES, Source, load_source, workspace_glob)
 from multivac_rsi.observation.transforms import declared_transform
 from multivac_rsi import legacy_identifiers
 
@@ -40,12 +40,22 @@ SCHEMA = "multivac_rsi.observations.v1"
 MAX_IMAGE_BYTES = 10 << 20
 MAX_IMAGES = 4096
 MAX_KEEP_LAST = 64
+MAX_ITEMS = 4096
+MAX_TEXT_BYTES = 10 << 20
+MAX_AUDIO_BYTES = 50 << 20
+MAX_VIDEO_BYTES = 200 << 20
+MAX_BYTES_BY_MODALITY = {
+    "text": MAX_TEXT_BYTES,
+    "image": MAX_IMAGE_BYTES,
+    "audio": MAX_AUDIO_BYTES,
+    "video": MAX_VIDEO_BYTES,
+}
 #: The modalities a channel may deliver in this version.
-CHANNEL_MODALITIES = ("image",)
+CHANNEL_MODALITIES = ("text", "image", "audio", "video")
 
 _CHANNEL_FIELDS = {"id", "role", "modality", "delivery", "description", "media_types", "paths", "sources",
-                   "transform", "max_images", "max_bytes_per_image", "max_total_bytes", "max_pixels", "history",
-                   "required"}
+                   "transform", "max_images", "max_bytes_per_image", "max_items", "max_bytes_per_item",
+                   "max_files", "max_bytes_per_file", "max_total_bytes", "max_pixels", "history", "required"}
 _HISTORY_FIELDS = {"keep_last", "max_keep_last"}
 
 
@@ -114,7 +124,7 @@ def _channel(raw, index, sources):
     unknown = set(raw) - _CHANNEL_FIELDS
     if unknown:
         raise ObservationError(label + " has unknown fields: " + ", ".join(sorted(unknown)))
-    for name in ("id", "modality", "delivery", "media_types", "max_images", "max_bytes_per_image"):
+    for name in ("id", "modality", "delivery", "media_types"):
         if name not in raw:
             raise ObservationError(label + " is missing " + name)
     if not isinstance(raw["id"], str) or not ID.fullmatch(raw["id"]):
@@ -123,14 +133,24 @@ def _channel(raw, index, sources):
     role = raw.get("role", OUTER_AGENT)
     if role not in ROLES:
         raise ObservationError(label + ".role must be one of " + ", ".join(ROLES))
-    if raw["modality"] not in CHANNEL_MODALITIES:
-        raise ObservationError(label + ": only the image modality is defined")
+    modality = raw["modality"]
+    if modality not in CHANNEL_MODALITIES:
+        raise ObservationError(label + ".modality must be one of " + ", ".join(CHANNEL_MODALITIES))
     delivery = _delivery(raw, role, label)
+    if delivery == SESSION_INLINE and modality != "image":
+        raise ObservationError("%s: delivery %s currently supports image channels only, not %s"
+                               % (label, SESSION_INLINE, modality))
+    allowed_types = MEDIA_TYPES_BY_MODALITY[modality]
     types = raw["media_types"]
     if (not isinstance(types, list) or not types or len(set(types)) != len(types)
-            or any(kind not in MEDIA_TYPES for kind in types)):
-        raise ObservationError(label + ".media_types is a non-empty subset of " + ", ".join(MEDIA_TYPES))
-    channel = {"id": raw["id"], "modality": "image", "delivery": delivery,
+            or any(kind not in allowed_types for kind in types)):
+        raise ObservationError(label + ".media_types is a non-empty subset of " + ", ".join(allowed_types))
+    if delivery != STEP_REQUEST:
+        stream_only = [kind for kind in types if kind in STREAM_ONLY_MEDIA_TYPES]
+        if stream_only:
+            raise ObservationError("%s: stream-only media types (%s) are allowed only on %s channels"
+                                   % (label, ", ".join(stream_only), STEP_REQUEST))
+    channel = {"id": raw["id"], "modality": modality, "delivery": delivery,
                "description": str(raw.get("description") or ""), "media_types": list(types)}
     if delivery == WORKSPACE_FILE:
         if "sources" in raw:
@@ -139,7 +159,7 @@ def _channel(raw, index, sources):
         if not isinstance(paths, list) or not paths:
             raise ObservationError(label + ".paths must list at least one glob")
         channel["paths"] = [workspace_glob(item, label + ".paths") for item in paths]
-        implied = Source(raw["id"], "image", WORKSPACE_FILES, (role,), tuple(channel["paths"]),
+        implied = Source(raw["id"], modality, WORKSPACE_FILES, (role,), tuple(channel["paths"]),
                          channel["description"]).to_dict()
     else:
         if "paths" in raw:
@@ -157,15 +177,48 @@ def _channel(raw, index, sources):
                                        % (label, delivery, origin, name, source["origin"]))
             if role not in source["visible_to"]:
                 raise ObservationError("%s: source %s is not visible to %s" % (label, name, role))
-            if source["modality"] != "image":
-                raise ObservationError("%s: source %s is %s; this version delivers image channels only"
-                                       % (label, name, source["modality"]))
+            if source["modality"] != modality:
+                raise ObservationError("%s: source %s has modality %s, expected %s"
+                                       % (label, name, source["modality"], modality))
         channel["sources"] = list(named)
         implied = None
+    if modality == "image":
+        for forbidden in ("max_items", "max_bytes_per_item", "max_files", "max_bytes_per_file"):
+            if forbidden in raw:
+                raise ObservationError("%s: image channels use max_images and max_bytes_per_image, not %s"
+                                       % (label, forbidden))
+        for name in ("max_images", "max_bytes_per_image"):
+            if name not in raw:
+                raise ObservationError(label + " is missing " + name)
+        count = _positive_int(raw["max_images"], label + ".max_images", MAX_IMAGES)
+        per_item = _positive_int(raw["max_bytes_per_image"], label + ".max_bytes_per_image", MAX_IMAGE_BYTES)
+        channel.update({"max_images": count, "max_bytes_per_image": per_item})
+    else:
+        for forbidden in ("max_images", "max_bytes_per_image", "max_pixels"):
+            if forbidden in raw:
+                raise ObservationError("%s (%s): %s is only valid on image channels"
+                                       % (label, modality, forbidden))
+        if modality != "text":
+            for forbidden in ("max_files", "max_bytes_per_file"):
+                if forbidden in raw:
+                    raise ObservationError("%s (%s): use max_items and max_bytes_per_item, not %s"
+                                           % (label, modality, forbidden))
+        else:
+            if "max_items" in raw and "max_files" in raw:
+                raise ObservationError(label + ": specify max_items or max_files, not both")
+            if "max_bytes_per_item" in raw and "max_bytes_per_file" in raw:
+                raise ObservationError(label + ": specify max_bytes_per_item or max_bytes_per_file, not both")
+        count_key = "max_items" if "max_items" in raw else ("max_files" if modality == "text" and "max_files" in raw else None)
+        if count_key is None:
+            raise ObservationError(label + " is missing max_items")
+        per_key = ("max_bytes_per_item" if "max_bytes_per_item" in raw
+                   else ("max_bytes_per_file" if modality == "text" and "max_bytes_per_file" in raw else None))
+        if per_key is None:
+            raise ObservationError(label + " is missing max_bytes_per_item")
+        count = _positive_int(raw[count_key], label + "." + count_key, MAX_ITEMS)
+        per_item = _positive_int(raw[per_key], label + "." + per_key, MAX_BYTES_BY_MODALITY[modality])
+        channel.update({"max_items": count, "max_bytes_per_item": per_item})
     channel.update({
-        "max_images": _positive_int(raw["max_images"], label + ".max_images", MAX_IMAGES),
-        "max_bytes_per_image": _positive_int(raw["max_bytes_per_image"], label + ".max_bytes_per_image",
-                                             MAX_IMAGE_BYTES),
         "history": _history(raw.get("history"), label + ".history"),
         "required": raw.get("required", True),
     })
@@ -174,9 +227,9 @@ def _channel(raw, index, sources):
     if delivery == SESSION_INLINE and channel["history"]["keep_last"]:
         raise ObservationError(label + ": a session_inline channel is static (one instance's files); "
                                "it has no history")
-    total = raw.get("max_total_bytes", channel["max_images"] * channel["max_bytes_per_image"])
+    total = raw.get("max_total_bytes", count * per_item)
     channel["max_total_bytes"] = _positive_int(total, label + ".max_total_bytes")
-    if "max_pixels" in raw:
+    if modality == "image" and "max_pixels" in raw:
         channel["max_pixels"] = _positive_int(raw["max_pixels"], label + ".max_pixels")
     channel["role"] = role
     channel["transform"] = declared_transform(raw.get("transform"), label)
