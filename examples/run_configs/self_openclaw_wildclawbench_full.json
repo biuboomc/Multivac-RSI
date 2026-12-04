@@ -177,6 +177,7 @@
               "fill_output_tokens": 4096,
               "accept_output_alias": true,
               "admit_response_format": true,
+              "admit_thinking": true,
               "image_tokens_per_image": 2048,
               "min_output_tokens": 2048
             },
