@@ -100,7 +100,7 @@
                 "harness": "dsh",
                 "session_id": "smk19-tasr26w-lower",
                 "timeout_s": 2592000,
-                "harness_profile": "{config_dir}/../multilayer/solver_l0/harness",
+                "harness_profile": "{config_dir}/../task_packages/roadef2026_segment_routing_official/baseline_harness",
                 "worker": {
                   "image": "{site:user_images}@sha256:ab032a8a22f0f34fad923ecd69123ec04f2324bb86e1e7ea4d89d3177bc9fd68"
                 },
@@ -139,7 +139,8 @@
                     "handover_triggers": [
                       "session_time",
                       "infrastructure_failure",
-                      "operator_finish", "plateau"
+                      "operator_finish",
+                      "plateau"
                     ],
                     "stop": {
                       "mode": "score",
@@ -199,7 +200,7 @@
       },
       "agent": {
         "inventory": {
-          "goal": "Improve the harness of the layer directly below you in a stack of Agents built on one research run on the ROADEF/EURO 2026 segment routing challenge. The run at the bottom writes a traffic-engineering solver program and is scored on its worst instance: the highest link utilisation any held-out instance reaches, lower better, so an instance nothing improves is the score. This is a smoke run of six rounds with a threshold the first attempt already meets: what is being tested is the path, not the search.",
+          "goal": "Improve the harness of the layer directly below you in a stack of Agents built on one research run on the ROADEF/EURO 2026 segment routing challenge. The run at the bottom writes a traffic-engineering solver program scored by the official lexicographic whole-vector pool ranking (higher official_points better). This is a smoke run of six rounds with a threshold the first attempt already meets: what is being tested is the path, not the search.",
           "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|ssh|commit|pass|revert"
         },
         "brief": [
