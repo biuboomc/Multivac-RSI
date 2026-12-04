@@ -13,9 +13,9 @@ or (in `tool_augmented`) silent `<|delegate|>` payloads without TTS, masks
 evolve model weights alongside `harness/tool_protocol.py` (`instructions`,
 `parse`, `format_result`; see `agent_tool_protocol.md`). Text-dialogue LoRA
 (`baseline/run.py`) remains the lightweight default starter; if
-`$RSI_AGENT_TTS_URL` is configured in the environment, you may optionally
-synthesize generic multi-speaker `.wav` utterances into your `methods/<bundle>/`
-directory for audio/multimodal training (see `agent_protocol.md` for `MiniCPMO`
+`$RSI_AGENT_TTS_URL` or `$RSI_AGENT_ASR_URL` is configured in the environment,
+you may optionally synthesize and verify generic multi-speaker `.wav` utterances
+into your `methods/<bundle>/` directory for audio/multimodal training (see `agent_protocol.md` for `MiniCPMO`
 `prepare_processor()`, `RSI_TRAINING_BUNDLE` path resolution, streaming duplex
 framing, and truthful `audio_modules_trained` receipts).
 

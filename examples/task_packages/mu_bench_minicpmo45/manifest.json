@@ -13,5 +13,6 @@
   ],
   "harness_model": "configured-driver",
   "target_model": "MiniCPM-o-4.5",
-  "improvement_objects": "improvement_objects.json"
+  "improvement_objects": "improvement_objects.json",
+  "observations": "observations.json"
 }

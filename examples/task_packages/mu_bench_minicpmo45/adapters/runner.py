@@ -1252,10 +1252,12 @@ def evaluate(candidate, target, run_dir):
         bypass = ",".join(filter(None, (os.environ.get("NO_PROXY", ""), "localhost", "127.0.0.1",
             urlsplit(os.environ["MULTIVAC_EVAL_TEXT_URL"]).hostname, urlsplit(options["asr_base_url"]).hostname,
             urlsplit(tts["base_url"]).hostname)))
+        workers = max(1, int(options.get("workers", 1)))
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", NO_PROXY=bypass,
                    TEXT_API_KEY=os.environ["MULTIVAC_EVAL_TEXT_TOKEN"], TEXT_BASE_URL=os.environ["MULTIVAC_EVAL_TEXT_URL"],
                    MUBENCH_GATEWAY_KEY=gateway_key, ASR_BASE_URL=options["asr_base_url"],
-                   ASR_API_KEY=os.environ["MULTIVAC_ASR_TOKEN"], MULTIVAC_GATEWAY_TOKEN=gateway_key)
+                   ASR_API_KEY=os.environ["MULTIVAC_ASR_TOKEN"], MULTIVAC_GATEWAY_TOKEN=gateway_key,
+                   ASR_CONCURRENCY=str(max(2, workers)))
         gateway_url = "http://127.0.0.1:%d" % gateway_port
         with service([sys.executable, str(source / "services/gateway.py"), "--port", str(gateway_port)],
                      env=env, cwd=source, log=run_dir / "gateway.log", health_url=gateway_url + "/health", token=gateway_key):
@@ -1275,7 +1277,8 @@ def evaluate(candidate, target, run_dir):
                               **tool_protocol_env(harness)}
                 argv = [options["native_python"], str(source / "services/native/server.py"), "--model", "minicpm",
                         "--config", str(private / "model.json"), "--output-root", str(run_dir / "native" / subset),
-                        "--token-file", str(private / "native.key"), "--endpoint-file", str(endpoint), "--port", str(native_port)]
+                        "--token-file", str(private / "native.key"), "--endpoint-file", str(endpoint),
+                        "--port", str(native_port), "--max-sessions", str(workers)]
                 with service(argv, env=native_env, cwd=source, log=run_dir / (subset + ".native.log"),
                              health_url="http://127.0.0.1:%d/health" % native_port, token=native_key):
                     cfg = {"output_root": str(episodes), "auto_cleanup": True,
