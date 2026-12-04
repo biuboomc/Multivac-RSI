@@ -438,8 +438,8 @@ python scripts/launch_example.py <example> <run_id> [--patch FRAGMENT ...]
 观察：
 
 ```bash
-multivac-rsi-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765
-ssh -L 8765:127.0.0.1:8765 CONTROL_HOST
+multivac-rsi-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8766
+ssh -L 8766:127.0.0.1:8766 CONTROL_HOST
 python scripts/attempt_curves.py RUNS_ROOT/<run_id> --csv curve.csv
 ```
 

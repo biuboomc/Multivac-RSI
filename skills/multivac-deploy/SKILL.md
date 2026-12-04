@@ -607,7 +607,7 @@ Watch it:
 ```bash
 python3 -m multivac_rsi.runs --list                  # one table, then exit
 python3 -m multivac_rsi.runs                         # the console
-python3 -m multivac_rsi.monitoring.server --runs-root <runs_root> --port 8765   # read-only, loopback
+python3 -m multivac_rsi.monitoring.server --runs-root <runs_root> --port 8766   # read-only, loopback
 python3 -m multivac_rsi.activity <run directory>     # offline, after or during a run
 ```
 

@@ -20,6 +20,7 @@ dependencies = ["tzdata; sys_platform == 'win32'"]
 multivac-rsi = "multivac_rsi.agent_cli:main"
 rsiconnect = "multivac_rsi.agent_cli:rsiconnect_main"
 multivac-rsi-run = "multivac_rsi.run_config:main"
+multivac-rsi-runs = "multivac_rsi.runs:main"
 multivac-rsi-images = "multivac_rsi.framework_images:main"
 multivac-rsi-monitor = "multivac_rsi.monitoring.server:main"
 multivac-rsi-reclaim-leases = "multivac_rsi.lease_reclaim:main"

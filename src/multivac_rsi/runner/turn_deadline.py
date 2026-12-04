@@ -96,6 +96,17 @@ def capped_limit(limit: int | None, environ=None, clock=time.time) -> int | None
     return cap if limit is None or limit <= 0 else min(int(limit), cap)
 
 
+#: Max subprocess timeout (s) whose millisecond conversion stays <= INT32_MAX (2_147_483_647 ms) for Linux poll(2).
+MAX_SUBPROCESS_TIMEOUT_S = 2_147_483
+
+
+def safe_subprocess_timeout(limit: int | float | None) -> int | float | None:
+    """Clamp subprocess timeouts below Linux ``poll(2)``'s ``INT32_MAX`` ms ceiling."""
+    if limit is None:
+        return None
+    return min(limit, MAX_SUBPROCESS_TIMEOUT_S)
+
+
 @contextmanager
 def raise_at_deadline(environ=None, clock=time.time, repeat_s: float = 5.0):
     """Raise :class:`TurnDeadline` in this thread when the session deadline passes.

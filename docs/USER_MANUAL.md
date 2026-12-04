@@ -956,8 +956,8 @@ observations:
 
 ```bash
 python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json \
-    --runs-root <runs_root> --port 8765
-ssh -L 8765:127.0.0.1:8765 <control host>
+    --runs-root <runs_root> --port 8766
+ssh -L 8766:127.0.0.1:8766 <control host>
 ```
 
 Loopback only; reach it over an SSH tunnel. Details:

@@ -774,7 +774,7 @@ def test_what_the_extractor_reads_and_what_it_refuses_to_read():
     quote a refusal that begins with the same words a command line does.
     """
     assert list(flag_claims_in("python3 -m multivac_rsi.monitoring.server --config x.json \\\n"
-                               "    --runs-root <runs_root> --port 8765\n")) == [
+                               "    --runs-root <runs_root> --port 8766\n")) == [
         ("multivac_rsi.monitoring.server", ("--config", "--runs-root", "--port"))]
     assert list(flag_claims_in(
         "`python -m multivac_rsi.activity: error: --inferred prints the inferred calls alone;"

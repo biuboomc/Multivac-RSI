@@ -21,6 +21,7 @@ from multivac_rsi.generation_limits import DEFAULT_MAX_TOKENS, resolve_max_token
 from multivac_rsi.runner.cli_glue import CliHarnessGlue
 from multivac_rsi.runner.skills import PLATFORM_COMPUTE_SKILL, seed_discoverable_skills, seed_platform_skills
 from multivac_rsi.runner.harness import HarnessCapabilities, HarnessMessage, HarnessTurnResult
+from multivac_rsi.runner.turn_deadline import safe_subprocess_timeout
 
 
 def _dsh_sdk_available() -> bool:
@@ -1597,7 +1598,7 @@ class OpenCodeHarness(CliHarnessGlue):
         try:
             with tempfile.TemporaryFile() as output:
                 proc = subprocess.run([binary, *args], stdout=output, stderr=subprocess.DEVNULL,
-                                      timeout=timeout_s, stdin=subprocess.DEVNULL,
+                                      timeout=safe_subprocess_timeout(timeout_s), stdin=subprocess.DEVNULL,
                                       cwd=str(self._workdir), env=self._engine_env())
                 output.seek(0)
                 text = output.read().decode("utf-8", errors="replace")

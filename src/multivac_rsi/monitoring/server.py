@@ -11,6 +11,8 @@ import time
 
 from multivac_rsi.monitoring.store import RunStore
 
+DEFAULT_PORT = 8766
+
 
 class MonitorIndex:
     """Build historical projections off the HTTP path; refresh only changed runs."""
@@ -64,7 +66,7 @@ class MonitorIndex:
             return list(self.rows.values())
 
 
-def create_server(store, *, port=8765, host="127.0.0.1"):
+def create_server(store, *, port=DEFAULT_PORT, host="127.0.0.1"):
     if host not in {"127.0.0.1", "localhost"}:
         raise ValueError("Monitor binds loopback only; use an SSH tunnel for remote access")
     static = Path(__file__).parent / "static"
@@ -145,7 +147,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only RSI Monitor")
     parser.add_argument("--runs-root", action="append", type=Path)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)
     config = json.loads(args.config.read_text(encoding="utf-8")) if args.config else {}
     if set(config) - {"roots", "layout", "metrics", "score_views", "stale_s", "max_file_bytes"}:
