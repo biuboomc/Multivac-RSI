@@ -15,7 +15,10 @@ from PIL import Image
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.improvement_object import ObjectDeclaration, ObjectKind, ObjectPart, PartRole, VersionLedger
 from multivac_rsi.iteration_stop import IterationStop
-from multivac_rsi.loop_operations import declared, flashrsi, gepa, panel, rsihub
+from multivac_rsi.loop_operations import declared, panel
+from multivac_rsi_algo_flashrsi import operations as flashrsi
+from multivac_rsi_algo_gepa import operations as gepa
+from multivac_rsi_algo_rsihub import operations as rsihub
 from multivac_rsi.loop_operations.part_edit import strip_markdown_code_fence
 from multivac_rsi.op_definitions import OpDefStore
 from multivac_rsi.runner.engines import (

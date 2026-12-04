@@ -14,14 +14,14 @@ from multivac_rsi.improvement_object import (
     ObjectDeclaration,
     ObjectKind,
     ObjectPart,
-    FLASHRSI_PART_ROLES,
-    FLASHRSI_ROLES,
+    COARSE_PART_ROLES,
+    COARSE_ROLES,
     RETIRED_PART_ROLES,
     PartRole,
     VersionLedger,
     changed_parts,
     execution_scope,
-    flashrsi_role,
+    coarse_part_role,
     role_of,
     undeclared_changes,
 )
@@ -70,12 +70,12 @@ def test_the_part_roles_are_ours_and_keep_weights_harness_and_training_apart():
 
 def test_each_of_our_roles_maps_to_one_of_flashrsis_five_and_not_back():
     """Lossy at the boundary, on purpose, and never in our own records."""
-    assert set(FLASHRSI_ROLES) == set(PartRole), "a new role needs a FlashRSI landing"
-    assert set(FLASHRSI_ROLES.values()) <= set(FLASHRSI_PART_ROLES)
-    assert flashrsi_role(PartRole.SOLVER) == "tool"
-    assert flashrsi_role("prompt") == "prompt"
+    assert set(COARSE_ROLES) == set(PartRole), "a new role needs a coarse landing"
+    assert set(COARSE_ROLES.values()) <= set(COARSE_PART_ROLES)
+    assert coarse_part_role(PartRole.SOLVER) == "tool"
+    assert coarse_part_role("prompt") == "prompt"
     # The three that must stay apart here all land on their one coarse bucket.
-    assert {flashrsi_role(r) for r in
+    assert {coarse_part_role(r) for r in
             (PartRole.WEIGHTS, PartRole.HARNESS, PartRole.TRAIN_SCRIPT)} == {"runtime"}
 
 
@@ -440,8 +440,7 @@ def test_a_config_running_an_adapted_algorithm_binds_an_object_for_it_to_edit():
         config = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(config.get("package"), str):
             continue
-        if not any("multivac_rsi.loop_operations.rsihub:" in plugin
-                   or "multivac_rsi.loop_operations.flashrsi:" in plugin
+        if not any(plugin.startswith("rsihub.") or plugin == "flashrsi.evolve"
                    for plugin in _own_loop_plugins(config)):
             continue
         assert config["task_setup"]["options"].get("improvement_objects"), path.name
@@ -457,7 +456,7 @@ def test_a_config_running_an_adapted_algorithm_binds_an_object_for_it_to_edit():
     # nothing, because what it may change is the loop below (layers[0].
     # lower_object) and not a part of its own; the run below binds the part.
     upper = root / "accept_12_color_safety_l2_l0_gepa.json"
-    assert "multivac_rsi.loop_operations.flashrsi:" in upper.read_text(encoding="utf-8")
+    assert "flashrsi.evolve" in upper.read_text(encoding="utf-8")
     assert upper.name not in seen
     carried = json.loads(upper.read_text(encoding="utf-8"))["task_setup"]["options"]
     assert not carried.get("improvement_objects")

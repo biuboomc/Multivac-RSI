@@ -33,7 +33,7 @@ from multivac_rsi.loop_structure import parse_declared_loop, require_total
 from multivac_rsi.run_config import run_from_config
 from test_loop_host import launch_config, total
 
-FLASHRSI = 'evolve = multivac_rsi.loop_operations.flashrsi:evolve'
+FLASHRSI = 'flashrsi.evolve'
 PACKAGE_OP = 'evolve = package:ops.py:mutate'
 
 
@@ -338,10 +338,15 @@ def test_the_part_file_operations_are_the_ones_that_reach_the_validator():
     in the same two directions more quietly.
     """
     import ast
-    from multivac_rsi.loop_operations import PART_FILE_OPERATIONS, REGISTERED_OPERATIONS
+    import importlib.util
+    from multivac_rsi.loop_operations import (
+        PART_FILE_OPERATIONS,
+        REGISTERED_OPERATIONS,
+        part_file_operations,
+        registered_operations,
+    )
 
     seeds = {"target_inside", "read_target", "full_target_text", "stage_candidate"}
-    root = Path(__file__).resolve().parents[1] / "src"
 
     def reaching(path):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -367,24 +372,40 @@ def test_the_part_file_operations_are_the_ones_that_reach_the_validator():
                     changed = True
         return reach
 
-    derived = set()
-    for registered, reference in REGISTERED_OPERATIONS.items():
-        module, _, attr = reference.partition(":")
-        path = root / (module.replace(".", "/") + ".py")
-        assert path.exists(), reference
-        if attr in reaching(path):
-            derived.add(registered)
-    assert derived == set(PART_FILE_OPERATIONS), {
-        "reach the validator but are not in the set": sorted(derived - set(PART_FILE_OPERATIONS)),
-        "are in the set but reach nothing": sorted(set(PART_FILE_OPERATIONS) - derived)}
+    def derive_for(table):
+        derived = set()
+        for registered, reference in table.items():
+            module, _, attr = reference.partition(":")
+            spec = importlib.util.find_spec(module)
+            assert spec is not None and spec.origin is not None, reference
+            path = Path(spec.origin)
+            assert path.exists(), reference
+            if attr in reaching(path):
+                derived.add(registered)
+        return derived
 
+    core_derived = derive_for(REGISTERED_OPERATIONS)
+    assert core_derived == set(PART_FILE_OPERATIONS), {
+        "reach the validator but are not in core set": sorted(core_derived - set(PART_FILE_OPERATIONS)),
+        "are in core set but reach nothing": sorted(set(PART_FILE_OPERATIONS) - core_derived)}
+
+    all_ops = registered_operations()
+    all_part_file = part_file_operations()
+    assert set(REGISTERED_OPERATIONS) < set(all_ops)
+    assert set(PART_FILE_OPERATIONS) < set(all_part_file)
+    all_derived = derive_for(all_ops)
+    assert all_derived == set(all_part_file), {
+        "reach the validator but lack [part_file]": sorted(all_derived - set(all_part_file)),
+        "declare [part_file] but reach nothing": sorted(set(all_part_file) - all_derived)}
 
 @pytest.mark.parametrize("plugin,expected", [
     ("script", "script"),
     ("prompt", "prompt"),
     ("sanitize = script", "script"),
-    ("evolve = multivac_rsi.loop_operations.flashrsi:evolve", "flashrsi.evolve"),
-    ("select = multivac_rsi.loop_operations.rsihub:select", "rsihub.select"),
+    ("flashrsi.evolve", "flashrsi.evolve"),
+    ("rsihub.select", "rsihub.select"),
+    ("evolve = multivac_rsi_algo_flashrsi.operations:evolve", "flashrsi.evolve"),
+    ("select = multivac_rsi_algo_rsihub.operations:select", "rsihub.select"),
     ("mutate = package:ops.py:mutate", None),
     ("", None),
 ])
@@ -403,7 +424,7 @@ def test_a_plugin_selection_resolves_to_the_name_the_registry_knows(plugin, expe
 def test_an_operation_that_reads_no_part_file_is_not_asked_for_one(tmp_path):
     """The four rsihub operations the first version of this check refused."""
     for name in ("select", "gate", "record", "reflect"):
-        plugin = "%s = multivac_rsi.loop_operations.rsihub:%s" % (name, name)
+        plugin = "rsihub.%s" % name
         assert options_refusal(structure_of(plugin, {}), services_with(tmp_path)) is None
 
 

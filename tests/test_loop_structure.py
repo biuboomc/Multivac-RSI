@@ -14,7 +14,7 @@ from multivac_rsi.loop_structure import (
     FRAMEWORK_OWNED_OUTPUT,
     FRAMEWORK_OWNED_POSITION,
     LEGACY_VIEW_KEYS,
-    RSIHUB_STAGE_POSITIONS,
+    STANDARD_STAGE_POSITIONS,
     SCHEMA_VERSION,
     Block,
     LoopStructure,
@@ -212,7 +212,7 @@ def test_a_nested_loop_round_trips_through_json():
 # -------------------------------------------- stage is not a primitive
 def test_rsihubs_nine_stages_land_in_five_positions_and_the_sixth_is_the_finding():
     """Three of these were wrong until a run showed the consequence."""
-    assert len(RSIHUB_STAGE_POSITIONS) == 9
+    assert len(STANDARD_STAGE_POSITIONS) == 9
     assert stage_position("select") is Position.OBSERVE
     assert stage_position("analyze") is Position.OBSERVE
     assert stage_position("mutate") is Position.CHANGE
@@ -228,8 +228,8 @@ def test_rsihubs_nine_stages_land_in_five_positions_and_the_sixth_is_the_finding
     # reflect comes after the certified score, so it closes its own lap.
     assert stage_position("reflect") is Position.EXPERIMENT_TO_OBSERVE
 
-    assert set(RSIHUB_STAGE_POSITIONS.values()) <= set(CYCLE_ORDER)
-    uncovered = set(CYCLE_ORDER) - set(RSIHUB_STAGE_POSITIONS.values())
+    assert set(STANDARD_STAGE_POSITIONS.values()) <= set(CYCLE_ORDER)
+    uncovered = set(CYCLE_ORDER) - set(STANDARD_STAGE_POSITIONS.values())
     assert uncovered == {Position.EXPERIMENT, Position.OBSERVE_TO_CHANGE}, (
         "the nine fill four of the six, and the two remainders are different "
         "things: EXPERIMENT is framework-owned, and observe->change is simply "

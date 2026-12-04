@@ -211,10 +211,16 @@ def test_entry_point_discovery_is_dynamic_and_fails_closed(monkeypatch):
     with pytest.raises(AlgorithmLibraryError, match="empty"):
         available_algorithm_libraries()
 
-    # Fail-closed on built-in shadow
-    eps[:] = [FakeEP("rsihub", "pkg:shadow", custom)]
+    # Fail-closed on built-in shadow (when a built-in library exists in BUILTIN_ALGORITHM_LIBRARIES)
+    monkeypatch.setattr(
+        "multivac_rsi.algorithm_library.BUILTIN_ALGORITHM_LIBRARIES",
+        {"fake_builtin": lambda: custom},
+    )
+    eps[:] = [FakeEP("fake_builtin", "pkg:shadow", custom)]
     with pytest.raises(AlgorithmLibraryError, match="shadow"):
         available_algorithm_libraries()
+    monkeypatch.undo()
+    monkeypatch.setattr("multivac_rsi.plugin_reference.installed", lambda group: list(eps) if group == ALGORITHM_LIBRARY_GROUP else [])
 
     # Fail-closed on non-conforming adapter object
     eps[:] = [FakeEP("bad_lib", "pkg:bad", object())]

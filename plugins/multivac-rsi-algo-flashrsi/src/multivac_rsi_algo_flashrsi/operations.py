@@ -141,14 +141,14 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
     options = call.get("options") or {}
     wanted = str(options.get("part_role") or "").strip().lower()
     if not wanted:
-        from multivac_rsi.improvement_object import FLASHRSI_PART_ROLES
+        from multivac_rsi_algo_flashrsi.roles import FLASHRSI_PART_ROLES
         raise EvolveRefused(
             "evolve works on one of FlashRSI's five parts per lap and the run "
             "did not say which; set options.part_role to one of "
             + ", ".join(FLASHRSI_PART_ROLES))
 
     declaration = declaration_of(call)
-    part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+    part = mutable_part(declaration, role_wanted=wanted)
     source = part_path(call, declaration, part)
     target = target_inside(call, source)
     metric, objective = _ranking(call)

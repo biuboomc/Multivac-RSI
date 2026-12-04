@@ -265,7 +265,7 @@
       "change": [
         {
           "name": "evolve",
-          "plugin": "evolve = multivac_rsi.loop_operations.flashrsi:evolve",
+          "plugin": "flashrsi.evolve",
           "outputs": [
             "population",
             "candidate",

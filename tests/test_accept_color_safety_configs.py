@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from multivac_rsi.loop_operations.flashrsi import DEFAULT_POPULATION
+from multivac_rsi_algo_flashrsi.operations import DEFAULT_POPULATION
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = ROOT / "examples/run_configs"

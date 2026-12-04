@@ -32,7 +32,8 @@ from multivac_rsi.improvement_object import (
     PartRole,
     VersionLedger,
 )
-from multivac_rsi.loop_operations import flashrsi, rsihub
+from multivac_rsi_algo_flashrsi import operations as flashrsi
+from multivac_rsi_algo_rsihub import operations as rsihub
 from multivac_rsi.loop_operations.part_edit import PartEditRefused
 from multivac_rsi.loop_runner import LoopRunner, LoopRunError
 from multivac_rsi.loop_structure import (
@@ -116,7 +117,7 @@ def services(world, *, model=None, evaluate=None, levels=("gate", "probe")):
 def _rsihub_structure() -> LoopStructure:
     def op(name, **kw):
         return {"name": name,
-                "plugin": "%s = multivac_rsi.loop_operations.rsihub:%s" % (name, name),
+                "plugin": "rsihub.%s" % name,
                 "options": {"file": "run.sh"}, **kw}
     return parse_declared_loop({"stages": {
         "select": [op("select", outputs=["parent"])],
@@ -625,7 +626,7 @@ def _flashrsi_structure(options) -> LoopStructure:
     names = ["population", "candidate", "probes", "selection"]
     return LoopStructure.from_dict({"positions": {"change": [{
         "name": "evolve",
-        "plugin": "evolve = multivac_rsi.loop_operations.flashrsi:evolve",
+        "plugin": "flashrsi.evolve",
         "outputs": names,
         "covers": {"observe": ["population"],
                    "change": ["candidate", "selection"],

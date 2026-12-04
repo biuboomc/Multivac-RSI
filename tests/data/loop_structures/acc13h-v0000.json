@@ -17,7 +17,7 @@
           "mutation"
         ],
         "performer": "plugin",
-        "plugin": "mutate = multivac_rsi.loop_operations.rsihub:mutate"
+        "plugin": "rsihub.mutate"
       }
     ],
     "change->experiment": [
@@ -33,7 +33,7 @@
           "novelty"
         ],
         "performer": "plugin",
-        "plugin": "novelty = multivac_rsi.loop_operations.rsihub:novelty"
+        "plugin": "rsihub.novelty"
       },
       {
         "inputs": [
@@ -47,7 +47,7 @@
           "validation"
         ],
         "performer": "plugin",
-        "plugin": "validate = multivac_rsi.loop_operations.rsihub:validate"
+        "plugin": "rsihub.validate"
       }
     ],
     "experiment": {
@@ -64,7 +64,7 @@
           "feedback"
         ],
         "performer": "plugin",
-        "plugin": "reflect = multivac_rsi.loop_operations.rsihub:reflect"
+        "plugin": "rsihub.reflect"
       },
       {
         "inputs": [
@@ -77,7 +77,7 @@
           "decision"
         ],
         "performer": "plugin",
-        "plugin": "gate = multivac_rsi.loop_operations.rsihub:gate"
+        "plugin": "rsihub.gate"
       },
       {
         "inputs": [
@@ -89,7 +89,7 @@
           "verdict"
         ],
         "performer": "plugin",
-        "plugin": "record = multivac_rsi.loop_operations.rsihub:record"
+        "plugin": "rsihub.record"
       }
     ],
     "observe": [
@@ -99,7 +99,7 @@
           "parent"
         ],
         "performer": "plugin",
-        "plugin": "select = multivac_rsi.loop_operations.rsihub:select"
+        "plugin": "rsihub.select"
       },
       {
         "inputs": [
@@ -113,7 +113,7 @@
           "analysis"
         ],
         "performer": "plugin",
-        "plugin": "analyze = multivac_rsi.loop_operations.rsihub:analyze"
+        "plugin": "rsihub.analyze"
       },
       {
         "inputs": [
@@ -127,7 +127,7 @@
           "evidence"
         ],
         "performer": "plugin",
-        "plugin": "rollout = multivac_rsi.loop_operations.rsihub:rollout"
+        "plugin": "rsihub.rollout"
       }
     ],
     "observe->change": {

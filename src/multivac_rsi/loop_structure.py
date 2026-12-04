@@ -258,7 +258,7 @@ CYCLE_ORDER: tuple[Position, ...] = (Position.OBSERVE, Position.OBSERVE_TO_CHANG
 #: and nothing names observe->change at all.
 #: Three of these entries were wrong until a run showed the consequence -- see
 #: the module docstring; do not re-derive them by reading the names.
-RSIHUB_STAGE_POSITIONS: Mapping[str, Position] = {
+STANDARD_STAGE_POSITIONS: Mapping[str, Position] = {
     # rollout runs the parent and produces the evidence analyze and mutate
     # consume, so it sits before them and not after the mutation.
     "select": Position.OBSERVE,
@@ -1415,10 +1415,11 @@ class LoopStructure:
                    agent_positions=tuple(agents), unoccupied=vacant)
 
 
-def stage_position(stage: str) -> Position:
-    """The position one of RSIHub's nine stage names lands in."""
+def stage_position(stage: str, *, stage_positions: Mapping[str, Position] | None = None) -> Position:
+    """The position one of the standard stage names lands in."""
+    table = STANDARD_STAGE_POSITIONS if stage_positions is None else stage_positions
     try:
-        return RSIHUB_STAGE_POSITIONS[str(stage).strip().lower()]
+        return table[str(stage).strip().lower()]
     except KeyError as exc:
         raise LoopStructureError(
             f"{stage!r} is not one of the nine stages; a stage is a naming "
@@ -1426,7 +1427,8 @@ def stage_position(stage: str) -> Position:
 
 
 def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
-                available: Sequence[str] = ()) -> LoopStructure:
+                available: Sequence[str] = (),
+                stage_positions: Mapping[str, Position] | None = None) -> LoopStructure:
     """Build a structure from stage-named operations, e.g. an RSIHub recipe.
 
     The point is that this is a *translation* and not a second mechanism: the
@@ -1446,7 +1448,7 @@ def from_stages(stages: Mapping[str, Operation | Sequence[Operation]], *,
     """
     built: dict[Position, list[Operation]] = {}
     for stage, ops in stages.items():
-        position = stage_position(stage)
+        position = stage_position(stage, stage_positions=stage_positions)
         rows = [ops] if isinstance(ops, Operation) else list(ops)
         built.setdefault(position, []).extend(rows)
     return LoopStructure(operations={p: tuple(v) for p, v in built.items()},
@@ -1611,7 +1613,7 @@ __all__ = [
     "Performer",
     "Placement",
     "Position",
-    "RSIHUB_STAGE_POSITIONS",
+    "STANDARD_STAGE_POSITIONS",
     "SCHEMA_VERSION",
     "Step",
     "Unoccupied",

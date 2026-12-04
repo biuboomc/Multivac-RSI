@@ -121,7 +121,7 @@ RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是�
 [插件引用](PLUGIN_REFERENCES.md)的**可导入属性**形式直接点名它们的代码，例如
 
 ```json
-{"name": "select", "plugin": "select = multivac_rsi.loop_operations.rsihub:select"}
+{"name": "select", "plugin": "rsihub.select"}
 ```
 
 （`examples/run_configs/val_epfl6_rsihub.json`、`val_epfl6_flashrsi.json`）。

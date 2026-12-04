@@ -90,32 +90,32 @@ LOOP_DIGESTS = {
     # Acceptance #9-#14 (AISLE colour-matching-safety). Each two-layer stack's lower
     # run is the single-layer run of the same algorithm, so the pairs share a digest:
     # 09 with 12, 10 with 13, 11 with 14. That is the claim their commit makes.
-    "accept_09_color_safety_l1_gepa.json#.loop": "988e81055c21",
-    "accept_10_color_safety_l1_hill_climb.json#.loop": "bb01b7be08ff",
-    "accept_11_color_safety_l1_opro.json#.loop": "e091a222ad36",
-    "accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "988e81055c21",
-    "accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "bb01b7be08ff",
-    "accept_14_color_safety_l2_l0_opro_lower.json#.loop": "e091a222ad36",
+    "accept_09_color_safety_l1_gepa.json#.loop": "7ef54c0091df",
+    "accept_10_color_safety_l1_hill_climb.json#.loop": "e478b4e86444",
+    "accept_11_color_safety_l1_opro.json#.loop": "9b17775cb1a8",
+    "accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "7ef54c0091df",
+    "accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "e478b4e86444",
+    "accept_14_color_safety_l2_l0_opro_lower.json#.loop": "9b17775cb1a8",
     # The smoke variants of those six: two submissions instead of thirty, shorter
     # wall and ending reserves, nothing else. Each one's digest is its formal
     # original's, which is what "the smoke run has the same shape" means here --
     # the attempts and the deadline are not in the structure (``DROP``), so a
     # variant that moved an operation would show up as a digest that differs.
-    "smoke_accept_09_color_safety_l1_gepa.json#.loop": "988e81055c21",
-    "smoke_accept_10_color_safety_l1_hill_climb.json#.loop": "bb01b7be08ff",
-    "smoke_accept_11_color_safety_l1_opro.json#.loop": "e091a222ad36",
-    "smoke_accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "988e81055c21",
-    "smoke_accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "bb01b7be08ff",
-    "smoke_accept_14_color_safety_l2_l0_opro_lower.json#.loop": "e091a222ad36",
-    "epfl_lut6_synthesis_loop_l0_configured.json#.loop": "6dd90512a128",
-    "val_epfl6_flashrsi.json#.loop": "4e8f069d61d4",
-    "val_epfl6_gepa.json#.loop": "568544c1225c",
+    "smoke_accept_09_color_safety_l1_gepa.json#.loop": "7ef54c0091df",
+    "smoke_accept_10_color_safety_l1_hill_climb.json#.loop": "e478b4e86444",
+    "smoke_accept_11_color_safety_l1_opro.json#.loop": "9b17775cb1a8",
+    "smoke_accept_12_color_safety_l2_l0_gepa_lower.json#.loop": "7ef54c0091df",
+    "smoke_accept_13_color_safety_l2_l0_hill_climb_lower.json#.loop": "e478b4e86444",
+    "smoke_accept_14_color_safety_l2_l0_opro_lower.json#.loop": "9b17775cb1a8",
+    "epfl_lut6_synthesis_loop_l0_configured.json#.loop": "7b8f3a180fb2",
+    "val_epfl6_flashrsi.json#.loop": "a479554ffd02",
+    "val_epfl6_gepa.json#.loop": "9a1e2301b4aa",
     "val_epfl6_panel.json#.loop": "4a46bdee5df3",
-    "val_epfl6_rsihub.json#.loop": "38770792d5d7",
-    "val_epfl6_rsihub_mixed.json#.loop": "7b7b4c7f3961",
-    "val_epfl6_rsihub_probe.json#.loop": "2de8f7db3cdf",
-    "val_tasr26_flashrsi.json#.loop": "384e664072bf",
-    "val_tasr26_rsihub.json#.loop": "81633cc51f48",
+    "val_epfl6_rsihub.json#.loop": "d35196086db3",
+    "val_epfl6_rsihub_mixed.json#.loop": "f216dafe1b09",
+    "val_epfl6_rsihub_probe.json#.loop": "acc8922150c1",
+    "val_tasr26_flashrsi.json#.loop": "5757c3bbafea",
+    "val_tasr26_rsihub.json#.loop": "feefa7cc5eb6",
 }
 
 

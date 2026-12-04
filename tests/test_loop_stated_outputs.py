@@ -71,7 +71,7 @@ def declares(call):
 def test_a_step_row_answers_what_the_operation_said(tmp_path):
     structure = LoopStructure.from_dict({"positions": {"change": [{
         "name": "declares",
-        "plugin": "declares = multivac_rsi.loop_operations.rsihub:select",
+        "plugin": "declares = multivac_rsi_algo_rsihub.operations:select",
         "outputs": ["verdict"]}]}})
     # Run the operator directly through the runner with a stub, so the row is
     # the real one the host writes.

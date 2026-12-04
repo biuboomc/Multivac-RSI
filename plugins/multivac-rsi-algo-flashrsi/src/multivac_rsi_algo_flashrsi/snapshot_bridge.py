@@ -11,7 +11,7 @@ import stat
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from multivac_rsi.algorithm_library import AlgorithmLibraryError
-from multivac_rsi.improvement_object import flashrsi_role
+from multivac_rsi_algo_flashrsi.roles import flashrsi_role
 from multivac_rsi.loop_operations.part_edit import (
     PartEditRefused,
     already_staged,
@@ -279,7 +279,7 @@ def resolve_mutable_part(call: Mapping[str, Any], options: Mapping[str, Any]):
     """Resolve the single mutable ObjectPart and verify part.mutable is True."""
     declaration = declaration_of(call)
     wanted = str(options.get("part_role") or "").strip().lower() or None
-    part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+    part = mutable_part(declaration, role_wanted=wanted)
     if not getattr(part, "mutable", False):
         raise PartEditRefused(f"part {part.name!r} is not mutable")
     source = part_path(call, declaration, part)

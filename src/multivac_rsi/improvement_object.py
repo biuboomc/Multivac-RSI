@@ -225,16 +225,16 @@ def role_of(surface: str) -> PartRole | None:
     return CHANGED_SURFACE_ROLES.get(str(surface or "").strip().lower())
 
 
-#: FlashRSI's five part roles, in their order. Ours are not these; this is the
+#: Coarse five-part role taxonomy, in their order. Ours are not these; this is the
 #: far side of the boundary and the only place their names belong.
-FLASHRSI_PART_ROLES: tuple[str, ...] = ("prompt", "skill", "tool", "runtime", "config")
+COARSE_PART_ROLES: tuple[str, ...] = ("prompt", "skill", "tool", "runtime", "config")
 
-#: Each of our roles taken to one of FlashRSI's five, for registering their
+#: Each of our roles taken to one of the five coarse roles, for registering their
 #: algorithm's observe/edit scope. Many-to-one where their scheme is coarser:
 #: ``weights``, ``harness`` and ``train_script`` all become their ``runtime``,
 #: and that is the point -- the loss is here, at the boundary, and not in our
 #: own records. There is no inverse; see the module docstring.
-FLASHRSI_ROLES: Mapping[PartRole, str] = {
+COARSE_ROLES: Mapping[PartRole, str] = {
     PartRole.WEIGHTS: "runtime",
     PartRole.HARNESS: "runtime",
     PartRole.TRAIN_SCRIPT: "runtime",
@@ -264,15 +264,15 @@ def _part_role(raw: Any) -> PartRole:
     text = str(raw)
     if text in RETIRED_PART_ROLES:
         raise ImprovementObjectError(
-            f"part role {text!r} was retired with FlashRSI's five: a record that "
+            f"part role {text!r} was retired with the legacy five-role taxonomy: a record that "
             f"uses it predates this taxonomy and meant one of "
             f"{RETIRED_PART_ROLES[text]}. Say which in the record rather than "
             "letting this module pick, which is the conflation the roles now avoid")
     return PartRole(text)
 
 
-def flashrsi_role(role: PartRole | str) -> str:
-    """The FlashRSI role one of ours maps to, for talking to their algorithm.
+def coarse_part_role(role: PartRole | str) -> str:
+    """The coarse part role one of ours maps to.
 
     Lossy by construction and only in this direction. Raises rather than
     guessing if a role is added here without deciding where it lands over
@@ -281,11 +281,11 @@ def flashrsi_role(role: PartRole | str) -> str:
     """
     wanted = PartRole(role)
     try:
-        return FLASHRSI_ROLES[wanted]
+        return COARSE_ROLES[wanted]
     except KeyError:
         raise ImprovementObjectError(
-            f"{wanted.value!r} has no FlashRSI role; decide which of "
-            f"{FLASHRSI_PART_ROLES} it maps to before registering an algorithm "
+            f"{wanted.value!r} has no coarse part role; decide which of "
+            f"{COARSE_PART_ROLES} it maps to before registering an algorithm "
             "that declares its scope by role") from None
 
 
@@ -1117,9 +1117,9 @@ class VersionLedger:
 
 __all__ = [
     "CHANGED_SURFACE_ROLES",
-    "FLASHRSI_PART_ROLES",
+    "COARSE_PART_ROLES",
     "RETIRED_PART_ROLES",
-    "FLASHRSI_ROLES",
+    "COARSE_ROLES",
     "UNDECLARED_PART",
     "Decision",
     "DecisionOutcome",
@@ -1139,7 +1139,7 @@ __all__ = [
     "VersionResult",
     "changed_parts",
     "execution_scope",
-    "flashrsi_role",
+    "coarse_part_role",
     "load_declarations",
     "role_of",
     "undeclared_changes",

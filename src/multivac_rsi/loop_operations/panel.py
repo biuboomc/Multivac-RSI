@@ -7,9 +7,8 @@ than one Agent and more than one thing to bill, and nothing here creates it.
 It is not several performers inside one position either:
 :class:`~multivac_rsi.loop_structure.Performer` has three values and says it is not
 extensible, and three places refuse an unknown one.  What this is is the same
-kind of object as :mod:`~multivac_rsi.loop_operations.gepa`,
-:mod:`~multivac_rsi.loop_operations.rsihub` and
-:mod:`~multivac_rsi.loop_operations.flashrsi` -- one registered algorithm at one
+kind of object as an external algorithm plugin's registered operation -- one
+registered algorithm at one
 position -- whose inside happens to hold more than one model session.
 
 So the platform needs no change for it, and this module adds none.  What it
@@ -224,11 +223,9 @@ def seats(call: Mapping[str, Any]) -> list[dict[str, str]]:
         out.append({"name": name, "brief": brief})
     if len(out) < MIN_SEATS:
         raise PanelRefused(
-            "a panel of one session is a single-session algorithm, and this "
-            "repository already has two that are measured -- "
-            "multivac_rsi.loop_operations.flashrsi:evolve and "
-            "multivac_rsi.loop_operations.rsihub; options.sessions needs at least "
-            "%d" % MIN_SEATS)
+            "a panel of one session is a single-session algorithm; use a "
+            "single-session loop operation instead; options.sessions needs at "
+            "least %d" % MIN_SEATS)
     return out
 
 

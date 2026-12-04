@@ -195,7 +195,7 @@ def test_an_analysis_scheduled_before_its_rollout_is_refused_at_construction():
 
 
 def test_the_corrected_table_order_actually_delivers_the_evidence():
-    """Same stage names, same operators, in the order RSIHUB_STAGE_POSITIONS
+    """Same stage names, same operators, in the order STANDARD_STAGE_POSITIONS
     and the hand-placed arm agree on -- and the mutation receives the
     observation instead of a default."""
     operators = {

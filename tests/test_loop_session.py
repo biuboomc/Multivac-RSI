@@ -155,7 +155,7 @@ def test_a_session_that_ends_stops_the_loop(tmp_path, monkeypatch):
 
 
 def test_no_loop_key_and_all_algorithm_loops_take_their_old_paths(tmp_path):
-    from multivac_rsi.loop_structure import RSIHUB_STAGE_POSITIONS  # noqa: F401 -- the module loads
+    from multivac_rsi.loop_structure import STANDARD_STAGE_POSITIONS  # noqa: F401 -- the module loads
     assert hosts_agent_positions(LoopStructure.all_free()) is True
     plugin = parse_declared_loop({'schema_version': 'multivac_rsi.loop_structure.v1', 'positions': total(
         {'change': [{'name': 'mutate', 'plugin': 'mutate = package:ops.py:mutate',
