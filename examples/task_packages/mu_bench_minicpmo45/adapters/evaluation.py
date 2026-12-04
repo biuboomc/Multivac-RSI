@@ -63,18 +63,21 @@ def case_limits(declared):
     return dict(sorted(limits.items()))
 
 
-def protocol_extras(limits, workers=1):
+def protocol_extras(limits, workers=1, *, bilateral_silence_seconds=None, logical_max_seconds=None):
     """What these options add to the protocol: nothing at all at the defaults.
 
-    ``workers`` is in the protocol for the same reason the case limits are: it
-    changes what was measured. Several episodes in flight at once share one
-    model server, so ordering, queueing and timeouts are not the ones a serial
-    pass had, and a score measured at four is not the same measurement as a
-    score measured at one -- the evaluator fingerprint says so.
+    ``workers`` and bounded episode timing overrides (``bilateral_silence_seconds``,
+    ``logical_max_seconds``) are in the protocol for the same reason the case
+    limits are: they change what was measured, so the evaluator fingerprint
+    records them whenever non-default.
     """
     extras = {"max_cases_per_subset": dict(limits)} if limits else {}
     if workers != 1:
         extras["workers"] = workers
+    if bilateral_silence_seconds is not None:
+        extras["bilateral_silence_seconds"] = bilateral_silence_seconds
+    if logical_max_seconds is not None:
+        extras["logical_max_seconds"] = logical_max_seconds
     return extras
 
 
@@ -87,7 +90,8 @@ class MuBenchWeightsEvaluation:
                  tts_key_env="RSI_MUBENCH_TTS_TOKEN", asr_key_env="RSI_MUBENCH_ASR_TOKEN",
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
                  ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None,
-                 workers=1, require_side_process_cover=True, require_mount_mask=None):
+                 workers=1, bilateral_silence_seconds=None, logical_max_seconds=None,
+                 require_side_process_cover=True, require_mount_mask=None):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -126,6 +130,14 @@ class MuBenchWeightsEvaluation:
         if type(workers) is not int or not 1 <= workers <= 16:
             raise ValueError("workers must be an integer from 1 to 16")
         self.workers = workers
+        if bilateral_silence_seconds is not None and (
+                type(bilateral_silence_seconds) is not int or not 10 <= bilateral_silence_seconds <= 3600):
+            raise ValueError("bilateral_silence_seconds must be an integer from 10 to 3600")
+        if logical_max_seconds is not None and (
+                type(logical_max_seconds) is not int or not 60 <= logical_max_seconds <= 7200):
+            raise ValueError("logical_max_seconds must be an integer from 60 to 7200")
+        self.bilateral_silence_seconds = bilateral_silence_seconds
+        self.logical_max_seconds = logical_max_seconds
         # The candidate tool protocol's side process gets its own mount
         # namespace with the case tree masked out. Without one, a hard-coded
         # absolute path reads a case file -- measured, not assumed -- so the
@@ -203,7 +215,10 @@ class MuBenchWeightsEvaluation:
                                                        "a Landlock read cover over the case "
                                                        "tree and the scored evidence, and the "
                                                        "parent's environment closed"},
-                    **protocol_extras(self.case_limits, self.workers)}
+                    **protocol_extras(
+                        self.case_limits, self.workers,
+                        bilateral_silence_seconds=self.bilateral_silence_seconds,
+                        logical_max_seconds=self.logical_max_seconds)}
         self.fingerprint = NAME + "@sha256:" + hashlib.sha256(
             json.dumps(protocol, sort_keys=True).encode()).hexdigest()
         execution = thaw_json(execution_config({"transport": "compute", "lease": self.lease,

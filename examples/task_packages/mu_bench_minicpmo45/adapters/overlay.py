@@ -14,7 +14,7 @@ def replace_once(text, old, new):
     return text.replace(old, new, 1)
 
 
-def apply(root, native_tools_path=None, bridge_path=None, sage_duplex_path=None):
+def apply(root, native_tools_path=None, bridge_path=None, sage_duplex_path=None, *, patch_cli_timing=False):
     root = Path(root)
     changes = {}
 
@@ -68,6 +68,13 @@ def apply(root, native_tools_path=None, bridge_path=None, sage_duplex_path=None)
 
     native = "adapters/native/minicpm/src/experiments/mu_bench/logical_time/openweight/"
     edit("runtime/runners/tool_augmented_audio/run_mu_logical_voice.py", episode)
+    if patch_cli_timing:
+        edit("mubench/cli.py", lambda text: replace_once(
+            text,
+            "'--logical-max-seconds','1800','--bilateral-silence-seconds','600'",
+            "'--logical-max-seconds',str(cfg.get('logical_max_seconds',1800)),"
+            "'--bilateral-silence-seconds',str(cfg.get('bilateral_silence_seconds',600))",
+        ))
     edit("services/gateway.py", lambda text: replace_once(text,
         "KEY if kind=='asr' else TEXT_KEY", "os.environ['ASR_API_KEY'] if kind=='asr' else TEXT_KEY"))
     edit(native + "session.py", lambda text: replace_once(text,
