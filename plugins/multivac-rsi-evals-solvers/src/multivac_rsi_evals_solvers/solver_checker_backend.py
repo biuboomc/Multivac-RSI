@@ -38,6 +38,7 @@ from pathlib import Path
 import re
 import shutil
 import threading
+import time
 
 from multivac_rsi.adapters import EvaluationReceipt
 from multivac_rsi.compute.backend import BackendError
@@ -226,7 +227,52 @@ def validate_solver_program(path, *, kind, entrypoint, max_bytes):
     return payload_digest(kind=kind, answers={}, path=root)
 
 
-def instance_rows(protocol, results, runs, ids):
+def _vector_quantiles(mine: tuple[float, ...]) -> dict[str, float]:
+    """Self-vector summary statistics from descending load vector ``mine``."""
+    if not mine:
+        return {}
+    length = len(mine)
+    top10_mean = float(sum(mine[:10]) / min(10, length))
+    top100_mean = float(sum(mine[:100]) / min(100, length))
+    pos = 0.95 * (length - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    v_lo = mine[length - 1 - lo]
+    v_hi = mine[length - 1 - hi]
+    p95 = float(v_lo + (pos - lo) * (v_hi - v_lo))
+    return {"top10_mean": top10_mean, "top100_mean": top100_mean, "p95": p95}
+
+
+def _compare_vectors_bucket(mine, ref_vec) -> tuple[str, str]:
+    """Return ``(vs_designated, first_diff_bucket)`` using fixed rank cutoffs."""
+    if mine is None and ref_vec is None:
+        return "tied", "equal"
+    if mine is None:
+        return "worse", "head"
+    if ref_vec is None:
+        return "better", "head"
+    limit = min(len(mine), len(ref_vec))
+    for idx in range(limit):
+        if mine[idx] != ref_vec[idx]:
+            bucket = "head" if idx < 10 else ("mid" if idx < 100 else "tail")
+            return ("better" if mine[idx] < ref_vec[idx] else "worse"), bucket
+    if len(mine) == len(ref_vec):
+        return "tied", "equal"
+    bucket = "head" if limit < 10 else ("mid" if limit < 100 else "tail")
+    return ("better" if len(mine) < len(ref_vec) else "worse"), bucket
+
+
+def _instance_objective_direction(protocol) -> str:
+    """Direction of per-instance ``objective`` values under a pool metric."""
+    for item in protocol.get("also") or ():
+        if isinstance(item, Mapping) and item.get("score") == "objective":
+            direction = item.get("objective")
+            if direction in ("minimize", "maximize"):
+                return str(direction)
+    return "minimize"
+
+
+def instance_rows(protocol, results, runs, ids, *, pool_context=None):
     """One row per instance: its own figure, never its score.
 
     ``record_value`` is omitted exactly where :func:`extra_metrics` omits it --
@@ -234,9 +280,14 @@ def instance_rows(protocol, results, runs, ids):
     is no record to disclose. An instance the checker rejected reports no
     measured value and says, in the checker's own word, why not.
     """
-    claims_record = protocol["metric"]["score"] != "objective"
+    metric = protocol["metric"]
+    claims_record = metric["score"] != "objective"
     validity_only = protocol.get("feedback_detail") == "validity"
+    is_pool = metric["score"] == LEXICOGRAPHIC_POOL and not validity_only
     references = protocol["references"]
+    comp_vectors = (pool_context or {}).get("comparison_vectors") if is_pool else None
+    best_seen_map = (pool_context or {}).get("best_seen_by_instance") if is_pool else None
+    obj_direction = _instance_objective_direction(protocol) if is_pool else "minimize"
     rows = {}
     for name in ids:
         result, run = results[name], runs.get(name) or {}
@@ -251,7 +302,33 @@ def instance_rows(protocol, results, runs, ids):
         else:
             row["feasible"] = False
         if claims_record and name in references and not validity_only:
-            row[RECORD] = reference_objective(references[name])
+            ref_obj = reference_objective(references[name])
+            row[RECORD] = ref_obj
+            if is_pool:
+                row["reference_value"] = ref_obj
+        if is_pool:
+            mine = _vector_at(result, metric) if _is_measured(result, _POOL_MODE) else None
+            if mine is not None:
+                row.update(_vector_quantiles(mine))
+            if isinstance(best_seen_map, Mapping) and name in best_seen_map and best_seen_map[name] is not None:
+                row["best_seen_value"] = float(best_seen_map[name])
+            else:
+                finite_objs = [v for v in (row.get("reference_value"), row.get(MEASURED)) if v is not None]
+                if finite_objs:
+                    row["best_seen_value"] = float(
+                        min(finite_objs) if obj_direction == "minimize" else max(finite_objs)
+                    )
+            if isinstance(comp_vectors, Mapping) and comp_vectors:
+                if name in comp_vectors:
+                    vs_des, bucket = _compare_vectors_bucket(mine, comp_vectors[name])
+                    row["vs_designated"] = vs_des
+                    row["first_diff_bucket"] = bucket
+            elif name in references:
+                ref_vec = _reference_vector(references[name], metric)
+                if ref_vec is not None:
+                    vs_des, bucket = _compare_vectors_bucket(mine, ref_vec)
+                    row["vs_designated"] = vs_des
+                    row["first_diff_bucket"] = bucket
         duration = run.get("duration_s")
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
             row["seconds"] = round(float(duration), 2)
@@ -520,6 +597,64 @@ def _attempt_details(pool) -> dict:
     return out
 
 
+def _head_to_head(vec_a, vec_b, instances) -> dict[str, int]:
+    """Fixed-denominator head-to-head comparison over ``instances``."""
+    wins = ties = losses = 0
+    for name in instances:
+        a = vec_a.get(name)
+        b = vec_b.get(name)
+        if a is None and b is None:
+            ties += 1
+        elif a is not None and b is None:
+            wins += 1
+        elif a is None and b is not None:
+            losses += 1
+        elif a < b:
+            wins += 1
+        elif a > b:
+            losses += 1
+        else:
+            ties += 1
+    return {"wins": wins, "ties": ties, "losses": losses}
+
+
+def _rank_contenders(attempt_ids, instances, vectors, objectives, order, baseline, cap,
+                     *, baseline_contends=False):
+    """Rank a contender subset on the exact same pool using official points + tie-breakers."""
+    contenders = list(attempt_ids)
+    include_baseline = bool(baseline_contends and baseline)
+    if include_baseline:
+        contenders.insert(0, BASELINE)
+    points, nb_of, beats_of, other_count_of, best_known = {}, {}, {}, {}, {}
+    for aid in contenders:
+        nb_by, beats_by, count_by, total, unbeaten = {}, {}, {}, 0.0, 0
+        for name in instances:
+            mine = vectors[name][aid]
+            others = [vectors[name][other_id] for other_id in contenders if other_id != aid]
+            if name in baseline and aid != BASELINE and not include_baseline:
+                others.append(baseline[name])
+            count_by[name] = len(others)
+            if mine is None:
+                # No measurable solution: no points, and nothing to compare.
+                nb_by[name] = None
+                beats_by[name] = 0
+                continue
+            nb_by[name] = sum(1 for other in others if other is not None and other < mine)
+            beats_by[name] = sum(1 for other in others if other is None or other > mine)
+            total += max(0, cap - nb_by[name])
+            unbeaten += nb_by[name] == 0
+        points[aid], nb_of[aid], beats_of[aid], other_count_of[aid], best_known[aid] = (
+            total, nb_by, beats_by, count_by, unbeaten
+        )
+
+    def key(aid):
+        worst = max(objectives[aid]) if objectives[aid] else float("inf")
+        return (-points[aid], -best_known[aid], worst, order[aid])
+
+    ranked = sorted(contenders, key=key)
+    return ranked, points, nb_of, beats_of, other_count_of, best_known, key
+
+
 def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
     """The attempt to designate, by recomputing ``max(0, R - nb)`` over the final pool.
 
@@ -594,39 +729,16 @@ def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
             if measured:
                 objectives[aid].append(float(entry["objective"]))
 
-    contenders = list(details)
-    if baseline_contends and baseline:
-        # The baseline as one more participant: its own vector on each
-        # instance it has one for, its own record numbers, first in order.
+    if baseline:
         for name in instances:
             vectors[name][BASELINE] = baseline.get(name)
         objectives[BASELINE] = list(baseline_objectives.values())
         order[BASELINE] = -1
-        contenders.insert(0, BASELINE)
-    points, nb_of, beats_of, best_known = {}, {}, {}, {}
-    for aid in contenders:
-        nb_by, beats_by, total, unbeaten = {}, {}, 0.0, 0
-        for name in instances:
-            mine = vectors[name][aid]
-            others = [other for other_id, other in vectors[name].items() if other_id != aid]
-            if name in baseline and aid != BASELINE and BASELINE not in vectors[name]:
-                others.append(baseline[name])
-            if mine is None:
-                # No measurable solution: no points, and nothing to compare.
-                nb_by[name] = None
-                beats_by[name] = 0
-                continue
-            nb_by[name] = sum(1 for other in others if other is not None and other < mine)
-            beats_by[name] = sum(1 for other in others if other is None or other > mine)
-            total += max(0, cap - nb_by[name])
-            unbeaten += nb_by[name] == 0
-        points[aid], nb_of[aid], beats_of[aid], best_known[aid] = total, nb_by, beats_by, unbeaten
 
-    def key(aid):
-        worst = max(objectives[aid]) if objectives[aid] else float("inf")
-        return (-points[aid], -best_known[aid], worst, order[aid])
-
-    ranked = sorted(contenders, key=key)
+    ranked, points, nb_of, beats_of, other_count_of, best_known, key = _rank_contenders(
+        list(details), instances, vectors, objectives, order, baseline, cap,
+        baseline_contends=baseline_contends,
+    )
     winner = ranked[0]
     used = "none"
     if len(ranked) > 1:
@@ -636,6 +748,64 @@ def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
             if first[index] != second[index]:
                 used = "none" if label == "points" else label
                 break
+
+    pool_share_by_attempt = {
+        aid: aggregate_scores(
+            [
+                float(metric["infeasible_score"])
+                if vectors[name][aid] is None
+                else (beats_of[aid][name] / other_count_of[aid][name]
+                      if other_count_of[aid][name] else 0.0)
+                for name in instances
+            ],
+            metric,
+        )
+        for aid in ranked
+    }
+    rank_by_attempt = {aid: idx + 1 for idx, aid in enumerate(ranked)}
+    attempt_vectors = {aid: {name: vectors[name][aid] for name in instances} for aid in details}
+    if baseline:
+        baseline_vec_map = {name: baseline.get(name) for name in instances}
+        vs_reference_by_attempt = {
+            aid: _head_to_head(attempt_vectors[aid], baseline_vec_map, instances)
+            for aid in details
+        }
+        n_instances = len(instances)
+        vs_reference_win_rate_by_attempt = {
+            aid: (h2h["wins"] / n_instances if n_instances else 0.0)
+            for aid, h2h in vs_reference_by_attempt.items()
+        }
+    else:
+        baseline_vec_map = {}
+        vs_reference_by_attempt = {}
+        vs_reference_win_rate_by_attempt = {}
+
+    current_designated = winner if winner != BASELINE else next((a for a in ranked if a != BASELINE), None)
+    ordered_aids = list(details)
+    vs_designated_by_attempt = {}
+    for aid in details:
+        if aid != current_designated and current_designated is not None:
+            opponent_vec = attempt_vectors[current_designated]
+        else:
+            prior_aids = (
+                ordered_aids[:-1]
+                if aid == ordered_aids[-1]
+                else [other_aid for other_aid in ordered_aids if other_aid != aid]
+            )
+            if prior_aids:
+                prior_ranked, *_ = _rank_contenders(
+                    prior_aids, instances, vectors, objectives, order, baseline, cap,
+                    baseline_contends=True,
+                )
+                prior_winner = prior_ranked[0]
+                opponent_vec = baseline_vec_map if prior_winner == BASELINE else attempt_vectors[prior_winner]
+            elif baseline:
+                opponent_vec = baseline_vec_map
+            else:
+                opponent_vec = None
+        if opponent_vec is not None:
+            vs_designated_by_attempt[aid] = _head_to_head(attempt_vectors[aid], opponent_vec, instances)
+
     return {
         "attempt_id": None if winner == BASELINE else winner,
         **({"baseline_leads": winner == BASELINE} if baseline_contends else {}),
@@ -650,6 +820,11 @@ def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
         "best_known_by_attempt": dict(best_known),
         "score_at_submit_by_attempt": {str(item["attempt_id"]): item.get("score")
                                        for item in entries},
+        "pool_share_by_attempt": pool_share_by_attempt,
+        "rank_by_attempt": rank_by_attempt,
+        "vs_reference_by_attempt": vs_reference_by_attempt,
+        "vs_reference_win_rate_by_attempt": vs_reference_win_rate_by_attempt,
+        "vs_designated_by_attempt": vs_designated_by_attempt,
         "tie_break_order": list(TIE_BREAK_ORDER),
         "tie_break_used": used,
         "why_different": (
@@ -787,6 +962,129 @@ def pool_vectors(run_dir, ids, baseline=None, metric=None) -> dict:
                 # that produced it.
                 found[name].append(_vector_at(entry, mode))
     return {name: tuple(values) for name, values in found.items()}
+
+
+def pool_feedback_context(run_dir, ids, results, references, metric, *, protocol=None) -> dict:
+    """Build Host-side comparison vectors and best-seen objectives for ``instance_rows``.
+
+    Enumerates completed candidate sibling directories under ``run_dir.parent``
+    (explicitly ignoring ``ref-*`` reference directories so baseline runs never
+    impersonate candidates), determines the comparison champion with the same
+    entering/current-designated rule as :func:`designate_by_pool_rank`, and
+    computes ``best_seen_by_instance`` across baseline + prior candidates +
+    current candidate.
+    """
+    cap = _points_cap(metric)
+    root, mine_name = Path(run_dir).parent, Path(run_dir).name
+    def _results_mtime_ns(results_path: Path) -> int:
+        try:
+            return results_path.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    candidates: list[tuple[int, str, Path]] = []
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        entries = []
+    for p in entries:
+        try:
+            if p.is_symlink() or not p.is_dir() or p.name == mine_name or p.name.startswith("ref-"):
+                continue
+            if (p / "finalization_error.json").exists():
+                continue
+            results_path = p / "private_instance_results.json"
+            if results_path.is_symlink():
+                continue
+            candidates.append((_results_mtime_ns(results_path), p.name, results_path))
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: (item[0], item[1]))
+
+    details: dict = {}
+    for _, sib_name, results_path in candidates:
+        try:
+            detail = json.loads(results_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(detail, dict) and detail:
+            details[sib_name] = detail
+    details[mine_name] = {name: results[name] for name in ids}
+
+    instances = list(ids)
+    vectors: dict = {name: {} for name in instances}
+    baseline: dict = {}
+    baseline_objectives: dict = {}
+    objectives: dict = {aid: [] for aid in details}
+    direction = _instance_objective_direction(protocol or {})
+    best_seen_by_instance: dict = {}
+
+    for name in instances:
+        best_vals: list[float] = []
+        if name in references:
+            ref_obj = reference_objective(references[name])
+            baseline_objectives[name] = ref_obj
+            best_vals.append(ref_obj)
+            ref_vec = _reference_vector(references[name], metric)
+            if ref_vec is not None:
+                baseline[name] = ref_vec
+        for aid, detail in details.items():
+            entry = detail.get(name)
+            if not isinstance(entry, dict):
+                vectors[name][aid] = None
+                continue
+            feasible = entry.get("feasible") is True
+            obj = entry.get("objective")
+            if feasible and not isinstance(obj, bool) and isinstance(obj, (int, float)) and math.isfinite(obj):
+                best_vals.append(float(obj))
+            if _is_measured(entry, _POOL_MODE):
+                try:
+                    vectors[name][aid] = _vector_at(entry, metric)
+                except SolverCheckerError:
+                    vectors[name][aid] = None
+                    continue
+                if not isinstance(obj, bool) and isinstance(obj, (int, float)) and math.isfinite(obj):
+                    objectives[aid].append(float(obj))
+            else:
+                vectors[name][aid] = None
+        if best_vals:
+            best_seen_by_instance[name] = float(min(best_vals) if direction == "minimize" else max(best_vals))
+
+    order = {aid: idx for idx, aid in enumerate(details)}
+    if baseline:
+        for name in instances:
+            vectors[name][BASELINE] = baseline.get(name)
+        objectives[BASELINE] = list(baseline_objectives.values())
+        order[BASELINE] = -1
+
+    all_aids = list(details)
+    ranked, *_ = _rank_contenders(
+        all_aids, instances, vectors, objectives, order, baseline, cap, baseline_contends=True,
+    )
+    winner = ranked[0]
+    current_designated = winner if winner != BASELINE else next((a for a in ranked if a != BASELINE), None)
+    prior_aids = [aid for aid in all_aids if aid != mine_name]
+    if mine_name != current_designated and current_designated is not None:
+        opponent = current_designated
+    elif prior_aids:
+        prior_ranked, *_ = _rank_contenders(
+            prior_aids, instances, vectors, objectives, order, baseline, cap, baseline_contends=True,
+        )
+        opponent = prior_ranked[0]
+    elif baseline:
+        opponent = BASELINE
+    else:
+        opponent = None
+
+    comparison_vectors = (
+        {name: vectors[name].get(opponent) for name in instances}
+        if opponent is not None
+        else {}
+    )
+    return {
+        "comparison_vectors": comparison_vectors,
+        "best_seen_by_instance": best_seen_by_instance,
+    }
 
 
 def rescore_arms_symmetrically(arms, metric) -> dict:
@@ -985,6 +1283,7 @@ def _last_json(stdout):
 #: single wait cost before a placed lease that never came up was replaced at
 #: all (acc11o-1126a). The run's default of 2 would make that 3 x 3600.
 EVALUATION_LEASE_READY_RETRIES = 1
+_EXEC_RETRY_DELAYS_S = (0.5, 1.5)
 
 
 class SolverCheckerRunner:
@@ -1012,6 +1311,61 @@ class SolverCheckerRunner:
         if path_identity(self.checker_root)["sha256"] != self.protocol["checker_sha256"]:
             raise SolverCheckerError("frozen checker changed after authority freeze")
         return root, sorted(expected)
+
+    def _exec_with_retry(self, compute, lease, argv, *, timeout_s, instance, operation,
+                         error_message, cleanup_argv=None):
+        total_attempts = 1 + len(_EXEC_RETRY_DELAYS_S)
+        last_result = None
+        last_error = None
+        for attempt in range(total_attempts):
+            try:
+                result = compute.exec(lease, argv, timeout_s=timeout_s)
+            except BackendError as error:
+                last_error = error
+                last_result = None
+            else:
+                last_error = None
+                last_result = result
+                if result.ok:
+                    return result
+            if attempt < len(_EXEC_RETRY_DELAYS_S):
+                delay = _EXEC_RETRY_DELAYS_S[attempt]
+                self.host.trajectory_journal().append(
+                    "solver_checker_exec_retry",
+                    lease_id=str(lease),
+                    instance=instance,
+                    operation=operation,
+                    attempt=attempt + 1,
+                    max_attempts=total_attempts,
+                    delay_s=delay,
+                    exit_code=getattr(last_result, "exit_code", None),
+                    timed_out=getattr(last_result, "timed_out", None),
+                    error=str(last_error)[:256] if last_error is not None else None,
+                    initiator="evaluation_plugin",
+                )
+                if cleanup_argv is not None:
+                    try:
+                        compute.exec(lease, cleanup_argv, timeout_s=timeout_s)
+                    except BackendError:
+                        pass
+                if delay > 0:
+                    time.sleep(delay)
+        if last_error is not None:
+            raise BackendError(
+                f"{error_message} (instance={instance}, attempts={total_attempts}, error={str(last_error)[:256]})"
+            ) from last_error
+        exit_code = getattr(last_result, "exit_code", None)
+        timed_out = getattr(last_result, "timed_out", None)
+        stderr_tail = str(getattr(last_result, "stderr", "") or "").strip()[-256:]
+        stdout_tail = str(getattr(last_result, "stdout", "") or "").strip()[-256:]
+        parts = [f"instance={instance}", f"attempts={total_attempts}", f"exit_code={exit_code}"]
+        if timed_out:
+            parts.append("timed_out=True")
+        if stderr_tail:
+            parts.append(f"stderr={stderr_tail!r}")
+        if stdout_tail:
+            parts.append(f"stdout={stdout_tail!r}")
+        raise BackendError(f"{error_message} ({', '.join(parts)})")
 
     def _lease(self, compute, resources, timeout_s, label):
         # A lease that dies before READY, or was placed and never came up by
@@ -1072,17 +1426,21 @@ class SolverCheckerRunner:
                 finally:
                     if view != split_root / name:
                         shutil.rmtree(view, ignore_errors=True)
-                prepared = compute.exec(lease, ["mkdir", "-p", "/job/out/" + name, "/job/logs"], timeout_s=120)
-                if not prepared.ok:
-                    raise BackendError("solver lease could not create an output directory")
+                self._exec_with_retry(
+                    compute, lease, ["mkdir", "-p", "/job/out/" + name, "/job/logs"],
+                    timeout_s=120, instance=name, operation="prepare_output_dir",
+                    error_message="solver lease could not create an output directory",
+                    cleanup_argv=["rm", "-rf", "/job/out/" + name],
+                )
                 report, runs[name] = self._launch(compute, lease, name)
                 (logs / (name + ".stdout")).write_text(str(report.get("stdout", ""))[-65536:], encoding="utf-8")
                 (logs / (name + ".stderr")).write_text(str(report.get("stderr", ""))[-65536:], encoding="utf-8")
                 artifacts[name] = compute.get(lease, "/job/out/" + name)
-                cleared = compute.exec(lease, ["rm", "-rf", "/job/instances/" + name, "/job/out/" + name],
-                                       timeout_s=120)
-                if not cleared.ok:
-                    raise BackendError("solver lease could not clear an instance")
+                self._exec_with_retry(
+                    compute, lease, ["rm", "-rf", "/job/instances/" + name, "/job/out/" + name],
+                    timeout_s=120, instance=name, operation="clear_instance",
+                    error_message="solver lease could not clear an instance",
+                )
         finally:
             compute.release(lease)
         if sum(artifact.size_bytes for artifact in artifacts.values()) > self.protocol["max_output_bytes"]:
@@ -1185,9 +1543,14 @@ class SolverCheckerRunner:
                     and math.isfinite(objective)):
                 metrics[MEASURED] = float(objective)
                 metrics[RECORD] = reference_objective(references[ids[0]])
+        pool_context = (
+            pool_feedback_context(run_dir, ids, results, references, metric, protocol=self.protocol)
+            if metric["score"] == LEXICOGRAPHIC_POOL and self.protocol.get("feedback_detail") != "validity"
+            else None
+        )
         return {"status": "passed", "split": split, "instances": ids, "output_artifact_sha256": output_digest,
                 "metrics": metrics,
-                "per_task": instance_rows(self.protocol, results, runs, ids),
+                "per_task": instance_rows(self.protocol, results, runs, ids, pool_context=pool_context),
                 # Beside the metrics, never in them: which instances were
                 # measured and the mean over those alone.
                 outcome_classes.METADATA_KEY: outcome_classes.summarize(outcomes, scores, metric=metric["id"])}

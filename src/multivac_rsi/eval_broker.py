@@ -219,7 +219,21 @@ FEEDBACK_MODES: frozenset[str] = frozenset(
 #: stopped. Per-task feedback is that same disclosure at every instance, so the
 #: row keys are deliberately the same two names.
 PER_TASK_ROW_FIELDS: frozenset[str] = frozenset(
-    {"measured_value", "record_value", "feasible", "note", "seconds"})
+    {
+        "measured_value",
+        "record_value",
+        "reference_value",
+        "best_seen_value",
+        "top10_mean",
+        "top100_mean",
+        "p95",
+        "vs_designated",
+        "first_diff_bucket",
+        "feasible",
+        "note",
+        "seconds",
+    }
+)
 
 #: Row keys that would be a relative score wearing a per-instance name. These
 #: are refused rather than dropped: an evaluator that projects one has
@@ -230,7 +244,26 @@ _RELATIVE_ROW_FIELDS: frozenset[str] = frozenset(
      "improvement", "normalised_score", "normalized_score", "percent_of_best",
      "regret"})
 
-_PER_TASK_NUMBERS: tuple[str, ...] = ("measured_value", "record_value", "seconds")
+_PER_TASK_NUMBERS: tuple[str, ...] = (
+    "measured_value",
+    "record_value",
+    "reference_value",
+    "best_seen_value",
+    "top10_mean",
+    "top100_mean",
+    "p95",
+    "seconds",
+)
+_PER_TASK_DISCLOSED_NUMBERS: tuple[str, ...] = (
+    "measured_value",
+    "reference_value",
+    "best_seen_value",
+    "top10_mean",
+    "top100_mean",
+    "p95",
+)
+_PER_TASK_VS_DESIGNATED: frozenset[str] = frozenset({"better", "tied", "worse"})
+_PER_TASK_FIRST_DIFF_BUCKETS: frozenset[str] = frozenset({"head", "mid", "tail", "equal"})
 _PER_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 #: A note is the checker's own word for what happened ("checked", "timeout",
 #: "infeasible"), not a channel for prose.
@@ -301,12 +334,29 @@ def per_task_rows(raw: Any, *, source: str = "evaluator",
                 raise EvalBrokerError(
                     "per-task feasible for %r must be boolean" % name, "policy")
             row["feasible"] = bool(value["feasible"])
+        if "vs_designated" in value:
+            vs_des = value["vs_designated"]
+            if not isinstance(vs_des, str) or vs_des not in _PER_TASK_VS_DESIGNATED:
+                raise EvalBrokerError(
+                    "per-task vs_designated for %r must be one of %s"
+                    % (name, ", ".join(sorted(_PER_TASK_VS_DESIGNATED))), "policy")
+            row["vs_designated"] = vs_des
+        if "first_diff_bucket" in value:
+            bucket = value["first_diff_bucket"]
+            if not isinstance(bucket, str) or bucket not in _PER_TASK_FIRST_DIFF_BUCKETS:
+                raise EvalBrokerError(
+                    "per-task first_diff_bucket for %r must be one of %s"
+                    % (name, ", ".join(sorted(_PER_TASK_FIRST_DIFF_BUCKETS))), "policy")
+            row["first_diff_bucket"] = bucket
         if not measured_values_disclosed:
-            if "measured_value" in row:
+            disclosed = [f for f in _PER_TASK_DISCLOSED_NUMBERS if f in row]
+            if disclosed:
                 raise EvalBrokerError(
                     "the evaluation target declares its scored metric non-public, so a per-task "
-                    "row may not carry measured_value; %s projected one for %r -- report "
-                    "feasibility and the checker's reason instead" % (source, name), "policy")
+                    "row may not carry %s; %s projected %s for %r -- report "
+                    "feasibility and the checker's reason instead"
+                    % (", ".join(disclosed), source, "one" if len(disclosed) == 1 else "them", name),
+                    "policy")
         elif row.get("feasible") and "measured_value" not in row:
             raise EvalBrokerError(
                 "per-task row for %r says the instance was solved and reports no measured "
@@ -3610,10 +3660,21 @@ class EvalBroker:
         ranked = self._pool_designation(self.scored_attempts())
         rule = {}
         if ranked is not None:
-            if ranked.get("attempt_id") in dict(scored):
+            scored_map = dict(scored)
+            if ranked.get("attempt_id") in scored_map:
                 attempt_id = ranked["attempt_id"]
-                score = dict(scored)[attempt_id]
-                rule = {"rule": "pool_rank", "pool_size": ranked.get("pool_at_final")}
+                score_at_submit = scored_map[attempt_id]
+                pool_share = ranked.get("pool_share_by_attempt")
+                score = (
+                    float(pool_share[attempt_id])
+                    if isinstance(pool_share, Mapping) and attempt_id in pool_share
+                    else score_at_submit
+                )
+                rule = {
+                    "rule": "pool_rank",
+                    "pool_size": ranked.get("pool_at_final"),
+                    "score_at_submit": score_at_submit,
+                }
             else:
                 rule = {"rule": "recorded_best", "pool_rank_unusable": ranked.get("error")
                         or "the pool designated no scored attempt"}
@@ -3750,12 +3811,35 @@ class EvalBroker:
             # The baseline leads: the designation among attempts is still told.
             among = self._pool_designation(pool) or {}
             current = among.get("attempt_id")
-        return ranked.get("attempt_id") == attempt_id, {
+        pool_fields: dict[str, Any] = {
             # The pool this attempt's at-submit number was measured against is
             # the baseline plus the attempts before it: the designation's
             # participants, less this attempt.
             "pool_size": int(ranked.get("pool_at_final") or len(pool)) - 1,
-            "designated_attempt_id": current}
+            "designated_attempt_id": current,
+        }
+        pool_share = ranked.get("pool_share_by_attempt")
+        if isinstance(pool_share, Mapping):
+            if current in pool_share:
+                pool_fields["designated_current_score"] = float(pool_share[current])
+            if attempt_id in pool_share:
+                pool_fields["candidate_current_score"] = float(pool_share[attempt_id])
+            if current in pool_share and attempt_id in pool_share:
+                pool_fields["score_gap_to_designated"] = float(pool_share[attempt_id] - pool_share[current])
+        ranks = ranked.get("rank_by_attempt")
+        if isinstance(ranks, Mapping) and attempt_id in ranks:
+            pool_fields["candidate_rank"] = int(ranks[attempt_id])
+        vs_designated_map = ranked.get("vs_designated_by_attempt")
+        if isinstance(vs_designated_map, Mapping):
+            h2h = vs_designated_map.get(attempt_id)
+            if isinstance(h2h, Mapping) and {"wins", "ties", "losses"} <= set(h2h):
+                pool_fields["vs_designated_wins"] = int(h2h["wins"])
+                pool_fields["vs_designated_ties"] = int(h2h["ties"])
+                pool_fields["vs_designated_losses"] = int(h2h["losses"])
+        vs_ref_rate_map = ranked.get("vs_reference_win_rate_by_attempt")
+        if isinstance(vs_ref_rate_map, Mapping) and vs_ref_rate_map.get(attempt_id) is not None:
+            pool_fields["vs_reference_win_rate"] = float(vs_ref_rate_map[attempt_id])
+        return ranked.get("attempt_id") == attempt_id, pool_fields
 
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""
