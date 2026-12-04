@@ -694,7 +694,7 @@ class LayerLink:
                                               loop_version=(loop or {}).get("version"))
         return {"released": round_, **({"seq": self.released_seq} if kind == "idle" else {})}
 
-    def apply_harness(self, path: str, version: str, note: str) -> dict:
+    def apply_harness(self, path: str, version: str, note: str, *, reset_session: bool = False) -> dict:
         source = Path(path)
         if not source.is_absolute() or not source.is_dir():
             raise LayerError("a harness version is a directory the layer above recorded", "invalid")
@@ -707,10 +707,12 @@ class LayerLink:
             raise LayerError("harness rejected: " + str(error), "invalid") from None
         record = {"version": version, "note": scrub(str(note))[:4000], "files": files,
                   "agents_md": (source / "AGENTS.md").read_text(encoding="utf-8")[:NOTICE_HARNESS_CHARS]}
+        if reset_session:
+            record["reset_session"] = True
         with self._cond:
             self._pending_harness = record
         self.host.trajectory_journal().append("layer_harness_installed", version=version, files=files,
-                                              source="layer_above")
+                                              source="layer_above", reset_session=bool(reset_session))
         return {"installed": version, "files": files}
 
     def apply_loop(self, raw: Mapping, version: str, note: str, author: str = "layer_above") -> dict:
@@ -1426,7 +1428,11 @@ class BaseLayerAction:
                     notice = base_notice(released)
             else:
                 notice = base_notice(released)
-            return {"released": True, "round": round_, **named, "notice": notice}
+            reset_session = bool((released.get("harness") or {}).get("reset_session"))
+            reply = {"released": True, "round": round_, **named, "notice": notice}
+            if reset_session:
+                reply["reset_session"] = True
+            return reply
         raise LayerError("unknown layer operation", "invalid")
 
 
@@ -1597,7 +1603,8 @@ class LayerAction:
             # projection with its own reason, not an error.
             return c.upper_view()
         if op == "commit":
-            return c.commit(str(payload.get("message") or ""))
+            return c.commit(str(payload.get("message") or ""),
+                            reset_session=bool(payload.get("reset_session", False)))
         if op == "commit_loop":
             return c.commit_loop(str(payload.get("message") or ""), payload.get("loop") or {})
         if op == "commit_patch":
@@ -1644,11 +1651,33 @@ class LayerAction:
             raise LayerError(f"layers below you are L0..L{c.index - 1}", "invalid")
         run = child.run_dir
         for _ in range(c.index - 1 - target):
-            lower = [path for path in sorted((run / "children").glob("*/run")) if path.is_dir()]
+            lower = self._lower_runs(run)
             if len(lower) != 1:
                 raise LayerError("that layer has not started yet", "not_ready")
             run = lower[0]
         return run, child if target == c.index - 1 else None
+
+    @staticmethod
+    def _lower_runs(run: Path) -> list[Path]:
+        if run.is_symlink():
+            raise LayerError("children path crosses a link", "policy")
+        children_dir = run / "children"
+        if children_dir.is_symlink():
+            raise LayerError("children path crosses a link", "policy")
+        if not children_dir.is_dir():
+            return []
+        lower: list[Path] = []
+        for child_dir in sorted(children_dir.iterdir()):
+            if child_dir.is_symlink():
+                raise LayerError("children path crosses a link", "policy")
+            if not child_dir.is_dir():
+                continue
+            child_run = child_dir / "run"
+            if child_run.is_symlink():
+                raise LayerError("children path crosses a link", "policy")
+            if child_run.is_dir():
+                lower.append(child_run)
+        return lower
 
     def _trajectory(self, payload):
         run, _ = self._run_dir(payload)
@@ -1725,6 +1754,45 @@ class LayerAction:
             entries.append({"name": item.name, "size": info.st_size,
                             "type": "link" if item.is_symlink() else "dir" if item.is_dir() else "file"})
         return {"path": str(payload.get("path") or "."), "entries": entries}
+
+    def _diff(self, payload):
+        from multivac_rsi import round_diff
+        run, _ = self._run_dir(payload)
+        if (
+            payload.get("layer") in (None, "")
+            and not (run / "heval" / "frozen_candidates").is_dir()
+            and self.coordinator.lower_is_layer
+        ):
+            for _ in range(max(0, self.coordinator.index - 1)):
+                if (run / "heval" / "frozen_candidates").is_dir():
+                    break
+                lower = self._lower_runs(run)
+                if len(lower) != 1:
+                    raise LayerError("that layer has not started yet", "not_ready")
+                run = lower[0]
+        round_a = payload.get("round_a")
+        round_b = payload.get("round_b")
+        if round_a is None or round_b is None:
+            raise LayerError("diff requires round_a and round_b", "invalid")
+        raw_max_chars = payload.get("max_chars")
+        try:
+            max_chars = 32768 if raw_max_chars is None else int(raw_max_chars)
+        except (TypeError, ValueError):
+            raise LayerError("max_chars must be an integer", "invalid") from None
+        try:
+            return round_diff.diff_rounds(
+                run,
+                round_a,
+                round_b,
+                stat_only=bool(payload.get("stat", False)),
+                max_chars=max_chars,
+            )
+        except FileNotFoundError as error:
+            raise LayerError(str(error), "not_found") from None
+        except PermissionError as error:
+            raise LayerError(str(error), "policy") from None
+        except ValueError as error:
+            raise LayerError(str(error), "invalid") from None
 
     def _read(self, payload):
         from multivac_rsi.child_runs import _READ_LIMIT

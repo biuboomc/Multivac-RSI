@@ -141,6 +141,10 @@ class HarnessAdapterBridge:
         rotator = getattr(self.harness, "reset_session_for_refusal", None)
         return rotator(session_id) if callable(rotator) else None
 
+    def active_session_id(self, session_id: str) -> str:
+        resolver = getattr(self.harness, "active_session_id", None)
+        return resolver(session_id) if callable(resolver) else session_id
+
     def prepare_fresh_session(self, session_id: str | None = None) -> None:
         prep = getattr(self.harness, "prepare_fresh_session", None)
         if callable(prep):

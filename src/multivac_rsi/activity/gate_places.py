@@ -69,6 +69,7 @@ DEFINED: dict[str, tuple[str, str]] = {
     "observation.status": (OBSERVE, "reads the run's observation channels"),
     "lease.logs": (OBSERVE, "reads a lease's output, as the frozen TOOLS['job_output']"),
     "lease.state": (OBSERVE, "reads a lease's state; PLATFORM names it lease status, a command the CLI does not have"),
+    "layer.diff": (OBSERVE, "reads a diff between two completed rounds of the layer below, as layer files"),
     "layer.upper": (OBSERVE, "reads a projection of the layer above this one, as layer status reads the "
                              "run below; see_upper decides whether there is one to read"),
     "layer.propose": (CHANGE, "offers the layer above an edit of its own activation; it changes "

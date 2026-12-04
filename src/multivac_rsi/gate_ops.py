@@ -38,7 +38,7 @@ LOOP = ("describe", "await", "turn_end")
 TRAIN = ("describe", "evaluate", "submit", "status", "wait")
 INFER = ("describe", "submit", "status", "wait")
 #: A layer above the base run, and the base run (L0) of a stack; the gate forwards both under ``layer.``.
-LAYER_UPPER = ("describe", "status", "history", "trajectory", "trace", "files", "read", "commit", "commit_loop",
+LAYER_UPPER = ("describe", "status", "history", "trajectory", "trace", "files", "read", "diff", "commit", "commit_loop",
                "commit_patch", "pass", "continue", "revert", "ssh_grant", "ssh_revoke", "await", "turn_end",
                # The one operation that reads **upward**: the projection of the
                # layer above this one (``see_upper``). Every other name here

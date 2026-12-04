@@ -94,6 +94,7 @@ from multivac_rsi.improvement_object import (Decision, DecisionOutcome, Improvem
 from multivac_rsi.child_runs import ChildRunError, scrub
 from multivac_rsi.layer_link import (LAYER_SCHEMA, NOTICE_HARNESS_CHARS, LayerError, harness_files,
                                 round_scores)
+from multivac_rsi.round_diff import recent_round_diff_stat
 from multivac_rsi.loop_structure import (LoopStructure, Operation, Position, newloop_operation,
                                      widen_boundary_view)
 
@@ -2745,6 +2746,8 @@ class LayerCoordinator:
             act["idle"] = {"seq": self._idle["seq"], **self._idle["facts"]}
             act["agent_stated_reason"] = self._idle.get("agent_stated_reason")
         updates, self.own_updates = self.own_updates, []
+        if any(bool(update.get("reset_session")) for update in updates):
+            act["reset_session"] = True
         act["brief"] = self._brief(act, updates)
         act["harness_updates"] = [update.get("version") for update in updates if update.get("version")]
         if len(self.activations) > 0 and self._checkpoint_pinner is not None:
@@ -2985,6 +2988,43 @@ class LayerCoordinator:
         self._write_history()
 
     # ---- the Agent's view
+    def _base_run_dir(self) -> Path | None:
+        try:
+            run = Path(self.service.get(self.lower_id).run_dir)
+        except Exception:  # noqa: BLE001 - best-effort objective brief enrichment
+            return None
+        if not self.lower_is_layer:
+            return None if run.is_symlink() else run
+        for _ in range(max(0, self.index - 1)):
+            if run.is_symlink():
+                return None
+            heval_dir = run / "heval"
+            frozen_dir = heval_dir / "frozen_candidates"
+            if heval_dir.is_symlink() or frozen_dir.is_symlink():
+                return None
+            if frozen_dir.is_dir():
+                return run
+            children_dir = run / "children"
+            if children_dir.is_symlink():
+                return None
+            if not children_dir.is_dir():
+                return None
+            lower: list[Path] = []
+            for child_dir in sorted(children_dir.iterdir()):
+                if child_dir.is_symlink():
+                    return None
+                if not child_dir.is_dir():
+                    continue
+                child_run = child_dir / "run"
+                if child_run.is_symlink():
+                    return None
+                if child_run.is_dir():
+                    lower.append(child_run)
+            if len(lower) != 1:
+                return None
+            run = lower[0]
+        return None if run.is_symlink() else run
+
     def _brief(self, act: Mapping, updates: list[dict]) -> str:
         # Three kinds of thing can be below a layer and the brief names which:
         # another layer, an Agent session working the base task, or a
@@ -3057,6 +3097,20 @@ class LayerCoordinator:
             lines.append(f"  round {row.get('round')}: {row.get('attempt_id')} score={row.get('score')}")
         if not self.rounds:
             lines.append("  (none recorded)")
+        if act["kind"] == "round":
+            if isinstance(self.lower_since_best, Mapping):
+                since_val = self.lower_since_best.get("rounds_since_best")
+                if isinstance(since_val, int) and not isinstance(since_val, bool):
+                    lines.append(f"Objective state: rounds_since_last_selection_change={since_val}.")
+            base_run_dir = self._base_run_dir()
+            if base_run_dir is not None:
+                recent_diff = recent_round_diff_stat(base_run_dir, self.rounds)
+                if recent_diff:
+                    s = recent_diff["diff_stat"]
+                    lines.append(
+                        f"Recent round diff (R{recent_diff['round_a']} -> R{recent_diff['round_b']}): "
+                        f"{s['files_changed']} file(s) changed (+{s['insertions']}/-{s['deletions']} lines)."
+                    )
         mine = [a for a in self.activations if a.get("decision")]
         if mine:
             lines.append("Your earlier activations:")
@@ -3141,7 +3195,7 @@ class LayerCoordinator:
         lines.append(f"You have {self.max_turns} turns in this activation; the platform closes it as "
                      "no decision when they run out, and every turn that ends without one of the "
                      "endings above costs one. Each turn's platform notice says how many are left.")
-        lines.append("Observe with `multivac-rsi layer status|history|trajectory|trace|files|read`"
+        lines.append("Observe with `multivac-rsi layer status|history|trajectory|trace|files|read|diff`"
                      + (" and `multivac-rsi layer ssh <lease> -- <cmd>`." if self.lower_ssh else "."))
         return "\n".join(lines)
 
@@ -3204,17 +3258,25 @@ class LayerCoordinator:
             raise LayerError("the base task has finished; this final review cannot change a harness", "policy")
         return act
 
-    def commit(self, note: str, *, source: Path | None = None, kind: str = "commit", reverts: str | None = None) -> dict:
+    def commit(self, note: str, *, source: Path | None = None, kind: str = "commit",
+               reverts: str | None = None, reset_session: bool = False) -> dict:
         act = self._open("round")
         if not isinstance(note, str) or not note.strip():
             raise LayerError("commit needs -m with what you changed and why", "invalid")
         source = source or (self.workspace / act["workdir"])
         note = scrub(note)[:4000]
+        reset = bool(reset_session)
 
         def apply(path, version):
             with self._cond:
                 act["side_effect_mutated"] = True
-            self.service.control(self.lower_id).call("layer_apply_harness", path=str(path), version=version, note=note)
+            self.service.control(self.lower_id).call(
+                "layer_apply_harness",
+                path=str(path),
+                version=version,
+                note=note,
+                reset_session=reset,
+            )
         try:
             record = self.versions.add(source, round_=act["round"], kind=kind, note=note,
                                        author=f"L{self.level}", reverts=reverts, apply=apply)
@@ -3226,9 +3288,15 @@ class LayerCoordinator:
         self._mirror(record)
         if self.propagate_up and self.lower_is_layer:
             self._propagate(path, record["version"], record["note"], origin=self.index)
-        self._close(act, {"kind": kind, "version": record["version"], "note": record["note"]})
-        return {"committed": record["version"], "files": record["files"],
-                "diff": harness_diff(self.versions.path(record["parent"]) if record["parent"] else None, path)}
+        decision = {"kind": kind, "version": record["version"], "note": record["note"]}
+        if reset:
+            decision["reset_session"] = True
+        self._close(act, decision)
+        result = {"committed": record["version"], "files": record["files"],
+                  "diff": harness_diff(self.versions.path(record["parent"]) if record["parent"] else None, path)}
+        if reset:
+            result["reset_session"] = True
+        return result
 
     def commit_loop(self, note: str, loop: Mapping) -> dict:
         """Commit the cycle below, as the layer above declares it.
@@ -3501,13 +3569,17 @@ class LayerCoordinator:
                 act = self.current
                 if act is not None and act["state"] == "open":
                     # A runner that lost its place in an open activation gets a reminder, not the brief again.
-                    prompt = act["brief"] if act["id"] not in self._delivered else (
+                    first_delivery = act["id"] not in self._delivered
+                    prompt = act["brief"] if first_delivery else (
                         f"[platform notice] Your activation {act['id']} (after round {act['round']}) is still "
                         "open. End it with `multivac-rsi layer commit -m ...` or `multivac-rsi layer pass -m ...`.")
                     self._delivered.add(act["id"])
-                    return {"state": "activation", "activation": act["id"], "round": act["round"],
-                            "kind": act["kind"], "prompt": prompt,
-                            "activation_timeout_s": self.activation_timeout_s}
+                    reply = {"state": "activation", "activation": act["id"], "round": act["round"],
+                             "kind": act["kind"], "prompt": prompt,
+                             "activation_timeout_s": self.activation_timeout_s}
+                    if first_delivery and act.get("reset_session"):
+                        reply["reset_session"] = True
+                    return reply
                 if self.finished and act is None:
                     return {"state": "finished", "lower": self.lower_result}
                 left = deadline - time.monotonic()

@@ -420,7 +420,8 @@ class ChildControlServer:
                                        str(request.get("note") or ""),
                                        str(request.get("author") or "layer_above"))
             return link.apply_harness(str(request.get("path") or ""), str(request.get("version") or ""),
-                                      str(request.get("note") or ""))
+                                      str(request.get("note") or ""),
+                                      reset_session=bool(request.get("reset_session", False)))
         if op == "trace":
             offset, limit = int(request.get("offset", 0)), int(request.get("limit", _READ_LIMIT))
             observed = gateway.observe_unit_file(self._agent_lease(), str(PurePosixPath(self.workdir) / TRACE_FILE),

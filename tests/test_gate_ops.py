@@ -40,8 +40,8 @@ def function(path: Path, owner: str | None, name: str) -> ast.AST:
 
 def test_the_gate_answers_69_operations_each_named_once():
     names = gate_ops.every()
-    # 72 with layer.continue, the answer to an idle report (idle design rev 6.1).
-    assert len(names) == len(set(names)) == 72
+    # 73 with layer.diff (Batch 69).
+    assert len(names) == len(set(names)) == 73
     for family, operations in gate_ops.FORWARDED.items():
         assert len(operations) == len(set(operations)), family
 
