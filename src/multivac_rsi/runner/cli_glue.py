@@ -20,7 +20,7 @@ try:
 except ImportError:  # Windows has no termios/PTY; use the pipe path below.
     pty = None
 
-from multivac_rsi.runner.turn_deadline import capped_limit
+from multivac_rsi.runner.turn_deadline import capped_limit, safe_subprocess_timeout
 from multivac_rsi.runner.harness import (
     HarnessCapabilities,
     HarnessMessage,
@@ -454,7 +454,7 @@ class CliHarnessGlue:
             text=True,
             stdin=subprocess.DEVNULL if stdin_text is None else None,
             input=stdin_text,
-            timeout=limit,
+            timeout=safe_subprocess_timeout(limit),
             cwd=str(self._workdir),
             env=self._engine_env(),
         )

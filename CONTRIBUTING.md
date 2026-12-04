@@ -155,8 +155,8 @@ python scripts/launch_example.py layered_epfl_lut6_synthesis my-stack-run \
 ### Watching a run
 
 ```bash
-multivac-rsi-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765   # listens on 127.0.0.1 only
-ssh -L 8765:127.0.0.1:8765 CONTROL_HOST                                                 # on your own computer
+multivac-rsi-monitor --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8766   # listens on 127.0.0.1 only
+ssh -L 8766:127.0.0.1:8766 CONTROL_HOST                                                 # on your own computer
 python -m multivac_rsi.runs                                                                   # the run console in the terminal
 python scripts/attempt_curves.py RUNS_ROOT/my-stack-run --csv curve.csv                   # attempt-score and token-score curves
 ```

@@ -7,18 +7,18 @@
 在能够访问运行目录的机器安装当前平台，然后：
 
 ```bash
-multivac-rsi-monitor --config examples/monitor_config.json --port 8765
+multivac-rsi-monitor --config examples/monitor_config.json --port 8766
 # 或直接选择一个或多个运行目录的父目录
-python -m multivac_rsi.monitoring.server --runs-root /path/to/runs --port 8765
+python -m multivac_rsi.monitoring.server --runs-root /path/to/runs --port 8766
 ```
 
 仅绑定127.0.0.1，远端使用SSH隧道：
 
 ```bash
-ssh -N -L 8765:127.0.0.1:8765 control-host
+ssh -N -L 8766:127.0.0.1:8766 control-host
 ```
 
-浏览器打开 `http://127.0.0.1:8765`。没有第三方前端/CDN依赖。查看完整记录的接口面向操作人员；不要直接对研究Agent或公网暴露。
+浏览器打开 `http://127.0.0.1:8766`。没有第三方前端/CDN依赖。查看完整记录的接口面向操作人员；不要直接对研究Agent或公网暴露。
 
 ## 已实现
 

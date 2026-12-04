@@ -17,6 +17,7 @@ from multivac_rsi.runner.cycle_history import (
 )
 from multivac_rsi.runner.harness import AgentHarness, HarnessMessage, HarnessTurnResult
 from multivac_rsi.agent_gate import AGENT_GATE_ENV
+from multivac_rsi.runner.turn_deadline import safe_subprocess_timeout
 
 # ---------------------------------------------------------------------------
 # Typed cycle payloads
@@ -265,7 +266,7 @@ def run_check(spec: CheckSpec, workspace: Path, work: Any | None = None) -> Chec
             cwd=str(workspace),
             capture_output=True,
             text=True,
-            timeout=spec.timeout_s,
+            timeout=safe_subprocess_timeout(spec.timeout_s),
             env=os.environ.copy(),
         )
         return CheckResult(

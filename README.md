@@ -124,7 +124,7 @@ Watch it (in a new shell, set `PYTHONPATH=src` again — every `python3 -m multi
 ```bash
 export PYTHONPATH=src
 python3 -m multivac_rsi.runs                                                                                     # the run console, in the terminal
-python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8765    # read-only web console, 127.0.0.1 only
+python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8766    # read-only web console, 127.0.0.1 only
 ```
 
 Switching the Agent or stacking layers is a matter of adding configuration fragments (`--patch agent_claude_code`).

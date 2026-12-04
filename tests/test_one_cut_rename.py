@@ -21,8 +21,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WHEELS = ROOT / "docker/agent-runner/wheels"
-COMMANDS = {"multivac-rsi", "multivac-rsi-run", "multivac-rsi-images", "multivac-rsi-monitor", "multivac-rsi-reclaim-leases",
-            "rsiconnect"}
+COMMANDS = {"multivac-rsi", "multivac-rsi-run", "multivac-rsi-runs", "multivac-rsi-images", "multivac-rsi-monitor",
+            "multivac-rsi-reclaim-leases", "rsiconnect"}
 #: The entry-point groups the platform reads.
 GROUPS = ("backends", "adapters", "evaluation_adapters", "task_evaluations", "task_setups", "loop_operations",
           "monitor_reviews", "driver_bounds", "driver_services", "harness_engines", "layer_activations",
