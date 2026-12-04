@@ -316,6 +316,19 @@ def _live_stream(harness, *, session_id, workdir, evidence, sensitive, engine):
                       secrets=sensitive, engine=engine).start()
 
 
+def _optional_seconds(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds") from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a non-negative finite number of seconds")
+    return value
+
+
 def _seconds(name: str, default: float) -> float:
     """Configured pause from ``name``, between zero and one hour."""
     raw = os.environ.get(name, "").strip()
@@ -363,12 +376,12 @@ def _gate_call(request, gate=None):
         return {"ok": False, "error": {"type": type(error).__name__}}
 
 
-def _layer_hold(sleep=time.sleep):
+def _layer_hold(sleep=time.sleep, *, session_deadline_at: float | None = None, clock=time.time):
     """For a base task run in a layer stack: hold after a finished round until the layers above release it.
 
     Returns None outside a stack (the gate reports no layer configured).
     """
-    from multivac_rsi.runner.gate_wait import RunnerGate
+    from multivac_rsi.runner.gate_wait import RunnerGate, SessionDeadline
     gate = RunnerGate(sleep=sleep)
     try:
         described = gate.call({"op": "layer.describe"}, wait_s=60.0, past_deadline="once")
@@ -384,6 +397,9 @@ def _layer_hold(sleep=time.sleep):
                          label=str(request.get("op")))
 
     def hold(stated=None):
+        deadline = session_deadline_at if session_deadline_at is not None else _session_deadline_at()
+        if deadline is not None and clock() >= deadline:
+            raise SessionDeadline("session deadline passed before layer.turn_end")
         ended = call({"op": "layer.turn_end", **({"stated": stated} if stated else {})})
         if ended.get("ok") and ended["result"].get("end"):
             # The base run's idle bound is spent (``multivac_rsi.idle_boundary``).
@@ -392,12 +408,20 @@ def _layer_hold(sleep=time.sleep):
             return None
         round_, seq = ended["result"]["round"], ended["result"].get("seq")
         while True:
+            if deadline is not None and clock() >= deadline:
+                raise SessionDeadline("session deadline passed while waiting for layer release")
             response = call({"op": "layer.resume", "round": round_, "timeout": 45,
-                             **({"seq": seq} if ended["result"].get("kind") == "idle" and seq else {})})
+                             **({"seq": seq} if seq is not None else {})})
             if response.get("ok") and response["result"].get("released"):
                 return response["result"].get("notice") or None
             if not response.get("ok"):
-                sleep(10)
+                if deadline is not None:
+                    left = deadline - clock()
+                    if left <= 0:
+                        raise SessionDeadline("session deadline passed while waiting for layer release")
+                    sleep(min(10.0, left))
+                else:
+                    sleep(10)
     return hold
 
 
@@ -763,6 +787,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                 driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                 driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
                 driver_stall_activations=_retry_bound("RSI_DRIVER_STALL_ACTIVATIONS"),
+                driver_retry_max_wall_s=_optional_seconds("RSI_LAYER_DRIVER_RETRY_WALL_S"),
                 opening_sent=layer_opening_sent,
             )
             ok = report.get("stop") == "lower_finished"
@@ -820,7 +845,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     driver_retries=_retry_bound("RSI_DRIVER_RETRIES"),
                     driver_backoff_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_S", 5),
                     driver_backoff_cap_s=_seconds("RSI_DRIVER_RETRY_BACKOFF_CAP_S", 60),
-                    layer_hold=_layer_hold(),
+                    layer_hold=_layer_hold(session_deadline_at=_session_deadline_at()),
                     after_turn=_trace_snapshot,
                     empty_turn_backoff=empty_turn_backoff_for(stop),
                 )

@@ -405,6 +405,18 @@ class AgentGateHandler:
             status = broker.iteration_status()
             if isinstance(status, dict):
                 status = {**status, "agent_jobs": self._agent_jobs()}
+                if (
+                    self._layer_action is not None
+                    and not self._as_host
+                    and "layer_above" not in status
+                    and callable(getattr(self._layer_action, "review_status", None))
+                ):
+                    try:
+                        review = self._layer_action.review_status()
+                    except Exception:  # noqa: BLE001
+                        review = None
+                    if review is not None:
+                        status = {**status, "layer_above": review}
             return _ok(self._with_handoff_reconciliation(status, None))
         if op == "eval.attempt_status":
             identifier = req.get("attempt_id")

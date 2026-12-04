@@ -49,6 +49,9 @@ ZOMBIE_MIN_FAILURES = 10
 ZOMBIE_MIN_TIMEOUT_S = 600.0
 LAYER_IDLE_UNRESPONSIVE_S = 1800.0
 LAYER_ACTIVE_UNRESPONSIVE_S = 3600.0
+ACTIVATION_PROBE_FAILURES = 3
+ACTIVATION_PULL_FAIL_MIN_SILENCE_S = 60.0
+ACTIVATION_FAST_UNRESPONSIVE_S = 180.0
 
 
 def parse_zombie_timeout_env() -> tuple[bool, float | None]:
@@ -148,7 +151,8 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
                          clock: Callable[[], float] = time.monotonic,
                          active: dict | None = None,
                          unresponsive_timeout_s: float | Callable[[], float | None] | None = None,
-                         is_worker_live: Callable[[float], bool] | None = None) -> ExecResult:
+                         is_worker_live: Callable[[float], bool] | None = None,
+                         fast_fail_probe: Callable[[int, float, str | None], dict[str, Any] | None] | None = None) -> ExecResult:
     """Start ``argv`` detached on ``lease`` and return its result as ``exec`` would.
 
     ``active``, when given, carries ``request_id`` out to the caller while the
@@ -204,6 +208,8 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
     outage_from: float | None = None
     unresponsive_from: float | None = None
     running_failures = 0
+    unreachable_from: float | None = None
+    unreachable_failures = 0
     terminal_peeks: list[float] = []
     while True:
         sleep(poll if failures == 0 else _backoff(failures, poll))
@@ -256,42 +262,77 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
             else:
                 unresponsive_from = None
                 running_failures = 0
-            if unresponsive_from is not None and is_worker_live is not None:
+            if seen_state in ("running", None):
+                unreachable_failures += 1
+                if unreachable_from is None:
+                    unreachable_from = poll_now
+            else:
+                unreachable_from = None
+                unreachable_failures = 0
+            if unreachable_from is not None and is_worker_live is not None:
                 from multivac_rsi.controller_stop import stop_requested
                 if not stop_requested():
                     limit = unresponsive_timeout_s() if callable(unresponsive_timeout_s) else unresponsive_timeout_s
-                    if limit is not None and float(limit) > 0:
-                        silence_s = max(0.0, poll_now - unresponsive_from)
+                    has_limit = limit is not None and float(limit) > 0
+                    if has_limit or fast_fail_probe is not None:
+                        unreachable_silence_s = max(0.0, poll_now - unreachable_from)
+                        running_silence_s = (
+                            max(0.0, poll_now - unresponsive_from) if unresponsive_from is not None else 0.0
+                        )
                         try:
-                            live = bool(is_worker_live(silence_s))
+                            live = bool(is_worker_live(
+                                running_silence_s if unresponsive_from is not None else unreachable_silence_s
+                            ))
                         except Exception:  # noqa: BLE001 - fail-safe: probe failure never triggers kill
                             live = True
                         if live:
-                            unresponsive_from = clock()
+                            now_live = clock()
+                            unresponsive_from = now_live if unresponsive_from is not None else None
                             running_failures = 0
-                        elif silence_s >= float(limit) and running_failures >= ZOMBIE_MIN_FAILURES:
-                            try:
-                                compute.cancel_execution(lease, request_id)
-                            except Exception:
-                                pass
-                            evidence = {
-                                "since_s": round(unresponsive_from - started, 3),
-                                "outage_s": round(silence_s, 3),
-                                "failures": running_failures,
-                                "total_failures": failures,
-                                "peek_state": seen_state,
-                                "error": type(error).__name__,
-                            }
-                            record["state"] = "unit_unresponsive"
-                            record["unit_unresponsive"] = evidence
-                            if active is not None:
-                                active.pop("request_id", None)
-                            save()
-                            raise UnitUnresponsiveError(
-                                f"execution unit unresponsive for {silence_s:.0f} s "
-                                f"({running_failures} consecutive failed observations while scheduler reported {seen_state})",
-                                evidence=evidence,
+                            unreachable_from = now_live
+                            unreachable_failures = 0
+                        else:
+                            probe_evidence = None
+                            if fast_fail_probe is not None:
+                                try:
+                                    raw_probe = fast_fail_probe(unreachable_failures, unreachable_silence_s, seen_state)
+                                    if isinstance(raw_probe, dict) and raw_probe:
+                                        probe_evidence = raw_probe
+                                except Exception:  # noqa: BLE001 - fail-safe: probe error never triggers kill
+                                    probe_evidence = None
+                            slow_tripped = (
+                                has_limit
+                                and unresponsive_from is not None
+                                and running_silence_s >= float(limit)
+                                and running_failures >= ZOMBIE_MIN_FAILURES
                             )
+                            if probe_evidence is not None or slow_tripped:
+                                try:
+                                    compute.cancel_execution(lease, request_id)
+                                except Exception:
+                                    pass
+                                since_base = unreachable_from if probe_evidence is not None else unresponsive_from
+                                out_s = unreachable_silence_s if probe_evidence is not None else running_silence_s
+                                fail_count = unreachable_failures if probe_evidence is not None else running_failures
+                                evidence = {
+                                    "since_s": round(since_base - started, 3),
+                                    "outage_s": round(out_s, 3),
+                                    "failures": fail_count,
+                                    "total_failures": failures,
+                                    "peek_state": seen_state,
+                                    "error": type(error).__name__,
+                                    **(probe_evidence or {}),
+                                }
+                                record["state"] = "unit_unresponsive"
+                                record["unit_unresponsive"] = evidence
+                                if active is not None:
+                                    active.pop("request_id", None)
+                                save()
+                                raise UnitUnresponsiveError(
+                                    f"execution unit unresponsive for {out_s:.0f} s "
+                                    f"({fail_count} consecutive failed observations while scheduler reported {seen_state})",
+                                    evidence=evidence,
+                                )
             save()
             if clock() >= give_up_at:
                 record["state"] = "unreachable"
@@ -317,6 +358,8 @@ def run_detached_session(compute: Any, lease: Any, argv: list[str], *, timeout_s
         failures = 0
         unresponsive_from = None
         running_failures = 0
+        unreachable_from = None
+        unreachable_failures = 0
         # A unit that answered is alive: readings from an earlier outage say
         # nothing about the next one (E.2 counts consecutive readings only).
         terminal_peeks.clear()

@@ -32,7 +32,7 @@ def _base(tmp_path, monkeypatch, *, broker=None, long_poll_s=0.0):
     host = _Host(tmp_path / "L0", broker)
     link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "h0")), index=0)
     action = BaseLayerAction(link, host, long_poll_s=long_poll_s)
-    assert action.call("turn_end", {}) == {"hold": True, "round": broker.completed}
+    assert action.call("turn_end", {}) == {"hold": True, "round": broker.completed, "kind": "round", "seq": 1}
     link.release(broker.completed, None)
     return clock, broker, host, link, action
 

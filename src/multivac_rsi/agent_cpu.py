@@ -1791,6 +1791,7 @@ def _run_agent_cpu_worker(
     on_session_deadline: Callable[[float], None] | None = None,
     unresponsive_timeout_s: Any = None,
     is_worker_live: Any = None,
+    fast_fail_probe: Any = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -1969,7 +1970,7 @@ def _run_agent_cpu_worker(
                         compute, lid, session_argv, timeout_s=session_s, env=merged or None,
                         inactivity_timeout_s=quiet, session_id=session_id, evidence_dir=evid,
                         active=detached, unresponsive_timeout_s=unresponsive_timeout_s,
-                        is_worker_live=is_worker_live)
+                        is_worker_live=is_worker_live, fast_fail_probe=fast_fail_probe)
                 else:
                     result = compute.exec(lid, session_argv, timeout_s=session_s, env=merged or None,
                                           inactivity_timeout_s=quiet)

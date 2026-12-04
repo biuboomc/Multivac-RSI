@@ -115,9 +115,11 @@ class IdleTracker:
     """
 
     def __init__(self, bound: IdleBound, path: Path | None = None, *,
-                 clock: Callable[[], float] | None = None):
+                 clock: Callable[[], float] | None = None,
+                 max_work_extensions: int = 2):
         # Read at each call, not bound here, so the wall clock is the one in force.
         self.bound, self.path, self.clock = bound, path, clock or (lambda: time.time())
+        self.max_work_extensions = max(0, int(max_work_extensions))
         self.lock = threading.RLock()
         self.marks: dict[str, int] | None = None
         self.marker: Any = None
@@ -126,6 +128,12 @@ class IdleTracker:
         self.idle_turns = 0
         #: Idle reports made since the last progress: what ``boundaries`` bounds.
         self.reports = 0
+        self.workspace_fingerprint: str | None = None
+        self.workspace_edits = 0
+        self.work_extensions = 0
+        self.refused_since_progress = 0
+        self.edits_in_window = 0
+        self.refused_in_window = 0
         self.restored = False
         if path is not None and path.is_file():
             try:
@@ -139,6 +147,13 @@ class IdleTracker:
                 self.last_progress_kind = saved.get("last_progress_kind")
                 self.idle_turns = int(saved.get("idle_turns") or 0)
                 self.reports = int(saved.get("reports") or 0)
+                fp = saved.get("workspace_fingerprint")
+                self.workspace_fingerprint = fp if isinstance(fp, str) else None
+                self.workspace_edits = int(saved.get("workspace_edits") or 0)
+                self.work_extensions = int(saved.get("work_extensions") or 0)
+                self.refused_since_progress = int(saved.get("refused_since_progress") or 0)
+                self.edits_in_window = int(saved.get("edits_in_window") or 0)
+                self.refused_in_window = int(saved.get("refused_in_window") or 0)
                 self.restored = True
                 # The time the run was down is not idle time: the window starts
                 # again at the revive, and the reports already made stand.
@@ -147,7 +162,13 @@ class IdleTracker:
     def state(self) -> dict[str, Any]:
         return {"schema": SCHEMA, "bound": self.bound.to_dict(), "marks": self.marks, "marker": self.marker,
                 "last_progress_ts": self.last_progress_ts, "last_progress_kind": self.last_progress_kind,
-                "idle_turns": self.idle_turns, "reports": self.reports}
+                "idle_turns": self.idle_turns, "reports": self.reports,
+                "workspace_fingerprint": self.workspace_fingerprint,
+                "workspace_edits": self.workspace_edits,
+                "work_extensions": self.work_extensions,
+                "refused_since_progress": self.refused_since_progress,
+                "edits_in_window": self.edits_in_window,
+                "refused_in_window": self.refused_in_window}
 
     def _save(self) -> None:
         if self.path is None:
@@ -178,10 +199,19 @@ class IdleTracker:
                 "reports_allowed": self.bound.boundaries if self.bound.ends else None,
                 "on_exhausted": self.bound.on_exhausted,
                 "accepted_submits": marks.get("accepted", 0), "refused_submits": marks.get("refused", 0),
+                "workspace_edits": self.workspace_edits,
+                "work_extensions": self.work_extensions,
+                "refused_since_progress": self.refused_since_progress,
+                "idle_reason": (
+                    "repeated_refusal" if self.refused_since_progress >= 2
+                    else "no_activity" if self.workspace_edits == 0
+                    else "stalled_without_submit"
+                ),
                 "bound": self.bound.to_dict()}
 
     def observe(self, status: Mapping[str, Any], *, jobs: Mapping[str, Any] | None = None,
-                marker: Any = None, counts: bool = True) -> dict[str, Any]:
+                marker: Any = None, counts: bool = True,
+                workspace_fingerprint: str | None = None) -> dict[str, Any]:
         """One observation. ``{"verdict": "none" | "idle" | "plateau", ...}``.
 
         ``marker`` identifies what was last handed down to this run (its
@@ -193,7 +223,7 @@ class IdleTracker:
         with self.lock:
             now = self.clock()
             try:
-                return self._observe(now, marks, marker, counts)
+                return self._observe(now, marks, marker, counts, workspace_fingerprint)
             finally:
                 self._save()
 
@@ -221,8 +251,12 @@ class IdleTracker:
                 self.idle_turns = 0
                 self._save()
 
-    def _observe(self, now: float, marks: dict[str, int], marker: Any, counts: bool = True) -> dict[str, Any]:
+    def _observe(self, now: float, marks: dict[str, int], marker: Any, counts: bool = True,
+                 workspace_fingerprint: str | None = None) -> dict[str, Any]:
         previous, self.marks = self.marks, marks
+        prev_fp = self.workspace_fingerprint
+        if workspace_fingerprint is not None:
+            self.workspace_fingerprint = workspace_fingerprint
         handed_down = previous is not None and marker != self.marker
         self.marker = marker
         if previous is None:
@@ -234,12 +268,31 @@ class IdleTracker:
         if kind is not None:
             self.last_progress_ts, self.last_progress_kind = now, kind
             self.idle_turns, self.reports = 0, 0
+            self.workspace_edits = 0
+            self.work_extensions = 0
+            self.refused_since_progress = 0
+            self.edits_in_window = 0
+            self.refused_in_window = 0
             return {"verdict": "none"}
         if handed_down:
             # Restarts the count; the reports already made stand.
             self.last_progress_ts, self.last_progress_kind = now, "hand_down"
             self.idle_turns = 0
+            self.edits_in_window = 0
+            self.refused_in_window = 0
             return {"verdict": "none"}
+        refused_delta = max(0, marks["refused"] - previous.get("refused", 0))
+        if refused_delta > 0:
+            self.refused_since_progress += refused_delta
+            self.refused_in_window += refused_delta
+            self.edits_in_window = 0
+        elif (
+            workspace_fingerprint is not None
+            and prev_fp is not None
+            and workspace_fingerprint != prev_fp
+        ):
+            self.workspace_edits += 1
+            self.edits_in_window += 1
         if marks["accepted"] == 0 or marks["running"] or marks["jobs_active"]:
             # Before the first accepted submit, or while something runs: not idle.
             self.last_progress_ts = now
@@ -252,12 +305,28 @@ class IdleTracker:
         elapsed = now - since
         if elapsed < window or (self.idle_turns < self.bound.turns and elapsed < 2 * window):
             return {"verdict": "none"}
+        if (
+            self.edits_in_window > 0
+            and self.refused_in_window == 0
+            and self.work_extensions < self.max_work_extensions
+        ):
+            self.work_extensions += 1
+            self.edits_in_window = 0
+            self.refused_in_window = 0
+            self.last_progress_ts = now
+            self.last_progress_kind = "workspace_edit"
+            self.idle_turns = 0
+            return {"verdict": "none"}
         if self.bound.ends and self.reports >= self.bound.boundaries:
+            self.edits_in_window = 0
+            self.refused_in_window = 0
             return {"verdict": "plateau", "facts": self.facts(now)}
         self.reports += 1
         facts = self.facts(now)
         # The next report needs a whole new window of turns and time.
         self.idle_turns, self.last_progress_ts = 0, now
+        self.edits_in_window = 0
+        self.refused_in_window = 0
         return {"verdict": "idle", "facts": facts}
 
 

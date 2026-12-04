@@ -176,7 +176,7 @@ WITHHELD = "<withheld>"
 DEFAULT_UPPER_WRITE_GAP = 1
 
 DEFAULT_MAX_TURNS = 40
-DEFAULT_ACTIVATION_TIMEOUT_S = 21600.0
+DEFAULT_ACTIVATION_TIMEOUT_S = 3600.0
 _POLL_CAP_S = 50.0
 
 
@@ -3506,7 +3506,8 @@ class LayerCoordinator:
                         "open. End it with `multivac-rsi layer commit -m ...` or `multivac-rsi layer pass -m ...`.")
                     self._delivered.add(act["id"])
                     return {"state": "activation", "activation": act["id"], "round": act["round"],
-                            "kind": act["kind"], "prompt": prompt}
+                            "kind": act["kind"], "prompt": prompt,
+                            "activation_timeout_s": self.activation_timeout_s}
                 if self.finished and act is None:
                     return {"state": "finished", "lower": self.lower_result}
                 left = deadline - time.monotonic()

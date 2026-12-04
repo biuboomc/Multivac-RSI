@@ -1286,7 +1286,9 @@ class EvalBroker:
                 "handle": {"id": entry["handle"].id, "backend": entry["handle"].backend,
                            "run_dir": str(entry["handle"].run_dir)}}
                 for aid, entry in self._pending_evaluations.items() if not entry.get("reference_id")
-                and not any(record.attempt_id == aid for record in self._history)},
+                and not any(record.attempt_id == aid for record in self._history)
+                and not (entry.get("finalized")
+                         and entry.get("terminal_state") in {"failed", "rejected", "cancelled"})},
             "submission_outcomes": dict(self._submission_outcomes),
             "reference_failures": {rid: dict(tally) for rid, tally in sorted(self._reference_failures.items())},
             "research_stopped": dict(self._research_stopped) if self._research_stopped else None,
@@ -1455,7 +1457,12 @@ class EvalBroker:
             # nothing removes.
             from multivac_rsi.attempt_disposition import written_off
             written_off_ids = written_off(self._state_path.parent)
-            known = seen | set(handles) | set(candidates) | set(retired) | written_off_ids
+            raw_outcomes = raw.get("submission_outcomes")
+            restored_outcomes = {
+                aid: cause for aid, cause in raw_outcomes.items()
+                if isinstance(aid, str) and cause in ("refused", "failed", "cancelled")
+            } if isinstance(raw_outcomes, dict) else {}
+            known = seen | set(handles) | set(candidates) | set(retired) | written_off_ids | set(restored_outcomes)
             if evaluation_root.exists() and any(path.is_dir() and path.name not in known for path in evaluation_root.iterdir()):
                 raise ValueError("evaluation directory has no saved attempt identity")
             failures = raw.get("reference_failures") or {}
@@ -1482,10 +1489,7 @@ class EvalBroker:
             self._retired_reference_attempts = set(retired)
             self._reference_failures = {rid: dict(tally) for rid, tally in failures.items()}
             self._research_stopped = dict(stopped) if stopped else None
-            outcomes = raw.get("submission_outcomes")
-            self._submission_outcomes = {
-                aid: cause for aid, cause in outcomes.items()
-                if isinstance(aid, str) and cause in ("refused", "failed")} if isinstance(outcomes, dict) else {}
+            self._submission_outcomes = restored_outcomes
             for aid, (handle, rid, digest) in handles.items():
                 # The bridge explicitly refuses a running resume. Never start
                 # another evaluation just because the observer restarted.
@@ -3345,18 +3349,27 @@ class EvalBroker:
                         entry["error"] = "%s: %s" % (type(exc).__name__, exc)
                         entry["rejected"] = True
                         self._record_finalization_error(aid, entry, exc, rejected=True)
-                if not entry.get("reference_id") and state.state != "cancelled":
-                    # The one place a candidate evaluation settles, synchronous
-                    # or not. Completed into the history is measured; failed,
-                    # refused as unmeasured (fix-v) or rejected is not.
-                    # Cancelled is somebody's decision and is neither.
-                    self._count_evaluation(measured=(state.state == "completed"
-                                                     and not entry["error"]
-                                                     and not entry.get("rejected")))
+                public_state = ("rejected" if entry.get("rejected")
+                                else "failed" if entry["error"] else state.state)
+                if not entry.get("reference_id"):
+                    if state.state != "cancelled":
+                        # The one place a candidate evaluation settles, synchronous
+                        # or not. Completed into the history is measured; failed,
+                        # refused as unmeasured (fix-v) or rejected is not.
+                        # Cancelled is somebody's decision and is neither.
+                        self._count_evaluation(measured=(state.state == "completed"
+                                                         and not entry["error"]
+                                                         and not entry.get("rejected")))
+                    if public_state in {"failed", "rejected", "cancelled"}:
+                        entry["terminal_state"] = public_state
+                        self._submission_outcomes[aid] = (
+                            "failed" if public_state in {"failed", "rejected"} else "refused"
+                        )
                 entry["finalized"] = True
                 self._persist_state()
-            public_state = ("rejected" if entry.get("rejected")
-                            else "failed" if entry["error"] else state.state)
+            else:
+                public_state = ("rejected" if entry.get("rejected")
+                                else "failed" if entry["error"] else state.state)
             failure = None
             if public_state == "failed":
                 from multivac_rsi.evaluation_backend import EvaluationFailure
@@ -3838,17 +3851,19 @@ class EvalBroker:
                 pass
         claimed = {aid for aid in claimed if not reference.fullmatch(aid)}
         completed = {record.attempt_id for record in self._history} & claimed
-        running, failed = set(), set()
+        running, failed, refused = set(), set(), set()
         for aid, entry in self._pending_evaluations.items():
             if aid not in claimed or aid in completed or entry.get("reference_id"):
                 continue
-            if entry.get("error") or entry.get("rejected"):
+            terminal = entry.get("terminal_state")
+            if entry.get("error") or entry.get("rejected") or terminal in {"failed", "rejected"}:
                 failed.add(aid)
+            elif terminal == "cancelled":
+                refused.add(aid)
             elif not entry.get("finalized"):
                 running.add(aid)
-        refused = set()
         for aid, cause in self._submission_outcomes.items():
-            if aid in claimed and aid not in completed | running | failed:
+            if aid in claimed and aid not in completed | running | failed | refused:
                 (failed if cause == "failed" else refused).add(aid)
         accounted = completed | running | failed | refused
         return {"submitted": len(claimed), "completed": len(completed), "running": len(running),
