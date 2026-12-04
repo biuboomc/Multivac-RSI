@@ -8,6 +8,7 @@ Native backends implement the same contract with their actual capabilities.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -33,6 +34,13 @@ LIFECYCLE_CAPABILITIES = frozenset({"asynchronous", "cancel_pending", "cancel_ru
 #: is a second thing to keep in step.
 TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 _TERMINAL = TERMINAL_STATES
+FAILURE_STAGES = frozenset({
+    "lease_placement_timeout",
+    "lease_readiness_timeout",
+    "lease_not_ready",
+    "disk_full",
+    "infra_failure",
+})
 
 
 class EvaluationBackendError(RuntimeError):
@@ -77,6 +85,34 @@ class EvaluationFailure:
     def agent_projection(self) -> dict[str, object]:
         return {"kind": self.kind, "retryable": self.retryable}
 
+    def sanitized_stage(self) -> str | None:
+        """Return an allowlisted, cluster-agnostic failure stage, or None."""
+        if self.kind != "infrastructure":
+            return self.code if self.code in FAILURE_STAGES else None
+        detail = self.detail if isinstance(self.detail, Mapping) else {}
+        if "placement_timeout" in detail:
+            return "lease_placement_timeout"
+        if "ready_deadline_s" in detail:
+            return "lease_readiness_timeout"
+        detail_stage = detail.get("failure_stage")
+        if isinstance(detail_stage, str) and detail_stage in FAILURE_STAGES:
+            return detail_stage
+        if self.code in FAILURE_STAGES:
+            return self.code
+        if "lease_id" in detail and "lease_state" in detail:
+            return "lease_not_ready"
+        return "infra_failure"
+
+    def sanitized_held_s(self) -> float | None:
+        """Return non-negative held compute seconds if known, or 0.0 when unplaced."""
+        detail = self.detail if isinstance(self.detail, Mapping) else {}
+        held_s = detail.get("held_s")
+        if isinstance(held_s, (int, float)) and not isinstance(held_s, bool) and math.isfinite(held_s) and held_s >= 0:
+            return float(held_s)
+        if self.sanitized_stage() == "lease_placement_timeout" or detail.get("placed") is False:
+            return 0.0
+        return None
+
 
 class EvaluationExecutionError(EvaluationBackendError):
     """An adapter declares failure semantics while retaining private details."""
@@ -102,6 +138,40 @@ def infrastructure_cause(error: BaseException):
     return None
 
 
+def _is_disk_full(error: BaseException | None) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        if isinstance(current, OSError) and current.errno == errno.ENOSPC:
+            return True
+        if "no space left on device" in str(current).lower():
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _stage_for_cause(cause: BaseException) -> str | None:
+    from multivac_rsi.compute.lease import PlacementTimeout, ReadyDeadlinePassed
+    from multivac_rsi.compute.readiness import ResourceReadinessError
+
+    if isinstance(cause, PlacementTimeout) or getattr(cause, "placement_timeout", None) is not None:
+        return "lease_placement_timeout"
+    if isinstance(cause, (ReadyDeadlinePassed, ResourceReadinessError)) or getattr(cause, "deadline_s", None) is not None:
+        return "lease_readiness_timeout"
+    return None
+
+
+def _detail_with_stage(detail: dict[str, object] | None, stage: str | None) -> dict[str, object] | None:
+    if stage is None:
+        return detail
+    if detail is None:
+        return {"failure_stage": stage}
+    if "placement_timeout" in detail or "ready_deadline_s" in detail or detail.get("failure_stage") == stage:
+        return detail
+    return {**detail, "failure_stage": stage}
+
+
 def classify_failure(error: BaseException) -> EvaluationFailure:
     """The failure category an evaluation that raised ``error`` is recorded under.
 
@@ -111,17 +181,32 @@ def classify_failure(error: BaseException) -> EvaluationFailure:
     """
     if isinstance(error, EvaluationExecutionError):
         declared = error.failure
-        cause = infrastructure_cause(error) if declared.kind == "infrastructure" else None
-        if cause is not None and callable(getattr(cause, "detail", None)):
-            return EvaluationFailure(declared.kind, declared.retryable and getattr(cause, "retryable", True) is not False,
-                                     detail=_failure_detail(cause), code=declared.code)
+        if declared.kind == "infrastructure":
+            cause = infrastructure_cause(error)
+            disk_full = _is_disk_full(error)
+            cause_stage = _stage_for_cause(cause) if cause is not None else None
+            stage = "disk_full" if disk_full else cause_stage
+            base_detail = _failure_detail(cause) if cause is not None and callable(getattr(cause, "detail", None)) else (
+                dict(declared.detail) if isinstance(declared.detail, Mapping) else None
+            )
+            detail = _detail_with_stage(base_detail, stage)
+            retryable = declared.retryable and (getattr(cause, "retryable", True) is not False if cause is not None else True)
+            if detail != declared.detail or retryable != declared.retryable:
+                return EvaluationFailure(declared.kind, retryable, detail=detail, code=declared.code)
         return declared
     cause = infrastructure_cause(error)
     if cause is not None:
         # A lease that was never placed (compute.lease.PlacementTimeout) is not
         # retried: a fresh one would wait in the same queue.
-        return EvaluationFailure("infrastructure", getattr(cause, "retryable", True) is not False,
-                                 detail=_failure_detail(cause))
+        stage = "disk_full" if _is_disk_full(error) else _stage_for_cause(cause)
+        detail = _detail_with_stage(_failure_detail(cause), stage)
+        return EvaluationFailure(
+            "infrastructure",
+            getattr(cause, "retryable", True) is not False,
+            detail=detail,
+        )
+    if _is_disk_full(error):
+        return EvaluationFailure("infrastructure", False, detail={"failure_stage": "disk_full"})
     return EvaluationFailure("unknown")
 
 
@@ -134,6 +219,8 @@ def _failure_detail(cause) -> dict[str, object] | None:
         value = getattr(cause, name, None)
         if value is not None:
             body[name] = list(value) if isinstance(value, (list, tuple)) else value
+    if getattr(cause, "placed", None) is False:
+        body["placed"] = False
     return body
 
 

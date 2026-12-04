@@ -3089,8 +3089,8 @@ class EvalBroker:
                 + "\n", encoding="utf-8")
         return {"observation_digest": self.observation.get("digest")}
 
-    def _complete_record(self, record: SubmitRecord, dataset_scores: Mapping[str, Mapping[str, float]]) -> None:
-        evidence = self.monitor.audit_evidence((*self._history, record))
+    def _complete_record(self, record: SubmitRecord, dataset_scores: Mapping[str, Any]) -> None:
+        evidence = None if self.final_protocol else self.monitor.audit_evidence((*self._history, record))
         projected = self._project_result(record.attempt_id, dataset_scores, evidence)
         self._history.append(record)
         self._commit_objects(record, projected)
@@ -3113,14 +3113,24 @@ class EvalBroker:
         ref = record.candidate_ref
         artifact = ref.get("artifact") if isinstance(ref, Mapping) else None
         observed = self._stamp_observation(record.attempt_id, self._evaluation_run_dir(record.attempt_id))
-        self.monitor.note_gate(
-            "submit", ok=True, attempt_id=record.attempt_id, kind=record.kind, path=record.payload_path,
+        submit_fields: dict[str, Any] = {
+            "ok": True,
+            "attempt_id": record.attempt_id,
+            "kind": record.kind,
+            "path": record.payload_path,
             **observed,
-            digest=record.payload_sha256[:16], improvement_ok=evidence.evidence_ok,
-            aggregate=projected.get("aggregate"), capability_ok=projected.get("capability_ok"), improved=projected.get("improved"),
-            scores=_score_snapshot(projected), changed_surface=record.changed_surface or None, rationale=record.rationale or None,
-            candidate_fingerprint=str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
-        )
+            "digest": record.payload_sha256[:16],
+            "aggregate": projected.get("aggregate"),
+            "capability_ok": projected.get("capability_ok"),
+            "improved": projected.get("improved"),
+            "scores": _score_snapshot(projected),
+            "changed_surface": record.changed_surface or None,
+            "rationale": record.rationale or None,
+            "candidate_fingerprint": str(artifact.get("sha256"))[:16] if isinstance(artifact, Mapping) else None,
+        }
+        if evidence is not None:
+            submit_fields["improvement_ok"] = evidence.evidence_ok
+        self.monitor.note_gate("submit", **submit_fields)
 
     def _outcome_record(self, receipt: Any) -> dict | None:
         """One evaluation's checked outcome record, or None when it has none.
@@ -3233,7 +3243,7 @@ class EvalBroker:
 
     def _refresh_evaluations(self) -> None:
         for aid in tuple(self._pending_evaluations):
-            self.attempt_status({"attempt_id": aid})
+            self._attempt_status_payload(aid, include_score_fields=False)
 
     def submission_identity(self,attempt_id):
         """Trusted service corroboration; no scoring or feedback consumption."""
@@ -3348,12 +3358,27 @@ class EvalBroker:
                 output_sha256=output[:23] if isinstance(output, str) else None)
 
     def attempt_status(self, req: Mapping[str, Any]) -> dict[str, Any]:
-        aid = str(req.get("attempt_id") or "")
+        return self._attempt_status_payload(str(req.get("attempt_id") or ""))
+
+    def _attempt_status_payload(
+        self,
+        aid: str,
+        *,
+        score_view: Mapping[str, Any] | None = None,
+        include_score_fields: bool = True,
+    ) -> dict[str, Any]:
         with self._evaluation_result_lock:
             entry = self._pending_evaluations.get(aid)
             if entry is None:
                 if any(record.attempt_id == aid for record in self._history):
-                    return {"attempt_id": aid, "status": "completed"}
+                    status_doc: dict[str, Any] = {
+                        "attempt_id": aid,
+                        "status": "completed",
+                        "terminal": True,
+                    }
+                    if include_score_fields:
+                        status_doc.update(self._attempt_score_fields(aid, view=score_view))
+                    return status_doc
                 raise EvalBrokerError("unknown evaluation attempt_id", "policy")
             state = self._observe_evaluation(entry, self.evaluation_backend.status(entry["handle"]))
             if not entry["finalized"] and state.state in {"completed", "failed", "cancelled"}:
@@ -3433,12 +3458,29 @@ class EvalBroker:
             timing={'elapsed_s':elapsed,'observation_scope':'evaluation_backend'}
             if type(configured_timeout) in (int,float) and math.isfinite(configured_timeout) and configured_timeout>0:
                 timing['configured_timeout_s']=configured_timeout
+            failure_fields: dict[str, Any] = {}
+            if failure is not None:
+                stage = failure.sanitized_stage()
+                held_s = failure.sanitized_held_s()
+                if stage is not None:
+                    failure_fields["failure_stage"] = stage
+                if held_s is not None:
+                    failure_fields["held_s"] = held_s
+                if failure.kind == "infrastructure":
+                    failure_fields["infra_error_rate"] = 1.0
+            completed_score_fields = (
+                self._attempt_score_fields(aid, view=score_view)
+                if include_score_fields and public_state == "completed" and not entry.get("reference_id")
+                else {}
+            )
             return {"attempt_id": aid, "status": public_state,
                     "terminal":public_state in {'completed','failed','cancelled','rejected'},
                     **timing, "evaluation_handle": entry["handle"].agent_projection(),
                     **({"reference_id": entry["reference_id"], "metrics": dict(entry.get("metrics", {}))} if entry.get("reference_id") and public_state == "completed" else {}),
+                    **completed_score_fields,
                     **({"error": "evaluation failed; evaluator diagnostics retained by Host",
-                        "failure": failure.agent_projection()} if failure is not None else {}),
+                        "failure": failure.agent_projection(),
+                        **failure_fields} if failure is not None else {}),
                     # Not a failure and not a completion: the evaluation ran and
                     # the Host could not accept what it produced. Said in full,
                     # because the Agent's next move differs -- there is nothing
@@ -3841,11 +3883,111 @@ class EvalBroker:
             pool_fields["vs_reference_win_rate"] = float(vs_ref_rate_map[attempt_id])
         return ranked.get("attempt_id") == attempt_id, pool_fields
 
+    def _scores_disclosed(self) -> bool:
+        """Whether historical and per-attempt scores may be surfaced to the Agent."""
+        if self.final_protocol:
+            return False
+        if self.evaluation_target.get("feedback") == "none":
+            return False
+        if self.evaluation_target.get("feedback_detail") == "validity":
+            return False
+        goals = self.evaluation_target.get("metrics")
+        declared = (
+            [goal for goal in goals if isinstance(goal, Mapping) and goal.get("id")]
+            if isinstance(goals, (list, tuple))
+            else []
+        )
+        if declared and not self._public_goals():
+            return False
+        if not self._measured_values_disclosed():
+            return False
+        return True
+
+    def _score_history_view(self) -> dict[str, Any]:
+        """Permitted aggregate historical score ledger in completion order, or {}."""
+        if not self._scores_disclosed():
+            return {}
+        goals = self._public_goals()
+        primary_metric = str(goals[0]["id"]) if goals and goals[0].get("id") else None
+        scored_attempts = self.scored_attempts()
+        pool_share: Mapping[str, Any] | None = None
+        ranked: Mapping[str, Any] | None = None
+        if self.pool_ranker is not None and scored_attempts:
+            ranked = self._pool_designation(scored_attempts)
+            if isinstance(ranked, Mapping) and isinstance(ranked.get("pool_share_by_attempt"), Mapping):
+                pool_share = ranked["pool_share_by_attempt"]
+        completed_scores: list[dict[str, Any]] = []
+        scored_map: dict[str, float] = {}
+        for record in self._history:
+            aid = record.attempt_id
+            if aid not in self._scores:
+                continue
+            score_at_submit = float(self._scores[aid])
+            scored_map[aid] = score_at_submit
+            if pool_share is not None and aid in pool_share:
+                completed_scores.append({
+                    "attempt_id": aid,
+                    "score": float(pool_share[aid]),
+                    "score_at_submit": score_at_submit,
+                })
+            else:
+                completed_scores.append({
+                    "attempt_id": aid,
+                    "score": score_at_submit,
+                })
+        best_id: str | None = None
+        best_score: float | None = None
+        if self.pool_ranker is not None:
+            if isinstance(ranked, Mapping) and ranked.get("attempt_id") in scored_map:
+                best_id = str(ranked["attempt_id"])
+                best_score = (
+                    float(pool_share[best_id])
+                    if pool_share is not None and best_id in pool_share
+                    else scored_map[best_id]
+                )
+            elif scored_map:
+                minimize = bool(goals) and goals[0].get("direction") == "minimize"
+                best_id, best_score = (min if minimize else max)(scored_map.items(), key=lambda pair: pair[1])
+        else:
+            best = self.best_scored_attempt()
+            if best:
+                best_id = best["attempt_id"]
+                best_score = best["score"]
+        return {
+            "primary_metric": primary_metric,
+            "completed_scores": completed_scores,
+            "best_scored_attempt_id": best_id,
+            "best_score": best_score,
+            "designated_attempt_id": best_id,
+        }
+
+    def _attempt_score_fields(self, aid: str, view: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Per-attempt score fields for ``attempt_status`` when scores are disclosed."""
+        if not self._scores_disclosed() or aid not in self._scores:
+            return {}
+        history_view = view if view is not None else self._score_history_view()
+        if not history_view:
+            return {}
+        score_entry = next(
+            (item for item in history_view.get("completed_scores", ()) if item.get("attempt_id") == aid),
+            None,
+        )
+        fields: dict[str, Any] = {
+            "score": float(score_entry["score"]) if score_entry is not None else float(self._scores[aid]),
+            "primary_metric": history_view.get("primary_metric"),
+            "best_scored_attempt_id": history_view.get("best_scored_attempt_id"),
+            "designated_attempt_id": history_view.get("designated_attempt_id"),
+        }
+        if score_entry is not None and "score_at_submit" in score_entry:
+            fields["score_at_submit"] = float(score_entry["score_at_submit"])
+        return fields
+
     def iteration_status(self) -> dict[str, object]:
         """Read Host progress without marking feedback as consumed by Agent."""
         from multivac_rsi.eval_levels import billed_attempts
         self._refresh_evaluations()
         billed = billed_attempts(self._calls)
+        score_view = self._score_history_view()
         return {"completed_attempts": len(self._history), "feedback_read": self._saw_last_result,
                 # Calls, not attempts. ``completed_attempts`` is still the
                 # length of the history and nothing else, which is what every
@@ -3874,7 +4016,8 @@ class EvalBroker:
                 "research_stopped": ({key: self._research_stopped.get(key)
                                       for key in ("stop", "reference_id", "failures", "failure", "code")}
                                      if self._research_stopped else None),
-                'evaluations':[self.attempt_status({'attempt_id':aid}) for aid in tuple(self._pending_evaluations)]}
+                **score_view,
+                'evaluations':[self._attempt_status_payload(aid, score_view=score_view) for aid in tuple(self._pending_evaluations)]}
 
     def idle_marks(self) -> dict[str, object]:
         """What the idle count reads, from memory: no backend query.
@@ -4349,7 +4492,7 @@ class EvalBroker:
         if req and "profile_path" in req:
             raise EvalBrokerError("agent may not pass profile_path", "policy")
 
-    def _adapter_metrics(self, receipt: Any, *, candidate_sha256: str) -> dict[str, dict[str, float]]:
+    def _adapter_metrics(self, receipt: Any, *, candidate_sha256: str) -> dict[str, Any]:
         from multivac_rsi.evaluation_backend import validate_evaluation_receipt, EvaluationExecutionError
         target = self.evaluation_target
         try:
@@ -4365,7 +4508,25 @@ class EvalBroker:
         except Exception as error:  # noqa: BLE001 - a projection defect is reported, never silent
             raise EvaluationProjectionError("%s: %s" % (type(error).__name__, error), "runtime") from error
 
-    def _project_receipt(self, receipt: Any) -> dict[str, dict[str, float]]:
+    def _receipt_infra_error_rate(self, receipt: Any) -> float | None:
+        metadata = (receipt.get("metadata") if isinstance(receipt, Mapping)
+                    else getattr(receipt, "metadata", None))
+        if isinstance(metadata, Mapping) and "infra_error_rate" in metadata:
+            explicit = metadata["infra_error_rate"]
+            if (isinstance(explicit, (int, float)) and not isinstance(explicit, bool)
+                    and math.isfinite(explicit) and 0.0 <= float(explicit) <= 1.0):
+                return float(explicit)
+        outcomes = self._outcome_record(receipt)
+        if outcomes is not None:
+            items = outcomes.get("items")
+            counts = outcomes.get("counts")
+            if isinstance(items, int) and not isinstance(items, bool) and items > 0 and isinstance(counts, Mapping):
+                errors = counts.get("error")
+                if isinstance(errors, int) and not isinstance(errors, bool) and errors >= 0:
+                    return float(errors) / float(items)
+        return None
+
+    def _project_receipt(self, receipt: Any) -> dict[str, Any]:
         """Project an accepted receipt into what the Agent is shown.
 
         Split from :meth:`_adapter_metrics` so that one boundary is one
@@ -4391,8 +4552,15 @@ class EvalBroker:
         metrics = feedback.get("metrics") if isinstance(feedback, Mapping) else None
         if not isinstance(metrics, Mapping):
             metrics = receipt.metrics
-        return {"_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names},
-                "_per_task": self._projected_per_task(receipt, feedback, mode)}
+        projected: dict[str, Any] = {
+            "_adapter": {str(k): float(v) for k, v in metrics.items() if str(k) in names},
+            "_per_task": self._projected_per_task(receipt, feedback, mode),
+        }
+        if mode != "none":
+            infra_error_rate = self._receipt_infra_error_rate(receipt)
+            if infra_error_rate is not None:
+                projected["_infra_error_rate"] = infra_error_rate
+        return projected
 
     @staticmethod
     def _receipt_feedback(receipt: Any, mode: str) -> dict[str, Any]:
@@ -4507,7 +4675,7 @@ class EvalBroker:
     def _project_result(
         self,
         attempt_id: str,
-        dataset_scores: Mapping[str, Mapping[str, float]],
+        dataset_scores: Mapping[str, Any],
         evidence,
     ) -> dict[str, Any]:
         if self._external_evaluation:
@@ -4532,8 +4700,17 @@ class EvalBroker:
             pool_fields = {}
             if self.pool_ranker is not None and aggregate is not None:
                 improved, pool_fields = self._pool_improved(attempt_id, aggregate)
+            infra_error_rate = dataset_scores.get("_infra_error_rate")
+            infra_fields = (
+                {"infra_error_rate": float(infra_error_rate)}
+                if isinstance(infra_error_rate, (int, float))
+                and not isinstance(infra_error_rate, bool)
+                and math.isfinite(infra_error_rate)
+                else {}
+            )
             return {
                 **pool_fields,
+                **infra_fields,
                 "attempt_id": attempt_id, "status": "completed", "ok": True,
                 "score": aggregate, "aggregate": aggregate, "metrics": metrics,
                 "primary_metric": primary, "profile_id": self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id"),
@@ -4543,9 +4720,11 @@ class EvalBroker:
                 # submit is a valid improvement round over the previous one.
                 # ``evidence_ok`` is kept beside it, with the same value, for a
                 # harness or skill that reads the older key.
-                "selected": False, "improvement_ok": evidence.evidence_ok,
-                "evidence_ok": evidence.evidence_ok,
-                "monitor": evidence.to_dict(), "capability_ok": None, "datasets": [],
+                "selected": False,
+                "improvement_ok": None if evidence is None else evidence.evidence_ok,
+                "evidence_ok": None if evidence is None else evidence.evidence_ok,
+                "monitor": None if evidence is None else evidence.to_dict(),
+                "capability_ok": None, "datasets": [],
             }
 
 
