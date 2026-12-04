@@ -1,0 +1,48 @@
+{
+  "schema_version": "multivac_rsi.observations.v1",
+  "NOTE": "What the OpenClaw target model under test observes during WildClawBench task execution. The OpenClaw target container reads workspace images, rendered figures, and browser screenshots through its tool loop and sends them to the target model via the Host-metered driver proxy; the platform validates and records this declaration and stamps its digest on every evaluation receipt. Nothing here is exposed to outer_agent (aggregate metrics only).",
+  "sources": [
+    {
+      "id": "workspace_image",
+      "modality": "image",
+      "origin": "environment_step",
+      "visible_to": [
+        "inner_model"
+      ],
+      "description": "Images, figures, puzzle boards, and screenshots inspected by the OpenClaw target model from the task workspace or visual/browser tools during a WildClawBench rollout."
+    },
+    {
+      "id": "workspace_text",
+      "modality": "text",
+      "origin": "environment_step",
+      "visible_to": [
+        "inner_model"
+      ],
+      "description": "Task prompt, workspace text files, and shell/tool outputs observed by the OpenClaw target model during a WildClawBench rollout."
+    }
+  ],
+  "channels": [
+    {
+      "id": "target_images",
+      "role": "inner_model",
+      "modality": "image",
+      "delivery": "step_request",
+      "sources": [
+        "workspace_image"
+      ],
+      "description": "Workspace images, rendered figures, and browser screenshots sent to the OpenClaw target model as OpenAI-compatible image_url parts when the target driver declares image_input.",
+      "media_types": [
+        "image/png",
+        "image/jpeg",
+        "image/webp"
+      ],
+      "max_images": 16,
+      "max_bytes_per_image": 10485760,
+      "history": {
+        "keep_last": 4,
+        "max_keep_last": 16
+      },
+      "required": false
+    }
+  ]
+}

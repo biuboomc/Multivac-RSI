@@ -28,6 +28,7 @@ from multivac_rsi_evals_harness_support.served_weights import (
 )
 
 from .evaluation import (
+    DRIVER_PROTOCOL_KEYS,
     PAIRED_GAIN,
     _load_task_profile,
     _safe_source_pin,
@@ -566,8 +567,7 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
             "serve": self.serve.protocol(), "base_revision": self.base_revision,
             "concurrency": self.concurrency,
             "pair_base": self.pair_base,
-            "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol",
-                                                         "output_limit_parameter", "reasoning_allowance")
+            "driver": {key: self.driver[key] for key in DRIVER_PROTOCOL_KEYS
                        if key in self.driver},
             "driver_transport": {key: self.driver_transport[key] for key in
                                  ("kind", "bounds_plugin", "options", "advertise_host", "delivery")

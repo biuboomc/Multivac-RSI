@@ -8,9 +8,17 @@ instructions describe how to work.
   the first submission. The model you train is not the model you are: it is the
   one that drives the OpenClaw target, and you never see the tasks it is scored
   on.
+- Follow the attempt budget and `iteration_stop` policy in `.rsi/inventory.json`
+  across rounds rather than stopping after a single attempt.
 - Build the dataset under `data/`. One submission is one dataset plus the
   recipe fields you are allowed to change; a round trains that data over the
   generation's base checkpoint and scores the adapter.
+- Match the OpenClaw target's OpenAI structured `tool_calls` format
+  (`assistant.tool_calls` paired with `role: "tool"` messages); do not train
+  the target on prose bash transcripts or hand-coded raw XML tool tags.
+- Account for the benchmark's 33%--43% multimodal task share: preserve
+  multimodal visual-inspection and image-tool competence instead of overfitting
+  solely to text-only shell traces.
 - Keep a short plan in `scratch/NOTES.md`: what each submission changes, why,
   and what the previous round's aggregate said. Change one thing per submission
   so the feedback tells you what helped.

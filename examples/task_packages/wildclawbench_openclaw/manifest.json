@@ -17,5 +17,6 @@
     ".rsi/inventory.json"
   ],
   "harness_model": "deepseek-v4.1-flash",
-  "target_model": "OpenClaw target-Agent harness"
+  "target_model": "OpenClaw target-Agent harness",
+  "observations": "observations.json"
 }
