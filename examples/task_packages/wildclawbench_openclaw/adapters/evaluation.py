@@ -188,6 +188,16 @@ def _load_task_profile(name: str) -> dict[str, object]:
         domains[domain] = domains.get(domain, 0) + 1
     if len(paths) != len(set(paths)):
         raise ValueError("WildClaw task profile repeats a task")
+    required_assets: dict[str, tuple[str, ...]] = {}
+    for item in selection:
+        assets = item.get("required_assets")
+        if assets is None:
+            continue
+        if (not isinstance(assets, list)
+                or any(not isinstance(rel, str) or not rel or rel.startswith("/") or ".." in Path(rel).parts
+                       or "\\" in rel for rel in assets)):
+            raise ValueError("WildClaw task profile has invalid required_assets")
+        required_assets[item["task_path"]] = tuple(assets)
     coverage = raw.get("coverage")
     if not isinstance(coverage, Mapping):
         raise ValueError("WildClaw task profile lacks coverage metadata")
@@ -209,26 +219,160 @@ def _load_task_profile(name: str) -> dict[str, object]:
     return {"id": name, "task_paths": tuple(paths), "upstream_git_commit": upstream["git_commit"],
             "upstream_dataset_revision": dataset_revision, "selection_scope": selection_scope,
             "coverage": {"task_count": task_count, "domain_counts": expected_domains},
+            **({"required_assets": required_assets} if required_assets else {}),
             "sha256": hashlib.sha256(raw_bytes).hexdigest()}
 
+_PREPARE_VAR_DIR = re.compile(r'^([A-Z0-9_]+)="?(workspace/[^"\s]+)"?\s*$')
+_PREPARE_FILE_CHECK = re.compile(r'\[\s*!\s*-f\s*"\$([A-Z0-9_]+)/([^"]+)"\s*\]')
+_PREPARE_DOT_GIT_DIR = re.compile(r'^\s*(workspace/[^\s\\]+/exec/[^\s\\]+)\s*\\?\s*$')
+_PROMPT_SECTION = re.compile(r"^##\s+Prompt\s*$(.*?)(?=^##\s+|\Z)", re.MULTILINE | re.DOTALL)
+_WORKSPACE_SECTION = re.compile(r"^##\s+Workspace Path\s*$(.*?)(?=^##\s+|\Z)", re.MULTILINE | re.DOTALL)
+_WORKSPACE_REF = re.compile(r"/tmp_workspace/([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)")
+_REQUIRED_INPUT_EXTS = frozenset({".pt", ".pth", ".ckpt", ".safetensors", ".onnx"})
+_REQUIRED_INPUT_VIDEOS = frozenset({"first_half.mp4", "recording.mp4", "video.mp4"})
+
+
+def _prepared_script_targets(source: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """Parse required prepared file/dir targets from upstream ``script/prepare.sh`` if present."""
+    prepare_sh = source / "script/prepare.sh"
+    if not prepare_sh.is_file():
+        return {}, {}
+    text = prepare_sh.read_text(encoding="utf-8", errors="replace")
+    var_dirs: dict[str, str] = {}
+    required_files: dict[str, set[str]] = {}
+    required_dirs: dict[str, set[str]] = {}
+    in_dot_git = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if "dot_git.tar.gz" in line and line.startswith("#"):
+            in_dot_git = True
+        elif in_dot_git and line.startswith("done"):
+            in_dot_git = False
+        match_var = _PREPARE_VAR_DIR.match(line)
+        if match_var:
+            var_dirs[match_var.group(1)] = match_var.group(2).rstrip("/")
+            continue
+        match_file = _PREPARE_FILE_CHECK.search(line)
+        if match_file:
+            base = var_dirs.get(match_file.group(1))
+            if base and "/exec" in base:
+                exec_prefix, _, tail = base.partition("/exec")
+                exec_key = exec_prefix + "/exec"
+                rel = (tail.lstrip("/") + "/" + match_file.group(2)).lstrip("/")
+                required_files.setdefault(exec_key, set()).add(rel)
+            continue
+        if in_dot_git:
+            match_git = _PREPARE_DOT_GIT_DIR.match(raw_line)
+            if match_git:
+                target = match_git.group(1).rstrip("/")
+                exec_prefix, _, tail = target.partition("/exec/")
+                exec_key = exec_prefix + "/exec"
+                rel = (tail.lstrip("/") + "/.git").lstrip("/")
+                required_dirs.setdefault(exec_key, set()).add(rel)
+    return required_files, required_dirs
+
+
+def _prompt_required_assets(task_text: str) -> set[str]:
+    match = _PROMPT_SECTION.search(task_text)
+    if not match:
+        return set()
+    required: set[str] = set()
+    for rel in _WORKSPACE_REF.findall(match.group(1)):
+        cleaned = rel.rstrip(".,;:)")
+        if not cleaned or cleaned.startswith(("results/", "output/")):
+            continue
+        name = Path(cleaned).name
+        if name in {"output.mp4", "highlights.mp4"}:
+            continue
+        if Path(cleaned).suffix.lower() in _REQUIRED_INPUT_EXTS or name in _REQUIRED_INPUT_VIDEOS:
+            required.add(cleaned)
+    return required
+
+
+def _task_exec_relative(task_text: str) -> str | None:
+    match = _WORKSPACE_SECTION.search(task_text)
+    if not match:
+        return None
+    body = match.group(1).strip()
+    if body.startswith("```"):
+        lines = body.splitlines()
+        body = "\n".join(lines[1:-1] if len(lines) >= 2 and lines[-1].strip().startswith("```") else lines[1:]).strip()
+    rel = body.strip().strip("/")
+    return (rel + "/exec") if rel else None
+
+
+def _validate_profile_required_assets(profile: Mapping[str, object], source: Path) -> None:
+    """Verify selected tasks have required non-empty workspace assets staged under ``exec/``."""
+    prepared_files, prepared_dirs = _prepared_script_targets(source)
+    explicit_assets = profile.get("required_assets")
+    explicit_map = explicit_assets if isinstance(explicit_assets, Mapping) else {}
+    require_exec_dir = profile.get("selection_scope") != "all_upstream_tasks"
+    missing: list[str] = []
+    for relative in profile["task_paths"]:
+        task_path = source / relative
+        if not task_path.is_file():
+            missing.append(f"{relative}: task markdown missing")
+            continue
+        task_text = task_path.read_text(encoding="utf-8", errors="replace")
+        exec_rel = _task_exec_relative(task_text)
+        if exec_rel is None:
+            continue
+        exec_dir = (source / exec_rel).resolve()
+        if not exec_dir.is_relative_to(source.resolve()):
+            raise ValueError("WildClaw task workspace escapes source: " + relative)
+        if not exec_dir.is_dir():
+            if require_exec_dir:
+                missing.append(f"{relative}: missing exec directory {exec_rel}")
+            continue
+        flagged_dirs: set[str] = set()
+        for archive in sorted(exec_dir.rglob("dot_git.tar.gz")):
+            if not (archive.parent / ".git").is_dir():
+                rel_arch = archive.relative_to(exec_dir).as_posix()
+                rel_git = (archive.parent / ".git").relative_to(exec_dir).as_posix()
+                flagged_dirs.add(rel_git)
+                missing.append(f"{relative}: unextracted archive {exec_rel}/{rel_arch} (missing sibling .git/)")
+        req_files = set(prepared_files.get(exec_rel, ()))
+        req_files.update(_prompt_required_assets(task_text))
+        req_files.update(explicit_map.get(relative, ()))
+        for asset in sorted(req_files):
+            target = (exec_dir / asset).resolve()
+            if not target.is_relative_to(exec_dir):
+                raise ValueError("WildClaw required asset escapes exec workspace: " + relative)
+            if not target.is_file() or target.stat().st_size <= 0:
+                missing.append(f"{relative}: missing or empty required asset {exec_rel}/{asset}")
+        for req_dir in sorted(prepared_dirs.get(exec_rel, ())):
+            if req_dir in flagged_dirs:
+                continue
+            target_dir = (exec_dir / req_dir).resolve()
+            if not target_dir.is_relative_to(exec_dir):
+                raise ValueError("WildClaw required prepared directory escapes exec workspace: " + relative)
+            if not target_dir.is_dir():
+                missing.append(f"{relative}: missing required prepared directory {exec_rel}/{req_dir}")
+    if missing:
+        raise ValueError(
+            "WildClaw source is missing required task workspace assets (run upstream script/prepare.sh or "
+            "stage healthy assets): " + "; ".join(missing)
+        )
+
+
 def _validate_profile_source_coverage(profile: Mapping[str, object], source: Path) -> None:
-    if profile.get("selection_scope") != "all_upstream_tasks":
-        return
-    task_root = source / "tasks"
-    if not task_root.is_dir():
-        raise ValueError("WildClaw source lacks tasks/")
-    source_paths: set[str] = set()
-    for path in task_root.rglob("*.md"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(source).as_posix()
-        if relative == "tasks/task0_template.md":
-            continue
-        if not _TASK_PATH.fullmatch(relative):
-            raise ValueError("WildClaw source has an unsupported task markdown path")
-        source_paths.add(relative)
-    if source_paths != set(profile["task_paths"]):
-        raise ValueError("WildClaw all_upstream_tasks profile differs from pinned source tasks")
+    if profile.get("selection_scope") == "all_upstream_tasks":
+        task_root = source / "tasks"
+        if not task_root.is_dir():
+            raise ValueError("WildClaw source lacks tasks/")
+        source_paths: set[str] = set()
+        for path in task_root.rglob("*.md"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(source).as_posix()
+            if relative == "tasks/task0_template.md":
+                continue
+            if not _TASK_PATH.fullmatch(relative):
+                raise ValueError("WildClaw source has an unsupported task markdown path")
+            source_paths.add(relative)
+        if source_paths != set(profile["task_paths"]):
+            raise ValueError("WildClaw all_upstream_tasks profile differs from pinned source tasks")
+    _validate_profile_required_assets(profile, source)
 
 
 def container_device_config(container_compute, container_unit, *, cpu: float, mem_gb: float):
@@ -372,8 +516,9 @@ def _judge_transport(judge, agent):
     return dict(judge)
 
 
-JUDGE_DRIVER_PROTOCOL_KEYS = ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter",
-                              "reasoning_allowance", "image_input")
+DRIVER_PROTOCOL_KEYS = ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter",
+                        "reasoning_allowance", "image_input")
+JUDGE_DRIVER_PROTOCOL_KEYS = DRIVER_PROTOCOL_KEYS
 
 
 def _judge_driver(judge_driver, judge_transport):
@@ -406,6 +551,7 @@ def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: M
     if not transport or not transport.get("advertise_host") or transport.get("service_binding"):
         raise ValueError("WildClaw OpenClaw evaluation needs a metered external driver transport")
     settings = RunnerSettings(proxy_transport=transport.get("delivery", "tcp"),
+                              model_image_input=bool(spec.image_input),
                               ambient_env_names=tuple(ambient_env_names), **options)
     if transport["advertise_host"] != settings.proxy_advertise_host:
         raise ValueError("WildClaw proxy_advertise_host must match driver_transport.advertise_host")
@@ -743,8 +889,7 @@ class WildClawBenchEvaluation:
             "input_manifest": self.input_manifest,
             "concurrency": self.concurrency,
             "runner": self.settings.protocol(),
-            "driver": {key: self.driver[key] for key in ("kind", "model", "timeout_s", "api_protocol",
-                                                           "output_limit_parameter", "reasoning_allowance")
+            "driver": {key: self.driver[key] for key in DRIVER_PROTOCOL_KEYS
                        if key in self.driver},
             "driver_transport": {key: self.driver_transport[key] for key in
                                  ("kind", "bounds_plugin", "options", "advertise_host") if key in self.driver_transport},

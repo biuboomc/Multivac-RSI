@@ -229,6 +229,9 @@ class RunnerSettings:
     # ask for 32768, which deepseek-v4.1-flash answers: 26406 completion
     # tokens in one reply, finishing on "stop" rather than "length").
     model_max_tokens: int = 8192
+    #: Written into the custom OpenClaw model entry as ``input: ["text", "image"]``
+    #: when the configured target driver accepts image inputs.
+    model_image_input: bool = False
     grader_timeout_s: int = 180
     #: Bound on each foreground warmup command and on the verifier's grader
     #: dependency install. Upstream WildClawBench runs warmups with no bound;
@@ -278,6 +281,8 @@ class RunnerSettings:
                 raise ValueError("WildClaw runner " + name + " must be a positive integer")
         if self.gateway_port > 65535 or self.driver_relay_port > 65535:
             raise ValueError("WildClaw runner ports must be at most 65535")
+        if type(self.model_image_input) is not bool:
+            raise ValueError("WildClaw runner model_image_input must be boolean")
         if type(self.grade_on_agent_error) is not bool:
             raise ValueError("WildClaw runner grade_on_agent_error must be boolean")
         if (not isinstance(self.ambient_env_names, tuple)
@@ -298,6 +303,7 @@ class RunnerSettings:
             "task_timeout_s": self.task_timeout_s,
             "model_timeout_s": self.model_timeout_s,
             "model_max_tokens": self.model_max_tokens,
+            **({"model_image_input": True} if self.model_image_input else {}),
             "grader_timeout_s": self.grader_timeout_s,
             "warmup_timeout_s": self.warmup_timeout_s,
             "driver_relay_port": self.driver_relay_port,
@@ -1044,6 +1050,13 @@ class WildClawOpenClawRunner:
                                  + (": " + detail if detail else ""))
 
     def _inject_models(self, name: str, proxy: ProxyEndpoint, *, secrets: Iterable[str]) -> None:
+        model_entry: dict[str, object] = {
+            "id": proxy.model,
+            "name": proxy.model,
+            "maxTokens": self.settings.model_max_tokens,
+        }
+        if self.settings.model_image_input:
+            model_entry["input"] = ["text", "image"]
         models = {
             # OpenClaw otherwise merges this entry with the image's implicit
             # catalog and deliberately keeps the larger maxTokens value. That
@@ -1055,8 +1068,7 @@ class WildClawOpenClawRunner:
                     "baseUrl": proxy.base_url,
                     "apiKey": proxy.api_key,
                     "api": "openai-completions",
-                    "models": [{"id": proxy.model, "name": proxy.model,
-                                "maxTokens": self.settings.model_max_tokens}],
+                    "models": [model_entry],
                 }
             }
         }

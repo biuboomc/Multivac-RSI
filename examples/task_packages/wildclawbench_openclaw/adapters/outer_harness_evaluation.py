@@ -19,6 +19,7 @@ import uuid
 from typing import Mapping, Sequence
 
 from .evaluation import (
+    DRIVER_PROTOCOL_KEYS,
     WildClawBenchScorer,
     _judge_driver,
     _judge_transport,
@@ -66,7 +67,7 @@ def _sha256(path: Path) -> str:
 def _driver_protocol(driver: Mapping[str, object]) -> dict[str, object]:
     return {
         key: driver[key]
-        for key in ("kind", "model", "timeout_s", "api_protocol", "output_limit_parameter", "reasoning_allowance")
+        for key in DRIVER_PROTOCOL_KEYS
         if key in driver
     }
 
