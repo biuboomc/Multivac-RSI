@@ -1,6 +1,6 @@
 {
   "schema_version": "multivac_rsi.observations.v1",
-  "NOTE": "What the OpenClaw target model under test observes during WildClawBench task execution. The OpenClaw target container reads workspace images, rendered figures, and browser screenshots through its tool loop and sends them to the target model via the Host-metered driver proxy; the platform validates and records this declaration and stamps its digest on every evaluation receipt. Nothing here is exposed to outer_agent (aggregate metrics only).",
+  "NOTE": "What the OpenClaw target model under test observes during WildClawBench task execution. The OpenClaw target container reads workspace images, rendered figures, browser screenshots, and video assets/frames through its tool loop and sends them to the target model via the Host-metered driver proxy; the platform validates and records this declaration and stamps its digest on every evaluation receipt. Nothing here is exposed to outer_agent (aggregate metrics only).",
   "sources": [
     {
       "id": "workspace_image",
@@ -19,6 +19,15 @@
         "inner_model"
       ],
       "description": "Task prompt, workspace text files, and shell/tool outputs observed by the OpenClaw target model during a WildClawBench rollout."
+    },
+    {
+      "id": "workspace_video",
+      "modality": "video",
+      "origin": "environment_step",
+      "visible_to": [
+        "inner_model"
+      ],
+      "description": "Workspace video clips and recorded media inspected by the OpenClaw target model (directly or via extracted frames) during multimodal WildClawBench rollouts."
     }
   ],
   "channels": [
@@ -41,6 +50,28 @@
       "history": {
         "keep_last": 4,
         "max_keep_last": 16
+      },
+      "required": false
+    },
+    {
+      "id": "target_videos",
+      "role": "inner_model",
+      "modality": "video",
+      "delivery": "step_request",
+      "sources": [
+        "workspace_video"
+      ],
+      "description": "Workspace video assets observed by the OpenClaw target model during multimodal WildClawBench tasks when video/frame inspection tools are used.",
+      "media_types": [
+        "video/mp4",
+        "video/webm"
+      ],
+      "max_items": 4,
+      "max_bytes_per_item": 209715200,
+      "max_total_bytes": 536870912,
+      "history": {
+        "keep_last": 1,
+        "max_keep_last": 4
       },
       "required": false
     }

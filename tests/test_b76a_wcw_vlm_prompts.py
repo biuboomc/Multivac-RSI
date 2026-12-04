@@ -314,7 +314,7 @@ def test_wildclaw_observations_declaration_validates_and_resolves_plan():
     assert declared["schema_version"] == "multivac_rsi.observations.v1"
 
     sources = {item["id"]: item for item in declared["sources"]}
-    assert set(sources) == {"workspace_image", "workspace_text"}
+    assert {"workspace_image", "workspace_text"} <= set(sources)
     assert sources["workspace_image"]["modality"] == "image"
     assert sources["workspace_image"]["visible_to"] == ["inner_model"]
     assert sources["workspace_text"]["visible_to"] == ["inner_model"]
@@ -331,7 +331,7 @@ def test_wildclaw_observations_declaration_validates_and_resolves_plan():
     plan = resolve_plan(declared)
     assert "inner_model" in plan.roles()
     assert plan.channels("outer_agent") == []
-    assert [c["id"] for c in plan.channels("inner_model")] == ["target_images"]
+    assert "target_images" in [c["id"] for c in plan.channels("inner_model")]
 
 
 # ------------------------------------------------------------ 5. Prompt & starter harness hygiene

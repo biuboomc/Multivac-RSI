@@ -51,6 +51,28 @@ reaches you by any path.
   adapter preserves multimodal visual-reasoning and image-tool behavior rather
   than overfitting exclusively to text-only shell traces.
 
+## Self-generating grounded CUA and multimodal trajectories
+
+Because no benchmark tasks or trajectories are exported, you can build genuine,
+execution-grounded training traces using your workspace's offline sandbox and
+batch inference service:
+
+- **Offline OpenClaw `env` sandbox leases (`network: "none"`)**: request an
+  `env` lease when you need the OpenClaw container runtime (headless browser,
+  `ffmpeg`, Python/PIL, and shell tools) to execute synthetic tasks, capture
+  real screenshots and tool outputs, and run deterministic local verifiers. An
+  `env` lease mounts only your own workspace and has zero access to benchmark
+  or held-out splits.
+- **Video and keyframe inspection**: when synthesizing or auditing video clips
+  or screencasts under your workspace (for example under `data/rollouts/`),
+  extract PNG keyframes directly with `ffmpeg` inside your `env` lease and
+  inspect them with your image-reading tool.
+- **Batch inference (`multivac-rsi infer`)**: inspect `multivac-rsi infer
+  describe` and submit queries under `queries/` to run the generation's base
+  checkpoint or your own trained adapters (`training_outputs: true`) for
+  on-policy sampling, rejection sampling, and self-verification before training
+  your next round.
+
 ## Iteration workflow
 
 Read `.rsi/inventory.json` for your attempt budget and `iteration_stop` policy,

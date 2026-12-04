@@ -257,7 +257,8 @@
         }
       },
       "research_services": [
-        "training"
+        "training",
+        "inference"
       ],
       "agent": {
         "package_brief": false,
@@ -275,7 +276,9 @@
           "data_root": "data",
           "submission": "multivac-rsi train submit --path <request> --request-id round-N, then multivac-rsi train evaluate <completed request id> --attempt-id eval-N --rationale <why> --changed-surface training_data; a weights attempt is scored only through its training job, because the evaluator checks the provenance of the checkpoint it is handed",
           "reading": "paired_scored_gain is the difference against the base served in the same round, over the tasks both passes scored; it is what promotion reads",
-          "eval_profile": "wildclawbench_openclaw_weights_gate_n1_v1"
+          "eval_profile": "wildclawbench_openclaw_weights_gate_n1_v1",
+          "inference_interface": "infer.describe/submit/wait/status (base checkpoint and trained adapters; input root queries/)",
+          "sandbox_env": "offline env lease (network=none, OpenClaw image with headless browser and ffmpeg; mounts only your workspace, never benchmark or held-out tasks)"
         }
       },
       "workspace": {
@@ -286,6 +289,10 @@
           },
           {
             "path": "scratch",
+            "mode": "777"
+          },
+          {
+            "path": "queries",
             "mode": "777"
           }
         ]
@@ -321,11 +328,14 @@
       },
       "overrides": {
         "service_only_roles": [
-          "train"
+          "train",
+          "infer"
         ],
         "agent_requestable": [
           "worker",
-          "train"
+          "env",
+          "train",
+          "infer"
         ],
         "roles": {
           "train": {
@@ -340,7 +350,11 @@
             "network": "open"
           },
           "env": {
-            "network": "open"
+            "network": "none"
+          },
+          "infer": {
+            "max_gpu": 1,
+            "network": "none"
           }
         },
         "budget": {
@@ -369,7 +383,8 @@
         },
         "lease_images": {
           "train": "{site:trl_peft_train_image}",
-          "env": "{site:agent_runner_image}",
+          "infer": "{site:gpu_vllm_qwen3_5_lora}",
+          "env": "{site:wildclawbench_openclaw_image}",
           "worker": "{site:agent_runner_image}"
         }
       }
@@ -437,5 +452,53 @@
       "data"
     ],
     "allow_model_evolution": false
+  },
+  "inference": {
+    "adapter_config": {
+      "adapter": "vllm_batch",
+      "version": "0.32.0",
+      "python": "/usr/bin/python3.12",
+      "lease": {
+        "image": "{site:gpu_vllm_qwen3_5_lora}",
+        "timeout_s": 10800,
+        "gpu": 1,
+        "cpu": 8,
+        "mem_gb": 128,
+        "disk_gb": 120
+      },
+      "engine_args": {
+        "dtype": "bfloat16",
+        "max_model_len": 65536,
+        "gpu_memory_utilization": 0.85
+      },
+      "sampling": {
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "max_tokens": 8192,
+        "n": 1
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache",
+        "VLLM_CACHE_ROOT": "/tmp/multivac-rsi-vllm-cache",
+        "TRITON_CACHE_DIR": "/tmp/multivac-rsi-triton-cache",
+        "TORCHINDUCTOR_CACHE_DIR": "/tmp/multivac-rsi-inductor-cache"
+      },
+      "triton_cache_manager": "same_directory"
+    },
+    "models": {
+      "base": {
+        "path": "{site:base_model_qwen3_8_27b}",
+        "sha256": "8bcbfaff14b2b5c1603243474ed25a782ea35f655b3698476f988193b5146d9f"
+      }
+    },
+    "training_outputs": true,
+    "input_roots": [
+      "queries"
+    ],
+    "max_items_bytes": 8388608,
+    "max_result_bytes": 33554432,
+    "failure_feedback": "stderr_tail"
   }
 }
