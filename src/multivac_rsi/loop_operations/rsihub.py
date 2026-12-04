@@ -66,6 +66,7 @@ from multivac_rsi.loop_operations.part_edit import (
     last_reply,
     require_text,
     stage_candidate,
+    strip_markdown_code_fence,
     target_inside,
 )
 
@@ -260,12 +261,14 @@ def mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     what = "the replacement of " + (target or part.name)
     proposed, calls = ask_for_text(call["model"], prompt, max_tokens=8000,
                                    what=what)
+    proposed = strip_markdown_code_fence(proposed, target=target or source.name)
     attempts.append(digest(proposed))
     if attempts[-1] in seen:
         again = prompt + ["", "--- already submitted in an earlier round, so do "
                           "not return it again ---", proposed[:2000]]
         proposed, more = ask_for_text(call["model"], again, max_tokens=8000,
                                       what=what)
+        proposed = strip_markdown_code_fence(proposed, target=target or source.name)
         calls += more
         attempts.append(digest(proposed))
 

@@ -60,6 +60,7 @@ from multivac_rsi.loop_operations.part_edit import (
     require_text,
     stage_candidate,
     stage_candidate_files,
+    strip_markdown_code_fence,
     target_inside,
     validate_candidate_edits,
     validate_relative_part_path,
@@ -343,6 +344,7 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
     asked = render(definition, call, file_text=current, file_name=target or part.name)
     proposed, calls = ask_for_text(call["model"], [asked], max_tokens=int(definition["max_tokens"]),
                                    what=what)
+    proposed = strip_markdown_code_fence(proposed, target=target or base.name)
     seen = set(already_staged(call))
     again = False
     if (proposed or "").strip() and digest(proposed) in seen:
@@ -350,6 +352,7 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
             call["model"], [asked, "", "--- already submitted in an earlier round of this run, so "
                                        "do not return it again ---", proposed[:2000]],
             max_tokens=int(definition["max_tokens"]), what=what)
+        proposed = strip_markdown_code_fence(proposed, target=target or base.name)
         calls += more
         again = True
     proposed = require_text(proposed, what, reply=last_reply(call["model"]))

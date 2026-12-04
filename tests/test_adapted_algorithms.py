@@ -640,9 +640,9 @@ OPTIONS = {"part_role": "tool", "file": "run.sh", "metric": "mean_lut_ratio",
 def test_evolve_runs_once_and_is_credited_at_three_positions(world, tmp_path):
     """One unit of work, three positions accounted for -- not three executions."""
     model = Model(lambda n: RUN_SH + "# variant %d\n" % n)
-    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 1.3,
-              "flashrsi-variant-01": 0.6, "flashrsi-variant-02": 0.9,
-              "flashrsi-variant-03": 1.1}
+    scores = {"flashrsi-variant-r1-baseline": 1.0, "flashrsi-variant-r1-00": 1.3,
+              "flashrsi-variant-r1-01": 0.6, "flashrsi-variant-r1-02": 0.9,
+              "flashrsi-variant-r1-03": 1.1}
     evaluator = Evaluator(lambda name: scores[name])
     runner = LoopRunner(_flashrsi_structure(OPTIONS), run_dir=tmp_path,
                         services=services(world, model=model, evaluate=evaluator))
@@ -661,16 +661,16 @@ def test_evolve_runs_once_and_is_credited_at_three_positions(world, tmp_path):
 
 
 def test_evolve_re_ranks_by_the_declared_direction(world, tmp_path):
-    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 1.3,
-              "flashrsi-variant-01": 0.6, "flashrsi-variant-02": 0.9,
-              "flashrsi-variant-03": 1.1}
+    scores = {"flashrsi-variant-r1-baseline": 1.0, "flashrsi-variant-r1-00": 1.3,
+              "flashrsi-variant-r1-01": 0.6, "flashrsi-variant-r1-02": 0.9,
+              "flashrsi-variant-r1-03": 1.1}
     call_base = {"step": "round/1/change/0", "position": "change", "round": 1,
                  "inputs": {}, "run_dir": tmp_path}
 
     low = flashrsi.evolve({**call_base, "options": dict(OPTIONS),
                            **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
                                       evaluate=Evaluator(lambda n: scores[n]))})
-    assert low["candidate"]["path"] == "flashrsi-variant-01"
+    assert low["candidate"]["path"] == "flashrsi-variant-r1-01"
     assert low["candidate"]["changed_surface"] == "solver"
     assert low["selection"]["score"] == 0.6
     assert low["selection"]["beats_baseline"] is True
@@ -679,7 +679,7 @@ def test_evolve_re_ranks_by_the_declared_direction(world, tmp_path):
                             "options": {**OPTIONS, "objective": "maximize"},
                             **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
                                        evaluate=Evaluator(lambda n: scores[n]))})
-    assert high["candidate"]["path"] == "flashrsi-variant-00"
+    assert high["candidate"]["path"] == "flashrsi-variant-r1-00"
     assert high["selection"]["score"] == 1.3
 
 
@@ -706,9 +706,9 @@ def test_evolve_takes_the_part_by_our_own_role_name_too(world, tmp_path):
     (v02bfix-a3-20261113b); FlashRSI calls the same part "tool". Refusing that
     at the next lap ended the whole lower run with task_setup_error.
     """
-    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.8,
-              "flashrsi-variant-01": 0.9, "flashrsi-variant-02": 1.2,
-              "flashrsi-variant-03": 1.1}
+    scores = {"flashrsi-variant-r3-baseline": 1.0, "flashrsi-variant-r3-00": 0.8,
+              "flashrsi-variant-r3-01": 0.9, "flashrsi-variant-r3-02": 1.2,
+              "flashrsi-variant-r3-03": 1.1}
     call = {"step": "round/3/change/0", "position": "change", "round": 3,
             "options": {**OPTIONS, "part_role": "solver"}, "inputs": {},
             "run_dir": tmp_path,
@@ -731,9 +731,9 @@ def test_evolve_proposes_nothing_without_an_unbilled_level(world, tmp_path):
 
 
 def test_evolve_stages_each_variant_as_the_whole_part(world, tmp_path):
-    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.5,
-              "flashrsi-variant-01": 0.7, "flashrsi-variant-02": 0.8,
-              "flashrsi-variant-03": 0.9}
+    scores = {"flashrsi-variant-r1-baseline": 1.0, "flashrsi-variant-r1-00": 0.5,
+              "flashrsi-variant-r1-01": 0.7, "flashrsi-variant-r1-02": 0.8,
+              "flashrsi-variant-r1-03": 0.9}
     call = {"step": "round/1/change/0", "position": "change", "round": 1,
             "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path,
             **services(world, model=Model(lambda n: RUN_SH + "#%d\n" % n),
@@ -865,28 +865,34 @@ def test_evolve_will_not_select_a_repeat_however_well_it_scores(world, tmp_path)
     # Lap 1 stages variant 00; lap 2's model offers it again as the best score.
     # Four variants per lap, and the same four texts offered again in lap 2.
     texts = [RUN_SH + "#a\n", RUN_SH + "#b\n", RUN_SH + "#c\n", RUN_SH + "#d\n"]
-    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.2,
-              "flashrsi-variant-01": 0.5, "flashrsi-variant-02": 0.8,
-              "flashrsi-variant-03": 0.9}
+    scores = {"flashrsi-variant-r1-baseline": 1.0, "flashrsi-variant-r1-00": 0.2,
+              "flashrsi-variant-r1-01": 0.5, "flashrsi-variant-r1-02": 0.8,
+              "flashrsi-variant-r1-03": 0.9,
+              "flashrsi-variant-r2-baseline": 0.2, "flashrsi-variant-r2-00": 0.2,
+              "flashrsi-variant-r2-01": 0.5, "flashrsi-variant-r2-02": 0.8,
+              "flashrsi-variant-r2-03": 0.9}
     shared = services(world, model=Model(lambda n: texts[(n - 1) % len(texts)]),
                       evaluate=Evaluator(lambda name: scores[name]))
     call = {"step": "round/1/change/0", "position": "change", "round": 1,
             "options": dict(OPTIONS), "inputs": {}, "run_dir": tmp_path, **shared}
     one = flashrsi.evolve(call)
-    assert one["candidate"]["path"] == "flashrsi-variant-00"
+    assert one["candidate"]["path"] == "flashrsi-variant-r1-00"
 
     two = flashrsi.evolve({**call, "step": "round/2/change/0", "round": 2})
     # 00 repeats what lap 1 staged, so the best *new* one is taken instead.
-    assert two["candidate"]["path"] == "flashrsi-variant-01"
+    assert two["candidate"]["path"] == "flashrsi-variant-r2-01"
     assert two["selection"]["score"] == 0.5
     assert two["population"]["repeats"] == 1
 
 
 def test_evolve_says_so_when_every_variant_repeats(world, tmp_path):
     same = RUN_SH + "# identical\n"
-    scores = {"flashrsi-variant-baseline": 1.0, "flashrsi-variant-00": 0.2,
-              "flashrsi-variant-01": 0.2, "flashrsi-variant-02": 0.2,
-              "flashrsi-variant-03": 0.2}
+    scores = {"flashrsi-variant-r1-baseline": 1.0, "flashrsi-variant-r1-00": 0.2,
+              "flashrsi-variant-r1-01": 0.2, "flashrsi-variant-r1-02": 0.2,
+              "flashrsi-variant-r1-03": 0.2,
+              "flashrsi-variant-r2-baseline": 0.2, "flashrsi-variant-r2-00": 0.2,
+              "flashrsi-variant-r2-01": 0.2, "flashrsi-variant-r2-02": 0.2,
+              "flashrsi-variant-r2-03": 0.2}
     shared = services(world, model=Model(same),
                       evaluate=Evaluator(lambda name: scores[name]))
     call = {"step": "round/1/change/0", "position": "change", "round": 1,

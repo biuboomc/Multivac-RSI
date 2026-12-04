@@ -624,13 +624,18 @@ def test_a_recipe_field_that_changes_what_a_sample_measures_is_refused(prepared)
     from multivac_rsi.trainers.trl import _REFUSED, _REFUSED_WHY
 
     host, adapter, refs, _ = prepared
-    values = {"chat_template_path": "/tmp/template.jinja", "assistant_only_loss": True,
+    values = {"chat_template_path": "/tmp/template.jinja",
               "packing": True, "skip_prepare_dataset": True, "eos_token": "<|end|>"}
     for field, value in values.items():
         assert field in _REFUSED and field in _REFUSED_WHY
         with pytest.raises(TrainingInputError, match=field):
             adapter.prepare(model=refs["model"], data=refs["data"],
                             recipe={**RECIPE, field: value}, artifacts=host.artifacts)
+    assert "assistant_only_loss" not in _REFUSED
+    assert "assistant_only_loss" not in _REFUSED_WHY
+    plan = adapter.prepare(model=refs["model"], data=refs["data"],
+                           recipe={**RECIPE, "assistant_only_loss": True}, artifacts=host.artifacts)
+    assert dict(plan.length_filter)["assistant_only_loss"] is True
     assert not host.gateway._live
 
 

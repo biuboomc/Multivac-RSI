@@ -337,6 +337,49 @@ def _codex_task_appears_done(blob: str) -> bool:
     return False
 
 
+_DSH_MAX_TOKENS_FINISH_REASONS = frozenset({"max-tokens", "max_tokens", "length"})
+DSH_MAX_TOKENS_NUDGE_LIMIT = 2
+DSH_MAX_TOKENS_NUDGE_MIN_REMAINING_S = 60.0
+DSH_MAX_TOKENS_NUDGE_PROMPT = (
+    "Previous response hit max_tokens before emitting a final answer; "
+    "emit your concise final answer directly without extended reasoning."
+)
+
+
+def _dsh_max_tokens_nudge_limit(env: Mapping[str, str] | None) -> int:
+    raw = str((env or {}).get("RSI_DSH_MAX_TOKENS_NUDGES", "")).strip()
+    if not raw:
+        return DSH_MAX_TOKENS_NUDGE_LIMIT
+    try:
+        value = int(raw)
+    except ValueError:
+        return DSH_MAX_TOKENS_NUDGE_LIMIT
+    return value if value >= 0 else DSH_MAX_TOKENS_NUDGE_LIMIT
+
+
+def _dsh_last_step_had_tool_call(events: Sequence[object] | None) -> bool:
+    saw_tool = False
+    for event in events or ():
+        if not isinstance(event, Mapping):
+            continue
+        etype = str(event.get("type") or "").strip().lower()
+        if etype in {"step/start", "turn/start"}:
+            saw_tool = False
+            continue
+        if etype in {"tool/start", "tool/call", "tool_call", "tool_use"}:
+            data = event.get("data") if isinstance(event.get("data"), Mapping) else event
+            tool_name = (
+                data.get("name")
+                or data.get("tool")
+                or data.get("toolName")
+                or event.get("name")
+                or event.get("tool")
+            )
+            if isinstance(tool_name, str) and tool_name.strip():
+                saw_tool = True
+    return saw_tool
+
+
 class DshHarness(CliHarnessGlue):
     """DeepSeek Harness via Python SDK (preferred) or `dsh` on PATH."""
 
@@ -397,6 +440,7 @@ class DshHarness(CliHarnessGlue):
         self._native_restore = None
         self._native_restore_patch = None
         self._session_epochs: dict[str, int] = {}
+        self._max_tokens_nudges: dict[str, int] = {}
         from multivac_rsi.runner.dsh_live_events import new_counts
         #: Turns whose events file had to be rewritten at the turn's end, and exceptions the live callback
         #: swallowed (runner.dsh_live_events). Both 0 in a session that went as it should.
@@ -412,6 +456,7 @@ class DshHarness(CliHarnessGlue):
             self._native_restore = None
         self._native_restore_patch = None
         self._session_epochs = {}
+        self._max_tokens_nudges = {}
         super().start(workdir=workdir, config=config)
         assert self._surface is not None
         # DSH scans <dsh_home>/skills; dsh_home is the surface profile.
@@ -763,7 +808,7 @@ class DshHarness(CliHarnessGlue):
                 kwargs['patches'] = (*kwargs.get('patches', ()), str(self._native_restore_patch))
             except (OSError, ValueError):
                 return HarnessTurnResult(messages=(), status='error', error='native restoration checkpoint is invalid or changed')
-        from multivac_rsi.runner.turn_deadline import ERROR_KIND as DEADLINE_KIND, ProcessStop, TurnDeadline, raise_at_deadline
+        from multivac_rsi.runner.turn_deadline import ERROR_KIND as DEADLINE_KIND, ProcessStop, TurnDeadline, raise_at_deadline, seconds_left
         try:
             if self._sdk_context is None:
                 self._sdk_options = kwargs
@@ -795,9 +840,43 @@ class DshHarness(CliHarnessGlue):
             # An engine that swallows the alarm while it waits on a process is
             # ended by stopping its processes (turn_deadline.ProcessStop).
             stopper = ProcessStop()
+            nudge_limit = _dsh_max_tokens_nudge_limit(engine_env)
+            nudges_map = getattr(self, "_max_tokens_nudges", None)
+            if not isinstance(nudges_map, dict):
+                nudges_map = {}
+                self._max_tokens_nudges = nudges_map
+            session_key = effective_session_id or "__default__"
+            session_nudges = nudges_map.get(session_key, 0)
+            turn_nudges = 0
+            all_events: list[object] = []
+            events: list[object] = []
+
+            def _remaining_s() -> float | None:
+                candidates = [val for val in (seconds_left(engine_env), seconds_left()) if val is not None]
+                return min(candidates) if candidates else None
+
             try:
                 with stopper, raise_at_deadline():
                     result = self._sdk.run(prompt, session_id=effective_session_id, **notify)
+                    events = list(getattr(result, "events", ()) or ())
+                    all_events.extend(events)
+                    while (
+                        str(getattr(result, "finish_reason", None) or "").strip().lower()
+                        in _DSH_MAX_TOKENS_FINISH_REASONS
+                        and not (getattr(result, "final_response", None) or "").strip()
+                        and not _dsh_last_step_had_tool_call(events)
+                        and session_nudges < nudge_limit
+                        and not stopper.fired
+                    ):
+                        left = _remaining_s()
+                        if left is not None and left < DSH_MAX_TOKENS_NUDGE_MIN_REMAINING_S:
+                            break
+                        session_nudges += 1
+                        nudges_map[session_key] = session_nudges
+                        turn_nudges += 1
+                        result = self._sdk.run(DSH_MAX_TOKENS_NUDGE_PROMPT, session_id=effective_session_id, **notify)
+                        events = list(getattr(result, "events", ()) or ())
+                        all_events.extend(events)
             except TurnDeadline as error:
                 live.abandon(at_deadline=True)
                 return HarnessTurnResult(messages=(), status="error", error=str(error), error_kind=DEADLINE_KIND)
@@ -812,12 +891,11 @@ class DshHarness(CliHarnessGlue):
                 live.abandon(at_deadline=True)
                 return HarnessTurnResult(messages=(), status="error", error_kind=DEADLINE_KIND,
                     error="turn was still running at the session deadline; its processes were stopped")
-            events = getattr(result, "events", ()) or ()
-            live.finish(events)
-            text = getattr(result, "final_response", None) or ""
+            live.finish(all_events)
+            raw_text = getattr(result, "final_response", None) or ""
+            empty_final = not raw_text.strip()
             finish = getattr(result, "finish_reason", None)
-            if not text:
-                text = f"[dsh] finish_reason={finish!r} (empty final_response)"
+            text = raw_text if raw_text else f"[dsh] finish_reason={finish!r} (empty final_response)"
             status = "ok"
             err = None
             error_kind = None
@@ -825,7 +903,7 @@ class DshHarness(CliHarnessGlue):
             if finish and str(finish).lower() in {"error", "failed", "aborted", *refusal_codes}:
                 status = "error"
                 failure = None
-                for event in reversed(events):
+                for event in reversed(all_events):
                     if isinstance(event, Mapping) and event.get("type") == "turn/end":
                         failure = ((event.get("data") or {}).get("reason") or {}).get("error")
                         break
@@ -840,17 +918,27 @@ class DshHarness(CliHarnessGlue):
                     error_kind = "provider_refusal"
                 if api_key:
                     err = err.replace(api_key, "[REDACTED]")
+            assistant_meta: dict[str, object] = {
+                "surface_files": list(surface_files),
+                "binary": "sdk",
+                "finish_reason": finish,
+                "empty_final_response": empty_final,
+            }
+            if turn_nudges > 0:
+                assistant_meta["max_tokens_nudges"] = turn_nudges
+            if (
+                empty_final
+                and str(finish or "").strip().lower() in _DSH_MAX_TOKENS_FINISH_REASONS
+                and (session_nudges >= nudge_limit or _dsh_last_step_had_tool_call(events))
+            ):
+                assistant_meta["max_tokens_nudges_exhausted"] = True
             return HarnessTurnResult(
                 messages=(
                     HarnessMessage(role="user", content=prompt),
                     HarnessMessage(
                         role="assistant",
                         content=text,
-                        meta={
-                            "surface_files": list(surface_files),
-                            "binary": "sdk",
-                            "finish_reason": finish,
-                        },
+                        meta=assistant_meta,
                     ),
                 ),
                 status=status,

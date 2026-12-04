@@ -162,9 +162,11 @@ def test_a_row_that_fits_is_kept_and_nothing_is_rewritten(tmp_path):
 def test_an_image_row_is_measured_with_the_processor(tmp_path):
     """Four screenshots are 8168 tokens, which no text-only count would see."""
     messages = [{"role": "user", "content": [{"type": "text", "text": "go"},
-                                             *({"type": "image", "image": "/s%d.png" % index}
+                                             *({"type": "image", "image": "s%d.png" % index}
                                                for index in range(4))]}]
-    completed, body, _ = run_filter(tmp_path, [{"messages": messages}], max_length=65536)
+    completed, body, _ = run_filter(
+        tmp_path, [{"messages": messages}], max_length=65536,
+        extra={"s%d.png" % index: "img" for index in range(4)})
     assert completed.returncode == 0, completed.stderr
     assert body["longest_sample_tokens"] == 2 + 4 * 2042
     # The number the old recipe carried.
@@ -172,9 +174,9 @@ def test_an_image_row_is_measured_with_the_processor(tmp_path):
 
 
 def test_the_same_image_row_is_dropped_at_the_length_the_recipe_used_to_carry(tmp_path):
-    messages = [{"role": "user", "content": [{"type": "image", "image": "/s.png"}] * 4}]
+    messages = [{"role": "user", "content": [{"type": "image", "image": "s.png"}] * 4}]
     completed, body, _ = run_filter(tmp_path, [{"messages": messages}, {"text": "ok"}],
-                                    max_length=4096, fraction=0.5)
+                                    max_length=4096, fraction=0.5, extra={"s.png": "img"})
     assert completed.returncode == 0, completed.stderr
     assert body["dropped_over_length"]["count"] == 1
     assert body["dropped_over_length"]["longest_dropped_tokens"] == 4 * 2042
@@ -1078,7 +1080,8 @@ def test_an_image_row_whose_count_is_a_tiny_constant_is_refused(tmp_path):
     the rows this filter exists for. The images have to be in the floor.
     """
     completed, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=4096,
-                                    stub_source=STUB_IMAGE_TWO_IDS)
+                                    stub_source=STUB_IMAGE_TWO_IDS,
+                                    extra={"a.png": "img", "b.png": "img", "c.png": "img"})
     assert completed.returncode == 4, completed.stderr
     assert "3 image(s)" in completed.stderr
     assert "below the floor of 7" in completed.stderr, completed.stderr
@@ -1094,7 +1097,8 @@ def test_the_per_image_floor_is_derived_from_the_processor_when_it_states_one(tm
     3136 // (14 ** 2 * 2 ** 2) == 4, so the floor is 1 + 3 * 4.
     """
     completed, _, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=4096,
-                                 stub_source=STUB_IMAGE_DERIVED)
+                                 stub_source=STUB_IMAGE_DERIVED,
+                                 extra={"a.png": "img", "b.png": "img", "c.png": "img"})
     assert completed.returncode == 4, completed.stderr
     assert "4 a token for each image" in completed.stderr, completed.stderr
     assert "below the floor of 13" in completed.stderr, completed.stderr
@@ -1102,7 +1106,8 @@ def test_the_per_image_floor_is_derived_from_the_processor_when_it_states_one(tm
 
 def test_an_honest_image_row_is_not_refused_by_the_image_floor(tmp_path):
     """The floor must not fire on a real count: 2042 tokens an image here."""
-    completed, body, kept = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20)
+    completed, body, kept = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20,
+                                       extra={"a.png": "img", "b.png": "img", "c.png": "img"})
     assert completed.returncode == 0, completed.stderr
     assert body["dropped_over_length"]["count"] == 0
     # Nothing was dropped, so nothing was rewritten and there is no copy: the
@@ -1145,14 +1150,16 @@ def test_the_note_says_the_per_image_floor_it_derived(tmp_path):
     that lets more through.
     """
     _, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20,
-                            stub_source=STUB_IMAGE_HONEST_DERIVED)
+                            stub_source=STUB_IMAGE_HONEST_DERIVED,
+                            extra={"a.png": "img", "b.png": "img", "c.png": "img"})
     assert body["tokens_per_image"] == 4
     assert body["tokens_per_image_from"].startswith("derived from min_pixels")
 
 
 def test_the_note_says_when_the_per_image_floor_is_the_fallback(tmp_path):
     """And names what went wrong, so the fallback is not read as a measurement."""
-    _, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20)
+    _, body, _ = run_filter(tmp_path, [IMAGE_ROW], max_length=1 << 20,
+                            extra={"a.png": "img", "b.png": "img", "c.png": "img"})
     assert body["tokens_per_image"] == 2
     assert body["tokens_per_image_from"].startswith("fallback")
     assert "AttributeError" in body["tokens_per_image_from"], body["tokens_per_image_from"]

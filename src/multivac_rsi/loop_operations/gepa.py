@@ -100,6 +100,7 @@ score, and that is the only comparison the reflective prompt makes.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -117,6 +118,8 @@ from multivac_rsi.loop_operations.part_edit import (
     last_reply,
     require_text,
     stage_candidate,
+    state_lock,
+    strip_markdown_code_fence,
     target_inside,
 )
 
@@ -368,34 +371,57 @@ def _entry_name(mark: str) -> str:
 
 
 def _remember_entry(call: Mapping[str, Any], *, mark: str, vector: Mapping[str, Any],
-                    rows: Any, metrics: Any, source: str) -> dict[str, Any]:
+                    rows: Any, metrics: Any, source: str,
+                    aggregate_metric: str | None = None,
+                    aggregate_value: float | None = None) -> dict[str, Any]:
     """Put one measured candidate in the pool, or improve the entry it has.
 
     Keyed by digest, so the same bytes measured twice are one pool member and
     not two indistinguishable ones.  A ``gate`` measurement replaces a
-    ``probe`` one for the same bytes: both are the whole split, and the billed
-    one is the certified figure.
+    ``probe`` one for the same bytes when it carries instance rows; an
+    aggregate-only gate result attaches scalar metrics without overwriting an
+    existing entry's probe vector.
     """
     state = _state(call)
     if state is None:
         return {}
-    pool = list(state.get(POOL) or ())
-    name = _entry_name(mark)
-    entry = {"name": name, "digest": mark, "round": int(call.get("round") or 0),
-             "source": str(source), "vector": dict(vector),
-             "rows": dict(rows) if isinstance(rows, Mapping) else {},
-             "metrics": dict(metrics) if isinstance(metrics, Mapping) else {}}
-    for index, held in enumerate(pool):
-        if isinstance(held, Mapping) and held.get("digest") == mark:
-            if held.get("source") == "gate" and source != "gate":
-                return dict(held)
-            entry["round"] = held.get("round", entry["round"])
-            pool[index] = entry
-            state[POOL] = pool
-            return entry
-    pool.append(entry)
-    state[POOL] = pool
-    return entry
+    with state_lock():
+        pool = list(state.get(POOL) or ())
+        name = _entry_name(mark)
+        entry = {"name": name, "digest": mark, "round": int(call.get("round") or 0),
+                 "source": str(source), "vector": dict(vector),
+                 "rows": dict(rows) if isinstance(rows, Mapping) else {},
+                 "metrics": dict(metrics) if isinstance(metrics, Mapping) else {}}
+        if aggregate_metric:
+            entry["aggregate_metric"] = str(aggregate_metric)
+        if aggregate_value is not None:
+            entry["aggregate_value"] = float(aggregate_value)
+        for index, held in enumerate(pool):
+            if isinstance(held, Mapping) and held.get("digest") == mark:
+                if held.get("source") == "gate" and source != "gate":
+                    return dict(held)
+                if _rows_read(dict(held.get("vector") or {})) > 0 and _rows_read(dict(vector)) == 0:
+                    updated = dict(held)
+                    if aggregate_metric:
+                        updated["aggregate_metric"] = str(aggregate_metric)
+                    if aggregate_value is not None:
+                        updated["aggregate_value"] = float(aggregate_value)
+                    if not updated.get("metrics") and entry["metrics"]:
+                        updated["metrics"] = dict(entry["metrics"])
+                    pool[index] = updated
+                    state[POOL] = pool
+                    return updated
+                entry["round"] = held.get("round", entry["round"])
+                if not entry.get("aggregate_metric") and held.get("aggregate_metric"):
+                    entry["aggregate_metric"] = held.get("aggregate_metric")
+                if "aggregate_value" not in entry and "aggregate_value" in held:
+                    entry["aggregate_value"] = held.get("aggregate_value")
+                pool[index] = entry
+                state[POOL] = pool
+                return entry
+        pool.append(entry)
+        state[POOL] = pool
+        return entry
 
 
 def _held(call: Mapping[str, Any], mark: str) -> dict[str, Any] | None:
@@ -445,6 +471,28 @@ def _parent_text(call: Mapping[str, Any], parent: Mapping[str, Any],
 
 # ------------------------------------------------------------------- observe
 
+def _scalar_score_of(entry: Mapping[str, Any], preferred_metric: str) -> tuple[str, float] | None:
+    metrics = entry.get("metrics")
+    if isinstance(metrics, Mapping) and preferred_metric:
+        val = metrics.get(preferred_metric)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+            return preferred_metric, float(val)
+    agg_val = entry.get("aggregate_value")
+    if isinstance(agg_val, (int, float)) and not isinstance(agg_val, bool) and math.isfinite(float(agg_val)):
+        agg_name = str(entry.get("aggregate_metric") or preferred_metric or "gate")
+        return agg_name, float(agg_val)
+    if isinstance(metrics, Mapping):
+        for key, val in metrics.items():
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                return str(key), float(val)
+    return None
+
+
+def _scalar_objective(call: Mapping[str, Any], fallback: str) -> str:
+    found = str((call.get("options") or {}).get("objective") or "").strip().lower()
+    return found if found in OBJECTIVES else fallback
+
+
 def pareto_select(call: Mapping[str, Any]) -> dict[str, Any]:
     """Choose this lap's parent by Pareto dominance over per-instance figures.
 
@@ -468,6 +516,59 @@ def pareto_select(call: Mapping[str, Any]) -> dict[str, Any]:
     rows_read = sum(_rows_read(entry["vector"]) for entry in scored)
 
     if len(scored) < 2:
+        preferred_metric = str((call.get("options") or {}).get("metric") or "").strip()
+        scalar_objective = _scalar_objective(call, objective)
+        scalar_candidates = []
+        for entry in pool:
+            found = _scalar_score_of(entry, preferred_metric)
+            if found is not None:
+                scalar_candidates.append((entry, found[0], found[1]))
+        if scalar_candidates:
+            ranked_scalar = sorted(
+                scalar_candidates,
+                key=lambda item: (
+                    (-item[2] if scalar_objective == "minimize" else item[2]),
+                    int(item[0].get("round") or 0),
+                    str(item[0].get("name") or ""),
+                ),
+            )
+            chosen, chosen_metric, chosen_value = ranked_scalar[-1]
+            reason = (
+                "gepa.pareto_select could not build a Pareto frontier: the pool holds "
+                + str(len(scored)) + " entr" + ("y" if len(scored) == 1 else "ies")
+                + " with instance rows and a frontier needs two; per-instance rows arrive "
+                  "only when the unbilled level's openness.granularity and the target's "
+                  "feedback are per_task. Falling back to scalar_elitist selection from "
+                + str(len(scalar_candidates)) + " scored pool entries under "
+                + scalar_objective + ": selected " + str(chosen["name"])
+                + " (" + str(chosen_metric) + "=" + str(chosen_value) + ")"
+            )
+            return {
+                "parent": {
+                    "origin": "pool",
+                    "selection_mode": "scalar_elitist",
+                    "name": chosen["name"],
+                    "digest": chosen["digest"],
+                    "from_round": chosen.get("round"),
+                    "measured_by": chosen.get("source"),
+                    "metrics": dict(chosen.get("metrics") or {}),
+                    "scalar_metric": chosen_metric,
+                    "scalar_value": chosen_value,
+                    "reason": reason,
+                },
+                "frontier": {
+                    "operation": "gepa.pareto_select",
+                    "performed": False,
+                    "reason": reason,
+                    "pool_size": len(pool),
+                    "entries_with_rows": len(scored),
+                    "instance_rows_read": rows_read,
+                    "instances": instances,
+                    "instance_objective": objective,
+                    "fallback": "scalar_elitist",
+                    "selected_parent": chosen["name"],
+                },
+            }
         reason = (
             "gepa.pareto_select compared nothing: the pool holds "
             + str(len(scored)) + " entr" + ("y" if len(scored) == 1 else "ies")
@@ -728,12 +829,14 @@ def reflect_mutate(call: Mapping[str, Any]) -> dict[str, Any]:
     what = "the replacement of " + (target or part.name)
     proposed, calls = ask_for_text(call["model"], prompt, max_tokens=8000,
                                    what=what)
+    proposed = strip_markdown_code_fence(proposed, target=target or source.name)
     asked_again = False
     if digest(proposed) in seen:
         again = prompt + ["", "--- already submitted in an earlier round of this "
                           "run, so do not return it again ---", proposed[:2000]]
         proposed, more = ask_for_text(call["model"], again, max_tokens=8000,
                                       what=what)
+        proposed = strip_markdown_code_fence(proposed, target=target or source.name)
         calls += more
         asked_again = True
 
@@ -982,12 +1085,28 @@ def pool_update(call: Mapping[str, Any]) -> dict[str, Any]:
     vector = _vector(rows)
     read = _rows_read(vector)
     metric, value = _gate_value(result)
+    gate_metrics = (
+        dict(result.get("metrics"))
+        if isinstance(result, Mapping) and isinstance(result.get("metrics"), Mapping)
+        else {}
+    )
+    if not gate_metrics and metric and value is not None:
+        gate_metrics = {str(metric): float(value)}
     entry = {}
     if mark and read:
         entry = _remember_entry(call, mark=mark, vector=vector, rows=rows,
-                                metrics=(result.get("metrics")
-                                         if isinstance(result, Mapping) else {}),
-                                source="gate")
+                                metrics=gate_metrics,
+                                source="gate",
+                                aggregate_metric=metric,
+                                aggregate_value=value)
+    elif mark and value is not None:
+        entry = _remember_entry(call, mark=mark, vector={}, rows={},
+                                metrics=gate_metrics,
+                                source="gate",
+                                aggregate_metric=metric,
+                                aggregate_value=value)
+        if source is None and entry:
+            source = entry.get("source")
     added_reason = None
     if not mark:
         added_reason = ("gepa.pool_update has no digest for this lap's "

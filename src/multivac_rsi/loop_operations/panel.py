@@ -105,6 +105,7 @@ from multivac_rsi.loop_operations.part_edit import (
     last_reply,
     require_text,
     stage_candidate,
+    strip_markdown_code_fence,
     target_inside,
 )
 
@@ -331,6 +332,7 @@ def deliberate(call: Mapping[str, Any]) -> dict[str, Any]:
             continue
         asks += asked
         row["model_calls"] = asked
+        text = strip_markdown_code_fence(text, target=target or source.name)
         if not (text or "").strip():
             # An empty reply costs this seat and not the others. The lap still
             # refuses below if **every** seat answered nothing, so an
