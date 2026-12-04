@@ -186,66 +186,6 @@ class LibraryEntry:
 
 _CORE_CATALOG: tuple[LibraryEntry, ...] = (
     # -- training ----------------------------------------------------------
-    LibraryEntry("train", "llamafactory", "hiyouga/LLaMA-Factory",
-                 "configured SFT, LoRA and preference alignment",
-                 status="implemented", entrypoint="multivac_rsi.trainers.llamafactory:LlamaFactoryAdapter",
-                 notes="0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; "
-                       "one SFT step on a tiny offline model verified"),
-    LibraryEntry("train", "ms_swift", "modelscope/ms-swift",
-                 "fine-tuning and post-training over a wide model range",
-                 status="smoke_verified", entrypoint="multivac_rsi.trainers.ms_swift:MsSwiftAdapter",
-                 notes="4.6.0 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own "
-                       "swift sft CLI took the real 14B Qwen3 checkpoint through 6 steps fully offline, exit 0 in "
-                       "103s, and the checkpoint read back as a rank-8 LoRA of 10,485,760 saved parameters. The loss "
-                       "over those six steps is noise, not learning. 4.6.0 has no swift.llm and no train_type: the "
-                       "tuner selector is tuner_type (docs/evidence/2026-10-31-library-locks.json). A platform "
-                       "training adapter now exists, registered in default_training_registry beside llamafactory and "
-                       "built to the same contract, because ms-swift takes the same kind of input: swift sft "
-                       "<config.json> is a real entry point -- swift.cli.main reads a first positional argument "
-                       "ending in .json and expands every key into --key value before dispatching -- so the recipe is "
-                       "one JSON document the adapter writes and binds rather than an argument vector assembled per "
-                       "request. It binds model, dataset, output_dir and add_version. Three things it refuses before "
-                       "a unit is leased are ms-swift's own: the dataset is one JSON Lines file and not a directory, "
-                       "because by the directory path ms-swift hands it to datasets.load_dataset and renames any "
-                       "dataset_infos.json inside it, which mutates an input the executor hashes again after the run; "
-                       "the first record has to satisfy one of the three shapes AutoPreprocessor dispatches on; and "
-                       "add_version is pinned to false, because left at its default ms-swift appends a "
-                       "v<n>-<timestamp> directory and the checkpoint lands at a path chosen by a clock. "
-                       "validate_result reads <output>/checkpoint-<step> back and requires a model for tuner_type "
-                       "full and a PEFT adapter for every other tuner. One thing to know before a run selects it: a "
-                       "LoRA output is a checkpoint directory holding a PEFT adapter, and no inference adapter here "
-                       "consumes one of those yet. On 2026-11-02 the adapter itself ran end to end on one H200 "
-                       "through the real platform path rather than the library's CLI by hand: "
-                       "scripts/adapter_smoke_platform.py built the compute backend from the site profile, registered "
-                       "the checkpoint and the dataset as artifacts, called adapter.prepare and then adapter.train "
-                       "with the training service out of host.agent_context(), so the lease, the confined transfer, "
-                       "the frozen training bootstrap, the output download and the release are all the platform's own "
-                       "(artifacts/adapter-smoke/ms_swift.json). The checkpoint is Qwen3-4B-Instruct-2507, "
-                       "8,060,896,487 bytes, sha256 2c2a34fc, rather than the 14B the lock used, because the tree is "
-                       "read several times per run and 56 GB at the ~100 MB/s this storage gives is most of an hour "
-                       "of hashing alone. exit 0, the lease released and terminal, six steps in a 3.49s train_runtime "
-                       "at 1.718 steps/s and 7.67 GiB of device memory by ms-swift's own report, and the collected "
-                       "output is <output>/checkpoint-6 holding adapter_config.json and a 288-tensor "
-                       "adapter_model.safetensors of 5,898,240 parameters -- a rank-8 LoRA over q/k/v/o on 36 layers, "
-                       "which is what the recipe asked for and what validate_result required for a tuner_type that is "
-                       "not full. The loss over those six steps goes 5.69, 2.28, 4.98, 4.37, 3.64, 6.12: that is "
-                       "noise on 24 rows, not learning, exactly as the library lock's own six steps were. Two defects "
-                       "had to be fixed first, and neither could have been found without a real run, because the "
-                       "contract tests stub the swift CLI. ms-swift points <output_dir>/last-checkpoint at each "
-                       "checkpoint it saves, unconditionally, and a unit cannot hand a link back -- the confined "
-                       "download refuses any tar member that is not a regular file or a directory -- so the first "
-                       "attempt trained its six steps, wrote its adapter and then lost the entire output to \"artifact "
-                       "download cannot contain unsafe members\" (artifacts/adapter-smoke/ms_swift-link-refused.json). "
-                       "The configured command is now a prelude that runs swift.cli.main sft and then removes any "
-                       "symlink under the output, printing each one, so the run log carries \"removed output link "
-                       "last-checkpoint\" as the record that it happened. The second was in the smoke driver, not the "
-                       "adapter: it read TrainResult.logs, which does not exist, and threw after training had "
-                       "finished, the checkpoint had been collected and validate_result had accepted it. What one run "
-                       "does not show is still most of why ms-swift would be chosen: no RLHF trainer, no megatron "
-                       "backend, no sequence parallelism, no export or quantisation path, none of its own dataset "
-                       "hub, tuner_type full never exercised, and no inference adapter here consumes a PEFT adapter "
-                       "directory yet, so the candidate this produces cannot be fed to one. The six steps above are "
-                       "now the adapter's as well as the library's, but they are still six steps."),
     LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
                  "SFT, LoRA and preference training from config files",
                  notes="Blocked upstream, and building from its own repo does not help. "
@@ -279,64 +219,6 @@ _CORE_CATALOG: tuple[LibraryEntry, ...] = (
                        "led version instead of importing unsloth, because unsloth's import refuses a machine with no"
                        " NVIDIA GPU and prepare probes on the control host -- so this receipt says the image carries"
                        " unsloth, not that unsloth runs in it. Still no platform training adapter."),
-    LibraryEntry("train", "trl", "huggingface/trl",
-                 "post-training components: SFT, DPO, GRPO",
-                 status="smoke_verified", entrypoint="multivac_rsi.trainers.trl:TrlSftAdapter",
-                 notes="1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with"
-                       " torch==2.9.1+cpu; an SFTTrainer run with no network at all took a"
-                       " 134,515,008-parameter model through twelve supervised steps, loss"
-                       " 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s"
-                       " (docs/evidence/2026-10-31-library-locks.json)"
-                       ". Image built and pushed by digest to the operator's own repository on"
-                       " 2026-10-31, and prepare read every one of its package versions back out"
-                       " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
-                       " adapter, so no run configuration can select it by name"
-                       " An adapter now exists, multivac_rsi.trainers.trl:TrlSftAdapter, registered in default_training_r"
-                       "egistry beside llamafactory and ms-swift and built to the same contract, because TRL takes t"
-                       "he same kind of input: trl sft --config <file> is a real entry point, TrlParser reads the fi"
-                       "le with yaml.safe_load and spreads its keys over the four dataclasses the sft script takes, "
-                       "so the recipe is one flat document the adapter writes and binds. It binds model_name_or_path"
-                       ", dataset_name, output_dir and push_to_hub, pins HF_HUB_OFFLINE in the plan environment, and"
-                       " refuses three things that are TRL own: the DatasetMixtureConfig datasets field, because mai"
-                       "n prefers it over dataset_name and only warns, so a recipe that set it would train on a Hub "
-                       "mixture while the hash-verified dataset input went unread; a recipe env key, because TrlPars"
-                       "er pops env and exports every key in it; and a dataset_train_split other than train, because"
-                       " one data file loads as a single split. validate_result reads the output root rather than a "
-                       "checkpoint directory, because main ends with trainer.save_model(output_dir). tests/test_trl_"
-                       "training.py covers it, 24 tests on real CPU leases with the library stubbed."
-                       " On 2026-11-04 the adapter itself ran end to end on one H200 through the real platform path:"
-                       " scripts/adapter_smoke_platform.py built the compute backend from the site profile, registered "
-                       "the checkpoint and the dataset directory as artifacts, called adapter.prepare and then adapt"
-                       "er.train with the training service out of host.agent_context(), so the lease, the confined t"
-                       "ransfer, the frozen training bootstrap, the output download and the release are all the plat"
-                       "form's own (artifacts/adapter-smoke/trl.json, job adpsmoke-trl-20261104-132919-dabd36-601522"
-                       "89). The checkpoint is Qwen3-4B-Instruct-2507, 8,060,896,487 bytes, sha256 2c2a34fc, the sam"
-                       "e one the ms-swift smoke used. exit 0, the lease released and terminal, 328.6s wall for the "
-                       "whole stage, and TRL's own report is six steps in a 2.824s train_runtime at 2.125 steps/s wi"
-                       "th train_loss 4.873. The collected output is at the ROOT of the output directory, not in a c"
-                       "heckpoint directory, because trl.scripts.sft.main ends with trainer.save_model(output_dir): "
-                       "adapter_config.json naming peft 0.21.2, lora_alpha 16, r 8 over q/k/v/o, beside a 23,631,240"
-                       "-byte adapter_model.safetensors of 288 tensors and 5,898,240 parameters -- a rank-8 LoRA ove"
-                       "r 36 layers, which is what the recipe asked for and what validate_result required. The loss "
-                       "over those six steps goes 4.741, 4.378, 4.775, 3.782, 5.544, 6.018: that is noise on 24 rows"
-                       ", not learning, exactly as ms-swift's own six steps were. Two defects had to be fixed first "
-                       "and neither could have been found without a real run, because the contract tests stub the li"
-                       "brary. The dataset was bound as one JSON Lines file, the way ms-swift has to have it, and da"
-                       "tasets 5.1.0 refuses a path to a single data file -- all four combinations were then measure"
-                       "d in the image: a file path fails and a directory holding that same file loads as one train "
-                       "split, under either name -- so the first attempt leased a card, transferred 8 GB of checkpoi"
-                       "nt and died in load_dataset before the model was touched. The second attempt got the model o"
-                       "nto the device and the progress bar to 0/6 and died in triton/runtime/cache.py with Invalid "
-                       "cross-device link, the Landlock ABI 1 rename behaviour this platform already carries a fix f"
-                       "or; the adapter now takes the same triton_cache_manager option pinned_program has. What one "
-                       "run does not show is most of why TRL would be chosen: DPO, GRPO, KTO, RLOO and the reward tr"
-                       "ainer are separate subcommands with their own configuration dataclasses and none was run, th"
-                       "ere is no multi-device or deepspeed path here, the 2026-10-31 CPU image and its torch 2.9.1+"
-                       "cpu were not what ran -- this is a new GPU-base image that also had to pull numpy to 2.5.4, "
-                       "because trl's pyarrow 26.0.1 checks for numpy>=2.0 at import and the base carries 1.26.4 -- "
-                       "and no inference adapter here consumes a PEFT adapter directory yet, so the candidate this p"
-                       "roduces cannot be fed to one."),
     LibraryEntry("train", "verl", "volcengine/verl",
                  "distributed RL post-training: rollout, reward, policy update",
                  status="image_prepared",
@@ -445,7 +327,7 @@ _CORE_CATALOG: tuple[LibraryEntry, ...] = (
                        "tly, so what the image carries is what the H200 result was measured against. Still no platfo"
                        "rm training adapter, so no run configuration can select it by name, and megatron-core ships "
                        "no CLI: an adapter for it has to drive the library through a program rather than a configure"
-                       "d command line, which is what llamafactory and ms-swift both have and this does not."),
+                       "d command line, which CLI-based training adapters have and this does not."),
     LibraryEntry("train", "litgpt", "Lightning-AI/litgpt",
                  "pretraining, fine-tuning and deployment recipes",
                  status="image_prepared",
@@ -700,7 +582,7 @@ _CORE_CATALOG: tuple[LibraryEntry, ...] = (
                        " transfer, the exec and the release are all the platform's own"
                        " (artifacts/adapter-smoke/mlx_lm.json). The unit was a CPU job, gpu=0, 4 CPU, 64"
                        " GB, job adpsmoke-mlx-lm-20261104-130059-8787bb-60834699. The checkpoint is the"
-                       " same Qwen3-4B-Instruct-2507 the sglang, lmdeploy and ms_swift smokes used,"
+                       " same Qwen3-4B-Instruct-2507 the sglang, lmdeploy and training smokes used,"
                        " 8,060,896,487 bytes, sha256 2c2a34fc. exit 0, the lease released and terminal,"
                        " 554.5s of lease for a 575.4s stage; 8 items at one sample each, 146 prompt tokens"
                        " -- the same 146 the sglang and lmdeploy adapters measured on these items, which"
@@ -1632,7 +1514,7 @@ _CORE_CATALOG: tuple[LibraryEntry, ...] = (
     LibraryEntry("base", "transformers", "huggingface/transformers",
                  "model implementations, tokenizers, Trainer, basic inference",
                  status="image_prepared",
-                 notes="5.2 in the ROLL base; the LlamaFactory image pins 4.52 or earlier, which is why "
+                 notes="5.2 in the ROLL base; some training framework images pin 4.52 or earlier, which is why "
                        "training and inference use separate images."
                        " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
     LibraryEntry("base", "peft", "huggingface/peft",
@@ -1759,18 +1641,19 @@ def _plugin_entries() -> tuple[LibraryEntry, ...]:
     from multivac_rsi import plugin_reference
     seen = {item.id for item in _CORE_CATALOG}
     discovered: list[LibraryEntry] = []
-    for ep in sorted(plugin_reference.installed("multivac_rsi.task_evaluations"), key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", "")))):
-        try:
-            obj = ep.load()
-        except ImportError:
-            continue
-        hook = getattr(obj, "catalog_entry", None)
-        if not callable(hook):
-            continue
-        item = hook()
-        if isinstance(item, LibraryEntry) and item.id not in seen:
-            seen.add(item.id)
-            discovered.append(item)
+    for group in ("multivac_rsi.trainers", "multivac_rsi.task_evaluations"):
+        for ep in sorted(plugin_reference.installed(group), key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", "")))):
+            try:
+                obj = ep.load()
+            except ImportError:
+                continue
+            hook = getattr(obj, "catalog_entry", None)
+            if not callable(hook):
+                continue
+            item = hook()
+            if isinstance(item, LibraryEntry) and item.id not in seen:
+                seen.add(item.id)
+                discovered.append(item)
     return tuple(discovered)
 
 

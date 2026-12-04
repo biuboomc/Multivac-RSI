@@ -75,8 +75,8 @@ Only what ``pyproject.toml`` declares is written, and all of it:
   -- ``multivac_rsi.adapters``, ``multivac_rsi.agent_profiles``, ``multivac_rsi.runtimes``,
   ``multivac_rsi.backends``, ``multivac_rsi.runtime_deployments``,
   ``multivac_rsi.backend_deployments``, ``multivac_rsi.devices``,
-  ``multivac_rsi.evaluation_adapters``, ``multivac_rsi.harness_engines`` and
-  ``multivac_rsi.layer_activations`` are
+  ``multivac_rsi.trainers``, ``multivac_rsi.evaluation_adapters``,
+  ``multivac_rsi.harness_engines`` and ``multivac_rsi.layer_activations`` are
   pure extension points, declared nowhere
   on purpose so another distribution can register into them, and inventing an
   empty section for them here would quietly turn this module into a second

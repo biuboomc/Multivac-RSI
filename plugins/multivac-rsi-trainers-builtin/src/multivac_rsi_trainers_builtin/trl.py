@@ -117,7 +117,7 @@ _MANAGED = ('model_name_or_path', 'dataset_name', 'output_dir', 'push_to_hub')
 #:   the real answer; refusing a *custom* EOS keeps a second variable out of it
 #:   meanwhile.
 _REFUSED = ('datasets', 'chat_template_path', 'packing',
-            'skip_prepare_dataset', 'eos_token')
+            'skip_prepare_dataset', 'eos_token', 'chat_template_resolvers')
 
 #: One clause each, so a refusal says which field and why rather than naming a
 #: list. An author who set one of these wanted something; the clause is what
@@ -132,6 +132,7 @@ _REFUSED_WHY = {
                             'what is trained on are no longer the same thing',
     'eos_token': 'TRL appends EOS before truncating, so a row measured at exactly max_length loses '
                  'its EOS; the filter counts no drop for it',
+    'chat_template_resolvers': 'chat template resolvers are fixed by the adapter, not supplied in the recipe',
 }
 
 #: Extensions ``datasets`` has a packaged builder for and this adapter checks a
@@ -150,12 +151,12 @@ _OFFLINE = {'HF_HUB_OFFLINE': '1'}
 #: `OSError: [Errno 18] Invalid cross-device link` inside
 #: triton/runtime/cache.py -- after the dataset has loaded and the model is on
 #: the device, with the progress bar at 0/6. That is what the trl smoke hit.
-_TRITON_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'triton_cache.py'
+_TRITON_COMPAT_REF = 'multivac_rsi/runtime_compat/triton_cache.py'
 #: Shipped as ``sitecustomize.py`` in the compat input, so that it runs at the
 #: start of every interpreter inside the unit -- including the one
 #: ``accelerate`` starts, which is where the training really happens. See its
 #: own docstring for the measurement that made this necessary.
-_FLA_COMPAT = Path(__file__).parents[1] / 'runtime_compat' / 'fla_device.py'
+_FLA_COMPAT_REF = 'multivac_rsi/runtime_compat/fla_device.py'
 #: One directory on ``PYTHONPATH`` carries both compat modules, and it ships on
 #: every run rather than only when the Triton cache manager is not native: the
 #: fla shim in it has nothing to do with the cache manager, and the process it
@@ -507,6 +508,10 @@ class TrlSftAdapter:
                 'max_dropped_fraction':self.max_dropped_fraction}
         if recipe.get('assistant_only_loss') is True:
             spec['assistant_only_loss'] = True
+            spec['chat_template_resolvers'] = [
+                'trl.trainer.sft_trainer:get_training_chat_template',
+                'trl:get_training_chat_template',
+            ]
         return spec
 
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
@@ -550,9 +555,10 @@ class TrlSftAdapter:
             # ``site`` imports this by name at the start of every interpreter
             # in the unit; it chains to the image's own sitecustomize and only
             # touches torch when the program armed it.
-            (compat/'sitecustomize.py').write_bytes(_FLA_COMPAT.read_bytes())
+            from multivac_rsi.plugin_trees import package_file
+            (compat/'sitecustomize.py').write_bytes(package_file(_FLA_COMPAT_REF).read_bytes())
             if self.triton_cache_manager != 'native':
-                (compat/'triton_same_directory.py').write_bytes(_TRITON_COMPAT.read_bytes())
+                (compat/'triton_same_directory.py').write_bytes(package_file(_TRITON_COMPAT_REF).read_bytes())
             inputs[_COMPAT_INPUT]=artifacts.add_path(compat,_COMPAT_INPUT)
         return TrainingPlan('trl','sft',inputs,self.command,self.lease,
             json_inputs=('recipe',),python=self.python,env=self.plan_env,dependencies=self.dependencies,
@@ -615,3 +621,91 @@ class TrlSftAdapter:
     def collect(self,plan,*,service,artifacts,lease,request_id,parent=None):
         self.validate_plan(plan,artifacts=artifacts)
         return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> TrlSftAdapter:
+    allowed = {
+        "adapter", "lease", "version", "dependencies", "python", "command", "env",
+        "required_algorithms", "triton_cache_manager", "max_dropped_fraction",
+    }
+    if set(configuration) - allowed:
+        raise ValueError("unknown TRL configuration fields")
+    lease = configuration.get("lease")
+    if not isinstance(lease, Mapping) or "role" in lease:
+        raise ValueError("training lease contains resource fields; role is fixed")
+    kwargs = {
+        name: configuration[name]
+        for name in ("dependencies", "python", "command", "env", "triton_cache_manager", "max_dropped_fraction")
+        if name in configuration
+    }
+    return TrlSftAdapter(LeaseSpec(role=Role.TRAIN, **lease), configuration["version"], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("train", "trl", "huggingface/trl",
+                 "post-training components: SFT, DPO, GRPO",
+                 status="smoke_verified", entrypoint="registered:multivac_rsi.trainers:trl",
+                 notes="1.17.1 locked to 54 hashed wheels against python@sha256:78387bc3 with"
+                       " torch==2.9.1+cpu; an SFTTrainer run with no network at all took a"
+                       " 134,515,008-parameter model through twelve supervised steps, loss"
+                       " 5.1235 to 2.2891 and token accuracy 0.41 to 0.64 in 17.55s"
+                       " (docs/evidence/2026-10-31-library-locks.json)"
+                       ". Image built and pushed by digest to the operator's own repository on"
+                       " 2026-10-31, and prepare read every one of its package versions back out"
+                       " of the pushed image before accepting it"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json); still no platform"
+                       " adapter, so no run configuration can select it by name"
+                       " An adapter now exists, multivac_rsi.trainers.trl:TrlSftAdapter, registered in default_training_r"
+                       "egistry beside llamafactory and ms-swift and built to the same contract, because TRL takes t"
+                       "he same kind of input: trl sft --config <file> is a real entry point, TrlParser reads the fi"
+                       "le with yaml.safe_load and spreads its keys over the four dataclasses the sft script takes, "
+                       "so the recipe is one flat document the adapter writes and binds. It binds model_name_or_path"
+                       ", dataset_name, output_dir and push_to_hub, pins HF_HUB_OFFLINE in the plan environment, and"
+                       " refuses three things that are TRL own: the DatasetMixtureConfig datasets field, because mai"
+                       "n prefers it over dataset_name and only warns, so a recipe that set it would train on a Hub "
+                       "mixture while the hash-verified dataset input went unread; a recipe env key, because TrlPars"
+                       "er pops env and exports every key in it; and a dataset_train_split other than train, because"
+                       " one data file loads as a single split. validate_result reads the output root rather than a "
+                       "checkpoint directory, because main ends with trainer.save_model(output_dir). tests/test_trl_"
+                       "training.py covers it, 24 tests on real CPU leases with the library stubbed."
+                       " On 2026-11-04 the adapter itself ran end to end on one H200 through the real platform path:"
+                       " scripts/adapter_smoke_platform.py built the compute backend from the site profile, registered "
+                       "the checkpoint and the dataset directory as artifacts, called adapter.prepare and then adapt"
+                       "er.train with the training service out of host.agent_context(), so the lease, the confined t"
+                       "ransfer, the frozen training bootstrap, the output download and the release are all the plat"
+                       "form's own (artifacts/adapter-smoke/trl.json, job adpsmoke-trl-20261104-132919-dabd36-601522"
+                       "89). The checkpoint is Qwen3-4B-Instruct-2507, 8,060,896,487 bytes, sha256 2c2a34fc, the sam"
+                       "e one the ms-swift smoke used. exit 0, the lease released and terminal, 328.6s wall for the "
+                       "whole stage, and TRL's own report is six steps in a 2.824s train_runtime at 2.125 steps/s wi"
+                       "th train_loss 4.873. The collected output is at the ROOT of the output directory, not in a c"
+                       "heckpoint directory, because trl.scripts.sft.main ends with trainer.save_model(output_dir): "
+                       "adapter_config.json naming peft 0.21.2, lora_alpha 16, r 8 over q/k/v/o, beside a 23,631,240"
+                       "-byte adapter_model.safetensors of 288 tensors and 5,898,240 parameters -- a rank-8 LoRA ove"
+                       "r 36 layers, which is what the recipe asked for and what validate_result required. The loss "
+                       "over those six steps goes 4.741, 4.378, 4.775, 3.782, 5.544, 6.018: that is noise on 24 rows"
+                       ", not learning, exactly as ms-swift's own six steps were. Two defects had to be fixed first "
+                       "and neither could have been found without a real run, because the contract tests stub the li"
+                       "brary. The dataset was bound as one JSON Lines file, the way ms-swift has to have it, and da"
+                       "tasets 5.1.0 refuses a path to a single data file -- all four combinations were then measure"
+                       "d in the image: a file path fails and a directory holding that same file loads as one train "
+                       "split, under either name -- so the first attempt leased a card, transferred 8 GB of checkpoi"
+                       "nt and died in load_dataset before the model was touched. The second attempt got the model o"
+                       "nto the device and the progress bar to 0/6 and died in triton/runtime/cache.py with Invalid "
+                       "cross-device link, the Landlock ABI 1 rename behaviour this platform already carries a fix f"
+                       "or; the adapter now takes the same triton_cache_manager option pinned_program has. What one "
+                       "run does not show is most of why TRL would be chosen: DPO, GRPO, KTO, RLOO and the reward tr"
+                       "ainer are separate subcommands with their own configuration dataclasses and none was run, th"
+                       "ere is no multi-device or deepspeed path here, the 2026-10-31 CPU image and its torch 2.9.1+"
+                       "cpu were not what ran -- this is a new GPU-base image that also had to pull numpy to 2.5.4, "
+                       "because trl's pyarrow 26.0.1 checks for numpy>=2.0 at import and the base carries 1.26.4 -- "
+                       "and no inference adapter here consumes a PEFT adapter directory yet, so the candidate this p"
+                       "roduces cannot be fed to one.")
+    )
+
+
+from multivac_rsi.training_runtime import TrainerRegistration  # noqa: E402
+
+registration = TrainerRegistration(factory=create, catalog_entry_fn=catalog_entry)

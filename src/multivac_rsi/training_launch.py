@@ -98,8 +98,8 @@ def _alternative_adapters(value):
     libraries whose runtime was configured and (with framework_images) probed.
 
     An entry may also carry its own ``recipe`` and ``mutable_fields``, because
-    two training libraries do not share a parameter vocabulary: LlamaFactory's
-    ``stage`` and ``finetuning_type`` mean nothing to TRL's SFTConfig, so one
+    two training libraries do not share a parameter vocabulary: one framework's
+    ``stage`` and ``finetuning_type`` mean nothing to another's config schema, so one
     base recipe cannot be the startup authority for both. An entry that omits
     them inherits the run's top-level recipe policy.
     """

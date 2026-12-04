@@ -246,3 +246,31 @@ class LlamaFactoryAdapter:
         self.validate_plan(plan,artifacts=artifacts)
         return self.validate_result(service.collect_plan(plan,lease,request_id,parent=parent),
                                     artifacts=artifacts,plan=plan)
+
+
+def create(configuration: Mapping[str, object]) -> LlamaFactoryAdapter:
+    allowed = {"adapter", "lease", "version", "dependencies", "python", "command", "env", "required_algorithms"}
+    if set(configuration) - allowed:
+        raise ValueError("unknown LlamaFactory configuration fields")
+    lease = configuration.get("lease")
+    if not isinstance(lease, Mapping) or "role" in lease:
+        raise ValueError("training lease contains resource fields; role is fixed")
+    kwargs = {name: configuration[name] for name in ("dependencies", "python", "command", "env") if name in configuration}
+    return LlamaFactoryAdapter(LeaseSpec(role=Role.TRAIN, **lease), configuration["version"], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("train", "llamafactory", "hiyouga/LLaMA-Factory",
+                 "configured SFT, LoRA and preference alignment",
+                 status="implemented", entrypoint="registered:multivac_rsi.trainers:llamafactory",
+                 notes="0.9.3 image prepared from the pinned ROLL base with 24 hash-locked wheels; "
+                       "one SFT step on a tiny offline model verified")
+    )
+
+
+from multivac_rsi.training_runtime import TrainerRegistration  # noqa: E402
+
+registration = TrainerRegistration(factory=create, catalog_entry_fn=catalog_entry)

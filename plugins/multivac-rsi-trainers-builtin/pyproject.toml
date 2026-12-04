@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-trainers-builtin"
+version = "0.1.0"
+description = "Built-in training framework adapters (LLaMA-Factory, ms-swift, TRL) for multivac_rsi."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.trainers"]
+llamafactory = "multivac_rsi_trainers_builtin.llamafactory:registration"
+ms_swift = "multivac_rsi_trainers_builtin.ms_swift:registration"
+trl = "multivac_rsi_trainers_builtin.trl:registration"
+
+[tool.setuptools.packages.find]
+where = ["src"]

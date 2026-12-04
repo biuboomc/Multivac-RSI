@@ -562,7 +562,7 @@ def test_the_trl_adapter_really_refuses_a_recipe_without_a_drop_threshold():
     the first sample that does not fit, a positive fraction drops those samples
     and trains on the rest, and the platform cannot pick between them.
     """
-    from multivac_rsi.trainers.trl import TrlSftAdapter
+    from multivac_rsi_trainers_builtin.trl import TrlSftAdapter
 
     adapter = _trl_adapter_without_threshold()
     with pytest.raises(TrainingInputError, match="max_dropped_fraction"):
