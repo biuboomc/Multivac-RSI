@@ -102,7 +102,18 @@ def test_a_first_attempt_better_than_the_baseline_is_improved(tmp_path):
     _write(tmp_path, "attempt-1", {"a": BETTER, "b": BETTER, "c": BASE, "d": BASE})
     improved, told = EvalBroker._pool_improved(_broker(tmp_path, []), "attempt-1", 2.0)
     assert improved is True
-    assert told == {"pool_size": 1, "designated_attempt_id": "attempt-1"}
+    assert told == {
+        "pool_size": 1,
+        "designated_attempt_id": "attempt-1",
+        "designated_current_score": 2.0,
+        "candidate_current_score": 2.0,
+        "score_gap_to_designated": 0.0,
+        "candidate_rank": 1,
+        "vs_designated_wins": 2,
+        "vs_designated_ties": 2,
+        "vs_designated_losses": 0,
+        "vs_reference_win_rate": 0.5,
+    }
 
 
 def test_a_first_attempt_that_only_ties_the_baseline_is_not_improved(tmp_path):
@@ -139,7 +150,18 @@ def test_a_better_later_attempt_that_records_less_is_still_the_best_and_improved
     assert recorded_2 < recorded_1                      # 1.5 < 2.0: the pool grew, the premise
     broker = _broker(tmp_path, [("attempt-1", recorded_1)])
     improved, told = EvalBroker._pool_improved(broker, "attempt-2", recorded_2)
-    assert improved is True and told == {"pool_size": 2, "designated_attempt_id": "attempt-2"}
+    assert improved is True and told == {
+        "pool_size": 2,
+        "designated_attempt_id": "attempt-2",
+        "designated_current_score": 1.5,
+        "candidate_current_score": 1.5,
+        "score_gap_to_designated": 0.0,
+        "candidate_rank": 1,
+        "vs_designated_wins": 1,
+        "vs_designated_ties": 3,
+        "vs_designated_losses": 0,
+        "vs_reference_win_rate": 0.5,
+    }
     both = _broker(tmp_path, [("attempt-1", recorded_1), ("attempt-2", recorded_2)])
     assert both._pool_designation(both.scored_attempts())["attempt_id"] == "attempt-2"
 

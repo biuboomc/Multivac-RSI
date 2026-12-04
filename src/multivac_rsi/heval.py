@@ -69,6 +69,14 @@ AGENT_VISIBLE_RESULT_FIELDS: frozenset[str] = frozenset(
         # Agent need not compare numbers measured against different pools.
         "pool_size",
         "designated_attempt_id",
+        "designated_current_score",
+        "candidate_current_score",
+        "score_gap_to_designated",
+        "candidate_rank",
+        "vs_designated_wins",
+        "vs_designated_ties",
+        "vs_designated_losses",
+        "vs_reference_win_rate",
         # Where the candidate holds practice-instance results or ids, and how
         # many -- never a value, an id or anything about held-out instances
         # (``multivac_rsi.practice_carryover.agent_projection``).

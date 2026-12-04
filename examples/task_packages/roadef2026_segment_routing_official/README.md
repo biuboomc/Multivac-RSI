@@ -112,16 +112,28 @@ pool score does not, because every completed attempt joins the pool, so a sequen
 solutions can score flat or falling against a strictly stronger field each time. `agent_protocol.md`
 tells the Agent this and tells it to compare vectors, not pool scores, when judging its own work.
 
-The final designation does not use the scores the Agent was shown: every retained attempt is
+The final designation does not use the stale at-submit scores: every retained attempt is
 re-ranked against the final pool at once, so the comparison that picks the run's answer is made on
-one consistent field.
+one consistent field. Alongside the official designation, each evaluation result and `best_scored_attempt()`
+also report same-pool recomputed and non-diluting metrics so monitoring and agents never compare
+stale at-submit scores across different pool sizes:
+
+- **Same-pool comparable fields**: `designated_current_score`, `candidate_current_score`,
+  `score_gap_to_designated`, `candidate_rank`, and `pool_size` (and `best_scored_attempt()` reports
+  the current `pool_share` as `score` alongside `score_at_submit`).
+- **Fixed-denominator head-to-head fields** (invariant to pool growth): `vs_designated_wins`,
+  `vs_designated_ties`, `vs_designated_losses` (against the current designated attempt, or against
+  the entering champion / baseline when the candidate wins or on round 1), and `vs_reference_win_rate`.
+- **Sanitized `per_item` enrichment** (zero topology leakage): `vs_designated` (`"better"|"tied"|"worse"`),
+  `first_diff_bucket` (`"head"|"mid"|"tail"|"equal"` with fixed cutoffs `<10`, `10..99`, `>=100`),
+  self-vector quantiles (`top10_mean`, `top100_mean`, `p95`), `reference_value`, `best_seen_value`,
+  and `record_value` (kept for compatibility).
 
 So two different numbers are both correct and they are not the same number. The `official_points`
-figure in the run's stop report is the **maximum recorded across attempts** -- each attempt's score
-as the pool stood when that attempt was scored. The designation's number is a recompute against the
-final pool. Read the stop report's figure as the best any attempt scored at the time, and the
-designation as which attempt the run is answering with; where they disagree, neither is wrong and
-the designation is the one that chose.
+figure recorded at submit time reflects the pool as it stood when that attempt was scored, while
+`candidate_current_score` / `designated_current_score` and the designation reflect the recomputed
+current/final pool. Read `score_at_submit` as historical context, and the same-pool / head-to-head
+metrics and designation as the consistent comparison.
 
 ## Prepare the source (once, outside any run)
 
@@ -152,6 +164,9 @@ identical) — that difference is expected, and these references can only be com
 ones for closeness, never for equality.
 
 ## Image and launch
+
+Solver container environment (`docker/cpu_tasks/tasr26.Dockerfile`, offline `network: none`): `python3`,
+`numpy==2.2.6`, `networkx==3.4.2`, `g++`, and `make`, with a `300s` per-instance solver time limit (`4` threads / `4` CPU / `16 GiB` memory in the official config).
 
 Build `docker/cpu_tasks/tasr26.Dockerfile` from the pinned agent runner, push it, and replace
 `REPLACE_WITH_TASR26_DIGEST` in the run config (Agent worker, worker leases and evaluator share it). Then:
