@@ -96,7 +96,11 @@ output=pathlib.Path(recipe['output_dir']);output.mkdir()
     class Entry:
         name='restorable'
         def load(self):return Setup
-    monkeypatch.setattr('multivac_rsi.plugin_reference.metadata.entry_points',lambda:{'multivac_rsi.task_setups':[Entry()]})
+    from importlib import metadata as _meta
+    _real_eps = _meta.entry_points()
+    _merged_eps = {g: list(_real_eps.select(group=g)) for g in getattr(_real_eps, "groups", ())}
+    _merged_eps["multivac_rsi.task_setups"] = [Entry()]
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: _merged_eps)
     config=replace(config,task_setup='restorable',training=cfg)
     if case in {'inference','tracked_inference'}:
         library=tmp_path/'inference-fixture';(library/'vllm').mkdir(parents=True)
