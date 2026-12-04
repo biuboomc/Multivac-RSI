@@ -254,6 +254,37 @@ def system_prompt(harness: str) -> str:
     )
 
 
+def _current_user_text(instruction: str, recent_actions: Sequence[str]) -> str:
+    history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
+    return "Task instruction:\n" + instruction + "\nRecent action kinds: " + history
+
+
+def render_step_messages(*, harness: str, instruction: str, recent_actions: Sequence[str],
+                         screenshot_name: str,
+                         past_steps: Sequence[tuple[str, str]] = ()) -> tuple[str, str, list[dict[str, object]], list[str]]:
+    """Build the non-secret rendered prompt structure matching :func:`request_action`.
+
+    Image entries reference local trajectory PNG filenames (``step-NNN.png``)
+    rather than base64 data URLs so exported trajectory records stay compact
+    and directly usable as multimodal training data.
+    """
+    sys_text = system_prompt(harness)
+    user_text = _current_user_text(instruction, recent_actions)
+    messages: list[dict[str, object]] = [{"role": "system", "content": sys_text}]
+    images: list[str] = []
+    for index, (past_shot_name, past_reply) in enumerate(past_steps, start=1):
+        messages.append({"role": "user", "content": [
+            {"type": "text", "text": "Screenshot before earlier step " + str(index) + ":"},
+            {"type": "image", "image": past_shot_name}]})
+        messages.append({"role": "assistant", "content": past_reply})
+        images.append(past_shot_name)
+    messages.append({"role": "user", "content": [
+        {"type": "text", "text": user_text},
+        {"type": "image", "image": screenshot_name}]})
+    images.append(screenshot_name)
+    return sys_text, user_text, messages, images
+
+
 #: A trajectory is the only place a weights run can get training data from:
 #: the target's own prompts and replies. Nothing else in this loop leaves the
 #: unit, so this is written only when the Host asks for it, and the Host decides
@@ -286,13 +317,22 @@ class TrajectoryWriter:
         self.truncated = False
 
     def step(self, *, instruction: str, harness: str, recent_actions: Sequence[str],
-             screenshot: bytes, reply: str) -> None:
+             screenshot: bytes, reply: str, past_replies: Sequence[str] | None = None) -> None:
         if self.steps >= self.max_steps or self.bytes >= self.max_bytes:
             self.truncated = True
             return
         index = self.steps
         name = "step-%03d" % index
         shot = self.root / (name + ".png")
+        past_list = list(past_replies or ())
+        if len(past_list) > index:
+            past_list = past_list[-index:] if index > 0 else []
+        start_index = index - len(past_list)
+        past_steps = [("step-%03d.png" % (start_index + offset), past_reply)
+                      for offset, past_reply in enumerate(past_list)]
+        sys_text, user_text, rendered_messages, image_names = render_step_messages(
+            harness=harness, instruction=instruction, recent_actions=recent_actions,
+            screenshot_name=shot.name, past_steps=past_steps)
         try:
             shot.write_bytes(bytes(screenshot))
             document = {
@@ -301,6 +341,10 @@ class TrajectoryWriter:
                 "recent_action_kinds": list(recent_actions[-6:]),
                 "screenshot": shot.name, "screenshot_bytes": len(screenshot),
                 "reply": reply,
+                "system_prompt": sys_text,
+                "user_prompt": user_text,
+                "messages": rendered_messages,
+                "images": image_names,
             }
             text = json.dumps(document, ensure_ascii=False, sort_keys=True)
             (self.root / (name + ".json")).write_text(text, encoding="utf-8")
@@ -353,7 +397,7 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
     a measured quantity rather than an estimate, and it is the first thing to
     look at when a round of a context-hungry arm fails.
     """
-    history = ", ".join(recent_actions[-6:]) if recent_actions else "none"
+    prior_replies = [past_reply for _, past_reply in (past or ())]
     messages: list[dict[str, object]] = [{"role": "system", "content": system_prompt(harness)}]
     for index, (past_shot, past_reply) in enumerate(past or (), start=1):
         messages.append({"role": "user", "content": [
@@ -361,7 +405,7 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
             _image_url(past_shot)]})
         messages.append({"role": "assistant", "content": past_reply})
     messages.append({"role": "user", "content": [
-        {"type": "text", "text": "Task instruction:\n" + instruction + "\nRecent action kinds: " + history},
+        {"type": "text", "text": _current_user_text(instruction, recent_actions)},
         _image_url(screenshot)]})
     payload = {
         "model": model["model"], "max_tokens": max_tokens,
@@ -399,7 +443,7 @@ def request_action(model: Mapping[str, object], *, harness: str, instruction: st
         # Before parsing: a reply that yields no legal action is a step a
         # weights run wants in its data, and ``extract_actions`` can raise.
         trajectory.step(instruction=instruction, harness=harness, recent_actions=recent_actions,
-                        screenshot=screenshot, reply=text)
+                        screenshot=screenshot, reply=text, past_replies=prior_replies)
     return [action_to_command(action, width=width, height=height) for action in extract_actions(text)]
 
 

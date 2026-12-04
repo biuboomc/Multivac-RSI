@@ -443,7 +443,8 @@
       "/lora_alpha"
     ],
     "data_roots": [
-      "data"
+      "data",
+      "train_method"
     ],
     "allow_model_evolution": true,
     "assets": {
@@ -451,7 +452,51 @@
         "path": "{self_adapter}",
         "sha256": "{self_adapter_sha256}"
       }
-    }
+    },
+    "alternative_adapters": [
+      {
+        "adapter_config": {
+          "adapter": "python_method",
+          "algorithm": "sft",
+          "entrypoint": "run.py",
+          "output_subdir": "adapter",
+          "python": "/usr/bin/python3",
+          "lease": {
+            "image": "{site:trl_peft_train_image}",
+            "timeout_s": 14400,
+            "gpu": 1,
+            "cpu": 8,
+            "mem_gb": 128,
+            "disk_gb": 120
+          },
+          "dependencies": {
+            "peft": "0.21.2",
+            "transformers": "5.2.0",
+            "torch": "2.10.0+cu130"
+          },
+          "required_output_files": [
+            "adapter_config.json"
+          ],
+          "nonempty_output_globs": [
+            "*.safetensors"
+          ]
+        },
+        "recipe": {
+          "max_length": 65536,
+          "learning_rate": 5e-06,
+          "lora_r": 8,
+          "lora_alpha": 16,
+          "num_train_epochs": 1,
+          "seed": 23
+        },
+        "mutable_fields": [
+          "/learning_rate",
+          "/lora_alpha",
+          "/num_train_epochs",
+          "/seed"
+        ]
+      }
+    ]
   },
   "self_iteration": {
     "subject": "driver_weights",
