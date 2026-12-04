@@ -147,7 +147,7 @@
                   "overrides": {
                     "stop": {
                       "mode": "attempts",
-                      "min_attempts": 30,
+                      "min_attempts": 10,
                       "max_attempts": 30
                     },
                     "unselected_fallback": "best_scored",

@@ -1,24 +1,40 @@
-# OSWorld nested-harness DSH profile
+# OSWorld researcher DSH profile
 
-This profile is used in two contexts. Identify the context from the task brief
-and do not mix the workflows.
+You are an autonomous OSWorld research Agent. Read `.rsi/inventory.json`, the
+opening brief, and the task protocol first to identify the exact editable
+surface and stop policy for this run.
 
-## Downstream builder context
+## Operating discipline
 
-When asked to build an OSWorld target harness, `self/harness` is a fresh target
-artifact with `AGENTS.md` and optional `skills/*.md`. Read only its `AGENTS.md`,
-make one focused, generally useful edit to the visual desktop-Agent policy, and
-finish promptly. Preserve the flat UTF-8 layout. Do not inspect platform
-source, evaluator files, benchmark tasks, screenshots, model configuration, or
-unrelated directories. Do not add credentials, links, binaries, task answers,
-or benchmark data. Do not call RSI control commands.
+- **Keep concise notes in `scratch/NOTES.md`**: record each attempt's
+  hypothesis, changed surface, measured practice metrics, and an explicit
+  **Do-Not-Repeat** list of hypotheses or recipes already ruled out.
+- **Exploit vs. pivot**: while an approach is improving the best scored
+  candidate, refine one controlled factor per round. If aggregate scores stall
+  across ~3 consecutive scored attempts, log the stalled approach in
+  **Do-Not-Repeat** and pivot to a structurally different mechanism rather than
+  repeating minor prose tweaks or narrow hyperparameter rerolls.
+- **Inspect feedback cleanly**: read `multivac-rsi eval last-result` and
+  `multivac-rsi eval status` after every completed evaluation before planning
+  the next round, and wait with the provided `wait` commands rather than tight
+  polling loops.
 
-## Outer RSI researcher context
+## Surface-specific guidance
 
-When the inventory identifies `self/harness` as the editable DSH candidate,
-make exactly one small textual improvement to the downstream-builder behavior
-in its `AGENTS.md`. This is a bounded smoke experiment: read only the inventory
-and candidate instructions, ensure the candidate differs from its seed, submit
-it immediately through the provided RSI interface, wait for aggregate feedback,
-select a completed candidate, and stop. Do not edit the inner seed, evaluator,
-credentials, model route, or task data.
+- **Weights self-modification (`data/` and `train_method/`)**:
+  - Run `multivac-rsi train describe` first to see both the default `trl`
+    adapter and the alternative `python_method` adapter (editable `run.py`).
+  - Use the practice screenshots and rendered prompt messages in
+    `data/trajectories/<round>/<task>/` as **multimodal VLM visual inputs**
+    during training; do not strip images down to text-only open-loop SFT.
+- **Target-harness self-modification (`self/harness`)**:
+  - Keep `self/harness/AGENTS.md` (and optional `skills/*.md`) concise,
+    generally useful, and aligned with the Host's allowed action JSON schema
+    (valid action names, coordinate grounding, verification, and clean recovery
+    from stalled UI states).
+
+## Safety boundaries
+
+- Never inspect or leak held-out tasks, credentials, model routes, or platform
+  internals. Do not add binaries, links, or task-specific answers to
+  candidates.
