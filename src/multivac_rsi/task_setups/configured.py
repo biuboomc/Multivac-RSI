@@ -176,6 +176,7 @@ import subprocess
 import time
 
 from multivac_rsi.config_snapshot import thaw_json
+from multivac_rsi import plugin_reference
 from multivac_rsi.plugin_reference import needs_package_root
 from multivac_rsi.task_evaluation import TaskContext, load_task_evaluation
 from multivac_rsi.evaluation_timing import TIMING_ALLOWANCES, check_allowances
@@ -851,7 +852,7 @@ class ConfiguredTaskSetup:
                  final=None, probe=None, research_services=(),
                  staging_prefix="/workspace/mount_space", overrides=None,
                  baseline_before_agent=False, improvement_objects=None,
-                 invocation_levels=None, monitor_rules=None):
+                 invocation_levels=None, monitor_rules=None, actions=None):
         # ``training_sequence_bound`` is the platform's, not the plugin's: options
         # become the factory's keyword arguments, so a bound declared in there
         # would have to be a parameter of every evaluation plugin.
@@ -1003,6 +1004,27 @@ class ConfiguredTaskSetup:
         if not needs_package_root(evaluation["plugin"]):
             # An installed or importable plugin still fails here, at launch.
             self._plugin = load_task_evaluation(evaluation["plugin"], evaluation.get("options", {}))
+        if actions is not None and not isinstance(actions, Mapping):
+            raise ValueError("actions must be a mapping of action names to {plugin, options?}")
+        self.actions_config = {}
+        self._action_factories = {}
+        self._task_actions = None
+        for name, spec in dict(actions or {}).items():
+            if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
+                raise ValueError(f"actions.{name!r} must be a lower-case safe identifier")
+            if not isinstance(spec, Mapping):
+                raise ValueError(f"actions.{name} must be an object")
+            checked = _keys(dict(spec), ("plugin", "options"), "actions." + name)
+            plugin_ref = checked.get("plugin")
+            if not isinstance(plugin_ref, str) or not plugin_ref.strip():
+                raise ValueError(f"actions.{name}.plugin must be a non-empty string")
+            options = checked.get("options", {})
+            if not isinstance(options, Mapping):
+                raise ValueError(f"actions.{name}.options must be a mapping")
+            plugin_ref = plugin_ref.strip()
+            self.actions_config[name] = {"plugin": plugin_ref, "options": thaw_json(options)}
+            if not needs_package_root(self._action_selection(name, plugin_ref)):
+                self._action_factories[name] = self._load_action_factory(name, plugin_ref)
         self.context = None
         self.registry = self.broker = self.workspace = None
         #: The run's resolved ``multivac_rsi.observation.ObservationPlan``, bound by the
@@ -1030,6 +1052,24 @@ class ConfiguredTaskSetup:
     def plugin(self, value):
         self._plugin = value
 
+    @staticmethod
+    def _action_selection(name: str, plugin_ref: str) -> str:
+        if "=" in plugin_ref:
+            return plugin_ref
+        if plugin_ref.startswith("package:") or ":" in plugin_ref:
+            return f"{name} = {plugin_ref}"
+        return plugin_ref
+
+    def _load_action_factory(self, name: str, plugin_ref: str, *, package_root=None):
+        selection = self._action_selection(name, plugin_ref)
+        entry, = plugin_reference.resolve("multivac_rsi.task_actions", (selection,),
+                                          package_root=package_root,
+                                          missing="task action plugin is not registered")
+        factory = entry.load()
+        if not callable(factory):
+            raise TypeError(f"task action plugin {plugin_ref!r} for {name!r} must load a callable factory")
+        return factory
+
     def bind_package_root(self, root):
         """Load an evaluation plugin whose code the task package itself carries.
 
@@ -1042,6 +1082,10 @@ class ConfiguredTaskSetup:
             self._plugin = load_task_evaluation(
                 self.evaluation_config["plugin"], self.evaluation_config.get("options", {}),
                 package_root=root)
+        for name, spec in self.actions_config.items():
+            if name not in self._action_factories and needs_package_root(
+                    self._action_selection(name, spec["plugin"])):
+                self._action_factories[name] = self._load_action_factory(name, spec["plugin"], package_root=root)
         return self._plugin
 
     def configure_compute(self, resolver):
@@ -1485,7 +1529,41 @@ class ConfiguredTaskSetup:
             from multivac_rsi.observation.derived import brief_line
             parts.append(brief_line())
         (rsi / "opening_brief.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
+        if self.actions_config:
+            self._bind_task_actions(host)
         return stage
+
+    def _bind_task_actions(self, host):
+        from multivac_rsi.task_actions import TaskActionRegistry
+        bound = {}
+        registry = None
+        try:
+            for name, spec in self.actions_config.items():
+                factory = self._action_factories.get(name)
+                if factory is None:
+                    raise ValueError(
+                        "task action %s plugin is in the task package; the run must bind the package root before using it"
+                        % name)
+                bound[name] = factory(host=host, setup=self, **dict(spec.get("options") or {}))
+            registry = TaskActionRegistry(bound)
+            host.bind_task_actions(registry)
+        except Exception:
+            if registry is not None:
+                try:
+                    registry.close()
+                except Exception:
+                    pass
+            else:
+                for action in bound.values():
+                    close = getattr(action, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
+            raise
+        self._task_actions = registry
+        return registry
 
     def bind_observation(self, plan):
         """Take the run's resolved observation plan (``multivac_rsi.observation``)."""
@@ -1599,6 +1677,8 @@ class ConfiguredTaskSetup:
         hook = getattr(self.plugin, "restore", None)
         if hook is not None:
             hook(self.context)
+        if self.actions_config:
+            self._bind_task_actions(host)
         return stage
 
     def restore_worker(self, host, package, compute, lease):
@@ -2835,6 +2915,13 @@ class ConfiguredTaskSetup:
         return out
 
     def close(self, host):
-        hook = getattr(self.plugin, "close", None)
-        if hook is not None and self.context is not None:
-            hook(self.context)
+        try:
+            plugin = self._plugin
+            hook = getattr(plugin, "close", None) if plugin is not None else None
+            if hook is not None and self.context is not None:
+                hook(self.context)
+        finally:
+            actions = self._task_actions
+            self._task_actions = None
+            if actions is not None:
+                actions.close()

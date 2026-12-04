@@ -24,8 +24,8 @@ ever read it). Three origins can be declared in this version:
 named for the diagnostic sources and Agent-authored channels that come next
 and are refused until something produces them.
 
-Image facts are read from the file's own signature and header, never from its
-name; nothing here decodes pixels.
+Media facts (image, audio, video) are read from the file's own signature and
+header, never from its name; nothing here decodes pixels, waveforms, or frames.
 """
 from __future__ import annotations
 
@@ -40,8 +40,7 @@ from typing import Mapping
 from multivac_rsi.observation.errors import ObservationError
 from multivac_rsi.observation.roles import ROLES
 
-#: Every modality a source may have. Audio and video are named so a source of
-#: them can be declared and recorded; no channel delivers them yet.
+#: Every modality a source may have.
 MODALITIES = ("text", "image", "audio", "video")
 WORKSPACE_FILES = "workspace_files"
 ENVIRONMENT_STEP = "environment_step"
@@ -59,6 +58,33 @@ RESERVED_ORIGINS = {
 
 MEDIA_TYPES = ("image/png", "image/jpeg", "image/webp")
 EXTENSIONS = {"image/png": (".png",), "image/jpeg": (".jpg", ".jpeg"), "image/webp": (".webp",)}
+
+TEXT_MEDIA_TYPES = ("text/plain", "text/markdown", "application/json", "text/csv", "text/tab-separated-values")
+AUDIO_MEDIA_TYPES = ("audio/wav", "audio/flac", "audio/mpeg", "audio/ogg", "audio/pcm")
+VIDEO_MEDIA_TYPES = ("video/mp4", "video/webm", "video/x-matroska")
+#: Raw headerless PCM has no magic bytes or file sniffer; admitted on step_request only.
+STREAM_ONLY_MEDIA_TYPES = frozenset({"audio/pcm"})
+MEDIA_TYPES_BY_MODALITY = {
+    "text": TEXT_MEDIA_TYPES,
+    "image": MEDIA_TYPES,
+    "audio": AUDIO_MEDIA_TYPES,
+    "video": VIDEO_MEDIA_TYPES,
+}
+EXTENSIONS_BY_MEDIA_TYPE = {
+    **EXTENSIONS,
+    "text/plain": (".txt",),
+    "text/markdown": (".md",),
+    "application/json": (".json", ".jsonl"),
+    "text/csv": (".csv",),
+    "text/tab-separated-values": (".tsv",),
+    "audio/wav": (".wav",),
+    "audio/flac": (".flac",),
+    "audio/mpeg": (".mp3",),
+    "audio/ogg": (".ogg",),
+    "video/mp4": (".mp4",),
+    "video/webm": (".webm",),
+    "video/x-matroska": (".mkv",),
+}
 
 ID = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SOURCE_FIELDS = {"id", "modality", "origin", "description", "paths", "visible_to"}
@@ -214,3 +240,53 @@ def sniff_image(path) -> dict:
 def sniff_image_bytes(data: bytes) -> dict:
     """``sniff_image`` for bytes already in memory, such as a decoded inline image."""
     return _sniff_stream(io.BytesIO(data))
+
+
+# -- audio & video headers ---------------------------------------------------
+
+def sniff_audio_bytes(data: bytes) -> dict:
+    """Audio media type from the stream's own magic bytes; zero decoding."""
+    head = bytes(data[:64])
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return {"media_type": "audio/wav"}
+    if head[:4] == b"fLaC":
+        return {"media_type": "audio/flac"}
+    if head[:4] == b"OggS":
+        return {"media_type": "audio/ogg"}
+    if head[:3] == b"ID3" or (
+        len(head) >= 4
+        and head[0] == 0xFF
+        and (head[1] & 0xE0) == 0xE0
+        and (head[1] & 0x18) != 0x08
+        and (head[1] & 0x06) != 0x00
+        and (head[2] & 0xF0) != 0xF0
+        and (head[2] & 0x0C) != 0x0C
+    ):
+        return {"media_type": "audio/mpeg"}
+    raise ObservationError("unsupported or corrupt audio file header")
+
+
+def sniff_audio(path) -> dict:
+    """Audio media type from the file's own signature and header."""
+    with Path(path).open("rb") as stream:
+        return sniff_audio_bytes(stream.read(64))
+
+
+def sniff_video_bytes(data: bytes) -> dict:
+    """Video media type from the stream's own magic bytes; zero decoding."""
+    head = bytes(data[:128])
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return {"media_type": "video/mp4"}
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        if b"webm" in head:
+            return {"media_type": "video/webm"}
+        if b"matroska" in head:
+            return {"media_type": "video/x-matroska"}
+        raise ObservationError("unsupported or corrupt video file header")
+    raise ObservationError("unsupported or corrupt video file header")
+
+
+def sniff_video(path) -> dict:
+    """Video media type from the file's own signature and header."""
+    with Path(path).open("rb") as stream:
+        return sniff_video_bytes(stream.read(128))

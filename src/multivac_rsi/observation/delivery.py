@@ -34,7 +34,8 @@ from pathlib import Path, PurePosixPath
 from multivac_rsi.observation.errors import ObservationError
 from multivac_rsi.observation.roles import INNER_MODEL, OUTER_AGENT
 from multivac_rsi.observation.sealing import refuse_sealed, sha256_file
-from multivac_rsi.observation.sources import EXTENSIONS, sniff_image, workspace_glob
+from multivac_rsi.observation.sources import (EXTENSIONS, EXTENSIONS_BY_MEDIA_TYPE, sniff_audio, sniff_image,
+                                         sniff_video, workspace_glob)
 
 WORKSPACE_FILE = "workspace_file"
 STEP_REQUEST = "step_request"
@@ -108,7 +109,7 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
     any staged file has the bytes of sealed material.
     """
     stage = Path(stage).resolve(strict=True)
-    entries, texts, claimed = [], [], {}
+    entries, texts, audios, videos, claimed = [], [], [], [], {}
     files = list(_walk(stage))
     refuse_sealed(files, sealed)
     for source, patterns in hidden:
@@ -123,8 +124,16 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
         label = "observation channel " + channel["id"]
         if not matched and channel["required"]:
             raise ObservationError(label + " is required and no staged file matches its paths")
-        if channel.get("modality", "image") == "text":
+        modality = channel.get("modality", "image")
+        if modality == "text":
             texts.extend(_text_entries(channel, matched, claimed, label))
+            continue
+        if modality in ("audio", "video"):
+            media = _media_entries(channel, matched, claimed, label, modality)
+            if modality == "audio":
+                audios.extend(media)
+            else:
+                videos.extend(media)
             continue
         if len(matched) > channel["max_images"]:
             raise ObservationError("%s holds %d images, more than its max_images %d"
@@ -155,11 +164,12 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
         if total > channel["max_total_bytes"]:
             raise ObservationError("%s holds %d bytes, over max_total_bytes %d"
                                    % (label, total, channel["max_total_bytes"]))
+    all_entries = entries + texts + audios + videos
     index = {
         "schema_version": INDEX_SCHEMA,
         "how_to_read": "Each path is an image file in this workspace, relative to its root. Open it with "
                        "your harness's own image-reading tool; reading it as text shows only bytes.",
-        "channels": [_summary(c, entries + texts)
+        "channels": [_summary(c, all_entries)
                      for c in declaration["channels"] if c.get("delivery", WORKSPACE_FILE) == WORKSPACE_FILE],
         "images": entries,
     }
@@ -168,6 +178,14 @@ def index_observations(stage, declaration, *, sealed=frozenset(), hidden=()) -> 
         # byte for byte what it was before text channels existed.
         index["how_to_read"] += " Each path under texts is a UTF-8 text file; read it as text."
         index["texts"] = texts
+    if any(c.get("delivery", WORKSPACE_FILE) == WORKSPACE_FILE and c.get("modality", "image") == "audio"
+           for c in declaration["channels"]):
+        index["how_to_read"] += " Each path under audio is an audio file; inspect it with audio tools or scripts."
+        index["audio"] = audios
+    if any(c.get("delivery", WORKSPACE_FILE) == WORKSPACE_FILE and c.get("modality", "image") == "video"
+           for c in declaration["channels"]):
+        index["how_to_read"] += " Each path under video is a video file; inspect it with video tools or scripts."
+        index["video"] = videos
     target = stage / INDEX_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
@@ -239,9 +257,19 @@ def _summary(channel, entries) -> dict:
 
 def _text_entries(channel, matched, claimed, label) -> list:
     """The checked entries of a text channel: regular UTF-8 files inside its budget."""
-    if len(matched) > channel["max_files"]:
-        raise ObservationError("%s holds %d files, more than its max_files %d"
-                               % (label, len(matched), channel["max_files"]))
+    count_key = "max_items" if "max_items" in channel else "max_files"
+    per_key = "max_bytes_per_item" if "max_bytes_per_item" in channel else "max_bytes_per_file"
+    max_count = channel[count_key]
+    max_per = channel[per_key]
+    if len(matched) > max_count:
+        raise ObservationError("%s holds %d files, more than its %s %d"
+                               % (label, len(matched), count_key, max_count))
+    is_derived = (channel.get("transform") or {}).get("plugin") == "agent_script"
+    ext_to_type = {}
+    if channel.get("media_types") and not is_derived:
+        for mt in channel["media_types"]:
+            for ext in EXTENSIONS_BY_MEDIA_TYPE.get(mt, ()):
+                ext_to_type.setdefault(ext, mt)
     out, total = [], 0
     for path, rel in matched:
         if path.is_symlink() or not path.is_file():
@@ -250,18 +278,57 @@ def _text_entries(channel, matched, claimed, label) -> list:
             raise ObservationError("%s: %s already belongs to channel %s" % (label, rel, claimed[rel]))
         claimed[rel] = channel["id"]
         size = path.stat().st_size
-        if size > channel["max_bytes_per_file"]:
-            raise ObservationError("%s: %s is %d bytes, over max_bytes_per_file %d"
-                                   % (label, rel, size, channel["max_bytes_per_file"]))
-        if PurePosixPath(rel).suffix.lower() not in TEXT_EXTENSIONS:
-            raise ObservationError("%s: %s is not named as text (%s)" % (label, rel, ", ".join(TEXT_EXTENSIONS)))
+        if size > max_per:
+            raise ObservationError("%s: %s is %d bytes, over %s %d"
+                                   % (label, rel, size, per_key, max_per))
+        suffix = PurePosixPath(rel).suffix.lower()
+        if ext_to_type:
+            if suffix not in ext_to_type:
+                raise ObservationError("%s: %s is not named as declared text (%s)"
+                                       % (label, rel, ", ".join(sorted(ext_to_type))))
+            media_type = ext_to_type[suffix]
+        else:
+            if suffix not in TEXT_EXTENSIONS:
+                raise ObservationError("%s: %s is not named as text (%s)" % (label, rel, ", ".join(TEXT_EXTENSIONS)))
+            media_type = TEXT_MEDIA_TYPE
         try:
             path.read_bytes().decode("utf-8")
         except UnicodeDecodeError:
             raise ObservationError("%s: %s is not UTF-8 text" % (label, rel)) from None
         total += size
         out.append({"channel": channel["id"], "path": rel, "bytes": size, "sha256": sha256_file(path),
-                    "media_type": TEXT_MEDIA_TYPE})
+                    "media_type": media_type})
+    if total > channel["max_total_bytes"]:
+        raise ObservationError("%s holds %d bytes, over max_total_bytes %d"
+                               % (label, total, channel["max_total_bytes"]))
+    return out
+
+
+def _media_entries(channel, matched, claimed, label, modality) -> list:
+    """The checked entries of an audio or video channel: header-sniffed regular files inside its budget."""
+    if len(matched) > channel["max_items"]:
+        raise ObservationError("%s holds %d items, more than its max_items %d"
+                               % (label, len(matched), channel["max_items"]))
+    sniffer = sniff_audio if modality == "audio" else sniff_video
+    out, total = [], 0
+    for path, rel in matched:
+        if path.is_symlink() or not path.is_file():
+            raise ObservationError(label + ": observation is not a regular file: " + rel)
+        if rel in claimed:
+            raise ObservationError("%s: %s already belongs to channel %s" % (label, rel, claimed[rel]))
+        claimed[rel] = channel["id"]
+        size = path.stat().st_size
+        if size > channel["max_bytes_per_item"]:
+            raise ObservationError("%s: %s is %d bytes, over max_bytes_per_item %d"
+                                   % (label, rel, size, channel["max_bytes_per_item"]))
+        facts = sniffer(path)
+        if facts["media_type"] not in channel["media_types"]:
+            raise ObservationError("%s: %s is %s, not a declared media type" % (label, rel, facts["media_type"]))
+        if PurePosixPath(rel).suffix.lower() not in EXTENSIONS_BY_MEDIA_TYPE.get(facts["media_type"], ()):
+            raise ObservationError("%s: %s's extension disagrees with its %s signature"
+                                   % (label, rel, facts["media_type"]))
+        total += size
+        out.append({"channel": channel["id"], "path": rel, "bytes": size, "sha256": sha256_file(path), **facts})
     if total > channel["max_total_bytes"]:
         raise ObservationError("%s holds %d bytes, over max_total_bytes %d"
                                % (label, total, channel["max_total_bytes"]))

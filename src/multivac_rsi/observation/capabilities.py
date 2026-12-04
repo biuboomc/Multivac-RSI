@@ -179,9 +179,11 @@ def _why_not(binding, modality) -> str:
                      " (the evaluated session's driver does not declare image_input)")
         elif modality == "image" and model.protocol + ".image_input" in model.rejects:
             text += " (observation.driver_models: it rejects %s.image_input)" % model.protocol
-        elif modality == "image" and model.bound_modalities is not None:
+        elif model.bound_modalities is not None:
             text += (" (its request bound %s admits only %s for this driver)"
                      % (safe_name(model.bound), ", ".join(model.bound_modalities)))
+        elif modality != "image":
+            text += " (the platform driver interface does not currently declare %s input)" % modality
     return text
 
 
@@ -216,12 +218,13 @@ def check_binding(binding: RoleBinding, channels) -> dict:
                 role=binding.role, engine=engine.name, model=model.model, channel=channel["id"],
                 modality=channel["modality"])
         if channel["required"]:
+            hint = (" -- for an image, a vision model whose driver declares image_input, with the bound's "
+                    "image_tokens_per_image" if channel["modality"] == "image" else "")
             raise CapabilityRefusal(
                 "observation preflight: role %s cannot receive required channel %s (%s): %s. "
-                "Run it with an engine and model that both accept %s -- for an image, a vision model "
-                "whose driver declares image_input, with the bound's image_tokens_per_image."
+                "Run it with an engine and model that both accept %s%s."
                 % (binding.role, channel["id"], channel["modality"], _why_not(binding, channel["modality"]),
-                   channel["modality"]),
+                   channel["modality"], hint),
                 role=binding.role, engine=engine.name, model=model.model, channel=channel["id"],
                 modality=channel["modality"])
         unreceivable.append(channel["id"])

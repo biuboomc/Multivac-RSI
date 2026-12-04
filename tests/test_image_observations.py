@@ -79,7 +79,7 @@ def test_a_file_that_is_no_image_is_refused(tmp_path):
 # -- declaration -------------------------------------------------------------
 
 @pytest.mark.parametrize("override,message", [
-    ({"modality": "video"}, "only the image modality"),
+    ({"modality": "hologram"}, "modality must be one of"),
     ({"delivery": "tool_result"}, "reserved"),
     ({"media_types": ["image/gif"]}, "media_types"),
     ({"paths": ["/abs/*.png"]}, "canonical workspace-relative"),
