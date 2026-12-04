@@ -221,7 +221,7 @@ def script(call: Mapping[str, Any]) -> dict[str, Any]:
     try:
         declaration = declaration_of(call)
         wanted = str(options.get("part_role") or "").strip() or None
-        part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+        part = mutable_part(declaration, role_wanted=wanted)
         source = part_path(call, declaration, part)
         target = (target_inside(call, source)
                   if "candidate" in definition["outputs"] or wants_evaluations else None)
@@ -333,7 +333,7 @@ def prompt_edit(call: Mapping[str, Any]) -> dict[str, Any]:
     try:
         declaration = declaration_of(call)
         wanted = str(options.get("part_role") or "").strip() or None
-        part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+        part = mutable_part(declaration, role_wanted=wanted)
         source = part_path(call, declaration, part)
         target = target_inside(call, source)
         base, origin = _staged_base(call, source, target)
@@ -522,7 +522,7 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
         try:
             declaration = declaration_of(call)
             wanted = str(options.get("part_role") or "").strip() or None
-            part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+            part = mutable_part(declaration, role_wanted=wanted)
             source = part_path(call, declaration, part)
             if source.is_symlink():
                 raise PartEditRefused("part source cannot be a symlink", recoverable=True)
@@ -544,7 +544,7 @@ def atomic(call: Mapping[str, Any]) -> dict[str, Any]:
         try:
             declaration = declaration_of(call)
             wanted = str(options.get("part_role") or "").strip() or None
-            part = mutable_part(declaration, flashrsi_role_wanted=wanted)
+            part = mutable_part(declaration, role_wanted=wanted)
             source = part_path(call, declaration, part)
             if not source.is_symlink():
                 logical_name = source.name if not source.is_dir() else None

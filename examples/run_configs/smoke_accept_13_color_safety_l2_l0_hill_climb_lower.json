@@ -279,7 +279,7 @@
       "select": [
         {
           "name": "select",
-          "plugin": "select = multivac_rsi.loop_operations.rsihub:select",
+          "plugin": "rsihub.select",
           "outputs": [
             "parent"
           ]
@@ -288,7 +288,7 @@
       "analyze": [
         {
           "name": "analyze",
-          "plugin": "analyze = multivac_rsi.loop_operations.rsihub:analyze",
+          "plugin": "rsihub.analyze",
           "inputs": [
             "parent"
           ],
@@ -303,7 +303,7 @@
       "rollout": [
         {
           "name": "rollout",
-          "plugin": "rollout = multivac_rsi.loop_operations.rsihub:rollout",
+          "plugin": "rsihub.rollout",
           "inputs": [
             "parent"
           ],
@@ -318,7 +318,7 @@
       "mutate": [
         {
           "name": "mutate",
-          "plugin": "mutate = multivac_rsi.loop_operations.rsihub:mutate",
+          "plugin": "rsihub.mutate",
           "inputs": [
             "parent",
             "analysis",
@@ -336,7 +336,7 @@
       "novelty": [
         {
           "name": "novelty",
-          "plugin": "novelty = multivac_rsi.loop_operations.rsihub:novelty",
+          "plugin": "rsihub.novelty",
           "inputs": [
             "candidate"
           ],
@@ -351,7 +351,7 @@
       "validate": [
         {
           "name": "validate",
-          "plugin": "validate = multivac_rsi.loop_operations.rsihub:validate",
+          "plugin": "rsihub.validate",
           "inputs": [
             "candidate"
           ],
@@ -366,7 +366,7 @@
       "reflect": [
         {
           "name": "reflect",
-          "plugin": "reflect = multivac_rsi.loop_operations.rsihub:reflect",
+          "plugin": "rsihub.reflect",
           "inputs": [
             "gate",
             "mutation"
@@ -379,7 +379,7 @@
       "gate": [
         {
           "name": "gate",
-          "plugin": "gate = multivac_rsi.loop_operations.rsihub:gate",
+          "plugin": "rsihub.gate",
           "inputs": [
             "gate",
             "novelty",
@@ -393,7 +393,7 @@
       "record": [
         {
           "name": "record",
-          "plugin": "record = multivac_rsi.loop_operations.rsihub:record",
+          "plugin": "rsihub.record",
           "inputs": [
             "gate",
             "decision"

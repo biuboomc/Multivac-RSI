@@ -118,7 +118,7 @@ from multivac_rsi.evaluation_backend import TERMINAL_STATES
 from multivac_rsi.loop_patch import StructureChain, ops_text
 from multivac_rsi.op_definitions import OpDefStore
 from multivac_rsi.human_step import OutsideDesk, desk_for_run
-from multivac_rsi.loop_operations import PART_FILE_OPERATIONS, registered_operation
+from multivac_rsi.loop_operations import part_file_operations, registered_operation
 from multivac_rsi.loop_structure import (
     CYCLE_ORDER,
     FRAMEWORK_OWNED_OUTPUT,
@@ -1102,7 +1102,7 @@ def part_file_refusal(declaration: Any, roots: Mapping[str, Any],
             "declaration": declaration}
     try:
         part = mutable_part(declaration,
-                            flashrsi_role_wanted=(options or {}).get("part_role") or None)
+                            role_wanted=(options or {}).get("part_role") or None)
         source = part_path(call, declaration, part)
     except PartEditRefused:
         return None
@@ -1239,7 +1239,7 @@ def atomic_part_refusal(declaration: Any, roots: Mapping[str, Any],
     opts = dict(options or {})
     call = {"options": opts, "object_roots": dict(roots or {}), "declaration": declaration}
     try:
-        part = mutable_part(declaration, flashrsi_role_wanted=opts.get("part_role") or None)
+        part = mutable_part(declaration, role_wanted=opts.get("part_role") or None)
     except PartEditRefused as error:
         return str(error)
     source = None
@@ -1295,7 +1295,7 @@ def options_refusal(structure: LoopStructure, services: Mapping[str, Any] | None
             plugin = str(operation.plugin or "")
             reasons = []
             registered = registered_operation(plugin)
-            if declaration is not None and registered in PART_FILE_OPERATIONS:
+            if declaration is not None and registered in part_file_operations():
                 reasons.append(part_file_refusal(declaration, roots, options))
             if registered == "atomic" and definitions is not None:
                 defn = definitions(options.get("definition"))

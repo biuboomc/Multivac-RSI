@@ -182,7 +182,7 @@ def test_the_agent_lease_held_through_a_configured_loop_abort_is_on_the_ledger(g
 
 RSIHUB_LOOP = {
     "schema_version": "multivac_rsi.loop_structure.v1",
-    "positions": {"observe": [{"name": "select", "plugin": "select = multivac_rsi.loop_operations.rsihub:select",
+    "positions": {"observe": [{"name": "select", "plugin": "rsihub.select",
                                "outputs": ["parent"]}]},
 }
 
@@ -202,7 +202,13 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
     loop["positions"] = total(loop["positions"])
     raw.update(loop=loop)
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
+    from importlib import metadata as _meta
+    _real_eps = _meta.entry_points()
+    _loop_eps = list(_real_eps.select(group="multivac_rsi.loop_operations"))
+    monkeypatch.setattr(
+        "multivac_rsi.plugin_reference.metadata.entry_points",
+        lambda: {"multivac_rsi.loop_operations": _loop_eps},
+    )
     config = RunConfig.load(path)
     started = []
 
@@ -225,7 +231,8 @@ def test_a_part_edit_refusal_in_the_configured_loop_ends_legibly(tmp_path, monke
                                 "error": "this run declared no improvement object, so there is no part to "
                                          "read or change; declare one in the run's improvement objects",
                                 "error_raised_in": "multivac_rsi.loop_operations.part_edit"}
-    assert [frame["function"] for frame in failure["failure_frames"]][-2:] == ["select", "declaration_of"]
+    # rsihub.select lives in plugin multivac_rsi_algo_rsihub, so _platform_module filters to platform frames:
+    assert [frame["function"] for frame in failure["failure_frames"]][-2:] == ["_perform_single", "declaration_of"]
     result = json.loads((config.run_dir / "control/monitor_result.json").read_text())
     assert result["ok"] is False and result["stop"] == "configured_loop_error"
     assert result["failure_stage"] == "configured_loop"

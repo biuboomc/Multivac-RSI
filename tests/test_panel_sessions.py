@@ -604,8 +604,8 @@ def test_a_panel_of_one_is_refused_as_a_single_session_algorithm(world):
     options = dict(OPTIONS, sessions=[SEATS[0]])
     with pytest.raises(PartEditRefused) as refusal:
         three_seat_run(world, options=options)
-    assert "flashrsi" in str(refusal.value), (
-        "a one-seat panel is an algorithm this repository already measured")
+    assert "single-session" in str(refusal.value), (
+        "a one-seat panel is a single-session algorithm")
 
 
 def test_two_seats_with_one_name_are_refused_because_they_share_a_ref(world):

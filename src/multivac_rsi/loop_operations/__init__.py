@@ -1,61 +1,16 @@
-"""The algorithm objects this distribution registers in ``multivac_rsi.loop_operations``.
+"""Core loop operations this distribution registers in ``multivac_rsi.loop_operations``.
 
-The group was deliberately empty: the platform provides the pipeline, not the
-methods, and every algorithm that has run on it -- RSIHub's hill climb,
-FlashRSI's OPRO, the hyperagents recipe -- was selected from a task package
-with ``plugin_reference``'s ``package:`` form and shipped with the task, not
-with the platform.
-
-It held **one** entry for a long time, and only because the one thing that was
-not an algorithm object had to become one. Layering used to be a second mechanism
-inside the platform: ``layers.py`` with a coordinator of its own, an
-entry-point group of its own (``multivac_rsi.layer_activations``), and an entry in
-``multivac_rsi.task_evaluations`` that evaluated nothing. None of that described a
-capability of the platform; it described one method of improving a thing, which
-is what an algorithm is. ``multivac_rsi.loop_structure`` had already said what that
-method is -- "a layer is an operation that covers a whole cycle and whose
-inside is another cycle (``newloop``), which is why it needs no mechanism of
-its own" -- and :mod:`multivac_rsi.loop_operations.layer` is that sentence as a
-registered object.
-
-So the rule the group is for is unchanged and is worth stating as the reason
-this entry is not an exception to it: an algorithm the platform happens to
-carry is still registered where algorithms are registered, and selected the
-same way a task package's own operation is. What would break the rule is a
-*method* shipped here for the platform's convenience -- a mutation operator, a
-selection rule, a gate policy. There is none, and adding one would be a
-different decision from this one.
-
-Registered operations, and the allow-list they make
----------------------------------------------------
-A layer may now commit a structure, or patch one, into the run below it, and
-the lower controller then imports and calls what that structure names. So
-"which code may a committed structure name" stopped being the operator's
-question alone. :data:`REGISTERED_OPERATIONS` is the platform's answer for the
-code it ships: the layer itself and the operations of a layer's own cycle
-(:mod:`multivac_rsi.loop_operations.stack`), the two interpreters of data-defined
-operations (:mod:`multivac_rsi.loop_operations.declared`), and the operations of the
-adapted algorithms that live in this package -- which shipped inventories
-already selected by ``module:attr`` and which therefore had to be named
-somewhere before arbitrary ``module:attr`` could be refused. Registering them
-here does not make them the platform's methods; it records that this
-distribution carries their code, so that naming them is not the same act as
-naming ``os:system``.
-
-The table is in code and not only in ``pyproject.toml`` for the reason
-``multivac_rsi.harness_engine.BUILTIN_ENGINES`` is: the controller runs from source
-snapshots, and a table that exists only in distribution metadata never reaches
-a tree that has none. A bare name that no installed distribution declares
-resolves through this table (:func:`multivac_rsi.loop_runner.resolve_operations`),
-and installed entry points of other distributions are added to it, never
-replacing a name.
+External algorithm operations live in their own plugin distributions under
+``plugins/`` and are
+discovered dynamically via :func:`registered_operations` and
+:func:`part_file_operations`.
 """
 from __future__ import annotations
 
 from types import MappingProxyType
 from typing import Mapping
 
-#: Name -> ``module:attr`` of every loop operation this distribution carries.
+#: Name -> ``module:attr`` of every core loop operation this distribution carries.
 REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "layer": "multivac_rsi.loop_operations.layer:layer",
     "layer.await_above": "multivac_rsi.loop_operations.stack:await_above",
@@ -70,76 +25,101 @@ REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "prompt_edit": "multivac_rsi.loop_operations.declared:prompt_edit",
     "atomic": "multivac_rsi.loop_operations.declared:atomic",
     "script": "multivac_rsi.loop_operations.declared:script",
-    "flashrsi.evolve": "multivac_rsi.loop_operations.flashrsi:evolve",
-    "gepa.pareto_select": "multivac_rsi.loop_operations.gepa:pareto_select",
-    "gepa.rollout": "multivac_rsi.loop_operations.gepa:rollout",
-    "gepa.reflect_mutate": "multivac_rsi.loop_operations.gepa:reflect_mutate",
-    "gepa.accept_child": "multivac_rsi.loop_operations.gepa:accept_child",
-    "gepa.pool_update": "multivac_rsi.loop_operations.gepa:pool_update",
-    "rsihub.select": "multivac_rsi.loop_operations.rsihub:select",
-    "rsihub.analyze": "multivac_rsi.loop_operations.rsihub:analyze",
-    "rsihub.rollout": "multivac_rsi.loop_operations.rsihub:rollout",
-    "rsihub.mutate": "multivac_rsi.loop_operations.rsihub:mutate",
-    "rsihub.novelty": "multivac_rsi.loop_operations.rsihub:novelty",
-    "rsihub.validate": "multivac_rsi.loop_operations.rsihub:validate",
-    "rsihub.reflect": "multivac_rsi.loop_operations.rsihub:reflect",
-    "rsihub.gate": "multivac_rsi.loop_operations.rsihub:gate",
-    "rsihub.record": "multivac_rsi.loop_operations.rsihub:record",
     "panel.deliberate": "multivac_rsi.loop_operations.panel:deliberate",
 })
 
-#: The registered operations that rewrite a file inside a part, and so have to
+#: Core registered operations that rewrite a file inside a part, and so have to
 #: be told which file when the part is a directory
 #: (``multivac_rsi.loop_operations.part_edit.target_inside``).
-#:
-#: Derived from the source, not from a reading of it: every operation here
-#: reaches one of part_edit's file-level entry points -- ``target_inside``,
-#: ``read_target``, ``full_target_text``, ``stage_candidate`` -- through its
-#: module's own call graph. ``tests/test_loop_options_check.py`` re-derives the
-#: set and refuses a difference, so an operation that starts editing a part file
-#: cannot quietly stay out of it and one that stops cannot quietly stay in.
-#:
-#: Why this is keyed to the operation and not to the module: a module is not
-#: uniform. ``rsihub.select``, ``gate``, ``record`` and ``reflect`` read the
-#: ledger and the declaration and never touch a part file; ``prompt`` asks a
-#: model and hands back text while ``prompt_edit`` writes it into the part. The
-#: arrival check (``multivac_rsi.loop_host.options_refusal``) refused acc13h's
-#: own launch structure -- nine rsihub operations, two completed laps -- for
-#: want of an ``options.file`` on ``select``, which reads none.
 PART_FILE_OPERATIONS: frozenset[str] = frozenset({
-    "flashrsi.evolve",
-    "gepa.accept_child",
-    "gepa.reflect_mutate",
-    "gepa.rollout",
     "panel.deliberate",
     "prompt_edit",
-    "rsihub.analyze",
-    "rsihub.mutate",
-    "rsihub.novelty",
-    "rsihub.rollout",
-    "rsihub.validate",
     "script",
 })
+
+
+def _entry_extras(entry: object) -> tuple[str, ...]:
+    extras = getattr(entry, "extras", None)
+    if extras is not None:
+        return tuple(str(x).strip() for x in extras if str(x).strip())
+    raw = str(getattr(entry, "value", "") or "")
+    _, bracket, tail = raw.partition("[")
+    if not bracket:
+        return ()
+    return tuple(x.strip() for x in tail.rstrip("]").split(",") if x.strip())
+
+
+def registered_operations(group: str = "multivac_rsi.loop_operations") -> Mapping[str, str]:
+    """Merge core ``REGISTERED_OPERATIONS`` with installed entry points in *group*.
+
+    Installed entry points are validated dynamically on every call: empty names,
+    duplicates, and attempts to shadow a core built-in operation are refused.
+    """
+    from multivac_rsi import plugin_reference
+
+    merged = dict(REGISTERED_OPERATIONS)
+    seen_installed: dict[str, str] = {}
+    for ep in sorted(
+        plugin_reference.installed(group),
+        key=lambda item: (str(getattr(item, "name", "") or ""), str(getattr(item, "value", "") or "")),
+    ):
+        name = str(getattr(ep, "name", "") or "").strip()
+        if not name:
+            raise ValueError(f"entry point in {group} has an empty name")
+        ref = str(getattr(ep, "value", "") or "").split("[", 1)[0].strip()
+        if name in REGISTERED_OPERATIONS:
+            dist_name = getattr(getattr(ep, "dist", None), "name", None)
+            if ref == REGISTERED_OPERATIONS[name] and dist_name == "multivac-rsi":
+                continue
+            raise ValueError(
+                f"entry point {name!r} in {group} cannot shadow registered built-in operation"
+            )
+        if name in seen_installed:
+            raise ValueError(f"duplicate entry point {name!r} in {group}")
+        seen_installed[name] = ref
+        merged[name] = ref
+    return MappingProxyType(merged)
+
+
+def part_file_operations(group: str = "multivac_rsi.loop_operations") -> frozenset[str]:
+    """Return core ``PART_FILE_OPERATIONS`` plus installed ops declaring ``[part_file]``."""
+    from multivac_rsi import plugin_reference
+
+    # Validate non-shadowing and uniqueness via registered_operations first.
+    registered_operations(group)
+    found = set(PART_FILE_OPERATIONS)
+    for ep in plugin_reference.installed(group):
+        name = str(getattr(ep, "name", "") or "").strip()
+        if "part_file" in _entry_extras(ep):
+            found.add(name)
+    return frozenset(found)
 
 
 def registered_operation(plugin: str) -> str | None:
     """The registered name a plugin selection resolves to, or None.
 
-    A selection is either a bare registered name (``script``, ``rsihub.select``
-    -- which is what a declared operation and a hand-written structure carry) or
-    ``label = module:attr`` as a configuration writes it. Anything else is
-    another distribution's or a task package's operation
-    (``package:ops.py:fn``), which this distribution cannot answer for.
+    A selection is either a bare registered name (``script``, ``panel.deliberate``,
+    or an installed plugin operation) or ``label = module:attr`` as a
+    configuration writes it.
     """
     text = str(plugin or "").strip()
+    if not text:
+        return None
     target = text.partition("=")[2].strip() or text
-    if target in REGISTERED_OPERATIONS:
+    target_ref = target.split("[", 1)[0].strip()
+    reg = registered_operations()
+    if target in reg:
         return target
-    for name, reference in REGISTERED_OPERATIONS.items():
-        if reference == target:
+    for name, reference in reg.items():
+        if reference == target_ref:
             return name
     return None
 
 
-__all__: list[str] = ["PART_FILE_OPERATIONS", "REGISTERED_OPERATIONS",
-                      "registered_operation"]
+__all__: list[str] = [
+    "PART_FILE_OPERATIONS",
+    "REGISTERED_OPERATIONS",
+    "part_file_operations",
+    "registered_operation",
+    "registered_operations",
+]

@@ -33,7 +33,7 @@ from multivac_rsi.improvement_object import (
     PartRole,
     VersionLedger,
 )
-from multivac_rsi.loop_operations import gepa
+from multivac_rsi_algo_gepa import operations as gepa
 from multivac_rsi.loop_operations.part_edit import PartEditRefused, TEXT_WINDOW
 from multivac_rsi.loop_structure import Position, parse_declared_loop
 

@@ -17,6 +17,7 @@ from multivac_rsi.algorithm_library import (
     AlgorithmLibraryCapabilities,
     AlgorithmLibraryError,
     CompiledAlgorithmLoop,
+    DeclarativeAlgorithmLibrary,
     OperationOptionSchema,
     _build_structure_from_template,
     validate_position_overrides,
@@ -576,3 +577,80 @@ class FlashRSIUpstreamLibrary:
                 "algorithm": algo_name,
             },
         )
+FLASHRSI_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType({
+    "flashrsi.evolve": OperationOptionSchema(
+        accepted_keys=frozenset({"part_role", "file", "metric", "objective", "population"}),
+        required_keys=frozenset({"part_role", "metric", "objective"}),
+        allow_unknown=False,
+    ),
+})
+
+
+def _flashrsi_catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return LibraryEntry(
+        "algorithm",
+        "flashrsi",
+        "RUC-NLPIR/FlashRSI",
+        "improvement algorithms as one operator: selection, proposal and memory inside one evolve()",
+        status="smoke_verified",
+        entrypoint="task-package:package:library:opro.evolve",
+        notes=(
+            "FlashRSI's OPRO is the monolithic shape, against the upstream defaults it "
+            "declares -- max_steps 200, num_candidates 8, history_size 20, few_shot_size 3, "
+            "seed 42 -- and an evolve_scope of {prompt}, which is the one instruction file the "
+            "target declares. It ran on epfl6 on 2026-11-02 as a registered plugin of "
+            "examples/algorithm_packages/, one CPU unit that reported Succeeded: the gate "
+            "split went 1.577306 to 1.563799 and the sealed test split 1.925573 to 1.902867. "
+            "mean_lut_ratio is minimised and this is n=1 with no seed repeated, so it is a "
+            "smoke result rather than a comparison with the other two algorithms. Its one "
+            "distinct finding is about the invocation levels rather than the algorithm: 124 "
+            "evaluator calls of which only 4 were billed, against a task declaring "
+            "max_attempts 15, because the other 120 were probe-level evaluations on the train "
+            "split -- the volume a monolithic evolve() generates is exactly what an unbilled "
+            "level is for (artifacts/algorithm-packages/HANDOFF.md). Like rsihub it is not an "
+            "installed distribution and never will be on this path: there is no flashrsi on "
+            "any index and no image carries it, and its operator is reached through "
+            "plugin_reference's package: directory form"
+        ),
+    )
+
+
+def make_flashrsi_library() -> DeclarativeAlgorithmLibrary:
+    """Declarative adapter for FlashRSI's coarse OPRO cycle."""
+    return DeclarativeAlgorithmLibrary(
+        library_id="flashrsi",
+        mode="declarative_operations",
+        upstream_package=None,
+        operation_schemas=FLASHRSI_OPERATION_SCHEMAS,
+        notes="Declarative adapter for FlashRSI's coarse OPRO cycle.",
+        algorithms={
+            "opro": {
+                "positions": {
+                    "observe->change": {
+                        "nobody": "OPRO performs baseline evaluation, ranking, and proposal inside evolve().",
+                    },
+                    "change": [{
+                        "name": "evolve",
+                        "plugin": "flashrsi.evolve",
+                        "outputs": ["population", "candidate", "probes", "selection"],
+                        "covers": {
+                            "observe": ["population"],
+                            "change": ["candidate", "selection"],
+                            "experiment": ["probes"],
+                        },
+                    }],
+                    "change->experiment": {
+                        "nobody": "FlashRSI has no pre-promotion guard before the platform gate.",
+                    },
+                    "experiment->observe": {
+                        "nobody": "evolve baselines the current part each lap without carrying an archive.",
+                    },
+                },
+            },
+        },
+    )
+
+
+make_flashrsi_library.catalog_entry = _flashrsi_catalog_entry

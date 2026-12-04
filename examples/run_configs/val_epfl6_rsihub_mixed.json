@@ -277,7 +277,7 @@
       "select": [
         {
           "name": "select",
-          "plugin": "select = multivac_rsi.loop_operations.rsihub:select",
+          "plugin": "rsihub.select",
           "outputs": [
             "parent"
           ]
@@ -286,7 +286,7 @@
       "analyze": [
         {
           "name": "analyze",
-          "plugin": "analyze = multivac_rsi.loop_operations.rsihub:analyze",
+          "plugin": "rsihub.analyze",
           "inputs": [
             "parent"
           ],
@@ -301,7 +301,7 @@
       "rollout": [
         {
           "name": "rollout",
-          "plugin": "rollout = multivac_rsi.loop_operations.rsihub:rollout",
+          "plugin": "rsihub.rollout",
           "inputs": [
             "parent"
           ],
@@ -331,7 +331,7 @@
       "reflect": [
         {
           "name": "reflect",
-          "plugin": "reflect = multivac_rsi.loop_operations.rsihub:reflect",
+          "plugin": "rsihub.reflect",
           "inputs": [
             "gate",
             "mutation"

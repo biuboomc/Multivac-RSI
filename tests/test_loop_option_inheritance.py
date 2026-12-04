@@ -6,9 +6,12 @@ from pathlib import Path
 import pytest
 
 from multivac_rsi.algorithm_library import (
+    AlgorithmLibraryError,
     KNOWN_OPERATION_SCHEMAS,
     OperationOptionSchema,
+    all_known_operation_schemas,
     derive_task_loop_defaults,
+    get_algorithm_library,
 )
 from multivac_rsi.improvement_object import ObjectDeclaration, ObjectKind, ObjectPart, PartRole
 from multivac_rsi.loop_host import options_refusal
@@ -68,16 +71,32 @@ def test_derive_task_loop_defaults_extracts_metric_objectives_and_unambiguous_fi
 
 
 def test_known_operation_schemas_cover_all_builtin_ops():
-    expected = {
+    core_expected = {"prompt", "prompt_edit", "atomic", "script", "panel.deliberate"}
+    assert set(KNOWN_OPERATION_SCHEMAS) == core_expected
+    expected = core_expected | {
         "rsihub.select", "rsihub.analyze", "rsihub.rollout", "rsihub.mutate",
         "rsihub.novelty", "rsihub.validate", "rsihub.reflect", "rsihub.gate", "rsihub.record",
         "flashrsi.evolve",
         "gepa.pareto_select", "gepa.rollout", "gepa.reflect_mutate", "gepa.accept_child", "gepa.pool_update",
-        "prompt", "prompt_edit", "script", "panel.deliberate",
     }
-    assert expected <= set(KNOWN_OPERATION_SCHEMAS)
-    for schema in KNOWN_OPERATION_SCHEMAS.values():
+    all_schemas = all_known_operation_schemas()
+    assert expected <= set(all_schemas)
+    for schema in all_schemas.values():
         assert isinstance(schema, OperationOptionSchema)
+
+
+
+from importlib import metadata as _meta
+
+_REAL_EPS = _meta.entry_points()
+_ALGO_EPS = {
+    group: list(_REAL_EPS.select(group=group))
+    for group in ("multivac_rsi.algorithm_libraries", "multivac_rsi.loop_operations")
+}
+
+
+def _preserve_algo_entry_points(monkeypatch):
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: _ALGO_EPS)
 
 
 def test_strict_schema_safety_and_precedence_with_library(tmp_path, monkeypatch):
@@ -114,7 +133,7 @@ def test_strict_schema_safety_and_precedence_with_library(tmp_path, monkeypatch)
         },
     })
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
+    _preserve_algo_entry_points(monkeypatch)
     config = RunConfig.load(path)
     (tmp_path / "package" / "baseline").mkdir(parents=True)
     (tmp_path / "package" / "baseline" / "run.sh").write_text("echo ok\n", encoding="utf-8")
@@ -204,6 +223,7 @@ def test_materialized_options_are_checked_by_options_refusal(tmp_path, monkeypat
             "defaults": {"file": "design.py", "part_role": "solver", "metric": "m", "objective": "minimize"},
         },
     })
+    _preserve_algo_entry_points(monkeypatch)
     structure = config.loop_structure()
     assert options_refusal(structure, {"declaration": _solver_decl(), "object_roots": {"solver-obj": root}, "levels": {}}) is None
 
@@ -219,6 +239,7 @@ def test_loop_driver_inherits_agent_driver_when_omitted(tmp_path, monkeypatch):
             "library": "rsihub:hill_climb",
         },
     })
+    _preserve_algo_entry_points(monkeypatch)
     assert config.loop_driver() == dict(config.agent["driver"])
 
     explicit_driver = {
@@ -235,3 +256,8 @@ def test_loop_driver_inherits_agent_driver_when_omitted(tmp_path, monkeypatch):
         },
     })
     assert config2.loop_driver() == explicit_driver
+def test_empty_entry_points_raises_algorithm_library_error_for_external_libraries(monkeypatch):
+    monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
+    for lib_id in ("rsihub", "flashrsi", "gepa"):
+        with pytest.raises(AlgorithmLibraryError, match="unknown algorithm library"):
+            get_algorithm_library(lib_id)

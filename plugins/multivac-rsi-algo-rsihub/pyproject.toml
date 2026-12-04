@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-algo-rsihub"
+version = "0.1.0"
+description = "Adapted RSIHub 9-stage improvement algorithm operations and library adapter."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "multivac-rsi" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.loop_operations"]
+"rsihub.select" = "multivac_rsi_algo_rsihub.operations:select"
+"rsihub.analyze" = "multivac_rsi_algo_rsihub.operations:analyze [part_file]"
+"rsihub.rollout" = "multivac_rsi_algo_rsihub.operations:rollout [part_file]"
+"rsihub.mutate" = "multivac_rsi_algo_rsihub.operations:mutate [part_file]"
+"rsihub.novelty" = "multivac_rsi_algo_rsihub.operations:novelty [part_file]"
+"rsihub.validate" = "multivac_rsi_algo_rsihub.operations:validate [part_file]"
+"rsihub.reflect" = "multivac_rsi_algo_rsihub.operations:reflect"
+"rsihub.gate" = "multivac_rsi_algo_rsihub.operations:gate"
+"rsihub.record" = "multivac_rsi_algo_rsihub.operations:record"
+
+[project.entry-points."multivac_rsi.algorithm_libraries"]
+rsihub = "multivac_rsi_algo_rsihub:make_rsihub_library"
+
+[tool.setuptools.packages.find]
+where = ["src"]

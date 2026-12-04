@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Literal, Mapping, Protocol, runtime_checkable
 
 from multivac_rsi import plugin_reference
-from multivac_rsi.loop_operations import REGISTERED_OPERATIONS, registered_operation
+from multivac_rsi.loop_operations import registered_operation, registered_operations
 from multivac_rsi.loop_structure import (
     CYCLE_ORDER,
     LoopStructure,
@@ -18,7 +18,6 @@ from multivac_rsi.loop_structure import (
     Operation,
     Performer,
     Position,
-    RSIHUB_STAGE_POSITIONS,
     parse_declared_loop,
     read_agent_declaration,
     read_position,
@@ -107,6 +106,7 @@ def _validate_bridged_operations(
         return {}
     if not isinstance(operations, Mapping):
         raise AlgorithmLibraryError(f"{context} must be a mapping")
+    reg_ops = registered_operations()
     validated: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = {}
     for raw_key, fn in operations.items():
         if not isinstance(raw_key, str) or not raw_key.strip():
@@ -114,7 +114,7 @@ def _validate_bridged_operations(
         key = raw_key.strip()
         if "=" in key:
             raise AlgorithmLibraryError(f"{context} key {key!r} must not contain =")
-        if key in REGISTERED_OPERATIONS:
+        if key in reg_ops:
             raise AlgorithmLibraryError(
                 f"{context} key {key!r} cannot shadow registered built-in operation"
             )
@@ -169,50 +169,6 @@ class AlgorithmLibraryAdapter(Protocol):
 
 
 KNOWN_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType({
-    "rsihub.select": OperationOptionSchema(accepted_keys=frozenset(), allow_unknown=False),
-    "rsihub.analyze": OperationOptionSchema(accepted_keys=frozenset({"file"}), allow_unknown=False),
-    "rsihub.rollout": OperationOptionSchema(accepted_keys=frozenset({"file"}), allow_unknown=False),
-    "rsihub.mutate": OperationOptionSchema(accepted_keys=frozenset({"file"}), allow_unknown=False),
-    "rsihub.novelty": OperationOptionSchema(accepted_keys=frozenset({"file"}), allow_unknown=False),
-    "rsihub.validate": OperationOptionSchema(
-        accepted_keys=frozenset({"file", "probe_before_gate", "metric", "objective"}),
-        allow_unknown=False,
-    ),
-    "rsihub.reflect": OperationOptionSchema(accepted_keys=frozenset(), allow_unknown=False),
-    "rsihub.gate": OperationOptionSchema(accepted_keys=frozenset(), allow_unknown=False),
-    "rsihub.record": OperationOptionSchema(accepted_keys=frozenset(), allow_unknown=False),
-    "flashrsi.evolve": OperationOptionSchema(
-        accepted_keys=frozenset({"part_role", "file", "metric", "objective", "population"}),
-        required_keys=frozenset({"part_role", "metric", "objective"}),
-        allow_unknown=False,
-    ),
-    "gepa.pareto_select": OperationOptionSchema(
-        accepted_keys=frozenset({"file", "metric", "objective", "instance_objective"}),
-        required_keys=frozenset({"metric", "objective", "instance_objective"}),
-        allow_unknown=False,
-    ),
-    "gepa.rollout": OperationOptionSchema(
-        accepted_keys=frozenset({"file", "metric", "objective", "instance_objective"}),
-        required_keys=frozenset({"metric", "objective", "instance_objective"}),
-        allow_unknown=False,
-    ),
-    "gepa.reflect_mutate": OperationOptionSchema(
-        accepted_keys=frozenset({"file", "metric", "objective", "instance_objective"}),
-        required_keys=frozenset({"metric", "objective", "instance_objective"}),
-        allow_unknown=False,
-    ),
-    "gepa.accept_child": OperationOptionSchema(
-        accepted_keys=frozenset({
-            "file", "metric", "objective", "instance_objective", "probe_child", "refuse_dominated",
-        }),
-        required_keys=frozenset({"metric", "objective", "instance_objective"}),
-        allow_unknown=False,
-    ),
-    "gepa.pool_update": OperationOptionSchema(
-        accepted_keys=frozenset({"file", "metric", "objective", "instance_objective"}),
-        required_keys=frozenset({"metric", "objective", "instance_objective"}),
-        allow_unknown=False,
-    ),
     "prompt": OperationOptionSchema(
         accepted_keys=frozenset({"definition", "metric", "objective"}),
         required_keys=frozenset({"definition"}),
@@ -241,6 +197,21 @@ KNOWN_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType(
 })
 
 
+def all_known_operation_schemas() -> Mapping[str, OperationOptionSchema]:
+    """Return core ``KNOWN_OPERATION_SCHEMAS`` merged with installed library adapters' schemas."""
+    merged = dict(KNOWN_OPERATION_SCHEMAS)
+    for _name, entry in sorted(_installed_library_entries().items()):
+        try:
+            adapter = _validate_adapter(entry.load(), expected_name=entry.name)
+            caps = adapter.capabilities()
+        except (ImportError, AlgorithmLibraryError):
+            continue
+        for op_name, schema in dict(caps.operation_schemas or {}).items():
+            if op_name not in KNOWN_OPERATION_SCHEMAS and isinstance(schema, OperationOptionSchema):
+                merged[op_name] = schema
+    return MappingProxyType(merged)
+
+
 def schema_for_operation(
     plugin: str,
     *,
@@ -259,6 +230,10 @@ def schema_for_operation(
     for candidate in (text, reg_name):
         if candidate and candidate in KNOWN_OPERATION_SCHEMAS:
             return KNOWN_OPERATION_SCHEMAS[candidate]
+    plugin_schemas = all_known_operation_schemas()
+    for candidate in (text, reg_name):
+        if candidate and candidate in plugin_schemas:
+            return plugin_schemas[candidate]
     return None
 
 
@@ -678,175 +653,7 @@ class UpstreamLibraryBridge:
         )
 
 
-# ---------------------------------------------------------------------------
-# Built-in reference adapters (honest declarative_operations adapters)
-# ---------------------------------------------------------------------------
-
-def _make_rsihub_adapter() -> DeclarativeAlgorithmLibrary:
-    schemas = {k: v for k, v in KNOWN_OPERATION_SCHEMAS.items() if k.startswith("rsihub.")}
-    return DeclarativeAlgorithmLibrary(
-        library_id="rsihub",
-        mode="declarative_operations",
-        upstream_package=None,
-        stage_mapping=RSIHUB_STAGE_POSITIONS,
-        operation_schemas=schemas,
-        notes="Built-in declarative adapter for RSIHub's 9-stage hill-climbing cycle.",
-        algorithms={
-            "hill_climb": {
-                "stages": {
-                    "select": [{"name": "select", "plugin": "rsihub.select", "outputs": ["parent"]}],
-                    "analyze": [{
-                        "name": "analyze", "plugin": "rsihub.analyze",
-                        "inputs": ["parent"], "outputs": ["analysis"],
-                    }],
-                    "rollout": [{
-                        "name": "rollout", "plugin": "rsihub.rollout",
-                        "inputs": ["parent"], "outputs": ["evidence"],
-                    }],
-                    "mutate": [{
-                        "name": "mutate", "plugin": "rsihub.mutate",
-                        "inputs": ["parent", "analysis", "evidence"],
-                        "outputs": ["candidate", "mutation"],
-                    }],
-                    "novelty": [{
-                        "name": "novelty", "plugin": "rsihub.novelty",
-                        "inputs": ["candidate"], "outputs": ["novelty"],
-                    }],
-                    "validate": [{
-                        "name": "validate", "plugin": "rsihub.validate",
-                        "inputs": ["candidate"], "outputs": ["validation"],
-                    }],
-                    "reflect": [{
-                        "name": "reflect", "plugin": "rsihub.reflect",
-                        "inputs": ["gate", "mutation"], "outputs": ["feedback"],
-                    }],
-                    "gate": [{
-                        "name": "gate", "plugin": "rsihub.gate",
-                        "inputs": ["gate", "novelty", "validation"], "outputs": ["decision"],
-                    }],
-                    "record": [{
-                        "name": "record", "plugin": "rsihub.record",
-                        "inputs": ["gate", "decision"], "outputs": ["verdict"],
-                    }],
-                },
-                "positions": {
-                    "observe->change": {
-                        "nobody": "No stage in RSIHub sits between observe and change: "
-                                  "analyze produces analysis and mutate consumes it directly.",
-                    },
-                    "experiment": {
-                        "framework": "Evaluating the candidate is platform-owned and deposits gate.",
-                    },
-                },
-            },
-        },
-    )
-
-
-def _make_flashrsi_adapter() -> DeclarativeAlgorithmLibrary:
-    schemas = {"flashrsi.evolve": KNOWN_OPERATION_SCHEMAS["flashrsi.evolve"]}
-    return DeclarativeAlgorithmLibrary(
-        library_id="flashrsi",
-        mode="declarative_operations",
-        upstream_package=None,
-        operation_schemas=schemas,
-        notes="Built-in declarative adapter for FlashRSI's coarse OPRO cycle.",
-        algorithms={
-            "opro": {
-                "positions": {
-                    "observe->change": {
-                        "nobody": "OPRO performs baseline evaluation, ranking, and proposal inside evolve().",
-                    },
-                    "change": [{
-                        "name": "evolve",
-                        "plugin": "flashrsi.evolve",
-                        "outputs": ["population", "candidate", "probes", "selection"],
-                        "covers": {
-                            "observe": ["population"],
-                            "change": ["candidate", "selection"],
-                            "experiment": ["probes"],
-                        },
-                    }],
-                    "change->experiment": {
-                        "nobody": "FlashRSI has no pre-promotion guard before the platform gate.",
-                    },
-                    "experiment->observe": {
-                        "nobody": "evolve baselines the current part each lap without carrying an archive.",
-                    },
-                },
-            },
-        },
-    )
-
-
-def _gepa_positions() -> dict[str, Any]:
-    return {
-        "observe": [
-            {
-                "name": "pareto_select",
-                "plugin": "gepa.pareto_select",
-                "outputs": ["parent", "frontier"],
-            },
-            {
-                "name": "rollout",
-                "plugin": "gepa.rollout",
-                "inputs": ["parent"],
-                "outputs": ["evidence"],
-            },
-        ],
-        "observe->change": {
-            "nobody": "GEPA minibatch sampling has no separate platform split subset; rollout measures the probe split.",
-        },
-        "change": [{
-            "name": "reflect_mutate",
-            "plugin": "gepa.reflect_mutate",
-            "inputs": ["parent", "evidence"],
-            "outputs": ["candidate", "mutation"],
-        }],
-        "change->experiment": [{
-            "name": "accept_child",
-            "plugin": "gepa.accept_child",
-            "inputs": ["candidate", "evidence"],
-            "outputs": ["validation"],
-        }],
-        "experiment": {
-            "framework": "Platform-owned gate evaluation deposits gate for pool_update.",
-        },
-        "experiment->observe": [{
-            "name": "pool_update",
-            "plugin": "gepa.pool_update",
-            "inputs": ["gate", "candidate", "mutation", "validation"],
-            "outputs": ["pool", "verdict"],
-        }],
-    }
-
-
-def _make_gepa_adapter() -> DeclarativeAlgorithmLibrary:
-    schemas = {k: v for k, v in KNOWN_OPERATION_SCHEMAS.items() if k.startswith("gepa.")}
-    return DeclarativeAlgorithmLibrary(
-        library_id="gepa",
-        mode="declarative_operations",
-        upstream_package=None,
-        operation_schemas=schemas,
-        notes="Built-in declarative adapter for GEPA genetic-Pareto reflective evolution.",
-        algorithms={
-            "gepa": {
-                "positions": _gepa_positions(),
-                "default_options": {"probe_child": True, "refuse_dominated": False},
-            },
-            "pareto_reflect": {
-                "positions": _gepa_positions(),
-                "default_options": {"probe_child": True, "refuse_dominated": True},
-            },
-        },
-    )
-
-
-BUILTIN_ALGORITHM_LIBRARIES: Mapping[str, Callable[[], AlgorithmLibraryAdapter]] = MappingProxyType({
-    "rsihub": _make_rsihub_adapter,
-    "flashrsi": _make_flashrsi_adapter,
-    "gepa": _make_gepa_adapter,
-})
+BUILTIN_ALGORITHM_LIBRARIES: Mapping[str, Callable[[], AlgorithmLibraryAdapter]] = MappingProxyType({})
 
 
 def _validate_adapter(loaded: Any, *, expected_name: str | None = None) -> AlgorithmLibraryAdapter:
@@ -1183,6 +990,7 @@ __all__ = [
     "CompiledAlgorithmLoop",
     "DeclarativeAlgorithmLibrary",
     "KNOWN_OPERATION_SCHEMAS",
+    "all_known_operation_schemas",
     "OperationOptionSchema",
     "UpstreamLibraryBridge",
     "available_algorithm_libraries",

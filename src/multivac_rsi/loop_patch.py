@@ -560,16 +560,9 @@ class PluginAllowlist:
     def __init__(self, *, declared: Sequence[str] = (), registered: Mapping[str, str] | None = None,
                  bridged: Mapping[str, Any] | Iterable[str] = (),
                  group: str = "multivac_rsi.loop_operations"):
-        from multivac_rsi.loop_operations import REGISTERED_OPERATIONS
+        from multivac_rsi.loop_operations import REGISTERED_OPERATIONS, registered_operations
 
-        names = dict(REGISTERED_OPERATIONS if registered is None else registered)
-        if registered is None:
-            try:
-                from multivac_rsi.plugin_reference import installed
-                for entry in installed(group):
-                    names.setdefault(entry.name, entry.value)
-            except Exception:  # noqa: BLE001 - no metadata is no installed names
-                pass
+        names = dict(registered_operations(group) if registered is None else registered)
         self.names: dict[str, str] = names
         targets = set(names.values())
         for selection in declared:

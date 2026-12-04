@@ -351,8 +351,13 @@ def test_a_stop_with_no_score_threshold_has_nothing_to_certify(tmp_path):
     assert verdicts(journal) == []
 
 
-@pytest.mark.parametrize("module", ["rsihub", "flashrsi", "gepa", "panel"])
-def test_a_billed_level_is_not_handed_over_as_the_free_probe(module):
+@pytest.mark.parametrize("module_path", [
+    "multivac_rsi_algo_rsihub.operations",
+    "multivac_rsi_algo_flashrsi.operations",
+    "multivac_rsi_algo_gepa.operations",
+    "multivac_rsi.loop_operations.panel",
+])
+def test_a_billed_level_is_not_handed_over_as_the_free_probe(module_path):
     """_unbilled_level is not read from the name, in any of the four copies.
 
     Each adapted algorithm asks the session which level it may measure at for
@@ -366,7 +371,7 @@ def test_a_billed_level_is_not_handed_over_as_the_free_probe(module):
 
     from multivac_rsi.eval_levels import BUILTIN_LEVELS, GATE_LEVEL
 
-    operations = importlib.import_module(f"multivac_rsi.loop_operations.{module}")
+    operations = importlib.import_module(module_path)
     gate = BUILTIN_LEVELS[GATE_LEVEL.name]
 
     def level(billed: bool) -> InvocationLevel:

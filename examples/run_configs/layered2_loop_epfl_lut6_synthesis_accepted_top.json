@@ -141,7 +141,7 @@
               "observe": [
                 {
                   "name": "pareto_select",
-                  "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select",
+                  "plugin": "gepa.pareto_select",
                   "outputs": [
                     "parent",
                     "frontier"
@@ -155,7 +155,7 @@
                 },
                 {
                   "name": "rollout",
-                  "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout",
+                  "plugin": "gepa.rollout",
                   "inputs": [
                     "parent"
                   ],
@@ -176,7 +176,7 @@
               "change": [
                 {
                   "name": "reflect_mutate",
-                  "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate",
+                  "plugin": "gepa.reflect_mutate",
                   "inputs": [
                     "parent",
                     "evidence"
@@ -196,7 +196,7 @@
               "change->experiment": [
                 {
                   "name": "accept_child",
-                  "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child",
+                  "plugin": "gepa.accept_child",
                   "inputs": [
                     "candidate",
                     "evidence"
@@ -220,7 +220,7 @@
               "experiment->observe": [
                 {
                   "name": "pool_update",
-                  "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update",
+                  "plugin": "gepa.pool_update",
                   "inputs": [
                     "gate",
                     "candidate",

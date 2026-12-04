@@ -60,7 +60,7 @@ def allowlist():
 
 
 @pytest.mark.parametrize("selection", ["evolve = os:system", "evolve = subprocess:run",
-                                       "evolve = multivac_rsi.loop_operations.flashrsi:_private",
+                                       "evolve = multivac_rsi_algo_flashrsi.operations:_private",
                                        "not_a_registered_name"])
 def test_a_selection_nobody_registered_or_declared_is_refused(selection):
     out = apply_patch(structure(), patch({"op": "swap_plugin", "at": "change:evolve",
@@ -71,7 +71,7 @@ def test_a_selection_nobody_registered_or_declared_is_refused(selection):
     assert "change:evolve" in str(caught.value)
 
 
-@pytest.mark.parametrize("selection", ["evolve = multivac_rsi.loop_operations.flashrsi:evolve",
+@pytest.mark.parametrize("selection", ["evolve = multivac_rsi_algo_flashrsi.operations:evolve",
                                        "flashrsi.evolve", "prompt_edit",
                                        "other = package:ops.py:mutate",
                                        # declared by this run's launch, under any name

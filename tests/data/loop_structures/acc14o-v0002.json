@@ -19,7 +19,7 @@
           "mutation"
         ],
         "performer": "plugin",
-        "plugin": "reflect_mutate = multivac_rsi.loop_operations.gepa:reflect_mutate"
+        "plugin": "gepa.reflect_mutate"
       }
     ],
     "change->experiment": [
@@ -41,7 +41,7 @@
           "validation"
         ],
         "performer": "plugin",
-        "plugin": "accept_child = multivac_rsi.loop_operations.gepa:accept_child"
+        "plugin": "gepa.accept_child"
       }
     ],
     "experiment": {
@@ -67,7 +67,7 @@
           "verdict"
         ],
         "performer": "plugin",
-        "plugin": "pool_update = multivac_rsi.loop_operations.gepa:pool_update"
+        "plugin": "gepa.pool_update"
       },
       {
         "inputs": [
@@ -80,7 +80,7 @@
           "feedback"
         ],
         "performer": "plugin",
-        "plugin": "reflect = multivac_rsi.loop_operations.rsihub:reflect"
+        "plugin": "rsihub.reflect"
       }
     ],
     "observe": [
@@ -97,7 +97,7 @@
           "frontier"
         ],
         "performer": "plugin",
-        "plugin": "pareto_select = multivac_rsi.loop_operations.gepa:pareto_select"
+        "plugin": "gepa.pareto_select"
       },
       {
         "inputs": [
@@ -114,7 +114,7 @@
           "evidence"
         ],
         "performer": "plugin",
-        "plugin": "rollout = multivac_rsi.loop_operations.gepa:rollout"
+        "plugin": "gepa.rollout"
       },
       {
         "inputs": [
@@ -125,7 +125,7 @@
           "analysis"
         ],
         "performer": "plugin",
-        "plugin": "analyze = multivac_rsi.loop_operations.rsihub:analyze"
+        "plugin": "rsihub.analyze"
       },
       {
         "inputs": [
