@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -118,6 +119,145 @@ def _remember(key, signature, value):
     return value
 
 
+@dataclass
+class _IncrementalEntry:
+    """Cached incremental JSONL fold state keyed by (path, label) inside :data:`_cache`."""
+
+    ino: int = 0
+    offset: int = 0
+    size: int = 0
+    mtime_ns: int = 0
+    committed_state: object = None
+    effective_state: object = None
+    absent: bool = False
+
+
+def _incremental_jsonl(path: Path, label: str, init, fold, *, copy_state, byte_filter=None):
+    """Fold a JSONL journal incrementally across appends using :data:`_cache`.
+
+    Unchanged files (matching inode, size, and mtime_ns) and repeatedly absent files
+    return immediately without opening or reading any bytes. Appended files (matching
+    inode and larger size) seek to the last newline-committed offset and fold only the
+    delta bytes, keeping partial trailing lines in ``effective_state`` without advancing
+    ``committed_state`` or ``offset`` until the terminating newline arrives.
+    """
+    path = Path(path)
+    key = (str(path), label)
+    try:
+        st = path.stat()
+    except OSError:
+        with _cache_lock:
+            hit = _cache.get(key)
+            if isinstance(hit, _IncrementalEntry) and hit.absent:
+                _cache.move_to_end(key)
+                return init()
+        meta: dict = {}
+        for _ in stream_lines(path, _start_offset=0, _byte_filter=byte_filter, _meta=meta):
+            pass
+        empty_committed = init()
+        empty_effective = init()
+        entry = _IncrementalEntry(
+            absent=True,
+            committed_state=empty_committed,
+            effective_state=empty_effective,
+        )
+        with _cache_lock:
+            _cache[key] = entry
+            _cache.move_to_end(key)
+            while len(_cache) > CACHE_LIMIT:
+                _cache.popitem(last=False)
+        return init()
+
+    start_offset = 0
+    expected_ino: int | None = None
+    state = None
+    with _cache_lock:
+        hit = _cache.get(key)
+        if isinstance(hit, _IncrementalEntry) and not hit.absent:
+            if (
+                hit.ino == st.st_ino
+                and hit.size == st.st_size
+                and hit.mtime_ns == st.st_mtime_ns
+            ):
+                _cache.move_to_end(key)
+                return hit.effective_state
+            if (
+                hit.ino == st.st_ino
+                and st.st_size > hit.size
+                and hit.offset <= st.st_size
+            ):
+                start_offset = hit.offset
+                expected_ino = hit.ino
+                state = copy_state(hit.committed_state)
+
+    if state is None:
+        state = init()
+
+    meta = {}
+    reset_applied = False
+    for row in stream_lines(
+        path,
+        _start_offset=start_offset,
+        _expected_ino=expected_ino,
+        _byte_filter=byte_filter,
+        _meta=meta,
+    ):
+        if meta.get("reset") and not reset_applied:
+            state = init()
+            reset_applied = True
+        fold(state, row)
+    if meta.get("reset") and not reset_applied:
+        state = init()
+
+    if meta.get("absent"):
+        empty_committed = init()
+        empty_effective = init()
+        entry = _IncrementalEntry(
+            absent=True,
+            committed_state=empty_committed,
+            effective_state=empty_effective,
+        )
+        with _cache_lock:
+            _cache[key] = entry
+            _cache.move_to_end(key)
+            while len(_cache) > CACHE_LIMIT:
+                _cache.popitem(last=False)
+        return init()
+
+    effective_state = state
+    trailing_row = meta.get("trailing_row")
+    if trailing_row is not None:
+        effective_state = copy_state(state)
+        fold(effective_state, trailing_row)
+
+    new_entry = _IncrementalEntry(
+        ino=meta["ino"],
+        offset=meta["committed_offset"],
+        size=meta["recorded_size"],
+        mtime_ns=meta["mtime_ns"],
+        committed_state=state,
+        effective_state=effective_state,
+        absent=False,
+    )
+    with _cache_lock:
+        existing = _cache.get(key)
+        if (
+            existing is hit
+            or not isinstance(existing, _IncrementalEntry)
+            or existing.absent
+            or existing.ino != new_entry.ino
+            or new_entry.size >= existing.size
+            or new_entry.mtime_ns > existing.mtime_ns
+        ):
+            _cache[key] = new_entry
+            _cache.move_to_end(key)
+            while len(_cache) > CACHE_LIMIT:
+                _cache.popitem(last=False)
+        else:
+            _cache.move_to_end(key)
+    return effective_state
+
+
 def _load(path: Path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -129,19 +269,87 @@ def _number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
-def stream_lines(path: Path):
+def stream_lines(
+    path: Path,
+    *,
+    _start_offset: int = 0,
+    _expected_ino: int | None = None,
+    _byte_filter=None,
+    _meta: dict | None = None,
+):
     """Every decodable JSON object of a journal, in order."""
+    path = Path(path)
+    if _meta is None and _start_offset == 0 and _byte_filter is None:
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict):
+                        yield row
+        except OSError:
+            return
+        return
+
+    meta = _meta if _meta is not None else {}
+    meta.clear()
+    meta["absent"] = False
+    meta["reset"] = False
+    meta["trailing_row"] = None
+    start_offset = _start_offset
     try:
-        with path.open(encoding="utf-8", errors="replace") as stream:
-            for line in stream:
+        with path.open("rb") as fh:
+            fd_stat = os.fstat(fh.fileno())
+            if start_offset and (
+                (_expected_ino is not None and fd_stat.st_ino != _expected_ino)
+                or fd_stat.st_size < start_offset
+            ):
+                start_offset = 0
+                meta["reset"] = True
+            if start_offset:
+                fh.seek(start_offset)
+            committed_offset = start_offset
+            bytes_read = 0
+            trailing = b""
+            for raw_line in fh:
+                bytes_read += len(raw_line)
+                if trailing:
+                    raw_line = trailing + raw_line
+                    trailing = b""
+                if not raw_line.endswith(b"\n"):
+                    trailing = raw_line
+                    continue
+                committed_offset += len(raw_line)
+                if _byte_filter is not None and not _byte_filter(raw_line):
+                    continue
                 try:
-                    row = json.loads(line)
+                    row = json.loads(raw_line.decode("utf-8", "replace"))
                 except ValueError:
                     continue
                 if isinstance(row, dict):
                     yield row
+            fd_after = os.fstat(fh.fileno())
     except OSError:
+        meta["absent"] = True
         return
+
+    trailing_row = None
+    if trailing and (_byte_filter is None or _byte_filter(trailing)):
+        try:
+            row = json.loads(trailing.decode("utf-8", "replace"))
+        except ValueError:
+            row = None
+        if isinstance(row, dict):
+            trailing_row = row
+
+    meta["ino"] = fd_after.st_ino
+    meta["committed_offset"] = committed_offset
+    meta["recorded_size"] = start_offset + bytes_read
+    meta["mtime_ns"] = fd_after.st_mtime_ns
+    meta["trailing"] = bool(trailing)
+    meta["trailing_row"] = trailing_row
 
 
 def tail_lines(path: Path, limit: int = 400) -> list:
@@ -420,35 +628,53 @@ class RunFacts:
         return OK if ok is True else FAILED if ok is False else UNKNOWN
 
 
+def _init_span() -> list:
+    return [None, None]
+
+
+def _fold_span(state: list, row: dict) -> None:
+    ts = _number(row.get("ts"))
+    if ts is not None:
+        if state[0] is None:
+            state[0] = ts
+        state[1] = ts
+
+
 def _span(run: Path) -> tuple:
     """First and last timestamp in the budget ledger."""
-    def compute():
-        first = last = None
-        for row in stream_lines(run / "ledger.jsonl"):
-            ts = _number(row.get("ts"))
-            if ts is not None:
-                first = first if first is not None else ts
-                last = ts
-        return first, last
-    return _cached(run / "ledger.jsonl", "span", compute)
+    first, last = _incremental_jsonl(
+        Path(run) / "ledger.jsonl",
+        "span",
+        _init_span,
+        _fold_span,
+        copy_state=list,
+    )
+    return first, last
+
+
+def _fold_plain_scores(state: dict, row: dict) -> None:
+    if row.get("event") not in RESULT_EVENTS:
+        return
+    metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+    value = _number(row.get("aggregate"))
+    for key in SCORE_KEYS:
+        if value is None:
+            value = _number(metrics.get(key))
+    if value is not None:
+        state[str(row.get("attempt_id"))] = value
 
 
 def _plain_scores(run: Path) -> tuple:
     """Attempt scores for a run with no layer above it, de-duplicated by attempt."""
-    def compute():
-        by_attempt: dict = {}
-        for row in stream_lines(run / "monitor_trajectory.jsonl"):
-            if row.get("event") not in RESULT_EVENTS:
-                continue
-            metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
-            value = _number(row.get("aggregate"))
-            for key in SCORE_KEYS:
-                if value is None:
-                    value = _number(metrics.get(key))
-            if value is not None:
-                by_attempt[str(row.get("attempt_id"))] = value
-        return tuple(by_attempt.values())
-    return _cached(run / "monitor_trajectory.jsonl", "scores", compute)
+    by_attempt = _incremental_jsonl(
+        Path(run) / "monitor_trajectory.jsonl",
+        "scores",
+        dict,
+        _fold_plain_scores,
+        copy_state=dict,
+        byte_filter=lambda b: b"last_result" in b or b"attempt_completed" in b or b"\\u" in b,
+    )
+    return tuple(by_attempt.values())
 
 
 def _bottom_package(config) -> str:
@@ -691,35 +917,76 @@ def list_facts(runs_root: Path) -> list:
     return facts
 
 
+_COUNT_KEYS = (
+    "llm_request",
+    "llm",
+    "lease",
+    "turn_error",
+    "driver_upstream_failure",
+    "driver_client_disconnect",
+    "refusal",
+)
+
+
+def _init_counts() -> dict:
+    return {key: 0 for key in _COUNT_KEYS}
+
+
+def _fold_counts_ledger(state: dict, row: dict) -> None:
+    kind = str(row.get("kind") or "")
+    if kind in state:
+        state[kind] += 1
+
+
+def _fold_counts_traj(state: dict, row: dict) -> None:
+    event = str(row.get("event") or "")
+    if event in state:
+        state[event] += 1
+    elif "refus" in event:
+        state["refusal"] += 1
+
+
 def counts(run: Path) -> dict:
     """Driver health and lease traffic over the run's whole journals."""
-    def compute():
-        tally = {"llm_request": 0, "llm": 0, "lease": 0, "turn_error": 0,
-                 "driver_upstream_failure": 0, "driver_client_disconnect": 0, "refusal": 0}
-        for row in stream_lines(run / "ledger.jsonl"):
-            kind = str(row.get("kind") or "")
-            if kind in tally:
-                tally[kind] += 1
-        for row in stream_lines(run / "monitor_trajectory.jsonl"):
-            event = str(row.get("event") or "")
-            if event in tally:
-                tally[event] += 1
-            elif "refus" in event:
-                tally["refusal"] += 1
-        return tally
-    return _cached(run / "monitor_trajectory.jsonl", "counts", compute)
+    run = Path(run)
+    ledger_counts = _incremental_jsonl(
+        run / "ledger.jsonl",
+        "counts_ledger",
+        _init_counts,
+        _fold_counts_ledger,
+        copy_state=dict,
+    )
+    traj_counts = _incremental_jsonl(
+        run / "monitor_trajectory.jsonl",
+        "counts_traj",
+        _init_counts,
+        _fold_counts_traj,
+        copy_state=dict,
+    )
+    return {key: ledger_counts[key] + traj_counts[key] for key in _COUNT_KEYS}
+
+
+def _init_budget() -> dict:
+    return {"wall_s": 0.0, "gpu_s": 0.0, "tokens": 0.0}
+
+
+def _fold_budget(state: dict, row: dict) -> None:
+    state["wall_s"] = max(state["wall_s"], _number(row.get("wall_s")) or 0.0)
+    state["gpu_s"] += _number(row.get("gpu_s")) or 0.0
+    state["tokens"] += _number(row.get("tokens")) or 0.0
 
 
 def budget(run: Path) -> dict:
     """What the run charged: wall from the furthest entry, gpu and tokens summed."""
-    def compute():
-        wall = gpu = tokens = 0.0
-        for row in stream_lines(run / "ledger.jsonl"):
-            wall = max(wall, _number(row.get("wall_s")) or 0.0)
-            gpu += _number(row.get("gpu_s")) or 0.0
-            tokens += _number(row.get("tokens")) or 0.0
-        return {"wall_s": wall, "gpu_s": gpu, "tokens": tokens}
-    return _cached(run / "ledger.jsonl", "budget", compute)
+    return dict(
+        _incremental_jsonl(
+            Path(run) / "ledger.jsonl",
+            "budget",
+            _init_budget,
+            _fold_budget,
+            copy_state=dict,
+        )
+    )
 
 
 #: What a ledger entry's own ``data`` is worth saying, in reading order.
@@ -1170,6 +1437,11 @@ def _iso_seconds(value) -> float | None:
         return None
 
 
+def _fold_placement(state: dict, row: dict) -> None:
+    if row.get("type") == "resource" and isinstance(row.get("data"), dict):
+        state[str(row.get("handle"))] = row["data"]
+
+
 def placement(run: Path, now: float | None = None) -> dict | None:
     """The lease this run is waiting to be given a machine for, or None when it is not waiting on one.
 
@@ -1180,10 +1452,14 @@ def placement(run: Path, now: float | None = None) -> dict | None:
     what the scheduler said about it is not on disk (iea37-uiverify-202611220530 waited 25 minutes on a
     node selector no node matched, and nothing but the time showed it).
     """
-    latest: dict = {}
-    for row in stream_lines(Path(run) / "compute_device.jsonl"):
-        if row.get("type") == "resource" and isinstance(row.get("data"), dict):
-            latest[str(row.get("handle"))] = row["data"]
+    latest = _incremental_jsonl(
+        Path(run) / "compute_device.jsonl",
+        "placement",
+        dict,
+        _fold_placement,
+        copy_state=dict,
+        byte_filter=lambda b: b"resource" in b or b"\\u" in b,
+    )
     waiting = [data for data in latest.values()
                if not data.get("released") and data.get("state") in PLACEMENT_WAITING]
     since = [(_iso_seconds(data.get("created_at")), data) for data in waiting]
@@ -1276,6 +1552,64 @@ def _place(step_id):
         return None
 
 
+def _init_cycle() -> dict:
+    return {"started": None, "finished": None, "replacements": [], "patches": [], "steps": []}
+
+
+def _copy_cycle(state: dict) -> dict:
+    return {
+        "started": state["started"],
+        "finished": state["finished"],
+        "replacements": list(state["replacements"]),
+        "patches": list(state["patches"]),
+        "steps": list(state["steps"]),
+    }
+
+
+def _fold_cycle(state: dict, row: dict) -> None:
+    event = str(row.get("event") or "")
+    if event == "loop_started":
+        if state["started"] is None:
+            state["started"] = row
+    elif event == "loop_finished":
+        state["finished"] = row
+    elif event == "loop_structure_patched":
+        state["patches"].append({
+            "round": _number(row.get("round")),
+            "version": str(row.get("version") or ""),
+            "parent": str(row.get("parent") or ""),
+            "author": str(row.get("author") or ""),
+            "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+            "ops": [str(op) for op in (row.get("ops") or ())]})
+    elif event == "loop_structure_replaced":
+        state["replacements"].append({
+            "round": _number(row.get("round")),
+            "version": str(row.get("version") or ""),
+            "depth": _number(row.get("depth")),
+            "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+            "operations": [str(name) for name in (row.get("operations") or ())]})
+    elif event in STEP_EVENTS:
+        place = _place(row.get("step"))
+        if place is None:
+            return
+        lap, position, index, nested = place
+        framework = event == "loop_framework_evaluation"
+        state["steps"].append({
+            "ts": row.get("ts"),
+            "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
+            "step": str(row.get("step") or ""),
+            "round": lap,
+            "position": position.value,
+            "index": index,
+            "nested": nested,
+            "operation": FRAMEWORK_STEP if framework
+                         else str(row.get("operation") or ""),
+            "framework": framework,
+            "ok": row.get("ok") is not False,
+            "about": [(name, _render(row[name])) for name in STEPPED
+                      if name in row and _render(row[name])]})
+
+
 def cycle(run: Path) -> dict:
     """Where this run's loop has got to in the six positions, and every step taken.
 
@@ -1300,131 +1634,96 @@ def cycle(run: Path) -> dict:
     keeps its own place in the list, where its ``nested`` depth says so.
     """
 
-    def compute():
-        started = finished = None
-        replacements: list = []
-        patches: list = []
-        steps: list = []
-        for row in stream_lines(run / "monitor_trajectory.jsonl"):
-            event = str(row.get("event") or "")
-            if event == "loop_started":
-                started = started if started is not None else row
-            elif event == "loop_finished":
-                finished = row
-            elif event == "loop_structure_patched":
-                patches.append({
-                    "round": _number(row.get("round")),
-                    "version": str(row.get("version") or ""),
-                    "parent": str(row.get("parent") or ""),
-                    "author": str(row.get("author") or ""),
-                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
-                    "ops": [str(op) for op in (row.get("ops") or ())]})
-            elif event == "loop_structure_replaced":
-                replacements.append({
-                    "round": _number(row.get("round")),
-                    "version": str(row.get("version") or ""),
-                    "depth": _number(row.get("depth")),
-                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
-                    "operations": [str(name) for name in (row.get("operations") or ())]})
-            elif event in STEP_EVENTS:
-                place = _place(row.get("step"))
-                if place is None:
-                    continue
-                lap, position, index, nested = place
-                framework = event == "loop_framework_evaluation"
-                steps.append({
-                    "ts": row.get("ts"),
-                    "when": clock(row.get("ts"), "%m-%d %H:%M:%S"),
-                    "step": str(row.get("step") or ""),
-                    "round": lap,
-                    "position": position.value,
-                    "index": index,
-                    "nested": nested,
-                    "operation": FRAMEWORK_STEP if framework
-                                 else str(row.get("operation") or ""),
-                    "framework": framework,
-                    "ok": row.get("ok") is not False,
-                    "about": [(name, _render(row[name])) for name in STEPPED
-                              if name in row and _render(row[name])]})
+    acc = _incremental_jsonl(
+        Path(run) / "monitor_trajectory.jsonl",
+        "cycle",
+        _init_cycle,
+        _fold_cycle,
+        copy_state=_copy_cycle,
+        byte_filter=lambda b: b"loop_" in b or b"\\u" in b,
+    )
+    started = acc["started"]
+    finished = acc["finished"]
+    replacements = list(acc["replacements"])
+    patches = list(acc["patches"])
+    steps = list(acc["steps"])
 
-        if started is None:
-            return {"configured": False, "steps": [], "positions": [],
-                    "reason": "this run's trajectory records no loop_started, so no "
-                              "loop was configured for it: an agent-driven run and a "
-                              "layer above one both choose their own order",
-                    "depth": 0, "rounds_declared": None, "rounds_run": None,
-                    "laps_seen": 0, "stopped": "", "finished": False,
-                    "at": None, "at_round": None, "at_step": None, "of": CYCLE_LENGTH,
-                    "operations": [], "unreached": [], "accounted": False,
-                    "replacements": [], "patches": []}
+    if started is None:
+        return {"configured": False, "steps": [], "positions": [],
+                "reason": "this run's trajectory records no loop_started, so no "
+                          "loop was configured for it: an agent-driven run and a "
+                          "layer above one both choose their own order",
+                "depth": 0, "rounds_declared": None, "rounds_run": None,
+                "laps_seen": 0, "stopped": "", "finished": False,
+                "at": None, "at_round": None, "at_step": None, "of": CYCLE_LENGTH,
+                "operations": [], "unreached": [], "accounted": False,
+                "replacements": [], "patches": []}
 
-        own = [step for step in steps if not step["nested"]]
-        free = {str(name) for name in (started.get("free_positions") or ())}
-        agent = {str(name) for name in (started.get("agent_positions") or ())}
-        reasons = started.get("unoccupied")
-        reasons = reasons if isinstance(reasons, dict) else {}
-        declared = [str(name) for name in (started.get("operations") or ())]
-        last = own[-1] if own else None
+    own = [step for step in steps if not step["nested"]]
+    free = {str(name) for name in (started.get("free_positions") or ())}
+    agent = {str(name) for name in (started.get("agent_positions") or ())}
+    reasons = started.get("unoccupied")
+    reasons = reasons if isinstance(reasons, dict) else {}
+    declared = [str(name) for name in (started.get("operations") or ())]
+    last = own[-1] if own else None
 
-        positions = []
-        for order, position in enumerate(CYCLE_ORDER, start=1):
-            here = [step for step in own if step["position"] == position.value]
-            named = _unique(step["operation"] for step in here if not step["framework"])
-            if named:
-                state = "ran"
-            elif position is FRAMEWORK_OWNED_POSITION:
-                state = "framework"
-            elif position.value in agent:
-                state = "agent"
-            elif position.value in free:
-                state = "empty"
-            else:
-                state = "unreached"
-            positions.append({
-                "position": position.value,
-                "order": order,
-                "block": position.block.value if position.is_fill else "",
-                "fill": position.is_fill,
-                "state": state,
-                "says": VACANCIES[state],
-                "operations": named,
-                "performers": _unique(name for step in here
-                                      for key, name in step["about"] if key == "performer"),
-                "reason": str(reasons.get(position.value) or ""),
-                "steps": len(here),
-                "laps": len({step["round"] for step in here}),
-                "current": bool(last and last["position"] == position.value)})
+    positions = []
+    for order, position in enumerate(CYCLE_ORDER, start=1):
+        here = [step for step in own if step["position"] == position.value]
+        named = _unique(step["operation"] for step in here if not step["framework"])
+        if named:
+            state = "ran"
+        elif position is FRAMEWORK_OWNED_POSITION:
+            state = "framework"
+        elif position.value in agent:
+            state = "agent"
+        elif position.value in free:
+            state = "empty"
+        else:
+            state = "unreached"
+        positions.append({
+            "position": position.value,
+            "order": order,
+            "block": position.block.value if position.is_fill else "",
+            "fill": position.is_fill,
+            "state": state,
+            "says": VACANCIES[state],
+            "operations": named,
+            "performers": _unique(name for step in here
+                                  for key, name in step["about"] if key == "performer"),
+            "reason": str(reasons.get(position.value) or ""),
+            "steps": len(here),
+            "laps": len({step["round"] for step in here}),
+            "current": bool(last and last["position"] == position.value)})
 
-        ran = {step["operation"] for step in steps}
-        return {
-            "configured": True, "reason": "",
-            "depth": int(_number(started.get("depth")) or 1),
-            "rounds_declared": started.get("rounds"),
-            "rounds_run": None if finished is None
-                          else _number(finished.get("rounds_run")),
-            "laps_seen": max((step["round"] for step in own), default=0),
-            "stopped": str((finished or {}).get("stopped") or ""),
-            "finished": finished is not None,
-            "at": last["position"] if last else None,
-            "at_round": last["round"] if last else None,
-            "at_step": CYCLE_ORDER.index(Position(last["position"])) + 1 if last else None,
-            "of": CYCLE_LENGTH,
-            "operations": declared,
-            "unreached": [name for name in declared if name not in ran],
-            # Whether loop_started said *why* a position holds nothing. Runs
-            # launched before da6bf738 record no reasons at all, and a view
-            # that showed an empty reason as "no reason given" would be making
-            # a claim about the declaration that the journal cannot support.
-            "accounted": bool(reasons),
-            # A layer above a running loop may hand it a different structure at
-            # a round boundary, so the positions above are not necessarily the
-            # ones the configuration asked for. These rows are what says so.
-            "replacements": replacements,
-            "patches": patches,
-            "positions": positions,
-            "steps": steps}
-
-    return _cached(run / "monitor_trajectory.jsonl", "cycle", compute)
+    ran = {step["operation"] for step in steps}
+    return {
+        "configured": True, "reason": "",
+        "depth": int(_number(started.get("depth")) or 1),
+        "rounds_declared": started.get("rounds"),
+        "rounds_run": None if finished is None
+                      else _number(finished.get("rounds_run")),
+        "laps_seen": max((step["round"] for step in own), default=0),
+        "stopped": str((finished or {}).get("stopped") or ""),
+        "finished": finished is not None,
+        "at": last["position"] if last else None,
+        "at_round": last["round"] if last else None,
+        "at_step": CYCLE_ORDER.index(Position(last["position"])) + 1 if last else None,
+        "of": CYCLE_LENGTH,
+        "operations": declared,
+        "unreached": [name for name in declared if name not in ran],
+        # Whether loop_started said *why* a position holds nothing. Runs
+        # launched before da6bf738 record no reasons at all, and a view
+        # that showed an empty reason as "no reason given" would be making
+        # a claim about the declaration that the journal cannot support.
+        "accounted": bool(reasons),
+        # A layer above a running loop may hand it a different structure at
+        # a round boundary, so the positions above are not necessarily the
+        # ones the configuration asked for. These rows are what says so.
+        "replacements": replacements,
+        "patches": patches,
+        "positions": positions,
+        "steps": steps}
 
 
 def _unique(values) -> list:
