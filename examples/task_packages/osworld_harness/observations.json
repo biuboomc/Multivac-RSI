@@ -30,6 +30,19 @@
       "max_bytes_per_image": 10485760,
       "history": {"keep_last": 1, "max_keep_last": 1},
       "required": true
+    },
+    {
+      "id": "practice_videos",
+      "role": "outer_agent",
+      "modality": "video",
+      "delivery": "workspace_file",
+      "paths": ["data/trajectories/*/*/trajectory.mp4"],
+      "media_types": ["video/mp4"],
+      "max_items": 200,
+      "max_bytes_per_item": 33554432,
+      "max_total_bytes": 536870912,
+      "required": false,
+      "description": "Practice-split task rollout recordings stitched from step screenshots (trajectory.mp4). Published per round under data/trajectories/ only for the practice split; held-out videos are never published."
     }
   ]
 }

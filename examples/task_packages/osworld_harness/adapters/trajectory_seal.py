@@ -3,7 +3,8 @@
 A practice-split trajectory is training data: obtaining it is the whole point of
 exporting anything. A held-out-split trajectory is the answer sheet for the
 measurement the run is finally judged by -- the target's own prompts, the
-screenshots of those exact tasks, and the replies that scored -- so it must
+screenshots and stitched rollout video (``trajectory.mp4``) of those exact
+tasks, and the replies that scored -- so it must
 never sit where an Agent can read it. An Agent that reads it can train directly
 on the held-out set and the final number stops meaning anything.
 

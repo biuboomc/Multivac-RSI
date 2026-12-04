@@ -229,7 +229,9 @@ def test_osworld_observations_json_wires_cleanly_for_upper_layer_status_and_fail
     obs_view = link.status()["observation"]
     assert obs_view["digest"] == plan.digest
     assert obs_view["version"] == "v0000"
-    assert obs_view["visible"] == []
+    assert obs_view["visible"] == [
+        {"id": "practice_videos", "origin": "workspace_files", "paths": ["data/trajectories/*/*/trajectory.mp4"]}
+    ]
     assert set(obs_view) == {"version", "digest", "layer", "visible", "channels", "limits", "template", "protocol"}
 
     # Patch referencing inner-only source must fail closed

@@ -77,9 +77,11 @@ TASK_RECORD_SCHEMA = "multivac_rsi.osworld.task-record.v1"
 #: writes ``step-000.png`` and ``step-000.json``; anything else in there did not
 #: come from :class:`unit_loop.TrajectoryWriter`, and a scored run does not copy
 #: unexamined bytes out of a unit into its run directory.
-TRAJECTORY_MEMBER = re.compile(r"^step-\d{3}\.(png|json)$")
-MAX_TRAJECTORY_FILES = 2 * 60
+TRAJECTORY_VIDEO_FILE = "trajectory.mp4"
+TRAJECTORY_MEMBER = re.compile(r"^(?:step-\d{3}\.(?:png|json)|trajectory\.mp4)$")
+MAX_TRAJECTORY_FILES = 2 * 60 + 1
 MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
+MAX_TRAJECTORY_VIDEO_BYTES = 32 * 1024 * 1024
 TASK_RECORD_FILE = "result.json"
 #: A record holds scalars and references only; this bounds it even so.
 MAX_TASK_RECORD_ARTIFACTS = 64
@@ -788,18 +790,31 @@ def validate_trajectory_export(root: str | Path) -> dict[str, object]:
     base = Path(root)
     entries = sorted(base.iterdir()) if base.is_dir() else []
     files, size = 0, 0
+    has_video = False
     for entry in entries:
         if entry.is_symlink() or not entry.is_file():
             raise OsWorldRunnerError("trajectory_member_not_a_file")
         if not TRAJECTORY_MEMBER.match(entry.name):
             raise OsWorldRunnerError("trajectory_member_unexpected")
+        entry_size = entry.stat().st_size
+        if entry.name == TRAJECTORY_VIDEO_FILE:
+            has_video = True
+            if entry_size > MAX_TRAJECTORY_VIDEO_BYTES:
+                raise OsWorldRunnerError("trajectory_video_too_large")
+            try:
+                with entry.open("rb") as handle:
+                    header = handle.read(12)
+            except OSError as error:
+                raise OsWorldRunnerError("trajectory_video_invalid") from error
+            if len(header) < 12 or header[4:8] != b"ftyp":
+                raise OsWorldRunnerError("trajectory_video_invalid")
         files += 1
-        size += entry.stat().st_size
+        size += entry_size
         if files > MAX_TRAJECTORY_FILES or size > MAX_TRAJECTORY_BYTES:
             raise OsWorldRunnerError("trajectory_too_large")
     shots = sum(1 for entry in entries if entry.name.endswith(".png"))
     documents = sum(1 for entry in entries if entry.name.endswith(".json"))
-    if shots != documents:
+    if shots != documents or (has_video and documents < 1):
         raise OsWorldRunnerError("trajectory_step_incomplete")
     return {"steps": documents, "files": files, "bytes": size}
 
