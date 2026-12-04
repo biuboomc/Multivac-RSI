@@ -42,6 +42,9 @@ it into that form before the bound counts it; the bound itself never widens:
 * ``admit_response_format``: ``response_format`` of type ``text``,
   ``json_object`` or ``json_schema`` is admitted. It constrains the form of
   the output, which is still generated inside the explicit allowance.
+* ``admit_thinking``: ``thinking`` of type ``disabled``, ``adaptive`` or
+  ``enabled`` (with optional integer ``budget_tokens`` inside the request's
+  explicit output allowance) is admitted.
 * ``min_output_tokens``: an explicit allowance below this floor is raised to
   it (never above ``max_output_tokens``). A fixed client written for a
   non-reasoning model -- a grader asking for 128 tokens of JSON, say -- gets
@@ -80,6 +83,8 @@ _CHAT_FIELDS = frozenset({
 })
 #: ``response_format`` types admitted under ``admit_response_format``.
 _RESPONSE_FORMATS = frozenset({"text", "json_object", "json_schema"})
+#: ``thinking.type`` values admitted under ``admit_thinking``.
+_THINKING_TYPES = frozenset({"disabled", "enabled", "adaptive"})
 _CHAT_OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
 _MESSAGE_FIELDS = frozenset({"role", "content", "name", "tool_call_id", "tool_calls", "function_call",
                              "reasoning_content", "reasoning"})
@@ -267,7 +272,7 @@ def _chat_content(content, found):
 class DeclaredApiBound:
     def __init__(self, driver, *, max_output_tokens, template_tokens=1024, message_tokens=32,
                  image_tokens_per_image=None, fill_output_tokens=None, accept_output_alias=False,
-                 admit_response_format=False, min_output_tokens=None):
+                 admit_response_format=False, admit_thinking=False, min_output_tokens=None):
         for name, value in (("max_output_tokens", max_output_tokens), ("template_tokens", template_tokens),
                             ("message_tokens", message_tokens)):
             if type(value) is not int or value < (1 if name == "max_output_tokens" else 0):
@@ -291,16 +296,18 @@ class DeclaredApiBound:
         if min_output_tokens is not None and (type(min_output_tokens) is not int
                                               or not 1 <= min_output_tokens <= max_output_tokens):
             raise ValueError("declared driver bound min_output_tokens must be an integer within max_output_tokens")
-        if type(accept_output_alias) is not bool or type(admit_response_format) is not bool:
-            raise ValueError("declared driver bound accept_output_alias and admit_response_format are booleans")
+        if (type(accept_output_alias) is not bool or type(admit_response_format) is not bool
+                or type(admit_thinking) is not bool):
+            raise ValueError("declared driver bound accept_output_alias, admit_response_format and admit_thinking are booleans")
         compat = (fill_output_tokens is not None or accept_output_alias or admit_response_format
-                  or min_output_tokens is not None)
+                  or admit_thinking or min_output_tokens is not None)
         if compat and (driver.api_protocol != "chat_completions"
                        or driver.output_limit_parameter not in _CHAT_OUTPUT_FIELDS):
             raise ValueError("client compatibility options cover chat completions only")
         self.fill_output_tokens = fill_output_tokens
         self.min_output_tokens = min_output_tokens
         self.accept_output_alias, self.admit_response_format = accept_output_alias, admit_response_format
+        self.admit_thinking = admit_thinking
         self.driver = driver
         self.max_output_tokens = max_output_tokens
         self.template_tokens, self.message_tokens = template_tokens, message_tokens
@@ -334,6 +341,7 @@ class DeclaredApiBound:
                 **({"fill_output_tokens": self.fill_output_tokens} if self.fill_output_tokens is not None else {}),
                 **({"accept_output_alias": True} if self.accept_output_alias else {}),
                 **({"admit_response_format": True} if self.admit_response_format else {}),
+                **({"admit_thinking": True} if self.admit_thinking else {}),
                 **({"min_output_tokens": self.min_output_tokens} if self.min_output_tokens is not None else {})}
 
     def bound_request(self, operation, payload):
@@ -346,7 +354,11 @@ class DeclaredApiBound:
         request = json.loads(payload, object_pairs_hook=_unique_object)
         if not isinstance(request, dict) or request.get("model") != self.driver.model:
             raise ValueError("request model differs from the configured driver")
-        admitted = _CHAT_FIELDS | ({"response_format"} if self.admit_response_format else frozenset())
+        admitted = (
+            _CHAT_FIELDS
+            | ({"response_format"} if self.admit_response_format else frozenset())
+            | ({"thinking"} if self.admit_thinking else frozenset())
+        )
         if set(request) - admitted:
             raise ValueError("request feature is outside the declared API bound")
         if "response_format" in request:
@@ -373,6 +385,19 @@ class DeclaredApiBound:
         output = request[parameter]
         if type(output) is not int or not 1 <= output <= self.max_output_tokens:
             raise ValueError("output allowance exceeds the declared cap")
+        if "thinking" in request:
+            thinking = request["thinking"]
+            if not isinstance(thinking, dict) or set(thinking) - {"type", "budget_tokens"}:
+                raise ValueError("unsupported thinking configuration")
+            thinking_type = thinking.get("type")
+            if thinking_type not in _THINKING_TYPES:
+                raise ValueError("unsupported thinking configuration")
+            if "budget_tokens" in thinking and thinking["budget_tokens"] is not None:
+                if thinking_type != "enabled":
+                    raise ValueError("unsupported thinking configuration")
+                budget = thinking["budget_tokens"]
+                if type(budget) is not int or not 1 <= budget <= output:
+                    raise ValueError("unsupported thinking configuration")
         return self._total(payload, len(messages), output, found)
 
     def _bound_messages(self, operation, payload):
@@ -518,12 +543,13 @@ def input_modalities(driver, options=None):
 
 
 def create(*, driver, max_output_tokens, template_tokens=1024, message_tokens=32, image_tokens_per_image=None,
-           fill_output_tokens=None, accept_output_alias=False, admit_response_format=False, min_output_tokens=None):
+           fill_output_tokens=None, accept_output_alias=False, admit_response_format=False,
+           admit_thinking=False, min_output_tokens=None):
     return DeclaredApiBound(driver, max_output_tokens=max_output_tokens,
                             template_tokens=template_tokens, message_tokens=message_tokens,
                             image_tokens_per_image=image_tokens_per_image, fill_output_tokens=fill_output_tokens,
                             accept_output_alias=accept_output_alias, admit_response_format=admit_response_format,
-                            min_output_tokens=min_output_tokens)
+                            admit_thinking=admit_thinking, min_output_tokens=min_output_tokens)
 
 
 create.input_modalities = input_modalities

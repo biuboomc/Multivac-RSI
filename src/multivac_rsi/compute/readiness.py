@@ -4,7 +4,7 @@ from multivac_rsi.compute.backend import BackendError, BackendObservationError
 
 
 class ResourceReadinessError(BackendError):
-    pass
+    infrastructure = True
 
 
 def wait_compute_ready(compute,handle,deadline_s):

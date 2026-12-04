@@ -81,6 +81,10 @@ AGENT_VISIBLE_RESULT_FIELDS: frozenset[str] = frozenset(
         # many -- never a value, an id or anything about held-out instances
         # (``multivac_rsi.practice_carryover.agent_projection``).
         "practice_carryover",
+        # Sanitized infrastructure diagnostic fields (no scheduler/host details).
+        "infra_error_rate",
+        "failure_stage",
+        "held_s",
     }
 )
 
