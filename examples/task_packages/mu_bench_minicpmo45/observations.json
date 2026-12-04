@@ -1,0 +1,60 @@
+{
+  "schema_version": "multivac_rsi.observations.v1",
+  "NOTE": "What the target model under test (MiniCPM-o 4.5 / Sage-Interaction) observes during a mu-Bench full-duplex voice episode. The benchmark's native duplex adapter (adapters/runner.py + adapters/sage_duplex.py) streams multi-speaker user audio units and tool results directly to the served candidate weights; the platform validates and records this declaration and stamps its digest on every evaluation receipt. Nothing here is exposed to outer_agent (aggregate TS/TF/TA/ATC metrics only).",
+  "sources": [
+    {
+      "id": "duplex_audio",
+      "modality": "audio",
+      "origin": "environment_step",
+      "visible_to": [
+        "inner_model"
+      ],
+      "description": "Streaming 16 kHz mono PCM16 multi-speaker user utterances and ambient turn audio delivered as <unit><|audio_start|><audio_emb><|audio_end|> frames during a mu-Bench voice episode."
+    },
+    {
+      "id": "tool_feedback",
+      "modality": "text",
+      "origin": "environment_step",
+      "visible_to": [
+        "inner_model"
+      ],
+      "description": "Public tool schemas and structured delegate_result records injected via <|im_start|>tool\\n...<|im_end|> in the tool_augmented track."
+    }
+  ],
+  "channels": [
+    {
+      "id": "voice_stream",
+      "role": "inner_model",
+      "modality": "audio",
+      "delivery": "step_request",
+      "sources": [
+        "duplex_audio"
+      ],
+      "description": "Streaming multi-speaker audio units fed to the native full-duplex target model each tick.",
+      "media_types": [
+        "audio/wav",
+        "audio/pcm"
+      ],
+      "max_items": 256,
+      "max_bytes_per_item": 10485760,
+      "required": true
+    },
+    {
+      "id": "tool_results",
+      "role": "inner_model",
+      "modality": "text",
+      "delivery": "step_request",
+      "sources": [
+        "tool_feedback"
+      ],
+      "description": "Public tool definitions and tool-execution result frames delivered in the tool_augmented track.",
+      "media_types": [
+        "text/plain",
+        "application/json"
+      ],
+      "max_items": 128,
+      "max_bytes_per_item": 1048576,
+      "required": false
+    }
+  ]
+}

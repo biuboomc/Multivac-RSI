@@ -42,6 +42,18 @@ and the harness version the layer below runs now.
   commit the consolidated pivot harness with
   `multivac-rsi layer commit --reset-session -m "..."` (when supported) to
   start a fresh conversation context while preserving `/workspace` and notes.
+- **Observation channels**: when the task declares visible observation
+  sources, inspect them with `multivac-rsi observation status` and define
+  derived views via `multivac-rsi observation define --channel <path> -m "..."`
+  (or inspect/patch lower channels via `multivac-rsi layer status` and
+  `multivac-rsi layer commit-patch`).
+- **Local dry-run preflight**: direct the lower layer to validate code,
+  input paths, data shapes, and truncation on a 1-sample local dry run
+  before launching expensive compute, training, or evaluation jobs.
+- **Anti-small-sample argmax lock-in**: on small or stochastic validation
+  splits, do not lock onto a single-run argmax or chase narrow seed and
+  threshold tweaks; require structural improvements backed by broader checks
+  or repeated signal.
 - **Discipline & integrity**: passing is valid when the layer below is making
   progress or your last change has not yet been tested by a completed round;
   it is not valid merely because no defect was observed while progress stands

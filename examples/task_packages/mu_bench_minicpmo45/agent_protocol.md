@@ -72,7 +72,7 @@ that fails at run time costs that case its score.
      `summarize_trainable_modules` in `baseline/run.py`), rather than
      hardcoding a self-reported boolean.
 
-## Optional Agent Speech Synthesis (`$RSI_AGENT_TTS_URL`)
+## Optional Agent Speech Synthesis & Transcription (`$RSI_AGENT_TTS_URL`, `$RSI_AGENT_ASR_URL`)
 
 If a deployment provides `RSI_AGENT_TTS_URL` in the environment, you may use it
 to synthesize multi-speaker `.wav` utterances for audio/multimodal training.
@@ -93,6 +93,25 @@ The service exposes a pure HTTP JSON API callable with Python's stdlib
 Practical bounds: keep `text <= 1000` chars and `instruct <= 300` chars.
 Requests are rate- and concurrency-limited; bursts may receive `HTTP 429` with
 a `Retry-After` header, so back off cleanly.
+
+### Optional Agent Speech Transcription (`$RSI_AGENT_ASR_URL`)
+
+If a deployment also provides `RSI_AGENT_ASR_URL` in the environment, you may
+use it to transcribe or verify self-generated `.wav`/`.flac`/`.ogg`/`.mp3`
+clips inside the Agent container. Like `$RSI_AGENT_TTS_URL`, this service is
+**optional** and may be unset—always check `os.environ.get("RSI_AGENT_ASR_URL")`
+before calling it, and fall back gracefully if unset.
+
+- `GET $RSI_AGENT_ASR_URL/health` — readiness check.
+- `POST $RSI_AGENT_ASR_URL/v1/audio/transcriptions` — OpenAI-compatible
+  `multipart/form-data` (`file`, optional `language`, `prompt`,
+  `response_format` in `json`/`verbose_json`/`text`) or raw `audio/wav` body;
+  returns `{"text": "...", "language": "...", "duration_s": ..., "segments": [...]}`
+  (or plain text when `response_format=text`).
+
+Practical bounds: uploads up to `25 MiB` and `180 s` audio duration;
+requests are rate- and concurrency-limited (`HTTP 429` with `Retry-After`).
+The Agent speech services are strictly isolated from evaluation audio.
 
 ### Air-gapped training workflow
 

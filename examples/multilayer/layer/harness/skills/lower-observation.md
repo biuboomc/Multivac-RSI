@@ -14,7 +14,11 @@ description: Read the layers below you (Monitor trajectory, Agent trace, workspa
 5. `multivac-rsi layer diff <roundA> <roundB>` (when available) — inspect the
    actual file and line diff between rounds to distinguish structural paradigm
    shifts from tiny parameter or seed tweaks.
-6. `multivac-rsi layer status` lists the lower layer's units; `multivac-rsi layer ssh
+6. `multivac-rsi observation status` (and `multivac-rsi observation define
+   --channel <path> -m "..."`) inspects or defines derived observation
+   channels over visible sources; `multivac-rsi layer status` also reports
+   the lower layer's observation plan (`multivac-rsi layer commit-patch`
+   patches it when allowed) and lists the lower layer's units; `multivac-rsi layer ssh
    <lease> -- <cmd>` runs a command on one of them when the stack allows it.
 7. Edit the harness copy named in your activation brief (keeping `AGENTS.md`
    consolidated and compact), then `multivac-rsi layer commit -m "..."` — or
