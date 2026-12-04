@@ -110,7 +110,7 @@ _BUDGET_FIELDS = {"max_files", "max_bytes_per_file", "max_total_bytes", "model_c
 _REQUEST_FIELDS = {"messages", "system", "max_tokens"}
 _ITEM_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 #: The shape an Agent fills in, as ``multivac-rsi observation status`` shows it.
-TEMPLATE = {"schema_version": CHANNEL_SCHEMA, "id": "<a new lower-case id>", "modality": "text or image",
+TEMPLATE = {"schema_version": CHANNEL_SCHEMA, "id": "<a new lower-case id>", "modality": " or ".join(DERIVED_MODALITIES),
             "description": "<what the files are>", "inputs": ["<a visible source id>"],
             "transform": {"files": {"main.py": "<code>"}, "entry": "main.py", "argv": [], "cpu": 1, "mem_gb": 2,
                           "timeout_s": 300},
@@ -743,6 +743,12 @@ class DerivedChannels:
                     "channels": [c for name in sorted(merged) for c in merged[name]["channels"]],
                     "images": [e for name in sorted(merged) for e in merged[name]["images"]],
                     "texts": [e for name in sorted(merged) for e in merged[name].get("texts", [])]}
+        if any("audio" in merged[name] for name in merged):
+            combined["how_to_read"] += " audio holds audio files."
+            combined["audio"] = [e for name in sorted(merged) for e in merged[name].get("audio", [])]
+        if any("video" in merged[name] for name in merged):
+            combined["how_to_read"] += " video holds video files."
+            combined["video"] = [e for name in sorted(merged) for e in merged[name].get("video", [])]
         (self.root / "index.json").write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
         if self.workspace is None:
             return
@@ -817,9 +823,10 @@ class ObservationAction:
 
 def brief_line() -> str:
     """What the opening brief says about the capability, and no more."""
+    modalities = " or ".join(DERIVED_MODALITIES)
     return ("Derived observation channels: besides the observations the task gives you, you can define your own "
             "channel -- a small script that reads observation sources you can already see (`multivac-rsi observation "
-            "status` lists them) and writes text or image files for you to look at. It runs in its own CPU-only, "
+            f"status` lists them) and writes {modalities} files for you to look at. It runs in its own CPU-only, "
             "offline lease, is checked before it runs, and its output is delivered under observations/<id>/ in "
             "your submission workspace, indexed in observations/index.json there. Define one with `multivac-rsi observation define --channel "
             "<file.json> -m \"<why>\"`; `multivac-rsi observation status` shows the shape, the script protocol and the limits.")

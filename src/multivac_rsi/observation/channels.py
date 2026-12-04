@@ -8,11 +8,12 @@ history length), for one role:
 * an ``outer_agent`` channel is delivered as ``workspace_file``; it lists the
   workspace-relative globs its files are staged under (``paths``), which
   declares its source implicitly under the channel's own id;
-* an ``inner_model`` channel is delivered as ``step_request`` by the
-  benchmark's adapter plugin, naming declared ``environment_step`` sources, or
-  as ``session_inline`` by the platform's evaluated-session worker, naming
-  declared ``instance_files`` sources: each evaluated session receives the
-  matching files of the one instance it solves, with its opening turn.
+* an ``inner_model`` channel is delivered as ``step_request`` by an
+  environment adapter plugin, naming declared ``environment_step`` (or
+  registered non-path source plugin) sources, or as ``session_inline`` by the
+  platform's evaluated-session worker, naming declared ``instance_files``
+  sources: each evaluated session receives the matching files of the one
+  instance it solves, with its opening turn.
 
 ``role`` defaults to ``outer_agent`` and ``transform`` to ``identity``, so a
 declaration written before either existed means what it always meant.
@@ -24,14 +25,15 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Mapping
 
+from multivac_rsi import legacy_identifiers
 from multivac_rsi.observation.delivery import (DELIVERY_KINDS, SESSION_INLINE, STEP_REQUEST, TOOL_RESULT,
-                                          WORKSPACE_FILE)
+                                               WORKSPACE_FILE)
 from multivac_rsi.observation.errors import ObservationError
 from multivac_rsi.observation.roles import OUTER_AGENT, ROLES
-from multivac_rsi.observation.sources import (ENVIRONMENT_STEP, ID, INSTANCE_FILES, MEDIA_TYPES, MEDIA_TYPES_BY_MODALITY,
-                                         STREAM_ONLY_MEDIA_TYPES, WORKSPACE_FILES, Source, load_source, workspace_glob)
-from multivac_rsi.observation.transforms import declared_transform
-from multivac_rsi import legacy_identifiers
+from multivac_rsi.observation.sources import (ENVIRONMENT_STEP, ID, INSTANCE_FILES, WORKSPACE_FILES, Source,
+                                              allowed_media_types, load_source, registered_delivery_plugins,
+                                              registered_source_plugins, stream_only_media_types, workspace_glob)
+from multivac_rsi.observation.transforms import IDENTITY, declared_transform, registered_transforms
 
 SCHEMA = "multivac_rsi.observations.v1"
 #: Hard ceilings no declaration may raise. 10 MiB per image is the driver
@@ -108,13 +110,45 @@ def _delivery(raw, role, label):
     if delivery == TOOL_RESULT:
         raise ObservationError(label + ": delivery tool_result is reserved, not implemented")
     kind = DELIVERY_KINDS.get(delivery)
-    if kind is None or not kind.implemented:
-        raise ObservationError(label + ": delivery must be one of " + ", ".join(
-            name for name, item in DELIVERY_KINDS.items() if item.implemented)
-            + " (tool_result is reserved, not implemented)")
-    if kind.role != role:
-        raise ObservationError("%s: delivery %s delivers to %s, not to %s" % (label, delivery, kind.role, role))
-    return delivery
+    if kind is not None and kind.implemented:
+        if kind.role != role:
+            raise ObservationError("%s: delivery %s delivers to %s, not to %s" % (label, delivery, kind.role, role))
+        return delivery, None
+    delivery_plugins = registered_delivery_plugins()
+    plugin = delivery_plugins.get(delivery)
+    if plugin is not None:
+        if plugin.role != role:
+            raise ObservationError("%s: delivery %s delivers to %s, not to %s" % (label, delivery, plugin.role, role))
+        return delivery, plugin
+    valid = [name for name, item in DELIVERY_KINDS.items() if item.implemented] + sorted(delivery_plugins)
+    raise ObservationError(label + ": delivery must be one of " + ", ".join(valid)
+                           + " (tool_result is reserved, not implemented)")
+
+
+def _infer_path_source_modality(raw_transform, modality: str, label: str) -> str:
+    if raw_transform is None or raw_transform == IDENTITY:
+        return modality
+    if isinstance(raw_transform, str):
+        plugin_name = raw_transform
+        if plugin_name == "agent_script":
+            declared_transform(raw_transform, label)
+    elif isinstance(raw_transform, Mapping):
+        if "agent_script" in raw_transform:
+            declared_transform(raw_transform, label)
+        plugin_name = raw_transform.get("plugin")
+    else:
+        return modality
+    if plugin_name == IDENTITY:
+        return modality
+    if isinstance(plugin_name, str) and plugin_name.strip():
+        available = registered_transforms()
+        if plugin_name in available:
+            t = available[plugin_name]
+            if modality in t.input_modalities:
+                return modality
+            if len(t.input_modalities) == 1:
+                return t.input_modalities[0]
+    return modality
 
 
 def _channel(raw, index, sources):
@@ -136,52 +170,77 @@ def _channel(raw, index, sources):
     modality = raw["modality"]
     if modality not in CHANNEL_MODALITIES:
         raise ObservationError(label + ".modality must be one of " + ", ".join(CHANNEL_MODALITIES))
-    delivery = _delivery(raw, role, label)
+    delivery, delivery_plugin = _delivery(raw, role, label)
     if delivery == SESSION_INLINE and modality != "image":
         raise ObservationError("%s: delivery %s currently supports image channels only, not %s"
                                % (label, SESSION_INLINE, modality))
-    allowed_types = MEDIA_TYPES_BY_MODALITY[modality]
+    if delivery_plugin is not None and modality not in delivery_plugin.modalities:
+        raise ObservationError("%s: delivery %s supports modalities %s, not %s"
+                               % (label, delivery, ", ".join(delivery_plugin.modalities), modality))
+    allowed_types = allowed_media_types(modality)
     types = raw["media_types"]
     if (not isinstance(types, list) or not types or len(set(types)) != len(types)
             or any(kind not in allowed_types for kind in types)):
         raise ObservationError(label + ".media_types is a non-empty subset of " + ", ".join(allowed_types))
     if delivery != STEP_REQUEST:
-        stream_only = [kind for kind in types if kind in STREAM_ONLY_MEDIA_TYPES]
+        stream_only = [kind for kind in types if kind in stream_only_media_types()]
         if stream_only:
             raise ObservationError("%s: stream-only media types (%s) are allowed only on %s channels"
                                    % (label, ", ".join(stream_only), STEP_REQUEST))
     channel = {"id": raw["id"], "modality": modality, "delivery": delivery,
                "description": str(raw.get("description") or ""), "media_types": list(types)}
-    if delivery == WORKSPACE_FILE:
+    uses_paths = (delivery == WORKSPACE_FILE) or (delivery_plugin is not None and delivery_plugin.uses_paths)
+    raw_transform = raw.get("transform")
+    if uses_paths:
         if "sources" in raw:
-            raise ObservationError(label + ": a workspace_file channel names its files with paths, not sources")
+            raise ObservationError(label + ": a %s channel names its files with paths, not sources" % delivery)
         paths = raw.get("paths")
         if not isinstance(paths, list) or not paths:
             raise ObservationError(label + ".paths must list at least one glob")
         channel["paths"] = [workspace_glob(item, label + ".paths") for item in paths]
-        implied = Source(raw["id"], modality, WORKSPACE_FILES, (role,), tuple(channel["paths"]),
+        source_modality = _infer_path_source_modality(raw_transform, modality, label)
+        implied_origin = (WORKSPACE_FILES if delivery_plugin is None
+                          else (delivery_plugin.allowed_origins[0] if delivery_plugin.allowed_origins
+                                else WORKSPACE_FILES))
+        implied = Source(raw["id"], source_modality, implied_origin, (role,), tuple(channel["paths"]),
                          channel["description"]).to_dict()
+        input_modalities = (source_modality,)
     else:
         if "paths" in raw:
             raise ObservationError(label + ": a %s channel names declared sources, not paths" % delivery)
         named = raw.get("sources")
         if not isinstance(named, list) or not named or len(set(named)) != len(named):
             raise ObservationError(label + ".sources must list at least one declared source")
+        if delivery == SESSION_INLINE:
+            allowed_origins = (INSTANCE_FILES,)
+        elif delivery == STEP_REQUEST:
+            non_path_origins = tuple(
+                origin for origin, sp in sorted(registered_source_plugins().items())
+                if not sp.requires_paths
+            )
+            allowed_origins = (ENVIRONMENT_STEP,) + non_path_origins
+        else:
+            allowed_origins = tuple(delivery_plugin.allowed_origins)
+        is_identity_transform = (
+            raw_transform is None
+            or raw_transform == IDENTITY
+            or (isinstance(raw_transform, Mapping) and raw_transform.get("plugin") == IDENTITY)
+        )
         for name in named:
             source = sources.get(name)
             if source is None:
                 raise ObservationError("%s names undeclared source %r" % (label, name))
-            origin = INSTANCE_FILES if delivery == SESSION_INLINE else ENVIRONMENT_STEP
-            if source["origin"] != origin:
+            if source["origin"] not in allowed_origins:
                 raise ObservationError("%s: a %s channel reads %s sources; %s is %s"
-                                       % (label, delivery, origin, name, source["origin"]))
+                                       % (label, delivery, ", ".join(allowed_origins), name, source["origin"]))
             if role not in source["visible_to"]:
                 raise ObservationError("%s: source %s is not visible to %s" % (label, name, role))
-            if source["modality"] != modality:
+            if is_identity_transform and source["modality"] != modality:
                 raise ObservationError("%s: source %s has modality %s, expected %s"
                                        % (label, name, source["modality"], modality))
         channel["sources"] = list(named)
         implied = None
+        input_modalities = tuple(sources[name]["modality"] for name in named)
     if modality == "image":
         for forbidden in ("max_items", "max_bytes_per_item", "max_files", "max_bytes_per_file"):
             if forbidden in raw:
@@ -232,7 +291,13 @@ def _channel(raw, index, sources):
     if modality == "image" and "max_pixels" in raw:
         channel["max_pixels"] = _positive_int(raw["max_pixels"], label + ".max_pixels")
     channel["role"] = role
-    channel["transform"] = declared_transform(raw.get("transform"), label)
+    channel["transform"] = declared_transform(
+        raw_transform, label, input_modalities=input_modalities, output_modality=modality,
+    )
+    if delivery_plugin is not None:
+        validator = getattr(delivery_plugin, "validate_channel", None)
+        if callable(validator):
+            validator(dict(channel), label)
     return channel, implied
 
 
