@@ -308,3 +308,15 @@ ValueError: plugin selection requires exactly one multivac_rsi.task_setups:confi
 激活策略用的组，平台的 `pyproject.toml` 从来没有声明过它，现在也不声明。它和
 `multivac_rsi.harness_engines` 一样是叠加读取——给某个发行版提供的策略用。它不是平台的
 选择点，所以它也不构成第四类注册。
+
+### Observation Channel Extension Groups (`observation_sources`, `observation_deliveries`, `observation_transforms`)
+
+`src/multivac_rsi/observation/` keeps its security kernel (`roles`, `sealing`, `capabilities`, `plan`, `derived`) and zero-dependency built-ins (`workspace_files`/`environment_step`/`instance_files`; `workspace_file`/`step_request`/`session_inline`; `identity` transform; PNG/JPEG/WebP, WAV/FLAC/MP3/OGG, MP4/WebM/MKV sniffers) in core so core-only installs work with zero plugins.
+
+Three pure-extension entry-point groups (undeclared in the root `pyproject.toml`, auto-discovered dynamically via `plugin_reference.installed(...)` and `snapshot_metadata.py`) allow external or workspace distributions to extend observation sources, media sniffers/deliveries, and transforms fail-closed (refusing core shadowing, duplicate entry-point names, and non-conforming objects):
+
+- `multivac_rsi.observation_sources` (`ObservationSourcePlugin`): registers custom source origins (`origin`, `modalities`, `requires_paths`, optional `validate_source(raw, label)` without overriding `id`/`modality`/`origin`/`visible_to`/`paths`).
+- `multivac_rsi.observation_deliveries` (`ObservationMediaSnifferPlugin` / `ObservationDeliveryPlugin`): registers bounded-prefix (`<=256B`) media sniffers/media types or custom channel deliveries while core retains non-bypassable enforcement of `sealing.refuse_sealed()`, symlink refusal, single-channel claim, and budgets.
+- `multivac_rsi.observation_transforms` (`Transform`): registers channel transforms validated at declaration time (`declared_transform()`) and executed during workspace indexing (`index_observations()`) with `PROVENANCE_FIELDS` (`transform`, `definition_sha256`, `input_sha256`) and mandatory output sealing checks.
+
+The task-neutral reference plugin distribution `plugins/multivac-rsi-observation-builtin` registers `artifact_files` (`observation_sources`), `audio_opus` and `video_quicktime` (`observation_deliveries`), and `text_excerpt` and `video_keyframes` (`observation_transforms`).
