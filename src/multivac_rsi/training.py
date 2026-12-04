@@ -164,6 +164,8 @@ class TrainingPlan:
                 raise ValueError('training length_filter max_dropped_fraction is a fraction')
             if 'text_field' in spec and (not isinstance(spec['text_field'],str) or not spec['text_field'].strip()):
                 raise ValueError('training length_filter text_field must be a column name')
+            if 'assistant_only_loss' in spec and type(spec['assistant_only_loss']) is not bool:
+                raise ValueError('training length_filter assistant_only_loss must be a boolean')
             object.__setattr__(self,'length_filter',freeze_json(spec))
         object.__setattr__(self,'executor_sha256',hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest())
         json.dumps(self.to_dict(),allow_nan=False)
@@ -567,7 +569,7 @@ _FILTERED_DIR='/job/training/filtered'
 _FILTER_NOTE='/job/training/length_filter.json'
 #: ``TrainingPlan.length_filter``'s accepted keys.
 _FILTER_REQUIRED=frozenset({'dataset_input','tokenizer_input','max_length'})
-_FILTER_FIELDS=_FILTER_REQUIRED|{'text_field','max_dropped_fraction'}
+_FILTER_FIELDS=_FILTER_REQUIRED|{'text_field','max_dropped_fraction','assistant_only_loss'}
 
 #: The sequence-length filter, as a program rather than as more of the
 #: bootstrap: it has to import transformers, load a tokenizer and sometimes an
@@ -608,9 +610,12 @@ Measured as the trainer measures it, by row shape, so the three shapes here are
 the three SFTTrainer accepts: a messages row, a prompt-and-completion row, and
 a plain-text row under the column dataset_text_field names.
 """
+import copy
 import hashlib
+import io
 import json
 import pathlib
+import re
 import sys
 from pathlib import Path
 
@@ -711,18 +716,98 @@ def count_images(value):
     return 0
 
 
+def _extract_image_ref(raw):
+    if isinstance(raw, dict):
+        for key in ("path", "image", "url"):
+            val = raw.get(key)
+            if isinstance(val, str):
+                return val
+        return None
+    if isinstance(raw, str):
+        return raw
+    return None
+
+
+def _top_level_images(record):
+    if "images" in record and record["images"] is not None:
+        raw = record["images"]
+        if not isinstance(raw, (list, tuple)):
+            fail("dataset row 'images' field must be a list")
+        return list(raw)
+    if "image" in record and record["image"] is not None:
+        return [record["image"]]
+    return []
+
+
+def _resolve_dataset_image(raw, dataset_root):
+    if isinstance(raw, dict) and "bytes" in raw and _extract_image_ref(raw) is None:
+        return raw
+    if not isinstance(raw, (str, dict)) and hasattr(raw, "convert") and hasattr(raw, "size"):
+        return raw
+    ref = _extract_image_ref(raw)
+    if ref is None or not isinstance(ref, str) or not ref.strip():
+        fail("dataset image reference must be a non-empty path string or mapping")
+    if ref.startswith(("http://", "https://", "data:")):
+        return ref
+    if dataset_root is None:
+        fail("cannot resolve local image path without a dataset root: " + repr(ref))
+    root_res = dataset_root.resolve()
+    if dataset_root.is_symlink():
+        fail("dataset root cannot be a symlink")
+    raw_path = Path(ref)
+    if raw_path.is_absolute():
+        fail("local image path must be relative to the dataset directory: " + repr(ref))
+    if ".." in raw_path.parts:
+        fail("image path traverses outside dataset directory: " + repr(ref))
+    cur = dataset_root
+    for component in raw_path.parts:
+        if component in ("", "."):
+            continue
+        if component == "..":
+            fail("image path traverses outside dataset directory: " + repr(ref))
+        cur = cur / component
+        if cur.is_symlink():
+            fail("image path traverses a symlink inside dataset directory: " + repr(ref))
+    resolved = cur.resolve()
+    if not resolved.is_relative_to(root_res) or resolved == root_res:
+        fail("image path resolves outside dataset directory: " + repr(ref))
+    if not resolved.is_file():
+        fail("referenced local image file does not exist: " + repr(ref))
+    return str(resolved)
+
+
+def _load_pil_image(item):
+    try:
+        from PIL import Image
+    except Exception as error:
+        fail("PIL is required to measure multimodal image rows: " + str(error)[:200])
+    if isinstance(item, dict) and "bytes" in item and _extract_image_ref(item) is None:
+        with Image.open(io.BytesIO(item["bytes"])) as img:
+            return img.convert("RGB")
+    if hasattr(item, "convert") and hasattr(item, "size"):
+        return item.convert("RGB")
+    if not isinstance(item, str) or item.startswith(("http://", "https://", "data:")):
+        fail("cannot open non-local image for token measurement: " + repr(item))
+    with Image.open(item) as img:
+        return img.convert("RGB")
+
+
 def row_images(record, text_field):
     """The row's own image count, by the same shapes ``Measure.row`` reads."""
+    top_count = len(_top_level_images(record))
+    in_msg = 0
     if "messages" in record:
-        return count_images(record["messages"])
-    if "prompt" in record and "completion" in record:
-        return count_images(record["prompt"]) + count_images(record["completion"])
-    if text_field in record:
-        return count_images(record[text_field])
-    return 0
+        in_msg = count_images(record["messages"])
+    elif "prompt" in record and "completion" in record:
+        in_msg = count_images(record["prompt"]) + count_images(record["completion"])
+    elif text_field in record:
+        in_msg = count_images(record[text_field])
+    return max(in_msg, top_count)
 
 
-def carries_image(messages):
+def carries_image(messages, row_top_images=None):
+    if row_top_images:
+        return True
     for message in messages:
         if not isinstance(message, dict):
             continue
@@ -738,7 +823,7 @@ def carries_image(messages):
 class Measure:
     """The token count the trainer will see, by the row's own shape."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, assistant_only_loss=False):
         try:
             from transformers import AutoProcessor, AutoTokenizer
         except Exception as error:
@@ -753,6 +838,8 @@ class Measure:
             fail("the tokenizer at " + str(path) + " would not load, so no sample can be "
                  "measured: " + type(error).__name__ + ": " + str(error)[:200])
         self.path = path
+        self.assistant_only_loss = bool(assistant_only_loss)
+        self._training_templates = {}
         self._processor = None
         self._tokens_per_image = None
         self._tokens_per_image_from = None
@@ -858,14 +945,162 @@ class Measure:
     def text(self, value):
         return len(flat(self.tokenizer(str(value), add_special_tokens=True)["input_ids"]))
 
-    def conversation(self, messages):
-        if carries_image(messages):
+    def _training_chat_template(self, target):
+        key = id(target)
+        if key in self._training_templates:
+            return self._training_templates[key]
+        for obj in (target, getattr(target, "tokenizer", None)):
+            tpl = getattr(obj, "chat_template", None) if obj is not None else None
+            if isinstance(tpl, str) and re.search(r"\\{%-?\\s*generation\\b", tpl):
+                self._training_templates[key] = tpl
+                return tpl
+        getter = None
+        try:
+            from trl.trainer.sft_trainer import get_training_chat_template
+            getter = get_training_chat_template
+        except Exception:
+            try:
+                from trl import get_training_chat_template
+                getter = get_training_chat_template
+            except Exception:
+                getter = None
+        if getter is not None:
+            for obj in (target, getattr(target, "tokenizer", None)):
+                if obj is None:
+                    continue
+                try:
+                    tpl = getter(obj)
+                except Exception:
+                    tpl = None
+                if isinstance(tpl, str) and tpl.strip():
+                    self._training_templates[key] = tpl
+                    return tpl
+        fail("assistant_only_loss=True requires a chat_template with {% generation %} markers "
+             "or trl.trainer.sft_trainer.get_training_chat_template(), neither of which is available")
+
+    def conversation(self, messages, *, row_top_images=None, dataset_root=None):
+        if carries_image(messages, row_top_images=row_top_images):
             # The processor expands each image into its own token span; a count
             # taken without it would be short by thousands of tokens per
             # screenshot, which is the whole reason this file exists.
-            out = self.processor.apply_chat_template(
-                messages, tokenize=True, return_dict=True, add_generation_prompt=False)
-            return len(flat(out["input_ids"]))
+            hydrated = copy.deepcopy(list(messages))
+            top_list = list(row_top_images or ())
+            resolved_top = []
+            for item in top_list:
+                if dataset_root is not None and isinstance(item, (str, dict)):
+                    if isinstance(item, dict) and "bytes" in item and _extract_image_ref(item) is None:
+                        resolved_top.append(item)
+                    else:
+                        resolved_top.append(_resolve_dataset_image(item, dataset_root))
+                elif isinstance(item, str) and not item.startswith(("http://", "https://", "data:")):
+                    resolved_top.append(_resolve_dataset_image(item, dataset_root))
+                else:
+                    resolved_top.append(item)
+            top_idx = 0
+            collected_refs = []
+            for message in hydrated:
+                if not isinstance(message, dict):
+                    continue
+                content = message.get("content")
+                if not isinstance(content, list):
+                    continue
+                for part in content:
+                    if not isinstance(part, dict):
+                        continue
+                    is_img = (str(part.get("type") or "").startswith("image")
+                              or "image" in part or "image_url" in part)
+                    if not is_img:
+                        continue
+                    inline = part.get("image")
+                    if inline is None:
+                        inline = part.get("path")
+                    if inline is None and "image_url" in part:
+                        inline = part.get("image_url")
+                    if inline is not None:
+                        is_raw_bytes = isinstance(inline, dict) and "bytes" in inline and _extract_image_ref(inline) is None
+                        is_pil = not isinstance(inline, (str, dict)) and hasattr(inline, "convert") and hasattr(inline, "size")
+                        if is_raw_bytes or is_pil:
+                            collected_refs.append(inline)
+                        elif isinstance(inline, (str, dict)):
+                            ref_str = _extract_image_ref(inline)
+                            if ref_str is not None and ref_str.startswith(("http://", "https://", "data:")):
+                                collected_refs.append(ref_str)
+                            elif dataset_root is not None or (isinstance(ref_str, str) and not Path(ref_str).is_absolute()):
+                                resolved = _resolve_dataset_image(inline, dataset_root)
+                                part["image"] = resolved
+                                part.pop("path", None)
+                                part.pop("image_url", None)
+                                collected_refs.append(resolved)
+                            else:
+                                collected_refs.append(inline)
+                        else:
+                            fail("inline image value must be a path string, mapping, or image object")
+                    elif resolved_top:
+                        if top_idx >= len(resolved_top):
+                            fail("message has more image placeholders than top-level images")
+                        chosen = resolved_top[top_idx]
+                        top_idx += 1
+                        part["image"] = chosen
+                        part.pop("path", None)
+                        part.pop("image_url", None)
+                        collected_refs.append(chosen)
+            if top_idx < len(resolved_top):
+                remaining = resolved_top[top_idx:]
+                target_msg = next((m for m in hydrated if isinstance(m, dict) and m.get("role") == "user"), None)
+                if target_msg is None:
+                    target_msg = next((m for m in hydrated if isinstance(m, dict)), None)
+                if target_msg is not None:
+                    extra_parts = [{"type": "image", "image": item} for item in remaining]
+                    existing_content = target_msg.get("content")
+                    if isinstance(existing_content, list):
+                        target_msg["content"] = extra_parts + existing_content
+                    elif isinstance(existing_content, str):
+                        target_msg["content"] = extra_parts + [{"type": "text", "text": existing_content}]
+                    else:
+                        target_msg["content"] = extra_parts
+                collected_refs.extend(remaining)
+
+            kwargs = {"tokenize": True, "return_dict": True, "add_generation_prompt": False}
+            render_kwargs = {"tokenize": False, "add_generation_prompt": False}
+            if self.assistant_only_loss:
+                tpl = self._training_chat_template(self.processor)
+                kwargs["chat_template"] = tpl
+                render_kwargs["chat_template"] = tpl
+
+            try:
+                out = self.processor.apply_chat_template(hydrated, **kwargs)
+                return len(flat(out["input_ids"]))
+            except Exception as first_error:
+                pil_refs = []
+                for ref in collected_refs:
+                    if isinstance(ref, str) and not ref.startswith(("http://", "https://", "data:")):
+                        if dataset_root is not None and not Path(ref).resolve().is_relative_to(dataset_root.resolve()):
+                            _resolve_dataset_image(ref, dataset_root)
+                    pil_refs.append(_load_pil_image(ref))
+                try:
+                    rendered = self.processor.apply_chat_template(hydrated, **render_kwargs)
+                    out = self.processor(text=rendered, images=pil_refs)
+                    return len(flat(out["input_ids"]))
+                except Exception:
+                    try:
+                        pil_hydrated = copy.deepcopy(hydrated)
+                        pil_idx = 0
+                        for message in pil_hydrated:
+                            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                                continue
+                            for part in message["content"]:
+                                if isinstance(part, dict) and (str(part.get("type") or "").startswith("image")
+                                                               or "image" in part or "image_url" in part):
+                                    if pil_idx < len(pil_refs):
+                                        part["image"] = pil_refs[pil_idx]
+                                        pil_idx += 1
+                        out = self.processor.apply_chat_template(pil_hydrated, **kwargs)
+                        return len(flat(out["input_ids"]))
+                    except Exception as fallback_error:
+                        fail("could not measure multimodal row with processor: "
+                             + type(first_error).__name__ + ": " + str(first_error)[:120]
+                             + "; fallback failed with " + type(fallback_error).__name__
+                             + ": " + str(fallback_error)[:120])
         # ``return_dict=True`` so the shape is this program's choice and not
         # the installed version's default. transformers 4 returns a bare list
         # of ids from ``apply_chat_template``; asking for the mapping and
@@ -873,12 +1108,14 @@ class Measure:
         # later that changes the default again. The image branch above has
         # always done this; the text branch did not, which is where the counts
         # came from.
-        out = self.tokenizer.apply_chat_template(
-            messages, tokenize=True, return_dict=True, add_generation_prompt=False)
+        kwargs = {"tokenize": True, "return_dict": True, "add_generation_prompt": False}
+        if self.assistant_only_loss:
+            kwargs["chat_template"] = self._training_chat_template(self.tokenizer)
+        out = self.tokenizer.apply_chat_template(messages, **kwargs)
         return len(flat(out["input_ids"]))
 
-    def row(self, record, text_field):
-        tokens = self._row(record, text_field)
+    def row(self, record, text_field, dataset_root=None):
+        tokens = self._row(record, text_field, dataset_root=dataset_root)
         chars = row_chars(record, text_field)
         images = row_images(record, text_field)
         text_floor = max(1 if chars else 0, -(-chars // self.chars_per_token))
@@ -907,17 +1144,55 @@ class Measure:
                  "sample has actually been measured")
         return tokens
 
-    def _row(self, record, text_field):
+    def _row(self, record, text_field, dataset_root=None):
+        top_images = _top_level_images(record)
         if "messages" in record:
-            return self.conversation(record["messages"])
+            return self.conversation(
+                record["messages"],
+                row_top_images=top_images or None,
+                dataset_root=dataset_root,
+            )
         if "prompt" in record and "completion" in record:
             prompt, completion = record["prompt"], record["completion"]
             if isinstance(prompt, list) or isinstance(completion, list):
-                turns = list(prompt if isinstance(prompt, list) else [prompt])
-                turns += list(completion if isinstance(completion, list) else [completion])
-                return self.conversation(turns)
+                turns = list(
+                    prompt if isinstance(prompt, list)
+                    else [{"role": "user", "content": prompt}] if top_images
+                    else [prompt]
+                )
+                turns += list(
+                    completion if isinstance(completion, list)
+                    else [{"role": "assistant", "content": completion}] if top_images
+                    else [completion]
+                )
+                return self.conversation(
+                    turns,
+                    row_top_images=top_images or None,
+                    dataset_root=dataset_root,
+                )
+            if top_images:
+                turns = [
+                    {"role": "user", "content": [*({"type": "image"} for _ in top_images),
+                                                 {"type": "text", "text": str(prompt)}]},
+                    {"role": "assistant", "content": [{"type": "text", "text": str(completion)}]},
+                ]
+                return self.conversation(
+                    turns,
+                    row_top_images=top_images,
+                    dataset_root=dataset_root,
+                )
             return self.text(prompt) + self.text(completion)
         if text_field in record:
+            if top_images:
+                turns = [
+                    {"role": "user", "content": [*({"type": "image"} for _ in top_images),
+                                                 {"type": "text", "text": str(record[text_field])}]}
+                ]
+                return self.conversation(
+                    turns,
+                    row_top_images=top_images,
+                    dataset_root=dataset_root,
+                )
             return self.text(record[text_field])
         fail("a dataset row satisfies none of the shapes the trainer accepts")
 
@@ -946,14 +1221,14 @@ def main():
     if not files:
         fail("the dataset directory holds no " + " or ".join(SUFFIXES) + " file")
 
-    measure = Measure(tokenizer_path)
+    measure = Measure(tokenizer_path, assistant_only_loss=bool(spec.get("assistant_only_loss")))
     per_file, dropped, longest, total = {}, [], 0, 0
     for path in files:
         keeping = []
         for index, record in enumerate(records(path)):
             if not isinstance(record, dict):
                 fail("a dataset row is not a JSON object")
-            length = measure.row(record, text_field)
+            length = measure.row(record, text_field, dataset_root=dataset)
             longest = max(longest, length)
             total += 1
             if length > max_length:

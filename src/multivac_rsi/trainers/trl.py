@@ -100,19 +100,10 @@ _MANAGED = ('model_name_or_path', 'dataset_name', 'output_dir', 'push_to_hub')
 #: is dropped and counted. A field that moves the length without moving the
 #: measurement turns "dropped: 0" into a sentence about a different dataset.
 #:
-#: * ``chat_template_path`` / ``assistant_only_loss``: both make TRL tokenize
-#:   with a template other than the tokenizer's own. ``assistant_only_loss``
-#:   looks harmless -- it selects which tokens carry loss -- but TRL swaps in
-#:   ``get_training_chat_template()`` when the template has no generation
-#:   markers, and Qwen3's training variant is not the same text: it drops the
-#:   "only the last query's thinking" condition and **always includes the
-#:   thinking block**. Measured on a four-message conversation whose earlier
-#:   turn carries 4000 characters of thinking: 4195 characters rendered by
-#:   ``qwen3.jinja`` against 8214 by ``qwen3_training.jinja``, +4019, one
-#:   ``</think>`` against two. A multi-turn sample with four 8k thinking turns
-#:   would measure roughly 32k tokens short, pass as fitting, and be truncated
-#:   from the end -- which removes the answer being learned, while the receipt
-#:   says nothing was dropped. Both weights configurations target Qwen3.
+#: * ``chat_template_path``: makes TRL tokenize with a template file the
+#:   filter did not measure with. (``assistant_only_loss`` IS supported: the
+#:   filter measures with a ``{% generation %}`` template or TRL's
+#:   ``get_training_chat_template()`` when enabled.)
 #: * ``packing``: ``max_length`` becomes the packed chunk length, so the number
 #:   the filter compares against stops being one sample's bound.
 #: * ``skip_prepare_dataset``: the rows reach the trainer already tokenized, so
@@ -125,16 +116,7 @@ _MANAGED = ('model_name_or_path', 'dataset_name', 'output_dir', 'push_to_hub')
 #:   The measurement fix (count +1 on the text and prompt+completion paths) is
 #:   the real answer; refusing a *custom* EOS keeps a second variable out of it
 #:   meanwhile.
-#:
-#: None of these is reachable today: all five are zero hits across ``src/`` and
-#: every committed configuration, and ``TrainingRecipePolicy.apply`` refuses a
-#: pointer outside ``mutable_fields``, whose widest committed scope is
-#: ``/max_length``. This closes a gap in the refusal list, whose only reachable
-#: path is the next hand-written configuration. Whoever wants one of them adds
-#: the matching support to the filter's ``Measure`` -- for
-#: ``assistant_only_loss`` that means measuring with TRL's own
-#: ``get_training_chat_template`` result.
-_REFUSED = ('datasets', 'chat_template_path', 'assistant_only_loss', 'packing',
+_REFUSED = ('datasets', 'chat_template_path', 'packing',
             'skip_prepare_dataset', 'eos_token')
 
 #: One clause each, so a refusal says which field and why rather than naming a
@@ -145,9 +127,6 @@ _REFUSED_WHY = {
                 'rather than failing, so the verified input would go unread',
     'chat_template_path': 'the samples would be tokenized with a template the filter did not '
                           'measure with',
-    'assistant_only_loss': 'TRL switches to get_training_chat_template(), and a model whose '
-                           'training template differs -- Qwen3 always includes the thinking block '
-                           'there -- renders longer than the filter measured',
     'packing': 'max_length becomes the packed chunk length, so it stops being one sample\'s bound',
     'skip_prepare_dataset': 'the rows reach the trainer already tokenized, so what was measured and '
                             'what is trained on are no longer the same thing',
@@ -260,6 +239,66 @@ def _data_files(root: Path) -> list[Path]:
                   if path.is_file() and path.suffix in _DATA_SUFFIXES)
 
 
+def _validate_local_image_entry(raw: object, root: Path, root_res: Path, *, where: str) -> None:
+    if isinstance(raw, Mapping):
+        ref = None
+        for key in ('path', 'image', 'url'):
+            val = raw.get(key)
+            if isinstance(val, str):
+                ref = val
+                break
+        if ref is None:
+            if 'bytes' in raw:
+                return
+            raise TrainingInputError(where + ' mapping must carry a path, image, or url string')
+    elif isinstance(raw, str):
+        ref = raw
+    else:
+        raise TrainingInputError(where + ' must be an image path string or mapping')
+    if not ref.strip():
+        raise TrainingInputError(where + ' cannot be empty')
+    if ref.startswith(('http://', 'https://', 'data:')):
+        return
+    raw_path = Path(ref)
+    if raw_path.is_absolute():
+        raise TrainingInputError(where + ' must be a relative path inside the dataset directory, not ' + repr(ref))
+    if '..' in raw_path.parts:
+        raise TrainingInputError(where + ' escapes the dataset directory: ' + repr(ref))
+    if root.is_symlink():
+        raise TrainingInputError('dataset root cannot be a symlink')
+    cur = root
+    for component in raw_path.parts:
+        if component in ('', '.'):
+            continue
+        if component == '..':
+            raise TrainingInputError(where + ' escapes the dataset directory: ' + repr(ref))
+        cur = cur / component
+        if cur.is_symlink():
+            raise TrainingInputError(where + ' traverses a symlink inside the dataset directory: ' + repr(ref))
+    resolved = cur.resolve()
+    if not resolved.is_relative_to(root_res) or resolved == root_res:
+        raise TrainingInputError(where + ' resolves outside the dataset directory: ' + repr(ref))
+    if not resolved.is_file():
+        raise TrainingInputError(where + ' references a missing file: ' + repr(ref))
+
+
+def _check_inline_image_parts(value: object, root: Path, root_res: Path) -> None:
+    if isinstance(value, Mapping):
+        is_img = (str(value.get('type') or '').startswith('image')
+                  or 'image' in value or 'image_url' in value)
+        if is_img:
+            for key in ('image', 'path', 'image_url'):
+                if value.get(key) is not None:
+                    _validate_local_image_entry(value[key], root, root_res, where='inline image')
+        for child in value.values():
+            if isinstance(child, (list, tuple, Mapping)):
+                _check_inline_image_parts(child, root, root_res)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, (list, tuple, Mapping)):
+                _check_inline_image_parts(item, root, root_res)
+
+
 def _check_local_dataset(root: Path, text_field: str) -> None:
     """Refuse a dataset SFTTrainer cannot read before a unit is leased."""
     files = _data_files(root)
@@ -275,16 +314,28 @@ def _check_local_dataset(root: Path, text_field: str) -> None:
                                  + ' must be JSON or JSON Lines, one JSON object per record') from None
     if not isinstance(record, Mapping):
         raise TrainingInputError('the dataset file must hold at least one JSON object record')
-    if 'messages' in record:
-        return
-    if 'prompt' in record and any(column in record for column in _COMPLETION):
-        return
-    if text_field in record:
-        return
-    raise TrainingInputError(
-        'dataset records satisfy none of the shapes TRL recognizes: a messages field; '
-        'or prompt with ' + ', '.join(_COMPLETION) + '; or the language-modelling column '
-        + repr(text_field) + ' that dataset_text_field names')
+    has_shape = (
+        'messages' in record
+        or ('prompt' in record and any(column in record for column in _COMPLETION))
+        or text_field in record
+    )
+    if not has_shape:
+        raise TrainingInputError(
+            'dataset records satisfy none of the shapes TRL recognizes: a messages field; '
+            'or prompt with ' + ', '.join(_COMPLETION) + '; or the language-modelling column '
+            + repr(text_field) + ' that dataset_text_field names')
+    root_res = root.resolve()
+    if 'images' in record and record['images'] is not None:
+        images = record['images']
+        if not isinstance(images, list):
+            raise TrainingInputError('dataset record images field must be a list of image paths or mappings')
+        for item in images:
+            _validate_local_image_entry(item, root, root_res, where='images entry')
+    if 'image' in record and record['image'] is not None:
+        _validate_local_image_entry(record['image'], root, root_res, where='image entry')
+    for field_name in ('messages', 'prompt', 'completion', text_field):
+        if field_name in record:
+            _check_inline_image_parts(record[field_name], root, root_res)
 
 
 @dataclass(frozen=True)
@@ -371,12 +422,22 @@ class TrlSftAdapter:
                                      'refuses a path to a single data file and reads a directory',
                     'records':'one of: a messages field; or prompt with completion; or the column '
                               'dataset_text_field names, which defaults to text',
+                    'multimodal':'vision-language rows may carry top-level images (list of relative '
+                                 'paths or image mappings) or image (single relative path/mapping) '
+                                 'paired with {"type": "image"} placeholders in messages or '
+                                 'prompt/completion, or inline {"type": "image", "image": "<rel_path>"} '
+                                 'parts; sibling image directories such as images/ are carried into '
+                                 'the filtered dataset and measured via the vision processor against '
+                                 'max_length',
                     'split':'a directory of data files loads as one train split, so '
                             'dataset_train_split must stay train',
                     'documentation':'https://huggingface.co/docs/trl/en/dataset_formats'},
                 'managed_recipe_fields':list(_MANAGED),
                 'refused_recipe_fields':list(_REFUSED),
                 'recipe':{'peft':'use_peft selects a LoRA run; get_peft_config reads it',
+                    'assistant_only_loss':'boolean; when true, length filtering measures with a '
+                                          '{% generation %} training chat template via the tokenizer '
+                                          'or trl.trainer.sft_trainer.get_training_chat_template',
                     'evaluation':'eval_strategy other than no needs a test split this one file cannot carry'},
                 'environment':dict(_OFFLINE),
                 'triton_cache':self.triton_cache_manager,
@@ -439,9 +500,14 @@ class TrlSftAdapter:
                 'max_dropped_fraction, so it has not said what a sample that does not fit '
                 'means: 0.0 refuses the job, a positive fraction drops that share of the '
                 'samples, counts them in the receipt and trains on the rest')
-        return {'dataset_input':'data','tokenizer_input':'model','max_length':value,
+        if 'assistant_only_loss' in recipe and type(recipe['assistant_only_loss']) is not bool:
+            raise TrainingInputError('assistant_only_loss must be a boolean')
+        spec = {'dataset_input':'data','tokenizer_input':'model','max_length':value,
                 'text_field':self._text_field(recipe),
                 'max_dropped_fraction':self.max_dropped_fraction}
+        if recipe.get('assistant_only_loss') is True:
+            spec['assistant_only_loss'] = True
+        return spec
 
     def prepare(self,*,model: ArtifactRef,data: ArtifactRef,recipe: Mapping[str,object],artifacts):
         if not isinstance(model,ArtifactRef) or not model.is_dir:

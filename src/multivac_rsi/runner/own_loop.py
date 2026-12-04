@@ -167,6 +167,42 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+MAX_TOKENS_FINISH_REASONS = frozenset({"max-tokens", "max_tokens", "length"})
+MAX_TOKENS_NUDGE_MIN_REMAINING_S = 60.0
+MAX_TOKENS_NUDGE_PROMPT = (
+    "Previous response hit max_tokens before emitting a final answer; "
+    "emit your concise final answer directly without extended reasoning."
+)
+
+
+def _is_empty_max_tokens_turn(result: Any) -> tuple[bool, str | None]:
+    """Engine-agnostic check over generic assistant Message.meta."""
+    messages = getattr(result, "messages", ()) or ()
+    for msg in messages:
+        meta = getattr(msg, "meta", None)
+        if isinstance(meta, Mapping) and (
+            meta.get("stop") is True or _text(meta.get("next_prompt")) is not None
+        ):
+            return False, None
+    assistant_meta = None
+    for msg in reversed(list(messages)):
+        if getattr(msg, "role", None) == "assistant":
+            meta = getattr(msg, "meta", None)
+            if isinstance(meta, Mapping):
+                assistant_meta = meta
+            break
+    if assistant_meta is None:
+        return False, None
+    finish = str(assistant_meta.get("finish_reason") or "").strip().lower()
+    if (
+        finish in MAX_TOKENS_FINISH_REASONS
+        and assistant_meta.get("empty_final_response") is True
+        and not bool(assistant_meta.get("max_tokens_nudges_exhausted"))
+    ):
+        return True, finish
+    return False, None
+
+
 @dataclass(frozen=True)
 class AgentContinuation:
     state: str
@@ -383,6 +419,7 @@ def run_owned_session(
     wall_clock: Callable[[], float] | None = None,
     provider_refusal_retries: int = 0,
     continuation_retries: int = 0,
+    max_tokens_nudges: int = 2,
     score_stop_retries: int | None = None,
     driver_retries: int = 0,
     driver_backoff_s: float = 5,
@@ -430,6 +467,8 @@ def run_owned_session(
     that knows a turn has ended; what it must not do is fail a turn, so the
     caller swallows its own errors and this loop does not guard it.
     """
+    if type(max_tokens_nudges) is not int or max_tokens_nudges < 0:
+        raise ValueError("max_tokens_nudges must be a non-negative integer")
     if not isinstance(stop, IterationStop):
         raise TypeError('Agent session requires an explicit IterationStop')
     if type(provider_refusal_retries) is not int or provider_refusal_retries < 0:
@@ -489,6 +528,13 @@ def run_owned_session(
         if stop.wall_s is not None and deadline_at is None and time.monotonic()-started>=float(stop.wall_s):
             return 'wall_time'
         return None
+    def min_remaining_s(finish_at):
+        caps = [at - clock() for at, _ in deadlines]
+        if finish_at is not None:
+            caps.append(float(finish_at) - clock())
+        if stop.wall_s is not None and deadline_at is None:
+            caps.append(float(stop.wall_s) - (clock() - started))
+        return min(caps) if caps else None
     current = prompt
     turn = 0
     safety_cap = max_turns
@@ -497,6 +543,7 @@ def run_owned_session(
     max_total_refusals = provider_refusal_retries * 4 if provider_refusal_retries > 0 else 0
     continuations_retried = 0
     driver_retried = 0
+    max_tokens_nudged = 0
     early_stops = 0
     finish_notices = 0
     #: The grace an operator's finish request gives the Agent, once a progress
@@ -687,6 +734,18 @@ def run_owned_session(
                     "with {\"prompt\": \"<your next step>\"}."
                 )
             continue
+        empty_max_tokens, max_tokens_finish = _is_empty_max_tokens_turn(result)
+        if (
+            empty_max_tokens
+            and max_tokens_nudged < max_tokens_nudges
+            and not (Path(workdir) / ".rsi" / "agent_next.json").is_file()
+        ):
+            left = min_remaining_s(finish_at)
+            if left is None or left >= MAX_TOKENS_NUDGE_MIN_REMAINING_S:
+                max_tokens_nudged += 1
+                _record_retry(workdir, "max_tokens_nudge", session_id, turn, max_tokens_nudged, max_tokens_finish)
+                current = MAX_TOKENS_NUDGE_PROMPT
+                continue
         decision = continuation_from_turn(result, workdir)
         if decision.state in {"missing", "invalid"}:
             if continuations_retried < continuation_retries:

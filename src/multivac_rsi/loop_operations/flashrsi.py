@@ -56,17 +56,20 @@ from typing import Any, Mapping
 
 from multivac_rsi.loop_operations.part_edit import (
     PartEditRefused,
+    TEXT_WINDOW,
     already_staged,
     declaration_of,
     digest,
+    full_target_text,
     mutable_part,
     part_path,
-    read_target,
     remember_staged,
     ask_for_text,
     last_reply,
     require_text,
     stage_candidate,
+    state_lock,
+    strip_markdown_code_fence,
     target_inside,
 )
 
@@ -78,6 +81,9 @@ DEFAULT_POPULATION = 8
 
 #: The two directions an objective can have. There is no third and no default.
 OBJECTIVES = ("minimize", "maximize")
+
+#: Where ``evolve`` remembers the best measured candidate across laps.
+ELITE_STATE = "flashrsi_elite"
 
 EvolveRefused = PartEditRefused
 
@@ -160,15 +166,42 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                 "probes": {"performed": False},
                 "candidate": None}
 
-    current, truncated = read_target(call, source, target)
+    round_num = int(call.get("round") or 0)
+    prefix = "%s-r%d" % (VARIANT_PREFIX, round_num) if round_num >= 1 else VARIANT_PREFIX
+    state = call.get("state")
+    elite = None
+    if isinstance(state, dict):
+        with state_lock():
+            raw_elite = state.get(ELITE_STATE)
+            if isinstance(raw_elite, Mapping):
+                elite = dict(raw_elite)
+    if (
+        elite is not None
+        and elite.get("metric") == metric
+        and elite.get("objective") == objective
+        and isinstance(elite.get("text"), str)
+        and elite["text"].strip()
+    ):
+        full_current = elite["text"]
+        parent_origin = "elite"
+        prior_elite_score = elite.get("score")
+        prior_elite_round = elite.get("round")
+    else:
+        full_current = full_target_text(call, source, target)
+        parent_origin = "part"
+        prior_elite_score = None
+        prior_elite_round = None
+    truncated = len(full_current) > TEXT_WINDOW
+    current = full_current[:TEXT_WINDOW] if truncated else full_current
 
     # ---- change. One model call per variant, so each can be told to differ
     # from the last rather than all being drawn blind from the same prompt.
     variants: list[dict[str, Any]] = []
+    variant_texts: dict[str, str] = {}
     # Across laps, not only within one: the monitor refuses an identical
     # payload resubmitted and compares against every earlier submission of the
     # run, so a within-lap dedupe cannot see what it refuses.
-    seen = {digest(current), *already_staged(call)}
+    seen = {digest(full_current), *already_staged(call)}
     blank = 0
     calls = 0
     for index in range(size):
@@ -184,16 +217,18 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
             call["model"], prompt, max_tokens=8000,
             what="variant %d of %s" % (index, target or part.name))
         calls += asked
+        text = strip_markdown_code_fence(text, target=target or source.name)
         if not (text or "").strip():
             # One empty reply costs one variant, not the other five. The lap
             # still refuses below if every reply came back empty, so an
             # exhausted allowance is never mistaken for a population.
             blank += 1
             continue
-        name = "%s-%02d" % (VARIANT_PREFIX, index)
-        stage_candidate(call, source, target, text, name)
+        name = "%s-%02d" % (prefix, index)
+        staged_path = stage_candidate(call, source, target, text, name)
         mark = digest(text)
-        variants.append({"index": index, "path": name, "digest": mark,
+        variant_texts[staged_path] = text
+        variants.append({"index": index, "path": staged_path, "digest": mark,
                          "repeat": mark in seen, "head": text[:400],
                          "bytes": len(text.encode("utf-8"))})
         seen.add(mark)
@@ -204,10 +239,10 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
         require_text("", "any variant of " + (target or part.name),
                      reply=last_reply(call["model"]))
 
-    # ---- observe. The part as it stands, staged the same way the variants
-    # are, so the comparison is between like and like.
-    baseline = stage_candidate(call, source, target, current,
-                               VARIANT_PREFIX + "-baseline")
+    # ---- observe. The part as it stands (or current elite), staged whole the
+    # same way the variants are, so the comparison is between like and like.
+    baseline = stage_candidate(call, source, target, full_current,
+                               prefix + "-baseline")
 
     # ---- experiment. One unbilled call over the baseline and the whole
     # population, which is what makes this one unit of work and not N.
@@ -223,6 +258,39 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
               for row in variants]
     baseline_score = _score_of(by_path.get(baseline, {}), metric)
     ranked = [row for row in scored if row["score"] is not None]
+    ranked.sort(key=lambda row: row["score"], reverse=(objective == "maximize"))
+
+    def _beats(a: float, b: float) -> bool:
+        return a < b if objective == "minimize" else a > b
+
+    active_elite_score = prior_elite_score
+    active_elite_round = prior_elite_round
+    if isinstance(state, dict):
+        winner: dict[str, Any] | None = None
+        if ranked:
+            top = ranked[0]
+            winner = {"text": variant_texts[top["path"]], "digest": top["digest"],
+                      "score": float(top["score"]), "path": top["path"]}
+        if baseline_score is not None and (
+            winner is None or _beats(float(baseline_score), float(winner["score"]))
+        ):
+            winner = {"text": full_current, "digest": digest(full_current),
+                      "score": float(baseline_score), "path": baseline}
+        if winner is not None and (
+            prior_elite_score is None or _beats(winner["score"], float(prior_elite_score))
+        ):
+            with state_lock():
+                state[ELITE_STATE] = {
+                    "text": winner["text"],
+                    "digest": winner["digest"],
+                    "score": winner["score"],
+                    "metric": metric,
+                    "objective": objective,
+                    "round": round_num,
+                    "path": winner["path"],
+                }
+            active_elite_score = winner["score"]
+            active_elite_round = round_num
 
     population = {"performed": True, "part": part.name, "part_role": wanted,
                   "file": target, "size": len(variants), "level": level,
@@ -230,7 +298,10 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                   "model_calls": calls,
                   "repeats": sum(1 for row in variants if row["repeat"]),
                   "saw_truncated_text": truncated,
-                  "baseline_score": baseline_score}
+                  "baseline_score": baseline_score,
+                  "parent_origin": parent_origin,
+                  "elite_score": active_elite_score,
+                  "elite_round": active_elite_round}
     if not ranked:
         return {"population": population,
                 "probes": {"performed": True, "level": level, "metric": metric,
@@ -244,7 +315,6 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
                 # reaches (every row unmeasured).
                 "candidate": None, "selection": None}
 
-    ranked.sort(key=lambda row: row["score"], reverse=(objective == "maximize"))
     fresh = [row for row in ranked if not row["repeat"]]
     # A repeat cannot be submitted, so it cannot be the selection however well
     # it scored; the best new one is, and if every variant repeats there is
@@ -281,10 +351,13 @@ def evolve(call: Mapping[str, Any]) -> dict[str, Any]:
             "selection": {"path": best["path"], "score": best["score"],
                           "metric": metric, "objective": objective,
                           "baseline_score": baseline_score,
+                          "parent_origin": parent_origin,
+                          "elite_score": active_elite_score,
+                          "elite_round": active_elite_round,
                           # Stated, not acted on: whether this is an
                           # improvement is the framework's gate to decide.
                           "beats_baseline": beats}}
 
 
-__all__ = ["DEFAULT_POPULATION", "EvolveRefused", "OBJECTIVES", "VARIANT_PREFIX",
+__all__ = ["DEFAULT_POPULATION", "ELITE_STATE", "EvolveRefused", "OBJECTIVES", "VARIANT_PREFIX",
            "evolve"]

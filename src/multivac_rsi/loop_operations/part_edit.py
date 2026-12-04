@@ -57,6 +57,91 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_CODE_FENCE_SUFFIXES = frozenset({
+    ".py", ".sh", ".bash", ".js", ".ts", ".mjs", ".cjs",
+    ".json", ".yaml", ".yml", ".toml",
+    ".c", ".cc", ".cpp", ".h", ".hpp", ".rs", ".go", ".java", ".rb", ".sql", ".r",
+})
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*```[^\n`]*\r?\n?$")
+_FENCE_CLOSE_RE = re.compile(r"^[ \t]*```[ \t]*\r?\n?$")
+_PY_FENCED_BLOCK_RE = re.compile(
+    r"^[ \t]*```(?:python|py)?[ \t]*\r?\n([\s\S]*?\r?\n)[ \t]*```[ \t]*(?:\r?\n|$)",
+    re.MULTILINE,
+)
+
+
+def strip_markdown_code_fence(text: str, *, target: str = "") -> str:
+    """Unwrap surrounding markdown code fences for code-file targets only.
+
+    Non-code targets (such as ``.md`` or ``.txt``) are returned unchanged so
+    documentation and prompt files with fenced examples are never modified.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return text
+    suffix = Path(target.strip()).suffix.lower() if target and target.strip() else ""
+    if suffix not in _CODE_FENCE_SUFFIXES:
+        return text
+
+    lines = text.splitlines(keepends=True)
+    start = 0
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    end = len(lines) - 1
+    while end > start and not lines[end].strip():
+        end -= 1
+
+    if end > start and _FENCE_OPEN_RE.match(lines[start]) and _FENCE_CLOSE_RE.match(lines[end]):
+        inner_lines = lines[start + 1 : end]
+        inner = "".join(inner_lines)
+        if suffix == ".py":
+            try:
+                compile(inner, target or "<candidate>", "exec")
+                return inner
+            except SyntaxError:
+                pass
+        has_intermediate_split = False
+        for idx, ln in enumerate(inner_lines):
+            if _FENCE_CLOSE_RE.match(ln):
+                if any(later.strip() and not _FENCE_CLOSE_RE.match(later) for later in inner_lines[idx + 1 :]):
+                    has_intermediate_split = True
+                    break
+        if not has_intermediate_split:
+            return inner
+
+    if suffix == ".py":
+        try:
+            compile(text, target or "<candidate>", "exec")
+            return text
+        except SyntaxError:
+            pass
+        valid_blocks: list[str] = []
+        for match in _PY_FENCED_BLOCK_RE.finditer(text):
+            body = match.group(1)
+            try:
+                compile(body, target or "<candidate>", "exec")
+                valid_blocks.append(body)
+            except SyntaxError:
+                continue
+        if len(valid_blocks) == 1:
+            return valid_blocks[0]
+        first_open = None
+        last_close = None
+        for idx in range(start, end + 1):
+            if first_open is None and re.match(r"^[ \t]*```(?:python|py)?[ \t]*\r?\n?$", lines[idx]):
+                first_open = idx
+            if _FENCE_CLOSE_RE.match(lines[idx]):
+                last_close = idx
+        if first_open is not None and last_close is not None and last_close > first_open:
+            candidate = "".join(lines[first_open + 1 : last_close])
+            try:
+                compile(candidate, target or "<candidate>", "exec")
+                return candidate
+            except SyntaxError:
+                pass
+
+    return text
+
+
 #: Where an operation remembers what it has already staged, inside the run's
 #: own ``state`` handle. Laps share it, which is the point: the monitor's
 #: anti-cheat rule compares a submission against **every earlier submission of
@@ -638,4 +723,5 @@ __all__ = ["PartEditRefused", "STAGED_DIGESTS", "TEXT_WINDOW", "already_staged",
            "commit_staged_version", "declaration_of", "digest", "full_target_text",
            "last_reply", "mutable_part", "part_path", "read_target", "remember_staged",
            "require_text", "stage_candidate", "stage_candidate_files", "state_lock",
+           "strip_markdown_code_fence",
            "target_inside", "tree_digest", "validate_candidate_edits", "validate_relative_part_path"]
