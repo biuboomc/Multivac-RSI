@@ -53,6 +53,7 @@ from __future__ import annotations
 import os
 import copy
 import json
+import math
 import re
 import shlex
 import threading
@@ -349,6 +350,23 @@ class _Job:
     # namespace where the job does not exist.
     namespace: str = ""
     placeholder_s: int = 0  # how long this job's finite placeholder keeps it alive
+    last_status_monotonic: float = 0.0
+
+
+@dataclass
+class _InflightRefresh:
+    done: threading.Event = field(default_factory=threading.Event)
+    state: BackendState | None = None
+    error: BaseException | None = None
+
+
+def _validated_positive_seconds(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite positive number, got {value!r}")
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return numeric
 
 
 #: Raw job/replica states after which the workload holds no cluster resources.
@@ -398,6 +416,7 @@ class RjobRlaunchBackend:
         identity_file: str | Path | None = None,
         job_prefix: str = "rsi",
         poll_interval_s: float = 2.0,
+        poll_max_interval_s: float = 30.0,
         ready_timeout_s: float = 300.0,
         keep_job_on_destroy: bool = False,
         delete_job_on_destroy: bool = False,
@@ -581,7 +600,11 @@ class RjobRlaunchBackend:
         ident = Path(identity_file).expanduser() if identity_file else _default_identity()
         self._identity_file = ident
         self._job_prefix = job_prefix
-        self._poll_interval_s = max(0.5, float(poll_interval_s))
+        self._poll_interval_s = max(0.5, _validated_positive_seconds("poll_interval_s", poll_interval_s))
+        self._poll_max_interval_s = max(
+            self._poll_interval_s,
+            _validated_positive_seconds("poll_max_interval_s", poll_max_interval_s),
+        )
         self._ready_timeout_s = max(30.0, float(ready_timeout_s))
         if keep_job_on_destroy and delete_job_on_destroy:
             raise ValueError(
@@ -638,6 +661,7 @@ class RjobRlaunchBackend:
         self._remount_roles = frozenset({Role.DEPLOY, Role.TRAIN, Role.INFER})
         self._workspace_restore_binding = None
         self._jobs: dict[str, _Job] = {}
+        self._inflight_refresh: dict[str, _InflightRefresh] = {}
         self._lock = threading.RLock()
 
     # ------------------------------------------------------------------ caps
@@ -686,6 +710,8 @@ class RjobRlaunchBackend:
                 for root in self._process_boundary_policy['writable_roots']),
             offline_loopback=self._offline_loopback,
             bounded_placeholder=True,
+            status_poll_min_s=self._poll_interval_s,
+            status_poll_max_s=self._poll_max_interval_s,
             notes=(
                 "real PJLab rjob; zero mounts; SSH keys adapter-held; "
                 "gpu metrics not sampled; finite placeholder sleep"
@@ -1029,6 +1055,34 @@ class RjobRlaunchBackend:
         )
 
     def _refresh(self, job: _Job) -> BackendState:
+        with self._lock:
+            inflight = self._inflight_refresh.get(job.job_name)
+            if inflight is None:
+                inflight = _InflightRefresh()
+                self._inflight_refresh[job.job_name] = inflight
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            inflight.done.wait()
+            if inflight.error is not None:
+                raise inflight.error
+            assert inflight.state is not None
+            return inflight.state
+        try:
+            st = self._do_refresh(job)
+            inflight.state = st
+            return st
+        except BaseException as exc:
+            inflight.error = exc
+            raise
+        finally:
+            with self._lock:
+                if self._inflight_refresh.get(job.job_name) is inflight:
+                    self._inflight_refresh.pop(job.job_name, None)
+            inflight.done.set()
+
+    def _do_refresh(self, job: _Job) -> BackendState:
         out, err = self._run_rjob(["get", job.job_name], timeout_s=60, namespace=job.namespace)
         text = (out or "") + "\n" + (err or "")
         job_state, replica, replica_state, node = self._parse_get_placed(text)
@@ -1045,6 +1099,7 @@ class RjobRlaunchBackend:
             if st == BackendState.RUNNING and replica:
                 job.ran = True
             job.state = st
+            job.last_status_monotonic = time.monotonic()
             self._log(job, f"[rjob get] job={job_state} replica={replica}:{replica_state}")
         return st
 
@@ -1099,8 +1154,32 @@ class RjobRlaunchBackend:
                 raise BackendError(
                     f"rjob {job.job_name} left queue into {st.value} before READY"
                 )
-            time.sleep(self._poll_interval_s)
+            sleep_s = self._wait_running_delay_s(job, st, now=time.monotonic(), deadline=deadline)
+            if sleep_s > 0.0:
+                time.sleep(sleep_s)
         raise BackendError(f"rjob {job.job_name} not Running within {limit}s")
+
+    def _wait_running_delay_s(self, job: _Job, st: BackendState, *, now: float, deadline: float) -> float:
+        remaining = max(0.0, deadline - now)
+        if remaining <= 0.0:
+            return 0.0
+        min_s = self._poll_interval_s
+        max_s = self._poll_max_interval_s
+        if st == BackendState.STARTING:
+            base = min(max(min_s, 2.0), max_s)
+        elif st == BackendState.RUNNING:
+            base = min_s
+        else:
+            elapsed = max(0.0, now - job.created)
+            if elapsed < 30.0:
+                base = min_s
+            elif elapsed < 180.0:
+                base = min(max(min_s, 5.0), max_s)
+            elif elapsed < 600.0:
+                base = min(max(min_s, 15.0), max_s)
+            else:
+                base = max_s
+        return min(base, remaining)
 
     def _check_credential_boundary(self, job: _Job) -> None:
         if self._automount_service_account_token:

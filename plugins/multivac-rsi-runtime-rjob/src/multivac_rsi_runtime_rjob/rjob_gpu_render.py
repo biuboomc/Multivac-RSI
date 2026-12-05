@@ -262,6 +262,24 @@ class RjobGpuRenderBackend(RjobRlaunchBackend):
             return
         deadline = time.monotonic() + max(60.0, float(job.placeholder_s or 0) + 600.0)
         while not stop.is_set() and time.monotonic() < deadline:
+            with self._lock:
+                tracked = self._jobs.get(key)
+            if tracked is not None and hasattr(tracked, "lock"):
+                with tracked.lock:
+                    if tracked.destroyed:
+                        break
+                    ran = tracked.ran
+                    cached_state = tracked.state
+                    last_poll = tracked.last_status_monotonic
+                if cached_state in (BackendState.EXITED, BackendState.GONE, BackendState.PREEMPTED):
+                    break
+                if not ran:
+                    fresh_window = max(self._power_sample_s, self._poll_max_interval_s)
+                    if last_poll > 0.0 and (time.monotonic() - last_poll) < fresh_window:
+                        stop.wait(min(self._power_sample_s, 15.0))
+                        continue
+            elif hasattr(job, "lock"):
+                break
             try:
                 state = self.status(h)
             except Exception:  # noqa: BLE001 -- the scheduler did not answer; try again next period

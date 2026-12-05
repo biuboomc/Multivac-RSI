@@ -26,6 +26,7 @@ import json
 import hashlib
 import re
 import math
+import random
 import uuid
 import weakref
 from contextlib import contextmanager
@@ -375,10 +376,13 @@ class _Live:
     #: than the lock -- which is what it used to wait for, by accident.
     service_inflight: dict = field(default_factory=dict)
     service_draining: bool = False
+    created_monotonic: float | None = None
     service_slots: object = field(init=False, default=None, repr=False)
 
     def __post_init__(self):
         self.service_slots = threading.Condition(self.lock)
+        if self.created_monotonic is None:
+            self.created_monotonic = time.monotonic()
 
 
 _LIVE_GATEWAYS: "weakref.WeakSet[PolicyGateway]" = weakref.WeakSet()
@@ -1226,12 +1230,87 @@ class PolicyGateway:
         return live.handle
 
     # ------------------------------------------------------------------- wait
+    def _adaptive_poll_delay_s(
+        self,
+        live: _Live,
+        *,
+        now: float,
+        deadline: float,
+        observed: BackendState | None,
+        explicit_poll_s: float | None,
+    ) -> float:
+        """Compute the next wait() sleep clamped to deadlines and timeout bounds."""
+        remaining = max(0.0, deadline - now)
+        cap_s = remaining
+        with live.lock:
+            created_monotonic = live.created_monotonic if live.created_monotonic is not None else now
+            rec = live.rec
+            if rec.state == LeaseState.PROVISIONING:
+                if live.phase == BackendState.PENDING.value:
+                    bound = self.placement_timeout_s(rec.spec.role, gpu=rec.spec.gpu)
+                    if bound > 0:
+                        spent = float(live.phase_seconds.get(BackendState.PENDING.value, 0.0))
+                        if live.phase_at is not None:
+                            spent += now - live.phase_at
+                        cap_s = min(cap_s, max(0.0, bound - spent) + 1e-6)
+                elif live.phase == BackendState.STARTING.value:
+                    bound = self._provisioning_timeout_s
+                    if bound > 0:
+                        spent = float(live.phase_seconds.get(BackendState.STARTING.value, 0.0))
+                        if live.phase_at is not None:
+                            spent += now - live.phase_at
+                        cap_s = min(cap_s, max(0.0, bound - spent) + 1e-6)
+            if live.ready_deadline is not None and not rec.state.terminal:
+                until_ready = float(live.ready_deadline) - now
+                if until_ready > 0.0 or not live.service_inflight:
+                    cap_s = min(cap_s, max(0.0, until_ready) + 1e-6)
+
+        if explicit_poll_s is not None:
+            return min(max(0.0, float(explicit_poll_s)), cap_s)
+
+        caps = self.backend.capabilities()
+        raw_min = getattr(caps, "status_poll_min_s", 0.05)
+        raw_max = getattr(caps, "status_poll_max_s", raw_min)
+        try:
+            min_s = float(raw_min)
+        except (TypeError, ValueError):
+            min_s = 0.05
+        if not (math.isfinite(min_s) and min_s > 0.0):
+            min_s = 0.05
+        try:
+            max_s = float(raw_max)
+        except (TypeError, ValueError):
+            max_s = min_s
+        if not (math.isfinite(max_s) and max_s >= min_s):
+            max_s = min_s
+
+        if max_s <= min_s:
+            delay = min_s
+        else:
+            elapsed_s = max(0.0, now - created_monotonic)
+            if observed == BackendState.STARTING:
+                base = min(max(min_s, 2.0), max_s) if elapsed_s < 30.0 else min(max(min_s, 5.0), max_s)
+                delay = base * (0.9 + 0.2 * random.random())
+                delay = min(max(delay, min_s), max_s, max(min_s, 5.0))
+            else:
+                if elapsed_s < 30.0:
+                    base = min_s
+                elif elapsed_s < 180.0:
+                    base = min(max(min_s, 5.0), max_s)
+                elif elapsed_s < 600.0:
+                    base = min(max(min_s, 15.0), max_s)
+                else:
+                    base = max_s
+                delay = base * (0.9 + 0.2 * random.random())
+                delay = min(max(delay, min_s), max_s)
+        return min(delay, cap_s)
+
     def wait(
         self,
         lid: LeaseId,
         until: str = "READY",
         timeout_s: float = 3600,
-        poll_s: float = 0.05,
+        poll_s: float | None = None,
         requester: Requester = Requester.HOST,
     ) -> LeaseState:
         """Block until ``until`` or raise.
@@ -1283,7 +1362,8 @@ class PolicyGateway:
                         lease_id=str(live.rec.id), state=st.value, reason=live.failure_reason,
                         handle=str(live.handle) if live.handle else None,
                         node=self._placement(live))
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 st = live.rec.state
                 if last_observation_error is not None:
                     raise BackendObservationError("wait deadline reached without observing lease status; same lease retained") from last_observation_error
@@ -1291,7 +1371,15 @@ class PolicyGateway:
                     f"lease {lid} wait until={until} timed out after {timeout_s:g}s "
                     f"(state={st.value})"
                 )
-            time.sleep(poll_s)
+            sleep_s = self._adaptive_poll_delay_s(
+                live,
+                now=now,
+                deadline=deadline,
+                observed=observed,
+                explicit_poll_s=poll_s,
+            )
+            if sleep_s > 0:
+                time.sleep(sleep_s)
 
     #: Seconds between a lease that failed before READY and the fresh one asked
     #: for in its place, times the retry's number. A scheduler blip (the

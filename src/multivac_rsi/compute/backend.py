@@ -34,6 +34,7 @@ A conformance suite for third-party adapters lives in
 from __future__ import annotations
 
 import enum
+import math
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Iterator, Mapping, NewType, Protocol, runtime_checkable
@@ -151,6 +152,15 @@ class ResolvedLease:
     run_id: str
 
 
+def _validated_poll_bound(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite positive float, got {value!r}")
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return numeric
+
+
 @dataclass(frozen=True)
 class Capabilities:
     """Declared by an adapter. Checked by the gateway before provisioning."""
@@ -208,6 +218,18 @@ class Capabilities:
     #: its lease is held has reached the end of its lifetime: the gateway
     #: records the lease as expired (TIMEOUT), not as an infrastructure failure.
     bounded_placeholder: bool = False
+    status_poll_min_s: float = 0.05
+    status_poll_max_s: float = 0.05
+
+    def __post_init__(self) -> None:
+        min_s = _validated_poll_bound("status_poll_min_s", self.status_poll_min_s)
+        max_s = _validated_poll_bound("status_poll_max_s", self.status_poll_max_s)
+        if max_s < min_s:
+            raise ValueError(
+                f"status_poll_max_s ({max_s}) must be >= status_poll_min_s ({min_s})"
+            )
+        object.__setattr__(self, "status_poll_min_s", min_s)
+        object.__setattr__(self, "status_poll_max_s", max_s)
 
     def unsupported(self, resolved: ResolvedLease) -> list[str]:
         """Return human-readable reasons this backend cannot honour the lease."""
