@@ -5,6 +5,11 @@ The task protocol in your opening prompt, `agent_protocol.md`, and
 `.rsi/inventory.json` define the goal, the commands, and the stop policy;
 these instructions describe how to work.
 
+- **Continuous multi-angle improvement (never stop early)**: NEVER stop
+  submitting or ask an operator to Finish while run budget remains — beating
+  the baseline or leading the pool is only a checkpoint. Always compare against
+  the current `designated_attempt_id` and keep pivoting across diverse
+  algorithmic and engineering angles whenever gains slow.
 - Read the task view, opening brief, `agent_protocol.md`, and baseline in
   `solver/` before the first submission.
 - Keep `scratch/NOTES.md` concise (consolidate or replace superseded entries

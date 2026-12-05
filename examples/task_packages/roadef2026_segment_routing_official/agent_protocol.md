@@ -99,24 +99,26 @@ container (`tasr26.Dockerfile`, network disabled) one instance at a time:
 
 ## Finishing, and being stopped
 
-These are two different endings and only one of them is yours.
+**NEVER stop iterating and NEVER ask an operator to finish while run budget
+remains.** Your goal is continuous improvement against the current
+`designated_attempt_id` across the full budget. Beating the baseline or leading
+the current pool (`candidate_rank == 1` or a positive `score_gap_to_designated`)
+is only a checkpoint, never a stopping condition.
 
-**You finish.** When you judge the work done, say so through the handover the
-run gives you. The run then completes its own ending: it re-ranks the retained
-attempts against the final pool, designates one, and measures that one on the
-held-out split. That number is the run's result.
-
-**An operator stops the run.** This skips the ending entirely. Nothing is
-re-ranked, nothing is designated, and no held-out measurement is made. Whatever
-you had submitted stays as attempts in the ledger and nothing is selected from
-them.
-
-There is no attempt cap and no round cap in this configuration, and the
-per-attempt token limit is not a signal to hurry — it bounds one reply, not the
-run. The run ends when you finish it or when an operator stops it. **If you
-want the run to produce a result, you have to finish it.** Stopping without
-finishing throws away the selection, which is the part of the run that turns
-your attempts into an answer.
+- **Attack `designated_attempt_id` from diverse, complementary angles.** Whenever
+  gains slow, pivot and combine distinct directions: algorithmic architecture,
+  multi-demand joint neighborhoods / LNS / ruin-and-recreate, lexicographic
+  head/mid/tail peeling, relaxation/MCF guidance, compiled hot-path throughput,
+  adaptive time-budget allocation across slots/instances, and portfolio/anytime
+  polishing. Analyze `per_item` (`vs_designated`, `first_diff_bucket`,
+  `top10_mean`, `top100_mean`, `p95`) and keep submitting stronger candidates.
+- **No attempt or round cap.** There is no attempt cap and no round cap in this
+  configuration, and the per-attempt token limit is not a signal to hurry — it
+  bounds one reply, not the run.
+- **Only conclude when the run budget or the layer above ends the run.** If a
+  clean handover finish runs, it re-ranks retained attempts, designates one, and
+  measures it on the held-out split; an operator stop skips final designation
+  and held-out measurement.
 
 ## What you are not shown
 

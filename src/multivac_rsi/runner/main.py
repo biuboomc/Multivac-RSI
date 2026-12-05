@@ -404,8 +404,14 @@ def _layer_hold(sleep=time.sleep, *, session_deadline_at: float | None = None, c
         if ended.get("ok") and ended["result"].get("end"):
             # The base run's idle bound is spent (``multivac_rsi.idle_boundary``).
             return {"stop": ended["result"]["end"], "idle": ended["result"].get("idle")}
-        if not ended.get("ok") or not ended["result"].get("hold"):
+        if not ended.get("ok"):
             return None
+        result = ended["result"]
+        if not result.get("hold"):
+            if result.get("reset_session"):
+                return {"notice": result.get("notice") or "", "reset_session": True}
+            notice = result.get("notice") or ""
+            return notice if str(notice).strip() else None
         round_, seq = ended["result"]["round"], ended["result"].get("seq")
         while True:
             if deadline is not None and clock() >= deadline:
