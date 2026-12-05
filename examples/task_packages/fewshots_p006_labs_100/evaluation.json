@@ -31,9 +31,8 @@
         }
       ],
       "stop": {
-        "mode": "attempts",
-        "min_attempts": 5,
-        "max_attempts": 15
+        "mode": "agent_decides",
+        "min_attempts": 1
       },
       "resources": {
         "gpu": 0,

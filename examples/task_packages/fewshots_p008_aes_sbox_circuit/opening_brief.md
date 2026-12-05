@@ -1,21 +1,9 @@
 # Few Shots p008: Smallest circuit for the AES S-box
 
-Read `.rsi/inventory.json` first, then `agent_protocol.md`, then the problem's own `PROBLEM.md`
-before writing a certificate. Every gate saved in the AES S-box is saved in every hardware AES implementation.
+Read `.rsi/inventory.json` first and follow the workflow and ground rules in [`take-a-shot/SKILL.md`](https://github.com/few-shots/few-shots/blob/main/skills/take-a-shot/SKILL.md).
 
-One open problem, one metric: gates, where smaller is better. Your score **is** that number: no
-record is configured and none is handed to you. The problem's own official verifier is in the
-instance directory and you can run it as often as you like.
+Challenge Few Shots **p008**: build the smallest combinational circuit for the 8-bit FIPS-197 AES S-box over `{AND, XOR, XNOR}`. The shipped baseline is `106` gates, while the **current live record is `101` gates** (PR #31 `chunfeng11221/aes101-nist-interface-resub`, staged in `<instance>/current_record/certificate.json` alongside sanitized `record_chain.json` and `templates/SHOT.md`). Your target is **`<= 100` gates**.
 
-You improve only the program in `solver/` (entrypoint `solver/run.sh`), but what counts is the
-certificate it writes: a better one kept in `solver/certificates/p008.json` is the main path, and
-searching for it during your own development time is the intended way to find it. The Host runs a
-frozen copy in a fresh offline lease, then a separate lease runs the official verifier on whatever came
-back, so your code never shares a unit with the verifier that judges it. A complete run needs a matched
-baseline-solver evaluation, feedback-driven attempts within the stop policy and the final evaluation of
-the baseline and the selected attempt.
+You improve only the solver directory `solver/` (entrypoint `solver/run.sh`). Stage your best verified certificate at `solver/certificates/p008.json` AND maintain a filled `solver/shot/SHOT.md` matching `<instance>/templates/SHOT.md` whenever a breakthrough is found. Keep synthesis code and logs in `scratch/`.
 
-Where this problem actually stands is published, and **you have network access** — look it up and
-decide for yourself what beating it would take. The instance's `record.json` holds the value from the
-day the task was packaged and may be out of date; it is not what you are scored against. An invalid or
-missing certificate scores 10000, which no valid certificate reaches, so keep it valid.
+The Host runs a frozen copy of `solver/` in fresh offline leases (`900 s`, `2` CPUs, no network), then verifies `certificate.json` in a separate lease using unmodified `verify/verify.py`. Your score **is** `gates` (smaller is better; invalid/missing scores `10000`). **NEVER stop iterating or ask an operator to finish while run budget remains**: track `designated_attempt_id`, pivot across diverse methods (tower-field bases, exact SLP/SAT/MaxSAT linear synthesis, `<= 32` AND cores, ODC resubstitution, XNOR/XOR polarity folding, C/C++ bit-sliced rewriting), and prepare the ready shot deliverable without pushing or opening a PR automatically.

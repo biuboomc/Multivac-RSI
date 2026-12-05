@@ -132,14 +132,18 @@
     "audit_rules_ref": ""
   },
   "extra": {
-    "budget_ceilings": ["gpu_s", "llm_tokens", "max_gpu_per_lease", "max_concurrent_gpus"],
+    "budget_ceilings": [
+      "gpu_s",
+      "llm_tokens",
+      "max_gpu_per_lease",
+      "max_concurrent_gpus"
+    ],
     "lease_images": {
       "worker": "rsiplat-agent-runner@sha256:14705c4c120e808751b17cf536ffd26a4820f9dec5969ee526e295b303ac2e89"
     },
     "iteration_stop": {
-      "mode": "attempts",
-      "min_attempts": 5,
-      "max_attempts": 15
+      "mode": "agent_decides",
+      "min_attempts": 1
     },
     "solver_surface": "solver/",
     "candidate_kind": "solver_program",

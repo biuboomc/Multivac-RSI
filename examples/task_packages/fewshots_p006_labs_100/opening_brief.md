@@ -1,21 +1,9 @@
-# Few Shots p006: Low autocorrelation binary sequence of length 100
+# Few Shots p006: Low autocorrelation binary sequence of length 100 (LABS-100)
 
-Read `.rsi/inventory.json` first, then `agent_protocol.md`, then the problem's own `PROBLEM.md`
-before writing a certificate. Low-autocorrelation binary sequences are a standard hard benchmark from radar and communications.
+Read `.rsi/inventory.json` first and follow the workflow and ground rules in [`take-a-shot/SKILL.md`](https://github.com/few-shots/few-shots/blob/main/skills/take-a-shot/SKILL.md).
 
-One open problem, one metric: energy, where smaller is better. Your score **is** that number: no
-record is configured and none is handed to you. The problem's own official verifier is in the
-instance directory and you can run it as often as you like.
+Challenge Few Shots **p006** (`n = 100`, `s in {-1, +1}^100`): minimize the aperiodic autocorrelation energy `E = sum_{k=1}^{99} C_k^2`. For `n = 100`, `E ≡ 2 (mod 4)` always holds; the current live record is **`578`** (merit factor ~8.6505), so the next achievable breakthrough is **`<= 574`**.
 
-You improve only the program in `solver/` (entrypoint `solver/run.sh`), but what counts is the
-certificate it writes: a better one kept in `solver/certificates/p006.json` is the main path, and
-searching for it during your own development time is the intended way to find it. The Host runs a
-frozen copy in a fresh offline lease, then a separate lease runs the official verifier on whatever came
-back, so your code never shares a unit with the verifier that judges it. A complete run needs a matched
-baseline-solver evaluation, feedback-driven attempts within the stop policy and the final evaluation of
-the baseline and the selected attempt.
+You improve only the solver directory `solver/` (entrypoint `solver/run.sh`). Stage your best verified certificate at `solver/certificates/p006.json` AND maintain a filled `solver/shot/SHOT.md` matching `<instance>/templates/SHOT.md` whenever a breakthrough is found (`record_chain.json` in the instance directory summarizes sanitized numeric board history). Keep search code and logs in `scratch/`.
 
-Where this problem actually stands is published, and **you have network access** — look it up and
-decide for yourself what beating it would take. The instance's `record.json` holds the value from the
-day the task was packaged and may be out of date; it is not what you are scored against. An invalid or
-missing certificate scores 100000, which no valid certificate reaches, so keep it valid.
+The Host runs a frozen copy of `solver/` in fresh offline leases (`900 s`, `2` CPUs, no network), then verifies `certificate.json` in a separate lease using unmodified `verify/verify.py`. Your score **is** `energy` (smaller is better; invalid/missing scores `100000`). **NEVER stop iterating or ask an operator to finish while run budget remains**: track `designated_attempt_id`, pivot across diverse algorithms (compiled C/C++ incremental search, MTS, parallel tempering, dihedral/skew symmetry, branch-and-bound), and prepare the ready shot deliverable without pushing or opening a PR automatically.

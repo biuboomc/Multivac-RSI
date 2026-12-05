@@ -626,7 +626,8 @@ ACCEPTANCE_CONFIGURATIONS = 31
 #: sides' figures. Before that, 883 on that trunk alone (the official-scoring
 #: roadef2026 package, 13 files, and its two run configs), and 868 since the
 #: WildClawBench package gained one development record (01_OFFLINE_GRADING.md).
-EXAMPLE_FILES_READ = 905
+#: 915 after Batch 84 (905 + 4 files in fewshots_p006/p008 packages + 6 accept_fewshots_* run configs).
+EXAMPLE_FILES_READ = 915
 #: The site value as an example writes it, before a profile binds it.
 RUNNER_PLACEHOLDER = "{site:" + AGENT_RUNNER_IMAGE_VALUE + "}"
 #: The Agent image ``godel_gpqa_drop`` leases, named in ``DELIBERATE_PINS`` above. It is recorded

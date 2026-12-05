@@ -183,6 +183,10 @@
           "as": "solver"
         }
       },
+      "improvement_objects": {
+        "fewshots-p008-solver-harness": "workspace:",
+        "fewshots-p008-benchmark-data": "source:data"
+      },
       "final": {
         "candidates": [
           "baseline-solver",

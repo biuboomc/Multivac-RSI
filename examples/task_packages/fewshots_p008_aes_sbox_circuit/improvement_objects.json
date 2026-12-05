@@ -1,0 +1,56 @@
+{
+  "schema_version": "multivac_rsi.improvement_object.v1",
+  "objects": [
+    {
+      "object_id": "fewshots-p008-solver-harness",
+      "kind": "harness",
+      "note": "The AES S-box minimal circuit (p008) certificate solver the Agent improves inside solver/: run.sh, solve.py, optional search/*.py, staged certificate solver/certificates/, and shot deliverable solver/shot/SHOT.md, seeded from baseline/.",
+      "parts": [
+        {
+          "name": "solver",
+          "role": "solver",
+          "location": "solver",
+          "mutable": true
+        }
+      ]
+    },
+    {
+      "object_id": "fewshots-p008-benchmark-data",
+      "kind": "data",
+      "note": "The Few Shots AES S-box minimal circuit (p008) instance, split assignment, reference record, official verifier verify/verify.py, and checker wrapper. Nothing here may change inside a run; closed_root ensures any undeclared write under this root is detected.",
+      "parts": [
+        {
+          "name": "instances",
+          "role": "data",
+          "location": "instances",
+          "mutable": false
+        },
+        {
+          "name": "splits",
+          "role": "data",
+          "location": "splits.json",
+          "mutable": false
+        },
+        {
+          "name": "references",
+          "role": "data",
+          "location": "references.json",
+          "mutable": false
+        },
+        {
+          "name": "checker",
+          "role": "data",
+          "location": "checker",
+          "mutable": false
+        },
+        {
+          "name": "checksums",
+          "role": "data",
+          "location": "SHA256SUMS",
+          "mutable": false
+        }
+      ],
+      "closed_root": true
+    }
+  ]
+}

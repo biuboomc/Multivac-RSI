@@ -43,6 +43,12 @@ DECLARATION_DIGESTS = {
     # ``configure_upper``: the formal run declares both on both layers and the
     # smoke declares neither. Was ecb9793c before the two switches.
     "accept_19_tasr26_layer3_deepseek_dsh.json": "eaaa5103",
+    "accept_fewshots_p006_layer2_deepseek_dsh.json": "a0d3da0c",
+    "accept_fewshots_p006_layer2_gpt_codex.json": "a0d3da0c",
+    "accept_fewshots_p006_layer3_gpt_codex.json": "eaaa5103",
+    "accept_fewshots_p008_layer2_deepseek_dsh.json": "a0d3da0c",
+    "accept_fewshots_p008_layer2_gpt_codex.json": "a0d3da0c",
+    "accept_fewshots_p008_layer3_gpt_codex.json": "eaaa5103",
     "smoke_accept_19_tasr26_layer3_deepseek_dsh.json": "d85e6b4b",
     # Acceptance rows 5 and 6: the same one-entry schedule declaration as
     # val_tasr26_double_dsh, which is why the digest is the same one.

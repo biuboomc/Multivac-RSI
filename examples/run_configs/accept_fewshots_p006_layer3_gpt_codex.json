@@ -1,0 +1,267 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/rsi_layer",
+  "run_dir": "{site:rsi_root}/runs/acc-p006-l3-codex-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "placement": {
+    "placement_timeout_s": {
+      "default": 21600
+    }
+  },
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 172800,
+      "job_prefix": "acc-p006-l3-codex-agent",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "placeholder_max_s": 1987800
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "codex",
+    "python": "python3",
+    "timeout_s": 1983600,
+    "session_id": "acc-p006-l3-codex-top",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "disabled",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "gpt-6.2-sol",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "responses",
+      "output_limit_parameter": "max_output_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1",
+      "RSI_MAX_TOKENS": "65536",
+      "RSI_PROVIDER_REFUSAL_RETRIES": "3",
+      "RSI_AGENT_CONTINUATION_RETRIES": "2",
+      "RSI_GATE_STATUS_RETRIES": "20",
+      "RSI_DRIVER_RETRIES": "100",
+      "RSI_DRIVER_STALL_ACTIVATIONS": "0",
+      "RSI_DRIVER_RETRY_BACKOFF_S": "30",
+      "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "900",
+      "RSI_CODEX_COMPUTE_HINT": "0",
+      "RSI_CODEX_RESUME": "1",
+      "RSI_CODEX_SANDBOX": "danger-full-access",
+      "RSI_CODEX_AUTO_COMPACT_TOKEN_LIMIT": "200000",
+      "RSI_CODEX_REQUEST_MAX_RETRIES": "12",
+      "RSI_CODEX_STREAM_MAX_RETRIES": "12",
+      "RSI_SCORE_STOP_RETRIES": "100"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "REPLACE_WITH_CONTROL_HOST"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 65536
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "REPLACE_WITH_CONTROL_HOST",
+      "port": 0
+    },
+    "harness_profile": "{config_dir}/../multilayer/layer/harness"
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "evaluation": {
+        "plugin": "layer",
+        "options": {
+          "base_config": "{config_dir}/fewshots_p006_labs_100_configured.json",
+          "base_patch": [
+            "{config_dir}/../config_fragments/accept_agent_gpt_codex.json",
+            {
+              "agent": {
+                "harness": "codex",
+                "session_id": "acc-p006-l3-codex-lower",
+                "timeout_s": 1983600,
+                "harness_profile": "{config_dir}/../task_packages/fewshots_p006_labs_100/baseline_harness",
+                "worker": {
+                  "image": "{site:agent_runner_image}"
+                },
+                "env": {
+                  "RSI_GATE_STATUS_RETRIES": "20",
+                  "RSI_DRIVER_RETRIES": "100",
+                  "RSI_DRIVER_STALL_ACTIVATIONS": "0",
+                  "RSI_DRIVER_RETRY_BACKOFF_S": "30",
+                  "RSI_DRIVER_RETRY_BACKOFF_CAP_S": "900",
+                  "RSI_SCORE_STOP_RETRIES": "100"
+                }
+              }
+            },
+            {
+              "compute": {
+                "options": {
+                  "charged_group": "{site:cpu_charged_group}",
+                  "namespace": "{site:cpu_namespace}",
+                  "ssh_namespace": "{site:cpu_namespace}",
+                  "placeholder_max_s": 1987800
+                }
+              },
+              "task_setup": {
+                "options": {
+                  "evaluation": {
+                    "options": {
+                      "image": "{site:agent_runner_image}",
+                      "evaluator_compute": {
+                        "options": {
+                          "charged_group": "{site:cpu_charged_group}",
+                          "namespace": "{site:cpu_namespace}",
+                          "ssh_namespace": "{site:cpu_namespace}"
+                        }
+                      },
+                      "max_evaluator_leases": 4000
+                    }
+                  },
+                  "sources": {
+                    "data": {
+                      "path": "{site:rsi_root}/source/sources/fewshots_p006_labs_100_v2",
+                      "files": {
+                        "SHA256SUMS": "c6516e6c38e94a5ac39cb3a27edc6acdf4d60217c069587e984447e2ee877970"
+                      }
+                    }
+                  },
+                  "overrides": {
+                    "lease_images": {
+                      "worker": "{site:agent_runner_image}"
+                    },
+                    "unselected_fallback": "best_scored",
+                    "final_reserve_s": 14400,
+                    "handover_triggers": [
+                      "session_time",
+                      "infrastructure_failure",
+                      "operator_finish",
+                      "plateau"
+                    ],
+                    "stop": {
+                      "mode": "score",
+                      "threshold": "none",
+                      "allow_agent_select": false,
+                      "idle": {
+                        "turns": 5,
+                        "seconds": 1800,
+                        "boundaries": 2,
+                        "on_exhausted": "escalate"
+                      }
+                    },
+                    "budget": {
+                      "wall_s": 1983600,
+                      "gpu_s": 0,
+                      "lease_count": 4000,
+                      "max_cpu_per_lease": 4
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "layer_harness": "{config_dir}/../multilayer/layer/harness",
+          "layers": [
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 1,
+                  "every": 1
+                }
+              },
+              "max_turns_per_activation": 24,
+              "activation_timeout_s": 21600,
+              "upper_write_gap": 1,
+              "see_upper": true,
+              "configure_upper": true
+            },
+            {
+              "activation": {
+                "plugin": "schedule",
+                "options": {
+                  "first_round": 2,
+                  "every": 5
+                }
+              },
+              "max_turns_per_activation": 24,
+              "activation_timeout_s": 21600,
+              "upper_write_gap": 1,
+              "see_upper": true,
+              "configure_upper": true
+            }
+          ],
+          "propagate_up": true,
+          "lower_ssh": true,
+          "final_review": true,
+          "budget": {
+            "wall_s": 1983600,
+            "gpu_s": 0,
+            "lease_count": 4000,
+            "max_cpu_per_lease": 4
+          },
+          "limits": {
+            "timeout_s": 1983600,
+            "stop_grace_s": 900
+          }
+        }
+      },
+      "agent": {
+        "inventory": {
+          "goal": "Improve the harness of the layer directly below you in a stack of Agents built on one research run on Few Shots p006 (LABS-100: minimize aperiodic autocorrelation energy E for length-100 binary sequences; E == 2 (mod 4), live record 578, next breakthrough <= 574). Follow take-a-shot/SKILL.md rules (verified certificate in solver/certificates/, SHOT.md deliverable, never push/open PR automatically), track designated_attempt_id, and never stop iterating while budget remains.",
+          "layer_commands": "multivac-rsi layer describe|status|history|trajectory|trace|files|read|diff|ssh|commit|pass|revert"
+        },
+        "brief": [
+          "package:agent_protocol.md"
+        ]
+      },
+      "workspace": {
+        "writable": [
+          {
+            "path": "layer",
+            "mode": "777"
+          }
+        ]
+      },
+      "overrides": {
+        "budget": {
+          "wall_s": 1983600,
+          "gpu_s": 0,
+          "lease_count": 4000,
+          "max_concurrent_leases": 12,
+          "max_gpu_per_lease": 0,
+          "max_concurrent_gpus": 0,
+          "max_cpu_per_lease": 4
+        },
+        "lease_images": {
+          "env": "{site:agent_runner_image}",
+          "worker": "{site:agent_runner_image}"
+        }
+      }
+    }
+  }
+}

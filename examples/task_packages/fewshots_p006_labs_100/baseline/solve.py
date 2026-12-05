@@ -1,25 +1,16 @@
-"""Few Shots baseline: emit the certificate the problem ships with.
+"""Few Shots baseline: emit the best available starting certificate.
 
 argv: solve.py <instance_dir> <output_file> <time_limit_s>
 
-This scores exactly the published value, so its gap against the record is zero
-wherever the shipped baseline still is the record. It is the starting point a
-Few Shots participant has, and the surface to replace.
+Starting certificate priority:
+  1. `certificates/<problem id>.json` next to this file (Agent's staged certificate)
+  2. `<instance_dir>/current_record/certificate.json` (verified live board record)
+  3. `<instance_dir>/baseline/certificate.json` (shipped baseline)
 
-Two ways to do better, both allowed and both verified the same way:
-
-  * put a better certificate in `certificates/<problem id>.json` next to this
-    file and it is served instead of the shipped one. A certificate found by a
-    long search during development belongs here: what counts is the data, not
-    how it was produced, and the Host re-verifies it with the official
-    verifier either way.
-  * search here, within the time limit, starting from whichever certificate is
-    better. `search/<problem id>.py` is imported if it exists and must define
+Search refinement:
+  * `search/<problem id>.py` is imported if it exists and must define
     `improve(problem_id, instance_dir, start, time_limit_s)` returning a
     certificate object, or None to keep `start`.
-
-The problem id comes from `record.json`, which also carries the record, the
-direction and the minimum margin epsilon.
 """
 import json
 from pathlib import Path
@@ -32,14 +23,19 @@ def load_meta(instance):
 
 
 def best_start(here, instance, problem_id):
-    """The better of a certificate kept beside this program and the shipped one."""
-    mine = here / "certificates" / (problem_id + ".json")
-    if mine.is_file():
-        try:
-            return json.loads(mine.read_text(encoding="utf-8"))
-        except ValueError:
-            pass
-    return json.loads((instance / "baseline" / "certificate.json").read_text(encoding="utf-8"))
+    """Select the highest-priority valid JSON starting certificate."""
+    candidates = (
+        here / "certificates" / (problem_id + ".json"),
+        instance / "current_record" / "certificate.json",
+        instance / "baseline" / "certificate.json",
+    )
+    for path in candidates:
+        if path.is_file():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                pass
+    raise FileNotFoundError(f"no valid certificate found for {problem_id} under {instance}")
 
 
 def search(here, problem_id, instance, start, budget_s):
