@@ -30,14 +30,15 @@ from multivac_rsi.feedback import FeedbackChannel
 from multivac_rsi.generation import GenerationRegistry, PLATFORM_MOUNT_ROOT
 from multivac_rsi.image import DockerRuntime
 from multivac_rsi.serve import (
-    DEFAULT_VLLM_BIND_HOST,
-    DEFAULT_VLLM_PORT,
+    DEFAULT_SERVE_BIND_HOST,
+    DEFAULT_SERVE_PORT,
     UrlOpener,
-    build_vllm_serve_argv,
     copy_model_tree,
     health_check_serve,
     resolve_base_model_source,
     resolve_deploy_image,
+    serve_log_path,
+    serve_pid_path,
     serve_url_for,
     wait_serve_healthy,
 )
@@ -79,7 +80,7 @@ def evaluation_drain_timeout_s(task: TaskSpec) -> float:
 
 #: The predicate every reader of a serve PID file needs, and the one reader
 #: that cannot do without it. ``serve.serve_pid_path`` is a fixed path in
-#: storage the deployment shares (``/tmp/vllm-serve-<port>.pid``), so a
+#: storage the deployment shares (``/tmp/model-serve-<port>.pid``), so a
 #: crashed server, a recycled PID, or a second deployment on the same port can
 #: each leave it naming a process that is not the server.
 #: ``driver_services.process_identity.PROBE_SOURCE`` validates this same file
@@ -913,8 +914,8 @@ class Host:
         lease_id: LeaseId | str,
         *,
         weight_dir: str | Path,
-        port: int = DEFAULT_VLLM_PORT,
-        bind_host: str = DEFAULT_VLLM_BIND_HOST,
+        port: int = DEFAULT_SERVE_PORT,
+        bind_host: str = DEFAULT_SERVE_BIND_HOST,
         public_host: str | None = None,
         argv: Sequence[str] | None = None,
         exec_runner: Callable[[Sequence[str]], object] | None = None,
@@ -924,11 +925,8 @@ class Host:
         """Start a model server on the deploy worker; return its ``serve_url``.
 
         Nothing here is particular to one serving library: it backgrounds the
-        ``argv`` it is given, records the PID where
-        :func:`multivac_rsi.serve.serve_pid_path` says, and composes the URL. Only
-        the default ``argv`` -- for callers that pass none -- is vLLM's.
-        :meth:`launch_vllm_serve` is the older name for this method and still
-        works.
+        explicit ``argv`` it is given, records the PID where
+        :func:`multivac_rsi.serve.serve_pid_path` says, and composes the URL.
 
         ``environment`` is for values that may not appear in a command line --
         a server's API key, above all. It goes to the worker through
@@ -946,19 +944,21 @@ class Host:
         (no real GPU / docker). Production uses Host ``connect_exec`` with a
         backgrounded shell when ``background=True``.
         """
+        if argv is None:
+            raise ValueError("argv is required to launch a model service")
         lid = LeaseId(str(lease_id))
-        cmd = list(argv) if argv is not None else build_vllm_serve_argv(
-            weight_dir, host=bind_host, port=port
-        )
+        cmd = list(argv)
         if exec_runner is not None:
             exec_runner(cmd)
         else:
             # Background via nohup so connect_exec returns; health check gates served.
             if background:
+                log_file = serve_log_path(port)
+                pid_file = serve_pid_path(port)
                 shell = (
                     "nohup "
                     + " ".join(_shell_quote(a) for a in cmd)
-                    + f" > /tmp/vllm-serve-{port}.log 2>&1 & echo $! > /tmp/vllm-serve-{port}.pid"
+                    + f" > {log_file} 2>&1 & echo $! > {pid_file}"
                 )
                 run_argv: list[str] = ["bash", "-lc", shell]
             else:
@@ -981,10 +981,6 @@ class Host:
                 host = "127.0.0.1"
         return serve_url_for(host, port)
 
-    def launch_vllm_serve(self, *args, **kwargs) -> str:
-        """The name :meth:`launch_model_service` had when vLLM was the only one."""
-        return self.launch_model_service(*args, **kwargs)
-
     def serve_process_alive(self, lease_id: LeaseId | str, *, port: int) -> bool:
         """Read actual worker process state; a failed observation is not exit."""
         code = (
@@ -993,7 +989,7 @@ class Host:
             "print(json.dumps({'alive':s.exists() and s.read_text().rsplit(')',1)[1].split()[0]!='Z'}))"
         )
         result = self.host_compute().connect_exec(LeaseId(str(lease_id)),
-            ["python3", "-c", code, f"/tmp/vllm-serve-{int(port)}.pid"], timeout_s=30)
+            ["python3", "-c", code, serve_pid_path(port)], timeout_s=30)
         if result.exit_code != 0:
             raise RuntimeError("model service process-state observation failed")
         value = json.loads(result.stdout)
@@ -1003,7 +999,7 @@ class Host:
 
     def stop_model_service(self, lease_id: LeaseId | str, *, expect_identity: str,
                            identity_profile: str,
-                           port: int = DEFAULT_VLLM_PORT, grace_s: int = 60) -> bool:
+                           port: int = DEFAULT_SERVE_PORT, grace_s: int = 60) -> bool:
         """End the model server on this deployment without ending the lease.
 
         A reload replaces what a service serves and keeps the card it is
@@ -1033,7 +1029,6 @@ class Host:
             raise ValueError("stopping a model service needs the identity profile the "
                              "expected identity was observed under, and it must be one "
                              "the observer knows")
-        from multivac_rsi.serve import serve_pid_path
         lease = LeaseId(str(lease_id))
         compute = self.host_compute()
         pid_file = serve_pid_path(port)

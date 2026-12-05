@@ -186,7 +186,7 @@ def test_same_directory_triton_cache_is_staged_beside_the_server(tmp_path,monkey
         def put(self,lease,src,dst):calls["put"]=(src.name,dst)
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
     class Host:
-        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):calls["argv"]=argv;return "http://10.0.0.2:8000"
+        def launch_model_service(self,lease,*,weight_dir,public_host,argv,port):calls["argv"]=argv;return "http://10.0.0.2:8000"
     monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
     serve={"image":"img@sha256:"+"0"*64,"environment":{"XDG_CACHE_HOME":"/tmp/c"},"triton_cache_manager":"same_directory"}
     scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol={"served_model":"m","proxy":{"max_context":8}},
@@ -320,7 +320,7 @@ def test_an_adapter_is_served_as_the_base_with_the_adapter_applied(tmp_path,monk
         def put(self,lease,src,dst):calls["puts"].append((Path(src).name,dst))
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
     class Host:
-        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):
+        def launch_model_service(self,lease,*,weight_dir,public_host,argv,port):
             calls["weight_dir"],calls["argv"]=weight_dir,argv
             return "http://10.0.0.2:8000"
     monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
@@ -707,7 +707,7 @@ def _placement_serve(tmp_path,monkeypatch,placement):
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
         def env_out_of_band(self):return True
     class Host:
-        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):
+        def launch_model_service(self,lease,*,weight_dir,public_host,argv,port):
             calls["argv"]=argv;return "http://"+public_host+":8000"
     monkeypatch.setattr(hw,"wait_serve_healthy",
                         lambda url,**k:calls.update(healthy=url,opener=k.get("opener")))
@@ -805,7 +805,7 @@ def _serve_argv(tmp_path,monkeypatch,serve):
         def put(self,lease,src,dst):pass
         def connect_exec(self,lease,argv,timeout_s):return SimpleNamespace(exit_code=0,stdout="10.0.0.2\n")
     class Host:
-        def launch_vllm_serve(self,lease,*,weight_dir,public_host,argv,port):calls["argv"]=argv;return "http://10.0.0.2:8000"
+        def launch_model_service(self,lease,*,weight_dir,public_host,argv,port):calls["argv"]=argv;return "http://10.0.0.2:8000"
     monkeypatch.setattr(hw,"wait_serve_healthy",lambda *a,**k:None)
     scorer=hw.HarborWeightsScorer(Host(),tmp_path,protocol={"served_model":"m","proxy":{"max_context":8}},
                                   harbor_python=sys.executable,serve={"image":"img@sha256:"+"0"*64,**serve},

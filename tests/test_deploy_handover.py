@@ -499,8 +499,8 @@ def test_copy_base_model_into_requires_explicit_source(tmp_path, monkeypatch):
         h.close()
 
 
-def test_launch_vllm_serve_uses_injectable_exec_and_builds_url(tmp_path):
-    from multivac_rsi.serve import build_vllm_serve_argv
+def test_launch_model_service_uses_injectable_exec_and_builds_url(tmp_path):
+    from multivac_rsi_serving_builtin.vllm import build_vllm_serve_argv
 
     h = _host(tmp_path)
     try:
@@ -511,18 +511,20 @@ def test_launch_vllm_serve_uses_injectable_exec_and_builds_url(tmp_path):
         def fake_exec(argv):
             seen.append(list(argv))
 
-        url = h.launch_vllm_serve(
+        argv = build_vllm_serve_argv(
+            "/workspace/mount_space/self/gen-v", port=9001
+        )
+        url = h.launch_model_service(
             lid,
             weight_dir="/workspace/mount_space/self/gen-v",
             port=9001,
             public_host="worker.example",
+            argv=argv,
             exec_runner=fake_exec,
         )
         assert url == "http://worker.example:9001"
         assert len(seen) == 1
-        assert seen[0] == build_vllm_serve_argv(
-            "/workspace/mount_space/self/gen-v", port=9001
-        )
+        assert seen[0] == argv
         h.host_compute().release(lid)
     finally:
         h.close()

@@ -1,6 +1,6 @@
 """The served target answers only the Host that started it.
 
-``multivac_rsi.serve.DEFAULT_VLLM_BIND_HOST`` is ``0.0.0.0`` and nothing in
+``multivac_rsi.serve.DEFAULT_SERVE_BIND_HOST`` is ``0.0.0.0`` and nothing in
 ``multivac_rsi.serve`` has ever passed ``--api-key``, so an OSWorld target was a
 vLLM on a routable cluster address that asked for no credential: anyone who
 could reach it could spend our cards and query the candidate adapter. Found by

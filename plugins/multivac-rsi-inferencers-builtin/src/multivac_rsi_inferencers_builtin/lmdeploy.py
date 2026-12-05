@@ -42,6 +42,7 @@ from multivac_rsi.candidate import CandidateKind
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.inference import InferenceCapabilities
+from multivac_rsi.plugin_trees import package_file
 
 
 #: LMDeploy's two engines, each with its own configuration class.
@@ -223,7 +224,7 @@ class LmdeployBatchAdapter:
     def run(self,candidate,items,*,service,artifacts):
         config,rows=self.validate_inputs(candidate,items,artifacts=artifacts)
         if self.triton_cache_manager=='same_directory':
-            config={**config,'triton_cache_source':(Path(__file__).parents[1]/'runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
+            config={**config,'triton_cache_source':package_file('multivac_rsi/runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
         source='import json\nCONFIG=json.loads('+repr(json.dumps(config,allow_nan=False))+')\n'+_WORKER
         runner=artifacts.add_text(source,'lmdeploy_batch.py')
         result=service.run(candidate,items,runner=runner,gpu=self.lease.gpu,timeout_s=self.lease.timeout_s,
@@ -252,3 +253,66 @@ class LmdeployBatchAdapter:
     def collect(self,candidate,items,*,service,artifacts,lease,request_id):
         self.validate_inputs(candidate,items,artifacts=artifacts)
         return self.validate_result(service.collect(lease,request_id),candidate,items,artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> LmdeployBatchAdapter:
+    from multivac_rsi.inference_runtime import inference_lease_from_config
+
+    allowed = {'adapter', 'lease', 'version', 'backend', 'engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager', 'required_input_types'}
+    if set(configuration) - allowed:
+        raise ValueError('unknown LMDeploy inference configuration fields')
+    lease = inference_lease_from_config(configuration)
+    kwargs = {key: configuration[key] for key in ('backend', 'engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager') if key in configuration}
+    return LmdeployBatchAdapter(lease, configuration['version'], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("infer", "lmdeploy", "InternLM/lmdeploy",
+                 "quantization, batch inference and serving",
+                 status="smoke_verified", entrypoint="registered:multivac_rsi.inferencers:lmdeploy",
+                 notes="0.18.0 locked to 33 hashed wheels against the digest-pinned GPU base; TurboMind loaded the "
+                       "real 14B Qwen3 checkpoint in 26.9s and generated at 248.9 output tokens/s over 8 batched "
+                       "requests, greedy decode byte- identical to transformers' own on all three probes. It keeps "
+                       "the base's torch 2.10.0+cu130 and upgrades transformers to 5.22.1 "
+                       "(docs/evidence/2026-10-31-library-locks.json). A platform inference adapter now exists, "
+                       "registered in default_inference_registry beside vllm_batch, with the same contract and the "
+                       "same two departures as the sglang one, plus a third that is LMDeploy's own: it has "
+                       "chat-template machinery that picks a template class by matching the model path and has to be "
+                       "told which one when matching fails, and the adapter deliberately does not use it -- it "
+                       "renders the checkpoint's own template and hands LMDeploy the rendered text with "
+                       "do_preprocess=False, then requires Response.input_token_len to equal its own tokenization of "
+                       "that same string, which is also what proves do_preprocess=False did not wrap the text in a "
+                       "template again. n is the adapter's here by necessity: GenerationConfig.n documents that only "
+                       "1 is supported. backend selects turbomind or pytorch, and only turbomind has ever run on this "
+                       "cluster. On 2026-11-02 the adapter itself ran end to end on one H200, through the real "
+                       "platform path rather than the worker script by hand: scripts/adapter_smoke_platform.py built "
+                       "the compute backend from the site profile, registered the checkpoint and the items as artifacts, "
+                       "and called adapter.run with the inference service out of host.agent_context(), so the lease, "
+                       "the confined tar transfer, the exec and the release are all the platform's own "
+                       "(artifacts/adapter-smoke/lmdeploy.json). The checkpoint is Qwen3-4B-Instruct-2507, "
+                       "8,060,896,487 bytes, sha256 2c2a34fc, and deliberately not the 14B the lock used: the worker "
+                       "hashes the whole model directory twice and the artifact store and the transfer each read it "
+                       "again, so the tree is read five times per run, and 56 GB at the ~100 MB/s this storage gives "
+                       "would have been most of an hour of hashing alone. exit 0, the lease released and terminal, 8 "
+                       "items at one sample each, 146 prompt tokens and 144 completion tokens, every count a measured "
+                       "integer; all eight answers are right, 127x31=3937 among them. TurboMind loaded the checkpoint "
+                       "in about 3s. The run exercises the checks and not only the plumbing: predictions.json came "
+                       "back carrying the model, items and protocol digests the adapter had computed before the lease "
+                       "existed; Response.input_token_len equalled the adapter's own tokenization of the rendered "
+                       "prompt on every row, which is what proves do_preprocess=False passed the text through instead "
+                       "of wrapping it in a template again; and validate_result accepted the output shape, the prompt "
+                       "alignment and the token counts. The contract tests are unchanged "
+                       "(tests/test_lmdeploy_batch_adapter.py, 15 tests). What one run does not show: the pytorch "
+                       "backend, any quantization path, n>1, tp>1, and any model family other than qwen3. The adapter "
+                       "also measures no generation time of its own, so there is no adapter-side tokens/s to report "
+                       "-- the 334.9s the lease took is dominated by moving and hashing 8 GB, and the 248.9 tok/s "
+                       "above is still the library's number and not the adapter's.")
+    )
+
+
+from multivac_rsi.inference_runtime import InferenceRegistration  # noqa: E402
+
+registration = InferenceRegistration(factory=create, catalog_entry_fn=catalog_entry)

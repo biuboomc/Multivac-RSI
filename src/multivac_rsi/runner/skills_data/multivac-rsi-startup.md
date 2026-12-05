@@ -67,7 +67,7 @@ Use a named source or instantiate its declared `selector_templates`; consult
 substitute a candidate/artifact ID for a job ID, or pass a checkpoint path as a
 model selector. A submitted or queued training job is not a completed model.
 
-For the vLLM adapter's `items` contract, the referenced probe file looks like:
+For a batch inference adapter's `items` contract, the referenced probe file looks like:
 
 ```json
 {"items":[{"id":"probe-1","prompt":"Your public probe"}]}

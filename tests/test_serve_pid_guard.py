@@ -4,7 +4,7 @@
 *terminating* signal to a PID read out of a file (``child_runs`` sends signal
 0 to a recorded PID, which asks whether it exists rather than ending it), and
 the file is
-``serve.serve_pid_path(port)`` -- ``/tmp/vllm-serve-<port>.pid``, a fixed path
+``serve.serve_pid_path(port)`` -- ``/tmp/model-serve-<port>.pid``, a fixed path
 in storage the deployment shares. Every other reader of that same file
 (``driver_services.process_identity.PROBE_SOURCE``) already refuses a symlink,
 an over-long file, a non-numeric body and a PID below 1, because a crashed
@@ -38,7 +38,7 @@ def guard():
 
 
 def pid_file(tmp_path, body):
-    path = tmp_path / 'vllm-serve-8111.pid'
+    path = tmp_path / 'model-serve-8111.pid'
     path.write_bytes(body if isinstance(body, bytes) else str(body).encode())
     return path
 
@@ -352,7 +352,7 @@ def test_the_target_is_journalled_before_the_signal_is_sent():
     event, fields = written[0]
     assert event == 'driver_service_stop_target'
     assert fields['pid'] == 4242 and fields['start_ticks'] == '9911'
-    assert fields['pid_file'] == '/tmp/vllm-serve-8111.pid'
+    assert fields['pid_file'] == '/tmp/model-serve-8111.pid'
 
 
 def test_the_stop_is_told_which_pid_and_identity_the_resolve_saw():
@@ -442,7 +442,7 @@ def test_a_pid_whose_process_went_away_between_the_two_trips_is_not_an_error(tmp
     clause exists because my first version of it expected a refusal here and
     was wrong about which branch a dead PID takes.
     """
-    path = tmp_path / 'vllm-serve-8111.pid'
+    path = tmp_path / 'model-serve-8111.pid'
     path.write_bytes(b'4242')
     done = _run_stop(path, 4242, '9911')
     assert done.returncode == 0, done.stderr[-300:]
@@ -459,7 +459,7 @@ def test_a_live_pid_with_different_start_ticks_is_refused_and_left_alone(tmp_pat
     """
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
     try:
-        path = tmp_path / 'vllm-serve-8111.pid'
+        path = tmp_path / 'model-serve-8111.pid'
         path.write_bytes(str(child.pid).encode())
         done = _run_stop(path, child.pid, '1')
         assert done.returncode != 0
@@ -474,7 +474,7 @@ def test_a_live_pid_with_different_start_ticks_is_refused_and_left_alone(tmp_pat
 def test_a_live_pid_that_is_not_the_one_observed_is_refused_and_left_alone(tmp_path):
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
     try:
-        path = tmp_path / 'vllm-serve-8111.pid'
+        path = tmp_path / 'model-serve-8111.pid'
         path.write_bytes(str(child.pid).encode())
         done = _run_stop(path, child.pid + 1, '1')
         assert done.returncode != 0

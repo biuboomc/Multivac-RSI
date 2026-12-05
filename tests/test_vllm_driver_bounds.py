@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from multivac_rsi.agent_driver import AgentDriverSpec
 
-from multivac_rsi.driver_services import vllm_bounds as module
+from multivac_rsi_serving_builtin import vllm_bounds as module
 
 
 def bound(tmp_path,**changes):

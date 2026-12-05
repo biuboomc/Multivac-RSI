@@ -73,6 +73,7 @@ from multivac_rsi.candidate import CandidateKind
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.inference import InferenceCapabilities
+from multivac_rsi.plugin_trees import package_file
 
 #: ``/generate`` parameters the adapter owns, because the output protocol or an
 #: identity check depends on each of them.
@@ -292,7 +293,7 @@ class TgiBatchAdapter:
                 'server_env':thaw_json(self.server_env),'port':self.port,
                 'ready_timeout_s':self.ready_timeout_s,'request_timeout_s':self.request_timeout_s}
         if self.triton_cache_manager=='same_directory':
-            config={**config,'triton_cache_source':(Path(__file__).parents[1]/'runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
+            config={**config,'triton_cache_source':package_file('multivac_rsi/runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
         return config,rows
 
     def run(self,candidate,items,*,service,artifacts):
@@ -326,3 +327,141 @@ class TgiBatchAdapter:
     def collect(self,candidate,items,*,service,artifacts,lease,request_id):
         self.validate_inputs(candidate,items,artifacts=artifacts)
         return self.validate_result(service.collect(lease,request_id),candidate,items,artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> TgiBatchAdapter:
+    from multivac_rsi.inference_runtime import inference_lease_from_config
+
+    allowed = {'adapter', 'lease', 'version', 'sampling', 'dependencies', 'python', 'env', 'chat', 'launcher', 'launcher_args', 'server_env', 'port', 'ready_timeout_s', 'request_timeout_s', 'triton_cache_manager', 'required_input_types'}
+    if set(configuration) - allowed:
+        raise ValueError('unknown TGI inference configuration fields')
+    lease = inference_lease_from_config(configuration)
+    kwargs = {key: configuration[key] for key in ('sampling', 'dependencies', 'python', 'env', 'chat', 'launcher', 'launcher_args', 'server_env', 'port', 'ready_timeout_s', 'request_timeout_s', 'triton_cache_manager') if key in configuration}
+    return TgiBatchAdapter(lease, configuration['version'], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("infer", "tgi", "huggingface/text-generation-inference",
+                 "model serving",
+                 status="smoke_verified", entrypoint="registered:multivac_rsi.inferencers:tgi",
+                 notes="the archived upstream is not the obstacle this row used to claim it was."
+                       " Hugging Face still publishes the container and it is reachable from here:"
+                       " the amd64 manifest of 3.3.4 resolves to"
+                       " ghcr.io/huggingface/text-generation-inference@sha256:"
+                       "6d9a534ccce274fdbcc3b8a78ca9e98d2b29d72ce14db6b96ad69863703a3804,"
+                       " so the prebuilt route that carried deepspeed, browsergym and ollama"
+                       " applies unchanged -- ExistingFrameworkImageSpec takes a digest-pinned"
+                       " image someone else built. What is missing is a real serving result. TGI"
+                       " exists to serve on a GPU, no GPU unit was in this session's scope, and"
+                       " its CPU path is unverified here, so the next step is one lease and one"
+                       " request answered rather than any packaging decision. Re-verified on 2026-11-04"
+                       " from the control host through the site egress proxy, because a digest is a claim"
+                       " that expires: the OCI index for 3.3.4 still answers 200 and its one linux/amd64"
+                       " manifest is byte-identical to the digest above. So descriptor_only is not this"
+                       " row's finished state -- unlike fsdp it is a published artifact this machine can"
+                       " reach, and the only thing between it and image_prepared is a push. What comes"
+                       " after that is a GPU lease: TGI is written to serve on a GPU and nothing here has"
+                       " measured its CPU path. One design item to settle before an adapter rather than"
+                       " during: TGI is a server, so the contract it fits is the managed model service"
+                       " rather than batch inference, and ManagedModelService.endpoint_serves is abstract"
+                       " on purpose -- confirming the context bound is each library's own, so a TGI"
+                       " implementation has to supply a way of proving the bound it was given."
+                       " Then, later the same day, an attempt to prepare it found that two sentences above"
+                       " are wrong, including the one added that morning. \"Reachable from here\" is true"
+                       " of the control host and false of the unit that matters: the manifest resolves"
+                       " from the control host because that host has the site egress proxy, while the pull"
+                       " is done by the cluster node, which has no route to ghcr at all. Measured, gpu=0"
+                       " so no card was involved, job adpsmoke-tgipull-20261104-133128-89054414: the node"
+                       " answered ErrImagePull and then ImagePullBackOff, with failed to resolve reference"
+                       " ... dial tcp 203.0.113.1:443: i/o timeout, and it sat in that back-off for"
+                       " about eleven minutes until it was stopped. So the prebuilt route does NOT apply"
+                       " unchanged, and the reason is specific rather than general:"
+                       " ExistingFrameworkImageSpec takes a digest and probes it -- it never pushes or"
+                       " pulls anything on the platform's behalf -- so the digest it is given has to be"
+                       " one the cluster can already pull, and deepspeed, browsergym and ollama satisfied"
+                       " that because their images were put in the operator's own registry, which the"
+                       " node can reach. TGI's is on ghcr, which it cannot. The missing step is therefore"
+                       " a mirror of this digest into the operator's registry, and it cannot be taken from"
+                       " this host: docker is installed but its daemon socket is permission denied, and"
+                       " skopeo, crane, buildah, podman, nerdctl and img are all absent. The sentence"
+                       " added that morning -- that the only thing between this row and image_prepared is"
+                       " a push -- is wrong twice over: there is no push in this lane, and the mirror that"
+                       " stands in for one is exactly the part that is blocked. The next step is not one"
+                       " lease and one request answered; it is a packaging decision for the operator,"
+                       " either registry push access on a machine with a working docker or node egress to"
+                       " ghcr. Only after that does the GPU lease this row still needs become the next"
+                       " thing"
+                       " . Then, later the same day, the mirror was taken from this host after all, so the"
+                       " sentence above that it cannot be is withdrawn. Bare docker is permission denied, but"
+                       " `sudo -n docker` is the form this repository's own image lane already passes"
+                       " (--docker-command 'sudo -n docker'), and it works here: 26.1.3, 157 images. The pull"
+                       " was measured rather than estimated -- 9.1GB compressed over 32 layers, 17GB on disk,"
+                       " about five and a quarter minutes, with the largest layer checked mid-pull to be still"
+                       " advancing (2.51 -> 2.66GB) because an aggregate byte count keeps climbing while one"
+                       " layer stalls. An earlier 1.8MB/s figure from a single 90-second window of that same"
+                       " pull was out by sevenfold, which is the one-sample extrapolation this catalog"
+                       " criticises elsewhere. The push produced a DIFFERENT digest,"
+                       " sha256:58ad6b9e47e5540dddef534d18ba042d0a794dc6f7810c0ae6d9a49d5c23713d, because the"
+                       " source is an OCI index and docker rewrote the manifest on the way through: the same"
+                       " content under a different string, and only the mirrored one can be handed to a lease."
+                       " prepare then verified that digest as kind=prebuilt"
+                       " (examples/framework_images/pjlab_tgi_334.json), reading all five package versions"
+                       " back out of it and running the launcher's own --version inside it. The evidence is in"
+                       " docs/evidence/2026-11-04-mirrored-images.json and deliberately not in the"
+                       " pushed-images record: entries there carry locked_wheels and a requirements_sha256"
+                       " that tests require to be real, and a mirror has neither, because nothing was"
+                       " resolved, locked or built. One line worth keeping about the conflation above, since"
+                       " it is easy to repeat: the careful thing I did was measuring the wrong machine. Two"
+                       " version numbers belong to this row and they are not the same thing. The product is"
+                       " text-generation-launcher 3.3.4 -- the router, what upstream calls a release, and the"
+                       " right headline for this row -- while the only pip distribution in the image is"
+                       " text-generation-server 2.0.5.dev0, the shard worker, and that is what the descriptor"
+                       " and the receipt pin because importlib.metadata is what a worker can check. The"
+                       " general form, which the ollama row points at rather than restating: a library's"
+                       " pip-distribution identity and its product version are independent, the platform can"
+                       " only pin the former, and a row reporting one as the other will look wrong to anyone"
+                       " holding the artifact. They differ here because TGI's version belongs to the"
+                       " container: the router is Rust and is never published to an index, so the one"
+                       " distribution's version moves on its own schedule. Driven for real on 2026-11-04 by job"
+                       " adpsmoke-tgi-20261104-161003-b4ef5c-3868637 (8"
+                       " items in one lease, 146 prompt and 109 completion tokens, 276s wall, greedy decoding,"
+                       " first answer <Paris>) through multivac_rsi.inferencers.tgi:TgiBatchAdapter, a batch"
+                       " adapter registered in the inference registry. What it deliberately is not is an"
+                       " implementation of ManagedModelService. The design item above -- that TGI is a server,"
+                       " so the contract it fits is the managed model service -- is still true about TGI and"
+                       " was still not the thing to build: that contract has two implementations, managed-vllm"
+                       " and managed-sglang, and neither has ever been launched on this cluster, so a third"
+                       " would have added a second unexercised thing rather than exercising the contract. The"
+                       " managed path stays unexercised and this row does not pretend otherwise. The adapter"
+                       " does start a server, because TGI ships no Python API at all -- the router is Rust and"
+                       " the image's one distribution is the shard worker -- so it is the sglang and lmdeploy"
+                       " shape differing only in that the engine is addressed over loopback HTTP instead of in"
+                       " process, which is a property of TGI rather than a preference. Four things were read"
+                       " off a running instance rather than from documentation, and each is now a test:"
+                       " details.prefill comes back empty with details:true alone and needs"
+                       " decoder_input_details:true as well, which is what makes the prompt-token alignment"
+                       " check possible at all; /health answers 200 with an empty body, so readiness is a"
+                       " status check and nothing is parsed from it; the launcher dies at exec with"
+                       " 'libpython3.11.so.1.0: cannot open shared object file' unless it is given the"
+                       " LD_LIBRARY_PATH its own image declares, because the platform runs the worker's argv"
+                       " over ssh into the pod and an ssh session carries none of the image's ENV -- which is"
+                       " configuration, so it lives in the fragment's server_env, and is also why the"
+                       " interpreter cannot be discovered here; and that interpreter is"
+                       " /usr/src/.venv/bin/python3, the fourth distinct place a worker interpreter has had to"
+                       " be found across the images this work has leased, after /usr/local/bin/python,"
+                       " /workspace/mount_space/<venv>/bin/python and /usr/local/bin/python3.12, which is the"
+                       " argument for worker_python being configured per image rather than discovered. Cost"
+                       " worth recording: one GPU lease was spent on a probe bug of mine, which ran json.loads"
+                       " over /health's empty body, had the error swallowed by its own retry loop, and"
+                       " reported a server that had logged Connected thirty seconds in as unreachable for five"
+                       " and a half minutes; the loopback explanation I reached for first was falsified by a"
+                       " separate probe that bound 127.0.0.1 and got 200")
+    )
+
+
+from multivac_rsi.inference_runtime import InferenceRegistration  # noqa: E402
+
+registration = InferenceRegistration(factory=create, catalog_entry_fn=catalog_entry)

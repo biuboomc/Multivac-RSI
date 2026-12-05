@@ -502,6 +502,10 @@ class ManagedModelService:
         self.acquire(host, driver)
         return self.serve(host, driver)
 
+    def runtime_packages(self) -> tuple[str, ...]:
+        """Additional top-level plugin packages to stage alongside ``multivac_rsi``."""
+        return ()
+
     def acquire(self, host, driver):
         """The half that happens once: the lease, and the base weights on it."""
         from multivac_rsi.agent_cpu import stage_platform_runtime
@@ -513,7 +517,12 @@ class ManagedModelService:
         from multivac_rsi.compute.readiness import wait_compute_ready
         wait_compute_ready(self.compute,self.lease,self.ready_timeout)
         self.compute.put(self.lease,self.model_source,WEIGHTS_TARGET)
-        self.runtime_environment=stage_platform_runtime(self.compute,self.lease,self.runtime)
+        packages = self.runtime_packages()
+        self.runtime_environment = (
+            stage_platform_runtime(self.compute, self.lease, self.runtime, packages=packages)
+            if packages
+            else stage_platform_runtime(self.compute, self.lease, self.runtime)
+        )
         return self.lease
 
     #: How long a stopped server may take to hand the card's memory back.

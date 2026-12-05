@@ -8,14 +8,14 @@ Nothing this plugin checks is particular to one serving library. It reads a
 receipt for an OpenAI-compatible chat endpoint whose prompt bound and
 completion bound were verified against the running server, and it admits the
 subset of the chat API that bound covers. It was registered as
-``vllm-reviewed-context`` and lived in a module named after vLLM, which read as
+a framework-named bound and lived in a module named after one serving engine, which read as
 a claim that a second implementation would need a bounds plugin of its own; it
 would not. The registered name stays, because run configurations select it and
 a rename would break them, and the neutral name ``reviewed-context-bound`` is
 registered alongside it for the same code.
 
-Two receipt schemas are therefore accepted. ``multivac_rsi.vllm_context_bound.v1``
-is what the vLLM implementation has always written and still writes -- a
+Two receipt schemas are therefore accepted. The legacy receipt schema
+is what the initial serving implementation wrote and still writes -- a
 receipt is evidence an operator may already have reviewed and stored, so its
 bytes are left alone -- and ``multivac_rsi.reviewed_context_bound.v1`` is the
 neutral name an implementation added after the split writes.

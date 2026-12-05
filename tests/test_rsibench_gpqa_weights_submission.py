@@ -60,7 +60,7 @@ def test_gpqa_scorer_uses_replica_tunnel_and_128g_deploy(tmp_path: Path, monkeyp
             seen["resources"] = kwargs
             return "deploy-1"
 
-        def launch_vllm_serve(self, lease, **kwargs):
+        def launch_model_service(self, lease, **kwargs):
             seen["serve_model"] = str(kwargs["weight_dir"])
             return "http://cluster.example:8000"  # cluster gateway is not the replica
 

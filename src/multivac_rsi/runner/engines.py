@@ -262,7 +262,7 @@ def _dsh_compatible_provider_patch(profile: Path, *, base_url: str, model: str,
     model_config = {"id": model, "maxTokens": max_tokens}
     if context_window is not None:
         # DSH compacts at a fraction of this window; unset, it assumes 128000.
-        # Every request also reserves max_tokens, and a server such as vLLM
+        # Every request also reserves max_tokens, and a served endpoint
         # rejects input above window - max_tokens, so DSH gets that capacity.
         model_config["contextWindow"] = context_window - max_tokens
     if reasoning_effort is not None:

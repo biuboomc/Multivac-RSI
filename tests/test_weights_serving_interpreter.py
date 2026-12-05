@@ -1,6 +1,6 @@
 """Which interpreter starts a weights candidate's vLLM server, on every serve path.
 
-``multivac_rsi.serve.build_vllm_serve_argv`` writes a bare ``python``. A vLLM
+``multivac_rsi_serving_builtin.vllm.build_vllm_serve_argv`` writes a bare ``python``. A vLLM
 serving image has no ``python`` on its PATH, so a server started with it exits
 at once ("env: 'python': No such file or directory"): pkasmoke07-20261129a's
 pristine reference failed three times that way, on the solvers plugin's plan

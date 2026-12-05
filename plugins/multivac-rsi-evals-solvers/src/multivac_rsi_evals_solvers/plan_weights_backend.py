@@ -15,7 +15,7 @@ What is new is where the sessions' model comes from:
 * the candidate is served on a ``deploy`` lease of this evaluation's own, which
   it declares before anything is leased (``required_gpu_leases``). vLLM loads
   the configured base and answers for the adapter under one served name
-  (:func:`multivac_rsi.serve.build_vllm_serve_argv`) -- the serving shape the
+  (:func:`multivac_rsi_serving_builtin.vllm.build_vllm_serve_argv`) -- the serving shape the
   11-17 adapter chain was accepted with, never a merged checkpoint;
 * the Host reaches that server through an SSH forward to the replica, and the
   evaluated sessions reach *the forward* through the same Host-side metered
@@ -329,7 +329,7 @@ class PlanWeightsScorer(PlanHarnessScorer):
             argv = served_weights.vllm_serve_command(service["python"], base, port=int(service["port"]),
                                                      extra=(*extra, "--served-model-name", served))
         else:
-            from multivac_rsi.driver_services.vllm import lora_rank
+            from multivac_rsi_serving_builtin.vllm import lora_rank
             # The weights stay the base model's: the adapter answers under its
             # own served name and nothing is ever merged into a checkpoint.
             argv = served_weights.vllm_serve_command(
@@ -363,7 +363,7 @@ class PlanWeightsScorer(PlanHarnessScorer):
             # command names for TRITON_CACHE_MANAGER (see the constants above).
             compute.put(lease, triton_compat_source(), TRITON_COMPAT_TARGET)
             argv = self._serve_argv(base, adapter, facts["rank"], served=served)
-            self.host.launch_vllm_serve(lease, weight_dir=base, port=port, argv=argv)
+            self.host.launch_model_service(lease, weight_dir=base, port=port, argv=argv)
             identity = getattr(self.host.backend, "_identity_file", None)
             if identity is None:
                 raise BackendError("the Host has no SSH identity for the candidate's deploy lease")
@@ -397,7 +397,8 @@ class PlanWeightsScorer(PlanHarnessScorer):
         directory = Path(self.host.run_dir) / "weights_evaluation" / str(lease)
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            log = compute.connect_exec(lease, ["tail", "-n", "200", "/tmp/vllm-serve-%d.log" % port], timeout_s=30)
+            from multivac_rsi.serve import serve_log_path
+            log = compute.connect_exec(lease, ["tail", "-n", "200", serve_log_path(port)], timeout_s=30)
             payload = {"exit_code": log.exit_code, "stdout": log.stdout, "stderr": log.stderr}
         except Exception as error:  # noqa: BLE001 -- a missing log is itself the finding
             payload = {"available": False, "error_type": type(error).__name__}

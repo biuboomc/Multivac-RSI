@@ -23,7 +23,7 @@ import pytest
 from multivac_rsi import self_iteration
 from multivac_rsi.agent_driver import AgentDriverSpec
 from multivac_rsi.artifacts import path_identity
-from multivac_rsi.driver_services.vllm import ManagedVllmService, lora_rank
+from multivac_rsi_serving_builtin.vllm import ManagedVllmService, lora_rank
 from multivac_rsi.generation import GenerationRegistry
 
 IMAGE = 'registry.example/project@sha256:' + '1' * 64

@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING, Iterator
 from multivac_rsi.eval_contract import EvalProfile
 from multivac_rsi.compute.lease import MachineEntry
 from multivac_rsi.generation import PLATFORM_MOUNT_ROOT
-from multivac_rsi.serve import build_vllm_serve_argv, wait_serve_healthy
+from multivac_rsi.serve import serve_log_path, wait_serve_healthy
+from multivac_rsi_serving_builtin.vllm import build_vllm_serve_argv
 
 if TYPE_CHECKING:
     from multivac_rsi.host import Host
@@ -193,7 +194,7 @@ class GpqaWeightsScorer:
                 # private worker filesystem. Never score the live Agent tree.
                 compute.put(lease, candidate, str(worker_model))
             if adapter_candidate:
-                from multivac_rsi.driver_services.vllm import lora_rank
+                from multivac_rsi_serving_builtin.vllm import lora_rank
                 from multivac_rsi.self_iteration import validate_adapter
                 worker_base = PurePosixPath("/job/base_model")
                 compute.put(lease, self.adapter_base, str(worker_base))
@@ -218,7 +219,7 @@ class GpqaWeightsScorer:
                 helper = package_file("multivac_rsi/runtime_compat/triton_cache.py")
                 compute.put(lease, helper, "/job/compat/triton_same_directory.py")
                 argv = ["env", "PYTHONPATH=/job/compat", "TRITON_CACHE_MANAGER=triton_same_directory:SameDirectoryFileCacheManager", *argv]
-            self.host.launch_vllm_serve(
+            self.host.launch_model_service(
                 lease, weight_dir=worker_base if adapter_candidate else worker_model,
                 port=self.port, argv=argv
             )
@@ -299,7 +300,7 @@ class GpqaWeightsScorer:
             evidence = self.host.run_dir / "heval" / generation
             evidence.mkdir(parents=True, exist_ok=True)
             try:
-                log = compute.connect_exec(lease, ["tail", "-n", "200", f"/tmp/vllm-serve-{self.port}.log"], timeout_s=30)
+                log = compute.connect_exec(lease, ["tail", "-n", "200", serve_log_path(self.port)], timeout_s=30)
                 (evidence / "serve_diagnostics.json").write_text(json.dumps({"exit_code":log.exit_code,
                     "stdout":log.stdout,"stderr":log.stderr},indent=2) + "\n",encoding="utf-8")
             except Exception as diagnostic_error:
