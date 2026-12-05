@@ -33,6 +33,7 @@ from .evaluation import (
     _load_task_profile,
     _safe_source_pin,
     _validate_profile_source_coverage,
+    _validate_task_profile_name,
     assert_lease_wall_fits,
     assert_round_fits_its_units,
     bind_container_host,
@@ -138,8 +139,26 @@ class TaskSets(TaskSetSplits):
     PROTOCOL_PROFILE_KEYS = ("id", "sha256", "upstream_git_commit", "upstream_dataset_revision")
 
     @classmethod
-    def load(cls, profile_names: Sequence[str], *, gate: str) -> "TaskSets":
-        return cls.load_with(profile_names, gate=gate, loader=_load_task_profile)
+    def validate_names(cls, profile_names: Sequence[str], *, gate: str) -> tuple[str, ...]:
+        names = [str(name) for name in profile_names]
+        if not names or len(set(names)) != len(names):
+            raise ValueError(f"{cls.SUBJECT} task_profiles must name at least one profile, each once")
+        for name in names:
+            _validate_task_profile_name(name)
+        if gate not in names:
+            raise ValueError(f"the {cls.SUBJECT} split a run scores its attempts on must be one of its profiles")
+        if cls.REQUIRE_HELD_OUT and set(names) == {gate}:
+            raise ValueError(
+                f"a {cls.SUBJECT} weights evaluator binds a held-out split besides the gate "
+                "split its attempts are scored on: with the gate split alone nothing "
+                "is registered with the run's training guard"
+            )
+        return tuple(names)
+
+    @classmethod
+    def load(cls, profile_names: Sequence[str], *, gate: str, package_root: str | Path) -> "TaskSets":
+        root = Path(package_root)
+        return cls.load_with(profile_names, gate=gate, loader=lambda name: _load_task_profile(name, package_root=root))
 
     def parse(self, source_root: Path) -> None:
         def _parse_split(root: Path, _split: str, profile: Mapping[str, object]):
@@ -466,7 +485,8 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
                  egress: Mapping[str, object] | None = None,
                  judge_driver_transport: Mapping[str, object] | None = None,
                  judge_driver: Mapping[str, object] | None = None, concurrency: object = None,
-                 base_revision: str | None = None, pair_base: bool = True):
+                 base_revision: str | None = None, pair_base: bool = True,
+                 package_root: str | Path | None = None):
         for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
                 raise ValueError("WildClaw weights evaluation requires " + name)
@@ -493,7 +513,13 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
         self.harness_source, self.base_model_option = harness_source, str(base_model)
         self.base_revision = base_revision
         self.pair_base = pair_base
-        self.task_sets = TaskSets.load(task_profiles, gate=split)
+        self._task_profiles = TaskSets.validate_names(task_profiles, gate=split)
+        self._package_root = Path(package_root) if package_root is not None else None
+        self.task_sets = (
+            TaskSets.load(self._task_profiles, gate=split, package_root=self._package_root)
+            if self._package_root is not None
+            else None
+        )
         self.container_compute, self.container_unit = container_device_config(
             container_compute, container_unit, cpu=cpu, mem_gb=mem_gb)
         self.container_unit_facts = container_unit_facts(container_compute, container_unit, self.container_unit)
@@ -539,6 +565,9 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
         from .openclaw_harness import validate_openclaw_harness
 
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
+        if self.task_sets is None:
+            pkg_root = self._package_root or Path(context.package.root)
+            self.task_sets = TaskSets.load(self._task_profiles, gate=self.split, package_root=pkg_root)
         self.settings = RunnerSettings(**{**self.settings.__dict__,
                                           "image": assert_image_digest_pinned(self.settings.image)})
         source = Path(context.sources[self.source_name]).resolve()

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-wildclaw"
+version = "0.1.0"
+description = "WildClawBench OpenClaw task-evaluation plugins for multivac_rsi."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi", "multivac-rsi-evals-harness-support"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+wildclaw-harness = "multivac_rsi_evals_wildclaw.evaluation:WildClawBenchEvaluation [scorer]"
+wildclaw-weights = "multivac_rsi_evals_wildclaw.weights_evaluation:WildClawBenchWeightsEvaluation [scorer]"
+wildclaw-outer-harness = "multivac_rsi_evals_wildclaw.outer_harness_evaluation:WildClawBenchOuterHarnessEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

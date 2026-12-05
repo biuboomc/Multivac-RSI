@@ -21,9 +21,7 @@ from multivac_rsi.plugin_reference import resolve
 
 def _wildclaw_module():
     """The WildClaw evaluation plugin's own module, which owns these bounds."""
-    entry, = resolve("multivac_rsi.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
-                     package_root=(Path(__file__).resolve().parents[1]
-                                   / "examples/task_packages/wildclawbench_openclaw"))
+    entry, = resolve("multivac_rsi.task_evaluations", ("wildclaw-harness",))
     return importlib.import_module(entry.load().__module__)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,7 +148,7 @@ def test_every_wildclaw_lease_can_hold_its_profile(name):
     assert concurrency <= module.MAX_CONCURRENT_UNITS, name
     assert unit["cpu"] <= module.MAX_UNIT_CPU and unit["mem_gb"] <= module.MAX_UNIT_MEM_GB, name
     module.assert_round_fits_its_units(unit, concurrency)
-    profile = module._load_task_profile(options["task_profile"])
+    profile = module._load_task_profile(options["task_profile"], package_root=ROOT / "examples/task_packages/wildclawbench_openclaw")
     settings = module.RunnerSettings(
         image="unit@sha256:" + "0" * 64, proxy_advertise_host="h",
         task_timeout_s=options["task_timeout_s"], warmup_timeout_s=options.get("warmup_timeout_s", 300),
@@ -206,7 +204,7 @@ def test_every_wildclaw_lease_holds_its_profiles_real_tasks(name):
                     "test_every_wildclaw_lease_can_hold_its_profile.")
     runner = importlib.import_module(module.__package__ + ".runner")
     options = _config(name)["task_setup"]["options"]["evaluation"]["options"]
-    profile = module._load_task_profile(options["task_profile"])
+    profile = module._load_task_profile(options["task_profile"], package_root=ROOT / "examples/task_packages/wildclawbench_openclaw")
     missing = [path for path in profile["task_paths"] if not (root / path).is_file()]
     if missing:
         pytest.skip("the WildClawBench source on this host is not the revision this profile pins "

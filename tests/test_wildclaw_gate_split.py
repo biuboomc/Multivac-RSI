@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 
 evaluation = importlib.import_module(
-    "examples.task_packages.wildclawbench_openclaw.adapters.evaluation")
+    "multivac_rsi_evals_wildclaw.evaluation")
 
 PACKAGE = Path(evaluation.__file__).resolve().parents[1]
 GATE = "gate_n1_v1"
@@ -45,7 +45,7 @@ def _raw(profile_id):
 
 def test_the_gate_profile_loads_through_the_packages_own_loader():
     """It is a profile the evaluation can select, not just a file in eval/."""
-    profile = evaluation._load_task_profile(GATE)
+    profile = evaluation._load_task_profile(GATE, package_root=PACKAGE)
     assert profile["id"] == GATE
     assert len(profile["task_paths"]) == DOMAINS
     assert profile["coverage"] == {"task_count": DOMAINS,
@@ -55,8 +55,8 @@ def test_the_gate_profile_loads_through_the_packages_own_loader():
 
 
 def test_the_gate_and_the_final_split_share_no_task():
-    gate = set(evaluation._load_task_profile(GATE)["task_paths"])
-    final = set(evaluation._load_task_profile(FINAL)["task_paths"])
+    gate = set(evaluation._load_task_profile(GATE, package_root=PACKAGE)["task_paths"])
+    final = set(evaluation._load_task_profile(FINAL, package_root=PACKAGE)["task_paths"])
     assert len(gate) == DOMAINS and len(final) == 12
     assert not gate & final, sorted(gate & final)
 
@@ -80,28 +80,28 @@ def test_the_gate_names_no_task_whose_workspace_root_is_missing_upstream():
     holds none of the three, which is why thirty runs of the harness variants
     never saw this.
     """
-    gate = set(evaluation._load_task_profile(GATE)["task_paths"])
+    gate = set(evaluation._load_task_profile(GATE, package_root=PACKAGE)["task_paths"])
     assert not gate & set(NO_WORKSPACE_ROOT), sorted(gate & set(NO_WORKSPACE_ROOT))
     # And the final split, so a later edit of it is held to the same thing.
-    final = set(evaluation._load_task_profile(FINAL)["task_paths"])
+    final = set(evaluation._load_task_profile(FINAL, package_root=PACKAGE)["task_paths"])
     assert not final & set(NO_WORKSPACE_ROOT), sorted(final & set(NO_WORKSPACE_ROOT))
     # The statement list is allowed to carry them: it is what upstream ships.
-    everything = set(evaluation._load_task_profile("all_tasks_v1")["task_paths"])
+    everything = set(evaluation._load_task_profile("all_tasks_v1", package_root=PACKAGE)["task_paths"])
     assert set(NO_WORKSPACE_ROOT) <= everything
 
 
 def test_every_gate_task_is_one_of_the_pinned_upstream_tasks():
     """The 60-task profile is every non-template statement at the pinned commit."""
-    gate = set(evaluation._load_task_profile(GATE)["task_paths"])
-    everything = set(evaluation._load_task_profile("all_tasks_v1")["task_paths"])
+    gate = set(evaluation._load_task_profile(GATE, package_root=PACKAGE)["task_paths"])
+    everything = set(evaluation._load_task_profile("all_tasks_v1", package_root=PACKAGE)["task_paths"])
     assert gate <= everything, sorted(gate - everything)
 
 
 def test_the_gate_covers_every_domain_the_benchmark_has_exactly_once():
-    gate = evaluation._load_task_profile(GATE)["task_paths"]
+    gate = evaluation._load_task_profile(GATE, package_root=PACKAGE)["task_paths"]
     domains = [Path(path).parts[1] for path in gate]
     everything = {Path(path).parts[1] for path in
-                  evaluation._load_task_profile("all_tasks_v1")["task_paths"]}
+                  evaluation._load_task_profile("all_tasks_v1", package_root=PACKAGE)["task_paths"]}
     assert sorted(domains) == sorted(everything)
     assert len(set(domains)) == len(domains)
 
@@ -139,7 +139,7 @@ def test_the_stated_selection_rule_produces_exactly_this_selection():
         pytest.skip("set RSI_WILDCLAW_SOURCE to the staged upstream tree to re-derive the rule")
     tasks = Path(staged) / "tasks"
     workspace = Path(staged) / "workspace"
-    final = set(evaluation._load_task_profile(FINAL)["task_paths"])
+    final = set(evaluation._load_task_profile(FINAL, package_root=PACKAGE)["task_paths"])
     derived = []
     for domain in sorted(path for path in tasks.iterdir() if path.is_dir()):
         for path in sorted(domain.glob("*.md"), key=lambda one: _task_number(one.name)):
@@ -153,7 +153,7 @@ def test_the_stated_selection_rule_produces_exactly_this_selection():
                 continue
             derived.append(relative)
             break
-    assert derived == list(evaluation._load_task_profile(GATE)["task_paths"]), derived
+    assert derived == list(evaluation._load_task_profile(GATE, package_root=PACKAGE)["task_paths"]), derived
     # The same tree says which statements have no root, so the pin above is
     # measured here rather than copied.
     absent = sorted("tasks/%s/%s.md" % (domain.name, path.stem)

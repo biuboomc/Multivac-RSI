@@ -81,7 +81,7 @@
     "plugin": "configured",
     "options": {
       "evaluation": {
-        "plugin": "mu-bench-weights = package:adapters:MuBenchWeightsEvaluation",
+        "plugin": "mubench-duplex",
         "options": {
           "image": "{site:mu_eval_image}",
           "python": "/opt/mu-eval/bin/python",

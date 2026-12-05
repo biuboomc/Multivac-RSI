@@ -597,8 +597,11 @@ def test_the_other_consumers_of_the_bridge_ask_for_nothing(tmp_path):
     ``test_a_bridge_with_no_limits_counts_nothing`` and by the relay tests.
     """
     root = Path(__file__).resolve().parents[1]
-    for package in ("osworld_harness", "wildclawbench_openclaw"):
-        for module in sorted((root / "examples/task_packages" / package / "adapters").glob("*.py")):
+    for plugin_dir in (
+        root / "plugins/multivac-rsi-evals-osworld/src/multivac_rsi_evals_osworld",
+        root / "plugins/multivac-rsi-evals-wildclaw/src/multivac_rsi_evals_wildclaw",
+    ):
+        for module in sorted(plugin_dir.glob("*.py")):
             text = module.read_text(encoding="utf-8")
             assert "bridge_limits" not in text, "%s asks for bridge limits" % module.name
             assert "limits=" not in text, "%s asks for relay limits" % module.name

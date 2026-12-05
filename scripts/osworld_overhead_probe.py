@@ -60,7 +60,7 @@ def _adapters(root: Path):
     sys.path.insert(0, str(root))
     import importlib
 
-    package = "examples.task_packages.osworld_harness.adapters"
+    package = "multivac_rsi_evals_osworld"
     return (importlib.import_module(package + ".evaluation"),
             importlib.import_module(package + ".runner"),
             importlib.import_module(package + ".target_serving"))

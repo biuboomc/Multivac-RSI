@@ -276,17 +276,16 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以再搬进它的任务包 | 31 | **6972** |
-| 多个评测或 benchmark 共用，留在插件发行包里 | 37 | 14911 |
-| 没有评测入口能到，但任务包自带的评测代码 import 它 | 5 | 1378 |
+| 只属于一个 benchmark，可以再搬进它的任务包 | 32 | **7226** |
+| 多个评测或 benchmark 共用，留在插件发行包里 | 66 | 30057 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
-| 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
-| 合计（不含 1 行的 `__init__.py`） | **76** | **23652** |
+| 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 3 | 1307 |
+| 合计（不含 1 行的 `__init__.py`） | **102** | **38597** |
 
-"可以再搬"的 31 个文件 6972 行里，5 个文件 2546 行（5 个 benchmark 名下）是各只被一个
-评测目标选的框架适配器，留在 `multivac-rsi-evals-frameworks` 更合适；其余 26 个文件 4426 行
-是四个 GPU benchmark 的代码，搬之前都要那个 benchmark 自己的一次运行来证明。
-共用的 37 个文件分成几组：`solver_checker*`（两个评测都能到）、
+"可以再搬"的 32 个文件 7226 行里，5 个文件 2546 行（5 个 benchmark 名下）是各只被一个
+评测目标选的框架适配器，留在 `multivac-rsi-evals-frameworks` 更合适；其余 27 个文件 4680 行
+是五个 benchmark 的代码（含 `osworld-weights` 的 `trajectory_seal` 254 行），搬之前都要那个 benchmark 自己的一次运行来证明。
+共用的 66 个文件分成几组（含已抽进 `plugins/` 的 OSWorld / WildClaw / mu-Bench / RoboCasa 四个插件包与共享支持基座）：`solver_checker*`（两个评测都能到）、
 `ai4ai*` 七个文件（2 份配置）、`harbor*` 五个（两个评测）、`rsibench_gpqa_*` 与 `gpqa`、
 `plan_harness*`（`checked-plan-harness`，4 份 AISLE 配置）、
 `plan_weights*` 与它起候选服务用的 `served_weights`（`checked-plan-weights`，color_001 与 pKa 两份自改参数配置）、

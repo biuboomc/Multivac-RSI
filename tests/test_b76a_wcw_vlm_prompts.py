@@ -15,19 +15,19 @@ STARTER_AGENTS = ROOT / "examples/multilayer/wildclaw_weights_l0/harness/AGENTS.
 
 
 def _runner_mod():
-    return importlib.import_module("examples.task_packages.wildclawbench_openclaw.adapters.runner")
+    return importlib.import_module("multivac_rsi_evals_wildclaw.runner")
 
 
 def _eval_mod():
-    return importlib.import_module("examples.task_packages.wildclawbench_openclaw.adapters.evaluation")
+    return importlib.import_module("multivac_rsi_evals_wildclaw.evaluation")
 
 
 def _weights_mod():
-    return importlib.import_module("examples.task_packages.wildclawbench_openclaw.adapters.weights_evaluation")
+    return importlib.import_module("multivac_rsi_evals_wildclaw.weights_evaluation")
 
 
 def _outer_mod():
-    return importlib.import_module("examples.task_packages.wildclawbench_openclaw.adapters.outer_harness_evaluation")
+    return importlib.import_module("multivac_rsi_evals_wildclaw.outer_harness_evaluation")
 
 
 def _fake_containers():

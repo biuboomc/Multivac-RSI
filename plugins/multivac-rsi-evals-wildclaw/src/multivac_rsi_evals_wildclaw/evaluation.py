@@ -151,11 +151,16 @@ def _safe_source_pin(value: Mapping[str, object] | None) -> dict[str, object]:
     return {key: pin[key] for key in ("git_commit", "files") if key in pin}
 
 
-def _load_task_profile(name: str) -> dict[str, object]:
-    """Load a package-owned, immutable task selection by its stable ID."""
+def _validate_task_profile_name(name: str) -> None:
+    """Validate a WildClaw task profile identifier without touching disk."""
     if not isinstance(name, str) or name not in _TASK_PROFILES:
         raise ValueError("WildClaw task_profile is unsupported")
-    path = Path(__file__).resolve().parents[1] / "eval" / _TASK_PROFILES[name]
+
+
+def _load_task_profile(name: str, *, package_root: str | Path) -> dict[str, object]:
+    """Load a package-owned, immutable task selection by its stable ID."""
+    _validate_task_profile_name(name)
+    path = Path(package_root) / "eval" / _TASK_PROFILES[name]
     raw_bytes = path.read_bytes()
     try:
         raw = json.loads(raw_bytes)
@@ -794,19 +799,31 @@ class WildClawBenchEvaluation:
                  network: str = "open", verifier_network: str = "open", grade_on_agent_error: bool = False,
                  ambient_env_names: Sequence[str] = (), egress: Mapping[str, object] | None = None,
                  judge_driver_transport: Mapping[str, object] | None = None,
-                 judge_driver: Mapping[str, object] | None = None, concurrency: object = None):
+                 judge_driver: Mapping[str, object] | None = None, concurrency: object = None,
+                 package_root: str | Path | None = None):
         if not isinstance(source, str) or not source.strip() or "/" in source:
             raise ValueError("WildClaw source must name one configured source")
-        profile = _load_task_profile(task_profile) if task_profile is not None else None
+        self._package_root = Path(package_root) if package_root is not None else None
+        self._task_profile_name = task_profile
+        if task_profile is not None:
+            _validate_task_profile_name(task_profile)
+        if task_paths:
+            if (not isinstance(task_paths, (list, tuple))
+                    or any(not isinstance(path, str) or not path for path in task_paths)
+                    or len(set(task_paths)) != len(task_paths)):
+                raise ValueError("WildClaw task_paths must be a nonempty list of distinct paths")
+        elif task_profile is None:
+            raise ValueError("WildClaw task_paths must be a nonempty list of distinct paths")
+        profile = (
+            _load_task_profile(task_profile, package_root=self._package_root)
+            if task_profile is not None and self._package_root is not None
+            else None
+        )
         if profile is not None:
             profile_paths = profile["task_paths"]
             if task_paths and tuple(task_paths) != profile_paths:
                 raise ValueError("WildClaw task_paths differ from the selected task_profile")
             task_paths = profile_paths
-        if (not isinstance(task_paths, (list, tuple)) or not task_paths
-                or any(not isinstance(path, str) or not path for path in task_paths)
-                or len(set(task_paths)) != len(task_paths)):
-            raise ValueError("WildClaw task_paths must be a nonempty list of distinct paths")
         if not isinstance(split, str) or not split.strip():
             raise ValueError("WildClaw split is required")
         if target_runtime != TARGET_RUNTIME:
@@ -856,6 +873,15 @@ class WildClawBenchEvaluation:
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
 
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
+        if self.task_profile is None and self._task_profile_name is not None:
+            pkg_root = self._package_root or Path(context.package.root)
+            profile = _load_task_profile(self._task_profile_name, package_root=pkg_root)
+            if self.task_paths and self.task_paths != profile["task_paths"]:
+                raise ValueError("WildClaw task_paths differ from the selected task_profile")
+            self.task_profile = profile
+            self.task_paths = profile["task_paths"]
+        elif self.task_profile is not None and not self.task_paths:
+            self.task_paths = self.task_profile["task_paths"]
         self.settings = RunnerSettings(**{**self.settings.__dict__, "image": assert_image_digest_pinned(self.settings.image)})
         source = Path(context.sources[self.source_name]).resolve()
         if not (source / "tasks").is_dir():

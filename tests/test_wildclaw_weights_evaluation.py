@@ -24,19 +24,20 @@ import pytest
 
 def _module():
     return importlib.import_module(
-        "examples.task_packages.wildclawbench_openclaw.adapters.weights_evaluation")
+        "multivac_rsi_evals_wildclaw.weights_evaluation")
 
 
 def _sibling():
     return importlib.import_module(
-        "examples.task_packages.wildclawbench_openclaw.adapters.evaluation")
+        "multivac_rsi_evals_wildclaw.evaluation")
 
 
 def _runner():
     return importlib.import_module(
-        "examples.task_packages.wildclawbench_openclaw.adapters.runner")
+        "multivac_rsi_evals_wildclaw.runner")
 
 
+PACKAGE = Path(__file__).resolve().parents[1] / "examples/task_packages/wildclawbench_openclaw"
 GATE = "gate_n1_v1"
 FINAL = "domains_n2_v1"
 
@@ -86,6 +87,7 @@ def _plugin(**overrides):
         "base_model": "/does/not/exist",
         "split": GATE,
         "task_profiles": (GATE, FINAL),
+        "package_root": PACKAGE,
         "image": "wildclaw@sha256:" + "3" * 64,
         "proxy_advertise_host": "host.docker.internal",
         "serve": _serve(),
@@ -190,7 +192,7 @@ def test_disjoint_splits_are_parsed_and_pinned_one_by_one(tmp_path):
 def test_the_two_profiles_this_package_ships_are_disjoint_and_bound_together():
     """The shipped pair, read through the package's own loader."""
     module = _module()
-    sets = module.TaskSets.load((GATE, FINAL), gate=GATE)
+    sets = module.TaskSets.load((GATE, FINAL), gate=GATE, package_root=PACKAGE)
     assert sets.gate == GATE and sorted(sets.splits) == sorted((GATE, FINAL))
     assert sets.upstream_commit()
     gate = set(sets.profiles[GATE]["task_paths"])
@@ -491,8 +493,8 @@ def test_the_asynchronous_backend_declares_the_weights_candidate_kind(tmp_path):
 def _prepared(tmp_path):
     """A plugin that has prepared over both shipped splits, with its context."""
     module = _module()
-    gate = module._load_task_profile(GATE)
-    final = module._load_task_profile(FINAL)
+    gate = module._load_task_profile(GATE, package_root=PACKAGE)
+    final = module._load_task_profile(FINAL, package_root=PACKAGE)
     source = _source(tmp_path, (*gate["task_paths"], *final["task_paths"]))
     harness = tmp_path / "harness"
     harness.mkdir()
@@ -550,7 +552,7 @@ def test_freeze_registers_the_final_split_with_the_training_guard_and_not_the_ga
     assert frozen["fixed_harness"] is True
     assert frozen["gate_split"] == GATE
     assert recorded["splits"] == [FINAL], recorded
-    assert recorded["count"] == len(module._load_task_profile(FINAL)["task_paths"])
+    assert recorded["count"] == len(module._load_task_profile(FINAL, package_root=PACKAGE)["task_paths"])
     protocol = json.loads((private / "wildclawbench_weights_protocol.json").read_text(encoding="utf-8"))
     assert protocol["fingerprint"] == plugin.fingerprint
     assert sorted(protocol["splits"]["profiles"]) == sorted((GATE, FINAL))

@@ -80,7 +80,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "osworld_outer_harness=package:adapters:OsWorldOuterHarnessEvaluation",
+        "plugin": "osworld-outer-harness",
         "options": {
           "source": "osworld",
           "inner_seed_source": "inner_seed_harness",

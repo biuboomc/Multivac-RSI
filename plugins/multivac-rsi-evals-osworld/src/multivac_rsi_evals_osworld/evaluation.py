@@ -529,7 +529,8 @@ class OsWorldHarnessEvaluation:
                  min_p: float | None = None, presence_penalty: float | None = None,
                  history_steps: int = 0,
                  egress: Mapping[str, object] | None = None, serve: Mapping[str, object] | None = None,
-                 served_model_source: str | None = None, served_model_revision: str | None = None):
+                 served_model_source: str | None = None, served_model_revision: str | None = None,
+                 package_root: str | Path | None = None):
         if not isinstance(source, str) or not source or "/" in source:
             raise ValueError("OSWorld source must name one configured source")
         if not isinstance(split, str) or not split:
@@ -537,7 +538,13 @@ class OsWorldHarnessEvaluation:
         if target_runtime != TARGET_RUNTIME:
             raise ValueError("OSWorld evaluator supports only target_runtime=osworld")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
-        self.task_sets = TaskSets.load(task_profiles, gate=split)
+        self._task_profiles = TaskSets.validate_names(task_profiles, gate=split)
+        self._package_root = Path(package_root) if package_root is not None else None
+        self.task_sets = (
+            TaskSets.load(self._task_profiles, gate=split, package_root=self._package_root)
+            if self._package_root is not None
+            else None
+        )
         self._concurrency_asked = concurrency
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
@@ -600,6 +607,9 @@ class OsWorldHarnessEvaluation:
 
     def prepare(self, context):
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
+        if self.task_sets is None:
+            pkg_root = self._package_root or Path(context.package.root)
+            self.task_sets = TaskSets.load(self._task_profiles, gate=self.split, package_root=pkg_root)
         self.settings = pin_runner_images(self.settings)
         source = Path(context.sources[self.source_name]).resolve()
         if not (source / "evaluation_examples" / "examples").is_dir():

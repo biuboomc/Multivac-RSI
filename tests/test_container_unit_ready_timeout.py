@@ -23,7 +23,11 @@ from test_run_config import setup_config
 
 
 def _load_pkg_module(package_name: str, module_name: str):
-    return importlib.import_module(f"examples.task_packages.{package_name}.adapters.{module_name}")
+    plugin_pkg = {
+        "osworld_harness": "multivac_rsi_evals_osworld",
+        "wildclawbench_openclaw": "multivac_rsi_evals_wildclaw",
+    }[package_name]
+    return importlib.import_module(f"{plugin_pkg}.{module_name}")
 
 
 def _osworld_driver():
@@ -178,6 +182,7 @@ def _build_plugin(kind: str, tmp_path: Path, *, compute_ready: int | None, unit_
             path_to_vm=str(tmp_path / "Ubuntu.qcow2"),
             container_compute={"backend": "fake-container", "options": container_options},
             container_unit=container_unit,
+            package_root=ROOT / "examples/task_packages/osworld_harness",
         )
     if kind == "osworld_weights":
         mod = _load_pkg_module("osworld_harness", "weights_evaluation")
@@ -195,6 +200,7 @@ def _build_plugin(kind: str, tmp_path: Path, *, compute_ready: int | None, unit_
             path_to_vm=str(tmp_path / "Ubuntu.qcow2"),
             container_compute={"backend": "fake-container", "options": container_options},
             container_unit=container_unit,
+            package_root=ROOT / "examples/task_packages/osworld_harness",
         )
     if kind == "osworld_outer":
         mod = _load_pkg_module("osworld_harness", "outer_harness_evaluation")
@@ -213,6 +219,7 @@ def _build_plugin(kind: str, tmp_path: Path, *, compute_ready: int | None, unit_
             path_to_vm=str(tmp_path / "Ubuntu.qcow2"),
             container_compute={"backend": "fake-container", "options": container_options},
             container_unit=container_unit,
+            package_root=ROOT / "examples/task_packages/osworld_harness",
         )
     if kind == "wildclaw_harness":
         mod = _load_pkg_module("wildclawbench_openclaw", "evaluation")
@@ -226,6 +233,7 @@ def _build_plugin(kind: str, tmp_path: Path, *, compute_ready: int | None, unit_
             driver_transport=_wildclaw_transport(),
             container_compute={"backend": "fake-container", "options": {"ready_timeout_s": compute_ready} if compute_ready is not None else {}},
             container_unit=container_unit,
+            package_root=ROOT / "examples/task_packages/wildclawbench_openclaw",
         )
     if kind == "wildclaw_weights":
         mod = _load_pkg_module("wildclawbench_openclaw", "weights_evaluation")
@@ -242,6 +250,7 @@ def _build_plugin(kind: str, tmp_path: Path, *, compute_ready: int | None, unit_
             driver_transport=_wildclaw_transport(),
             container_compute={"backend": "fake-container", "options": {"ready_timeout_s": compute_ready} if compute_ready is not None else {}},
             container_unit=container_unit,
+            package_root=ROOT / "examples/task_packages/wildclawbench_openclaw",
         )
     if kind == "wildclaw_outer":
         mod = _load_pkg_module("wildclawbench_openclaw", "outer_harness_evaluation")
@@ -260,6 +269,7 @@ def _build_plugin(kind: str, tmp_path: Path, *, compute_ready: int | None, unit_
             outer_driver_transport=_wildclaw_transport(),
             outer_worker_image="registry.example/worker@sha256:" + "1" * 64,
             runtime_source_root=ROOT,
+            package_root=ROOT / "examples/task_packages/wildclawbench_openclaw",
         )
     raise AssertionError(kind)
 

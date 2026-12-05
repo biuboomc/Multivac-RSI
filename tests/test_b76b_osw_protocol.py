@@ -34,7 +34,7 @@ FORBIDDEN_LEAK = re.compile(
 
 
 def _adapter(name: str):
-    return importlib.import_module("examples.task_packages.osworld_harness.adapters." + name)
+    return importlib.import_module("multivac_rsi_evals_osworld." + name)
 
 
 def test_agent_protocol_weights_documents_vlm_conditioning_prompt_wrapper_and_python_method():

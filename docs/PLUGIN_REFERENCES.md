@@ -92,28 +92,24 @@ Compute worker 上的评测执行（`execution.plugins`）只接受**已安装�
 
 | | 文件 | 行 |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以再搬进它的任务包 | 31 | **6972** |
-| 多个评测或 benchmark 共用，留在插件发行包里 | 37 | 14911 |
-| 没有评测入口能到，但任务包自带的评测代码 import 它 | 5 | 1378 |
+| 只属于一个 benchmark，可以再搬进它的任务包 | 32 | **7226** |
+| 多个评测或 benchmark 共用，留在插件发行包里 | 66 | 30057 |
 | 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
-| 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 2 | 384 |
-| 合计（不含 1 行的 `__init__.py`） | **76** | **23652** |
+| 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 3 | 1307 |
+| 合计（不含 1 行的 `__init__.py`） | **102** | **38597** |
 
-**可以再搬的 31 个文件 6972 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
+**可以再搬的 32 个文件 7226 行，每一个都卡在同一件事上**：搬动要用那个 benchmark 自己的运行
 来证明没搬坏——它们各自都有 worker 侧部件和一份自指纹，"代码一字不改、只换位置"也不能靠读代码确认。
-其中 GPU 评测是 26 个文件 4426 行：`aar-sycophancy-native`（11 个文件 2177 行，要判分端点加一次
-reviewed train）、`godel-solver`（6 个 1221 行）、`posttrain-aime-official`（7 个 696 行）、
-`rsibench-gpqa-harness`（2 个 332 行）；其余 5 个文件 2546 行是框架适配器，分在 5 个
+其中专属评测是 27 个文件 4680 行：`aar-sycophancy-native`（11 个文件 2177 行，要判分端点加一次
+reviewed train）、`godel-solver`（6 个 1221 行）、`osworld-weights`（1 个 254 行 `trajectory_seal`）、
+`posttrain-aime-official`（7 个 696 行）、`rsibench-gpqa-harness`（2 个 332 行）；其余 5 个文件 2546 行是框架适配器，分在 5 个
 benchmark 名下，各自只被一个评测目标选，
 它们留在 `multivac-rsi-evals-frameworks` 里更合适，"可以搬"只是计数规则的结论。
 唯一能在纯 CPU 上跑出结果的 `solver_checker`，恰恰在共用那一桶里，不该搬。
 
-**顺带量出来的两个文件**：`godel_reference_replay`（113 行）和 `rsibench_gpqa_projection`
-（271 行）——`src/`、`plugins/` 和 `examples/` 里没有任何东西提到它们，只有各自的测试。记在这里，没有删。
-那一桶现在是 `leased_command`（166 行，mu-Bench）以及共享 agentic/container 基座 `unit_pool`、`paired_scoring`、`agentic_eval_base`、`outer_harness_base`（共 1212 行，OSWorld 与 WildClaw 的任务包 import）——没有评测入口到得了它们，
-是任务包自带的评测代码直接 import 的。`served_weights`（549 行，OSWorld 与 WildClaw 的任务包各自
-import 它）原来也在这一桶；`plan_weights_backend` 起候选服务改走它的同一个解释器 helper 之后，
-`checked-plan-weights` 到得了它，它就进了共用那一桶。
+**顺带量出来的三个文件**：`self_rollout`（923 行，`cua_rollout` task action）、`rsibench_gpqa_projection`
+（271 行）和 `godel_reference_replay`（113 行）——`src/`、`plugins/` 和 `examples/` 里的评测入口图到不了它们。记在这里，没有删。
+原来那五个由任务包自带代码 import 的支撑模块——`leased_command`（166 行，mu-Bench）以及共享 agentic/container 基座 `unit_pool`、`paired_scoring`、`agentic_eval_base`、`outer_harness_base`——在 OSWorld、WildClaw、mu-Bench 与 RoboCasa 四个基准的适配器抽进 `plugins/` 之后，已全部由各自的插件评测入口直接到达并归入共用那一桶（与 `served_weights` 一样）。
 还有 `godel_solver`（7 行）是另一回事：没有评测 import 或投递它，但 `godel_gpqa_drop`
 用 `score_backend` 直接按名字选它——只看可达性会把它当成死代码。
 这一类正是为什么脚本要自己对账：它一度只覆盖了 35 个文件里的 34 个，而没有任何提示。

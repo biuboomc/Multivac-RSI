@@ -24,12 +24,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "examples/task_packages/mu_bench_minicpmo45"
+PLUGIN_DIR = ROOT / "plugins/multivac-rsi-evals-mubench/src/multivac_rsi_evals_mubench"
 
 
 def module(name):
     key = "mu_gate_subset_test_" + name
     if key not in sys.modules:
-        spec = importlib.util.spec_from_file_location(key, PACKAGE / "adapters" / (name + ".py"))
+        spec = importlib.util.spec_from_file_location(key, PLUGIN_DIR / (name + ".py"))
         obj = importlib.util.module_from_spec(spec)
         sys.modules[key] = obj
         spec.loader.exec_module(obj)
@@ -115,7 +116,7 @@ def test_the_protocol_gains_nothing_at_one_worker():
 def test_the_runner_asks_for_the_configured_concurrency():
     """The command carries the option, not the constant it used to carry."""
     runner = Path(__file__).resolve().parents[1] / (
-        "examples/task_packages/mu_bench_minicpmo45/adapters/runner.py")
+        "plugins/multivac-rsi-evals-mubench/src/multivac_rsi_evals_mubench/runner.py")
     text = runner.read_text(encoding="utf-8")
     assert '"--workers", str(options.get("workers", 1))' in text
     assert '"--workers", "1"' not in text

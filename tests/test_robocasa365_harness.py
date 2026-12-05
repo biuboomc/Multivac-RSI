@@ -19,14 +19,13 @@ CONFIG = ROOT / "examples/run_configs/robocasa365_harness_configured.json"
 
 
 def _module():
-    entry, = resolve("multivac_rsi.task_evaluations",
-                     ("robocasa365_harness=package:adapters:RoboCasaHarnessEvaluation",), package_root=PACKAGE)
+    entry, = resolve("multivac_rsi.task_evaluations", ("robocasa365-harness",))
     factory = entry.load()
     return __import__(factory.__module__, fromlist=["*"])
 
 
 def test_profile_splits_tasks_and_kitchens_disjointly():
-    profile = _module().load_profile("atomic_seen_v1")
+    profile = _module().load_profile("atomic_seen_v1", package_root=PACKAGE)
     splits = profile["splits"]
     assert set(splits["dev"]["tasks"]) == set(splits["validation"]["tasks"])
     assert not set(splits["dev"]["tasks"]) & set(splits["test"]["tasks"])
@@ -37,7 +36,7 @@ def test_profile_splits_tasks_and_kitchens_disjointly():
 
 def test_episodes_are_fixed_and_avoid_unbuildable_kitchens():
     module = _module()
-    profile = module.load_profile("atomic_seen_v1")
+    profile = module.load_profile("atomic_seen_v1", package_root=PACKAGE)
     test = module.episodes(profile, "test")
     assert test == module.episodes(profile, "test")
     blender = [e for e in test if e["task"] == "CloseBlenderLid"]
@@ -88,7 +87,7 @@ def test_run_config_wires_the_plugin_device_and_splits():
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     options = config["task_setup"]["options"]
     evaluation = options["evaluation"]["options"]
-    assert options["evaluation"]["plugin"].startswith("robocasa365_harness=package:adapters:")
+    assert options["evaluation"]["plugin"] == "robocasa365-harness"
     assert evaluation["render_compute"]["backend"] == "rjob-gpu-render"
     assert evaluation["render_compute"]["options"]["devices"] == ["egl"]
     assert evaluation["split"] == "dev" and options["final"]["target"]["split"] == "test"
@@ -106,7 +105,8 @@ def test_plugin_options_are_checked_before_any_device():
         source="robocasa365", split="dev", pins={},
         layout={"robocasa": "a", "robosuite": "b", "assets": [], "checkpoint": "c", "vlm_config": "d"},
         render_compute={"backend": "local", "options": {}},
-        render_unit={"image": "registry.test/env@sha256:" + "0" * 64})
+        render_unit={"image": "registry.test/env@sha256:" + "0" * 64},
+        package_root=PACKAGE)
     assert plugin.unit["cpu"] == 48 and plugin.unit_eval["workers"] == 24
     # smolvla_robocasa was trained with the task class name as its instruction, not the episode language
     assert plugin.unit_eval["instruction"] == "task_name"
@@ -119,7 +119,8 @@ def test_plugin_options_are_checked_before_any_device():
         module.RoboCasaHarnessEvaluation(
             source="robocasa365", split="nope", pins={},
             layout={"robocasa": "a", "robosuite": "b", "assets": [], "checkpoint": "c", "vlm_config": "d"},
-            render_compute={"backend": "local"}, render_unit={"image": "x"})
+            render_compute={"backend": "local"}, render_unit={"image": "x"},
+            package_root=PACKAGE)
 
 
 def test_backend_capabilities_accept_every_package_evaluation_target():
@@ -158,6 +159,7 @@ def test_required_gpu_leases_declares_single_gpu_render_heval_lease():
         pins={},
         render_compute={"backend": "local"},
         render_unit={"image": "x"},
+        package_root=PACKAGE,
     )
     assert plugin.required_gpu_leases() == [
         {"gpu": 1, "role": "heval", "label": "RoboCasa365 render evaluation"}

@@ -25,8 +25,7 @@ PACKAGE = ROOT / "examples/task_packages/osworld_harness"
 
 
 def _adapter_module():
-    entry, = resolve("multivac_rsi.task_evaluations", ("osworld=package:adapters:OsWorldHarnessEvaluation",),
-                     package_root=PACKAGE)
+    entry, = resolve("multivac_rsi.task_evaluations", ("osworld-harness",))
     factory = entry.load()
     return __import__(factory.__module__, fromlist=["*"])
 
@@ -144,7 +143,7 @@ def _source_and_profile(tmp_path: Path):
 
 def test_fixed_profile_has_thirty_balanced_tasks():
     runner = _runner_module()
-    profile = runner.load_task_profile("domains_n3_v1")
+    profile = runner.load_task_profile("domains_n3_v1", package_root=PACKAGE)
     assert profile["coverage"]["task_count"] == 30
     assert profile["coverage"]["category_counts"] == {
         "chrome": 3,
@@ -285,7 +284,8 @@ def test_inner_and_outer_plugins_prepare_a_pinned_synthetic_protocol(tmp_path):
     nested = outer.OsWorldOuterHarnessEvaluation(
         source="osworld", inner_seed_source="seed", split="unit", driver=_driver(), driver_transport=_transport(),
         outer_driver=_driver(), outer_driver_transport=_transport(),
-        outer_worker_image="worker@sha256:" + "1" * 64, runtime_source_root=ROOT, **_device_options(tmp_path),
+        outer_worker_image="worker@sha256:" + "1" * 64, runtime_source_root=ROOT, package_root=PACKAGE,
+        **_device_options(tmp_path),
     )
     nested.task_profile = profile
     nested.configure_compute(resolver)

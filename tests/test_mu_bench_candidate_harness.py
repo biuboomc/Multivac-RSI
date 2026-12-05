@@ -29,14 +29,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "examples/task_packages/mu_bench_minicpmo45"
-SIDECAR = PACKAGE / "adapters/candidate_sidecar.py"
-DEFAULT = PACKAGE / "adapters/tool_protocol_default.py"
+PLUGIN_DIR = ROOT / "plugins/multivac-rsi-evals-mubench/src/multivac_rsi_evals_mubench"
+SIDECAR = PLUGIN_DIR / "candidate_sidecar.py"
+DEFAULT = PLUGIN_DIR / "tool_protocol_default.py"
 
 
 def module(name):
     key = "mu_candidate_harness_test_" + name
     if key not in sys.modules:
-        spec = importlib.util.spec_from_file_location(key, PACKAGE / "adapters" / (name + ".py"))
+        spec = importlib.util.spec_from_file_location(key, PLUGIN_DIR / (name + ".py"))
         obj = importlib.util.module_from_spec(spec)
         sys.modules[key] = obj
         spec.loader.exec_module(obj)
@@ -72,8 +73,7 @@ def evaluation(tmp_path, **options):
                                 "model": "judge", "api_key_env": "RSI_DRIVER_KEY"},
                 "driver_transport": {"kind": "budgeted_proxy", "bounds_plugin": "declared-api-limits",
                                      "options": {"max_output_tokens": 100}}}
-    return load_task_evaluation("mu = package:adapters:MuBenchWeightsEvaluation",
-                                {**declared, **options}, package_root=PACKAGE)
+    return load_task_evaluation("mubench-duplex", {**declared, **options})
 
 
 def package_tests():
@@ -1665,7 +1665,7 @@ def staged_asset(tmp_path, name):
     """
     staged = tmp_path / "assets" / name
     staged.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(PACKAGE / "adapters" / (name + ".py"), staged)
+    shutil.copyfile(PLUGIN_DIR / (name + ".py"), staged)
     return staged
 
 

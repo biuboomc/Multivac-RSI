@@ -44,12 +44,13 @@ from multivac_rsi import outcome_classes
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "examples/task_packages/mu_bench_minicpmo45"
+PLUGIN_DIR = ROOT / "plugins/multivac-rsi-evals-mubench/src/multivac_rsi_evals_mubench"
 
 
 def module(name):
     key = "mu_outcome_classes_test_" + name
     if key not in sys.modules:
-        spec = importlib.util.spec_from_file_location(key, PACKAGE / "adapters" / (name + ".py"))
+        spec = importlib.util.spec_from_file_location(key, PLUGIN_DIR / (name + ".py"))
         obj = importlib.util.module_from_spec(spec)
         sys.modules[key] = obj
         spec.loader.exec_module(obj)

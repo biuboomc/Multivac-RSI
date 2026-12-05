@@ -17,13 +17,12 @@ import pytest
 
 ROOT = Path(__file__).parents[1]
 CONFIGS = ROOT / "examples/run_configs"
-ADAPTERS = ROOT / "examples/task_packages/osworld_harness/adapters"
 
 
 def _concurrency_option():
     """The package's own validator, imported the way its sibling tests import it."""
     import importlib
-    module = importlib.import_module("examples.task_packages.osworld_harness.adapters.evaluation")
+    module = importlib.import_module("multivac_rsi_evals_osworld.evaluation")
     return module.concurrency_option
 
 

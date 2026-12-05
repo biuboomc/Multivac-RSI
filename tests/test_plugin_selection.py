@@ -41,7 +41,9 @@ report = _report()
 #: twice -- a benchmark names its own evaluation in several of its own files.
 SHARED_EVALUATIONS = {"ai4ai-dpo-formal", "checked-plan-harness", "checked-plan-weights",
                       "harbor-harness", "harbor-weights",
-                      "layer", "rsibench-gpqa-weights", "solver-checker"}
+                      "layer", "mubench-duplex", "osworld-harness",
+                      "rsibench-gpqa-weights", "solver-checker",
+                      "wildclaw-harness", "wildclaw-outer-harness"}
 
 
 def _is_backed_framework_task_group(name: str, eval_entries: dict, adapter_names: set[str]) -> bool:

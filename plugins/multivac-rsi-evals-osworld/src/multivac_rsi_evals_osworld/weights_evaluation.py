@@ -682,7 +682,8 @@ class OsWorldWeightsEvaluation(ServedAgenticWeightsBase):
                  egress: Mapping[str, object] | None = None, base_revision: str | None = None,
                  trajectory_export: bool = False, agent_trajectory_path: str | None = None,
                  paired_base_rounds: int = 0,
-                 round_validity: Mapping[str, object] | None = None):
+                 round_validity: Mapping[str, object] | None = None,
+                 package_root: str | Path | None = None):
         for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
                 raise ValueError("OSWorld weights evaluation requires " + name)
@@ -714,7 +715,13 @@ class OsWorldWeightsEvaluation(ServedAgenticWeightsBase):
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
         self.harness_source, self.base_model_option = harness_source, str(base_model)
         self.base_revision = base_revision
-        self.task_sets = TaskSets.load(task_profiles, gate=split)
+        self._task_profiles = TaskSets.validate_names(task_profiles, gate=split)
+        self._package_root = Path(package_root) if package_root is not None else None
+        self.task_sets = (
+            TaskSets.load(self._task_profiles, gate=split, package_root=self._package_root)
+            if self._package_root is not None
+            else None
+        )
         self._concurrency_asked = concurrency
         self.settings, self.driver, self.driver_transport = runner_settings_and_driver(
             driver, driver_transport, vm_image=vm_image, env_image=env_image, path_to_vm=path_to_vm,
@@ -759,6 +766,9 @@ class OsWorldWeightsEvaluation(ServedAgenticWeightsBase):
 
     def prepare(self, context):
         self.container_backend = create_container_backend(self.resolver, self.container_compute)
+        if self.task_sets is None:
+            pkg_root = self._package_root or Path(context.package.root)
+            self.task_sets = TaskSets.load(self._task_profiles, gate=self.split, package_root=pkg_root)
         self.settings = pin_runner_images(self.settings)
         source = Path(context.sources[self.source_name]).resolve()
         if not (source / "evaluation_examples" / "examples").is_dir():

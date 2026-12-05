@@ -118,7 +118,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "osworld_weights=package:adapters:OsWorldWeightsEvaluation",
+        "plugin": "osworld-weights",
         "training_sequence_bound": {
           "prompt_headroom_tokens": 32744,
           "assumes": {
@@ -392,7 +392,7 @@
       },
       "actions": {
         "cua_rollout": {
-          "plugin": "package:adapters:create_self_rollout",
+          "plugin": "cua_rollout",
           "options": {
             "max_tasks": 8,
             "max_steps": 30,

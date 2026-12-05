@@ -80,7 +80,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "wildclawbench_openclaw=package:adapters:WildClawBenchEvaluation",
+        "plugin": "wildclaw-harness",
         "options": {
           "source": "wildclawbench",
           "task_profile": "all_tasks_v1",

@@ -33,7 +33,7 @@ from types import SimpleNamespace
 import pytest
 
 CONFIGS = ("self_osworld_weights_27b.json", "self_osworld_harness_27b.json")
-PACKAGE = "examples.task_packages.osworld_harness.adapters"
+PACKAGE = "multivac_rsi_evals_osworld"
 
 
 def _module(name):

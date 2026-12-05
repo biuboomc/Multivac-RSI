@@ -175,6 +175,6 @@ def test_a_lease_served_osworld_target_is_sent_no_host_credential(case):
         % path.stem)
     # The variable that is used instead belongs to the plugin, and no
     # configuration may hold its value.
-    from examples.task_packages.osworld_harness.adapters.target_serving import TARGET_KEY_ENV
+    from multivac_rsi_evals_osworld.target_serving import TARGET_KEY_ENV
 
     assert TARGET_KEY_ENV not in json.dumps(json.loads(path.read_text(encoding="utf-8")))

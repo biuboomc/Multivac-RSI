@@ -41,14 +41,22 @@ class _OnlyThePlugin:
 
 
 def _plugin_class(package, spec):
-    """The class behind ``name=package:adapters:ClassName``, or None."""
-    body = spec.split("=", 1)[1] if "=" in spec else spec
-    parts = body.split(":")
-    if parts[0] != "package":
+    """The class behind ``name=package:adapters:ClassName`` or an installed evaluation EP, or None."""
+    from multivac_rsi import plugin_reference
+
+    if "=" in spec:
+        body = spec.split("=", 1)[1].strip()
+        parts = body.split(":")
+        if parts[0] == "package":
+            module = importlib.import_module(
+                "examples.task_packages.%s.%s" % (package, ".".join(parts[1:-1])))
+            return getattr(module, parts[-1])
         return None
-    module = importlib.import_module(
-        "examples.task_packages.%s.%s" % (package, ".".join(parts[1:-1])))
-    return getattr(module, parts[-1])
+    name = spec.strip()
+    for ep in plugin_reference.installed("multivac_rsi.task_evaluations"):
+        if ep.name == name:
+            return ep.load()
+    return None
 
 
 def _declared_finals():

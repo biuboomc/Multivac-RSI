@@ -93,9 +93,7 @@ def test_docker_passes_kvm_only_as_a_named_device():
 
 
 def _osworld():
-    entry, = resolve("multivac_rsi.task_evaluations", ("osworld=package:adapters:OsWorldHarnessEvaluation",),
-                     package_root=__import__("pathlib").Path(__file__).resolve().parents[1]
-                     / "examples/task_packages/osworld_harness")
+    entry, = resolve("multivac_rsi.task_evaluations", ("osworld-harness",))
     return entry.load()
 
 

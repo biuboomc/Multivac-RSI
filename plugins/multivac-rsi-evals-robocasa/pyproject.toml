@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-robocasa"
+version = "0.1.0"
+description = "RoboCasa365 task-evaluation plugin for multivac_rsi."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+robocasa365-harness = "multivac_rsi_evals_robocasa.evaluation:RoboCasaHarnessEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

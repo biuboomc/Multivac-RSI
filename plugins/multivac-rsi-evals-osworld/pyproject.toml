@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-osworld"
+version = "0.1.0"
+description = "OSWorld task-evaluation and task-action plugins for multivac_rsi."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi", "multivac-rsi-evals-harness-support"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+osworld-harness = "multivac_rsi_evals_osworld.evaluation:OsWorldHarnessEvaluation [scorer]"
+osworld-weights = "multivac_rsi_evals_osworld.weights_evaluation:OsWorldWeightsEvaluation [scorer]"
+osworld-outer-harness = "multivac_rsi_evals_osworld.outer_harness_evaluation:OsWorldOuterHarnessEvaluation [scorer]"
+
+[project.entry-points."multivac_rsi.task_actions"]
+cua_rollout = "multivac_rsi_evals_osworld.self_rollout:create"
+
+[tool.setuptools.packages.find]
+where = ["src"]

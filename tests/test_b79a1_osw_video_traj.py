@@ -15,9 +15,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_ROOT = REPO_ROOT / "examples" / "task_packages" / "osworld_harness"
 
-runner = importlib.import_module("examples.task_packages.osworld_harness.adapters.runner")
-unit_loop = importlib.import_module("examples.task_packages.osworld_harness.adapters.unit_loop")
-seal = importlib.import_module("examples.task_packages.osworld_harness.adapters.trajectory_seal")
+runner = importlib.import_module("multivac_rsi_evals_osworld.runner")
+unit_loop = importlib.import_module("multivac_rsi_evals_osworld.unit_loop")
+seal = importlib.import_module("multivac_rsi_evals_osworld.trajectory_seal")
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 64
 MP4_VALID = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * 64

@@ -22,9 +22,9 @@ PACKAGE_ROOT = REPO_ROOT / "examples" / "task_packages" / "osworld_harness"
 RUN_CONFIGS = REPO_ROOT / "examples" / "run_configs"
 WEIGHTS_CFG = RUN_CONFIGS / "self_osworld_weights_27b.json"
 
-self_rollout = importlib.import_module("examples.task_packages.osworld_harness.adapters.self_rollout")
-runner_mod = importlib.import_module("examples.task_packages.osworld_harness.adapters.runner")
-seal_mod = importlib.import_module("examples.task_packages.osworld_harness.adapters.trajectory_seal")
+self_rollout = importlib.import_module("multivac_rsi_evals_osworld.self_rollout")
+runner_mod = importlib.import_module("multivac_rsi_evals_osworld.runner")
+seal_mod = importlib.import_module("multivac_rsi_evals_osworld.trajectory_seal")
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 64
 MP4_VALID = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * 64
@@ -154,7 +154,7 @@ def test_self_osworld_weights_config_wires_cua_rollout_and_writable_surface():
     actions = ts_opts["actions"]
     assert "cua_rollout" in actions
     spec = actions["cua_rollout"]
-    assert spec["plugin"] == "package:adapters:create_self_rollout"
+    assert spec["plugin"] == "cua_rollout"
     opts = spec["options"]
     assert opts["input_root"] == "synthetic_tasks"
     assert opts["output_root"] == "data/self_rollouts"
@@ -180,7 +180,7 @@ def test_self_osworld_weights_config_wires_cua_rollout_and_writable_surface():
 
     # Verify ConfiguredTaskSetup accepts and resolves the package-local action plugin cleanly
     setup = ConfiguredTaskSetup(
-        evaluation={"plugin": "osworld_weights=package:adapters:OsWorldWeightsEvaluation"},
+        evaluation={"plugin": "osworld-weights"},
         actions=ts_opts["actions"],
     )
     factory = setup._load_action_factory("cua_rollout", spec["plugin"], package_root=PACKAGE_ROOT)
@@ -615,7 +615,7 @@ def test_phase2_candidate_id_serves_completed_training_adapter_and_refuses_unkno
 
 
 def test_self_rollout_module_and_protocol_doc_have_zero_scheduler_leaks():
-    mod_text = (PACKAGE_ROOT / "adapters" / "self_rollout.py").read_text(encoding="utf-8").lower()
+    mod_text = (REPO_ROOT / "plugins/multivac-rsi-evals-osworld/src/multivac_rsi_evals_osworld/self_rollout.py").read_text(encoding="utf-8").lower()
     doc_text = (PACKAGE_ROOT / "agent_protocol_weights.md").read_text(encoding="utf-8")
     assert "cua_rollout" in doc_text
     assert "data/self_rollouts/" in doc_text

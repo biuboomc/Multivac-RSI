@@ -89,7 +89,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation",
+        "plugin": "wildclaw-weights",
         "training_sequence_bound": {
           "prompt_headroom_tokens": 32768,
           "assumes": {

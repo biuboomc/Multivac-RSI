@@ -91,14 +91,10 @@ def test_a_run_configuration_can_select_this_evaluation_by_the_reference_it_writ
     """
     from multivac_rsi.plugin_reference import resolve
 
-    entry, = resolve("multivac_rsi.task_evaluations",
-                     ("wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation",),
-                     package_root=PACKAGE)
+    entry, = resolve("multivac_rsi.task_evaluations", ("wildclaw-weights",))
     loaded = entry.load()
     assert loaded.__name__ == "WildClawBenchWeightsEvaluation"
     # The harness variant resolves the same way, so the reference this package
     # documents is the one its own tests exercise.
-    harness, = resolve("multivac_rsi.task_evaluations",
-                       ("wildclawbench_openclaw=package:adapters:WildClawBenchEvaluation",),
-                       package_root=PACKAGE)
+    harness, = resolve("multivac_rsi.task_evaluations", ("wildclaw-harness",))
     assert harness.load().__name__ == "WildClawBenchEvaluation"
