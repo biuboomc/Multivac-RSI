@@ -24,7 +24,7 @@ REQUIRED_DEVICES = ("egl",)
 PER_TASK = "per_task"
 FEEDBACK_MODES = ("aggregate", "none", PER_TASK)
 METRICS = ("success_rate", "success_rate_gain", "episode_error_rate")
-HERE = Path(__file__).parent
+PLUGIN_DIR = Path(__file__).resolve().parent
 UNIT_FILES = ("unit_eval.py", "policy_server.py")
 HARNESS_SUFFIXES = (".py", ".json", ".md")
 UNIT_ROOT = "/job"
@@ -34,11 +34,16 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load_profile(name: str) -> dict:
-    """A task profile from this package's ``eval/`` directory, with its digest."""
+def validate_profile_name(name: str) -> None:
+    """Validate a RoboCasa task profile identifier without touching disk."""
     if not isinstance(name, str) or not name or "/" in name or name.startswith("."):
         raise ValueError("RoboCasa task profile must be a bare profile id")
-    path = HERE.parent / "eval" / ("profile_" + name + ".json")
+
+
+def load_profile(name: str, *, package_root: str | Path) -> dict:
+    """A task profile from ``package_root/eval/``, with its digest."""
+    validate_profile_name(name)
+    path = Path(package_root) / "eval" / ("profile_" + name + ".json")
     profile = json.loads(path.read_text(encoding="utf-8"))
     if profile.get("profile_id") != name:
         raise ValueError("RoboCasa task profile id differs from its file name")
@@ -119,7 +124,7 @@ def validate_harness(path: str | Path, *, max_bytes: int = 262144) -> None:
 
 
 def evaluator_fingerprint(protocol: Mapping[str, object]) -> str:
-    sources = {name: _sha256(HERE / name) for name in ("evaluation.py", *UNIT_FILES)}
+    sources = {name: _sha256(PLUGIN_DIR / name) for name in ("evaluation.py", *UNIT_FILES)}
     payload = json.dumps({"sources": sources, "protocol": dict(protocol)}, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
     return "robocasa365-harness@sha256:" + hashlib.sha256(payload).hexdigest()
@@ -213,7 +218,7 @@ class RoboCasaScorer:
         wall = int(self.unit["wall_s"])
         with render_lease(compute, self.unit, None, "robocasa-" + split) as lease:
             for name in UNIT_FILES:
-                compute.put(lease, str(HERE / name), UNIT_ROOT + "/unit/" + name)
+                compute.put(lease, str(PLUGIN_DIR / name), UNIT_ROOT + "/unit/" + name)
             compute.put(lease, str(candidate), UNIT_ROOT + "/harness")
             compute.put(lease, str(run_dir / "unit_spec.json"), UNIT_ROOT + "/unit/spec.json")
             opened = compute.exec(lease, ["chmod", "-R", "a+rX", UNIT_ROOT + "/unit", UNIT_ROOT + "/harness"],
@@ -354,12 +359,22 @@ class RoboCasaHarnessEvaluation:
                  profile: str = "atomic_seen_v1", feedback: str = PER_TASK, workers: int = 24,
                  step_timeout_s: float = 120.0, batch_window_ms: float = 20.0, gpu_sample_s: float = 1.0,
                  object_split: str = "target", obj_registries=("objaverse", "lightwheel"),
-                 unit_python: str = "/opt/robocasa-env/bin/python"):
+                 unit_python: str = "/opt/robocasa-env/bin/python",
+                 package_root: str | Path | None = None):
         if not isinstance(source, str) or not source or "/" in source:
             raise ValueError("RoboCasa source must name one configured source")
+        if not isinstance(split, str) or not split:
+            raise ValueError("RoboCasa split is required")
+        validate_profile_name(profile)
         self.source, self.split, self.feedback = source, split, feedback
-        self.profile = load_profile(profile)
-        if split not in self.profile["splits"]:
+        self._profile_name = profile
+        self._package_root = Path(package_root) if package_root is not None else None
+        self.profile = (
+            load_profile(profile, package_root=self._package_root)
+            if self._package_root is not None
+            else None
+        )
+        if self.profile is not None and split not in self.profile["splits"]:
             raise ValueError("RoboCasa split is not in the profile")
         if feedback not in FEEDBACK_MODES:
             raise ValueError("RoboCasa feedback must be one of " + ", ".join(FEEDBACK_MODES))
@@ -379,7 +394,7 @@ class RoboCasaHarnessEvaluation:
         self.unit_eval = {"workers": int(workers), "step_timeout_s": float(step_timeout_s),
                           "batch_window_ms": float(batch_window_ms), "gpu_sample_s": float(gpu_sample_s),
                           "object_split": object_split, "obj_registries": list(obj_registries),
-                          "instruction": instruction_source(self.profile),
+                          **({"instruction": instruction_source(self.profile)} if self.profile is not None else {}),
                           "device": "cuda", "drop_privileges": True,
                           "wall_s": float(self.unit["wall_s"]) - 600.0}
         self.resolver = None
@@ -411,6 +426,12 @@ class RoboCasaHarnessEvaluation:
         from multivac_rsi.compute.devices import require_devices
         from multivac_rsi.compute.resolver import ComputeBackendResolver
 
+        if self.profile is None:
+            pkg_root = self._package_root or Path(context.package.root)
+            self.profile = load_profile(self._profile_name, package_root=pkg_root)
+        if self.split not in self.profile["splits"]:
+            raise ValueError("RoboCasa split is not in the profile")
+        self.unit_eval["instruction"] = instruction_source(self.profile)
         self.unit["image"] = assert_image_digest_pinned(self.unit["image"])
         if self.source not in context.sources:
             raise ValueError("RoboCasa source is not a configured source: " + self.source)

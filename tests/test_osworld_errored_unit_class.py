@@ -25,7 +25,7 @@ from multivac_rsi import outcome_classes
 
 
 def _module(name):
-    return importlib.import_module("examples.task_packages.osworld_harness.adapters." + name)
+    return importlib.import_module("multivac_rsi_evals_osworld." + name)
 
 
 runner = _module("runner")

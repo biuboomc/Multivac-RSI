@@ -17,7 +17,7 @@ import pytest
 
 
 def _module(name):
-    package = "examples.task_packages.osworld_harness.adapters"
+    package = "multivac_rsi_evals_osworld"
     return importlib.import_module(package + "." + name)
 
 
@@ -80,7 +80,7 @@ def test_the_setup_gets_its_own_bound_and_not_the_whole_tasks():
     """
     import inspect
 
-    from examples.task_packages.osworld_harness.adapters import runner as runner_module
+    from multivac_rsi_evals_osworld import runner as runner_module
 
     source = inspect.getsource(loop.run)
     assert "min(deadline - time.monotonic()," in source

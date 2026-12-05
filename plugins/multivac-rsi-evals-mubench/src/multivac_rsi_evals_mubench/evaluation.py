@@ -27,7 +27,7 @@ NAME = "mu_bench_minicpmo45"
 TOOL_PROTOCOL_INTERFACE = "mu-bench.tool-protocol.v1"
 TOOL_PROTOCOL_PATH = "harness/tool_protocol.py"
 REVISION = "920cb49d016aca727f4c6fe24fe17f82a8bcdf99"
-PACKAGE = Path(__file__).resolve().parents[1]
+PLUGIN_DIR = Path(__file__).resolve().parent
 
 
 def identity(path):
@@ -91,7 +91,8 @@ class MuBenchWeightsEvaluation:
                  text_driver=None, driver_transport=None, lease=None, timeout_s=604800,
                  ready_timeout_s=172800, case_timeout_s=6000, max_cases_per_subset=None,
                  workers=1, bilateral_silence_seconds=None, logical_max_seconds=None,
-                 require_side_process_cover=True, require_mount_mask=None):
+                 require_side_process_cover=True, require_mount_mask=None,
+                 package_root=None):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi.agent_driver import AgentDriverSpec
         from multivac_rsi.driver_transport import validate_transport
@@ -125,7 +126,12 @@ class MuBenchWeightsEvaluation:
                       "mem_gb": 128, "disk_gb": 160, "timeout_s": timeout_s + 1800, **dict(lease or {})}
         if self.lease["gpu"] < 1 or self.lease["timeout_s"] < timeout_s:
             raise ValueError("mu-Bench requires a GPU and a lease covering the evaluation")
-        self.catalog = json.loads((PACKAGE / "eval/catalog.json").read_text(encoding="utf-8"))
+        self._package_root = Path(package_root) if package_root is not None else None
+        self.catalog = (
+            json.loads((self._package_root / "eval/catalog.json").read_text(encoding="utf-8"))
+            if self._package_root is not None
+            else None
+        )
         self.case_limits = case_limits(max_cases_per_subset)
         if type(workers) is not int or not 1 <= workers <= 16:
             raise ValueError("workers must be an integer from 1 to 16")
@@ -181,6 +187,9 @@ class MuBenchWeightsEvaluation:
             raise ValueError("mu-Bench requires private environment delivery outside command argv")
 
     def prepare(self, context):
+        if self.catalog is None:
+            pkg_root = self._package_root or Path(context.package.root)
+            self.catalog = json.loads((pkg_root / "eval/catalog.json").read_text(encoding="utf-8"))
         self.root, self.base = Path(context.sources[self.source]), Path(context.sources[self.model])
         from .runner import validate_checkpoint, verify_cases
         validate_checkpoint(self.base)
@@ -188,8 +197,8 @@ class MuBenchWeightsEvaluation:
         # ``tool_protocol_default`` is the one asset an attempt may replace;
         # the rest are the instruments, and they are pinned here so a changed
         # instrument changes the fingerprint rather than the score.
-        assets = {name: {"source": str(PACKAGE / "adapters" / (name + ".py")),
-                         "sha256": asset_identity(PACKAGE / "adapters" / (name + ".py"))}
+        assets = {name: {"source": str(PLUGIN_DIR / (name + ".py")),
+                         "sha256": asset_identity(PLUGIN_DIR / (name + ".py"))}
                   for name in ("runner", "overlay", "native_tools", "sage_duplex",
                                "candidate_bridge", "candidate_sidecar", "tool_protocol_default")}
         assets["base"] = {"source": str(self.base), "sha256": asset_identity(self.base)}

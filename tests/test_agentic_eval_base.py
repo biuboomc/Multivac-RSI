@@ -386,23 +386,25 @@ def test_outer_harness_base_worker_and_failure_manifest(tmp_path, monkeypatch):
 
 def test_outer_harness_evaluators_stage_harness_support_package():
     import importlib
+    from multivac_rsi_evals_harness_support import outer_harness_base
 
+    assert "stage_platform_runtime(" in inspect.getsource(outer_harness_base)
     for mod_name in (
-        "examples.task_packages.osworld_harness.adapters.outer_harness_evaluation",
-        "examples.task_packages.wildclawbench_openclaw.adapters.outer_harness_evaluation",
+        "multivac_rsi_evals_osworld.outer_harness_evaluation",
+        "multivac_rsi_evals_wildclaw.outer_harness_evaluation",
     ):
         mod = importlib.import_module(mod_name)
         assert "multivac_rsi_evals_harness_support" in getattr(mod, "WORKER_PACKAGES", ())
         source = inspect.getsource(mod)
-        assert "stage_platform_runtime(" in source
         assert "WORKER_PACKAGES" in source
+        assert "build_inner_harness(" in source
 
 
 def test_wildclaw_evaluator_fingerprint_hashes_agentic_eval_base(tmp_path, monkeypatch):
     import importlib
     from multivac_rsi_evals_harness_support import agentic_eval_base
 
-    wc_eval = importlib.import_module("examples.task_packages.wildclawbench_openclaw.adapters.evaluation")
+    wc_eval = importlib.import_module("multivac_rsi_evals_wildclaw.evaluation")
     fake_base = tmp_path / "agentic_eval_base.py"
     fake_base.write_text("# v1\n", encoding="utf-8")
     monkeypatch.setattr(agentic_eval_base, "__file__", str(fake_base))

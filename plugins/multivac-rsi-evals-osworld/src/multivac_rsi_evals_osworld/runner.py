@@ -336,8 +336,6 @@ def _sha256_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def _package_root() -> Path:
-    return Path(__file__).resolve().parents[1]
 
 
 def _json_object(path: Path, label: str) -> dict[str, object]:
@@ -377,11 +375,16 @@ def _validate_task_metadata(task: Mapping[str, object], *, task_id: str) -> None
         raise ValueError("OSWorld task has no evaluator")
 
 
-def load_task_profile(name: str) -> dict[str, object]:
-    """Load and validate an immutable, task-ID-only profile."""
+def validate_task_profile_name(name: str) -> None:
+    """Validate an OSWorld task profile identifier without touching disk."""
     if name not in _PROFILE_FILES:
         raise ValueError("OSWorld task_profile is unsupported")
-    path = _package_root() / "eval" / _PROFILE_FILES[name]
+
+
+def load_task_profile(name: str, *, package_root: str | Path) -> dict[str, object]:
+    """Load and validate an immutable, task-ID-only profile."""
+    validate_task_profile_name(name)
+    path = Path(package_root) / "eval" / _PROFILE_FILES[name]
     raw_bytes = path.read_bytes()
     try:
         raw = json.loads(raw_bytes)

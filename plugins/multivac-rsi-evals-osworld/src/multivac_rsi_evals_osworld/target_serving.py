@@ -37,7 +37,7 @@ from multivac_rsi_evals_harness_support.served_weights import (
     ServeSettings as _ServeSettings,
 )
 
-from .runner import TaskSpec, load_task_profile, parse_task, task_input_manifest
+from .runner import TaskSpec, load_task_profile, parse_task, task_input_manifest, validate_task_profile_name
 
 SUBJECT = "OSWorld"
 TARGET_KEY_ENV = "RSI_OSWORLD_TARGET_API_KEY"
@@ -103,8 +103,26 @@ class TaskSets(TaskSetSplits):
     PROTOCOL_PROFILE_KEYS = ("id", "sha256", "upstream_git_commit")
 
     @classmethod
-    def load(cls, profile_names: Sequence[str], *, gate: str) -> "TaskSets":
-        return cls.load_with(profile_names, gate=gate, loader=load_task_profile)
+    def validate_names(cls, profile_names: Sequence[str], *, gate: str) -> tuple[str, ...]:
+        names = [str(name) for name in profile_names]
+        if not names or len(set(names)) != len(names):
+            raise ValueError(f"{cls.SUBJECT} task_profiles must name at least one profile, each once")
+        for name in names:
+            validate_task_profile_name(name)
+        if gate not in names:
+            raise ValueError(f"the {cls.SUBJECT} split a run scores its attempts on must be one of its profiles")
+        if cls.REQUIRE_HELD_OUT and set(names) == {gate}:
+            raise ValueError(
+                f"a {cls.SUBJECT} weights evaluator binds a held-out split besides the gate "
+                "split its attempts are scored on: with the gate split alone nothing "
+                "is registered with the run's training guard"
+            )
+        return tuple(names)
+
+    @classmethod
+    def load(cls, profile_names: Sequence[str], *, gate: str, package_root: str | Path) -> "TaskSets":
+        root = Path(package_root)
+        return cls.load_with(profile_names, gate=gate, loader=lambda name: load_task_profile(name, package_root=root))
 
     def parse(self, source_root: Path) -> None:
         self.parse_splits(

@@ -16,7 +16,7 @@ import pytest
 
 
 def _module(name):
-    package = "examples.task_packages.osworld_harness.adapters"
+    package = "multivac_rsi_evals_osworld"
     return importlib.import_module(package + "." + name)
 
 

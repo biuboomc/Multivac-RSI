@@ -17,12 +17,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "examples/task_packages/mu_bench_minicpmo45"
+PLUGIN_DIR = ROOT / "plugins/multivac-rsi-evals-mubench/src/multivac_rsi_evals_mubench"
 
 
 def module(name):
     key = "mu_task_test_" + name
     if key not in sys.modules:
-        spec = importlib.util.spec_from_file_location(key, PACKAGE / "adapters" / (name + ".py"))
+        spec = importlib.util.spec_from_file_location(key, PLUGIN_DIR / (name + ".py"))
         obj = importlib.util.module_from_spec(spec)
         sys.modules[key] = obj
         spec.loader.exec_module(obj)
@@ -201,7 +202,7 @@ def test_native_wrapper_keeps_audio_and_one_session():
 
 def tool_protocol_environment(monkeypatch, tmp_path, module_path=None):
     """Point the adapter at a staged tool protocol, the way the runner does."""
-    adapters = PACKAGE / "adapters"
+    adapters = PLUGIN_DIR
     monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_MODULE",
                        str(module_path or adapters / "tool_protocol_default.py"))
     monkeypatch.setenv("MULTIVAC_TOOL_PROTOCOL_SIDECAR", str(adapters / "candidate_sidecar.py"))
@@ -379,12 +380,12 @@ def _prepared(tmp_path):
     source=tmp_path/'source'; source.mkdir()
     base=checkpoint(tmp_path/'base')
     tts=tmp_path/'tts.json'; tts.write_text('{"ready":true,"base_url":"http://tts.example"}')
-    evaluator=load_task_evaluation('mu = package:adapters:MuBenchWeightsEvaluation',{
+    evaluator=load_task_evaluation('mubench-duplex',{
         'image':'example@sha256:'+'0'*64,'tts_endpoint':str(tts),'asr_base_url':'http://asr.example',
         'text_driver':{'kind':'openai_compatible','base_url':'http://model.example/v1','model':'judge',
                        'api_key_env':'RSI_DRIVER_KEY'},
         'driver_transport':{'kind':'budgeted_proxy','bounds_plugin':'declared-api-limits',
-                            'options':{'max_output_tokens':100}}},package_root=PACKAGE)
+                            'options':{'max_output_tokens':100}}})
     cases=[]
     for split in ('dev','validation','unseen'):
         path=source/(split+'.json'); path.write_text(json.dumps({'case_id':'case_'+split}))
@@ -1096,7 +1097,7 @@ def test_sage_tool_protocol_default_delegate_and_sidecar(monkeypatch, tmp_path):
     assert default.format_result("c2", {"err": "x"}, True) == {"type": "delegate_result", "status": "error", "result": {"err": "x"}}
 
     bridge = module("candidate_bridge")
-    adapters = PACKAGE / "adapters"
+    adapters = PLUGIN_DIR
     denied = tmp_path / "denied"
     denied.mkdir()
     handle = bridge.load(adapters / "tool_protocol_default.py", sandbox=tmp_path / "sb",

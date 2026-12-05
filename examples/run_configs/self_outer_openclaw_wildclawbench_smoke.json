@@ -80,7 +80,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "wildclawbench_outer_harness=package:adapters:WildClawBenchOuterHarnessEvaluation",
+        "plugin": "wildclaw-outer-harness",
         "options": {
           "source": "wildclawbench",
           "inner_seed_source": "inner_seed_harness",

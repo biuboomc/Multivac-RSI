@@ -25,9 +25,10 @@ from pathlib import Path
 
 import pytest
 
-runner = importlib.import_module("examples.task_packages.osworld_harness.adapters.runner")
+runner = importlib.import_module("multivac_rsi_evals_osworld.runner")
 
-EVAL = Path(runner.__file__).resolve().parents[1] / "eval"
+PACKAGE = Path(__file__).resolve().parents[1] / "examples/task_packages/osworld_harness"
+EVAL = PACKAGE / "eval"
 REGISTRY = dict(runner._PROFILE_FILES)
 ON_DISK = sorted(path.name for path in EVAL.glob("profile_*.json"))
 
@@ -57,5 +58,5 @@ def test_every_profile_file_is_registered():
 @pytest.mark.parametrize("name", sorted(REGISTRY), ids=sorted(REGISTRY))
 def test_the_loader_accepts_every_registered_name(name):
     """The mapping is reached through the loader, so ask it rather than the dict."""
-    profile = runner.load_task_profile(name)
+    profile = runner.load_task_profile(name, package_root=PACKAGE)
     assert profile["id"] == name, profile.get("id")

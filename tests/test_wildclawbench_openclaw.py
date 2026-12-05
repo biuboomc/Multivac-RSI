@@ -19,8 +19,7 @@ PACKAGE = ROOT / "examples/task_packages/wildclawbench_openclaw"
 
 
 def _adapter_module():
-    entry, = resolve("multivac_rsi.task_evaluations", ("wild=package:adapters:WildClawBenchEvaluation",),
-                     package_root=PACKAGE)
+    entry, = resolve("multivac_rsi.task_evaluations", ("wildclaw-harness",))
     factory = entry.load()
     return __import__(factory.__module__, fromlist=["*"])
 
@@ -489,6 +488,7 @@ def test_domain_n2_task_profile_is_fixed_and_balanced():
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
         driver_transport=_transport(),
+        package_root=PACKAGE,
         **_container_device(),
     )
     assert plugin.task_profile["id"] == "domains_n2_v1"
@@ -514,7 +514,7 @@ def test_domain_n2_task_profile_is_fixed_and_balanced():
 
 def test_all_tasks_profile_is_complete_and_has_declared_domain_coverage():
     module = _adapter_module()
-    profile = module._load_task_profile("all_tasks_v1")
+    profile = module._load_task_profile("all_tasks_v1", package_root=PACKAGE)
     assert profile["selection_scope"] == "all_upstream_tasks"
     assert profile["coverage"] == {
         "task_count": 60,
@@ -532,7 +532,7 @@ def test_all_tasks_profile_is_complete_and_has_declared_domain_coverage():
 
 def test_all_tasks_profile_requires_the_exact_pinned_source_task_set(tmp_path):
     module = _adapter_module()
-    profile = module._load_task_profile("all_tasks_v1")
+    profile = module._load_task_profile("all_tasks_v1", package_root=PACKAGE)
     source = tmp_path / "wildclaw"
     for relative in profile["task_paths"]:
         path = source / relative
@@ -549,12 +549,13 @@ def test_all_tasks_profile_requires_the_exact_pinned_source_task_set(tmp_path):
 
 def test_all_tasks_profile_prepares_a_full_pinned_protocol(tmp_path):
     module = _adapter_module()
-    profile = module._load_task_profile("all_tasks_v1")
+    profile = module._load_task_profile("all_tasks_v1", package_root=PACKAGE)
     source = _full_profile_source(tmp_path, profile["task_paths"])
     plugin = module.WildClawBenchEvaluation(
         source="wildclawbench",
         task_profile="all_tasks_v1",
         split="all_tasks_v1",
+        package_root=PACKAGE,
         image="wildclaw@sha256:" + "3" * 64,
         proxy_advertise_host="host.docker.internal",
         driver=_driver(),
@@ -757,6 +758,7 @@ def test_outer_plugin_prepares_a_nested_target_protocol(tmp_path):
         outer_driver_transport=_transport(),
         outer_worker_image="worker@sha256:" + "9" * 64,
         runtime_source_root=ROOT,
+        package_root=PACKAGE,
     )
     evaluation = {
         "split": "domains_n2_v1",

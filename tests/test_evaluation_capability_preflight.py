@@ -87,9 +87,7 @@ def test_robocasa_old_backend_declaration_is_refused_before_any_lease(monkeypatc
     # c7-harness-20261116f: evaluation.json says modality "embodied" and the backend
     # declared {"agent", "vision"}; it aborted 13 s after its Agent lease came up.
     from multivac_rsi.plugin_reference import resolve
-    entry, = resolve("multivac_rsi.task_evaluations",
-                     ("robocasa365_harness=package:adapters:RoboCasaHarnessEvaluation",),
-                     package_root=ROOT / "examples/task_packages/robocasa365_harness")
+    entry, = resolve("multivac_rsi.task_evaluations", ("robocasa365-harness",))
     module = __import__(entry.load().__module__, fromlist=["*"])
     current = module.backend_capabilities()
     monkeypatch.setattr(module, "backend_capabilities", lambda: EvaluationCapabilities(

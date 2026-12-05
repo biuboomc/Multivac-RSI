@@ -18,7 +18,7 @@ from multivac_rsi.heldout_guard import HeldOutGuard, HeldOutLeak
 
 
 def _module(name):
-    return importlib.import_module("examples.task_packages.osworld_harness.adapters." + name)
+    return importlib.import_module("multivac_rsi_evals_osworld." + name)
 
 
 runner = _module("runner")

@@ -22,7 +22,7 @@ import pytest
 
 
 def _serving_module():
-    package = "examples.task_packages.osworld_harness.adapters"
+    package = "multivac_rsi_evals_osworld"
     try:
         return importlib.import_module(package + ".target_serving")
     except ModuleNotFoundError:

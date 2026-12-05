@@ -889,20 +889,12 @@ def test_real_evaluation_plugins_implement_enforced_output_cap():
     assert HarborWeightsEvaluation.enforced_output_cap(HARBOR)[0] == 32768
     assert HarborHarnessEvaluation.enforced_output_cap(HARBOR)[0] == 32768
 
-    osworld_entry, _ = resolve_task_evaluation(
-        "osworld_weights=package:adapters:OsWorldWeightsEvaluation",
-        {},
-        package_root=root / "examples/task_packages/osworld_harness",
-    )
+    osworld_entry, _ = resolve_task_evaluation("osworld-weights", {})
     osworld_cls = osworld_entry.load()
     assert osworld_cls.enforced_output_cap({"model_max_tokens": 8192})[0] == 8192
     assert osworld_cls.enforced_output_cap({}) is None
 
-    wildclaw_entry, _ = resolve_task_evaluation(
-        "wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation",
-        {},
-        package_root=root / "examples/task_packages/wildclawbench_openclaw",
-    )
+    wildclaw_entry, _ = resolve_task_evaluation("wildclaw-weights", {})
     wildclaw_cls = wildclaw_entry.load()
     assert wildclaw_cls.enforced_output_cap({"model_max_tokens": 32768})[0] == 32768
     assert wildclaw_cls.enforced_output_cap({}) is None

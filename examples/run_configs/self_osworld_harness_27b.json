@@ -113,7 +113,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "osworld_harness=package:adapters:OsWorldHarnessEvaluation",
+        "plugin": "osworld-harness",
         "options": {
           "source": "osworld",
           "split": "practice_n1_v1",

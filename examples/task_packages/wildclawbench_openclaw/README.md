@@ -149,7 +149,7 @@ provider key stays in the Host process.
 ## The weights variant
 
 `task_setup.options.evaluation.plugin` selects it as
-`wildclawbench_openclaw_weights=package:adapters:WildClawBenchWeightsEvaluation`.
+`wildclaw-weights`.
 Beyond the harness variant's options it takes `harness_source` (the fixed
 target harness, by source id), `base_model` (the generation's base checkpoint
 directory) and a `serve` block -- the image, the context, the card count and

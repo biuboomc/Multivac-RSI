@@ -37,7 +37,7 @@ CONTEXT = 4096
 
 
 def _package(name):
-    return importlib.import_module("examples.task_packages.osworld_harness.adapters." + name)
+    return importlib.import_module("multivac_rsi_evals_osworld." + name)
 
 
 target_serving = _package("target_serving")

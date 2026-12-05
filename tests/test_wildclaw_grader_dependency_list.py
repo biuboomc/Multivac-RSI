@@ -105,7 +105,7 @@ def test_the_tracked_list_is_a_requirement_per_line_and_holds_the_floors():
 def test_the_derivation_uses_the_evaluators_own_pattern():
     """A pattern of its own would satisfy a different set of lines than the ones that run."""
     module = _tool()
-    runner = (ROOT / "examples/task_packages/wildclawbench_openclaw/adapters/runner.py").read_text(
+    runner = (ROOT / "plugins/multivac-rsi-evals-wildclaw/src/multivac_rsi_evals_wildclaw/runner.py").read_text(
         encoding="utf-8")
     declared, = re.findall(r"^PIP_WARMUP = re\.compile\((r?\".*\")\)\s*$", runner, re.M)
     assert module.PIP_WARMUP.pattern == eval(declared), (

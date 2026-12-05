@@ -83,7 +83,7 @@
     "options": {
       "baseline_before_agent": true,
       "evaluation": {
-        "plugin": "robocasa365_harness=package:adapters:RoboCasaHarnessEvaluation",
+        "plugin": "robocasa365-harness",
         "options": {
           "source": "robocasa365",
           "profile": "atomic_seen_v1",

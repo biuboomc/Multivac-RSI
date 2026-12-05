@@ -32,7 +32,7 @@ import pytest
 
 def _module(name):
     return importlib.import_module(
-        "examples.task_packages.osworld_harness.adapters." + name)
+        "multivac_rsi_evals_osworld." + name)
 
 
 serving = _module("target_serving")
